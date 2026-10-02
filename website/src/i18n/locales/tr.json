@@ -19526,7 +19526,18 @@
         "use_default": "Varsayılanı kullan",
         "volume": "Ses düzeyi",
         "channel_crew_api": "Crew API üzerinden uygulamalar",
-        "channel_tip_crew_api": "Bu {{productName}}'a bağladığınız bir uygulama size bildirim gönderdiğinde. Her biri uygulamanın adını gösterir."
+        "channel_tip_crew_api": "Bu {{productName}}'a bağladığınız bir uygulama size bildirim gönderdiğinde. Her biri uygulamanın adını gösterir.",
+        "mouse_haptics": "Logitech fare dokunsal geri bildirimi",
+        "mouse_haptics_description": "Bir bildirim sesi her çaldığında fareyi titreştirir. Titreşim ses düzeyinden bağımsızdır; %0'da uyarıları duymadan hissedersiniz.",
+        "mouse_haptics_requirement": "Bir Logitech {{mouseModel}} ve Logi Options+ için {{productName}} eklentisi gerekir. Paketlenmiş bir eklenti yayımlanana kadar eklentiyi kaynak koddan derlersiniz.",
+        "mouse_haptics_needs_sound": "Fare dokunsal geri bildirimini kullanmak için “Yeni bildirimlerde ses çal” seçeneğini açın.",
+        "mouse_haptics_checking": "{{productName}} eklentisi aranıyor…",
+        "mouse_haptics_connected": "Eklenti bağlandı. Her uyarının titreşimini Logi Options+ içinde Dokunsal geri bildirim bölümünden seçin.",
+        "mouse_haptics_not_found": "Eklenti bulunamadı. Logi Options+ içinde farenizi açın → Dokunsal geri bildirim → Eklentileri yükle ve kaldır, ardından o sayfa görünürken eklenti dosyasını açın. <guide>Eklentiyi nasıl edinirsiniz</guide>",
+        "mouse_haptics_unreachable": "Bu bilgisayarda eklentiye ulaşılamadı. Logi Options+ kapalı olabilir veya eklenti henüz yüklenmemiş olabilir.",
+        "mouse_haptics_save_failed": "Bu ayar kaydedilemedi. Bu tarayıcının depolama alanı dolu veya engellenmiş olabilir.",
+        "mouse_haptics_install_guidance": "Logi Options+ içinde farenizi açın → Dokunsal geri bildirim → Eklentileri yükle ve kaldır, ardından o sayfa görünürken eklenti dosyasını açın. <guide>Eklentiyi nasıl edinirsiniz</guide>",
+        "mouse_haptics_loopback_only": "Yalnızca {{productName}} masaüstü uygulamasında veya panoyu farenizin bağlı olduğu bilgisayarda bir localhost adresinden açan bir tarayıcıda çalışır."
       },
       "postureDisclosure": {
         "count_audit_surfaces_one": "{{count}} oturum anahtarı yüzeyi",
