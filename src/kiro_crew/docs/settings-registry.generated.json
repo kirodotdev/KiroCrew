@@ -2563,6 +2563,14 @@
       "guidable": true
     },
     {
+      "id": "notifications.logitech-mouse-haptics",
+      "label": "Logitech mouse haptics",
+      "tab": "notifications",
+      "route": "/settings/notifications/sound?highlight=notifications.logitech-mouse-haptics",
+      "hint": "Buzzes the mouse whenever a notification sound plays. The buzz ignores the volume, so at 0% you feel alerts without hearing them.",
+      "guidable": true
+    },
+    {
       "id": "notifications.mark-sessions-unread-only-when-they-need-you",
       "label": "Mark sessions unread only when they need you",
       "tab": "notifications",
