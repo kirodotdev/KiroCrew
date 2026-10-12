@@ -15,7 +15,7 @@
  * `useVirtualChat.midStreamReader`, so the test fails if the measurement stops
  * telling a head growth from a growth at the bottom.
  */
-import { describe, it, expect, beforeEach, afterEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, onTestFinished, vi } from 'vitest'
 import { renderHook, act } from '@testing-library/react'
 import type { RefObject } from 'react'
 import { useVirtualChat, type UseVirtualChatOptions } from '../hooks/virtualizer/useVirtualChat'
@@ -203,5 +203,113 @@ describe('useVirtualChat: an older page that grows the top row at its head holds
     state.scrollHeight += 252
     act(() => { fire?.([{ target: topRow }]) })
     expect(state.scrollTop).toBe(0)
+  })
+})
+
+/**
+ * The top-down layout (`followEdge: 'top'`): turns are drawn newest first and
+ * older history pages in at the BOTTOM, so the turn whose opening message is
+ * still unloaded is the LAST row. An older page can land into its head there,
+ * below every newer row. The head credit is the reader's row's own reprice
+ * (`measureResizeEntries` classifies only the anchor row), so it must hold a
+ * reader on that row and leave a reader on a newer row above it alone.
+ */
+describe('useVirtualChat: top-down, an older page that grows the last row at its head', () => {
+  let origRaf: typeof requestAnimationFrame
+  let origRO: typeof ResizeObserver | undefined
+  let fire: ((entries: { target: Element }[]) => void) | undefined
+
+  beforeEach(() => {
+    localStorage.clear()
+    origRaf = globalThis.requestAnimationFrame
+    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => { cb(0); return 0 }) as typeof requestAnimationFrame
+    origRO = globalThis.ResizeObserver
+    globalThis.ResizeObserver = class {
+      constructor(cb: ResizeObserverCallback) {
+        fire = (entries) => cb(entries as unknown as ResizeObserverEntry[], this as unknown as ResizeObserver)
+      }
+      observe() {}
+      unobserve() {}
+      disconnect() {}
+    } as unknown as typeof ResizeObserver
+    vi.useFakeTimers()
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+    globalThis.requestAnimationFrame = origRaf
+    if (origRO) globalThis.ResizeObserver = origRO
+    fire = undefined
+  })
+
+  /** A newer turn, then the headless oldest one, with the reader released at
+   *  `scrollTop`. `dockBand` is the top band the composer dock covers: the
+   *  shell pays it as the scroller's top padding and marks the layout with a
+   *  `[data-vc-leading]` child (TranscriptScrollShell). */
+  function setup(scrollTop: number, newer: { top: number; h: number }, oldest: { top: number; h: number }, dockBand = 0) {
+    const { el, state } = makeScroller({ scrollTop: 0, scrollHeight: 1000, clientHeight: 600 })
+    if (dockBand > 0) {
+      el.style.paddingTop = `${dockBand}px`
+      el.appendChild(document.createElement('div')).setAttribute('data-vc-leading', '')
+      // Attached, as the page's scroller is: a detached element has no
+      // computed style, so its padding would read as 0.
+      document.body.appendChild(el)
+      onTestFinished(() => { el.remove() })
+    }
+    const ref: RefObject<HTMLDivElement | null> = { current: el }
+    const items: Row[] = [
+      { key: 'row-u4', lead: 'u4', tail: 'a5' },
+      { key: 'hlt-r3', lead: 'r2', tail: 'r3' },
+    ]
+    const props = { sessionId: 'head-growth-top', getKey, getStableId, getAltId, externalScrollerRef: ref, followOutput: true, followEdge: 'top' as const }
+    const view = renderHook((p: UseVirtualChatOptions<Row>) => useVirtualChat<Row>(p), { initialProps: { items, ...props } })
+    // The reader scrolled down, away from the live edge at 0: follow is released.
+    act(() => {
+      state.scrollTop = scrollTop
+      el.dispatchEvent(new Event('scroll'))
+    })
+    const oldestRow = makeRow(oldest)
+    act(() => {
+      view.result.current.measureRef(0)(makeRow(newer))
+      view.result.current.measureRef(1)(oldestRow)
+    })
+    const rerender = (rows: Row[]) => view.rerender({ items: rows, ...props })
+    return { state, rerender, items, oldestRow }
+  }
+
+  it('holds a reader on the oldest row: scrollTop moves by the growth', () => {
+    // At the bottom, reading the oldest turn: the newer row ends at the
+    // viewport's top and the oldest row's top is on it, so the straddling
+    // rule credits none of the growth (the bottom layout's top-row case).
+    const oldest = { top: 0, h: 600 }
+    const { state, rerender, items, oldestRow } = setup(400, { top: -350, h: 350 }, oldest)
+    rerender([items[0], { ...items[1], lead: 'r0' }])
+    oldest.h += 252
+    state.scrollHeight += 252
+    act(() => { fire?.([{ target: oldestRow }]) })
+    expect(state.scrollTop).toBe(400 + 252)
+  })
+
+  it('holds a reader on the oldest row when the newer row ends under the composer dock', () => {
+    // The dock covers the top 216px. The newer row ends at 200, under the
+    // glass, so the oldest row is the first one the reader can read, from
+    // 216 down: it is the reader's row, not the newer one.
+    const oldest = { top: 200, h: 600 }
+    const { state, rerender, items, oldestRow } = setup(400, { top: -100, h: 300 }, oldest, 216)
+    rerender([items[0], { ...items[1], lead: 'r0' }])
+    oldest.h += 252
+    state.scrollHeight += 252
+    act(() => { fire?.([{ target: oldestRow }]) })
+    expect(state.scrollTop).toBe(400 + 252)
+  })
+
+  it('leaves a reader on a newer row above it where they are', () => {
+    // Reading the newer turn at the viewport's top; the oldest row is on screen below it.
+    const oldest = { top: 380, h: 300 }
+    const { state, rerender, items, oldestRow } = setup(200, { top: -120, h: 500 }, oldest)
+    rerender([items[0], { ...items[1], lead: 'r0' }])
+    oldest.h += 252
+    state.scrollHeight += 252
+    act(() => { fire?.([{ target: oldestRow }]) })
+    expect(state.scrollTop).toBe(200)
   })
 })
