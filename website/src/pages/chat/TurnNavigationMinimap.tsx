@@ -6,6 +6,8 @@ import type { MinimapSide } from './ChatSettings'
 import { i18nT } from '../../i18n/t'
 import { fmtRelative } from '../../i18n/format'
 import { stripMd } from '../../components/notifications/notifMeta'
+import { turnNumbers } from './useTurnStepper'
+import { coveredTopInset } from '../../hooks/virtualizer/anchorGeometry'
 
 const MIN_TURNS = 2
 const MIN_GUTTER_PX = 40
@@ -51,9 +53,12 @@ export function pointerToTurnIndex(pointerY: number, top: number, height: number
   return Math.min(count - 1, Math.max(0, Math.round(fraction * (count - 1))))
 }
 
-/** A rail marker's span of turns. Under `MAX_TICKS` every bucket is one turn;
- *  past the cap, older history is evenly bucketed while the newest turn always
- *  keeps its own dedicated final bucket so it stays individually selectable. */
+/** A rail marker's span of turns. Under `MAX_TICKS` every bucket is one turn.
+ *  Past the cap, the live-edge entry (the newest one by `msgIdx`) keeps a
+ *  bucket of its own at its screen index, so it stays selectable wherever the
+ *  layout puts it: last in the bottom layout, and in top-down after its
+ *  prompt when it is a steer. The entries before and after it are evenly
+ *  bucketed in screen order. */
 export interface TurnBucket {
   /** Index into `items` of the bucket's representative (first) turn. */
   first: number
@@ -61,16 +66,45 @@ export interface TurnBucket {
   size: number
 }
 
-export function bucketTurns(count: number): TurnBucket[] {
-  if (count <= MAX_TICKS) return Array.from({ length: count }, (_, index) => ({ first: index, size: 1 }))
-  const bodyTicks = MAX_TICKS - 1
-  const per = (count - 1) / bodyTicks
-  const body = Array.from({ length: bodyTicks }, (_, b) => {
+/** `ticks` even buckets over the `length` screen indexes from `offset`. */
+function evenBuckets(offset: number, length: number, ticks: number): TurnBucket[] {
+  const per = length / ticks
+  return Array.from({ length: ticks }, (_, b) => {
     const first = Math.floor(b * per)
-    const end = b === bodyTicks - 1 ? count - 1 : Math.floor((b + 1) * per)
-    return { first, size: Math.max(1, end - first) }
+    const end = b === ticks - 1 ? length : Math.floor((b + 1) * per)
+    return { first: offset + first, size: Math.max(1, end - first) }
   })
-  return [...body, { first: count - 1, size: 1 }]
+}
+
+/** Rail buckets in screen order. `liveIndex` is the screen index of the
+ *  live-edge entry, which gets a bucket of its own; the other `MAX_TICKS - 1`
+ *  ticks go to the two sides of it in proportion to their length, at least
+ *  one to a side that has entries and never more than it has. */
+export function bucketTurns(count: number, liveIndex = count - 1): TurnBucket[] {
+  if (count <= MAX_TICKS) return Array.from({ length: count }, (_, index) => ({ first: index, size: 1 }))
+  const live = Math.min(count - 1, Math.max(0, liveIndex))
+  const bodyTicks = MAX_TICKS - 1
+  const before = live
+  const after = count - 1 - live
+  let beforeTicks = before === 0 ? 0 : after === 0 ? bodyTicks
+    : Math.min(before, bodyTicks - 1, Math.max(1, Math.round(bodyTicks * before / (before + after))))
+  let afterTicks = bodyTicks - beforeTicks
+  if (afterTicks > after) {
+    afterTicks = after
+    beforeTicks = bodyTicks - after
+  }
+  return [
+    ...(beforeTicks > 0 ? evenBuckets(0, before, beforeTicks) : []),
+    { first: live, size: 1 },
+    ...(afterTicks > 0 ? evenBuckets(live + 1, after, afterTicks) : []),
+  ]
+}
+
+/** Screen index of the entry with the greatest `msgIdx`: the live edge. */
+function liveEdgeIndex(items: ChatSection[]): number {
+  let live = items.length - 1
+  for (let i = 0; i < items.length; i++) if (items[i].msgIdx > items[live].msgIdx) live = i
+  return live
 }
 
 /** The bucket whose span contains the given turn. Linear scan: capped at MAX_TICKS entries. */
@@ -143,6 +177,10 @@ interface TurnNavigationMinimapProps {
   /** True while the server still holds rows above the loaded window: the rail
    *  maps loaded turns only, and the aria label and meta row say so. */
   windowed?: boolean
+  /** True when `items` is in the top-down screen order (newest block first).
+   *  The markers keep screen order, and every number the rail shows is the
+   *  turn's chronological rank, so it still counts from the oldest turn. */
+  newestFirst?: boolean
   /** Hosting pane edge. The right-edge variant replaces the native scrollbar
    *  while the rail is shown. */
   side?: MinimapSide
@@ -153,6 +191,7 @@ export default function TurnNavigationMinimap({
   scrollerRef,
   onNavigate,
   windowed,
+  newestFirst = false,
   side = 'left',
 }: TurnNavigationMinimapProps) {
   const [hasGutter, setHasGutter] = useState(false)
@@ -167,7 +206,8 @@ export default function TurnNavigationMinimap({
   const buttonRef = useRef<HTMLButtonElement>(null)
   const closeTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
 
-  const buckets = useMemo(() => bucketTurns(items.length), [items.length])
+  const liveIndex = newestFirst ? liveEdgeIndex(items) : items.length - 1
+  const buckets = useMemo(() => bucketTurns(items.length, liveIndex), [items.length, liveIndex])
   const bucketsRef = useRef(buckets)
   bucketsRef.current = buckets
 
@@ -263,6 +303,7 @@ export default function TurnNavigationMinimap({
     // A turn owns every row from its prompt up to the next turn's prompt, so a
     // long reply keeps its marker current after the prompt row scrolls away.
     // Under bucketing the marker index is the bucket containing that turn.
+    // `items` is in screen order, so the starts ascend for the binary search.
     const turnStarts = itemsRef.current.map(item => item.displayIdx)
     const markerForRow = (displayIndex: number): number | undefined => {
       let lo = 0
@@ -290,6 +331,9 @@ export default function TurnNavigationMinimap({
           return
         }
         const viewport = scroller.getBoundingClientRect()
+        // In the top-down layout the composer dock covers the scroller's top
+        // band; a row wholly under it is not on screen. 0 in every other layout.
+        const visibleTop = viewport.top + Math.min(coveredTopInset(scroller), viewport.height)
         const next = new Set<number>()
         const mountedRows = scroller.querySelectorAll<HTMLElement>('[data-display-index]')
         for (const row of mountedRows) {
@@ -297,7 +341,7 @@ export default function TurnNavigationMinimap({
           const markerIndex = markerForRow(displayIndex)
           if (markerIndex === undefined) continue
           const rect = row.getBoundingClientRect()
-          if (rect.bottom > viewport.top && rect.top < viewport.bottom) next.add(markerIndex)
+          if (rect.bottom > visibleTop && rect.top < viewport.bottom) next.add(markerIndex)
         }
         // Scroll fires this every frame; only an actual membership change may
         // re-render the rail.
@@ -397,12 +441,19 @@ export default function TurnNavigationMinimap({
   }, [])
 
   if (items.length < MIN_TURNS || !hasGutter || coarsePointer) return null
+  // The number the rail shows for each turn, by screen index.
+  const numbers = turnNumbers(items, newestFirst)
+  const numberAt = (index: number) => numbers[index]
   const activeBucket = selected === null ? null : buckets[selected]
   const active = activeBucket ? items[activeBucket.first] : null
+  // A bucket's span, read oldest turn first. The top-down screen order is not
+  // one run by age (a steer follows its prompt inside a newest-first block), so
+  // the span reads every turn the bucket holds, not only its two ends.
+  const spanNumbers = activeBucket ? numbers.slice(activeBucket.first, activeBucket.first + activeBucket.size) : []
   const activeMeta = activeBucket
     ? activeBucket.size > 1
-      ? i18nT(windowed ? 'pages.chatPage.turn_minimap_meta_grouped_windowed' : 'pages.chatPage.turn_minimap_meta_grouped', { first: activeBucket.first + 1, last: activeBucket.first + activeBucket.size, count: items.length })
-      : i18nT(windowed ? 'pages.chatPage.turn_minimap_meta_position_windowed' : 'pages.chatPage.turn_minimap_meta_position', { n: activeBucket.first + 1, count: items.length })
+      ? i18nT(windowed ? 'pages.chatPage.turn_minimap_meta_grouped_windowed' : 'pages.chatPage.turn_minimap_meta_grouped', { first: Math.min(...spanNumbers), last: Math.max(...spanNumbers), count: items.length })
+      : i18nT(windowed ? 'pages.chatPage.turn_minimap_meta_position_windowed' : 'pages.chatPage.turn_minimap_meta_position', { n: numberAt(activeBucket.first), count: items.length })
     : null
   const label = active && activeMeta
     ? i18nT('pages.chatPage.turn_minimap_active', { position: activeMeta, prompt: active.label })
@@ -554,17 +605,17 @@ export default function TurnNavigationMinimap({
         >
           {prevItem && (
             <div data-testid="turn-navigation-preview-neighbor" className="truncate text-[10.5px] leading-[15px] text-text opacity-35">
-              <span className="inline-block w-[26px] text-[10px] text-muted">#{activeBucket.first}</span>
+              <span className="inline-block w-[26px] text-[10px] text-muted">#{numberAt(activeBucket.first - 1)}</span>
               {shortenTurnPreview(prevItem.prompt, TITLE_PREVIEW_MAX_CHARS)}
             </div>
           )}
           <div className="truncate text-[12.5px] leading-normal font-semibold text-text">
-            <span className="inline-block w-[26px] text-[10px] font-normal text-muted">#{activeBucket.first + 1}</span>
+            <span className="inline-block w-[26px] text-[10px] font-normal text-muted">#{numberAt(activeBucket.first)}</span>
             {shortenTurnPreview(active.prompt, TITLE_PREVIEW_MAX_CHARS)}
           </div>
           {nextItem && (
             <div data-testid="turn-navigation-preview-neighbor" className="truncate text-[10.5px] leading-[15px] text-text opacity-35">
-              <span className="inline-block w-[26px] text-[10px] text-muted">#{activeBucket.first + 2}</span>
+              <span className="inline-block w-[26px] text-[10px] text-muted">#{numberAt(activeBucket.first + 1)}</span>
               {shortenTurnPreview(nextItem.prompt, TITLE_PREVIEW_MAX_CHARS)}
             </div>
           )}

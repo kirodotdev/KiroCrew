@@ -15,6 +15,7 @@ import { OverlayPortal, useLocalCrewHidden } from './overlayRoot'
 import { useDocumentImeLatch } from '../hooks/useImeGuard'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { i18nT } from '../i18n/t'
+import { anchoredPopupBox } from '../lib/pickerMenu'
 
 // A chunk that fails to load shows its notice in the popover, with Try Again.
 const LoadedSessionControlHost = lazyRetry(() => import('./SessionControlHost'), {
@@ -28,17 +29,18 @@ const LoadedSessionControlHost = lazyRetry(() => import('./SessionControlHost'),
  * the failure notice if the chunk fails. Empty, and so hidden, once the host has
  * loaded: it draws its own popover.
  */
-function SessionControlFrame({ anchorRect, children }: { anchorRect: DOMRect; children: ReactNode }) {
-  // The same placement SessionControlHost computes: above the trigger, clamped into the viewport.
+function SessionControlFrame({ anchorRect, openBelow = false, children }: { anchorRect: DOMRect; openBelow?: boolean; children: ReactNode }) {
+  // The same placement SessionControlHost computes: above the trigger (below it
+  // when `openBelow`), clamped into the viewport.
   const width = Math.max(0, Math.min(340, window.innerWidth - 16))
   const left = Math.max(8, Math.min(anchorRect.left, window.innerWidth - width - 8))
-  const bottom = window.innerHeight - anchorRect.top + 6
+  const vertical = anchoredPopupBox(anchorRect, openBelow, 6)
   return (
     <OverlayPortal>
       <div
         data-testid="session-control-frame"
-        className="fixed z-[9999] animate-slide-up rounded-lg bg-bg-elevated border border-border shadow-lg overflow-hidden p-2 empty:hidden"
-        style={{ bottom, left, width }}
+        className={`fixed z-[9999] animate-slide-up rounded-lg bg-bg-elevated border border-border shadow-lg ${openBelow ? 'overflow-x-hidden overflow-y-auto' : 'overflow-hidden'} p-2 empty:hidden`}
+        style={{ ...vertical, left, width }}
       >
         {children}
       </div>
@@ -91,5 +93,5 @@ export default function LazySessionControlHost(props: SessionControlHostProps) {
   )
   // No anchor, no popover: SessionControlHost draws nothing either.
   if (!props.anchorRect) return <LoadedSessionControlHost {...props} />
-  return <SessionControlFrame anchorRect={props.anchorRect}><LoadedSessionControlHost {...props} loading={loading} keepOnFailure={<FrameDismiss onClose={props.onClose} focusRetry />} /></SessionControlFrame>
+  return <SessionControlFrame anchorRect={props.anchorRect} openBelow={props.openBelow}><LoadedSessionControlHost {...props} loading={loading} keepOnFailure={<FrameDismiss onClose={props.onClose} focusRetry />} /></SessionControlFrame>
 }

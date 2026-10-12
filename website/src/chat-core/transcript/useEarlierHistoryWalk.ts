@@ -64,13 +64,16 @@ export interface EarlierHistoryWalkOptions {
   farmIsMeasured: (index: number) => boolean
   /** Rows currently in the list; zero means "not loaded yet", never "short". */
   itemCount: number
+  /** History sits past the BOTTOM (the top-down layout), so "near the history
+   *  edge" is measured from there. Omitted means the default, history on top. */
+  historyAtBottom?: boolean
 }
 
 /** Returns `noteReaderInput`, a stable callback that counts one real reader
  *  gesture the scroller itself did not receive, such as a wheel or touch move
  *  that the pinned prompt card forwards to the transcript; and `loadEarlierByHand`,
  *  the load the host wires to the earlier-messages bar. */
-export function useEarlierHistoryWalk({ scrollerRef, sessionId, earlier, getFollow, getMountedIndices, farmIsMeasured, itemCount }: EarlierHistoryWalkOptions): { noteReaderInput: () => void; loadEarlierByHand: () => void } {
+export function useEarlierHistoryWalk({ scrollerRef, sessionId, earlier, getFollow, getMountedIndices, farmIsMeasured, itemCount, historyAtBottom = false }: EarlierHistoryWalkOptions): { noteReaderInput: () => void; loadEarlierByHand: () => void } {
   // Everything the poll reads lives in refs so the interval and the input
   // listeners do not re-arm on ordinary renders: a budget or a "last input"
   // stamp re-created by a render is an authorization nobody gestured for.
@@ -84,6 +87,8 @@ export function useEarlierHistoryWalk({ scrollerRef, sessionId, earlier, getFoll
   farmIsMeasuredRef.current = farmIsMeasured
   const itemCountRef = useRef(itemCount)
   itemCountRef.current = itemCount
+  const historyAtBottomRef = useRef(historyAtBottom)
+  historyAtBottomRef.current = historyAtBottom
 
   const lastRealInputAtRef = useRef(0)
   const pagesSinceInputRef = useRef(0)
@@ -157,7 +162,9 @@ export function useEarlierHistoryWalk({ scrollerRef, sessionId, earlier, getFoll
       // scroller that cannot scroll, so a reader who wants more refills it.
       if (!shouldContinueOlderWalk({
         sawRealInput: sawInput,
-        nearTop: el.scrollTop <= el.clientHeight,
+        nearTop: historyAtBottomRef.current
+          ? el.scrollHeight - el.scrollTop - el.clientHeight <= el.clientHeight
+          : el.scrollTop <= el.clientHeight,
         walking: lastLandingAtRef.current > lastRealInputAtRef.current,
         pagesSinceInput: pagesSinceInputRef.current,
       })) return
@@ -177,6 +184,8 @@ export function useEarlierHistoryWalk({ scrollerRef, sessionId, earlier, getFoll
       if (!earlierAffordanceInView(
         br ? { top: br.top, bottom: br.bottom } : null,
         { top: vr.top, bottom: vr.bottom },
+        undefined,
+        historyAtBottomRef.current ? 'bottom' : 'top',
       )) return
       for (const index of getMountedIndicesRef.current()) { if (!farmIsMeasuredRef.current(index)) return }
       pagesSinceInputRef.current += 1

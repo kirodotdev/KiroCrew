@@ -26,12 +26,13 @@ import { useStableMessageKey } from '../chat-core/transcript/useStableMessageKey
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import CollapsibleToolGroup from '../pages/chat/CollapsibleToolGroup'
 import TurnBlock from '../pages/chat/TurnBlock'
-import { createDisplayItemReconciler, CREWMATE_MCP_APP_ROLE, hasToolStep, isSynthesisInjection, opensDisplayTurn, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
+import { createDisplayItemReconciler, CREWMATE_MCP_APP_ROLE, hasToolStep, isSynthesisInjection, opensDisplayTurn, parkedTurnEnds, REASONING_ROLES } from '../pages/chat/groupDisplayItems'
 import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { isHiddenSupersededSteer } from '../pages/chat/groupDisplayItems'
 import { isJumpTarget, useJumpReveal } from '../hooks/JumpRevealContext'
 import { quoteMarkRef } from '../pages/chat/quotedReply'
 import { MessageSearchScope } from '../hooks/SearchHighlightContext'
+import { endsParkedRow, isParkedRow, opensTurnBlock, orderTurnsNewestFirst } from '../pages/chat/orderTurnsNewestFirst'
 import {
   type MessageRenderer,
   type MessageRenderContext,
@@ -235,6 +236,14 @@ export interface TranscriptMount {
   /** Text for the transcript's one live region (`useTranscriptAnnouncement`).
    *  Absent: the region stays silent. */
   announcement?: string
+  /** 'newest-first': the top-down chat layout. Rows are reordered by turn
+   *  block, newest first (prompt then reply inside each block), the list
+   *  follows its TOP edge, and the earlier bar renders after the rows.
+   *  `onDisplayItems` then reports the rows in that drawn order, so an index
+   *  in it is the row's `data-display-index`. Default 'chronological', the
+   *  bottom-follow chat every other host uses, where `onDisplayItems` reports
+   *  the rows oldest first. */
+  order?: 'chronological' | 'newest-first'
 }
 
 export type { TranscriptEarlierPaging, VirtualTranscriptHandle }
@@ -309,6 +318,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
   // hiddenRow); one that supplies neither gets the unwrapped DOM. A virtualized
   // mount always indexes: its measured wrapper is the indexed block.
   const indexRows = onDisplayItems != null || hiddenRow != null
+  const newestFirst = transcript?.order === 'newest-first'
 
   // Every streaming flush hands this list a new `messages` array, so the
   // grouping below re-runs and mints fresh objects for every row. The reconcile
@@ -358,6 +368,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
       turnItems = []
     }
 
+    const closeAfter = newestFirst ? parkedTurnEnds(raw) : null
     for (const item of raw) {
       // A row opens a turn by the rule the Sessions chat groups by
       // (`opensDisplayTurn`): a user message, an auto-nudge cycle, a sub-agent
@@ -375,12 +386,15 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         turns.push(item)
       } else {
         turnItems.push(item)
+        // Newest-first: a turn end with a parked prompt waiting closes the batch,
+        // so the parked turn's own rows do not fold into it (parkedTurnEnds).
+        if (closeAfter?.has(item)) flushTurn(true)
       }
     }
     flushTurn(!running)
 
     return reconcileRows(turns)
-  }, [messages, running, reconcileRows])
+  }, [messages, running, reconcileRows, newestFirst])
 
   const turnLive = useTurnLive(displayItems, running && !!liveSessionKey, drivingRuns)
 
@@ -638,8 +652,19 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
     )
   }, [renderItem, indexRows, hiddenRow, collapseAllSteps, liveSessionKey, rowKeys, turnLive])
 
-  // Layout effect, not passive: see `onDisplayItems`.
-  useLayoutEffect(() => { onDisplayItems?.(displayItems) }, [displayItems, onDisplayItems])
+  // Newest-first (virtualized mounts only): same row objects, turn blocks
+  // reversed. Identity per row survives, so height caches stay warm.
+  const ordered = useMemo(
+    () => (newestFirst
+      ? orderTurnsNewestFirst(displayItems, opensTurnBlock, isParkedRow, endsParkedRow)
+      : { rows: displayItems, headBlockEnd: displayItems.length - 1, chrono: undefined }),
+    [displayItems, newestFirst],
+  )
+  const orderedItems = ordered.rows
+  // Layout effect, not passive: see `onDisplayItems`. The rows in the order
+  // their `data-display-index` numbers them: newest block first in the
+  // newest-first order, and `displayItems` itself in the default order.
+  useLayoutEffect(() => { onDisplayItems?.(orderedItems) }, [orderedItems, onDisplayItems])
 
   // The row's content alone: the virtualized mount supplies the measured,
   // indexed wrapper, so the fragment path's wrapper must not stack under it.
@@ -655,24 +680,26 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
       : hiddenRow.index === i)
   ), [hiddenRow])
 
-  // The row whose tail message is streaming (only ever the last one): its
-  // growth applies to the offset math immediately instead of through the
-  // debounced sync. Gated on the streaming ROLE, not the run flag — a tool
-  // phase or an auto-height widget in the last row must keep the debounce.
+  // The row whose tail message is streaming: its growth applies to the offset
+  // math immediately instead of through the debounced sync. Gated on the
+  // streaming ROLE, not the run flag — a tool phase or an auto-height widget
+  // in that row must keep the debounce. Chronologically it is the last row;
+  // newest-first it is the last row of the newest block.
   const streamingIndex = useMemo(() => {
-    const last = displayItems[displayItems.length - 1]
+    const at = newestFirst ? ordered.headBlockEnd : displayItems.length - 1
+    const last = orderedItems[at]
     if (!last) return undefined
     const tailOf = (t: TurnItem): ChatMessage | undefined =>
       t.kind === 'single' ? t.msg : t.msgs[t.msgs.length - 1]
     const tail = last.kind === 'turn' ? (last.items.length ? tailOf(last.items[last.items.length - 1]) : undefined) : tailOf(last)
-    return tail?.role === 'streaming' ? displayItems.length - 1 : undefined
-  }, [displayItems])
+    return tail?.role === 'streaming' ? at : undefined
+  }, [displayItems, orderedItems, ordered.headBlockEnd, newestFirst])
 
   if (transcript) {
     return (
       <VirtualTranscript
         ref={ref}
-        items={displayItems}
+        items={orderedItems}
         renderRow={renderRowContent}
         sessionId={transcript.sessionId}
         running={running}
@@ -692,6 +719,7 @@ const ChatMessageList = memo(forwardRef<VirtualTranscriptHandle, ChatMessageList
         keepMounted={displayItems.some(isMcpAppRow) ? isMcpAppRow : undefined}
         isRowHidden={hiddenRow != null ? isRowHidden : undefined}
         hiddenRowStripUncovered={hiddenRow?.stripUncovered === true}
+        {...(newestFirst ? { followEdge: 'top' as const, rowChrono: ordered.chrono } : null)}
       />
     )
   }

@@ -343,6 +343,53 @@ export const isRecoveryInjection = (msg: ChatMessage): boolean =>
   msg.role === 'inject' &&
   (msg.meta as Record<string, unknown> | undefined)?.injectKind === 'recovery'
 
+/** A user prompt written at send time while another turn runs, which the queue drain
+ *  later runs by reusing this very row (`meta.queuedEntryId`). A steer, and a queued
+ *  bubble drawn from the queue card, are not it. */
+export const isParkedPrompt = (msg: ChatMessage): boolean =>
+  msg.role === 'user' && !!msg.meta?.queuedEntryId && !msg.meta?.steer && !msg.meta?.queuedBubble
+
+/** Does `last`, the final row of a display row, end the run turn a parked prompt waits
+ *  behind? Only the gateway's mark says so (`meta.turn_end`, `_mark_turn_end`). The
+ *  gateway puts it on the newest row at the turn's end, never before a recovery that
+ *  the turn queued for itself, and patches it onto open pages when another turn
+ *  follows. No row shape of the turn's own says it: a reply's footer is also written
+ *  on a turn that a recovery then takes up again, and a tool row, an error card, a
+ *  notice or a Stop card can come between the two. Rows written before the gateway
+ *  marked turn ends keep a parked prompt's turn in the block it waited in. */
+export const endsParkedTurn = (last: ChatMessage): boolean => last.meta?.turn_end === true
+
+/** For the top-down layout: the raw rows that end a run turn while a parked prompt
+ *  waits behind it. A grouper closes its batch after each, so the rows after the end
+ *  (the parked turn's own work) never fold into the ending turn's display item, and
+ *  `orderTurnsNewestFirst` with `isParkedRow`/`endsParkedRow` can move that prompt
+ *  to the head of its own block. Both groupers (this file and the SDK
+ *  `ChatMessageList`) use it, so the two top-down paths split at the same rows. */
+export function parkedTurnEnds(raw: readonly TurnItem[]): Set<TurnItem> {
+  const closeAfter = new Set<TurnItem>()
+  let parked = 0
+  for (let r = 0; r < raw.length; r++) {
+    const it = raw[r]
+    if (it.kind === 'single' && isParkedPrompt(it.msg)) {
+      // The mark is on this prompt when the turn it waited behind wrote nothing
+      // after it, so that turn ended above it. The oldest waiting prompt's turn
+      // starts after it, and this one waits in its place: the count stays.
+      if (endsParkedTurn(it.msg)) closeAfter.add(it)
+      else parked++
+      continue
+    }
+    if (it.kind === 'single' && opensRunTurn(it.msg) && !isSynthesisInjection(it.msg)) { parked = 0; continue }
+    // Only an end that a prompt waits behind counts. An end with none waiting
+    // marks nothing, because the run turn can go on past it (a footer before a
+    // Stop card, an error card and a recovery) or start with no opener row
+    // (a wake turn, a synthesis inject).
+    if (parked === 0) continue
+    const last = it.kind === 'single' ? it.msg : it.msgs[it.msgs.length - 1]
+    if (last && endsParkedTurn(last)) { closeAfter.add(it); parked-- }
+  }
+  return closeAfter
+}
+
 /** A row that reports on the turn above it rather than starting anything: an
  *  error card, or a system notice (`isSystemNoticeRow`: a compaction or
  *  session-reload status row, written under the assistant role). */
@@ -491,6 +538,11 @@ export interface GroupOptions {
   /** The wake turn running now, as `background_wake_turn` announced it: its
    *  rows split off, divider included, before its first reply segment. */
   liveWake?: LiveWake | null
+  /** The top-down layout reorders rows after the grouping. A prompt parked behind a
+   *  running turn starts when that turn ends, and the rows after the end are its own.
+   *  On, a batch closes at a turn end while a parked prompt waits, so the reorder can
+   *  tell A's tail from B's work. Off, main's grouping, row for row. */
+  splitAtTurnEnd?: boolean
 }
 
 /**
@@ -556,6 +608,8 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
   // the batch such a turn opens. That turn writes no prompt row, so without the
   // split its rows would join the turn above and fold with it.
   const wakeStarts = opts.backgroundTasks ? agentTurnStarts(messages, opts.liveWake ?? null) : []
+  // Top-down only: the batch closes after each row in `closeAfter` (parkedTurnEnds).
+  const closeAfter = opts.splitAtTurnEnd ? parkedTurnEnds(raw) : null
   let nextWake = 0
   let lastEnd = -1
   let wakeBatch: { first: TurnItem; origin: WakeOrigin | null } | null = null
@@ -727,6 +781,11 @@ export function groupDisplayItems(messages: ChatMessage[], opts: GroupOptions = 
       continue
     }
     turnItems.push(item)
+    if (closeAfter?.has(item)) {
+      settlePendingSynthesisAnswer()
+      flushTurn(turnItems, true)
+      turnItems = []
+    }
   }
   // Flush the trailing group as complete, and remember whether that flush
   // actually produced a turn object (flushTurn spreads the items instead when

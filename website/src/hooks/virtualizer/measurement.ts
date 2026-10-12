@@ -11,6 +11,7 @@
 import { useCallback, useLayoutEffect, useMemo, useRef, useSyncExternalStore, type MutableRefObject, type RefObject } from 'react'
 import { isRailSettling } from '../useRailWidth'
 import { inPlaceDeltaAbove, resizedInPlaceBelow } from './inPlaceResize'
+import { coveredTopInset } from './anchorGeometry'
 import { HeightIndex } from './HeightIndex'
 import { boundWidthFamilyFor } from '../../utils/widthFamilyGc'
 import { SCROLL_SETTLE_MS, repriceAboveFoldDelta } from './FollowController'
@@ -361,6 +362,7 @@ export function useRowMeasurement<T>(ctx: {
   elIndexRef: Ref<Map<Element, number>>
   resizeObserverRef: Ref<ResizeObserver | null>
   trailingRef: RefObject<HTMLDivElement>
+  leadingRef: RefObject<HTMLDivElement>
   heightIndexRef: Ref<HeightIndex | null>
   canMeasure?: () => boolean
   windowRangeRef: Ref<WindowRange>
@@ -375,7 +377,7 @@ export function useRowMeasurement<T>(ctx: {
 }): RowMeasurement {
   const {
     itemsRef, getKeyRef, streamingIndexRef, eagerFirstMeasureRef, elIndexRef, resizeObserverRef,
-    trailingRef, heightIndexRef, windowRangeRef, canMeasure, scrollerRef, getStableIdRef, getAltIdRef,
+    trailingRef, leadingRef, heightIndexRef, windowRangeRef, canMeasure, scrollerRef, getStableIdRef, getAltIdRef,
   } = ctx
   const { graceIndexRef } = ctx.grace
   const { scheduleHeightSync } = ctx.sync
@@ -520,6 +522,9 @@ export function useRowMeasurement<T>(ctx: {
     if (readerGesture) gestureScrollAtRef.current = now
     if (recordWidthRef.current !== null && el.clientWidth !== recordWidthRef.current && !readerGesture) return
     const foldTop = el.getBoundingClientRect().top
+    // The reader's fold below that edge: the top-down dock's band, 0 elsewhere
+    // (see anchorGeometry.ts). Tops stay measured from the scroller's edge.
+    const fold = coveredTopInset(el)
     const tops = liveTopRef.current
     const heights = seenHeightRef.current
     const live = liveHeightRef.current
@@ -541,7 +546,7 @@ export function useRowMeasurement<T>(ctx: {
         if (!appends && box.height > 0 && delivered !== undefined && box.height !== delivered) return
         const top = tops.get(node)
         const height = heights.get(node) ?? delivered
-        if (firedRow ? node === firedRow : top !== undefined && height !== undefined && top + height > 0) break
+        if (firedRow ? node === firedRow : top !== undefined && height !== undefined && top + height > fold) break
       }
     }
     recordWidthRef.current = el.clientWidth
@@ -561,7 +566,7 @@ export function useRowMeasurement<T>(ctx: {
     const firedTop = fired ? tops.get(fired.node) : undefined
     const firedHeight = fired ? heights.get(fired.node) : undefined
     const firedOnScreen = firedTop !== undefined && firedHeight !== undefined &&
-      firedTop < el.clientHeight && firedTop + firedHeight > 0
+      firedTop < el.clientHeight && firedTop + firedHeight > fold
     if (fired?.holdsBottom && !readerGesture && measurementIndex() === null && firedOnScreen) {
       fired.wantedTop = firedTop
       fired.carried = true
@@ -603,6 +608,14 @@ export function useRowMeasurement<T>(ctx: {
     // bottom is waiting to see, and no engine carries anyone down to it (see
     // the observer in observers.ts).
     let trailingChromeResized = false
+    // True when the leading-chrome wrapper resized: the footer, preparing
+    // caption and survey the shell renders BEFORE the rows in the top-down
+    // layout (it mounts the wrapper only there). Like the trailing wrapper it
+    // feeds no height into the cache. Its change moves every row, so it only
+    // admits the fire to the residual below, which measures how far the
+    // reader's row actually moved: on an engine with no scroll anchoring that
+    // is the whole change, on Chromium only what native anchoring left undone.
+    let leadingChromeResized = false
     // True when the SCROLLER's own box resized (the observer watches it
     // alongside the rows). Chrome around the transcript changes the viewport
     // height with no scroll event and no row resize — the composer autosizes
@@ -621,7 +634,9 @@ export function useRowMeasurement<T>(ctx: {
     let aboveFoldReprice = 0
     const foldTop = el.getBoundingClientRect().top
     // THE READER'S ROW, chosen BEFORE this fire's heights land: of the rows
-    // whose last seen box reached below the fold, the one seen highest. Its
+    // whose last seen box reached below the reader's fold (the scroller's top,
+    // or the bottom of the top-down dock's band, see anchorGeometry.ts), the
+    // one seen highest. Its
     // own reprice in this batch (if any) is classified against its LAST SEEN
     // top by the straddling-row rules below, and after the loop its actual
     // displacement decides the write.
@@ -646,10 +661,11 @@ export function useRowMeasurement<T>(ctx: {
       }
     }
     if (!anchor) {
+      const fold = coveredTopInset(el)
       for (const [node, prevTop] of seenTops) {
         const prevHeight = seenHeightOf(node)
         if (prevHeight === undefined || prevHeight <= 0) continue
-        if (prevTop + prevHeight <= 0 || prevTop >= el.clientHeight) continue
+        if (prevTop + prevHeight <= fold || prevTop >= el.clientHeight) continue
         if (!anchor || prevTop < anchor.prevTop) anchor = { node, prevTop, prevHeight, holdsBottom: false }
       }
     }
@@ -710,6 +726,10 @@ export function useRowMeasurement<T>(ctx: {
         if (prevCh > 0 && el.clientHeight > prevCh) continue
         if (composerExplainsViewportChange()) continue
         viewportResized = true
+        continue
+      }
+      if (leadingRef.current !== null && entry.target === leadingRef.current) {
+        leadingChromeResized = true
         continue
       }
       if (trailingRef.current !== null && entry.target === trailingRef.current) {
@@ -857,7 +877,12 @@ export function useRowMeasurement<T>(ctx: {
     //
     // Only a row that is no longer mounted stands this down (see the record's
     // doc for why the reader's own input cannot make the record stale).
-    if (anchor && genuineResize && elIndexRef.current.has(anchor.node)) {
+    //
+    // Leading chrome takes this same path, not a write of its own height
+    // delta: the residual is measured after layout, so it never adds to what
+    // Chromium's anchoring already applied. The compensation then writes it
+    // only for a released reader outside a slide hold (compensateAboveFold).
+    if (anchor && (genuineResize || leadingChromeResized) && elIndexRef.current.has(anchor.node)) {
       const nowTop = anchor.node.getBoundingClientRect().top - foldTop
       const wantedTop = anchor.prevTop - anchorOwnReprice
       aboveFoldReprice += nowTop - wantedTop
@@ -878,7 +903,7 @@ export function useRowMeasurement<T>(ctx: {
     // This fire classified the layout at the scroller's current width.
     recordWidthRef.current = el.clientWidth
     return { genuineResize, firstMount, viewportResized, tailRowResized, trailingChromeResized, streamingRowResized, aboveFoldReprice }
-  }, [elIndexRef, firedAnchorRef, itemsRef, measurementIndex, streamingIndexRef, graceIndexRef, trailingRef, lastScrollClientHRef, lastReaderScrollAtRef, lastHardInputAtRef, rowIdsOf])
+  }, [elIndexRef, firedAnchorRef, itemsRef, measurementIndex, streamingIndexRef, graceIndexRef, trailingRef, leadingRef, lastScrollClientHRef, lastReaderScrollAtRef, lastHardInputAtRef, rowIdsOf])
 
   // ---- measureRef: per-item ref callback (memoized per index) ----
   //
