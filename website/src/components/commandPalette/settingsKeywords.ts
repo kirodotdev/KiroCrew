@@ -247,6 +247,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'chat.title-lines-on-session-cards': ['title wrap', 'two line titles', 'session card title lines'],
   'chat.title-only-session-cards': ['title only', 'one line session cards', 'hide session preview', 'hide agent row', 'denser session list'],
   'chat.tool-calls-start-expanded': ['expand tool calls', 'tool call details', 'collapse tool calls'],
+  'chat.top-down-chat-newest-first': ['newest first', 'newest message at the top', 'composer on top', 'message box at the top', 'reverse chat order', 'top down layout', 'neck strain'],
   'chat.topic-tags': ['auto tags', 'topic labels', 'tag sessions by topic'],
   'chat.turn-time-limit-seconds': ['turn timeout', 'stops after 4 hours', 'long running turn', 'max turn duration', 'agent stopped after a while', 'time limit'],
   'chat.use-the-previous-chat-s-working-directory-for-new-chats': ['same folder as last chat', 'new chat in the same project', 'keep project for new chats', 'carry working directory', 'new chat opens in default workspace'],

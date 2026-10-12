@@ -1,12 +1,14 @@
-import { afterEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
 import { cleanup, fireEvent, render, screen, within } from '@testing-library/react'
 import { createRef } from 'react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
-import { ChatPaneAgentMenu, ChatPaneModelMenu } from './ChatPanePickerMenus'
+import { ChatPaneAgentMenu, ChatPaneModelMenu, ChatPaneProjectMenu } from './ChatPanePickerMenus'
 import type { useChatPanePickerActions, useChatPanePickerModels } from './useChatPanePickers'
 import { settingsPath } from './settingsPath'
 import { i18nT } from '../i18n/t'
+import { api } from '../api/client'
+import { renderWithProviders } from '../test/helpers'
 
 /* ── ChatPane's two portaled picker menus, driven through their own props: what
  *    each control in the agent and the model menu does with the picker state
@@ -32,7 +34,7 @@ function dropdown(items: { name: string }[]) {
   }
 }
 
-function setup(overrides: Partial<Record<string, unknown>> = {}) {
+function setup(overrides: Partial<Record<string, unknown>> = {}, openBelow = false) {
   const agentDD = dropdown([{ name: 'alpha', source: 'builtin' }, { name: 'beta', source: 'user' }] as never)
   const modelDD = dropdown([{ name: 'model-one' }, { name: 'model-two' }])
   const models = {
@@ -70,7 +72,7 @@ function setup(overrides: Partial<Record<string, unknown>> = {}) {
   // The session switches under the effort control write through react-query.
   render(
     <QueryClientProvider client={new QueryClient()}>
-      <ChatPaneAgentMenu paneSlot={undefined} models={models} actions={actions} navigate={navigate} />
+      <ChatPaneAgentMenu paneSlot={undefined} models={models} actions={actions} navigate={navigate} openBelow={openBelow} />
       <ChatPaneModelMenu slotKey="slot-1" paneSlot={undefined} models={models} actions={actions} navigate={navigate} />
     </QueryClientProvider>,
   )
@@ -106,6 +108,48 @@ describe('ChatPaneAgentMenu', () => {
     const { actions, agentMenu } = setup()
     fireEvent.keyDown(agentMenu, { key: 'ArrowDown' })
     expect(actions.onAgentListKeyDown).toHaveBeenCalledTimes(1)
+  })
+
+  it('scrolls the complete downward menu inside its cap, so the footer rows stay reachable', () => {
+    const bottom = window.innerHeight - 200
+    const { agentMenu } = setup({
+      agentBtnRect: { left: 12, top: bottom - 24, bottom } as DOMRect,
+    }, true)
+    const list = within(agentMenu).getByRole('listbox')
+
+    expect(agentMenu.style.top).toBe(`${bottom + 4}px`)
+    expect(agentMenu.style.bottom).toBe('')
+    expect(agentMenu.style.maxHeight).toBe(`${200 - 4 - 8}px`)
+    expect(agentMenu.className.split(/\s+/)).toContain('overflow-y-auto')
+    expect(list.className.split(/\s+/)).toContain('overflow-y-auto')
+    expect(list.style.minHeight).toBe('96px')
+    expect(agentMenu.contains(within(agentMenu).getByText(i18nT('components.agentDropdownList.manage_agents')))).toBe(true)
+  })
+
+  it('falls back above when a downward menu would have less than usable room', () => {
+    const bottom = window.innerHeight - 20
+    const { agentMenu } = setup({
+      agentBtnRect: { left: 12, top: bottom - 24, bottom } as DOMRect,
+    }, true)
+    const list = within(agentMenu).getByRole('listbox')
+
+    expect(agentMenu.style.top).toBe('')
+    expect(agentMenu.style.bottom).toBe('48px')
+    expect(agentMenu.style.maxHeight).toBe('')
+    expect(agentMenu.className.split(/\s+/)).toContain('overflow-y-auto')
+    expect(list.className.split(/\s+/)).toContain('overflow-y-auto')
+    expect(list.style.minHeight).toBe('96px')
+    expect(agentMenu.contains(within(agentMenu).getByText(i18nT('components.agentDropdownList.manage_agents')))).toBe(true)
+  })
+
+  it('keeps the main upward placement and list styles by default', () => {
+    const { agentMenu } = setup()
+    const list = within(agentMenu).getByRole('listbox')
+
+    expect(agentMenu.style.bottom).toBe(`${window.innerHeight - 400 + 4}px`)
+    expect(agentMenu.style.top).toBe('')
+    expect(agentMenu.style.maxHeight).toBe('')
+    expect(list.className).toBe('overflow-y-auto max-h-[280px]')
   })
 })
 
@@ -218,5 +262,38 @@ describe('ChatPaneModelMenu', () => {
         models={{ modelDD: closed, modelBtnRect: null } as unknown as Models} />,
     )
     expect(screen.queryByRole('dialog')).toBeNull()
+  })
+})
+
+describe('ChatPaneProjectMenu', () => {
+  // ProjectPicker picks its own side from the chip's rect: below while the chip
+  // is in the top half with 200px under it, above otherwise. The top-down dock
+  // puts the chip near the top of the pane, so the menu takes no `openBelow`.
+  it('opens below a chip in the top-down dock, and above a chip in the bottom dock', async () => {
+    const spies = [
+      vi.spyOn(api, 'browseDirs').mockResolvedValue({ path: '/home/u', parent: '/home', dirs: [] }),
+      vi.spyOn(api, 'recentProjects').mockResolvedValue({ dirs: ['/home/u/projA'] }),
+      vi.spyOn(api, 'favoriteProjects').mockResolvedValue({ dirs: [] }),
+    ]
+    onTestFinished(() => { for (const spy of spies) spy.mockRestore() })
+    const chip = (top: number) => ({ top, left: 500, right: 580, bottom: top + 24, width: 80, height: 24 } as DOMRect)
+    const menuFor = async (rect: DOMRect) => {
+      const models = { projectPickerOpen: true, setProjectPickerOpen: vi.fn(), projectBtnRect: rect } as unknown as Models
+      const view = renderWithProviders(
+        <ChatPaneProjectMenu paneSlot={undefined} models={models} actions={{ switchProject: vi.fn() } as unknown as Actions} />,
+      )
+      const list = await screen.findByRole('listbox', { name: i18nT('components.projectPicker.recent_projects') })
+      return { menu: list.closest('.fixed') as HTMLElement, view }
+    }
+
+    const topDown = await menuFor(chip(120))
+    expect(topDown.menu.style.top).toBe(`${120 + 24 + 4}px`)
+    expect(topDown.menu.style.bottom).toBe('')
+    topDown.view.unmount()
+
+    const bottomTop = window.innerHeight - 80
+    const bottom = await menuFor(chip(bottomTop))
+    expect(bottom.menu.style.bottom).toBe(`${window.innerHeight - bottomTop + 4}px`)
+    expect(bottom.menu.style.top).toBe('')
   })
 })
