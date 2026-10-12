@@ -281,3 +281,95 @@ describe('ChatPane quote card jump', () => {
     expect(screen.queryByTestId('chat-pane-quote-unavailable')).toBeNull()
   })
 })
+
+// Three turns, drawn [P3, R3, P2, R2, P1, R1] in the top-down layout. P3 quotes
+// R1, so a jump that read R1's chronological row index (1) would land R3.
+const threeTurns = (): ChatMessage[] => [
+  { role: 'user', content: 'first prompt', cls: '', ts: 't0', meta: { mid: 'm0' } },
+  { role: 'assistant', content: 'the quoted reply', cls: '', ts: 't1', meta: { mid: 'm1' } },
+  { role: 'user', content: 'second prompt', cls: '', ts: 't2', meta: { mid: 'm2' } },
+  { role: 'assistant', content: 'second reply', cls: '', ts: 't3', meta: { mid: 'm3' } },
+  { role: 'user', content: 'remind the team', cls: '', ts: 't4', meta: { mid: 'm4', quote: quote('t1', 'm1') } },
+  { role: 'assistant', content: 'third reply', cls: '', ts: 't5', meta: { mid: 'm5' } },
+]
+const TURN_TEXTS = ['first prompt', 'the quoted reply', 'second prompt', 'second reply', 'remind the team', 'third reply']
+
+// happy-dom has no layout, so a real ResizeObserver never delivers and the
+// dock's height (useComposerDockMetrics) stays 0. This one delivers on demand.
+class DeliveringResizeObserver {
+  static all: DeliveringResizeObserver[] = []
+  readonly targets = new Set<Element>()
+  constructor(readonly cb: ResizeObserverCallback) { DeliveringResizeObserver.all.push(this) }
+  observe(t: Element) { this.targets.add(t) }
+  unobserve(t: Element) { this.targets.delete(t) }
+  disconnect() { this.targets.clear() }
+}
+
+describe('ChatPane quote card jump, top-down and bottom layouts', () => {
+  const DOCK = 200
+  const ROW_H = 100
+  const TOP_PAD = DOCK + 16 // the dock strip plus DOCK_CLEARANCE_PX
+
+  beforeEach(() => {
+    const real = globalThis.ResizeObserver
+    DeliveringResizeObserver.all = []
+    globalThis.ResizeObserver = DeliveringResizeObserver as unknown as typeof ResizeObserver
+    onTestFinished(() => { globalThis.ResizeObserver = real })
+  })
+
+  /** Renders the three turns, delivers the dock's height, and lays the rows out
+   *  in DOM order from `firstTop`, 100 px each, the reader at `startTop`. */
+  async function renderTurns(topDown: boolean) {
+    localStorage.setItem('mc-chat-config', JSON.stringify({ topDownLayout: topDown }))
+    const { container } = await renderSettledPane(threeTurns())
+    flushFrames(16)
+    const dock = container.querySelector('[data-testid="composer-dock-root"]') as HTMLElement
+    Object.defineProperty(dock, 'offsetHeight', { configurable: true, get: () => DOCK })
+    act(() => { for (const o of DeliveringResizeObserver.all) if (o.targets.has(dock)) o.cb([], o as unknown as ResizeObserver) })
+    flushFrames(32)
+    const scroller = container.querySelector('.chat-container') as HTMLElement
+    setRect(scroller, 0, VIEW_H)
+    const rows = Array.from(scroller.querySelectorAll('[data-display-index]')) as HTMLElement[]
+    const firstTop = topDown ? TOP_PAD : 100
+    let scrollTop = topDown ? 0 : firstTop + rows.length * ROW_H - VIEW_H
+    Object.defineProperties(scroller, {
+      clientHeight: { configurable: true, get: () => VIEW_H },
+      scrollHeight: { configurable: true, get: () => 3000 },
+      scrollTop: { configurable: true, get: () => scrollTop, set: (v: number) => { scrollTop = v } },
+    })
+    rows.forEach((row, i) => {
+      Object.defineProperty(row, 'getBoundingClientRect', { configurable: true, value: () => rect(firstTop + i * ROW_H - scrollTop, ROW_H) })
+    })
+    const order = rows.map(row => TURN_TEXTS.find(text => within(row).queryByText(text)))
+    const r1 = rows[order.indexOf('the quoted reply')]
+    return { container, scroller, order, r1 }
+  }
+
+  it('top-down: lands R1 itself, clear of the top dock, and rings it', async () => {
+    const { container, scroller, order, r1 } = await renderTurns(true)
+    expect(order).toEqual(['remind the team', 'third reply', 'second prompt', 'second reply', 'first prompt', 'the quoted reply'])
+    expect(scroller.style.paddingTop).toBe(`${TOP_PAD}px`)
+
+    fireEvent.click(sentCard(container))
+    flushFrames(5000)
+
+    const landed = r1.getBoundingClientRect()
+    expect(landed.top).toBeGreaterThanOrEqual(TOP_PAD)
+    expect(landed.bottom).toBeLessThanOrEqual(VIEW_H)
+    expect(within(r1).getByText('the quoted reply').closest('.animate-msg-highlight')).not.toBeNull()
+  })
+
+  it('bottom layout: lands R1 in the band between the top chrome and the bottom dock, as main does', async () => {
+    const { container, scroller, order, r1 } = await renderTurns(false)
+    expect(order).toEqual(TURN_TEXTS)
+    expect(scroller.style.paddingBottom).toBe(`${DOCK + 16}px`)
+
+    fireEvent.click(sentCard(container))
+    flushFrames(5000)
+
+    const landed = r1.getBoundingClientRect()
+    expect(landed.top).toBeGreaterThanOrEqual(0)
+    expect(landed.bottom).toBeLessThanOrEqual(VIEW_H - DOCK)
+    expect(within(r1).getByText('the quoted reply').closest('.animate-msg-highlight')).not.toBeNull()
+  })
+})

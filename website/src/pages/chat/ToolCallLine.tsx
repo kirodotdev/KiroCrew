@@ -57,6 +57,7 @@ import { stripToolCallLead } from '../../lib/toolRowContract'
 import { ComputerUseSetupLink, computerUseSetupNeeded } from './ComputerUseSetupLink'
 import { CronForkHint } from './CronForkHint'
 import { registerModuleStateReset } from '../../lib/moduleStateReset'
+import { scrollElementToCenter } from '../../utils/searchScroll'
 
 // Lazy so the rarely-shown answers card stays out of the App chunk. A chunk
 // that fails to load shows one block in the card's place, with Try Again and
@@ -725,7 +726,7 @@ function ToolCallLineBody({ message, slot, onFileOpen, disclosure, disclosureKey
       applyExpanded(true)
       setPendingAutoExpand(false)
       setUserChoseOpen(true)
-      requestAnimationFrame(() => containerRef.current?.scrollIntoView({ behavior: 'smooth', block: 'center' }))
+      requestAnimationFrame(() => { if (containerRef.current) scrollElementToCenter(containerRef.current) })
       dispatch(clearFocusToolCallId())
     }
   }, [focused, dispatch, applyExpanded])

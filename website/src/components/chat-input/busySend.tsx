@@ -193,7 +193,9 @@ export function useComposerSend({ slotId, busyMode, isRunning, stopState, canSte
 
 /** The send slot while a turn runs or a stop is in progress. Stop escalates
  *  from a soft stop to a force kill; a draft offers steer or queue. */
-export function BusySendControls({ stop, stopWithTap, composerHasDraft, canSteer, onSteer, steerOnly, fireComposer, disabled, holdSend, holdSendReason, connected, effectiveBusyMode, setBusySendMode, onBusyModePicked, sendOnEnter, jevAutoAvailable, stopKey = null, terminalActive = false }: {
+export function BusySendControls({ stop, stopWithTap, composerHasDraft, canSteer, onSteer, steerOnly, fireComposer, disabled, holdSend, holdSendReason, connected, effectiveBusyMode, setBusySendMode, onBusyModePicked, sendOnEnter, jevAutoAvailable, stopKey = null, terminalActive = false, openBelow = false }: {
+  /** Forwarded to `BusySendButton.openBelow` (`ChatInputProps.openBelow`). */
+  openBelow?: boolean
   /** The stop control on screen (`composerSendSlot`); `none` draws the send side. */
   stop: StopControlKind
   stopWithTap: () => void
@@ -279,6 +281,7 @@ export function BusySendControls({ stop, stopWithTap, composerHasDraft, canSteer
           disabledReason={holdSend ? `${heldBusyAction} — ${holdSendReason}` : undefined}
           altChordAvailable={sendOnEnter === 'enter'}
           autoAvailable={jevAutoAvailable}
+          openBelow={openBelow}
         />
         )
       ) : (
@@ -309,6 +312,7 @@ export function BusySendControls({ stop, stopWithTap, composerHasDraft, canSteer
         disabled
         altChordAvailable={sendOnEnter === 'enter'}
         autoAvailable={jevAutoAvailable}
+        openBelow={openBelow}
       />
     )
   )

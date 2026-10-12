@@ -152,18 +152,21 @@ export function earlierAffordanceInView(
   bar: { top: number; bottom: number } | null,
   viewport: { top: number; bottom: number },
   leadPx: number = EARLIER_ADMISSION_LEAD_PX,
+  historyEdge: 'top' | 'bottom' = 'top',
 ): boolean {
   if (!bar) return false
   // Any overlap counts: a partially-revealed control is a control the reader can
   // see and press, and demanding full containment would refuse a bar clipped by
   // one pixel of the fade band.
   //
-  // The lead extends the acceptance region UPWARD only, so the page lands before
-  // the reader arrives rather than under their eyes (see the constant).
-  return bar.bottom > viewport.top - leadPx && bar.top < viewport.bottom
+  // The lead extends toward the history edge only, so the page lands before the
+  // reader arrives rather than under their eyes (see the constant).
+  return historyEdge === 'bottom'
+    ? bar.top < viewport.bottom + leadPx && bar.bottom > viewport.top
+    : bar.bottom > viewport.top - leadPx && bar.top < viewport.bottom
 }
 
-/** How far ABOVE the viewport the control still counts as reachable.
+/** How far TOWARD THE HISTORY EDGE the control still counts as reachable.
  *
  *  Without a lead, the rule authorizes a fetch only once the reader is at the very
  *  top edge — and then the prepend happens IN VIEW. That is a real regression even

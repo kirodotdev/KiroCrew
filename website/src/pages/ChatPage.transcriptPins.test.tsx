@@ -4,7 +4,7 @@
  * paging older history until the target lands — the notice each entry point owes
  * the reader when it cannot, and pin / unpin.
  */
-import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
 import { act, renderHook, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import type { ReactNode } from 'react'
@@ -43,6 +43,8 @@ import { prependQuote } from '../chat-core/composer/messageQuote'
 import type { DisplayItem } from './chat/types'
 import { useTranscriptPins } from './chat/page/transcriptPins'
 import { useChatPageTranscriptEarlyController } from './chat/useChatPageTranscriptController'
+import { stepTurn } from './chat/turnStep'
+import { orderTurnsNewestFirst } from './chat/orderTurnsNewestFirst'
 
 type Props = Parameters<typeof useTranscriptPins>[0]
 
@@ -499,6 +501,109 @@ describe('turn navigation', () => {
     result.current.navigateToTurn(0)
     expect(p.navToDisplayIndex).toHaveBeenLastCalledWith(0, { behavior: 'smooth', align: 'start', offset: -24 })
     expect(result.current.messageToDisplayIdx.get(1)).toBe(1)
+  })
+
+  it('top-down layout: a landed turn clears the composer dock over the top edge', () => {
+    const p = props({ topDown: true, pinnedJumpChrome: () => 236 })
+    const { result } = renderHook(() => useTranscriptPins(p), { wrapper: withQueryClient() })
+    result.current.navigateToTurn(1)
+    expect(p.navToDisplayIndex).toHaveBeenLastCalledWith(1, { behavior: 'smooth', align: 'start', offset: -236 })
+  })
+
+  it('top-down layout: Alt+arrow steps the turns in screen order and numbers them from the oldest', () => {
+    // Twelve prompts drawn newest first: display row 0 is the newest message.
+    const messages = Array.from({ length: 12 }, (_, i) => msg('user', `t${i + 1}`, `m${i + 1}`))
+    const screenRows = rows(messages).reverse()
+    const scroller = document.createElement('div')
+    scroller.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 0, width: 0, height: 600, x: 0, y: 0, toJSON: () => ({}) })
+    screenRows.forEach((_, displayIdx) => {
+      const row = document.createElement('div')
+      row.setAttribute('data-display-index', String(displayIdx))
+      // Row 1 sits on the reading line (the scroller's top edge).
+      const top = (displayIdx - 1) * 100
+      row.getBoundingClientRect = () => ({ top, bottom: top + 100, left: 0, right: 0, width: 0, height: 100, x: 0, y: top, toJSON: () => ({}) })
+      scroller.append(row)
+    })
+    document.body.append(scroller)
+    onTestFinished(() => { scroller.remove() })
+    const p = props({
+      topDown: true, messages, messagesRef: { current: messages }, scrollerRef: { current: scroller },
+      renderedDisplayItems: screenRows, renderedTranscript: { messages, displayItems: screenRows },
+    })
+    const { result } = renderHook(() => useTranscriptPins(p), { wrapper: withQueryClient() })
+    expect(result.current.screenNavSections.map(s => s.displayIdx)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11])
+    act(() => { stepTurn(-1) })
+    expect(p.scrollToPinnedPrompt).toHaveBeenLastCalledWith(0)
+    expect(result.current.turnStepAnnouncement).toBe('Turn 12 of 12: user t12')
+    act(() => { stepTurn(1) })
+    expect(p.scrollToPinnedPrompt).toHaveBeenLastCalledWith(1)
+    expect(result.current.turnStepAnnouncement).toBe('Turn 11 of 12: user t11')
+  })
+
+  /** Props for `messages` drawn in the top-down order (`orderTurnsNewestFirst`),
+   *  over 100px rows with row `onLine` on the reading line (the scroller's top edge). */
+  function topDownTranscript(messages: ChatMessage[], onLine: number): Props {
+    const screenRows = orderTurnsNewestFirst(rows(messages)).rows
+    const scroller = document.createElement('div')
+    scroller.getBoundingClientRect = () => ({ top: 0, bottom: 600, left: 0, right: 0, width: 0, height: 600, x: 0, y: 0, toJSON: () => ({}) })
+    screenRows.forEach((_, displayIdx) => {
+      const row = document.createElement('div')
+      row.setAttribute('data-display-index', String(displayIdx))
+      const top = (displayIdx - onLine) * 100
+      row.getBoundingClientRect = () => ({ top, bottom: top + 100, left: 0, right: 0, width: 0, height: 100, x: 0, y: top, toJSON: () => ({}) })
+      scroller.append(row)
+    })
+    document.body.append(scroller)
+    onTestFinished(() => { scroller.remove() })
+    return props({
+      topDown: true, messages, messagesRef: { current: messages }, scrollerRef: { current: scroller },
+      renderedDisplayItems: screenRows, renderedTranscript: { messages, displayItems: screenRows },
+    })
+  }
+  const screenTurns = (sections: Array<{ displayIdx: number; label: string }>) => sections.map(s => [s.displayIdx, s.label])
+
+  it('top-down layout: a steer inside the running turn keeps screen order, is numbered by age, and is an Alt+↑ stop', () => {
+    const steer = { ...msg('user', 'steer'), meta: { mid: 'ms', steer: true } } as ChatMessage
+    const messages = [msg('user', 'u0', 'm0'), msg('assistant', 'a0'), msg('user', 'u1', 'm1'), msg('assistant', 'a1'), steer, msg('assistant', 'live')]
+    // Screen rows u1, a1, steer, live, u0, a0. The live reply (row 3) is on the reading line.
+    const p = topDownTranscript(messages, 3)
+    const { result } = renderHook(() => useTranscriptPins(p), { wrapper: withQueryClient() })
+    expect(screenTurns(result.current.screenNavSections)).toEqual([[0, 'user u1'], [2, 'user steer'], [4, 'user u0']])
+    act(() => { stepTurn(-1) })
+    expect(p.scrollToPinnedPrompt).toHaveBeenLastCalledWith(2)
+    expect(result.current.turnStepAnnouncement).toBe('Turn 3 of 3: user steer')
+    act(() => { stepTurn(-1) })
+    expect(p.scrollToPinnedPrompt).toHaveBeenLastCalledWith(0)
+    expect(result.current.turnStepAnnouncement).toBe('Turn 2 of 3: user u1')
+    act(() => { stepTurn(1) })
+    expect(p.scrollToPinnedPrompt).toHaveBeenLastCalledWith(2)
+    act(() => { stepTurn(1) })
+    expect(p.scrollToPinnedPrompt).toHaveBeenLastCalledWith(4)
+    expect(result.current.turnStepAnnouncement).toBe('Turn 1 of 3: user u0')
+  })
+
+  it('top-down layout: a parked send (queuedEntryId) stays after its prompt in screen order, numbered after it', () => {
+    const parked = { ...msg('user', 'parked'), meta: { mid: 'mq', queuedEntryId: 'q1' } } as ChatMessage
+    const messages = [msg('user', 'u0', 'm0'), msg('assistant', 'a0'), msg('user', 'u1', 'm1'), msg('assistant', 'a1'), parked]
+    // Screen rows u1, a1, parked, u0, a0. The oldest prompt (row 3) is on the reading line.
+    const p = topDownTranscript(messages, 3)
+    const { result } = renderHook(() => useTranscriptPins(p), { wrapper: withQueryClient() })
+    expect(screenTurns(result.current.screenNavSections)).toEqual([[0, 'user u1'], [2, 'user parked'], [3, 'user u0']])
+    act(() => { stepTurn(-1) })
+    expect(p.scrollToPinnedPrompt).toHaveBeenLastCalledWith(2)
+    expect(result.current.turnStepAnnouncement).toBe('Turn 3 of 3: user parked')
+    act(() => { stepTurn(-1) })
+    expect(p.scrollToPinnedPrompt).toHaveBeenLastCalledWith(0)
+    expect(result.current.turnStepAnnouncement).toBe('Turn 2 of 3: user u1')
+  })
+
+  it('bottom layout: the turn list stays the chronological list, a steer included', () => {
+    const steer = { ...msg('user', 'steer'), meta: { mid: 'ms', steer: true } } as ChatMessage
+    const messages = [msg('user', 'u0', 'm0'), msg('assistant', 'a0'), msg('user', 'u1', 'm1'), steer]
+    const p = props({ messages, messagesRef: { current: messages } })
+    const { result } = renderHook(() => useTranscriptPins(p), { wrapper: withQueryClient() })
+    expect(result.current.screenNavSections).toBe(result.current.chatNav.sections)
+    expect(screenTurns(result.current.screenNavSections)).toEqual([[0, 'user u0'], [2, 'user u1'], [3, 'user steer']])
   })
 })
 

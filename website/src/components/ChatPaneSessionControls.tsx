@@ -23,6 +23,8 @@ export function useChatPaneSessionControls(
   paneSlot: ChatSlot | undefined,
   enabled: boolean,
   agents: readonly { name: string; display_name?: string; selection_kind?: string }[],
+  /** The pane's composer sits at the top (top-down layout), so the popover opens below its chip. */
+  openBelow = false,
 ) {
   const queryClient = useQueryClient()
   const activeSlot = enabled ? slotKey : null
@@ -58,6 +60,7 @@ export function useChatPaneSessionControls(
         openSessionControl={openSessionControl}
         activeSlot={activeSlot}
         anchorRect={sessionControlRect}
+        openBelow={openBelow}
         onClose={() => {
           setOpenSessionControl(null)
           refreshSessionControlStatuses()

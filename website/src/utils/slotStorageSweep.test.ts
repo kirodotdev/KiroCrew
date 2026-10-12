@@ -2,7 +2,8 @@
  *  on the next complete list, and nothing a partial, held or pre-snapshot list
  *  omits is touched. */
 import { beforeEach, describe, expect, it } from 'vitest'
-import { createSlotStorageSweep, type SlotStorageSweepInput } from './slotStorageSweep'
+import { createSlotStorageSweep, keepsSlotScoped, type SlotStorageSweepInput } from './slotStorageSweep'
+import { gcOrphanedStorage } from './storageGc'
 
 const HEIGHTS = 'vc_heights_'
 const PANEL_TABS = 'mc-panel-tabs:'
@@ -119,5 +120,26 @@ describe('createSlotStorageSweep', () => {
     sweep(frame(['chat-a']))
     sweep(frame([], { snapshotSeenBefore: false }))
     expect(has('chat-a')).toBe(true)
+  })
+})
+
+describe('keepsSlotScoped at boot', () => {
+  beforeEach(() => {
+    localStorage.clear()
+  })
+
+  it('keeps hosted and colon-keyed anchors of live slots and drops the dead ones', () => {
+    const liveIds = new Set(['chat-1-1', 'slack:T1'])
+    const kept = [
+      'vc_anchor3_pane:chat-1-1',
+      'vc_anchor3_pane:chat-1-1:topdown',
+      'vc_anchor3_side:chat-1-1',
+      'vc_anchor3_pane:slack:T1:topdown',
+    ]
+    const dropped = ['vc_anchor3_pane:chat-9-9:topdown', 'vc_anchor3_chat-9-9']
+    for (const key of [...kept, ...dropped]) localStorage.setItem(key, '{}')
+    expect(gcOrphanedStorage(liveIds, keepsSlotScoped(slot => liveIds.has(slot)))).toBe(2)
+    for (const key of kept) expect(localStorage.getItem(key)).not.toBeNull()
+    for (const key of dropped) expect(localStorage.getItem(key)).toBeNull()
   })
 })

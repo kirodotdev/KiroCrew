@@ -3,6 +3,7 @@ import { OverlayPortal } from '../overlayRoot'
 import { Crop, FileText, PenLine, Plus } from 'lucide-react'
 import { useAnchorRemeasure } from '../../hooks/useAnchorRemeasure'
 import { useScrollEdgesY } from '../../hooks/useScrollEdges'
+import { anchoredPopupBox } from '../../lib/pickerMenu'
 import { usePressActivation } from '../../hooks/usePressActivation'
 import { isScreenSnipSupported } from '../../hooks/useScreenSnip'
 import { i18nT } from '../../i18n/t'
@@ -173,7 +174,10 @@ export function isUploadFileChord(e: React.KeyboardEvent, ime: { isComposing: (e
 export const PLUS_MENU_MORE_BELOW_MASK =
   '[mask-image:linear-gradient(to_bottom,black_calc(100%-48px),color-mix(in_srgb,black_35%,transparent))] [-webkit-mask-image:linear-gradient(to_bottom,black_calc(100%-48px),color-mix(in_srgb,black_35%,transparent))]'
 
-export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker, isMac, touchInput, onScreenshot, collapseMenuRow, typedCommandMenus, onFileSelect, optimizeRow = null, appActionRows = null, stashMenuRows }: {
+export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker, isMac, touchInput, onScreenshot, collapseMenuRow, typedCommandMenus, onFileSelect, optimizeRow = null, appActionRows = null, stashMenuRows, openBelow = false }: {
+  /** Open below the "+" button instead of above it, capped to the room below
+   *  (`ChatInputProps.openBelow`). */
+  openBelow?: boolean
   /** App composer actions (`composerActions.tsx`), a group of their own after
    *  the host's shortcuts so an app's row never sits among the host's. */
   appActionRows?: ReactNode
@@ -230,7 +234,14 @@ export function AttachMenu({ plus, onUploadFiles, uploading = false, openPicker,
             <div
               ref={plusMenuRef}
               className="fixed w-[260px] flex flex-col rounded-xl bg-bg-elevated border border-border shadow-xl overflow-hidden animate-slide-up z-[60]"
-              style={{ left: Math.max(8, Math.min(plusRect.left, window.innerWidth - 260 - 8)), bottom: window.innerHeight - plusRect.top + 8, maxHeight: Math.max(0, plusRect.top - 16) }}
+              // Above, as by default: capped to the room above the button. Below
+              // (`openBelow`): 8px under the button and capped to the room left
+              // under it, less an 8px margin, so no row ends off screen.
+              style={(() => {
+                const left = Math.max(8, Math.min(plusRect.left, window.innerWidth - 260 - 8))
+                const box = anchoredPopupBox(plusRect, openBelow, 8)
+                return 'maxHeight' in box ? { left, ...box } : { left, ...box, maxHeight: Math.max(0, plusRect.top - 16) }
+              })()}
             >
               {/* The fade sits on this inner scroller, not on the box above: a
                   mask clips everything outside the masked element, so on the

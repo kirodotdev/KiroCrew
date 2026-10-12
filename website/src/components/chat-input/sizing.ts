@@ -225,10 +225,15 @@ function applyHeight(
 
 /** Drag-to-resize: the persisted preference, the pointer drag on the resize
  *  handle and its double-click reset, and the wrapper height they drive. */
-export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessionsCount }: {
+export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessionsCount, ignoreManualHeight = false }: {
   wrapperRef: React.RefObject<HTMLDivElement>
   pendingFilesCount: number
   pendingSessionsCount: number
+  /** True in the top-down dock: it renders no drag handle, because the drag
+   *  maths grow the box upward from a bottom anchor, so a stored height is
+   *  disregarded the way touch disregards it. Nothing here deletes it; the
+   *  send-clear reset in ChatInput removes it on a send, as in every layout. */
+  ignoreManualHeight?: boolean
 }) {
   /** The persisted drag-to-resize preference. Read `manualHeight` below instead —
    *  this is the raw stored value and is not what the composer renders at. */
@@ -256,7 +261,7 @@ export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessions
    * follows automatically.
    */
   const isTouch = useIsTouchDevice()
-  const manualHeight = isTouch ? null : manualHeightPref
+  const manualHeight = isTouch || ignoreManualHeight ? null : manualHeightPref
 
   // Drag-to-resize refs — resize wrapper div via direct DOM writes, commit on mouseup.
   // Resizing the wrapper (not the textarea) avoids layout thrashing: the textarea
