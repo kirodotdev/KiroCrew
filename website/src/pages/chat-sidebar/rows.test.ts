@@ -12,9 +12,10 @@ import vm from 'node:vm'
 import { describe, it, expect, vi } from 'vitest'
 import { i18nT } from '../../i18n/t'
 import {
-  buildSidebarRows, chipLabel, guideStepOnRowControl, sameRowView,
+  buildFolderLabels, buildSidebarRows, chipLabel, guideStepOnRowControl, sameRowView,
   type ConductorRowView, type RowPlacement, type RowScene, type RowShell, type SidebarRowInputs, type SidebarRows,
 } from './rows'
+import type { ChatFolder } from '../../types'
 import type { SessionFilterKey, Slot } from './types'
 import { rowStatusOf, type RowStatus } from './rowStatus'
 import type { GuideStepPlan } from '../../guide/guideActions'
@@ -88,7 +89,7 @@ function status(over: Partial<RowStatus> = {}): RowStatus {
 
 function scene(over: Partial<Omit<RowScene, 'local'>> & { local?: Partial<RowScene['local']> } = {}): RowScene {
   return {
-    crewWindow: null, shell: SHELL, drag: null,
+    crewWindow: null, shell: SHELL, folderLabels: null, drag: null,
     ...over,
     local: {
       recentRank: new Map(), subagentCounts: {}, subagentApprovalCounts: {}, poppedOut: new Set(), digits: null,
@@ -1361,6 +1362,63 @@ describe('row views compare by value', () => {
     const pinnedRows = buildSidebarRows(inputs([local('p'), b], { local: { pinnedRank: new Map([['p', 3]]) } }))
     expect(pinnedRows.views(scene()).view(local('p'), { ...AT, rowAnimEnabled: false }))
       .toMatchObject({ pinnedOrderIndex: 3, rowAnimEnabled: false })
+  })
+})
+
+describe('the folder a flat-view row names', () => {
+  const folder = (id: string, name: string, over: Partial<ChatFolder> = {}): ChatFolder => ({ id, name, order: 0, ...over })
+
+  it('labels each folder with its own name and its root-first path', () => {
+    const labels = buildFolderLabels([
+      folder('w', 'Work'), folder('o', 'Ops', { parent_id: 'w', color: '#f00', icon: '🚀' }),
+    ])
+    expect(labels.w).toEqual({ name: 'Work', path: 'Work', color: undefined, icon: undefined })
+    expect(labels.o).toEqual({ name: 'Ops', path: 'Work › Ops', color: '#f00', icon: '🚀' })
+  })
+
+  it('paths an orphan or a cycle member as the search lane does, by its own name', () => {
+    const labels = buildFolderLabels([
+      folder('x', 'Orphan', { parent_id: 'gone' }),
+      folder('a', 'A', { parent_id: 'b' }), folder('b', 'B', { parent_id: 'a' }),
+    ])
+    expect(labels.x.path).toBe('Orphan')
+    expect(labels.a.path).toBe('A')
+    expect(labels.b.path).toBe('B')
+  })
+
+  it('finds no label for an id that names an Object property', () => {
+    const labels = buildFolderLabels([folder('real', 'Real')])
+    expect(labels['constructor']).toBeUndefined()
+    expect(labels['__proto__']).toBeUndefined()
+  })
+
+  it('reads a folder whose stored name is not text as an empty name', () => {
+    const labels = buildFolderLabels([folder('n', 42 as unknown as string)])
+    expect(labels.n).toEqual({ name: '', path: '', color: undefined, icon: undefined })
+  })
+
+  const filed = local('f')
+  const loose = local('l')
+  const twin = peer('f')
+  const rows = buildSidebarRows(inputs([filed, loose, twin], { local: { folderOf: { f: 'F1' } } }))
+  const labels = buildFolderLabels([folder('F1', 'Projects')])
+
+  it('names the folder only while the flat view hands the scene its labels', () => {
+    expect(rows.views(scene({ folderLabels: labels })).view(filed, AT).folder).toBe(labels.F1)
+    expect(rows.views(scene()).view(filed, AT).folder).toBeNull()
+  })
+
+  it('names nothing for an unfiled row, or for a peer row whose key matches a filed local one', () => {
+    const views = rows.views(scene({ folderLabels: labels }))
+    expect(views.view(loose, AT).folder).toBeNull()
+    expect(views.view(twin, AT).folder).toBeNull()
+  })
+
+  it('is a different row once the flat view turns on, and the same row while the labels hold', () => {
+    const tree = rows.views(scene()).view(filed, AT)
+    const flat = rows.views(scene({ folderLabels: labels })).view(filed, AT)
+    expect(sameRowView(tree, flat)).toBe(false)
+    expect(sameRowView(flat, rows.views(scene({ folderLabels: labels })).view(filed, AT))).toBe(true)
   })
 })
 

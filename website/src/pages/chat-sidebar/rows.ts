@@ -19,7 +19,7 @@
  *  effect keyed on `filteredSlots` or a memo keyed on `laneOrder` re-runs only when that
  *  output can have changed. The result object, its `lanes` container, `staleSplit` and
  *  `views` are fresh per build: read their members, never key on them. */
-import type { ChatTag } from '../../types'
+import type { ChatFolder, ChatTag } from '../../types'
 import type { GuideStepPlan } from '../../guide/guideActions'
 import type { PaletteBoost } from '../../utils/sessionColors'
 import { isChatPageSurface } from '../../utils/channelOrigin'
@@ -33,6 +33,7 @@ import { sameCrewView, type CodeChannelCrewView } from './codeChannelCrew'
 import type { AgentInfo, FilterDimension, RevealBlockingFilter, SessionFilterKey, SidebarSourceLink, Slot } from './types'
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { includesFolded } from '../../utils/fuzzyMatch'
+import { folderNameText, orderFoldersWithPaths } from '../../utils/folderTree'
 
 /** What the chip prints. The serializer decides it; this only covers its absence,
  * which means a bundle newer than the gateway it is talking to.
@@ -206,6 +207,29 @@ export interface RowPlacement {
   crew?: CodeChannelCrewView
 }
 
+/** What a flat-view row says about the folder its session is filed in. The flat view
+ *  drops the folder headers, so without this a row no longer says where it lives. */
+export interface FolderLabel {
+  name: string
+  /** The folder's full path from `orderFoldersWithPaths`, the same one the search
+   *  lane prints, for the hover title. Equals `name` for a top-level folder. */
+  path: string
+  color?: string
+  icon?: string
+}
+
+/** One label per folder id. Each object is built once per `folders` value, so a row
+ *  compares its label by reference. */
+export function buildFolderLabels(folders: readonly ChatFolder[]): Record<string, FolderLabel> {
+  // No prototype: a hand-edited id such as `constructor` must look up as absent.
+  const labels: Record<string, FolderLabel> = Object.create(null)
+  for (const o of orderFoldersWithPaths(folders)) {
+    const name = folderNameText(o.folder)
+    labels[o.folder.id] = { name, path: typeof o.path === 'string' ? o.path : name, color: o.folder.color, icon: o.folder.icon }
+  }
+  return labels
+}
+
 /** The shell values every row shows the same way. The shell builds it once per change
  *  of any member, and a view holds it by reference, so a change here re-renders every
  *  row and nothing else does. */
@@ -260,6 +284,9 @@ export interface RowScene {
   // The open session, the crew-parent mark, Split View, a failed open and unread
   // reach rows through the row-status store (./rowStatus).
   shell: RowShell
+  /** Folder id -> its label, set only while the flat view is on (list or board); null
+   *  in the folder tree, where the folder header already says it. */
+  folderLabels: Readonly<Record<string, FolderLabel>> | null
   /** Local state that only some rows carry, every member keyed by LOCAL slot key. */
   local: {
     recentRank: ReadonlyMap<string, number>
@@ -342,6 +369,9 @@ export interface SessionRowView {
    *  thread, admitted to the conductor lane as a creator anchor) opens here instead
    *  of switching to it; null for every other row. */
   opensElsewhere: string | null
+  /** The folder a LOCAL row is filed in, while the flat view is on; null otherwise and
+   *  for every peer row (a peer's folder ids are not this sidebar's). */
+  folder: FolderLabel | null
   shell: RowShell
 }
 
@@ -973,6 +1003,7 @@ interface ViewModel {
   drawnIndex: ReadonlyMap<string, number>
   /** The read open chat "Unread, then newest" still draws in the unread part. */
   heldUnread: ReadonlySet<string>
+  folderOf: SidebarRows['folderOf']
 }
 
 const NO_KEYS: ReadonlySet<string> = new Set()
@@ -1114,7 +1145,7 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
     isRunning,
     isLifted,
     staleSplit: makeStaleSplit(listNarrowed, sortKey, clock),
-    views: makeViews({ pinned, pinnedRank, isRunning, searchRanks, drawnIndex, heldUnread: heldUnreadKeys(sortKey, unreadFirst, unread, local.unreadOpenKey ?? null) }),
+    views: makeViews({ pinned, pinnedRank, isRunning, searchRanks, drawnIndex, heldUnread: heldUnreadKeys(sortKey, unreadFirst, unread, local.unreadOpenKey ?? null), folderOf }),
   }
   memosOf.set(result, {
     folderOf: folderOfMemo, isPinned: isPinnedMemo, isRunning: isRunningMemo, isLifted: isLiftedMemo,
@@ -1174,6 +1205,7 @@ function rowView(slot: Slot, placement: RowPlacement, scene: RowScene, model: Vi
     drawnOrderIndex: local === null || !scene.drag ? -1 : (model.drawnIndex.get(local) ?? -1),
     pinnedReorderEnabled: !model.searchRanks && local !== null,
     opensElsewhere: opensElsewhereOf(slot),
+    folder: local !== null && scene.folderLabels ? (scene.folderLabels[model.folderOf(slot) ?? ''] ?? null) : null,
     shell: scene.shell,
   }
 }
@@ -1196,7 +1228,7 @@ const VIEW_FIELDS: Record<keyof SessionRowView, true> = {
   crewWindowCovers: true, isOut: true, isPinned: true, isRunning: true, heldUnread: true, recent: true,
   subagentCount: true, subagentApprovalCount: true, digitBadge: true, isRenaming: true, renamingHere: true,
   renameValue: true, revealFlash: true, pinnedOrderIndex: true, drawnOrderIndex: true, pinnedReorderEnabled: true,
-  opensElsewhere: true, shell: true,
+  opensElsewhere: true, folder: true, shell: true,
 }
 const VIEW_KEYS = Object.keys(VIEW_FIELDS) as (keyof SessionRowView)[]
 

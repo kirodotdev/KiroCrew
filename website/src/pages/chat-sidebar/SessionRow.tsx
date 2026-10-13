@@ -75,6 +75,7 @@ import { CodeChannelCrewLine, CodeChannelRowMarks } from './CodeChannelCrewRow'
 import { CrewRootSummaryLine } from './CrewRootSummaryLine'
 import { COMPACT_WIDE_ACTION_CLS, CompactCrewMarks, CompactMarkView, CompactSessionStateMarks, CompactTitleRow, compactAttentionMark } from './compactTitleMarks'
 import { ExecutorCrewChip } from './ExecutorCrewChip'
+import { RowFolderLabel, shownRowFolder } from './RowFolderLabel'
 
 /** A row's slot-scoped live facts, read in ONE subscription. Flat, so the
  *  caller's shallowEqual compares each fact by identity: the workflow entry
@@ -596,6 +597,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
       .map(tid => tagById[tid])
       .filter((t): t is ChatTag => !!t)
       .sort((a, b) => (a.order ?? 0) - (b.order ?? 0))
+    const shownFolder = cardLines.folder ? shownRowFolder(view.folder, resolvedSlotTags) : null
     // Sub-agents held at the spawn gate. Excluded from the running/queued
     // arithmetic below: "4 agents running" while 2 of them are blocked on your
     // click is both wrong and the reason the owed approval went unnoticed.
@@ -1623,7 +1625,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               {/* A code-channel row's agent name gives way first, so the Slack
                 *  mark and the time keep their room; other rows keep `shrink-0`. */}
               {memberTitle === null && !crewRoot && cardLines.agent && (
-                <span key={agentName || 'empty'} title={agentDisplay || undefined} data-testid="session-row-agent" className={`truncate ${s.code_channel ? CODE_CHANNEL_AGENT_FIT : 'shrink-0'} ${resolvedSlotTags.length > 0 || agentDiverged ? 'max-w-[50%]' : ''}`}>{agentDisplay || '\u00A0'}</span>
+                <span key={agentName || 'empty'} title={agentDisplay || undefined} data-testid="session-row-agent" className={`truncate ${s.code_channel ? CODE_CHANNEL_AGENT_FIT : 'shrink-0'} ${resolvedSlotTags.length > 0 || agentDiverged || shownFolder ? 'max-w-[50%]' : ''}`}>{agentDisplay || '\u00A0'}</span>
               )}
               {/* Shared Crew creator: inline after the agent name, never a new line. */}
               <SessionCreatorByline attribution={s.attribution} participants={s.participants} participantsDropped={s.participants_dropped} />
@@ -1733,6 +1735,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   {i18nT('pages.chatSidebar.answered_by', { agent: effectiveAgent })}
                 </span>
               )}
+              {shownFolder && <RowFolderLabel folder={shownFolder} rowIdentity={rowIdentity} />}
               {resolvedSlotTags.length > 0 && (
                 // Every tag, each as `· <name>` tinted with the tag's own colour
                 // and NO border — plain text sitting as context beside the agent
@@ -1800,13 +1803,9 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                *  margins would split the free space and strand the timestamp
                *  mid-row.
                *
-               *  No folder chip here. The meta line already names the session's
-               *  REPO, which is the more precise of the two facts — a folder is a
-               *  grouping the user chose, a repo is where the work actually is —
-               *  and in practice the two names coincide often enough that showing
-               *  both read as a stutter. Folder membership is carried by the tree
-               *  itself in folder view; in flat view the row's own context menu
-               *  still names it, and a search names it beside the time. */}
+               *  No folder chip here. In folder view the tree carries membership;
+               *  in the flat lanes the folder is named on the agent line
+               *  (`RowFolderLabel`), and a search names it beside the time. */}
               {slotActivityTs(s) || isPinned || s.muted || s.process === 'released' || conductorMeta ? (
                 <RowTrailingMeta slot={s}>
                   {/* FIRST in the group, so it sits immediately left of the timestamp
