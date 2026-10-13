@@ -18642,6 +18642,8 @@
         "side_panel_swipe_hint": "Masaüstünde, bir sohbetin veya Botlar sayfasının üzerinde izleme dörtgeninde iki parmakla yana kaydırmak yan paneli açar ve kapatır. Bunu durdurmak için kapatın; panel düğmesi ve klavye kısayolu çalışmaya devam eder. Bu ayar telefonda geçerli değildir.",
         "sidebar_click_opens_tab": "Oturumları kendi sekmelerinde aç",
         "sidebar_click_opens_tab_desc": "Kenar çubuğundan açtığınız bir oturum veya yeni bir sohbet, etkin sekmenin oturumunun yerini almak yerine kendi sekmesinde açılır.",
+        "session_row_tab_active": "Cmd/Ctrl+tıklamada oturum sekmelerine geç",
+        "session_row_tab_active_desc": "Bir oturuma {{mod}}+tıklama, oturumu etkin sekme olarak açar; orta tıklama ise arka planda açar.",
         "simplified_tool_call_names": "Basitleştirilmiş araç çağrısı adları",
         "single_line": "Tek satır",
         "smooth": "Akıcı",
