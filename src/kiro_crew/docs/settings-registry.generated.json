@@ -1610,6 +1610,13 @@
       "guidable": true
     },
     {
+      "id": "chat.switch-to-session-tabs-on-cmd-ctrl-click",
+      "label": "Switch to Session Tabs on Cmd/Ctrl-Click",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=chat.switch-to-session-tabs-on-cmd-ctrl-click",
+      "guidable": true
+    },
+    {
       "id": "chat.tail-only-fork",
       "label": "Tail-only Fork",
       "tab": "chat",
