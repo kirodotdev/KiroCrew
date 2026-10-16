@@ -118,6 +118,9 @@ class ResponsiveTurn:
     # from its ``started`` status to its terminal (``_on_compaction_status``). A
     # cancel then aborts the summary. ``is_compacting`` holds only Crew's own.
     harness_compacting: bool = False
+    # The slot's turn generation when a person last sent a message here, so a loop's
+    # declared person-wait can tell that its own turn was already answered.
+    human_input_generation: int | None = None
 
     def cancel_grace(self) -> None:
         """Drop a timer still waiting; a claimed cancel finishes under its own bound."""
@@ -579,11 +582,12 @@ def notify_user_input(
     try:
         from kiro_crew.autonudge import get_instance
 
+        human = _person_is_back(request, person=person, card_origin=card_origin)
+        if human:
+            turn_state(slot).human_input_generation = getattr(slot, "_turn_generation", None)
         autonudge = get_instance()
         if autonudge is not None:
-            autonudge.notify_user_input(
-                slot.key, human=_person_is_back(request, person=person, card_origin=card_origin)
-            )
+            autonudge.notify_user_input(slot.key, human=human)
     except Exception:
         logger.warning("autonudge.notify_user_input failed", exc_info=True)
 
