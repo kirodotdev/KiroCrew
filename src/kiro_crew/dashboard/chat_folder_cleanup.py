@@ -97,6 +97,7 @@ _KEEP_FIELDS = (
     "default_destination_crew",
     "default_prompt",
     "chat_expiry_hours",
+    "default_crew",
     "steering_dirs",
     "tags",
     "color",
