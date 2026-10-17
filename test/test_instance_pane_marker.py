@@ -90,6 +90,21 @@ def test_a_relayed_pane_cannot_clear_a_folder_field_with_an_empty_value() -> Non
     assert refused_folder_fields(SimpleNamespace(headers={}), cleared, update=True) == []
 
 
+def test_a_relayed_pane_cannot_pin_a_folder_to_a_crew() -> None:
+    from kiro_crew.dashboard.instance_pane_marker import refused_folder_fields
+
+    relayed = SimpleNamespace(headers={PANE_RELAY_MARKER: "1"})
+    # The relay forwards the owner's session, so the owner-only default_crew gate
+    # alone would accept it: the relay refusal is what keeps a pane holder from
+    # sending the owner's next folder chat to another machine.
+    pinned = {"name": "x", "default_crew": "peer-1"}
+    assert refused_folder_fields(relayed, pinned, update=False) == ["default_crew"]
+    assert refused_folder_fields(relayed, pinned, update=True) == ["default_crew"]
+    assert refused_folder_fields(relayed, {"default_crew": ""}, update=True) == ["default_crew"]
+    assert refused_folder_fields(relayed, {"default_crew": ""}, update=False) == []
+    assert refused_folder_fields(SimpleNamespace(headers={}), pinned, update=True) == []
+
+
 @pytest.mark.asyncio
 async def test_a_relayed_update_cannot_clear_a_folder_expiry(tmp_path, monkeypatch) -> None:
     from aiohttp.test_utils import TestClient, TestServer

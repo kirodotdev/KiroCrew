@@ -46,13 +46,14 @@ def refuses_standing_approval(request: Any, action: Any) -> bool:
 
 
 #: Chat-folder fields that administer what the remote runs (a chat's project or
-#: steering roots, its default agent, crew and prompt, the expiry that deletes
+#: steering roots, its default agent, crews and prompt, the expiry that deletes
 #: its chats). A relayed pane may organize folders but not set these.
 RELAYED_FOLDER_FIELDS_REFUSED = frozenset(
     {
         "project_dir",
         "steering_dirs",
         "default_agent",
+        "default_crew",
         "default_destination_crew",
         "default_prompt",
         "chat_expiry_hours",

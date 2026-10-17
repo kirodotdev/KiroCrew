@@ -25,7 +25,14 @@ def refuse_principal_default_crew(
     operation: str,
     folder_id: str,
 ) -> web.Response | None:
-    """Only the dashboard OWNER may pin a folder to a crew; refuse everyone else.
+    """Only the dashboard owner's own session may pin a folder to a crew; refuse
+    everyone else.
+
+    "Owner" here is what :func:`is_owner_dashboard_request` admits: the machine
+    owner, or a Shared Crew teammate on the owner's dashboard. That is the same
+    predicate the peer control plane uses before it creates a crew session
+    (``handlers_instances_gate``), so a pin grants nobody a crew session they
+    could not start directly.
 
     The field decides which machine runs the folder's future chats, with that
     machine's agents, files and credentials, and a turn that already ran there
@@ -33,13 +40,15 @@ def refuse_principal_default_crew(
     admitted crew member that may edit its own folders must not be able to send
     the owner's next New chat in it to another machine. Nor may an allow-listed
     NON-owner person: the peer control plane refuses them a crew session
-    directly (``handlers_instances_gate``), and a pin they wrote would have the
-    owner's own New chat create one for them. So a NON-EMPTY ``default_crew``
-    (already cleaned) is accepted only from a request ``is_owner_dashboard_request``
-    admits that carries no app/member principal and not the internal credential
-    every MCP tool call carries; everything else is refused at both write sites
-    and audited as denied. Clearing to ``""`` stays allowed: it only returns the
-    folder to Local, and the folder's ownership checks still decide who may.
+    directly, and a pin they wrote would have the owner's own New chat create
+    one for them. So a NON-EMPTY ``default_crew`` (already cleaned) is accepted
+    only from a request ``is_owner_dashboard_request`` admits that carries no
+    app/member principal and not the internal credential every MCP tool call
+    carries; everything else is refused at both write sites and audited as
+    denied. A relayed pane, which forwards the owner's session, is refused
+    earlier, by ``instance_pane_marker.refused_folder_fields``. Clearing to
+    ``""`` stays allowed here: it only returns the folder to Local, and the
+    folder's ownership checks still decide who may.
     """
     if not default_crew:
         return None

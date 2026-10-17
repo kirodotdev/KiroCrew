@@ -1,5 +1,5 @@
 import { useState, useEffect, useMemo, useRef, useCallback } from 'react'
-import { Zap, FolderOpen, ChevronRight, Check, Plus, Send, X, Loader2, MessageSquareText, Timer } from 'lucide-react'
+import { Zap, FolderOpen, ChevronRight, Check, Plus, Send, X, Loader2, MessageSquareText, Timer, Server } from 'lucide-react'
 import Modal from './Modal'
 import ErrorNotice from './ErrorNotice'
 import { Input, Btn } from './ui'
@@ -19,7 +19,7 @@ import { i18nT } from '../i18n/t'
 import { RadioChipGroup, radioChip } from './RadioChipGroup'
 
 /** The folder fields this modal owns. */
-export type FolderConfigField = 'name' | 'color' | 'icon' | 'projectDir' | 'defaultAgent' | 'defaultDestinationCrew' | 'defaultPrompt' | 'chatExpiryHours' | 'tags' | 'steeringDirs'
+export type FolderConfigField = 'name' | 'color' | 'icon' | 'projectDir' | 'defaultAgent' | 'defaultDestinationCrew' | 'defaultCrew' | 'defaultPrompt' | 'chatExpiryHours' | 'tags' | 'steeringDirs'
 
 export interface FolderConfigDraft {
   name: string
@@ -44,6 +44,8 @@ export interface FolderConfigDraft {
   /** The Chat expiry time field as typed, in whole hours; '' = not set (the
    *  nearest ancestor's value, else the global idle setting). */
   chatExpiryHours: string
+  /** Instance id of the registered crew new chats start on; '' = Local. */
+  defaultCrew: string
   /** Tag ids the folder carries; copied onto new chats filed into it. */
   tags: string[]
   /** Extra steering directories loaded for every chat in this folder's subtree
@@ -77,6 +79,15 @@ interface Props {
   loadProjectAgents?: (projectDir: string) => Promise<FolderAgentRow[]>
   /** Global default agent, shown as what an empty agent choice falls back to. */
   globalDefaultAgent?: string
+  /** The registered crews and whether each is connected. Passed ONLY while the
+   *  Remote crew sessions preview is on: absent hides the Default crew picker,
+   *  and a folder's stored crew then rides every save untouched. */
+  crewChoices?: { id: string; name: string; online: boolean }[]
+  /** False while the crew list is pending or failed to load. `crewChoices` is
+   *  then empty without meaning anything, so a pinned crew is shown by its id
+   *  and never called "not registered" (as `routeFolderCrew` treats an
+   *  unloaded list as unknown). Defaults to true. */
+  crewChoicesLoaded?: boolean
   /** The tag vocabulary, powering the folder-tag picker. Empty/absent hides the
    *  picker entirely — a folder can only carry tags that already exist. */
   availableTags?: ChatTag[]
@@ -124,7 +135,7 @@ function ancestorChain(folders: ChatFolder[], id: string | undefined): ChatFolde
   return out
 }
 
-const EMPTY: FolderConfigDraft = { name: '', color: '', icon: '', regenerateIcon: false, projectDir: '', defaultAgent: '', defaultDestinationCrew: '', defaultPrompt: '', chatExpiryHours: '', tags: [], steeringDirs: [], touched: [] }
+const EMPTY: FolderConfigDraft = { name: '', color: '', icon: '', regenerateIcon: false, projectDir: '', defaultAgent: '', defaultDestinationCrew: '', defaultCrew: '', defaultPrompt: '', chatExpiryHours: '', tags: [], steeringDirs: [], touched: [] }
 
 /** The most hours a folder's Chat expiry time takes (the server's
  *  `MAX_FOLDER_CHAT_EXPIRY_HOURS`: 3650 days). */
@@ -168,7 +179,7 @@ function sameDirs(a: string[], b: string[]): boolean {
  * spatial cue the inline input got for free from its own indentation.
  */
 export default function FolderConfigModal({
-  open, onClose, mode, parentId, folder, folders, installedAgents, loadProjectAgents, globalDefaultAgent, availableTags, availableTagsFailed, onRetryTags, onSubmit, destinationCrews, globalDestinationCrew,
+  open, onClose, mode, parentId, folder, folders, installedAgents, loadProjectAgents, globalDefaultAgent, crewChoices, crewChoicesLoaded = true, availableTags, availableTagsFailed, onRetryTags, onSubmit, destinationCrews, globalDestinationCrew,
   destinationCrewsFailed, onRetryDestinationCrews, onPreviewIcon,
 }: Props) {
   const [draft, setDraft] = useState<FolderConfigDraft>(EMPTY)
@@ -254,6 +265,7 @@ export default function FolderConfigModal({
         defaultDestinationCrew: f.default_destination_crew ?? '',
         defaultPrompt: f.default_prompt ?? '',
         chatExpiryHours: f.chat_expiry_hours ? String(f.chat_expiry_hours) : '',
+        defaultCrew: f.default_crew ?? '',
         tags: Array.isArray(f.tags) ? (known ? f.tags.filter(t => vocab.has(t)) : [...f.tags]) : [],
         steeringDirs: Array.isArray(f.steering_dirs) ? [...f.steering_dirs] : [],
         touched: [],
@@ -406,6 +418,31 @@ export default function FolderConfigModal({
         : []),
       ...crews.map(c => ({ value: c.id, label: c.name })),
     ]
+  // Default crew: Local first ('' is the real default, not an inherit row), then
+  // a pinned crew that is no longer registered so it round-trips like the
+  // orphan agent above, then every registered crew with its online state.
+  // Only a LOADED list can say a pin is gone: while it is pending or failed the
+  // pin is listed by its bare id, with no registered or online claim either way.
+  const pinnedCrew = draft.defaultCrew && crewChoices && !crewChoices.some(c => c.id === draft.defaultCrew)
+    ? draft.defaultCrew
+    : ''
+  const orphanCrew = crewChoicesLoaded ? pinnedCrew : ''
+  const unverifiedCrew = crewChoicesLoaded ? '' : pinnedCrew
+  const selectedCrew = crewChoices?.find(c => c.id === draft.defaultCrew)
+  const crewOptions: SearchableSelectOption[] = [
+    { value: '', label: i18nT('components.folderConfigModal.crew_local') },
+    ...(orphanCrew
+      ? [{ value: orphanCrew, label: i18nT('components.folderConfigModal.crew_not_registered', { id: orphanCrew }) }]
+      : []),
+    ...(unverifiedCrew ? [{ value: unverifiedCrew, label: unverifiedCrew }] : []),
+    ...(crewChoices ?? []).map(c => ({
+      value: c.id,
+      label: i18nT(c.online ? 'components.folderConfigModal.crew_online' : 'components.folderConfigModal.crew_offline', { name: c.name }),
+    })),
+  ]
+  // The state the person should know before saving: a pinned crew that is not
+  // connected right now makes every New chat in this folder stop and ask.
+  const crewNotReady = !!draft.defaultCrew && (orphanCrew !== '' || (selectedCrew !== undefined && !selectedCrew.online))
 
   const submit = useCallback(async () => {
     if (!canSubmit || saving) return
@@ -431,6 +468,7 @@ export default function FolderConfigModal({
     if (draft.defaultDestinationCrew !== seeded.defaultDestinationCrew) edited.push('defaultDestinationCrew')
     if (draft.defaultPrompt !== seeded.defaultPrompt) edited.push('defaultPrompt')
     if (draft.chatExpiryHours !== seeded.chatExpiryHours) edited.push('chatExpiryHours')
+    if (draft.defaultCrew !== seeded.defaultCrew) edited.push('defaultCrew')
     if (tagsEdited) edited.push('tags')
     if (!sameDirs(draft.steeringDirs, seeded.steeringDirs)) edited.push('steeringDirs')
     setSaving(true); setSaveErr(''); setIconErr(false)
@@ -487,6 +525,7 @@ export default function FolderConfigModal({
   if (draft.defaultDestinationCrew !== seed.defaultDestinationCrew) touched.push('defaultDestinationCrew')
   if (draft.defaultPrompt !== seed.defaultPrompt) touched.push('defaultPrompt')
   if (draft.chatExpiryHours !== seed.chatExpiryHours) touched.push('chatExpiryHours')
+  if (draft.defaultCrew !== seed.defaultCrew) touched.push('defaultCrew')
   if (!sameTags(draft.tags, seed.tags)) touched.push('tags')
   if (!sameDirs(draft.steeringDirs, seed.steeringDirs)) touched.push('steeringDirs')
   const isDirty = touched.length > 0
@@ -887,7 +926,12 @@ export default function FolderConfigModal({
                 {i18nT('components.folderConfigModal.agent_not_installed_notice')}
               </span>
             ) : (
-              <span className="text-[11px] text-muted-strong">{i18nT('components.folderConfigModal.default_agent_hint')}</span>
+              // With a default crew set, the folder's agent applies only to
+              // chats started on Local: a crew applies its own default agent,
+              // because this machine's agent names its own roster.
+              <span className="text-[11px] text-muted-strong" data-testid="folder-config-agent-hint">
+                {i18nT(crewChoices && draft.defaultCrew ? 'components.folderConfigModal.default_agent_hint_with_crew' : 'components.folderConfigModal.default_agent_hint')}
+              </span>
             )}
             {rosterFailed && (
               <span className="flex items-center gap-1.5 flex-wrap">
@@ -946,6 +990,34 @@ export default function FolderConfigModal({
             />
             <span id="folder-config-chat-expiry-hint" className={`text-[11px] ${expiryInvalid ? 'text-danger' : 'text-muted-strong'}`}>{i18nT('components.folderConfigModal.chat_expiry_hint')}</span>
           </div>
+
+          {/* Default crew: only while the Remote crew sessions preview is on
+           *  (`crewChoices` is withheld otherwise). Same SearchableSelect and
+           *  aria-label-as-heading contract as the agent picker above. */}
+          {crewChoices && (
+            <div className="flex flex-col gap-1.5">
+              <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-muted">
+                <Server size={12} className="shrink-0" /> {i18nT('components.folderConfigModal.default_crew')}
+              </span>
+              <SearchableSelect
+                aria-label={i18nT('components.folderConfigModal.default_crew')}
+                aria-describedby="folder-config-crew-hint"
+                options={crewOptions}
+                searchPlaceholder={i18nT('components.agentSelector.type_to_filter')}
+                value={draft.defaultCrew}
+                onChange={v => setDraft(d => ({ ...d, defaultCrew: v }))}
+              />
+              <span
+                id="folder-config-crew-hint"
+                data-testid="folder-config-crew-hint"
+                className={crewNotReady ? 'text-[11px] text-warn' : 'text-[11px] text-muted-strong'}
+              >
+                {i18nT(orphanCrew
+                  ? 'components.folderConfigModal.default_crew_not_registered_notice'
+                  : crewNotReady ? 'components.folderConfigModal.default_crew_offline_notice' : 'components.folderConfigModal.default_crew_hint')}
+              </span>
+            </div>
+          )}
           {(destinationOptions || destinationCrewsFailed) && (
             <div className="flex flex-col gap-1.5">
               <span className="flex items-center gap-1.5 text-[11.5px] font-semibold text-muted">
