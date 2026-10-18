@@ -16651,6 +16651,8 @@
         "default_session_folder_deleted": "削除されたフォルダー",
         "default_session_folder_save_failed": "既定のフォルダーを保存できませんでした。もう一度お試しください。",
         "default_session_folder_load_failed": "サイドバーのフォルダーを読み込めなかったため、ここには表示されていません。",
+        "session_card_message_preview": "セッションカードのメッセージプレビュー",
+        "session_card_message_preview_desc": "各セッションのタイトルの下に最後のメッセージを表示します。未読マークとアクティビティの状態は引き続き表示されます。",
         "session_favorites": "お気に入りのセッション",
         "session_favorites_hint": "チャットを開始する方法を保存したもので、セッションの作成メニューの「お気に入りで新しいチャット」に表示されます。それぞれ独自のエージェントまたは Bot、モデル、推論レベル、メモリーモードで開始します。",
         "session_favorites_empty": "お気に入りはまだありません。ここで追加するか、セッションのメニューで「お気に入りとして保存」を使ってください。",

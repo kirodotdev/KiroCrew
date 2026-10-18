@@ -18444,6 +18444,8 @@
         "default_session_folder_deleted": "Silinmiş klasör",
         "default_session_folder_desc_tip": "Klasör seçmeden bir sohbet başlattığınızda yeni sohbetin yerleştirildiği kenar çubuğu klasörü. Sohbetleri kenar çubuğunda gruplar; diskteki bir klasör değildir. Sohbet, “Klasörde yeni sohbet” seçeneğinde olduğu gibi klasöre bağlı projeyi ve ajanı kullanır.",
         "default_session_folder_load_failed": "Kenar çubuğu klasörleriniz yüklenemedi, bu nedenle burada listelenmiyor.",
+        "session_card_message_preview": "Oturum kartlarında mesaj önizlemeleri",
+        "session_card_message_preview_desc": "Her oturum başlığının altında son mesajı göster. Okunmamış göstergeleri ve etkinlik durumu görünür kalır.",
         "session_favorites": "Favori oturumlar",
         "session_favorites_hint": "Sohbet başlatmanın kayıtlı yolları; Oturumlar oluşturma menüsünde Favoriyle yeni sohbet altında listelenir. Her biri kendi ajanı veya Bot'u, modeli, akıl yürütme eforu ve bellek moduyla başlar.",
         "session_favorites_empty": "Henüz favori yok. Buradan ekleyin veya bir oturumun menüsündeki Favori olarak kaydet seçeneğini kullanın.",
