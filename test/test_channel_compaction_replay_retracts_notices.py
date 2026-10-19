@@ -43,6 +43,8 @@ from test_feishu_renderer import FakeClient as FeishuClient
 from test_feishu_renderer import _renderer as feishu_renderer
 from test_imessage_renderer import FakeClient as IMessageClient
 from test_imessage_renderer import _renderer as imessage_renderer
+from test_signal_renderer import FakeClient as SignalClient
+from test_signal_renderer import _renderer as signal_renderer
 from test_teams_renderer import _FakeClient as TeamsClient
 from test_teams_renderer import _renderer as teams_renderer
 from test_webex_renderer import FakeClient as WebexClient
@@ -112,6 +114,15 @@ class _IMessage:
 
     def screen(self) -> list[str]:
         return list(self.client.sent)
+
+
+class _Signal:
+    def __init__(self, tmp_path: Path) -> None:
+        self.client = SignalClient()
+        self.renderer = signal_renderer(self.client)
+
+    def screen(self) -> list[str]:
+        return [text for _recipient, text in self.client.sent]
 
 
 class _WhatsApp:
@@ -229,6 +240,7 @@ class _Weixin:
 
 _SURFACES = [
     pytest.param(_IMessage, id="buffered-imessage"),
+    pytest.param(_Signal, id="buffered-signal"),
     pytest.param(_Weixin, id="buffered-weixin"),
     pytest.param(_Feishu, id="buffered-feishu"),
     pytest.param(_Teams, id="buffered-teams"),

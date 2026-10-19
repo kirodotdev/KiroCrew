@@ -231,8 +231,13 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``config.integration_sections``, which the config facade imports with the other
 #: sections; the module count rose by that one file and nothing new loads. The other
 #: servers had room.
+#: Raised by 2 for ``mcp-core`` (527 to 529): config reads ``signal.account`` and
+#: ``signal.allowed_numbers`` with the Signal channel's own identity coercion, from the
+#: dependency-free leaf ``kiro_crew.signal_cli.identifiers`` (``re`` only), so that leaf
+#: and its package ``__init__`` load with the config facade; none of the channel's
+#: runtime does. The other servers had room.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 527,
+    "mcp-core": 529,
     "mcp-cron": 387,
     "mcp-guide": 381,
     "mcp-mate": 385,

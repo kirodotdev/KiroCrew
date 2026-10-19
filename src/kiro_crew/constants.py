@@ -1743,7 +1743,7 @@ SLACK_NAMESPACE = "slack"
 #: are surfaced by their own owners, not by the channel-session reconciler.
 #:
 #: NOTE: ``_CHANNEL_KEY_PREFIXES`` in ``autonudge_service/model.py`` is a SEPARATE
-#: hand-kept copy holding the same 11 namespaces. It answers a different question
+#: hand-kept copy holding the same 12 namespaces. It answers a different question
 #: (does this key SHAPE belong to a channel rather than a dashboard slot), which is
 #: why it lists namespaces nothing can be delivered to.
 #: ``test_channel_key_prefixes_mirror_the_shipped_namespaces`` pins the two equal.
@@ -1765,6 +1765,7 @@ CHANNEL_SESSION_NAMESPACES: tuple[str, ...] = (
     "teams",
     "weixin",
     "imessage",
+    "signal",
     "feishu",
     "unified",
 )
@@ -1851,11 +1852,10 @@ CHANNEL_SEND_NAMESPACES: tuple[str, ...] = tuple(
 #: its ``allowlist`` branch), and ``resolve_configured_target`` accepts the learned
 #: set too. So private agent output would reach an arbitrary peer, not the operator.
 #:
-#: The other seven transports draw ``configured_targets()`` from configured state
-#: alone; ``test_no_owner_dm_channel_advertises_learned_identities`` is the ratchet
-#: that keeps this subtraction honest rather than hand-kept, so a transport that
-#: starts mixing learned identities in fails the gate instead of silently becoming
-#: an owner-DM target.
+#: The other eight transports draw ``configured_targets()`` from configured state alone;
+#: ``test_no_owner_dm_channel_advertises_learned_identities`` is the ratchet that keeps
+#: this subtraction honest rather than hand-kept, so a transport that starts mixing
+#: learned identities in fails the gate instead of silently becoming an owner-DM target.
 #:
 #: This is a per-channel CAPABILITY gap, not drift: the exclusion is derived from
 #: the send roster and carries its reason, the way ``slack`` and ``unified`` do. A

@@ -96,6 +96,13 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'channels.messages-database-path-imessage': ['chat.db', 'imessage database', 'messages db path'],
   'channels.send-replies-over-imessage': ['sms or imessage', 'reply by sms', 'imessage or sms'],
 
+  // Channels: Signal
+  'channels.account-number-signal': ['signal phone number', 'signal account', 'agent signal number', 'signal-cli account'],
+  'channels.allowed-numbers-signal': ['signal allowlist', 'who can message on signal', 'signal contacts'],
+  'channels.enable-signal-channel-signal': ['turn on signal', 'connect signal', 'set up signal', 'signal bot'],
+  'channels.file-sessions-in-a-folder-signal': ['signal chats folder', 'put signal sessions in a folder', 'group signal chats'],
+  'channels.folder-name-signal': ['signal folder name', 'name of the signal folder', 'rename signal folder'],
+
   // Channels: Teams
   'channels.allowed-users-email-or-aad-object-id-teams': ['teams allowlist', 'who can message on teams', 'azure ad object id', 'microsoft teams users'],
   'channels.app-client-id-teams': ['teams app id', 'azure app id', 'microsoft app id', 'teams bot client id'],

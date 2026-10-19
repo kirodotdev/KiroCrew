@@ -459,4 +459,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # teammate, never another dashboard session).
     ("GET", "/api/notifications/dnd"): RouteAccess("notifications.dnd.read", UNSTABLE),
     ("PUT", "/api/notifications/dnd"): RouteAccess("notifications.dnd.change", UNSTABLE),
+    # The Signal channel's settings (dashboard/handlers/signal_settings.py): the read
+    # is open like every channel config read; the write is local-machine only, the
+    # gate every channel config API uses, and audited as ``signal.config.update``.
+    ("GET", "/api/signal/config"): RouteAccess("signal.config.read", UNSTABLE),
+    ("PUT", "/api/signal/config"): RouteAccess("signal.config.update", UNSTABLE),
 }
