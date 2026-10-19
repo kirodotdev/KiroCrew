@@ -1079,6 +1079,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and only the credential family that lent the link (mobile_link_status.py).
     # Reads whether that link has been opened; mints and writes nothing.
     ("POST", "/api/auth/mobile-link/status"): RouteAccess("mobile_link.status", UNSTABLE),
+    # The Signal channel's settings (dashboard/handlers/signal_settings.py): the read
+    # answers the owner or a teammate, as every channel config read; the write is the
+    # owner's and local-machine only, the gates every channel config API uses, and is
+    # audited as ``signal.config.update``.
+    ("GET", "/api/signal/config"): RouteAccess("signal.config.read", UNSTABLE),
+    ("PUT", "/api/signal/config"): RouteAccess("signal.config.update", UNSTABLE),
 }
 
 
