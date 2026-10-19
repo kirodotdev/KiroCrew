@@ -106,6 +106,7 @@ def test_a_security_or_channel_key_is_never_edited_here(path: str) -> None:
         ("agent.sandbox", {"tab": "developer", "sub": "config"}),
         ("slack.show_thinking", {"tab": "channels", "sub": "slack"}),
         ("slack.command", {"tab": "channels", "sub": "slack"}),
+        ("signal.allowed_numbers", {"tab": "channels", "sub": "signal"}),
         ("memory.embedding_dim", {"tab": "memory", "params": {"focus": "settings"}}),
         ("memory.embed_model_path", {"tab": "memory", "params": {"focus": "settings"}}),
         ("stt.transcribe_region", {"tab": "voice", "highlight": "voice.aws-region-transcribe"}),

@@ -239,6 +239,7 @@ def test_the_owner_still_passes_and_other_sessions_still_do_not() -> None:
         ("POST", "/api/auth/mobile-link"),
         ("POST", "/api/relay-viewer/token"),
         ("PUT", "/api/slack/config"),
+        ("PUT", "/api/signal/config"),
         ("POST", "/api/telegram/config"),
         ("POST", "/api/channels/whatsapp/qr/start"),
         ("POST", "/api/instances/i1/connect"),

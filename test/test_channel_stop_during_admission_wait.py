@@ -12,7 +12,7 @@ channel enters it, and the Stop each channel sends:
   for ``/stop`` (``stop_running_turn``, which Discord and Teams share).
 * ``ChannelTurns`` (Discord, Teams, Webex, iMessage): ``channel_fair_admission``
   with the Stop made through ``note_user_stop``, as Webex and iMessage do.
-* WhatsApp: ``channel_fair_admission`` and the real ``_handle_stop``.
+* WhatsApp and Signal: ``channel_fair_admission`` and the real ``_handle_stop``.
 * Slack: ``run_slack_message`` with the Stop ``!stop`` makes, naming the
   thread itself or the session the thread is linked to.
 
@@ -56,6 +56,7 @@ from kiro_crew.shared_crew.admission import Liveness, OperationState, ReasonCode
 from kiro_crew.shared_crew.containment import ContainmentReport, SliceManager
 from kiro_crew.shared_crew.contracts import EnforcementLevel, Principal
 from kiro_crew.shared_crew.work_store import WorkStore
+from kiro_crew.signal_cli.transport_dispatch import SignalDispatcher
 from kiro_crew.slack.events_queue import _entry_owner as _slack_owner
 from kiro_crew.taskq import lanes
 from kiro_crew.taskq.store import TaskStore
@@ -281,6 +282,38 @@ def _whatsapp(scope: str = _WA_DM, *, operator: bool = True) -> _Channel:
     return replace(channel, stop=lambda: d._handle_stop(scope))
 
 
+#: A Signal sender (a number reserved for drama by Ofcom).
+_SIGNAL_HANDLE = "+447700900001"
+
+
+def _signal() -> _Channel:
+    """A Signal message and the sender's ``/stop`` through the real ``_handle_stop``.
+
+    ``stop_turn`` finds no session, so nothing is running.
+    """
+    d = object.__new__(SignalDispatcher)
+
+    async def _stop_turn(key: str, **kwargs: Any) -> str:
+        return "idle"
+
+    async def _notify(handle: str, text: str) -> bool:
+        return True
+
+    d.sessions = SimpleNamespace(
+        stop_turn=_stop_turn, note_stop=lambda key: False, is_busy=lambda key: False
+    )
+    d._conv = SimpleNamespace(current_gen=lambda handle: 0)
+    d.cfg = SimpleNamespace(messaging=SimpleNamespace(dm_scope=DM_SCOPE_PER_CHANNEL_PEER))
+    d.agent = "main"
+    d._notify = _notify  # type: ignore[method-assign]
+    channel = _channel_turns(
+        "signal",
+        key=d._session_key(_SIGNAL_HANDLE),
+        owner=owner_token("signal", (_SIGNAL_HANDLE,)),
+    )
+    return replace(channel, stop=lambda: d._handle_stop(_SIGNAL_HANDLE))
+
+
 def _slack(linked: str = "") -> _Channel:
     ran: list[str] = []
     posts: list[str] = []
@@ -322,6 +355,7 @@ _CHANNELS: dict[str, Callable[[], _Channel]] = {
     "telegram": _telegram,
     "channel-turns": _channel_turns,
     "whatsapp": _whatsapp,
+    "signal": _signal,
     "slack": _slack,
     "slack-linked-thread": lambda: _slack(linked="dashboard:linked"),
 }

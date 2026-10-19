@@ -32,7 +32,7 @@ from typing import Any
 # a conversation started OUTSIDE the dashboard can carry, excluding the non-channel
 # namespaces (``dashboard:``, ``cron:``, ``hook:``, ``subagent:``, ``channel:``).
 # ``autonudge._CHANNEL_KEY_PREFIXES`` is a SEPARATE hand-kept copy, not a narrower
-# one -- both hold the same 11 namespaces today. It answers a different question
+# one -- both hold the same 12 namespaces today. It answers a different question
 # (does this key SHAPE belong to a channel rather than a dashboard slot), so do not
 # assume the two have diverged, and do not assume they are kept in step either.
 from kiro_crew.constants import CHANNEL_SESSION_NAMESPACES, SLACK_NAMESPACE
