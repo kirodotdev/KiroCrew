@@ -120,6 +120,7 @@ _CHANNELS = (
     "discord",
     "feishu",
     "imessage",
+    "signal",
     "teams",
     "webex",
     "wecom",
