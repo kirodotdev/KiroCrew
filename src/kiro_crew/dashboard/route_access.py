@@ -290,6 +290,8 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner dashboard only (dashboard/handlers/title_prompt.py); built-in prompt text,
     # reads no conversation and writes nothing.
     ("GET", "/api/chat/title-prompt"): RouteAccess("chat.title_prompt.read", UNSTABLE),
+    ("POST", "/api/chat/generate-titles"): RouteAccess("chat.titles.generate", UNSTABLE),
+    ("GET", "/api/chat/generate-titles"): RouteAccess("chat.titles.generate_status.read", UNSTABLE),
     # Internal callers only (server_internal_paths); 403 for a session a Slack shared
     # user drives (dashboard/shared_turn.py). Reads and writes nothing.
     ("POST", "/api/sessions/history-access"): RouteAccess(
