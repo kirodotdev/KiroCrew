@@ -559,5 +559,6 @@
   "pages.overview.memoryGraphTab.build_title",
   "memoryPage.copy_to_title",
   "memoryPage.copy_failed_rows",
-  "memoryPage.copy_unchecked_rows"
+  "memoryPage.copy_unchecked_rows",
+  "pages.chatSidebar.bulk_titles_started"
 ]
