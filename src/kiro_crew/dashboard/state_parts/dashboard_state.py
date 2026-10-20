@@ -938,6 +938,7 @@ class DashboardState:
         # Chats the boot's resume after restart took from the records and has not
         # handed to a resume run yet; a restart or stop records them as cut.
         self._boot_resume_held: list[str] = []
+        self._bulk_title_run: Any = None
         self._dynamic_cards: Any = None
         # Gateway replacement is process-wide, not an ordinary repeatable
         # background mutation.  The task latch coalesces duplicate /api/restart

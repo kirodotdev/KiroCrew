@@ -49,6 +49,35 @@ if TYPE_CHECKING:
     )
 
 
+async def _model_manual_title(
+    state: DashboardState, slot: _ChatSlot, *, memory_gate: bool = True
+) -> str:
+    # Name the WHOLE session: the opening message, the latest compaction
+    # summary and the newest conversation rows, tool rows dropped first
+    # (``_session_title_window``). The window is never longer than the
+    # prompt builder's head slice, so that slice keeps all of it.
+    convo = _conversation_rows(slot.messages)
+    marker = FORK_TITLE_MARKER if slot.title.startswith(FORK_TITLE_MARKER) else ""
+    base_title = slot.title.removeprefix(marker)
+    # Same label as the automatic paths: the key the title already leads
+    # with, else the opening message's.
+    key = await _ticket_key_if_enabled(_current_ticket_key(base_title, convo))
+    # The model sees the name it replaces, as the refresh does: without the
+    # fork marker and the ticket key, which go back on unchanged below.
+    current = _split_ticket_prefix(base_title)[1] if key else base_title
+    if current == NEW_SESSION_TITLE:
+        current = ""
+    title = await _generate_title_via_kiro(
+        state,
+        _session_title_window(convo),
+        session_key=effective_session_key(slot),
+        memory_gate=memory_gate,
+        current_title=current,
+    )
+    title = _with_ticket_prefix(title, key)
+    return f"{marker}{title}" if title else ""
+
+
 async def generate_manual_title(state: DashboardState, slot: _ChatSlot) -> str:
     """The title "Regenerate title" would give *slot* now, or ``""`` for none.
 
@@ -65,30 +94,9 @@ async def generate_manual_title(state: DashboardState, slot: _ChatSlot) -> str:
     # name, and the ticket key is read from the name behind it.
     marker = FORK_TITLE_MARKER if slot.title.startswith(FORK_TITLE_MARKER) else ""
     try:
-        # Name the WHOLE session: the opening message, the latest compaction
-        # summary and the newest conversation rows, tool rows dropped first
-        # (``_session_title_window``). The window is never longer than the
-        # prompt builder's head slice, so that slice keeps all of it.
-        convo = _conversation_rows(slot.messages)
-        base_title = slot.title.removeprefix(marker)
-        # Same label as the automatic paths: the key the title already leads
-        # with, else the opening message's.
-        key = await _ticket_key_if_enabled(_current_ticket_key(base_title, convo))
-        # The model sees the name it replaces, as the refresh does: without the
-        # fork marker and the ticket key, which go back on unchanged below.
-        current = _split_ticket_prefix(base_title)[1] if key else base_title
-        if current == NEW_SESSION_TITLE:
-            current = ""
         # Ungated: a person is waiting, and a memory refusal would replace the
         # current title with the heuristic fallback below.
-        title = await _generate_title_via_kiro(
-            state,
-            _session_title_window(convo),
-            session_key=effective_session_key(slot),
-            memory_gate=False,
-            current_title=current,
-        )
-        title = _with_ticket_prefix(title, key)
+        return await _model_manual_title(state, slot, memory_gate=False)
     except Exception:
         logger.debug("Title generation failed for slot %s", slot.key, exc_info=True)
         title = _fallback_title_from_messages(slot.messages, slack=is_slack_slot(slot))
