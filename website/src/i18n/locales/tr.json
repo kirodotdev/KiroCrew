@@ -18539,6 +18539,8 @@
         "new_chat_crew_mode_hint": "Conductor mode, her görevi kendi sohbetinde çalıştırır ve Pano'ya rapor verir. İlk mesajdan önce kapatabilirsiniz. Gizli, Geçici veya başka ajan sohbetleri için kullanılamaz.",
         "new_chat_previous_project": "Yeni sohbetlerde önceki sohbetin çalışma dizinini kullan",
         "new_chat_previous_project_hint": "Yeni, en son açtığınız sohbetin çalışma dizininde açılır; Yeni oturum klasörleri açıkken de böyledir. Bot içeren sohbetleri ve bir ajanın, uygulamanın, zamanlamanın veya kanalın başlattığı sohbetleri atlar. Seçtiğiniz klasör bir projeye bağlıysa projesini korur.",
+        "new_chat_tab_active": "Yeni sohbet sekmelerine geç",
+        "new_chat_tab_active_desc": "Yeni'ye {{mod}} ile tıklamak sohbeti etkin sekme olarak açar, {{mod}}+Shift ile tıklamak ise arka planda açar",
         "no_limit": "Sınır yok",
         "not_set": "Ayarlanmadı",
         "not_technical": "Teknik değil",
