@@ -45,19 +45,18 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.executors import run_in_embed_pool  # noqa: F401 - facade re-export
 from kiro_crew.history_consolidation_memory import (
-    _SEMANTIC_OMISSION_NOTICE,
     _audit_oversized_semantic,
-    _bounded_semantic_table,
     _is_plausible_memory_file,
     _refuse_oversized_semantic,
     _refused_semantic_note,
     _refused_semantic_notice,
     _reroute_lesson_semantic_keys,
-    _semantic_snapshot_in_pages,
+    _semantic_snapshot,
     _session_facets,
     _update_refused_semantic_note,
     _withhold_unseen_deletes,
 )
+from kiro_crew.history_consolidation_selection import _record_rotation, _select_semantic_block
 from kiro_crew.history_consolidation_span import (
     _CONSOLIDATION_BUSY,
     _CONSOLIDATION_DEFERRED,
@@ -90,7 +89,6 @@ from kiro_crew.vector_memory_constants import (
     _MAX_EPISODIC_PER_CONSOLIDATION,
     _MAX_LESSONS_PER_CONSOLIDATION,
     _MAX_SEMANTIC_PER_CONSOLIDATION,
-    _SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION,
 )
 
 if TYPE_CHECKING:
@@ -842,65 +840,37 @@ async def _consolidate(
         has_vector = vector_store is not None
         refused_note: list[dict] = []
         pref_mode = "off"
+        rotation_after: str | None = None
+        rotation_last: str | None = None
         if has_vector and vector_store is not None:
             private_policy = getattr(vector_store, "algorithm_version", "v1") == "v2"
             # Offload: each page of the fetch serializes on the store's _db_lock,
             # and this coroutine runs on the gateway event loop — a worker
             # holding the lock (backfill's FAISS rebuild, reconcile's bulk
             # UPDATEs) would otherwise block the whole loop here.
-            current_semantic = await asyncio.to_thread(_semantic_snapshot_in_pages, vector_store)
-
-            def _prompt_value(e: dict) -> object:
-                # A lesson row stores a mapping; the consolidation model
-                # should read the rule prose, not a JSON envelope whose
-                # field names dilute the instruction it is weighing.
-                if str(e.get("key", "")).startswith("lesson."):
-                    from kiro_crew.vector_memory import _lesson_display_text
-
-                    try:
-                        decoded = json.loads(e["value_json"])
-                    except Exception:
-                        return e["value_json"]
-                    return _lesson_display_text(decoded) or e["value_json"]
-                return e["value_json"]
-
-            if private_policy:
-                current_semantic = await _run_in_memory_background_pool(
-                    vector_store.with_record_metadata, current_semantic
-                )
-            semantic_entries = [
-                {
-                    "key": e["key"],
-                    "value_json": _prompt_value(e),
-                    "confidence": e["confidence"],
-                    **(
-                        {
-                            "record_revision": e.get("record_revision", 0),
-                            "metadata": e.get("record_metadata", {}),
-                        }
-                        if private_policy
-                        else {}
-                    ),
-                }
-                for e in current_semantic
-            ]
-            # The PROMPT's copy of the table is bounded. The keys it shows
-            # travel with it: a row the model never read is not its to
-            # delete. Offloaded like the fetch: the fit is
-            # found by re-serialising a table that can run to megabytes,
-            # and this coroutine is on the gateway event loop.
-            semantic_json, semantic_omitted, semantic_visible = await asyncio.to_thread(
-                _bounded_semantic_table,
-                current_semantic,
-                semantic_entries,
-                _SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION,
+            selection, fetched_in, current_semantic, semantic_entries = await _semantic_snapshot(
+                self._logger,
+                vector_store,
+                private_policy=private_policy,
+                run_pool=_run_in_memory_background_pool,
             )
-            if semantic_omitted:
-                semantic_json += "\n" + _SEMANTIC_OMISSION_NOTICE.format(
-                    count=semantic_omitted,
-                    total=len(current_semantic),
-                    limit=_SEMANTIC_PROMPT_CAP_PER_CONSOLIDATION,
+            # The PROMPT's copy of the table is bounded. The keys the bounded
+            # copy shows travel with it: a row the model never read is not its
+            # to delete.
+            (semantic_json, _, semantic_visible, rotation_last), rotation_after = (
+                await _select_semantic_block(
+                    self._logger,
+                    key,
+                    vector_store,
+                    current_semantic,
+                    semantic_entries,
+                    selection=selection,
+                    chunk=chunk,
+                    is_sub_slice=is_sub_slice,
+                    fetched_in=fetched_in,
+                    run_pool=_run_in_memory_background_pool,
                 )
+            )
             # Values an earlier pass of this session refused for size; dropped below
             # once this pass has written its answer.
             refused_note = await asyncio.to_thread(_refused_semantic_note, vector_store, key)
@@ -1333,6 +1303,8 @@ async def _consolidate(
                         lesson_dedup_mode=lesson_dedup_mode,
                     )
                     publication.mark_committed()
+                    # Applied, so the model read the slice: rotate past it.
+                    _record_rotation(store, rotation_after, rotation_last)
                     return applied
 
             await _run_in_memory_background_pool(_apply_member_consolidation)
@@ -1385,6 +1357,16 @@ async def _consolidate(
                 messages=unconsolidated if include_history else chunk,
                 commit_state=commit_state,
             )
+            # Its own hold: an answer with no semantic or episodic row took none.
+            if rotation_last is not None:
+                stage = "rotation cursor"
+                rotation_store = vector_store
+
+                def _advance_rotation_under_hold() -> None:
+                    with self._publication_hold_checked(key, commit_state):
+                        _record_rotation(rotation_store, rotation_after, rotation_last)
+
+                await asyncio.to_thread(_advance_rotation_under_hold)
 
         # The answer to a prompt that listed refused values is written: drop them, under
         # a hold like any write, so writes turned off before the first commit keep them.
