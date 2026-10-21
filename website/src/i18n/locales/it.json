@@ -17060,6 +17060,8 @@
         "session_card_agent_name_desc": "Disattiva per rimuovere il nome dell'agente; se il resto della riga ci sta, sale accanto al titolo",
         "session_preview_lines": "Righe di anteprima nelle schede sessione",
         "session_preview_lines_desc": "Quante righe può occupare l'anteprima dell'ultimo messaggio prima di essere troncata",
+        "new_chat_tab_active": "Passa alle nuove schede di chat",
+        "new_chat_tab_active_desc": "{{mod}}-clic su Nuovo apre la chat come scheda attiva, {{mod}}+Maiusc-clic la apre in background",
         "content_width": "Larghezza del contenuto",
         "content_width_phone_desc": "Si applica nel layout desktop.",
         "context": "Contesto",

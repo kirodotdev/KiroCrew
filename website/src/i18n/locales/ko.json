@@ -16180,6 +16180,8 @@
         "session_card_agent_name_desc": "끄면 에이전트 이름이 사라지고, 그 줄의 나머지가 들어갈 자리가 있으면 제목 옆으로 이동합니다",
         "session_preview_lines": "세션 카드의 미리보기 줄 수",
         "session_preview_lines_desc": "최신 메시지 미리보기가 잘리기 전까지 사용할 수 있는 줄 수",
+        "new_chat_tab_active": "새 채팅 탭으로 전환",
+        "new_chat_tab_active_desc": "새로 만들기를 {{mod}}-클릭하면 채팅이 활성 탭으로 열리고, {{mod}}+Shift-클릭하면 백그라운드에서 열립니다",
         "content_width": "콘텐츠 너비",
         "content_width_phone_desc": "데스크톱 레이아웃에서 적용됩니다.",
         "context": "컨텍스트",

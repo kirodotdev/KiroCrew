@@ -16620,6 +16620,8 @@
         "session_card_agent_name_desc": "Ausschalten, um den Agentennamen zu entfernen; wo der Rest der Zeile passt, rückt er neben den Titel",
         "session_preview_lines": "Vorschauzeilen auf Sitzungskarten",
         "session_preview_lines_desc": "Wie viele Zeilen die Vorschau der letzten Nachricht nutzen darf, bevor sie abgeschnitten wird",
+        "new_chat_tab_active": "Zu neuen Chat-Tabs wechseln",
+        "new_chat_tab_active_desc": "{{mod}}-Klick auf Neu öffnet den Chat als aktiven Tab, {{mod}}+Umschalt-Klick öffnet ihn im Hintergrund",
         "content_width": "Inhaltsbreite",
         "content_width_phone_desc": "Gilt im Desktop-Layout.",
         "context": "Kontext",
