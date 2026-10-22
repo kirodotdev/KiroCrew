@@ -229,6 +229,11 @@ class SubagentManager:
         #: ``(parent, root) -> [mid, ts, top]``: the chat's row a spawn accepted now comes from
         #: (``computer_use_live_runs.spawn_place``). Gateway-wired; None places no card.
         self.spawn_place: Callable[[str, str], list[str]] | None = None
+        # Awaited by every run just before it executes, after the run is already
+        # visible as pending work for its parent. The dashboard installs one that
+        # waits out a branch switch on the run's repository
+        # (``kiro_crew.dashboard.repo_checkout_guard.wait_for_subagent_checkout``).
+        self.pre_run_gate: Callable[[SubagentInfo], Awaitable[None]] | None = None
         # Orphan-notification delivery (gateway-wired). ``on_orphan_notify``
         # injects a message into the parent dashboard slot (returns True on
         # success); ``on_orphan_dm`` is the owner-DM / notification fallback.

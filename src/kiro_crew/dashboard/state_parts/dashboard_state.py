@@ -432,6 +432,14 @@ class DashboardState:
         if subagents is not None:
             # A queued run a restart left reads its chat here (``_take_spawn_senders``).
             subagents.spawn_dashboard_state = self
+            # Sub-agent runs wait out a branch switch on their repository the
+            # same way turns do at ``_run_chat``'s entry.
+            from kiro_crew.dashboard import repo_checkout_guard
+
+            async def _checkout_gate(info: Any) -> None:
+                await repo_checkout_guard.wait_for_subagent_checkout(self, info)
+
+            subagents.pre_run_gate = _checkout_gate
         self.channel_manager: Any = None  # lazy-init in server.py
         # A gateway launch defers legacy channel-agent relaunch until memory
         # preparation settles. Standalone dashboard callers keep the immediate

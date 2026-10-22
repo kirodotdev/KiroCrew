@@ -526,5 +526,7 @@
   "pages.botMessaging.unread_count",
   "pages.chatSidebar.search_older_window",
   "components.notifications.notificationInbox.bell_count",
-  "components.notifications.notificationInbox.clear_items"
+  "components.notifications.notificationInbox.clear_items",
+  "components.branchSwitcher.ahead_count",
+  "components.branchSwitcher.behind_count"
 ]

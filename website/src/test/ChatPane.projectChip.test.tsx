@@ -14,8 +14,8 @@ import notificationsReducer from '../store/notificationsSlice'
 
 /* A Split View pane's composer draws the chips the main chat's
  * composer draws for the same session: the project chip (the folder, the
- * branch with its copy button, and the picker it opens, switching THIS pane's
- * session), on a new session the Conductor Mode chip
+ * branch with its branch picker, and the project picker it opens, switching
+ * THIS pane's session), on a new session the Conductor Mode chip
  * above it (switching THIS pane's session) and, when the host can put another
  * session in the pane's place, the Memory mode chip (replacing THIS pane's
  * session), and, on a conductor mode chat or a crew member, the conductor mode
@@ -27,6 +27,7 @@ vi.mock('react-virtuoso', () => ({
   ),
 }))
 const projectGit = vi.hoisted(() => vi.fn().mockResolvedValue({ path: '/work/demo', repo: true, branch: 'feat/pane-chips' }))
+const projectGitBranches = vi.hoisted(() => vi.fn().mockResolvedValue({ repo: true, current: 'feat/pane-chips', local: [], remote: [] }))
 const chatSlotProject = vi.hoisted(() => vi.fn(async (_slot: string, path: string) => ({ project: `/real${path}` })))
 const chatSlotAgent = vi.hoisted(() => vi.fn(async (_slot: string, agent: string, kind?: string) => ({ agent, agent_kind: kind })))
 const chatSlotDetail = vi.hoisted(() => vi.fn().mockResolvedValue({ messages: [], running: false, has_more: false, total: 0 }))
@@ -51,6 +52,7 @@ vi.mock('../api/client', () => ({
     fileSearch: vi.fn().mockResolvedValue({ root: '/repo', results: [] }),
     crewWorkers: vi.fn().mockResolvedValue({ root: 'root-1', workers: [] }),
     projectGit,
+    projectGitBranches,
     projectAwsProfile: vi.fn().mockResolvedValue({ path: '/work/demo', profile: null, boundDir: null, profiles: [], status: null }),
     chatSlotProject,
     chatSlotAgent,
@@ -137,7 +139,7 @@ describe('ChatPane composer chips in Split View', () => {
     vi.clearAllMocks()
   })
 
-  it("draws the project chip with its branch, which copies, and a pick there switches the pane's own session", async () => {
+  it("draws the project chip with its branch, whose picker lists the pane's own folder, and a pick there switches the pane's own session", async () => {
     const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
     const writeText = vi.fn().mockResolvedValue(undefined)
     Object.defineProperty(navigator, 'clipboard', { value: { writeText }, configurable: true })
@@ -146,11 +148,15 @@ describe('ChatPane composer chips in Split View', () => {
       const chip = await screen.findByTestId('composer-project-chip')
       expect(chip).toHaveTextContent(/^demo$/)
       // The pane's own folder's branch: the main chat holds '/work/main'.
-      const copy = await screen.findByRole('button', { name: 'Copy Git branch feat/pane-chips' })
+      const branch = await screen.findByRole('button', { name: 'Switch branch (current: feat/pane-chips)' })
       expect(projectGit.mock.calls).toEqual([['/work/demo']])
       expect(chip.getAttribute('aria-label')).toMatch(/feat\/pane-chips/)
-      fireEvent.click(copy)
-      await waitFor(() => expect(writeText).toHaveBeenCalledWith('feat/pane-chips'))
+      fireEvent.click(branch)
+      await waitFor(() => expect(projectGitBranches).toHaveBeenCalledWith('/work/demo'))
+      await screen.findByTestId('branch-switcher')
+      fireEvent.keyDown(screen.getByRole('combobox'), { key: 'Escape' })
+      await waitFor(() => expect(screen.queryByTestId('branch-switcher')).toBeNull())
+      expect(writeText).not.toHaveBeenCalled()
       expect(screen.queryByTestId('project-picker')).toBeNull()
       expect(screen.queryByTestId('crew-mode-composer-chip')).toBeNull()
       fireEvent.click(chip)
