@@ -227,6 +227,7 @@ def _run_git(
     scan_git_stderr: bool = False,
     stdin: bytes | None = None,
     git: str = "git",
+    c_locale: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run git with an argv list (never a shell) inside ``cwd``, OS-sandboxed.
 
@@ -241,6 +242,9 @@ def _run_git(
     that classifies git's reason gets git's whole line rather than a clipped one. A
     scan the sandbox launcher refused raises :exc:`SandboxUnavailable`, as the real
     call's own launcher refusal does.
+
+    ``c_locale`` runs git with ``LC_ALL=C`` and ``LANGUAGE=C``, for a caller
+    that classifies git's diagnostics and so needs them in English.
 
     Routed through the ``sandboxed_spawn_argv`` chokepoint, matching
     ``git_coord.py``'s treatment of agent-influenced git: the repository is
@@ -292,6 +296,8 @@ def _run_git(
         )
     except RuntimeError as exc:  # no sandbox backend and no explicit opt-in
         raise SandboxUnavailable(str(exc)) from exc
+    if c_locale:
+        spawn_env.update(LC_ALL="C", LANGUAGE="C")
     spawn_env["GIT_TERMINAL_PROMPT"] = "0"
     try:
         # Bytes mode, decoded by utf8_stdout: text mode's universal-newline

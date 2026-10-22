@@ -597,8 +597,16 @@ def build_agent_fn(
     # Per-run, 0-based ephemeral session index (not a module-global, so each run
     # restarts at :0 as the ``wf:{run_id}:{call_index}`` contract documents).
     counter = itertools.count()
+    from kiro_crew.repo_checkout_guard import tracked_work
 
     async def agent_fn(prompt: str, opts: dict) -> Any:
+        # A workflow step opens its own session, outside chat slots and the
+        # sub-agent manager, so it registers with the branch switch's busy check
+        # itself for the whole step (see repo_checkout_guard.tracked_work).
+        async with tracked_work(waiter=f"workflow {run_id}") as work:
+            return await _tracked_agent_fn(prompt, opts, work)
+
+    async def _tracked_agent_fn(prompt: str, opts: dict, work: Any) -> Any:
         # Effort and spawn gates FIRST: a refused step must allocate no session,
         # touch no memory scope and consume no session index.
         effort_kwargs = step_effort_kwargs(opts)
@@ -639,6 +647,11 @@ def build_agent_fn(
         )
         shared = shared_nodes.is_placed(key)
         try:
+            # Where the step's session actually runs, and the project its prompt
+            # is built against (a reused named session can differ), before any of
+            # its work. Its turn is counted on its prompt from there on, so a
+            # failed or cancelled step keeps its session (repo_checkout_guard).
+            await work.place(provider, step_cwd or cwd)
             if is_new:
                 # Nobody can reconnect a slow MCP server for a step, so its first
                 # prompt waits (bounded) for the agent spec's servers to report.

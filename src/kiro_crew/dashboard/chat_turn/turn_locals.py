@@ -153,6 +153,7 @@ class _ChatTurn:
     _batch_cascade_steered: "bool"
     _builtin_identity_trusted: "bool"
     _child_lf_warning: "str"
+    _checkout_project: "str | None"
     _compact_after_turn_noticed: "bool"
     _code_channel_turn: "bool"
     _compaction_completed: "bool"
