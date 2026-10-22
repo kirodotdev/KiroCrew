@@ -534,5 +534,7 @@
   "settings.chat.defaultApprovalMode.applied_not_saved",
   "pages.botMessaging.unread_count",
   "pages.chatSidebar.search_older_window",
-  "components.notifications.notificationInbox.bell_count"
+  "components.notifications.notificationInbox.bell_count",
+  "components.branchSwitcher.ahead_count",
+  "components.branchSwitcher.behind_count"
 ]

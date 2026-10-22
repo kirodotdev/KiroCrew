@@ -1045,6 +1045,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # and only the credential family that lent the link (mobile_link_status.py).
     # Reads whether that link has been opened; mints and writes nothing.
     ("POST", "/api/auth/mobile-link/status"): RouteAccess("mobile_link.status", UNSTABLE),
+    # The Git panel's branch switcher (dashboard/handlers/git_branches.py). The list
+    # takes the dashboard-caller gate; the switch is owner dashboard only, since it
+    # rewrites the project's working tree.
+    ("GET", "/api/project/git/branches"): RouteAccess("project_git.branches.read", UNSTABLE),
+    ("POST", "/api/project/git/switch"): RouteAccess("project_git.switch", UNSTABLE),
 }
 
 
