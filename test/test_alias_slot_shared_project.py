@@ -38,6 +38,7 @@ SHALLOW_COPY_GUARDED = frozenset(
         "memory_store",
         "model",
         "jev_route",
+        "jev_range",
         "reasoning_effort",
         "_effort_overlay_clear",
         "_model_pick_gen",

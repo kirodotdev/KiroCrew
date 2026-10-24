@@ -1031,6 +1031,14 @@ class _ChatSlot:
         self._binding.jev_route, self._binding.model_set = value, True
 
     @property
+    def jev_range(self) -> dict[str, Any]:
+        return self._binding.jev_range
+
+    @jev_range.setter
+    def jev_range(self, value: dict[str, Any]) -> None:
+        self._binding.jev_range, self._binding.model_set = value, True
+
+    @property
     def reasoning_effort(self) -> str:
         """The session's reasoning effort: "" = provider default, else a level."""
         return self._binding.reasoning_effort

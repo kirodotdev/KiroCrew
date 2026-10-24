@@ -80,6 +80,7 @@ def _allocation_kwargs(state) -> dict:
     [
         ("model", "model-a"),
         ("jev_route", True),
+        ("jev_range", {"models": ["model-a"], "effort_min": "low", "effort_max": "high"}),
         ("reasoning_effort", "high"),
         ("_effort_overlay_clear", True),
         ("_model_pick_gen", 4),

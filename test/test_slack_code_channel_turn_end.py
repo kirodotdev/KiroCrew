@@ -38,6 +38,7 @@ def _turn(
         _seen_tool_identity=set(),
         _turn_started=0.0,
         _stop_reason=stop_reason,
+        client=None,
         needs_session_reset=False,
         needs_conversation_discard=False,
         session_key="chat-1-1",
