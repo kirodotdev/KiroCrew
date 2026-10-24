@@ -61,6 +61,8 @@ vi.mock('../components/sessionEnvironmentHooks', async (orig) => ({
 }))
 
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { createTestStore } from '../test/helpers'
 
 
 const postOptionNote = vi.hoisted(() => vi.fn())
@@ -179,7 +181,9 @@ describe('ComposerDockView', () => {
     realModelPicker.on = true
     render(
       <QueryClientProvider client={new QueryClient()}>
+        <Provider store={createTestStore()}>
         <ComposerDockView {...dockProps({ modelDropdown: true, modelBtnRect: { top: 0, left: 0, width: 10, height: 10 } as never, filteredModels: [], ...over })} />
+        </Provider>
       </QueryClientProvider>,
     )
     const toggle = screen.queryByRole('switch', { name: i18nT('components.fastModeToggle.label') })
@@ -192,10 +196,12 @@ describe('ComposerDockView', () => {
     const reason = 'disabled by environment configuration'
     render(
       <QueryClientProvider client={new QueryClient()}>
+        <Provider store={createTestStore()}>
         <ComposerDockView {...dockProps({
           modelDropdown: true, modelBtnRect: { top: 0, left: 0, width: 10, height: 10 } as never, filteredModels: [],
           fastMode: false, fastUnavailable: reason,
         })} />
+        </Provider>
       </QueryClientProvider>,
     )
     const toggle = screen.getByRole('switch', { name: i18nT('components.fastModeToggle.label') })

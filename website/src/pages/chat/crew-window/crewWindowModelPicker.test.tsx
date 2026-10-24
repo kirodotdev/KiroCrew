@@ -7,6 +7,8 @@ import { describe, it, expect, vi, beforeEach, onTestFinished } from 'vitest'
 import type { ReactNode } from 'react'
 import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { Provider } from 'react-redux'
+import { createTestStore } from '../../../test/helpers'
 
 vi.mock('../../../api/client', () => ({
   api: { crewPeerGet: vi.fn() },
@@ -288,7 +290,7 @@ function OpenPicker({ slot, effortLevels }: { slot: { model?: string; served_mod
 
 function renderOpen(slot: { model?: string; served_model?: string }, effortLevels = ['low', 'high']) {
   const client = new QueryClient({ defaultOptions: { queries: { retry: false, retryDelay: 0 } } })
-  render(<QueryClientProvider client={client}><OpenPicker slot={slot} effortLevels={effortLevels} /></QueryClientProvider>)
+  render(<QueryClientProvider client={client}><Provider store={createTestStore()}><OpenPicker slot={slot} effortLevels={effortLevels} /></Provider></QueryClientProvider>)
   fireEvent.click(screen.getByRole('button', { name: 'model' }))
   return client
 }
