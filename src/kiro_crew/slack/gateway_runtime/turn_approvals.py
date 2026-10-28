@@ -38,6 +38,7 @@ if TYPE_CHECKING:
         dashboard_slot_key,
         escape_mrkdwn,
         is_read_only_bash,
+        kas_needs_a_person,
         logger,
         name_grant,
         redact,
@@ -234,6 +235,15 @@ def _interactive_approval(
             if request_id.startswith("spawn:")
             else f"{request_id}-{uuid.uuid4().hex[:12]}"
         )
+        # A KAS workflow plan handoff is the person's call in every mode: none of the shortcuts below
+        # (per-source auto-approve, --approval yolo/reads, YOLO, slot
+        # trust) answers it, and it goes straight to the human prompt.
+        _kas_person_only = kas_needs_a_person(event)
+        if _kas_person_only:
+            # Parked for the person, as the web ask above is, and past the
+            # approval-mode ``auto`` rung, which reads ``_child_grant_eligible``.
+            _person_only = {"person_only": True}
+            _child_grant_eligible = False
         # Background callers pass the authoritative parent session key. Prefer it
         # over a request-ID resolver because a tool permission ID names no agent,
         # unlike spawn approvals (``spawn:<agent_id>``). Treating a tool request ID
@@ -282,7 +292,11 @@ def _interactive_approval(
             )
 
         # Per-source auto-approve (e.g. cron, taskrunner, subagent)
-        if source in self._cfg.hooks.get("auto_approve_sources", []) and not _held_call:
+        if (
+            source in self._cfg.hooks.get("auto_approve_sources", [])
+            and not _held_call
+            and not _kas_person_only
+        ):
             if not _child_grant_eligible:
                 # The operator explicitly configured this source to run
                 # UNATTENDED — nobody is watching the interactive window,
@@ -322,7 +336,11 @@ def _interactive_approval(
         # 'yolo' is an UNCONDITIONAL grant (consumes no event data) so a
         # verified-identity child qualifies; 'reads' classifies the
         # agent-authored TITLE, so it requires the composite fidelity.
-        if self._approval_mode in ("yolo", "reads") and _child_grant_eligible:
+        if (
+            self._approval_mode in ("yolo", "reads")
+            and _child_grant_eligible
+            and not _kas_person_only
+        ):
             # A shell command is a 'reads' grant only when the read-only
             # classifier accepts its own text and it runs no git, whatever its
             # title says: the title is agent-authored, and git reads
@@ -388,10 +406,10 @@ def _interactive_approval(
                 return _by_host(True)
 
         # Check both YOLO sources: Slack handler (!yolo on) and dashboard UI
-        if safety_override().is_active() and _child_grant_eligible:
+        if safety_override().is_active() and _child_grant_eligible and not _kas_person_only:
             return _by_host(True)
 
-        if self.dashboard_state:
+        if self.dashboard_state and not _kas_person_only:
             # Check if the parent slot is trusted (not all slots).
             # The parent comes from the authoritative parent session key or
             # an explicit slot_resolver -- never from a guess. When a
@@ -701,10 +719,11 @@ def _interactive_approval(
                     else lambda cause: on_host_decision(request_id, cause)
                 ),
             )
-        if _child_lf or _held_call:
+        if _child_lf or _held_call or _kas_person_only:
             # No human surface answered and none of the (skipped)
-            # shortcuts may speak for an agent-authored request, or for a
-            # call a held Bot limit covers: fail closed.
+            # shortcuts may speak for an agent-authored request, for a
+            # call a held Bot limit covers, nor for a KAS plan handoff,
+            # which only a person answers: fail closed.
             return _by_host(False)
         return _by_host(True)  # no UI → auto-approve
 
@@ -790,7 +809,9 @@ async def _heartbeat_approval(
             )
         return False
 
-    if _is_heartbeat_safe_tool(event):
+    if not kas_needs_a_person(event) and _is_heartbeat_safe_tool(event):
+        # A KAS plan handoff never rides the allowlist: its
+        # title is model-authored text, and nobody is here to answer it.
         # A shell command passed on its text; the program names in it still
         # resolve through a PATH that can lead with agent-writable directories,
         # so run the name-grant check every other unattended auto-approve path

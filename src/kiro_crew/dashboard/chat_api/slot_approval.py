@@ -13,6 +13,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard.always_allow_tool import ACTION as _ALWAYS_ALLOW_TOOL
 from kiro_crew.dashboard.deny_override import DENY_OVERRIDE_ACTIONS, is_deny_override_card
+from kiro_crew.kas_workflows.person_hold import held_for_person
 
 if TYPE_CHECKING:
     import time
@@ -743,7 +744,8 @@ async def apply_approval_mode(
         # Background (cron/subagent/taskrunner) and channel approvals are NOT
         # slot-scoped, so a slot-scoped ``trust`` must leave them pending — it
         # asked for auto-approval on one session and cannot answer for unrelated
-        # background work. Only ``yolo`` and an all-slots ``trust`` sweep them.
+        # background work. Only ``yolo`` and an all-slots ``trust`` sweep them,
+        # and never a KAS plan handoff held for the person (``person_hold``).
         if not scoped:
             for aid in list(state._approval_futures):
                 fut = state._approval_futures[aid]
@@ -751,7 +753,7 @@ async def apply_approval_mode(
                     # An organisation's ``ask`` on a web call (``web_ask_rule``):
                     # a trust grant is not a person's answer to it.
                     continue
-                if not fut.done():
+                if not fut.done() and not held_for_person(fut):
                     state.resolve_approval(aid, True)
                     try:
                         sel().log_api_access(
@@ -772,7 +774,7 @@ async def apply_approval_mode(
                             # An organisation's ``ask`` on a web call
                             # (``web_ask_rule``): not a trust grant's to answer.
                             continue
-                        if fut and not fut.done():
+                        if fut and not fut.done() and not held_for_person(fut):
                             fut.set_result("approved")
                             try:
                                 sel().log_api_access(

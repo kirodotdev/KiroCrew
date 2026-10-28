@@ -64,6 +64,7 @@ if TYPE_CHECKING:
         is_shared_listed,
         is_shared_user,
         is_yolo_mode,
+        kas_needs_a_person,
         logger,
         name_grant,
         redact_credentials,
@@ -205,6 +206,10 @@ async def _answer_permission_request(
             mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
         )
     ) + web_ask_rule.held_phrases(event)
+    # A KAS workflow plan handoff is the person's call under every mode: no hook
+    # auto-approve, spawn hook, auto mode, Trust or YOLO answers it;
+    # it reaches the approval buttons below. A hook DENY still wins.
+    _kas_person_only = kas_needs_a_person(event)
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.
@@ -258,7 +263,12 @@ async def _answer_permission_request(
         _blocked_title, _ = redact_credentials(_blocked_title)
         answer.accumulated += f"\n🚫 _Tool `{_blocked_title}` blocked by hooks._"
         return False
-    if tool_result is not None and tool_result.action == TOOL_AUTO_APPROVE and not _held:
+    if (
+        tool_result is not None
+        and tool_result.action == TOOL_AUTO_APPROVE
+        and not _held
+        and not _kas_person_only
+    ):
         # The hook granted this by NAME (its `auto_approve_tools`
         # globs, or the read-only allowlist). Honour it only
         # while each program name in the command still resolves
@@ -312,7 +322,7 @@ async def _answer_permission_request(
         )
 
     # auto_approve_subagent_spawn → auto-approve spawn_run tool calls
-    if not _held and _should_auto_approve_spawn(context_builder, event):
+    if not _held and not _kas_person_only and _should_auto_approve_spawn(context_builder, event):
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -338,7 +348,7 @@ async def _answer_permission_request(
         )
         return False
 
-    if approval_mode == APPROVAL_AUTO and not _held:
+    if approval_mode == APPROVAL_AUTO and not _held and not _kas_person_only:
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)
@@ -366,7 +376,7 @@ async def _answer_permission_request(
 
     # Trust mode (per-session) or YOLO mode (owner-only global) → auto-approve
     _yolo_now = is_yolo_mode()
-    if not _held and (_yolo_now or is_session_trusted(session_key)):
+    if not _held and not _kas_person_only and (_yolo_now or is_session_trusted(session_key)):
         approval_sent = await client.approve_tool(event.request_id)
         if approval_sent is False:
             _outcome, _meta = _batch_refusal_outcome(client, event.request_id)

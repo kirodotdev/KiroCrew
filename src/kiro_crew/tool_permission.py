@@ -457,7 +457,17 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
             mate_held_rules.held_for, ask.event, session_key=ask.session_key, agent=ask.agent
         )
     ) + web_ask_rule.held_phrases(ask.event)
-    for grant in () if bot_held else (policy.child.grants if low else policy.grants):
+    # A KAS workflow plan handoff is the person's call: no grant (the gate's own
+    # auto-approve included) answers it, so it reaches an attended responder or the
+    # unattended refusal. A gate deny above still wins.
+    from kiro_crew.kas_workflows.chat import needs_a_person
+
+    grants: tuple[Grant, ...] = (
+        ()
+        if bot_held or needs_a_person(ask.event)
+        else (policy.child.grants if low else policy.grants)
+    )
+    for grant in grants:
         hit = verdict if grant is GATE_GRANT else await grant.offer(ask)
         if hit is not None and await _admitted(ask, policy, hit, low):
             held = hit

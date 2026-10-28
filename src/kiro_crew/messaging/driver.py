@@ -57,6 +57,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
+from kiro_crew.kas_workflows.chat import needs_a_person as kas_needs_a_person
 from kiro_crew.messaging.alternation_echo import could_be_echo, echo_prefix_len, is_echo
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
 from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
@@ -1182,6 +1183,12 @@ class TurnDriver:
                     )
                     await self.provider.reject_tool(event.request_id)
                     continue
+                # A KAS workflow plan handoff is the person's call in every
+                # mode: it passes no auto-approve rung (hook, spawn hook, session Trust / YOLO,
+                # the auto/trust/trust-reads ladder) and reaches the decider's
+                # buttons, or is refused where the channel has none. A hook
+                # DENY still wins, as on the dashboard.
+                _person_only = kas_needs_a_person(event)
                 # PreToolUse security gate — sensitive-path keystone +
                 # governance ceiling + deny-list. Runs FIRST, before the
                 # auto/trust/YOLO ladder, so a hard DENY can never be
@@ -1267,7 +1274,7 @@ class TurnDriver:
                         held_for, event, session_key=self.audit_session_key, agent=self.audit_agent
                     )
                 ) + held_phrases(event)
-                if _gate == "auto_approve" and not _held:
+                if _gate == "auto_approve" and not _held and not _person_only:
                     # The gate's hook granted this by NAME (the
                     # `auto_approve_tools` globs, or the read-only
                     # allowlist). Honour it only while each program name in
@@ -1338,7 +1345,7 @@ class TurnDriver:
                 #  - hook: auto_approve_subagent_spawn -> spawn_run
                 #  - per-session Trust / global YOLO (injected predicate)
                 _auto_reason = ""
-                if _held:
+                if _held or _person_only:
                     pass
                 elif self.auto_approve_tool is not None and self.auto_approve_tool(event):
                     _auto_reason = "hook_auto_approve"
@@ -1367,7 +1374,7 @@ class TurnDriver:
                 # The prompt is answerable from its dispatch: its wait starts here.
                 _asked = trace_steps.asked_now()
                 if (
-                    self.approval_mode == APPROVAL_INTERACTIVE or _held
+                    self.approval_mode == APPROVAL_INTERACTIVE or _held or _person_only
                 ) and self.decider is not None:
                     # The prompt names the tool from the PERMISSION event's own
                     # title, and its purpose from the tool_call that shares the
@@ -1398,7 +1405,9 @@ class TurnDriver:
                             tool_name=_redact(_mcp_tool),
                         )
                     )
-                approved = await self._approve(event, asked=_asked, held=_held)
+                approved = await self._approve(
+                    event, asked=_asked, held=_held, person_only=_person_only
+                )
                 if approved:
                     approval_sent = await self.provider.approve_tool(event.request_id)
                     permission_outcome = (
@@ -1645,15 +1654,19 @@ class TurnDriver:
         *,
         asked: trace_steps.Asked | None = None,
         held: list[str] | None = None,
+        person_only: bool = False,
     ) -> bool:
         """Apply the approval ladder to a permission-request event.
 
         *asked* is when the prompt became answerable, for its trace span's wait.
         *held* names the moved Bot's limits the call falls under: a person decides.
+        *person_only* (a KAS plan handoff) skips every mode rung the same way:
+        only the decider, a person's click, may answer it; without one it is
+        refused.
         """
         from kiro_crew.approval_mode_policy import session_mode_permitted
 
-        if held:
+        if held or person_only:
             if self.decider is None:
                 return False
         elif self.approval_mode == APPROVAL_AUTO:
