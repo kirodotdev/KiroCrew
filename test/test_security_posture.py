@@ -1228,6 +1228,10 @@ class TestRedactionSinkRegistry:
             # redact_model_written (memory_provider/migration.py) runs
             # _redact_memory_field, both scanners, over an item's text and negative.
             "redact_model_written(",
+            # _redact_obj (dashboard/handlers/workflows.py) runs redact_exfiltration_urls
+            # THEN redact_credentials on every string, dict keys included; the
+            # Kiro Workflows routes import it rather than defining their own pair.
+            "_redact_obj(",
         )
         for label, module, detail in security_posture._REDACTION_SINKS:
             text = (pkg / module).read_text(encoding="utf-8")
