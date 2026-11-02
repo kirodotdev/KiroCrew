@@ -401,10 +401,10 @@ export default function ChatPane({
   // no pending-turn mark for a slot that is not the active one.
   const composerBusy = busy || awaitingReply
   // A crewmate's chat draws a queued message as the person's own bubble, which
-  // the next drain sends. A held entry (the server's `meta.held`) is the
-  // exception: no drain sends it, so it keeps the queue card and its send, edit
+  // the next drain sends. A held entry (`meta.held`) or sign-in put-back
+  // (`meta.withdrawable`) is the exception: it keeps the queue card and its send, edit
   // and cancel controls.
-  const crewmateHeldQueue = useMemo(() => (crewmate ? queuedMessages.filter(m => m.meta?.held === true) : []), [crewmate, queuedMessages])
+  const crewmateHeldQueue = useMemo(() => (crewmate ? queuedMessages.filter(m => m.meta?.held === true || m.meta?.withdrawable === true) : []), [crewmate, queuedMessages])
   const crewmateBubbleQueue = useMemo(() => queuedMessages.filter(m => !crewmateHeldQueue.includes(m)), [queuedMessages, crewmateHeldQueue])
   // Queued rows are drawn in place from the slot's full row list, so a parked
   // message sits where it was sent (`withQueuedAsBubbles`).
