@@ -368,8 +368,9 @@ _RSS_SAMPLES_TO_SETTLE = 2
 
 
 # A row whose own session answered this long ago counts as settled even when no
-# sweep could measure it: macOS has no subtree reading, so
-# ``_rss_samples`` never advances there, and the native free-memory reading
+# sweep could measure it: a platform with no subtree reading never advances
+# ``_rss_samples`` (Linux reads ``/proc``, Windows the validated tree, macOS
+# ``libproc``), and the native free-memory reading
 # already holds the runtime by then. Two sweep intervals, the same exposure the
 # sample count bounds where it can be read.
 _SETTLE_AFTER_SECS = 2 * _REAPER_INTERVAL
