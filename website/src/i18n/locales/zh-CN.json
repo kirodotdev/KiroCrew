@@ -17200,6 +17200,7 @@
         "theme_schedule_sun_kept_here": "你的位置和此选择保存在此地址的这个浏览器或应用中。其他地址使用固定时间。",
         "color_mode_solid_tint": "纯色着色",
         "color_mode_gradient": "渐变",
+        "color_mode_row_fill": "整行填充",
         "intensity_soft": "柔和",
         "intensity_clear": "清晰",
         "intensity_vivid": "鲜艳",

@@ -17643,6 +17643,7 @@
         "theme_schedule_sun_kept_here": "Dein Standort und diese Auswahl bleiben in diesem Browser oder dieser App, unter dieser Adresse. Andere Adressen nutzen die festen Zeiten.",
         "color_mode_solid_tint": "Einfarbige Tönung",
         "color_mode_gradient": "Farbverlauf",
+        "color_mode_row_fill": "Zeilenfüllung",
         "intensity_soft": "Sanft",
         "intensity_clear": "Klar",
         "intensity_vivid": "Lebhaft",
