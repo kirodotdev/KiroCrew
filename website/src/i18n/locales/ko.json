@@ -17353,6 +17353,7 @@
         "theme_schedule_sun_kept_here": "위치와 이 선택은 이 주소의 이 브라우저나 앱에 남습니다. 다른 주소는 고정 시간을 사용합니다.",
         "color_mode_solid_tint": "단색",
         "color_mode_gradient": "그라데이션",
+        "color_mode_row_fill": "행 채우기",
         "intensity_soft": "부드러움",
         "intensity_clear": "선명함",
         "intensity_vivid": "생생함",

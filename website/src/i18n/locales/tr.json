@@ -19264,6 +19264,7 @@
         "choose_zip_file": "Bir .zip dosyası seçin",
         "color": "Renk {{n}}",
         "color_mode_gradient": "Gradyan",
+        "color_mode_row_fill": "Satır Dolgusu",
         "color_mode_solid_tint": "Düz Ton",
         "color_thread_header": "Sohbet başlığını renklendir",
         "color_thread_header_hint": "Sohbetin başlık çubuğunu oturum rengiyle tonlar. Kapalıyken yalnızca renk noktası kalır.",
