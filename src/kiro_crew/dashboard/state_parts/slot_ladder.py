@@ -363,6 +363,9 @@ def init_ladder_fields(self: _ChatSlot) -> None:
     # True while the in-flight turn is a KAS workflow observe turn (published
     # and cleared with _acp_client): a steer is refused and the message queues.
     self._kas_observing = False
+    # The meta a turn with no prompt row puts on its first durable row, set when
+    # that turn opens its stream and consumed by ``append``. None when idle.
+    self._owed_turn_opener = None
     # Native kiro-cli subagents run inside the parent ACP turn. Keep their
     # live and terminal state on the slot so reconnects can hydrate cards.
     self._native_subagent_tracker = {}
