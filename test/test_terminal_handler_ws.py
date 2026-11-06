@@ -152,6 +152,28 @@ class TestApiTerminalWs:
         assert set(registry) == {"s1", "s2", "s3"}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("locked", [False, True])
+    async def test_a_turned_off_terminal_refuses_over_an_accepted_socket(self, locked):
+        # The tab parks on the code and names the policy when the frame says so.
+        req = _make_request(session_id="new")
+        refusal_ws = MagicMock()
+        refusal_ws.prepare = AsyncMock()
+        close = AsyncMock()
+        with (
+            patch.object(terminal, "_sel") as mock_sel,
+            patch.object(terminal, "_is_enabled", return_value=False),
+            patch.object(terminal, "_policy_refuses_terminal", return_value=locked),
+            patch.object(terminal.web, "WebSocketResponse", return_value=refusal_ws),
+            patch.object(terminal, "_close_terminal_ws_bounded", close),
+        ):
+            mock_sel.return_value.log_api_access = MagicMock()
+            resp = await terminal.api_terminal_ws(req)
+        assert resp is refusal_ws
+        refusal_ws.prepare.assert_awaited_once()
+        assert close.await_args.kwargs["error_code"] == "terminal_disabled"
+        assert close.await_args.kwargs["extra"] == {"locked_by_policy": locked}
+
+    @pytest.mark.asyncio
     async def test_at_the_cap_the_slot_changes_hands_before_any_await(self):
         # The evicted shell's slot must already be this opener's placeholder at
         # the first await (here the socket handshake), or another opener could

@@ -76,6 +76,7 @@ from kiro_crew.dashboard.handlers.terminal_session import (
     _get_config,
     _get_registry,
     _is_enabled,
+    _policy_refuses_terminal,
     _sel,
     _terminal_enabled,
     _TerminalSession,
@@ -530,7 +531,17 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
             source="dashboard",
             resources="feature_disabled",
         )
-        return web.Response(status=403, text="Terminal panel disabled")
+        # A browser cannot read a refused handshake's body, so accept it and send
+        # a coded error: the tab parks and says whether a policy is the reason.
+        refusal_ws = web.WebSocketResponse(heartbeat=30, timeout=300)
+        await refusal_ws.prepare(request)
+        await _close_terminal_ws_bounded(
+            refusal_ws,
+            error_message="Terminal panel disabled",
+            error_code="terminal_disabled",
+            extra={"locked_by_policy": _policy_refuses_terminal()},
+        )
+        return refusal_ws
 
     session_id = request.match_info.get("session_id", "")
     if not session_id or len(session_id) > _MAX_SESSION_ID_LEN:
@@ -1618,7 +1629,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.terminal_session import (  # noqa: F401
         _ConptyBackend,
         _enabled_cache,
-        _policy_refuses_terminal,
         _read_terminal_config,
     )
     from kiro_crew.dashboard.handlers.terminal_transport import (  # noqa: F401

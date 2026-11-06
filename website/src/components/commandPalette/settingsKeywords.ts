@@ -365,6 +365,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'display.sounds': ['theme sounds', 'ui sounds', 'click sounds'],
   'display.ssh-host': ['remote ssh host', 'ssh config host', 'dev box name'],
   'display.switch-at': ['sunrise and sunset', 'follow the sun', 'dark at sunset', 'light at sunrise', 'theme schedule'],
+  'display.terminal-panel': ['turn off the terminal', 'disable terminal', 'enable terminal', 'terminal switch', 'terminal is off', 'console', 'command line', 'shell panel', 'hide the terminal button'],
   'display.theme': ['theme', 'appearance', 'skin', 'palette', 'color theme', 'colour theme', 'colors', 'colours', 'change colors', 'change colours', 'app appearance', 'color scheme', 'colour scheme'],
   'general.touch-screen-layout': ['tablet layout', 'touch mode', 'ipad layout', 'bigger tap targets'],
   'display.translucent-panels': ['transparency', 'blur', 'see-through panels', 'frosted glass'],

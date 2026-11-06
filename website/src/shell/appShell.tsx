@@ -74,6 +74,7 @@ import { useUpdateSubscription, usePolicyGovernedNotification } from '../hooks/u
 import { useUpdateRemindersShown } from '../hooks/useUpdateReminders'
 import { useBottomTerminalOpen, useTerminalPosition } from '../hooks/useBottomTerminal'
 import { useTerminalRestoreProbe } from './boot/terminalRestore'
+import { useTerminalEnabled } from '../utils/terminalRegistry'
 import { useTerminalPoppedOut } from '../utils/terminalPopout'
 import { containerImageUpdateDue } from '../utils/releaseVersion'
 import { getBuiltinIcon } from '../apps/builtinIcons'
@@ -377,7 +378,8 @@ export function useAppShell() {
   // the Redux store and outside the registry.
   const builtinAttention = useAppSelector(selectAllSurfacesAttention)
   const approvalCount = useGlobalApprovalCount()
-  const terminalEnabled = useTerminalRestoreProbe()
+  useTerminalRestoreProbe()
+  const terminalEnabled = useTerminalEnabled()
   // True while the terminal panel lives in its own popped-out window: the
   // docked panel is suppressed here and the sidebar toggle focuses that
   // window instead of opening an (empty-handed) panel.
