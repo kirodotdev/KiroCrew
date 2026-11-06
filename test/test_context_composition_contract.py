@@ -107,7 +107,7 @@ _STABLE_TEXT = {
 _STABLE_TEXT_SHA256 = {
     "aws_access_note": "0fa621a657babfa9abed299a0a4d4336aac32c2d8f8234d989adf757d27ec8c9",
     "context_scope_all_withheld": "0eb372a720c3e3f1ce48bfe44174ccd3572a9d2fb8c8bbb8b11d3ed533fbf1db",
-    "critical_rules": "7589a55a642c92f893a87f499fa91d7d6fcae3d424283dfbbe11979c8bcb2e2e",
+    "critical_rules": "6855abfb1405aae01adb08312066821307dac894b15586548b34e8c4cbd6cde3",
     "critical_rules_channel": "a55668069ebcf5a45055d59028c2b57f39e86546b2639fe88385f765e7ef6257",
     "critical_rules_subagent": "89db6c776715d0b6358e140b8b13afba64bfe287e6e862e57b978baa09844d1b",
     "docs_section": "971b6008afbd9ff048c498c06cffecc6dafc7a58b0df75ff9db0b15cf9e26c09",
