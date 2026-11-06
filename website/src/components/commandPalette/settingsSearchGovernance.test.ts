@@ -54,6 +54,7 @@ import {
 } from './settingsSearchCore'
 import { extractFromSource } from '../../../scripts/settingsExtract'
 import { turnOffCrewModeAsLts } from '../../test/crewModeOff'
+import { sharedCrewKeys } from '../../hooks/sharedCrew/sharedCrewSocket'
 import { KIRO_SIGN_IN_SETTING_ID } from './kiroSignInSettingId'
 import type { SettingEntry } from './settingsTypes'
 
@@ -61,6 +62,11 @@ const platform = vi.hoisted(() => ({ mac: false }))
 vi.mock('../../utils/platform', async importOriginal => ({
   ...(await importOriginal<typeof import('../../utils/platform')>()),
   get isMac() { return platform.mac },
+}))
+const relay = vi.hoisted(() => ({ relayed: false }))
+vi.mock('../../lib/basePath', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../lib/basePath')>()),
+  isRelayedPane: () => relay.relayed,
 }))
 
 const decisionsEntry = (): SettingEntry => {
@@ -93,6 +99,7 @@ const GOVERNED_IDS = new Set([
   TOUCH_LAYOUT_SETTING_ID,
   SHOW_CURSOR_MOTION_SETTING_ID,
   'chat.default-approval-mode',
+  'display.terminal-panel',
 ])
 
 /** Any OTHER entry, as the control: the predicate must gate one card, not the corpus. */
@@ -310,6 +317,39 @@ describe('the terminal Ctrl+C / Ctrl+V switch follows the platform DisplayPanel 
     expect(settingEntryOffered(otherEntry(), ON)).toBe(true)
     platform.mac = false
     expect(settingEntryOffered(entry, ON)).toBe(true)
+  })
+})
+
+describe('the Terminal panel switch is offered to whom DisplayPanel draws it for', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+    relay.relayed = false
+  })
+
+  // DisplayPanel draws the switch for the host owner outside a relayed Remote Crew
+  // pane only (`useTerminalHostOwner`); anyone else would land on a tab without it.
+  const offered = async (owner: boolean, relayed: boolean) => {
+    relay.relayed = relayed
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ decisions_enabled: true } as never)
+    vi.spyOn(api, 'tipsStatus').mockResolvedValue({ enabled_config: true } as never)
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(owner as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    client.setQueryData([...sharedCrewKeys.viewer, 'owner-ok'], owner)
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(Provider, { store: createTestStore() },
+        createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children)))
+    const { result } = renderHook(() => useSettingsProvider(), { wrapper })
+    await waitFor(() => expect(client.getQueryState(['tipsStatus'])?.status).not.toBe('pending'))
+    return (result.current.search('terminal panel') as { id?: string }[])
+      .some(r => (r.id ?? '').endsWith('display.terminal-panel'))
+  }
+
+  it.each([
+    ['the host owner', true, false, true],
+    ['a teammate', false, false, false],
+    ['the host owner through a relayed pane', true, true, false],
+  ])('for %s', async (_label, owner, relayed, expected) => {
+    expect(await offered(owner, relayed)).toBe(expected)
   })
 })
 

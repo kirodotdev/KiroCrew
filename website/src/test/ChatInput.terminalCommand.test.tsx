@@ -4,6 +4,13 @@ import userEvent from '@testing-library/user-event'
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { MotionGlobalConfig } from 'framer-motion'
 import ChatInput from '../components/ChatInput'
+import { api } from '../api/client'
+
+const relayed = vi.hoisted(() => ({ on: false }))
+vi.mock('../lib/basePath', async (importOriginal) => {
+  const mod = await importOriginal<typeof import('../lib/basePath')>()
+  return { ...mod, isRelayedPane: () => relayed.on }
+})
 import RunInTerminalBtn from '../components/RunInTerminalBtn'
 import { ComposerVoiceSliceOverride } from '../chat-core/composer/Composer'
 import { parseOptions } from '../app-sdk/protocol'
@@ -754,9 +761,65 @@ describe('direct terminal commands', () => {
     terminal.enabled = false
     const { props } = setup()
     expect(screen.getByRole('button', { name: 'Review terminal command' })).toBeDisabled()
-    expect(screen.getByText('Terminal is turned off. Enable dashboard.terminal.enabled in the server configuration. Remove the leading ! to return to chat.')).toBeVisible()
+    expect(screen.getByText("The Terminal isn't available here. Remove the leading ! to return to chat.")).toBeVisible()
+    expect(screen.queryByTestId('composer-terminal-settings-link')).toBeNull()
     expect(terminal.addTab).not.toHaveBeenCalled()
     expect(props.onSend).not.toHaveBeenCalled()
+  })
+
+  it('T39: tells the owner the terminal is turned off and links to its switch', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    terminal.enabled = false
+    const { queryClient } = setup()
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, sessions: [] }) })
+    expect(await screen.findByText('The Terminal is turned off. Remove the leading ! to return to chat.')).toBeVisible()
+    expect((await screen.findByTestId('composer-terminal-settings-link')).getAttribute('href')).toContain('dashboard.terminal.enabled')
+  })
+
+  it('T65: the host owner in a relayed Remote Crew pane gets the neutral notice, since the pane has no Terminal whatever the host says', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    relayed.on = true
+    onTestFinished(() => { relayed.on = false })
+    terminal.enabled = false
+    const { queryClient } = setup()
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: true, sessions: [] }) })
+    await waitFor(() => expect(queryClient.getQueryData(['shared-crew', 'viewer', 'owner-ok'])).toBe(true))
+    expect(await screen.findByText("The Terminal isn't available here. Remove the leading ! to return to chat.")).toBeVisible()
+    expect(screen.queryByText('The Terminal is turned off. Remove the leading ! to return to chat.')).toBeNull()
+  })
+
+  it('T52: before the list route has answered, the owner notice has no link, since a lock is not yet ruled out', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    terminal.enabled = false
+    const { queryClient } = setup()
+    expect(await screen.findByText('The Terminal is turned off. Remove the leading ! to return to chat.')).toBeVisible()
+    expect(screen.queryByTestId('composer-terminal-settings-link')).toBeNull()
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, sessions: [] }) })
+    expect(await screen.findByTestId('composer-terminal-settings-link')).toBeInTheDocument()
+  })
+
+  it('T49: under a policy lock the owner notice has no link, since the lock keeps the switch off', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    terminal.enabled = false
+    const { queryClient } = setup()
+    act(() => { queryClient.setQueryData(['terminal-enabled'], { enabled: false, locked_by_policy: true, sessions: [] }) })
+    expect(await screen.findByText('The Terminal is turned off. Remove the leading ! to return to chat.')).toBeVisible()
+    expect(screen.queryByTestId('composer-terminal-settings-link')).toBeNull()
+  })
+
+  it('T41: a popped-out chat tells the owner the terminal is off with no link, since that window has no Settings', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    onTestFinished(() => vi.mocked(api.viewerOwnerOk).mockRestore())
+    window.history.replaceState(null, '', '/popout/chat/s1')
+    onTestFinished(() => window.history.replaceState(null, '', '/'))
+    terminal.enabled = false
+    setup()
+    expect(await screen.findByText('The Terminal is turned off. Remove the leading ! to return to chat.')).toBeVisible()
+    expect(screen.queryByTestId('composer-terminal-settings-link')).toBeNull()
   })
 
   it.each([

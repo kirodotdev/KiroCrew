@@ -1164,7 +1164,7 @@ def push_refresh(self: DashboardState, *kinds: str) -> None:
 
     Supported kinds: ``crons``, ``lessons``, ``agents``, ``history``,
     ``turn_end``, ``taskrunner``, ``mcp_servers``, ``artifact_folders``,
-    ``voice``.
+    ``voice``, ``terminal``.
 
     A lone ``turn_end`` goes through ``refresh_coalesce``, at most one frame per window.
     """

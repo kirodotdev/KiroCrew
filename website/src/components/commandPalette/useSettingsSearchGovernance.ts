@@ -11,6 +11,7 @@ import type { SchemaEntry } from '../settingRef/resolveSettingRef'
 import { readModelRouteDerive } from '../../pages/settings/decisionsPreview'
 import { drawnPointSwitches, type SettingsSearchGovernance } from './settingsSearchCore'
 import { useCanSetApprovalModes } from '../approvalModeGate'
+import { useTerminalHostOwner } from '../TerminalOffNotice'
 
 /**
  * The governance answers every settings search reads (the command palette,
@@ -124,8 +125,10 @@ export function useSettingsSearchGovernance(
     : undefined
   // The gate Default Approval Mode's row is drawn by, from cache only in the Command Bar.
   const approvalModesShown = useCanSetApprovalModes(false, { fetch })
+  // The gate DisplayPanel draws the Terminal panel switch by.
+  const terminalSwitchShown = useTerminalHostOwner({ fetch })
   return useMemo(
-    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, decisionsSwitchesDrawn }),
-    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, decisionsSwitchesDrawn],
+    () => ({ decisionsEnabled, tipsEnabled, updateSwitches: { app, gateway }, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, terminalSwitchShown, decisionsSwitchesDrawn }),
+    [decisionsEnabled, tipsEnabled, app, gateway, kiroSignInOffered, remoteCrewsEnabled, channelsOn, managedEnvAvailable, slackToolsShown, remoteControlShown, cursorMotionShown, modelRouteDeriveOn, approvalModesShown, terminalSwitchShown, decisionsSwitchesDrawn],
   )
 }

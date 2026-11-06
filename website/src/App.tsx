@@ -70,6 +70,7 @@ import EmbedTabStrip from './components/EmbedTabStrip'
 const LayoutEditorHarnessPage = lazy(() => import('./pages/LayoutEditorHarnessPage'))
 
 import BottomTerminalPanel, { TerminalDetachedBar } from './components/BottomTerminalPanel'
+import TerminalOffNotice from './components/TerminalOffNotice'
 import { toggleBottomTerminal, useTerminalFullscreen } from './hooks/useBottomTerminal'
 import { RunInTerminalShellNotice, useRunInTerminalShellBridge } from './shell/runInTerminalShellBridge'
 import { TerminalHostContext } from './hooks/useTerminalCommand'
@@ -898,6 +899,7 @@ export default function App() {
         )}
         </div>{/* /flex-row or flex-col wrapper */}
         {terminalEnabled && terminalPoppedOut && <TerminalDetachedBar />}
+        {!terminalEnabled && !isPopout && !isEmbed && <TerminalOffNotice />}
 
       </div>
     </div>{/* /Local dashboard grid */}

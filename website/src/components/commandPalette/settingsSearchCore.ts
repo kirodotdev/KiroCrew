@@ -271,6 +271,11 @@ export interface SettingsSearchGovernance {
    */
   approvalModesShown?: boolean
   /**
+   * Whether Display > Terminal draws the Terminal panel switch: the host owner outside
+   * a relayed Remote Crew pane (`useTerminalHostOwner`). `false` withholds the entry.
+   */
+  terminalSwitchShown?: boolean
+  /**
    * Whether Settings > Computer Use can draw Show cursor motion. `false` once the
    * `['computer-use-config']` read SUCCEEDED and said the host has no driver
    * (`supported`) or no overlay (`cursor_motion_supported`). `undefined` (no
@@ -336,6 +341,7 @@ export function settingEntryOffered(
   if (entry.configKey === CHANNELS_SWITCH_KEY) return governance.channelsOn === true
   if (entry.id === REMOTE_CONTROL_SETTING_ID) return governance.remoteControlShown === true
   if (entry.configKey === 'dashboard.default_approval_mode') return governance.approvalModesShown !== false
+  if (entry.configKey === 'dashboard.terminal.enabled') return governance.terminalSwitchShown !== false
   // Feature Previews draws Kiro Managed Environments where its sign-in values are set
   // or the stored switch is on (so it can be turned off); the LTS check above still wins.
   if (entry.id === MANAGED_ENV_PREVIEW_SETTING_ID) {

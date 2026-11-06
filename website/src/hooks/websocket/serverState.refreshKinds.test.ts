@@ -111,6 +111,114 @@ describe('invalidateRefreshQueries', () => {
     expect(read).toHaveBeenCalledTimes(2)
   })
 
+  it('a window holding an off answer re-reads the Terminal list and the config the Settings switch reads for a terminal frame, the switch turned on in another window', async () => {
+    const fetches = await observeAll()
+    let listReads = 0
+    unsubscribe.push(new QueryObserver(qc, {
+      queryKey: ['terminal-enabled'], queryFn: async () => ({ enabled: ++listReads > 1, sessions: [] }), staleTime: 60_000,
+    }).subscribe(() => {}))
+    await settle()
+    expect(qc.getQueryData(['terminal-enabled'])).toEqual({ enabled: false, sessions: [] })
+    invalidateRefreshQueries(qc, ['terminal'])
+    await settle()
+    expect(listReads).toBe(2)
+    expect(qc.getQueryData(['terminal-enabled'])).toEqual({ enabled: true, sessions: [] })
+    expect(refetched(fetches)).toEqual(['kirocrewConfig'])
+  })
+
+  /** An observed query whose first read answers only when the test lets it: `answers` in order. */
+  async function heldFirstRead(queryKey: readonly string[], answers: unknown[]) {
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } })
+    let reads = 0
+    let release: () => void = () => {}
+    const held = new Promise<void>(resolve => { release = resolve })
+    unsubscribe.push(new QueryObserver(qc, {
+      queryKey,
+      queryFn: async () => {
+        const answer = answers[Math.min(reads, answers.length - 1)]
+        reads += 1
+        if (reads === 1) await held
+        return answer
+      },
+    }).subscribe(() => {}))
+    await settle()
+    return { release, reads: () => reads }
+  }
+
+  it('T68: a terminal frame during a list read still out owes one more read, so the answer from after the change wins', async () => {
+    const OFF = { enabled: false, sessions: [] }
+    const ON = { enabled: true, sessions: [] }
+    const first = await heldFirstRead(['terminal-enabled'], [OFF, ON])
+    expect(first.reads()).toBe(1)
+    invalidateRefreshQueries(qc, ['terminal'])
+    first.release()
+    await settle()
+    await settle()
+    expect(first.reads()).toBe(2)
+    expect(qc.getQueryData(['terminal-enabled'])).toEqual(ON)
+  })
+
+  it('T69: a reconnect during a list read still out owes one more read too', async () => {
+    const OFF = { enabled: false, sessions: [] }
+    const ON = { enabled: true, sessions: [] }
+    const first = await heldFirstRead(['terminal-enabled'], [OFF, ON])
+    refreshServerStateAfterReconnect(qc)
+    first.release()
+    await settle()
+    await settle()
+    expect(first.reads()).toBe(2)
+    expect(qc.getQueryData(['terminal-enabled'])).toEqual(ON)
+  })
+
+  it('T70: a terminal frame during a config read still out leaves the config from after the change', async () => {
+    const OLD = { dashboard: { terminal: { enabled: false } } }
+    const NEW = { dashboard: { terminal: { enabled: true } } }
+    const first = await heldFirstRead(['kirocrewConfig'], [OLD, NEW])
+    invalidateRefreshQueries(qc, ['terminal'])
+    first.release()
+    await settle()
+    await settle()
+    expect(qc.getQueryData(['kirocrewConfig'])).toEqual(NEW)
+  })
+
+  it('T71: a reconnect during a config read still out leaves the config from after the change', async () => {
+    const OLD = { dashboard: { terminal: { enabled: false } } }
+    const NEW = { dashboard: { terminal: { enabled: true } } }
+    const first = await heldFirstRead(['kirocrewConfig'], [OLD, NEW])
+    refreshServerStateAfterReconnect(qc)
+    first.release()
+    await settle()
+    await settle()
+    expect(qc.getQueryData(['kirocrewConfig'])).toEqual(NEW)
+  })
+
+  it('T72: a terminal frame re-reads an errored config once, not once per path', async () => {
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: 60_000 } } })
+    let reads = 0
+    unsubscribe.push(new QueryObserver(qc, {
+      queryKey: ['kirocrewConfig'],
+      queryFn: async () => { reads += 1; if (reads === 1) throw new Error('offline'); return { dashboard: {} } },
+    }).subscribe(() => {}))
+    await settle()
+    expect(qc.getQueryState(['kirocrewConfig'])?.status).toBe('error')
+    invalidateRefreshQueries(qc, ['terminal'])
+    await settle()
+    await settle()
+    await settle()
+    expect(reads).toBe(2)
+  })
+
+  it('marks the Terminal list stale after a reconnect, which missed any terminal frame', () => {
+    qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
+    qc.setQueryData(['terminal-enabled'], { enabled: false, sessions: [] })
+    refreshServerStateAfterReconnect(qc)
+    expect(qc.getQueryState(['terminal-enabled'])?.isInvalidated).toBe(true)
+  })
+
+  it('a terminal frame leaves the crew registry alone', () => {
+    expect(refreshMayChangeRegistry(['terminal'])).toBe(false)
+  })
+
   it('marks the voice config stale after a reconnect, which missed any voice frame', () => {
     qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
     qc.setQueryData(['voiceConfig'], { autoSpeak: true })

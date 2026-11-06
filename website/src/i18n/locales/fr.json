@@ -3264,7 +3264,8 @@
       "terminal_limit": "Limite de terminaux atteinte. Ferme un onglet de terminal inutilisé, puis réessaie.",
       "terminal_main_window": "Ouvre cette session dans la fenêtre principale pour exécuter des commandes de terminal.",
       "terminal_remote": "Les commandes de terminal ne sont pas disponibles pour les sessions sur un autre serveur. Supprime le ! initial pour revenir au chat.",
-      "terminal_unavailable": "Le terminal est désactivé. Active dashboard.terminal.enabled dans la configuration du serveur. Supprime le ! initial pour revenir au chat.",
+      "terminal_unavailable": "Le terminal est désactivé. Supprime le ! initial pour revenir au chat.",
+      "terminal_unavailable_here": "Le terminal n'est pas disponible ici. Supprime le ! initial pour revenir au chat.",
       "terminal_review": "Vérifier et exécuter dans le terminal",
       "terminal_force_stop": "Arrêter l’agent",
       "terminal_pending": "Attends le chargement des détails de la session ou sélectionne une autre session.",
@@ -3361,7 +3362,9 @@
       "use_starting_directory_hint": "Ouvre un nouveau shell dans le répertoire de terminal configuré sur le serveur (dashboard.terminal.cwd, sinon le répertoire personnel du serveur). La commande échouée n’est pas renvoyée.",
       "loading": "Démarrage du terminal…",
       "load_failed": "Le terminal n’a pas pu se charger. Vérifie la connexion à la passerelle, puis réessaie.",
-      "early_input_capped": "La saisie faite pendant le démarrage du terminal a dépassé {{size}} Ko. Le reste n’a pas été envoyé."
+      "early_input_capped": "La saisie faite pendant le démarrage du terminal a dépassé {{size}} Ko. Le reste n’a pas été envoyé.",
+      "terminal_off_message": "Le terminal est désactivé par la configuration de ce tableau de bord.",
+      "terminal_off_policy_message": "Le terminal est désactivé par la politique de ton organisation."
     },
     "codeBlock": {
       "add_comment": "Ajouter un commentaire",
@@ -8260,6 +8263,7 @@
     "runYourselfCard": {
       "copy_failed": "Copie impossible, alors sélectionne la commande et copie-la à la main.",
       "no_terminal": "Impossible d'exécuter des commandes ici, alors copie-la dans l'application Terminal de ton ordinateur.",
+      "no_terminal_off": "Le terminal est désactivé, alors copie la commande dans l'application Terminal de ton ordinateur.",
       "reason": "Je ne peux pas exécuter ceci, mais toi, tu peux.",
       "run_unanswered": "Le terminal n'a pas répondu, alors copie-la dans l'application Terminal de ton ordinateur.",
       "title": "À lancer toi-même"
@@ -8907,6 +8911,11 @@
       "stop_failed_named": "Impossible d’arrêter {{name}}",
       "stop_unknown_named": "{{name}} est peut-être encore en cours. Appuie de nouveau sur Arrêter.",
       "stop_unconfirmed": "Arrêt en cours… pas encore confirmé"
+    },
+    "terminalOffNotice": {
+      "message": "Le terminal est désactivé par la configuration de ce tableau de bord.",
+      "open_settings": "Ouvrir les paramètres du terminal",
+      "message_policy": "Le terminal est désactivé par la politique de ton organisation."
     }
   },
   "hooks": {
@@ -18466,7 +18475,17 @@
         "channels": "Afficher Canaux",
         "channels_hint": "Désactivé masque Canaux du rail et de la recherche. Les canaux et leurs agents continuent de fonctionner.",
         "channels_save_failed": "Impossible d'enregistrer le réglage Canaux. Réessaie.",
-        "content_text_size_tip": "Content Text Size, dans le menu View, met à l’échelle le texte des pages, des panneaux et des Paramètres. Les menus et les barres d’outils ne sont pas affectés. Le texte des messages suit Taille de police des messages dans les paramètres de Chat, et le terminal suit son propre réglage."
+        "content_text_size_tip": "Content Text Size, dans le menu View, met à l’échelle le texte des pages, des panneaux et des Paramètres. Les menus et les barres d’outils ne sont pas affectés. Le texte des messages suit Taille de police des messages dans les paramètres de Chat, et le terminal suit son propre réglage.",
+        "terminal_enabled": "Panneau du terminal",
+        "terminal_enabled_desc": "Désactivé, il masque le terminal partout et met fin à tous les shells de terminal en cours.",
+        "terminal_enabled_save_failed": "Impossible d’enregistrer le réglage du panneau du terminal",
+        "terminal_enabled_overlay_owned": "Une entrée de config.local.json prime sur cet interrupteur. Modifie-la ou supprime-la là-bas.",
+        "terminal_disable_confirm_title": "Désactiver le terminal ?",
+        "terminal_disable_confirm_body_unknown": "Désactiver le terminal met fin à tous les shells de terminal en cours, avec tout ce qui y a été lancé. Le réactiver démarre de nouveaux shells ; ceux qui ont été arrêtés ne reviennent pas.",
+        "terminal_disable_confirm_ok": "Désactiver et arrêter les shells",
+        "terminal_disable_confirm_body_one": "{{count}} shell de terminal est en cours. Désactiver le terminal y met fin maintenant, avec tout ce qui y a été lancé. Le réactiver démarre de nouveaux shells ; celui qui a été arrêté ne revient pas.",
+        "terminal_disable_confirm_body_many": "{{count}} shells de terminal sont en cours. Désactiver le terminal y met fin maintenant, avec tout ce qui y a été lancé. Le réactiver démarre de nouveaux shells ; ceux qui ont été arrêtés ne reviennent pas.",
+        "terminal_disable_confirm_body_other": "{{count}} shells de terminal sont en cours. Désactiver le terminal y met fin maintenant, avec tout ce qui y a été lancé. Le réactiver démarre de nouveaux shells ; ceux qui ont été arrêtés ne reviennent pas."
       },
       "importPanel": {
         "agent_data": "Données de l'agent",
@@ -21115,7 +21134,11 @@
       "return": "Revenir au dock",
       "return_to_main_window_and_close_this_popout": "Revenir à la fenêtre principale et fermer cette fenêtre détachée",
       "terminal": "Terminal",
-      "window_title": "{{label}} — {{productName}}"
+      "window_title": "{{label}} — {{productName}}",
+      "terminal_off": "Le terminal est désactivé par la configuration de ce tableau de bord. Active-le dans Paramètres > Affichage > Terminal.",
+      "terminal_unavailable": "Le terminal n'est pas disponible ici.",
+      "back_to_dashboard": "Retour au tableau de bord",
+      "terminal_off_policy": "Le terminal est désactivé par la politique de ton organisation."
     },
     "webhooksPage": {
       "0_b": "0 B",

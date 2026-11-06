@@ -46,6 +46,7 @@ from kiro_crew.dashboard.handlers.core_config_view import (
     _kas_in_use,
 )
 from kiro_crew.dashboard.handlers.core_security import _sel
+from kiro_crew.dashboard.handlers.terminal_session import _policy_refuses_terminal
 from kiro_crew.metrics import kiro_export as _kiro_export
 from kiro_crew.update_deferral import SkipListFull, merge_update_nudge_record
 
@@ -78,6 +79,16 @@ _MOVED_CONFIG_FIELDS: dict[str, str] = {
         "reports anything it could not stop."
     ),
 }
+
+
+# Terminal keys only the host owner writes: the switch that turns the Terminal on
+# or off (off ends every shell) and the keys that choose what it launches on this
+# machine. Only the host owner can open the Terminal, and a Remote Crew pane relay
+# gives no standing grant, so a relayed request is refused too. The other Terminal keys are
+# writable by anyone past the owner gate.
+_HOST_OWNER_TERMINAL_KEYS = frozenset(
+    {"dashboard.terminal.enabled", "dashboard.terminal.shell", "dashboard.terminal.external_app"}
+)
 
 
 def _acp_backend_sandbox_refusal(stored: str) -> str:
@@ -359,6 +370,7 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
     path_key: str = body.get("path", "")
     value: Any = body.get("value")
     from kiro_crew.dashboard.handlers.source_providers import is_host_owner_dashboard_request
+    from kiro_crew.dashboard.instance_pane_marker import relayed_by_pane
     from kiro_crew.shared_crew.teammate_access import is_admission_config_key
 
     if is_admission_config_key(path_key) and not is_host_owner_dashboard_request(request):
@@ -666,6 +678,31 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
                 403,
             )
 
+    if path_key in _HOST_OWNER_TERMINAL_KEYS and (
+        not is_host_owner_dashboard_request(request) or relayed_by_pane(request)
+    ):
+        return _deny(
+            "only the Crew owner can change the Terminal",
+            path_key,
+            status=403,
+            code="owner_only",
+        )
+
+    # The dashboard's Terminal switch under a security policy that refuses the
+    # terminal: the enable is refused with a code the Settings row turns into its
+    # locked presentation, so the switch cannot store `true` behind a refusal.
+    # Turning it off stays writable, a narrower local choice that composes.
+    if path_key == "dashboard.terminal.enabled" and value is True:
+        if await asyncio.to_thread(_policy_refuses_terminal):
+            _log_sel("denied", f"{path_key}={value}")
+            return web.json_response(
+                {
+                    "error": "the terminal is disabled by your administrator's security policy",
+                    "code": "terminal_locked_by_policy",
+                },
+                status=403,
+            )
+
     # Local metric collection is offered as local-only ("Nothing is exported"), and
     # that promise has to hold for every state this route can reach. It would not:
     # `_build_recorder` attaches an OTLP reader for every destination the active
@@ -954,6 +991,12 @@ async def api_kirocrew_config_patch(request: web.Request) -> web.Response:
     # metrics recorder by their owners), so a dashboard PATCH, ``kirocrew config
     # set`` and an ``$EDITOR`` save all apply identically. Waiting for the cycle
     # here means the masked config returned below is the one already in force.
+    if path_key == "dashboard.terminal.enabled":
+        from kiro_crew.dashboard.handlers import terminal_session
+
+        # The applier runs off this cycle, or not at all before the watcher starts:
+        # the list read this write's caller sends next must not get the 30 s answer.
+        terminal_session._enabled_cache[1] = float("-inf")
     await _hot_apply_after_write()
 
     from kiro_crew.config import live

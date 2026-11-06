@@ -834,6 +834,7 @@ class TestServerAppliers:
             channel_manager=None,
             _terminal_sessions=registry,
             _background_tasks=set(),
+            push_refresh=MagicMock(),
         )
         apply = self._register(state)["dashboard.terminal.enabled"].callback()
         kill = AsyncMock()
@@ -856,6 +857,30 @@ class TestServerAppliers:
         assert registry == {"s3": None}, "a reservation has no shell to end"
         ws.close.assert_awaited_once_with(code=4001)
         assert terminal._is_enabled(object()) is False
+
+    @pytest.mark.asyncio
+    async def test_the_terminal_switch_tells_every_open_dashboard_to_reread_it(self) -> None:
+        """Other dashboards read the switch from a list query no save invalidates, so the
+        applier announces the change, once the teardown that updates the gateway's answer
+        is already scheduled ahead of any request the frame prompts."""
+        scheduled_at_push: list[int] = []
+        state = SimpleNamespace(
+            workflow_service=None,
+            channel_manager=None,
+            _terminal_sessions={},
+            _background_tasks=set(),
+        )
+        state.push_refresh = MagicMock(
+            side_effect=lambda *kinds: scheduled_at_push.append(len(state._background_tasks))
+        )
+        apply = self._register(state)["dashboard.terminal.enabled"].callback()
+        on, off = KiroCrewConfig(), KiroCrewConfig()
+        off.dashboard.terminal = {"enabled": False}
+        changed = frozenset({"dashboard.terminal.enabled"})
+        await apply(ConfigChange(old=off, new=on, changed=changed))
+        await asyncio.gather(*state._background_tasks)
+        state.push_refresh.assert_called_once_with("terminal")
+        assert scheduled_at_push == [1]
 
     @pytest.mark.asyncio
     async def test_the_provider_switch_runs_off_the_watcher_cycle_exactly_once(self) -> None:

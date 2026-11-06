@@ -38,6 +38,8 @@ import StatusNotice from './StatusNotice'
 import PromptLengthNotice from './PromptLengthNotice'
 import RunInTerminalConfirm from './RunInTerminalConfirm'
 import { useTerminalCommand } from '../hooks/useTerminalCommand'
+import { TERMINAL_SWITCH_ROUTE, useTerminalHostOwner, useTerminalSwitchLink } from './TerminalOffNotice'
+import { Link } from 'react-router-dom'
 import { expandAll as expandPasteTokens } from '../utils/pasteTokens'
 import { Btn } from './ui'
 import { useImeGuard } from '../hooks/useImeGuard'
@@ -354,7 +356,10 @@ function ChatInput({
   })
   const { run: runTerminalCommand } = terminal
   const terminalRefusal = terminal.blocked || terminal.failure
-  const terminalValidation = terminalRefusal === 'unavailable' ? i18nT('components.chatInput.terminal_unavailable')
+  // Only the owner has the switch; anyone else is told it is not available here.
+  const viewerIsOwner = useTerminalHostOwner()
+  const showSwitchLink = useTerminalSwitchLink()
+  const terminalValidation = terminalRefusal === 'unavailable' ? i18nT(viewerIsOwner ? 'components.chatInput.terminal_unavailable' : 'components.chatInput.terminal_unavailable_here')
     : terminalRefusal === 'host' ? i18nT('components.chatInput.terminal_main_window')
       : terminalRefusal === 'remote' ? i18nT('components.chatInput.terminal_remote')
         : terminalRefusal === 'attachments' ? (pendingDirs.length > 0
@@ -1287,6 +1292,11 @@ function ChatInput({
                   ? i18nT('components.chatInput.terminal_panel')
                   : i18nT('components.chatInput.terminal_hint', { workspace: project ? (pathBasename(stripTrailingSeparators(project)) || project) : i18nT('components.chatInput.terminal_default_directory') }))}
               </span>
+              {terminalRefusal === 'unavailable' && showSwitchLink && (
+                <Link to={TERMINAL_SWITCH_ROUTE} className="shrink-0 text-accent" data-testid="composer-terminal-settings-link">
+                  {i18nT('components.terminalOffNotice.open_settings')}
+                </Link>
+              )}
             </div>
             <Btn
               primary
