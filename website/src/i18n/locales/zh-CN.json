@@ -3125,7 +3125,8 @@
       "terminal_limit": "已达到终端数量上限。请关闭一个未使用的终端标签页，然后重试。",
       "terminal_main_window": "请在主窗口中打开此会话以运行终端命令。",
       "terminal_remote": "其他服务器上的会话不支持终端命令。移除开头的 ! 即可返回聊天。",
-      "terminal_unavailable": "终端已关闭。在服务器配置中启用 dashboard.terminal.enabled。移除开头的 ! 即可返回聊天。",
+      "terminal_unavailable": "终端已关闭。移除开头的 ! 即可返回聊天。",
+      "terminal_unavailable_here": "这里无法使用终端。移除开头的 ! 即可返回聊天。",
       "terminal_review": "检查并在终端中运行",
       "terminal_force_stop": "停止智能体",
       "terminal_pending": "请等待会话详情加载，或选择其他会话。",
@@ -3221,7 +3222,9 @@
       "use_starting_directory_hint": "在服务器配置的终端目录（dashboard.terminal.cwd，未设置时为服务器主目录）中打开新 shell。失败命令不会重新发送。",
       "loading": "正在启动终端…",
       "load_failed": "终端无法加载。请检查与网关的连接，然后重试。",
-      "early_input_capped": "终端启动期间输入的内容超过 {{size}} KB，其余部分未发送。"
+      "early_input_capped": "终端启动期间输入的内容超过 {{size}} KB，其余部分未发送。",
+      "terminal_off_message": "终端已被配置关闭。",
+      "terminal_off_policy_message": "你所在组织的策略已关闭终端。"
     },
     "codeBlock": {
       "add_comment": "添加评论",
@@ -7911,6 +7914,7 @@
     "runYourselfCard": {
       "copy_failed": "复制失败，请选中命令手动复制。",
       "no_terminal": "这里不能运行命令，请把它复制到你电脑上的终端应用里。",
+      "no_terminal_off": "终端已关闭，请把命令复制到你电脑上的终端应用里。",
       "reason": "我不能运行这条命令，但你可以。",
       "run_unanswered": "终端没有响应，请把它复制到你电脑上的终端应用里。",
       "title": "请你自己运行"
@@ -8447,6 +8451,11 @@
       "message": "你之前的 YOLO 现在是所有对话上的信任模式，且不再有 6 小时计时器。信任模式仍会在保留规则、云端删除、子代理卡片和你开启的拦截规则上询问。新 YOLO 位于“设置 > 安全”，会批准一切操作。",
       "message_normal": "YOLO 已移到“设置 > 安全”，目前关闭。你所在组织的策略不允许信任模式，所以你的对话保持常规模式，每个工具运行前都会询问。",
       "dismiss_failed": "无法保存你关闭此通知这一操作，它可能会再次显示。"
+    },
+    "terminalOffNotice": {
+      "message": "此仪表板的配置已关闭终端，因此终端标签页无法连接。",
+      "open_settings": "打开终端设置",
+      "message_policy": "你所在组织的策略已关闭终端，因此终端标签页无法连接。"
     }
   },
   "hooks": {
@@ -17294,7 +17303,15 @@
         "channels": "显示频道",
         "channels_hint": "关闭后频道从侧边栏和搜索中隐藏。频道及其代理继续运行。",
         "channels_save_failed": "无法保存频道设置。请重试。",
-        "content_text_size_tip": "View 菜单中的 Content Text Size 会缩放页面、面板和设置中的文字。菜单和工具栏不受影响。消息文字遵循聊天设置中的“消息字号”，终端遵循其自身设置。"
+        "content_text_size_tip": "View 菜单中的 Content Text Size 会缩放页面、面板和设置中的文字。菜单和工具栏不受影响。消息文字遵循聊天设置中的“消息字号”，终端遵循其自身设置。",
+        "terminal_enabled": "终端面板",
+        "terminal_enabled_desc": "关闭后，终端在所有位置隐藏，并结束每个正在运行的终端 shell。",
+        "terminal_enabled_save_failed": "无法保存终端面板设置",
+        "terminal_enabled_overlay_owned": "config.local.json 中的一项设置会覆盖此开关。请在该文件中修改或移除。",
+        "terminal_disable_confirm_title": "关闭终端？",
+        "terminal_disable_confirm_body_unknown": "关闭终端会结束每个正在运行的终端 shell，以及其中启动的所有内容。重新开启会启动新的 shell；已结束的不会恢复。",
+        "terminal_disable_confirm_ok": "关闭并结束 shell",
+        "terminal_disable_confirm_body_other": "有 {{count}} 个终端 shell 正在运行。关闭终端会立即结束它们，以及其中启动的所有内容。重新开启会启动新的 shell；已结束的不会恢复。"
       },
       "importPanel": {
         "agent_data": "代理数据",
@@ -19865,7 +19882,11 @@
       "return": "返回停靠面板",
       "return_to_main_window_and_close_this_popout": "返回主窗口并关闭此弹出窗口",
       "terminal": "终端",
-      "window_title": "{{label}} — {{productName}}"
+      "window_title": "{{label}} — {{productName}}",
+      "terminal_off": "此仪表板的配置已关闭终端。",
+      "terminal_unavailable": "这里无法使用终端。",
+      "back_to_dashboard": "返回仪表板",
+      "terminal_off_policy": "你所在组织的策略已关闭终端。"
     },
     "webhooksPage": {
       "0_b": "0 B",

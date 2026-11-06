@@ -3249,7 +3249,8 @@
       "terminal_limit": "Se alcanzó el límite de terminales. Cierra una pestaña de terminal que no estés usando e inténtalo de nuevo.",
       "terminal_main_window": "Abre esta sesión en la ventana principal para ejecutar comandos de terminal.",
       "terminal_remote": "Los comandos de terminal no están disponibles para las sesiones en otro servidor. Quita el ! inicial para volver al chat.",
-      "terminal_unavailable": "El terminal está desactivado. Activa dashboard.terminal.enabled en la configuración del servidor. Quita el ! inicial para volver al chat.",
+      "terminal_unavailable": "El terminal está desactivado. Quita el ! inicial para volver al chat.",
+      "terminal_unavailable_here": "El terminal no está disponible aquí. Quita el ! inicial para volver al chat.",
       "terminal_review": "Revisar y ejecutar en el terminal",
       "terminal_force_stop": "Detener agente",
       "terminal_pending": "Espera a que se carguen los detalles de la sesión o selecciona otra sesión.",
@@ -3345,7 +3346,9 @@
       "use_starting_directory_hint": "Abre un shell nuevo en el directorio de terminal configurado en el servidor (dashboard.terminal.cwd o, si no existe, el directorio personal del servidor). El comando fallido no se vuelve a enviar.",
       "loading": "Iniciando terminal…",
       "load_failed": "No se pudo cargar el terminal. Comprueba la conexión con el gateway y vuelve a intentarlo.",
-      "early_input_capped": "La entrada escrita mientras el terminal se iniciaba superó {{size}} KB; el resto no se envió."
+      "early_input_capped": "La entrada escrita mientras el terminal se iniciaba superó {{size}} KB; el resto no se envió.",
+      "terminal_off_message": "El terminal está desactivado por configuración.",
+      "terminal_off_policy_message": "El terminal está desactivado por la política de tu organización."
     },
     "codeBlock": {
       "add_comment": "Añadir comentario",
@@ -8203,6 +8206,7 @@
     "runYourselfCard": {
       "copy_failed": "No se pudo copiar, así que selecciona el comando y cópialo a mano.",
       "no_terminal": "Aquí no se pueden ejecutar comandos, así que cópialo en la aplicación Terminal de tu ordenador.",
+      "no_terminal_off": "El terminal está desactivado, así que copia el comando en la aplicación Terminal de tu ordenador.",
       "reason": "Yo no puedo ejecutar esto, pero tú sí.",
       "run_unanswered": "El terminal no respondió, así que cópialo en la aplicación Terminal de tu ordenador.",
       "title": "Ejecútalo tú"
@@ -8769,6 +8773,11 @@
       "message": "Tu antiguo YOLO ahora es Confianza en todos los chats, sin el temporizador de 6 horas. Confianza sigue preguntando por reglas retenidas, borrados en la nube, tarjetas de subagentes y reglas de bloqueo que activaste. El nuevo YOLO está en Ajustes > Seguridad y aprueba todo.",
       "message_normal": "YOLO se movió a Ajustes > Seguridad, donde está desactivado. La política de tu organización no permite Confianza, así que tus chats siguen en Normal y preguntan antes de cada herramienta.",
       "dismiss_failed": "No se pudo guardar que cerraste este aviso, así que puede volver a aparecer."
+    },
+    "terminalOffNotice": {
+      "message": "El terminal está desactivado por la configuración de este panel, así que sus pestañas no pueden conectarse.",
+      "open_settings": "Abrir la configuración del terminal",
+      "message_policy": "El terminal está desactivado por la política de tu organización, así que sus pestañas no pueden conectarse."
     }
   },
   "hooks": {
@@ -18180,7 +18189,17 @@
         "channels": "Mostrar Canales",
         "channels_hint": "Desactivado oculta Canales de la barra y la búsqueda. Los canales y sus agentes siguen funcionando.",
         "channels_save_failed": "No se pudo guardar el ajuste de Canales. Inténtalo de nuevo.",
-        "content_text_size_tip": "Content Text Size, en el menú View, escala el texto de las páginas, los paneles y la Configuración. Los menús y las barras de herramientas no se ven afectados. El texto de los mensajes sigue Tamaño de fuente de los mensajes en la configuración de Chat, y el terminal sigue su propio ajuste."
+        "content_text_size_tip": "Content Text Size, en el menú View, escala el texto de las páginas, los paneles y la Configuración. Los menús y las barras de herramientas no se ven afectados. El texto de los mensajes sigue Tamaño de fuente de los mensajes en la configuración de Chat, y el terminal sigue su propio ajuste.",
+        "terminal_enabled": "Panel del terminal",
+        "terminal_enabled_desc": "Desactivado, oculta el terminal en todas partes y termina todas las shells de terminal en ejecución.",
+        "terminal_enabled_save_failed": "No se pudo guardar el ajuste del panel del terminal",
+        "terminal_enabled_overlay_owned": "Una entrada de config.local.json anula este interruptor. Cámbiala o elimínala allí.",
+        "terminal_disable_confirm_title": "¿Desactivar el terminal?",
+        "terminal_disable_confirm_body_unknown": "Desactivar el terminal termina todas las shells de terminal en ejecución, con todo lo iniciado en ellas. Volver a activarlo inicia shells nuevas; las terminadas no vuelven.",
+        "terminal_disable_confirm_ok": "Desactivar y terminar las shells",
+        "terminal_disable_confirm_body_one": "Hay {{count}} shell de terminal en ejecución. Desactivar el terminal la termina ahora, con todo lo iniciado en ella. Volver a activarlo inicia shells nuevas; la terminada no vuelve.",
+        "terminal_disable_confirm_body_many": "Hay {{count}} shells de terminal en ejecución. Desactivar el terminal las termina ahora, con todo lo iniciado en ellas. Volver a activarlo inicia shells nuevas; las terminadas no vuelven.",
+        "terminal_disable_confirm_body_other": "Hay {{count}} shells de terminal en ejecución. Desactivar el terminal las termina ahora, con todo lo iniciado en ellas. Volver a activarlo inicia shells nuevas; las terminadas no vuelven."
       },
       "importPanel": {
         "agent_data": "Datos del agente",
@@ -20807,7 +20826,11 @@
       "return": "Volver al dock",
       "return_to_main_window_and_close_this_popout": "Volver a la ventana principal y cerrar esta ventana desacoplada",
       "terminal": "Terminal",
-      "window_title": "{{label}} — {{productName}}"
+      "window_title": "{{label}} — {{productName}}",
+      "terminal_off": "El terminal está desactivado por la configuración de este panel.",
+      "terminal_unavailable": "El terminal no está disponible aquí.",
+      "back_to_dashboard": "Volver al panel",
+      "terminal_off_policy": "El terminal está desactivado por la política de tu organización."
     },
     "webhooksPage": {
       "0_b": "0 B",

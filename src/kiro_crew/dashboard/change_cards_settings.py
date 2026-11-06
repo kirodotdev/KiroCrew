@@ -130,6 +130,12 @@ def _refuse_locked(path: str) -> None:
 
 def _kirocrew_target(path: str, label: str, spec: dict[str, Any]) -> dict[str, Any]:
     _refuse_locked(path)
+    if path == "dashboard.terminal.enabled":
+        raise catalog.CardCatalogError(
+            "no_write_path",
+            f"'{label}' ends every running shell, which only its Settings row confirms; "
+            "offer the guide's settings.show action so the user changes it there",
+        )
     if spec.get("type") == "str_list":
         # A card carries no config-list value (see ``_CANNOT_WIDEN_SETTINGS``).
         raise catalog.CardCatalogError(

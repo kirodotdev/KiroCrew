@@ -753,6 +753,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _validate_role_model,
     )
     from kiro_crew.dashboard.handlers.core_config_patch import (
+        _HOST_OWNER_TERMINAL_KEYS,
         _MOVED_CONFIG_FIELDS,
         _acp_backend_sandbox_refusal,
         _beacon_governance_pinned_off,

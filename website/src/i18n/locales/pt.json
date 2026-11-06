@@ -3249,7 +3249,8 @@
       "terminal_limit": "Limite de terminais atingido. Feche uma aba de terminal que não esteja usando e tente novamente.",
       "terminal_main_window": "Abra esta sessão na janela principal para executar comandos no terminal.",
       "terminal_remote": "Os comandos de terminal não estão disponíveis para sessões em outro servidor. Remova o ! inicial para voltar ao chat.",
-      "terminal_unavailable": "O terminal está desativado. Ative dashboard.terminal.enabled na configuração do servidor. Remova o ! inicial para voltar ao chat.",
+      "terminal_unavailable": "O terminal está desligado. Remova o ! inicial para voltar ao chat.",
+      "terminal_unavailable_here": "O terminal não está disponível aqui. Remova o ! inicial para voltar ao chat.",
       "terminal_review": "Revisar e executar no terminal",
       "terminal_force_stop": "Parar agente",
       "terminal_pending": "Aguarde o carregamento dos detalhes da sessão ou selecione outra sessão.",
@@ -3345,7 +3346,9 @@
       "use_starting_directory_hint": "Abre um novo shell no diretório de terminal configurado no servidor (dashboard.terminal.cwd ou, se não houver, o diretório pessoal do servidor). O comando que falhou não é reenviado.",
       "loading": "Iniciando o terminal…",
       "load_failed": "Não foi possível carregar o terminal. Verifique a conexão com o gateway e tente novamente.",
-      "early_input_capped": "A entrada digitada enquanto o terminal iniciava passou de {{size}} KB; o restante não foi enviado."
+      "early_input_capped": "A entrada digitada enquanto o terminal iniciava passou de {{size}} KB; o restante não foi enviado.",
+      "terminal_off_message": "O terminal está desligado por configuração.",
+      "terminal_off_policy_message": "O terminal está desligado pela política da sua organização."
     },
     "codeBlock": {
       "add_comment": "Adicionar comentário",
@@ -8203,6 +8206,7 @@
     "runYourselfCard": {
       "copy_failed": "Não foi possível copiar, então selecione o comando e copie manualmente.",
       "no_terminal": "Não dá para executar comandos aqui, então copie para o aplicativo Terminal do seu computador.",
+      "no_terminal_off": "O terminal está desligado, então copie o comando para o aplicativo Terminal do seu computador.",
       "reason": "Eu não posso executar isto, mas você pode.",
       "run_unanswered": "O terminal não respondeu, então copie para o aplicativo Terminal do seu computador.",
       "title": "Execute você mesmo"
@@ -8769,6 +8773,11 @@
       "message": "Seu YOLO antigo agora é Confiança em todos os chats, sem o temporizador de 6 horas. A Confiança ainda pergunta em regras retidas, exclusões na nuvem, cartões de subagentes e regras de bloqueio que você ativou. O novo YOLO fica em Configurações > Segurança e aprova tudo.",
       "message_normal": "O YOLO foi movido para Configurações > Segurança, onde está desativado. A política da sua organização não permite Confiança, então seus chats ficam em Normal e perguntam antes de cada ferramenta.",
       "dismiss_failed": "Não foi possível salvar que você fechou este aviso, então ele pode aparecer de novo."
+    },
+    "terminalOffNotice": {
+      "message": "O terminal está desligado pela configuração deste painel, então suas abas não conseguem conectar.",
+      "open_settings": "Abrir as configurações do terminal",
+      "message_policy": "O terminal está desligado pela política da sua organização, então suas abas não conseguem conectar."
     }
   },
   "hooks": {
@@ -18180,7 +18189,17 @@
         "channels": "Mostrar os Canais",
         "channels_hint": "Desligado oculta Canais da barra e da busca. Os canais e seus agentes continuam funcionando.",
         "channels_save_failed": "Não foi possível salvar a configuração dos Canais. Tente de novo.",
-        "content_text_size_tip": "Content Text Size, no menu View, dimensiona o texto das páginas, dos painéis e das Configurações. Menus e barras de ferramentas não são afetados. O texto das mensagens segue Tamanho da fonte das mensagens nas configurações de Chat, e o terminal segue a sua própria configuração."
+        "content_text_size_tip": "Content Text Size, no menu View, dimensiona o texto das páginas, dos painéis e das Configurações. Menus e barras de ferramentas não são afetados. O texto das mensagens segue Tamanho da fonte das mensagens nas configurações de Chat, e o terminal segue a sua própria configuração.",
+        "terminal_enabled": "Painel do terminal",
+        "terminal_enabled_desc": "Desligado, oculta o terminal em todo lugar e encerra todas as shells de terminal em execução.",
+        "terminal_enabled_save_failed": "Não foi possível salvar a opção do painel do terminal",
+        "terminal_enabled_overlay_owned": "Uma entrada em config.local.json sobrepõe este interruptor. Altere-a ou remova-a lá.",
+        "terminal_disable_confirm_title": "Desligar o terminal?",
+        "terminal_disable_confirm_body_unknown": "Desligar o terminal encerra todas as shells de terminal em execução, com tudo o que foi iniciado nelas. Ligá-lo de novo inicia shells novas; as encerradas não voltam.",
+        "terminal_disable_confirm_ok": "Desligar e encerrar as shells",
+        "terminal_disable_confirm_body_one": "{{count}} shell de terminal está em execução. Desligar o terminal a encerra agora, com tudo o que foi iniciado nela. Ligá-lo de novo inicia shells novas; a encerrada não volta.",
+        "terminal_disable_confirm_body_many": "{{count}} shells de terminal estão em execução. Desligar o terminal as encerra agora, com tudo o que foi iniciado nelas. Ligá-lo de novo inicia shells novas; as encerradas não voltam.",
+        "terminal_disable_confirm_body_other": "{{count}} shells de terminal estão em execução. Desligar o terminal as encerra agora, com tudo o que foi iniciado nelas. Ligá-lo de novo inicia shells novas; as encerradas não voltam."
       },
       "importPanel": {
         "agent_data": "Dados do agente",
@@ -20807,7 +20826,11 @@
       "return": "Voltar ao dock",
       "return_to_main_window_and_close_this_popout": "Retornar à janela principal e fechar esta janela destacada",
       "terminal": "Terminal",
-      "window_title": "{{label}} — {{productName}}"
+      "window_title": "{{label}} — {{productName}}",
+      "terminal_off": "O terminal está desligado pela configuração deste painel.",
+      "terminal_unavailable": "O terminal não está disponível aqui.",
+      "back_to_dashboard": "Voltar ao painel",
+      "terminal_off_policy": "O terminal está desligado pela política da sua organização."
     },
     "webhooksPage": {
       "0_b": "0 B",

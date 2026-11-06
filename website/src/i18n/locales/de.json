@@ -3187,7 +3187,8 @@
       "terminal_limit": "Terminal-Limit erreicht. Schließe einen ungenutzten Terminal-Tab und versuche es erneut.",
       "terminal_main_window": "Öffne diese Sitzung im Hauptfenster, um Terminalbefehle auszuführen.",
       "terminal_remote": "Terminalbefehle sind für Sitzungen auf einem anderen Server nicht verfügbar. Entferne das führende !, um zum Chat zurückzukehren.",
-      "terminal_unavailable": "Das Terminal ist ausgeschaltet. Aktiviere dashboard.terminal.enabled in der Serverkonfiguration. Entferne das führende !, um zum Chat zurückzukehren.",
+      "terminal_unavailable": "Das Terminal ist ausgeschaltet. Entferne das führende !, um zum Chat zurückzukehren.",
+      "terminal_unavailable_here": "Das Terminal ist hier nicht verfügbar. Entferne das führende !, um zum Chat zurückzukehren.",
       "terminal_review": "Prüfen und im Terminal ausführen",
       "terminal_force_stop": "Agent stoppen",
       "terminal_pending": "Warte, bis die Sitzungsdetails geladen sind, oder wähle eine andere Sitzung.",
@@ -3283,7 +3284,9 @@
       "use_starting_directory_hint": "Öffnet eine neue Shell im konfigurierten Terminalverzeichnis des Servers (dashboard.terminal.cwd, sonst das Home-Verzeichnis des Servers). Der fehlgeschlagene Befehl wird nicht erneut gesendet.",
       "loading": "Terminal wird gestartet…",
       "load_failed": "Das Terminal konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuch es dann noch einmal.",
-      "early_input_capped": "Die Eingabe beim Start des Terminals war länger als {{size}} KB; der Rest wurde nicht gesendet."
+      "early_input_capped": "Die Eingabe beim Start des Terminals war länger als {{size}} KB; der Rest wurde nicht gesendet.",
+      "terminal_off_message": "Das Terminal ist per Konfiguration ausgeschaltet.",
+      "terminal_off_policy_message": "Das Terminal ist durch die Richtlinie deiner Organisation ausgeschaltet."
     },
     "codeBlock": {
       "add_comment": "Kommentar hinzufügen",
@@ -8057,6 +8060,7 @@
     "runYourselfCard": {
       "copy_failed": "Kopieren ging nicht, also markiere den Befehl und kopiere ihn von Hand.",
       "no_terminal": "Hier lassen sich keine Befehle ausführen, also kopiere ihn in die Terminal-App auf deinem Computer.",
+      "no_terminal_off": "Das Terminal ist ausgeschaltet, also kopiere den Befehl in die Terminal-App auf deinem Computer.",
       "reason": "Ich kann das nicht ausführen, du aber schon.",
       "run_unanswered": "Das Terminal hat nicht geantwortet, also kopiere ihn in die Terminal-App auf deinem Computer.",
       "title": "Selbst ausführen"
@@ -8608,6 +8612,11 @@
       "message": "Dein altes YOLO ist jetzt Vertrauen für alle Chats, ohne 6-Stunden-Timer. Vertrauen fragt weiterhin bei gehaltenen Regeln, Cloud-Löschungen, Subagenten-Karten und Sperrregeln, die du eingeschaltet hast. Das neue YOLO liegt unter Einstellungen > Sicherheit und genehmigt alles.",
       "message_normal": "YOLO ist jetzt unter Einstellungen > Sicherheit und dort aus. Die Richtlinie deiner Organisation erlaubt Vertrauen nicht, deshalb bleiben deine Chats auf Normal und fragen vor jedem Tool.",
       "dismiss_failed": "Dass du diesen Hinweis geschlossen hast, konnte nicht gespeichert werden. Er kann wieder erscheinen."
+    },
+    "terminalOffNotice": {
+      "message": "Das Terminal ist durch die Konfiguration dieses Dashboards ausgeschaltet, deshalb können sich seine Tabs nicht verbinden.",
+      "open_settings": "Terminal-Einstellungen öffnen",
+      "message_policy": "Das Terminal ist durch die Richtlinie deiner Organisation ausgeschaltet, deshalb können sich seine Tabs nicht verbinden."
     }
   },
   "hooks": {
@@ -17737,7 +17746,16 @@
         "channels": "Kanäle anzeigen",
         "channels_hint": "Aus blendet Kanäle in der Leiste und Suche aus. Kanäle und ihre Agenten laufen weiter.",
         "channels_save_failed": "Die Einstellung für Kanäle konnte nicht gespeichert werden. Versuch es noch einmal.",
-        "content_text_size_tip": "Content Text Size im Menü View skaliert den Text auf Seiten, in Panels und in den Einstellungen. Menüs und Symbolleisten bleiben unverändert. Nachrichtentext folgt der Schriftgröße der Nachrichten in den Chat-Einstellungen, das Terminal folgt seiner eigenen Einstellung."
+        "content_text_size_tip": "Content Text Size im Menü View skaliert den Text auf Seiten, in Panels und in den Einstellungen. Menüs und Symbolleisten bleiben unverändert. Nachrichtentext folgt der Schriftgröße der Nachrichten in den Chat-Einstellungen, das Terminal folgt seiner eigenen Einstellung.",
+        "terminal_enabled": "Terminal-Panel",
+        "terminal_enabled_desc": "Ausgeschaltet versteckt es das Terminal überall und beendet jede laufende Terminal-Shell.",
+        "terminal_enabled_save_failed": "Die Einstellung für das Terminal-Panel konnte nicht gespeichert werden",
+        "terminal_enabled_overlay_owned": "Ein Eintrag in config.local.json überschreibt diesen Schalter. Ändere oder entferne ihn dort.",
+        "terminal_disable_confirm_title": "Terminal ausschalten?",
+        "terminal_disable_confirm_body_unknown": "Das Ausschalten des Terminals beendet jede laufende Terminal-Shell mit allem, was darin gestartet wurde. Das Wiedereinschalten startet neue Shells; die beendeten kommen nicht zurück.",
+        "terminal_disable_confirm_ok": "Ausschalten und Shells beenden",
+        "terminal_disable_confirm_body_one": "{{count}} Terminal-Shell läuft. Das Ausschalten des Terminals beendet sie jetzt mit allem, was darin gestartet wurde. Das Wiedereinschalten startet neue Shells; die beendete kommt nicht zurück.",
+        "terminal_disable_confirm_body_other": "{{count}} Terminal-Shells laufen. Das Ausschalten des Terminals beendet sie jetzt mit allem, was darin gestartet wurde. Das Wiedereinschalten startet neue Shells; die beendeten kommen nicht zurück."
       },
       "importPanel": {
         "agent_data": "Agenten-Daten",
@@ -20336,7 +20354,11 @@
       "return": "Zurück zum Dock",
       "return_to_main_window_and_close_this_popout": "Zum Hauptfenster zurückkehren und dieses ausgekoppelte Fenster schließen",
       "terminal": "Terminal",
-      "window_title": "{{label}} — {{productName}}"
+      "window_title": "{{label}} — {{productName}}",
+      "terminal_off": "Das Terminal ist durch die Konfiguration dieses Dashboards ausgeschaltet.",
+      "terminal_unavailable": "Das Terminal ist hier nicht verfügbar.",
+      "back_to_dashboard": "Zurück zum Dashboard",
+      "terminal_off_policy": "Das Terminal ist durch die Richtlinie deiner Organisation ausgeschaltet."
     },
     "webhooksPage": {
       "0_b": "0 B",

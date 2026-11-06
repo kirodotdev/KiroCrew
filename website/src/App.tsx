@@ -71,6 +71,7 @@ const LayoutEditorHarnessPage = lazy(() => import('./pages/LayoutEditorHarnessPa
 
 import LazyComputerUseLiveView from './components/LazyComputerUseLiveView'
 import BottomTerminalPanel, { TerminalDetachedBar } from './components/BottomTerminalPanel'
+import TerminalOffNotice from './components/TerminalOffNotice'
 import { toggleBottomTerminal, useTerminalFullscreen } from './hooks/useBottomTerminal'
 import { RunInTerminalShellNotice, useRunInTerminalShellBridge } from './shell/runInTerminalShellBridge'
 import { TerminalHostContext } from './hooks/useTerminalCommand'
@@ -883,6 +884,7 @@ export default function App() {
         )}
         </div>{/* /flex-row or flex-col wrapper */}
         {terminalEnabled && terminalPoppedOut && <TerminalDetachedBar />}
+        {!terminalEnabled && !isPopout && !isEmbed && <TerminalOffNotice />}
 
         {/* Self-managed floating panels: lifecycle-driven (hidden → small → chip),
             not motion.* children, so they live outside AnimatePresence. The browse

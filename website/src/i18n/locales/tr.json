@@ -3493,7 +3493,8 @@
       "terminal_review": "İncele ve terminalde çalıştır",
       "terminal_review_at_capacity": "Komutu inceleyin. Çalıştır, terminal panelini açar; panel hâlâ doluysa kullanılmayan bir sekmeyi kapatıp yeniden deneyin. Hiçbir şey sıraya alınmaz.",
       "terminal_run_review": "Terminal komutunu incele",
-      "terminal_unavailable": "Terminal kapalı. Sunucu yapılandırmasında dashboard.terminal.enabled ayarını etkinleştirin. Sohbete dönmek için baştaki ! işaretini kaldırın.",
+      "terminal_unavailable": "Terminal kapalı. Sohbete dönmek için baştaki ! işaretini kaldırın.",
+      "terminal_unavailable_here": "Terminal burada kullanılamıyor. Sohbete dönmek için baştaki ! işaretini kaldırın.",
       "that_request_already_timed_out_and_was_denied": "Bu {{source}} isteği zaten zaman aşımına uğradı ve reddedildi — iş artık beklemiyor. Kayıt için onay akışına bakın.",
       "total": "Toplam",
       "transcribing": "Yazıya dökülüyor…",
@@ -3590,6 +3591,8 @@
       "send_selection_to_chat": "Seçimi sohbete gönder",
       "send_to_chat": "Sohbete gönder",
       "sending": "Gönderiliyor…",
+      "terminal_off_message": "Terminal yapılandırma tarafından kapatıldı.",
+      "terminal_off_policy_message": "Terminal kuruluşunuzun ilkesi tarafından kapatıldı.",
       "touch_select_done": "Aralık seçildi — Kopyala'ya dokunun",
       "unavailable_in_relayed_pane": "Bu ekip başka bir adresten açıldığı sürece terminal kullanılamaz. Kullanmak için panoyu bu ekibin çalıştığı bilgisayarda açın.",
       "use_here": "Terminali burada kullan",
@@ -7144,6 +7147,7 @@
     "runYourselfCard": {
       "copy_failed": "Kopyalanamadı; komutu seçip elle kopyalayın.",
       "no_terminal": "Burada komut çalıştırılamıyor; komutu bilgisayarınızdaki Terminal uygulamasına kopyalayın.",
+      "no_terminal_off": "Terminal kapalı; komutu bilgisayarınızdaki Terminal uygulamasına kopyalayın.",
       "reason": "Bunu ben çalıştıramıyorum ama siz çalıştırabilirsiniz.",
       "run_unanswered": "Terminal yanıt vermedi; komutu bilgisayarınızdaki Terminal uygulamasına kopyalayın.",
       "title": "Bunu kendiniz çalıştırın"
@@ -7886,6 +7890,11 @@
       "select_all_short": "Tümü · satır için dokun",
       "select_line_short": "Satır · tümü için dokun",
       "terminal_keys": "Terminal tuşları"
+    },
+    "terminalOffNotice": {
+      "message": "Terminal bu panonun yapılandırması tarafından kapatıldı, bu yüzden sekmeleri bağlanamıyor.",
+      "message_policy": "Terminal kuruluşunuzun ilkesi tarafından kapatıldı, bu yüzden sekmeleri bağlanamıyor.",
+      "open_settings": "Terminal ayarlarını aç"
     },
     "themeEditor": {
       "ai_prompt_copied": "İstem kopyalandı",
@@ -19288,6 +19297,15 @@
         "terminal_cursor_style_block": "Blok",
         "terminal_cursor_style_desc": "Terminal imlecinin şekli. Çubuk ve alt çizgi, altındaki karakteri görünür bırakır.",
         "terminal_cursor_style_underline": "Alt çizgi",
+        "terminal_disable_confirm_body_one": "{{count}} terminal kabuğu çalışıyor. Terminal'i kapatmak onu ve içinde başlatılan her şeyi hemen sonlandırır. Yeniden açtığınızda yeni kabuklar başlar; sonlandırılan kabuk geri gelmez.",
+        "terminal_disable_confirm_body_other": "{{count}} terminal kabuğu çalışıyor. Terminal'i kapatmak bunları ve içlerinde başlatılan her şeyi hemen sonlandırır. Yeniden açtığınızda yeni kabuklar başlar; sonlandırılanlar geri gelmez.",
+        "terminal_disable_confirm_body_unknown": "Terminal'i kapatmak, çalışan tüm terminal kabuklarını ve içlerinde başlatılan her şeyi sonlandırır. Yeniden açtığınızda yeni kabuklar başlar; sonlandırılanlar geri gelmez.",
+        "terminal_disable_confirm_ok": "Kapat ve kabukları sonlandır",
+        "terminal_disable_confirm_title": "Terminal kapatılsın mı?",
+        "terminal_enabled": "Terminal paneli",
+        "terminal_enabled_desc": "Kapalıyken Terminal her yerde gizlenir ve çalışan tüm terminal kabukları sonlandırılır.",
+        "terminal_enabled_overlay_owned": "config.local.json içindeki bir giriş bu anahtarı geçersiz kılıyor. Orada değiştirin veya kaldırın.",
+        "terminal_enabled_save_failed": "Terminal paneli ayarı kaydedilemedi",
         "terminal_external_app": "Harici terminal uygulaması",
         "terminal_external_app_desc": "Dosyalar sekmesinin ⋯ menüsüne, bu uygulamayı projenin klasöründe açan bir seçenek ekler. Yalnızca bu bilgisayarda yüklü olan desteklenen uygulamaları listeler.",
         "terminal_external_app_detect_failed": "Bu bilgisayarda hangi terminal uygulamalarının yüklü olduğu denetlenemedi.",
@@ -21965,9 +21983,13 @@
       "window_tokens_col": "Pencere (token)"
     },
     "terminalPopoutFrame": {
+      "back_to_dashboard": "Panoya dön",
       "return": "Yuvaya döndür",
       "return_to_main_window_and_close_this_popout": "Ana pencereye dön ve bu açılır pencereyi kapat",
       "terminal": "Terminal",
+      "terminal_off": "Terminal bu panonun yapılandırması tarafından kapatıldı.",
+      "terminal_unavailable": "Terminal burada kullanılamıyor.",
+      "terminal_off_policy": "Terminal kuruluşunuzun ilkesi tarafından kapatıldı.",
       "window_title": "{{label}} — {{productName}}"
     },
     "webhooksPage": {

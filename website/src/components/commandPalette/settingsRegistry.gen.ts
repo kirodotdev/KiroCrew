@@ -3632,6 +3632,19 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     }
   },
   {
+    "id": "display.terminal-panel",
+    "label": "Terminal panel",
+    "labelKey": "pages.settings.displayPanel.terminal_enabled",
+    "description": "Off hides the Terminal everywhere and ends every running terminal shell.",
+    "tab": "display",
+    "type": "toggle",
+    "occurrence": 1,
+    "params": {
+      "sub": "terminal"
+    },
+    "configKey": "dashboard.terminal.enabled"
+  },
+  {
     "id": "display.theme",
     "params": {
       "sub": "appearance"
