@@ -35,6 +35,7 @@ vi.mock('../api/client', () => {
     api: {
       kirocrewConfig: kirocrewConfigMock,
       patchConfig: patchConfigMock,
+      viewerOwnerOk: vi.fn(() => Promise.resolve(true)),
       installTheme: vi.fn(() => Promise.resolve({ ok: true })),
     },
     ApiError,

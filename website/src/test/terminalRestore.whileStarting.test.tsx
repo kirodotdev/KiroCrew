@@ -19,7 +19,7 @@ vi.mock('../hooks/useBottomTerminal', async importOriginal => ({
 }))
 
 import { useTerminalRestoreProbe } from '../shell/boot/terminalRestore'
-import { setTerminalEnabledFlag } from '../utils/terminalRegistry'
+import { isTerminalEnabled, setTerminalEnabledFlag } from '../utils/terminalRegistry'
 
 type W = Window & { __mcShortList?: Promise<Response> }
 const page = window as W
@@ -51,13 +51,14 @@ it('is ruled on by the answer, however long the start takes', async () => {
   await act(async () => { await vi.advanceTimersByTimeAsync(0) })
   expect(gatewayStarting()).toBe(true)
 
-  const { result } = renderHook(() => useTerminalRestoreProbe(), { wrapper })
+  renderHook(() => useTerminalRestoreProbe(), { wrapper })
   await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
   expect([fetchMock.mock.calls.length, ruled.on]).toEqual([0, []])
+  expect(isTerminalEnabled()).toBe(true)
 
   // The gateway is whole: it takes the page's socket.
   await act(async () => { noteSocketSettled(); await vi.advanceTimersByTimeAsync(0) })
   await act(async () => { await vi.advanceTimersByTimeAsync(0) })
   expect(ruled.on).toEqual([answer])
-  expect(result.current).toBe(false)
+  expect(isTerminalEnabled()).toBe(false)
 })

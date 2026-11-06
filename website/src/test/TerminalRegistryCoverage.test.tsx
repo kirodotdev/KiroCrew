@@ -606,11 +606,11 @@ describe('terminalRegistry', () => {
       const ws = WS_INSTANCES[0]
 
       ws.simulateOpen()
-      expect(term.reset).toHaveBeenCalledTimes(1)
       expect(getTerminalWs(id)).toBeNull()
       expect(waiter).not.toHaveBeenCalled()
 
       ws.simulateJson({ type: 'ready' })
+      expect(term.reset).toHaveBeenCalledTimes(1)
       expect(getTerminalWs(id)).toBe(ws as unknown as WebSocket)
       expect(waiter).toHaveBeenCalledTimes(1)
       // Hidden tab: fit() would measure 0x0, so no fit and no resize frame.
@@ -1668,6 +1668,7 @@ describe('terminalRegistry', () => {
       ensureTerminalConnection(id, term.asTerminal(), new FakeFit().asFitAddon(), undefined, undefined, undefined, osc52)
       const ws = WS_INSTANCES[WS_INSTANCES.length - 1]
       ws.simulateOpen()
+      ws.simulateBinary(new TextEncoder().encode('$ '))
       expect(osc52.suspend).toHaveBeenCalledTimes(1)
       expect(term.reset).toHaveBeenCalledTimes(1)
       expect(osc52.suspend.mock.invocationCallOrder[0]).toBeLessThan(term.reset.mock.invocationCallOrder[0])

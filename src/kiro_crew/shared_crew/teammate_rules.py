@@ -239,6 +239,9 @@ OWNER_RULES: Final[tuple[OwnerRule, ...]] = (
             "dashboard.browser_local_origins",
             "dashboard.feature_previews.pod_host_sign_in",
             "dashboard.sso_login_flags",
+            # Whether the Terminal runs on the host, and the programs it starts there.
+            "dashboard.terminal.enabled",
+            "dashboard.terminal.external_app",
             "dashboard.terminal.shell",
             "skills.approval_required",
             # Which engine new loops arm on, and so which rights their wakes run with.

@@ -38,9 +38,10 @@ describe('the terminal probe in a relayed pane', () => {
     [false, true],
   ])('relayed=%s reports the terminal enabled=%s', async (relayed, enabled) => {
     relay.on = relayed
+    // Start from the opposite value, so the probe's own write is what is seen.
+    setTerminalEnabledFlag(!enabled)
     vi.stubGlobal('fetch', vi.fn(async () => new Response(JSON.stringify({ enabled: true, sessions: [] }))))
-    const { result } = renderHook(() => useTerminalRestoreProbe(), { wrapper })
+    renderHook(() => useTerminalRestoreProbe(), { wrapper })
     await waitFor(() => expect(isTerminalEnabled()).toBe(enabled), PROBE_WAIT)
-    expect(result.current).toBe(enabled)
   })
 })
