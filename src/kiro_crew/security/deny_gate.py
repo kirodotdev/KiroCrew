@@ -628,7 +628,8 @@ def _self_protection_floor_hit(
             # lower-casing every other predicate reads.  The git/tar predicate too:
             # tar's ``L`` takes a value and ``l`` does not.  So does the ssh one: a
             # wrapper's option words keep their case there (``sudo -H`` is not
-            # ``sudo -h``).  The kill one reads here-document bodies as written, as the mint.
+            # ``sudo -h``).  The kill one reads here-document bodies as written, as the mint,
+            # and ``git grep`` options, which git parses with case, to find a killing pager.
             hit = (
                 predicate(lower, raw_text=raw_text)
                 if predicate
@@ -1006,7 +1007,10 @@ def is_denied(
         # The kill floor derives its matched target's offsets so the diagnostic
         # points at the token, not the whole command.  Offsets index ``lower`` and
         # the diagnostic renders ``tool_name``, so a width-changing lowercase
-        # (``İ`` U+0130 -> two) drops to the whole-command span.
+        # (``İ`` U+0130 -> two) drops to the whole-command span.  The kill check
+        # reads the command AS SUBMITTED (``raw_text``): ``git grep`` options git
+        # parses with case do not survive the lower-casing every other predicate
+        # reads.
         span: "tuple[int, int] | None" = None
         if rule_id == "self-protection-kill":
             span = _argv._self_kill_span(lower, raw_text=tool_name)
