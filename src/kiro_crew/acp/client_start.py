@@ -526,6 +526,7 @@ async def _spawn(self: AcpClient) -> None:
         ),
         _launch_tools(),
     )
+    self._start_time = None
     self._process = launched.process
     self._spawned = True
     self._pid = self._process.pid
