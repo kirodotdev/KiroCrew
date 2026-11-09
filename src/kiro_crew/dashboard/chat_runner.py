@@ -181,6 +181,7 @@ from kiro_crew.dashboard.chat_turn.eager_spawn import (  # noqa: F401
     _slot_binding,
     _slot_claim,
     _slot_session_start,
+    eager_spawn_is_starting,
     prewarms_beyond,
     schedule_eager_spawn,
     stop_eager_spawns,
@@ -738,6 +739,8 @@ _eager_spawn_sem = asyncio.Semaphore(_EAGER_SPAWN_MAX_CONCURRENT)
 # on TTL fire, on eviction, or lazily when an eviction attempt finds the
 # session already claimed/gone.
 _armed_prefetches: "dict[str, object]" = {}
+
+_starting_spawns: "set[asyncio.Task[Any]]" = set()
 
 # Bumped at every registration (_cap_armed_prefetches). An admission carries
 # the generation current when its SLOT SIGNAL arrived and may only evict
