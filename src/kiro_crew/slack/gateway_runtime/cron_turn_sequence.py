@@ -477,10 +477,16 @@ async def _cron_run_sequence(
                     # The previous run's result and the results the user
                     # acknowledged, both framed as data, ahead of the request.
                     _seq_prefix = cap.prior_result + cron_acked_items_context(job)
+                    from kiro_crew.cron_service.prompt_mention import expand_cron_prompt_mention
+
+                    # Per step: a project prompt resolves against the step's own cwd.
+                    _step_msg = await expand_cron_prompt_mention(
+                        msg, step.cwd, job_id=job.id, job_name=job.name
+                    )
                     # Off-loop: build_message embeds the episodic query.
                     full_message, _ = await run_in_embed_pool(
                         self.ctx_builder.build_message,
-                        msg,
+                        _step_msg,
                         is_new,
                         agent_session_key,
                         interactive=False,
@@ -495,6 +501,9 @@ async def _cron_run_sequence(
                         needs_reinjection=_seq_reinjection,
                         minimal_context=job.minimal_context,
                         request_prefix_context=_seq_prefix or None,
+                        # Skills match the job's own words, not the expanded
+                        # prompt, as on the single-agent path.
+                        skill_trigger_text=msg,
                     )
                     # The step agent's own spec hooks on a backend that never runs
                     # them (KAS): AgentSpawn and UserPromptSubmit before the prompt,

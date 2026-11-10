@@ -451,10 +451,17 @@ async def _cron_run_single(
         # The previous run's result and the results the user acknowledged,
         # both framed as data, ahead of the request (as on the sequence site).
         _prefix = cap.prior_result + cron_acked_items_context(job)
+        from kiro_crew.cron_service.prompt_mention import expand_cron_prompt_mention
+
+        # A leading @prompt mention expands against the job's own cwd; skills
+        # still match the job's own words below.
+        _expanded_msg = await expand_cron_prompt_mention(
+            msg, _single_cwd, job_id=job.id, job_name=job.name
+        )
         # Off-loop: build_message embeds the episodic query.
         full_message, _ = await run_in_embed_pool(
             self.ctx_builder.build_message,
-            msg,
+            _expanded_msg,
             is_new,
             session_key,
             interactive=False,
