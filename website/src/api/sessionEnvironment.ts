@@ -7,6 +7,10 @@ export interface SessionEnvironmentProfile {
   workdir: string
   /** Template name, what tells two profiles apart; older gateways omit it. */
   template?: string
+  /** Connected computers only (`provider: 'connected_computer'`): its connector is live now. */
+  connected?: boolean
+  /** Connected computers only: another computer has the same name, so show its id (B09). */
+  label_is_shared?: boolean
 }
 
 /** `withheld`: the 'strict' agent sandbox lends no gateway login to remote sessions.

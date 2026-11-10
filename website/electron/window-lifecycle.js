@@ -198,6 +198,9 @@ function createWindowLifecycle(options) {
     // one, so a per-window listener (main.js's Windows session-end stop) is
     // armed on a rebuilt window too.
     onMainWindowCreated = () => {},
+    // Whether a local dashboard window gets the connected-computers share
+    // bridge (preload `connectedComputersAPI`): Linux with a local gateway.
+    connectedComputersBridge = false,
   } = options || {};
 
   if (!electron) throw new Error("createWindowLifecycle: electron is required");
@@ -420,6 +423,7 @@ function createWindowLifecycle(options) {
       get IS_WIN() { return IS_WIN; },
       get isGatewayLocalForWindow() { return isGatewayLocalForWindow; },
       get LINUX_FRAMELESS() { return LINUX_FRAMELESS; },
+      get connectedComputersBridge() { return connectedComputersBridge; },
       get Menu() { return Menu; },
       get menuBarCanOverlap() { return menuBarCanOverlap; },
       get openNewConnectionWindow() { return openNewConnectionWindow; },

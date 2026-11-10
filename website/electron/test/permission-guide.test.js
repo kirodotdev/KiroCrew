@@ -699,6 +699,7 @@ test("the guide's page sees a local gateway only when the window facade says so"
     h.guide.show("accessibility");
     assert.equal(h.current().webContents.askSync("dashboard:is-remote-gateway"), !local);
     assert.equal(h.current().webContents.askSync("dashboard:linux-frameless"), false, "the preload's sync ask is answered, so it never blocks");
+    assert.equal(h.current().webContents.askSync("dashboard:connected-computers-bridge"), false, "the bridge ask is answered too");
   }
 });
 

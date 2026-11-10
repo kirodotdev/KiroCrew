@@ -342,6 +342,7 @@ test("the panel answers the preload's remote check from the window's own localit
   const wc = made[0].webContents;
   assert.equal(wc.askSync("dashboard:is-remote-gateway"), false);
   assert.equal(wc.askSync("dashboard:linux-frameless"), false, "the preload's sync ask is answered, so it never blocks");
+  assert.equal(wc.askSync("dashboard:connected-computers-bridge"), false, "the bridge ask is answered too");
   local = false;
   assert.equal(wc.askSync("dashboard:is-remote-gateway"), true);
   local = "throw";

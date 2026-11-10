@@ -78,6 +78,12 @@ function createIpcRegistrar({
   // build). See runtime/update/policy-channel.js.
   getRequiredChannel = requiredUpdateChannelFor(),
   clipboardImageTimeoutMs = 1000,
+  // Connected computers (29949): the dashboard's native share. The channel is
+  // registered only on Linux with a local gateway (main.js decides), and every
+  // share runs on a fresh consent-only desktop host from `openConnectedComputersConsentHost`.
+  connectedComputers = require("./connected-computers"),
+  connectedComputersEnabled = false,
+  openConnectedComputersConsentHost = () => null,
   // The relay Crew opener behind `relay-crew:open`. Built on first use from the
   // injected Electron when absent; tests pass a fake.
   relayCrewOpenerOverride = null,
@@ -395,6 +401,8 @@ function createIpcRegistrar({
       get clipboard() { return clipboard; },
       get clipboardHoldsImage() { return clipboardHoldsImage; },
       get collectPaneProcesses() { return collectPaneProcesses; },
+      get connectedComputers() { return connectedComputers; },
+      get connectedComputersEnabled() { return connectedComputersEnabled; },
       get crashNoticeSummary() { return crashNoticeSummary; },
       get crashScan() { return crashScan; },
       get createRelayCrewHandoff() { return createRelayCrewHandoff; },
@@ -415,6 +423,7 @@ function createIpcRegistrar({
       get log() { return log; },
       get logGateRejection() { return logGateRejection; },
       get nativeLoggingStatus() { return nativeLoggingStatus; },
+      get openConnectedComputersConsentHost() { return openConnectedComputersConsentHost; },
       get normalizeBounds() { return normalizeBounds; },
       get parseRecordedHotkey() { return parseRecordedHotkey; },
       get petContentProtection() { return petContentProtection; },
