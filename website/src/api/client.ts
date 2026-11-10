@@ -43,6 +43,7 @@ import { X } from 'lucide-react'
 import { signInCommand, signInSentence } from './signInCommand'
 import { showNotVerifiedHere } from './signInGatewayId'
 import type { ClientTransport } from './client/transport'
+import type { SessionEnvironmentProfile } from './client/sessionEnvironmentTypes'
 import { gatedRead } from './readGate'
 import { createSystemEndpoints } from './client/system'
 import { createTelemetryEndpoints } from './client/telemetry'
@@ -70,6 +71,7 @@ import { createCapabilityManagerEndpoints } from './client/capabilityManager'
 import { createVoiceEndpoints } from './client/voice'
 import { createSourceControlEndpoints } from './client/sourceControl'
 import { createMonitorsEndpoints } from './client/monitors'
+import { createConnectedComputersEndpoints } from './client/connectedComputers'
 import { createChatOrganizationEndpoints } from './client/chatOrganization'
 import { createNotificationsEndpoints } from './client/notifications'
 import { createSubagentsEndpoints } from './client/subagents'
@@ -1069,55 +1071,13 @@ function sendResponseAuthRecovery(r: Response): Response {
   return r
 }
 
-export interface SessionEnvironmentProfile {
-  id: string
-  name: string
-  provider: string
-  workdir: string
-  /** Template name, what tells two profiles apart; older gateways omit it. */
-  template?: string
-}
-
-export interface RemoteDirListing {
-  root: string
-  path: string
-  entries: { name: string; dir: boolean }[]
-  truncated: boolean
-}
-
-export interface RemoteFileContent {
-  root: string
-  path: string
-  content: string
-  binary: boolean
-  truncated: boolean
-}
-
-export interface RemoteEnvironmentHealth {
-  state: 'running' | 'stopped' | 'unavailable' | 'not_created'
-  workspace?: string
-  workdir?: string
-  error?: string
-  stats?: {
-    arch: string
-    cpus: number
-    load?: number[]
-    memory?: { total_bytes: number; available_bytes: number }
-    disk?: { total_bytes: number; free_bytes: number }
-    uptime_s?: number
-  }
-}
-
-export interface RemoteGitResult {
-  root: string
-  /** False for a non-repository, or a failure accompanied by error_text. */
-  git: boolean
-  output?: string
-  code?: 'git_failed'
-  /** Subprocess failure only; a non-repository or unborn branch is not an error. */
-  error_text?: string
-  truncated?: boolean
-}
+export type {
+  SessionEnvironmentProfile,
+  RemoteDirListing,
+  RemoteFileContent,
+  RemoteEnvironmentHealth,
+  RemoteGitResult,
+} from './client/sessionEnvironmentTypes'
 
 /** `withheld`: the 'strict' agent sandbox lends no gateway login to remote sessions.
  *  `unsupported`: a Windows gateway lends no git login to remote sessions yet. */
@@ -1797,6 +1757,7 @@ const capabilityManager = createCapabilityManagerEndpoints(transport)
 const voice = createVoiceEndpoints(transport)
 const sourceControl = createSourceControlEndpoints(transport)
 const monitors = createMonitorsEndpoints(transport)
+const connectedComputers = createConnectedComputersEndpoints(transport)
 const chatOrganization = createChatOrganizationEndpoints(transport)
 const notifications = createNotificationsEndpoints(transport)
 const subagents = createSubagentsEndpoints(transport)
@@ -1906,6 +1867,7 @@ export const api = {
   ...sourceControl.providers,
   ...chat.slotList,
   ...monitors.loops,
+  ...connectedComputers.devices,
   ...chat.slots,
   ...chatOrganization.sidebar,
   ...chat.send,

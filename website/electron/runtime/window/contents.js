@@ -11,7 +11,11 @@ function setupWindowContents(deps, win, windowBackendUrl) {
         preload: deps.path.join(deps.dirname, "preload.js"),
         contextIsolation: true,
         nodeIntegration: false,
-        additionalArguments: deps.LINUX_FRAMELESS ? ["--kc-linux-frameless"] : [],
+        // Launch-time opt-ins; gateway locality is rechecked by the preload on each load.
+        additionalArguments: [
+          ...(deps.LINUX_FRAMELESS ? ["--kc-linux-frameless"] : []),
+          ...(deps.connectedComputersBridge === true ? ["--kc-connected-computers"] : []),
+        ],
         // Content text size, the durable half (chrome.js holds the why). Both
         // keys: standard alone leaves monospace at Chromium's 13px.
         defaultFontSize: (0, deps.getFontSize)(),
