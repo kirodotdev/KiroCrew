@@ -76,6 +76,23 @@ def test_the_feishu_lock_satisfies_the_extra_and_adds_only_what_core_lacks() -> 
     assert Requirement(spec).specifier.contains(pins["lark-oapi"][0])
 
 
+def test_the_1password_lock_satisfies_the_extra_and_adds_only_what_core_lacks() -> None:
+    """--no-deps installs exactly these: onepassword-sdk and the part of its closure
+    (pydantic) core does not carry. The SDK pin must be setup.cfg's [1password] pin."""
+    pins = _lock_pins("1password")
+    assert set(pins) == {
+        "annotated-types",
+        "onepassword-sdk",
+        "pydantic",
+        "pydantic-core",
+        "typing-inspection",
+    }
+    cfg = configparser.ConfigParser()
+    cfg.read(ROOT / "setup.cfg", encoding="utf-8")
+    (spec,) = [s for s in cfg["options.extras_require"]["1password"].splitlines() if s.strip()]
+    assert Requirement(spec).specifier.contains(pins["onepassword-sdk"][0])
+
+
 def test_the_lock_ships_in_the_wheel() -> None:
     cfg = (ROOT / "setup.cfg").read_text(encoding="utf-8")
     assert "    sdk_extras_locks/*.txt\n" in cfg

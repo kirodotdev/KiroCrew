@@ -759,6 +759,43 @@ async def _await_owner_port(
                 )
 
 
+async def _off_loop_keeping_alive(
+    fn: Callable[..., Any],
+    *args: Any,
+    admission: Optional[Admission],
+    on_queued: Optional[OnQueued],
+    keepalive_secs: float = QUEUED_KEEPALIVE_SECS,
+) -> Any:
+    """Run blocking ``fn(*args)`` in a thread, telling a queue-aware stub the daemon is alive.
+
+    The cold spawn's secret resolution can wait in a password manager's own app
+    for a person to approve (``secrets.backend.CONNECT_TIMEOUT_SECS``), longer
+    than the stub's silence window, and it runs after the spawn gate, whose
+    ``queued`` frames have stopped. So while *fn* runs, *on_queued* gets a
+    ``queued`` keepalive with ``position`` 0 every *keepalive_secs*, as in
+    :func:`_await_owner_port`; the stub's own total budget still bounds the wait.
+    """
+    work = asyncio.ensure_future(asyncio.to_thread(fn, *args))
+    started = time.monotonic()
+    try:
+        while True:
+            done, _ = await asyncio.wait({work}, timeout=keepalive_secs)
+            if done:
+                return work.result()
+            if on_queued is not None:
+                await on_queued(
+                    QueuePosition(
+                        position=0,
+                        capacity=admission.gate.capacity if admission is not None else 0,
+                        in_flight=admission.gate.in_flight if admission is not None else 0,
+                        waited_secs=time.monotonic() - started,
+                    )
+                )
+    finally:
+        # The thread cannot be stopped; this only drops our wait on it.
+        work.cancel()
+
+
 def _backend_work_dir() -> Optional[str]:
     """The directory every resolved backend runs in, or ``None`` when it cannot be named.
 

@@ -23,6 +23,7 @@ from kiro_crew.mcp_gateway import admission as adm
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway.backend_handshake import _effective_initialize_timeout_secs
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
+from kiro_crew.testing.wait import await_until
 
 pytestmark = pytest.mark.xdist_group("mcp_gateway")
 
@@ -95,3 +96,38 @@ async def test_a_window_that_is_the_deadline_still_outlasts_it(monkeypatch) -> N
     waits, permit = await _watch_in_flight(monkeypatch, None)
     assert waits == 2
     assert permit.released
+
+
+@pytest.mark.asyncio
+async def test_a_slow_secret_resolution_keeps_a_queue_aware_stub_told() -> None:
+    """A password-manager read can wait for an approval in its app past the
+    stub's silence window; ``queued`` keepalives (position 0) renew it meanwhile."""
+    import threading
+
+    approved = threading.Event()
+    queued: list[dict] = []
+
+    def resolve(env: dict, home: Any) -> tuple[dict, list]:
+        # Bounded: a broken keepalive fails the test instead of hanging it.
+        assert approved.wait(10.0)
+        return env, []
+
+    async def on_queued(position: adm.QueuePosition) -> None:
+        queued.append(position.frame())
+        if len(queued) >= 2:
+            approved.set()
+
+    work = asyncio.ensure_future(
+        gw._off_loop_keeping_alive(
+            resolve,
+            {"K": "v"},
+            None,
+            admission=_admission(capacity=3),
+            on_queued=on_queued,
+            keepalive_secs=0.01,
+        )
+    )
+    got = await await_until(work, what="the resolution after two keepalives")
+    assert got == ({"K": "v"}, [])
+    assert len(queued) >= 2
+    assert all(f["type"] == "queued" and f["position"] == 0 and f["capacity"] == 3 for f in queued)
