@@ -451,6 +451,9 @@ from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest
 from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_not_a_pull_request_answers,
 )
+from conftest_resets_stt import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_stt_openai_model_warning,
+)
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_would_refuse_session_key_log,
 )
