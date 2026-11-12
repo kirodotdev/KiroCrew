@@ -398,6 +398,18 @@ def _kas_model_spelling(model_id: str, advertised: list[str]) -> str:
     return model_registry.acp_id_correction(model_id) or model_id
 
 
+def fold_on_session_list(model_id: str, backend: str, advertised: list[str]) -> str:
+    """*model_id* folded onto the spelling this session's own list advertises."""
+    if (
+        backend not in ACP_BACKENDS_ADVERTISED_MODEL_SELECTION
+        or model_id not in model_registry.SESSION_PICKED_ALIASES
+    ):
+        return model_id
+    return model_registry.resolve_wire_model_id(
+        model_id, model_registry_namespace(backend), advertised=advertised
+    )
+
+
 async def set_model(self: AcpSessionHandle, model_id: str, *, inherit: bool = False) -> None:
     """Switch model via session/set_model.
 
@@ -470,11 +482,9 @@ async def set_model(self: AcpSessionHandle, model_id: str, *, inherit: bool = Fa
         # keeps its default.
         resolved = DEFAULT_MODEL if self.served_model not in ("", DEFAULT_MODEL) else ""
     else:
-        resolved = resolve_usable_model(
-            model_id,
-            self._advertised_model_ids(),
-            backend=self._runtime.acp_backend,
-        )
+        advertised = self._advertised_model_ids()
+        model_id = fold_on_session_list(model_id, self._runtime.acp_backend, advertised)
+        resolved = resolve_usable_model(model_id, advertised, backend=self._runtime.acp_backend)
     if not resolved:
         # Inherit the backend default — nothing to send. For the ephemeral
         # _bg session the current model IS session/new's served default.
@@ -611,7 +621,7 @@ async def apply_configured_model(
     # it unset keeps the session on the backend's own default, so the turn
     # succeeds.
     advertised = advertised_model_ids(handle.available_models)
-    send_model = configured_model
+    send_model = fold_on_session_list(configured_model, backend, advertised)
     namespace = model_registry_namespace(backend)
     foreign_scope = not model_scope.pin_applies(configured_model, namespace, advertised=advertised)
     if foreign_scope:
@@ -622,7 +632,7 @@ async def apply_configured_model(
             configured_model,
             namespace,
         )
-    elif model_is_unusable(configured_model, advertised):
+    elif model_is_unusable(send_model, advertised):
         # A literal miss can be a stale `<namespace>::` qualifier on a model
         # the backend fully serves: resolve to the advertised spelling and send
         # THAT, the same fold the display verdict uses, so chip and wire agree.
@@ -653,10 +663,9 @@ async def apply_configured_model(
                 )
             except Exception:
                 pass
-            if model_is_unusable(configured_model, advertised):
-                send_model = resolve_pin_spelling_on(configured_model, advertised, backend=backend)
-            else:
-                send_model = configured_model
+            send_model = fold_on_session_list(configured_model, backend, advertised)
+            if model_is_unusable(send_model, advertised):
+                send_model = resolve_pin_spelling_on(send_model, advertised, backend=backend)
     if not send_model:
         if not foreign_scope:
             logger.warning(

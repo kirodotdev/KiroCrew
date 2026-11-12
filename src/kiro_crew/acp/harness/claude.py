@@ -706,15 +706,18 @@ class ClaudeLaunch(ProcessAdapter):
         collapses to the base window. Done first so the seed carries the same id
         the wire will. No-op on a cold cache (first-ever session), which is why
         ``_apply_startup_model`` folds AGAIN after ``session/new`` has warmed it.
+        A bare ``opus`` / ``sonnet`` is left for that second fold, which picks from
+        the session's own list instead of the shared cache.
         """
         session = ctx.session
         assert session is not None, "claude-agent-acp is launched for one session"
         self._session = cast(ClaudeProcessSession, session)
         self._work_dir = Path(ctx.work_dir) if ctx.work_dir is not None else None
         self._serves_chat = _serves_a_chat(getattr(session, "_session_key", None))
-        session._model = model_registry.resolve_wire_model_id(
-            session._model, model_registry_namespace(self.backend)
-        )
+        if session._model not in model_registry.SESSION_PICKED_ALIASES:
+            session._model = model_registry.resolve_wire_model_id(
+                session._model, model_registry_namespace(self.backend)
+            )
         argv = await _resolve_claude_argv()
         await _refuse_claude_without_node(argv, session._extra_env)
         self._pinned_claude_code = await asyncio.to_thread(_pin_required_run, session, argv)

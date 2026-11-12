@@ -57,7 +57,7 @@ from kiro_crew.acp.runtime import (
     AcpRuntimeStdinStalled,
     AcpSessionHandle,
 )
-from kiro_crew.acp.session_handle_model_selection import kas_auto_judged_ids
+from kiro_crew.acp.session_handle_model_selection import fold_on_session_list, kas_auto_judged_ids
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
     ACP_BACKEND_KAS,
@@ -1706,6 +1706,7 @@ class AcpSessionProvider(LLMProvider):
         verdict (fail-safe: no evidence, no entitlement granted).
         """
         advertised = advertised_model_ids(self._handle.available_models)
+        model_id = fold_on_session_list(model_id, self.backend, advertised)
         if model_is_unusable(model_id, advertised):
             # A pair-id harness (e.g. codex-acp) stores a pin in its BARE
             # spelling while the advertised rows carry a ``[effort]`` suffix, so
@@ -1717,12 +1718,12 @@ class AcpSessionProvider(LLMProvider):
             # on a pin the harness routinely stores. Only refuse when the
             # resolver also finds nothing, after a fresh probe.
             if not resolve_pin_spelling_on(model_id, advertised, backend=self.backend):
-                # A user's explicit pick must earn a FRESH probe, not be refused
-                # on a recent no-evidence failure the picker read path may have
-                # cached (force=True skips the failure/empty attempt-clock replay).
+                # An explicit pick earns a FRESH probe, not a refusal on a cached
+                # no-evidence failure (force=True skips the failure-replay clock).
                 fresh = advertised_model_ids(
                     await self._guarded(self._handle.refresh_available_models(force=True))
                 )
+                model_id = fold_on_session_list(model_id, self.backend, fresh or advertised)
                 if not resolve_pin_spelling_on(
                     model_id, fresh, backend=self.backend
                 ) and model_is_unusable(model_id, fresh or advertised):

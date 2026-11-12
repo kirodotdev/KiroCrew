@@ -43,7 +43,7 @@ from collections.abc import AsyncIterator, Callable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
+from kiro_crew import agent_scratch, agent_scratch_trees, model_registry, model_scope
 from kiro_crew.agent_sdk import background_tasks, kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
@@ -65,6 +65,7 @@ from kiro_crew.metrics.sessions import (
     record_session_ended,
     record_session_started,
 )
+from kiro_crew.model_registry import SESSION_PICKED_ALIASES, resolve_wire_model_id
 from kiro_crew.required_harness import recheck_replayed_pick, session_start_mark
 from kiro_crew.runtime_ownership import (
     acquire_session_lease,
@@ -1173,6 +1174,7 @@ async def _get_or_create_impl(
                             if claim_pool_agent
                             else None
                         )
+                    advertised: list[str] = []
                     if pool_model:
                         try:
                             advertised = self._deps.advertised_model_ids(
@@ -1199,6 +1201,30 @@ async def _get_or_create_impl(
                             if pool_model
                             else pool_model
                         )
+                        # With the session's list known, one bare side folds both sides.
+                        fold_both = bool(
+                            advertised and {switch_model, comparable_pool} & SESSION_PICKED_ALIASES
+                        )
+                        raw_model, raw_pin = switch_model, comparable_pool or ""
+                        if fold_both or switch_model in SESSION_PICKED_ALIASES:
+                            switch_model = resolve_wire_model_id(
+                                switch_model, wire_namespace, advertised=advertised
+                            )
+                        if comparable_pool and (
+                            fold_both or comparable_pool in SESSION_PICKED_ALIASES
+                        ):
+                            comparable_pool = resolve_wire_model_id(
+                                comparable_pool, wire_namespace, advertised=advertised
+                            )
+                            # Bare side folded, other as spelled; a warm cache may fold 200K to 1M.
+                            same_model = fold_both and model_registry.same_registered_model(
+                                switch_model if raw_model in SESSION_PICKED_ALIASES else raw_model,
+                                comparable_pool if raw_pin in SESSION_PICKED_ALIASES else raw_pin,
+                            )
+                            if same_model and model_registry.catalog_key(
+                                comparable_pool
+                            ) == model_registry.catalog_key(switch_model):
+                                comparable_pool = switch_model
                     else:
                         switch_model = self._deps.to_acp_id(model)
                         comparable_pool = (
