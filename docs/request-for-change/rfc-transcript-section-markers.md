@@ -361,9 +361,10 @@ section_marker(label?: string) -> string
 - Returns a human-readable confirmation. Per the directive contract it must not
   over-claim: the effect is applied by the consumer *after* the model has already
   received this string, and may be refused
-  (`session_directive_apply.py`). Until a renderer draws the row, it must also
-  say the row is not shown yet. So: "Section end queued; it is recorded when this
-  turn ends. It is not shown in the transcript yet."
+  (`session_directive_apply.py`). The row draws only behind the off-by-default
+  setting (§5.7), so it must say that. So: "Section end queued; it is recorded
+  when this turn ends. It is shown only when the user turns on Show section
+  markers."
 
 ### 5.7 Rendering
 

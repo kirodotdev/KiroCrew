@@ -48,6 +48,7 @@ import SpecHooksRunNowhereNotice, {
 } from '../pages/chat/SpecHooksNotice'
 import { SystemNoticeRow } from '../pages/chat/CompactionCard'
 import { isSystemNoticeRow } from '../lib/systemNotice'
+import SectionMarkerRow, { SectionMarkerGate } from '../pages/chat/SectionMarkerRow'
 import { replyShowsFooter, replyTurnStats } from '../pages/chat/replyFooter'
 import { toolRailColor } from '../utils/toolRailColor'
 import SkillLoadCard, { isSkillLoadRow } from '../pages/chat/SkillLoadCard'
@@ -69,7 +70,7 @@ import { renderUserContent } from '../pages/chat/ChatPageMessageContent'
 import ThreadFooter from '../pages/chat/ThreadFooter'
 import type { ThreadSummary } from '../api/threads'
 import type { ChatMessage } from '../types'
-import { fmtMessageTime, fmtMessageTimeFull } from '../pages/chat/messageTime'
+import { fmtMessageTime, fmtMessageTimeFull, formatTsPrecise } from '../pages/chat/messageTime'
 import { turnHadPolicyBlock } from './turnPolicyBlock'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 import { isRejectedDecision } from '../utils/approvalDecision'
@@ -1041,11 +1042,29 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
     render: (m, ctx) => ctx.row(<NudgeCard message={m} disclosureKey={ctx.key} />),
   },
   {
-    // Claimed so ChatPage does not fall back to the bubble: markers stay hidden
-    // until the off-by-default showSectionMarkers setting can turn them on.
+    // In the DEFAULT registry, not a host override: an unclaimed role resolves
+    // to undefined here and draws NOTHING, so a host entry would miss surfaces.
     id: 'section_marker',
     roles: ['section_marker'],
-    render: () => null,
+    // The gate wraps the WHOLE row, so with the setting off the surface gets no
+    // element at all: no padded wrapper, and no fall-through to another entry.
+    render: (m, ctx) => {
+      const label = m.meta?.label as string | undefined
+      return (
+        <SectionMarkerGate key={ctx.key}>
+          {ctx.row(
+            <SectionMarkerRow
+              label={label}
+              fallback={m.content}
+              time={formatTsPrecise(m.ts)}
+              timeTitle={fmtMessageTimeFull(m.ts)}
+              at={m.ts}
+            />,
+            true,
+          )}
+        </SectionMarkerGate>
+      )
+    },
   },
 ]
 

@@ -10820,6 +10820,10 @@
         "load_failed": "Frühere Nachrichten konnten nicht geladen werden",
         "retry": "Erneut versuchen"
       },
+      "sectionMarkerRow": {
+        "end_of": "Ende des Abschnitts: {{label}}",
+        "unnamed": "unbenannt"
+      },
       "sessionSummary": {
         "empty_body": "Die Zusammenfassung entsteht am Ende eines Durchlaufs. Sende eine Nachricht, um eine für diese Sitzung zu erhalten.",
         "empty_generate_body": "Diese Sitzung wurde noch nicht zusammengefasst.",
@@ -16847,6 +16851,8 @@
         "show_context_percentage": "Kontextprozentsatz anzeigen",
         "show_intermediate_reasoning_text_between_tool_ca": "Zwischenzeitlichen Reasoning-Text zwischen Werkzeugaufrufen anzeigen, statt alles einzuklappen",
         "show_occasional_feature_discovery_tips_above_the": "Gelegentliche Tipps zu Funktionen über dem Eingabefeld anzeigen, während der Agent arbeitet",
+        "show_section_markers": "Abschnittsmarken anzeigen",
+        "show_section_markers_desc": "Zeichnet eine beschriftete Trennlinie dort, wo der Agent das Ende einer Arbeitseinheit markiert. Standardmäßig aus.",
         "show_thinking_inline": "Denkprozess inline anzeigen",
         "show_timestamps": "Zeitstempel anzeigen",
         "show_token_usage": "Kontext-Token anzeigen",

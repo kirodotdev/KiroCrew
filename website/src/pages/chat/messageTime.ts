@@ -49,3 +49,21 @@ export function fmtMessageTimeFull(ts: Date | string | number | null | undefined
     minute: '2-digit',
   })
 }
+
+/** The section-marker stamp. Seconds, because markers a turn held are released together
+ *  and share a minute; the date once the row is not from today. */
+export function formatTsPrecise(ts?: string): string | undefined {
+  if (!ts) return undefined
+  const d = new Date(ts)
+  if (Number.isNaN(d.getTime())) return undefined
+  const now = new Date()
+  const sameYear = d.getFullYear() === now.getFullYear()
+  const sameDay = sameYear && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
+  return fmtDateFields(d, {
+    ...(sameDay ? {} : { month: 'short', day: 'numeric' }),
+    ...(sameYear ? {} : { year: 'numeric' }),
+    hour: '2-digit',
+    minute: '2-digit',
+    second: '2-digit',
+  }) || undefined
+}

@@ -10820,6 +10820,10 @@
         "load_failed": "पुराने संदेश लोड नहीं हो सके",
         "retry": "फिर कोशिश करें"
       },
+      "sectionMarkerRow": {
+        "end_of": "{{label}} अनुभाग का अंत",
+        "unnamed": "बिना नाम"
+      },
       "sessionSummary": {
         "empty_body": "सारांश एक टर्न पूरा होने पर लिखा जाता है। इस सेशन के लिए सारांश पाने के लिए एक संदेश भेजें।",
         "empty_generate_body": "इस सेशन का सारांश अभी नहीं बना है।",
@@ -16847,6 +16851,8 @@
         "show_context_percentage": "कॉन्टेक्स्ट प्रतिशत दिखाएँ",
         "show_intermediate_reasoning_text_between_tool_ca": "सब कुछ समेटने के बजाय टूल कॉल्स के बीच का मध्यवर्ती रीज़निंग टेक्स्ट दिखाएँ",
         "show_occasional_feature_discovery_tips_above_the": "एजेंट काम कर रहा हो तब कम्पोज़र के ऊपर बीच-बीच में फ़ीचर खोज टिप्स दिखाएँ",
+        "show_section_markers": "अनुभाग चिह्न दिखाएँ",
+        "show_section_markers_desc": "जहाँ एजेंट काम की एक इकाई का अंत चिह्नित करता है, वहाँ लेबल वाली विभाजक रेखा दिखाएँ। डिफ़ॉल्ट रूप से बंद।",
         "show_thinking_inline": "थिंकिंग इनलाइन दिखाएँ",
         "show_timestamps": "टाइमस्टैम्प दिखाएँ",
         "show_token_usage": "कॉन्टेक्स्ट टोकन दिखाएँ",
