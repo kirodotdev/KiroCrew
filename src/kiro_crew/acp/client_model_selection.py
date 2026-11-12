@@ -288,7 +288,9 @@ async def set_model(self: AcpClient, model_id: str) -> None:
         # the fold happened only at spawn, so a pooled runtime claimed for a
         # 4.8 chat could send the base id and silently serve 200K. Capability-
         # gated + namespace-keyed so any future member gets the same fold.
-        model_id = model_registry.resolve_wire_model_id(model_id, self._model_registry_namespace)
+        model_id = model_registry.resolve_wire_model_id(
+            model_id, self._model_registry_namespace, advertised=self._advertised_model_ids()
+        )
     # An advisory belongs to the request that emitted it.  A clean explicit
     # switch must not inherit the served-model attribution from startup.
     self._last_substitution_model = None
@@ -944,7 +946,7 @@ async def _apply_startup_model(self: AcpClient) -> None:
         return
     if self._uses_advertised_model_selection:
         self._model = model_registry.resolve_wire_model_id(
-            self._model, self._model_registry_namespace
+            self._model, self._model_registry_namespace, advertised=advertised
         )
     if self._is_kiro and self._model_is_unusable(self._model):
         # A literal miss can be a stale ``<namespace>::`` qualifier on a

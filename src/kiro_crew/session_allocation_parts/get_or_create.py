@@ -94,6 +94,7 @@ from kiro_crew.session_allocation_parts.errors import (
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
 from kiro_crew.session_allocation_parts.joined_start import _start_is_ending
 from kiro_crew.session_allocation_parts.pool_claim import (
+    _fold_bare_pins,
     _model_is_a_launch_argument,
     _pool_template_pick,
     _revalidated_pin,
@@ -1189,6 +1190,7 @@ async def _get_or_create_impl(
                             if claim_pool_agent
                             else None
                         )
+                    advertised: list[str] = []
                     if pool_model:
                         try:
                             advertised = self._deps.advertised_model_ids(
@@ -1214,6 +1216,9 @@ async def _get_or_create_impl(
                             self._deps.to_provider_id(pool_model, wire_namespace)
                             if pool_model
                             else pool_model
+                        )
+                        switch_model, comparable_pool = _fold_bare_pins(
+                            switch_model, comparable_pool, wire_namespace, advertised
                         )
                     else:
                         switch_model = self._deps.to_acp_id(model)

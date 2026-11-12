@@ -169,6 +169,94 @@ async def test_a_start_applies_its_model_the_same_way_on_both_paths(
 
 
 @pytest.mark.asyncio
+async def test_a_bare_claude_alias_pin_folds_with_the_sessions_list_before_it_is_judged(
+    monkeypatch,
+) -> None:
+    """A start on the claude backend pinned to bare `opus`: the session lists only
+    the 4.8 id, so the pin folds onto it and is sent, not withheld as unentitled."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    monkeypatch.setattr(
+        model_registry,
+        "_ADVERTISED_MODELS",
+        {"claude_code": ["global.anthropic.claude-opus-5-5[1m]"]},
+    )
+    handle = MagicMock()
+    handle.session_id = "sess-1"
+    handle.memory_mode = "persistent"
+    handle.available_models = [{"modelId": "global.anthropic.claude-opus-4-8[1m]"}]
+    handle.refresh_available_models = AsyncMock(
+        return_value=[{"modelId": "global.anthropic.claude-opus-4-8[1m]"}]
+    )
+    handle.set_model = AsyncMock()
+    handle.model_pin_refused = ""
+
+    await _apply()(handle, "opus", backend=ACP_BACKEND_CLAUDE)
+
+    handle.set_model.assert_awaited_once_with("global.anthropic.claude-opus-4-8[1m]")
+    assert handle.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
+async def test_a_bare_pin_the_snapshot_lacks_is_refolded_with_the_refreshed_list(
+    monkeypatch,
+) -> None:
+    """A bare `opus` pin whose startup snapshot names no Opus: the forced
+    revalidation lists 4.8, so the refreshed list must fold the pin before it
+    is judged, and 4.8 is sent instead of the pin being withheld."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    monkeypatch.setattr(
+        model_registry,
+        "_ADVERTISED_MODELS",
+        {"claude_code": ["global.anthropic.claude-opus-5-5[1m]"]},
+    )
+    handle = MagicMock()
+    handle.session_id = "sess-1"
+    handle.memory_mode = "persistent"
+    handle.available_models = [{"modelId": "global.anthropic.claude-sonnet-5-5[1m]"}]
+    handle.refresh_available_models = AsyncMock(
+        return_value=[{"modelId": "global.anthropic.claude-opus-4-8[1m]"}]
+    )
+    handle.set_model = AsyncMock()
+    handle.model_pin_refused = ""
+
+    await _apply()(handle, "opus", backend=ACP_BACKEND_CLAUDE)
+
+    handle.set_model.assert_awaited_once_with("global.anthropic.claude-opus-4-8[1m]")
+    assert handle.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
+async def test_a_versioned_pin_the_cache_spells_differently_survives_the_revalidation(
+    monkeypatch,
+) -> None:
+    """A versioned pin is judged against the session's own list: the shared
+    cache's [1m] spelling must not fold it into an id the revalidation withholds."""
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+    monkeypatch.setattr(
+        model_registry,
+        "_ADVERTISED_MODELS",
+        {"claude_code": ["global.anthropic.claude-opus-4-8[1m]"]},
+    )
+    handle = MagicMock()
+    handle.session_id = "sess-1"
+    handle.memory_mode = "persistent"
+    # The entitlement-race snapshot names no Opus; the forced revalidation
+    # answers with the session's own bare spelling.
+    handle.available_models = [{"modelId": "claude-sonnet-4-6"}]
+    handle.refresh_available_models = AsyncMock(return_value=[{"modelId": "claude-opus-4-8"}])
+    handle.set_model = AsyncMock()
+    handle.model_pin_refused = ""
+
+    await _apply()(handle, "claude-opus-4-8", backend=ACP_BACKEND_CLAUDE)
+
+    handle.set_model.assert_awaited_once_with("claude-opus-4-8")
+    assert handle.model_pin_refused == ""
+
+
+@pytest.mark.asyncio
 async def test_a_foreign_pin_is_withheld_by_the_function_itself() -> None:
     """The shared start's selection scopes a foreign pin away before the function
     sees it; the dedicated start can hand one straight in, and it is still not sent."""
