@@ -10913,6 +10913,10 @@
         "delete_failed": "Bu bildirim silinemedi. Yeniden deneyin.",
         "done": "Bitti"
       },
+      "sectionMarkerRow": {
+        "end_of": "Bölüm sonu: {{label}}",
+        "unnamed": "adsız"
+      },
       "dashboardPreviewPanel": {
         "badge": "Önizleme, uygulanmadı",
         "changed": "Siz bakarken önizleme değişti. Yenisi aşağıda; “Sakla” artık onu saklar.",
@@ -18481,6 +18485,8 @@
         "show_optimize_prompt_desc": "Mesaj girişinin menüsünde “İstemi optimize et” seçeneğini gösterir ve {{chord}} ile yazdığınız metni optimize etmenizi sağlar. Gizlemek için kapatın; bu durumda “Göndermeden önce optimize et” de kapalı kalır.",
         "show_pasted_text_in_full": "Yapıştırılan metnin tamamını göster",
         "show_pasted_text_in_full_desc": "Uzun bir yapıştırmayı yapıştırma çipine katlamak yerine mesaj girişinde düzenlenebilir metin olarak tutar. Kapalıyken {{chord}} tek bir yapıştırmayı metin olarak tutar. Çok büyük bir yapıştırma girişi yavaşlatabilir.",
+        "show_section_markers": "Bölüm işaretlerini göster",
+        "show_section_markers_desc": "Ajanın bir iş biriminin sonunu işaretlediği yere etiketli bir ayırıcı çizgi çizer.",
         "show_thinking_inline": "Düşünmeyi satır içinde göster",
         "show_timestamps": "Zaman damgalarını göster",
         "show_token_usage": "Bağlam belirteçlerini göster",

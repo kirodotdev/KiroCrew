@@ -1206,8 +1206,8 @@ def schemas(*, names_only: bool = False) -> list[dict[str, Any]]:
             "name": "section_marker",
             "description": (
                 "Record a labelled section end in the calling chat session's "
-                "transcript: a row carrying your label. The dashboard does not "
-                "show these rows yet, so never tell the user one appeared."
+                "transcript: a row carrying your label. The dashboard draws it "
+                "only when the user turns on Show section markers."
                 "\n\n"
                 "Use when a session walks a list of independent items one at a "
                 "time (reviewing a queue, triaging tickets) and you have just "
