@@ -678,6 +678,11 @@ describe('model provenance on the completion card (#3582)', () => {
 })
 
 describe('isModelDowngrade / normalizeModelId (GPT review on #3582)', () => {
+  it('does not flag a bare opus/sonnet pin served by the 5.5 row (claude_code_aliases)', () => {
+    expect(isModelDowngrade('opus', 'claude-opus-5.5')).toBe(false)
+    expect(isModelDowngrade('sonnet', 'claude-sonnet-5.5')).toBe(false)
+  })
+
   it('does not flag a pin vs its provider-prefixed canonical served id', () => {
     // The false positive the reviews caught: a config pin (dotted
     // `claude-opus-4.8`) and the id the adapter serves for the SAME registry

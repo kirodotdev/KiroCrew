@@ -18,6 +18,7 @@ type Entry = {
   supports_auto?: boolean
   released_at?: string
   aliases?: string[]
+  claude_code_aliases?: string[]
   providers: Record<string, string>
 }
 
@@ -119,7 +120,10 @@ export function canonicalKey(name: string): string | null {
 export function isFamilyAliasOf(id: string, key: string): boolean {
   const alias = (id || '').trim().toLowerCase()
   if (!alias || /\d/.test(alias)) return false
-  return (REGISTRY[key]?.aliases ?? []).some(a => a.toLowerCase() === alias)
+  const row = REGISTRY[key]
+  return [...(row?.aliases ?? []), ...(row?.claude_code_aliases ?? [])].some(
+    a => a.toLowerCase() === alias,
+  )
 }
 
 /** Registry-declared effort support, or `null` when the row declares none or
