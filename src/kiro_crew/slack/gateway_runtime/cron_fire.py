@@ -36,6 +36,7 @@ if TYPE_CHECKING:
         Path,
         _await_cron_fire_time_gate,
         _defer_cron_before_dispatch,
+        _end_failed_cron_turn,
         _pre_create_cron_slot,
         _subagent_work_pending,
         agent_sequence_dispatches,
@@ -269,6 +270,13 @@ async def _init_cron(self: GatewayOrchestrator, *, arm: bool = True) -> None:
             finally:
                 if admitted is not None:
                     admitted.pop(script_key, None)
+            if job.failure_recorded is True:
+                # The script started and failed for good, as its failure count
+                # says (a refused or never-started run counts none). The sub-agents
+                # its tool calls spawned under its key are stopped, as a failed
+                # agent run's are; it holds no session, so they end unless one is
+                # registered there.
+                await _end_failed_cron_turn(self.sessions, script_key)
             if job.last_status == "error" and not getattr(job, "run_never_started", False):
                 # A failed run writes no record, so the crewmate's page would keep the
                 # last good one as current: the gateway records the failure there. A

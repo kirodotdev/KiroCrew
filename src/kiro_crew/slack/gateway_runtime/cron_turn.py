@@ -1,9 +1,10 @@
-"""Run a message cron job's turn on one agent.
+"""Run a message cron job's turn on one agent, and stop a failed run's sub-agents.
 
 The single-agent turn keeps its dispatch, its ACP-death and transient retries, the
 runtime-death attribution call and its cleanup in one method, so the flags its
 failure handler and its ``finally`` read stay plain locals of that method. An agent
-sequence runs in :mod:`kiro_crew.slack.gateway_runtime.cron_turn_sequence`.
+sequence runs in :mod:`kiro_crew.slack.gateway_runtime.cron_turn_sequence`, which
+stops a failed step's sub-agents with ``_end_failed_cron_turn`` here.
 
 Orchestrator fields read: ``_cfg``, ``cron_svc``, ``ctx_builder``, ``dashboard_state``,
 ``sessions``.
@@ -89,6 +90,72 @@ if TYPE_CHECKING:
     )
 
 
+async def _end_failed_cron_turn(sessions: Any, session_key: str) -> bool:
+    """Stop the sub-agent runs of a failed cron run's attempt on *session_key*.
+
+    A turn that returns normally leaves its session to the sub-agents it spawned (its
+    ``finally`` defers the reset), since each completion continues the orchestration
+    there. A run that failed for good has no orchestration left: it is recorded as
+    failed, so a worker left running keeps acting with the job's permissions for a run
+    that is over. The attempt whose failure handler records that failure calls this on
+    its own key, before it releases the key: the single-agent attempt or the sequence
+    step that failed the run, and, as the failure unwinds, each attempt that handed the
+    run to an ACP-death retry. That retry runs on the same key
+    (``_cron_retry_session_key``) and may have failed before its turn began. An attempt
+    that is retried calls this at no point before the run fails for good. A script
+    job's run, whose tool calls spawn under the job's key, calls it after it failed
+    (``cron_fire.py``'s script arm); it never holds a session there.
+
+    - It still holds the key's session: the conversation ends as a cron reaper or
+      cancel ends it (``reset(..., ends_conversation=True)``), which stops the key's
+      runs. Only the entry this task holds is reset (``expect_session``), and a
+      completion waiting on the permit is woken by the pop and finds no session.
+    - No session is registered under the key: one was torn down under the turn (a
+      completion's timeout reset, a provider shutdown, the retry's own ending), or
+      this attempt never acquired one. The key's runs are ended with
+      ``end_children_for``.
+    - A session the attempt does not hold is registered under the key (another turn's,
+      or one a transient backoff released and no re-run claimed, which the run ends
+      through ``_cron_end_run_session`` instead of calling this): it is left alone
+      with its runs, since runs are told apart by key only. Whether one is registered
+      is read in the same lock hold as the runs' snapshot (``unless_registered``), so
+      a successor registered while this attempt waited for that lock keeps the runs
+      its own turn spawned meanwhile.
+
+    On a stable ``cron:`` key the key's runs include those an earlier fire or the job's
+    dashboard tab started there, as they do for the reaper and a cancel.
+
+    Returns whether it ended the conversation or asked the key's runs to stop; a
+    teardown that raised is logged and returns False. The callers retire the key's
+    reaper registration either way, as a finished run does: the registration only
+    lets the reaper end a run that hangs, and this run is ending. Never raises
+    ``Exception``.
+    """
+    try:
+        if sessions.turn_holder(session_key) is asyncio.current_task():
+            entry = sessions._sessions.get(sessions._fold_key(session_key))
+            if entry is not None and await sessions.reset(
+                session_key, ends_conversation=True, expect_session=entry
+            ):
+                logger.info("Cron session %s: the failed run ended its conversation", session_key)
+                return True
+        if not await sessions.end_children_for(session_key, unless_registered=True):
+            logger.info(
+                "Cron session %s: the failed run does not hold the session registered "
+                "there; its sub-agent runs are left running",
+                session_key,
+            )
+            return False
+        logger.info(
+            "Cron session %s: no session left for the failed run; its sub-agent runs ended",
+            session_key,
+        )
+        return True
+    except Exception:
+        logger.exception("Cron session %s: could not end the failed run's sub-agents", session_key)
+        return False
+
+
 async def _cron_run_single(
     self: GatewayOrchestrator,
     job: CronJob,
@@ -137,6 +204,11 @@ async def _cron_run_single(
     from kiro_crew import running_bot_turns
 
     _bot_turn = object()
+    # Set when this attempt's failure handler records the run as failed: the
+    # attempt that failed it, or one whose ACP-death retry failed. Never while the
+    # run is handed to a retry. The ``finally`` then stops this attempt's key's
+    # sub-agent runs instead of deferring its reset to them.
+    _turn_failed = False
     # Whether a re-projection left this run holding the replay gap.
     _reprojected = False
     _model_downgraded = False
@@ -811,6 +883,10 @@ async def _cron_run_single(
         # Not transient, or the run's retries are spent: fall through to
         # dedup + alert + record_failure, as a persistent outage should count.
         logger.exception("Cron job '%s' failed", job.name)
+        # The run has failed for good. A frame whose ACP retry failed stops the
+        # runs of its key too: the retry ran on this same key
+        # (``_cron_retry_session_key``) and may have failed before its turn.
+        _turn_failed = True
         # During an in-flight ACP retry (inner recursive _cron_callback
         # call), suppress all notify/slack/dedup work — the outer
         # invocation is authoritative and will handle notification
@@ -860,54 +936,83 @@ async def _cron_run_single(
         )
         rollback_skill_bodies(self.ctx_builder, session_key, landed=_turn_landed)
         if _acquired:
-            # The run is done with its key: the last sub-agent's cleanup may
-            # retire it before the run's claim is released.
-            _finish_key = getattr(self.cron_svc, "finish_session_key", None)
-            if callable(_finish_key):
-                _finish_key(job.id, session_key)
-            self.sessions.release(session_key)
-            if _reprojected:
-                # After the release, as the shared channel pipeline closes its own.
-                from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
-
-                close_reprojection_gap(self.sessions, session_key)
             try:
-                await _cron_end_run_session(self, job, session_key)
-            except Exception as _end_exc:
-                # A failed run already went through the failure handler, which
-                # charged it. A delivered one is failed by its reset as a sequence's
-                # run is by a step's, so it is reported and charged here, once.
-                if not _result_delivered:
-                    raise
-                if getattr(job, "_acp_retried", False):
-                    # A re-run's turn: the frame that re-ran it charges it.
-                    job._cron_rerun_returned = (_run_provider, _gate_counted)  # type: ignore[attr-defined]
-                    raise
-                logger.exception("Cron job '%s' failed", job.name)
-                _job_owns_failure, _hand_over_streak = _cron_failure_attribution(job, _run_provider)
-                await self._cron_single_failure(
-                    job,
-                    _end_exc,
-                    session_key,
-                    _gate_counted,
-                    _job_owns_failure,
-                    _hand_over_streak,
-                    _auth_expiry=_cron_auth_expiry(job, _end_exc),
-                )
-                raise
-        else:
-            if _reprojected:
-                # A retry arm released early; the gap ends with this run too.
-                from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
+                # A failed run ends its conversation first: a completion that reset
+                # wakes must not retire the key while the reset still tears its
+                # process down, or the reaper would lose that process.
+                if _turn_failed:
+                    await _end_failed_cron_turn(self.sessions, session_key)
+            finally:
+                # Owed even when the run is cancelled while that reset waits: a
+                # permit left held would lock the session against every later turn.
+                # The run is done with its key: the last sub-agent's cleanup may
+                # retire it before the run's claim is released.
+                _finish_key = getattr(self.cron_svc, "finish_session_key", None)
+                if callable(_finish_key):
+                    _finish_key(job.id, session_key)
+                self.sessions.release(session_key)
+                if _reprojected:
+                    # After the release, as the shared channel pipeline closes its own.
+                    from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
 
-                close_reprojection_gap(self.sessions, session_key)
-            if _cron_unclaimed_released_key(job, session_key) is not None:
+                    close_reprojection_gap(self.sessions, session_key)
+            if _turn_failed:
+                # The failed run stopped its key's runs above, so nothing is left to
+                # defer to and the reaper needs no key of it.
+                if self.cron_svc is not None:
+                    self.cron_svc.clear_active_session_key(job.id, session_key)
+            else:
+                try:
+                    await _cron_end_run_session(self, job, session_key)
+                except Exception as _end_exc:
+                    # Only a run that delivered its result is failed by this reset, as a
+                    # sequence's run is by a step's, so it is reported and charged here,
+                    # once. Any other error is raised as it came.
+                    if not _result_delivered:
+                        raise
+                    if getattr(job, "_acp_retried", False):
+                        # A re-run's turn: the frame that re-ran it charges it.
+                        job._cron_rerun_returned = (_run_provider, _gate_counted)  # type: ignore[attr-defined]
+                        raise
+                    logger.exception("Cron job '%s' failed", job.name)
+                    _job_owns_failure, _hand_over_streak = _cron_failure_attribution(
+                        job, _run_provider
+                    )
+                    await self._cron_single_failure(
+                        job,
+                        _end_exc,
+                        session_key,
+                        _gate_counted,
+                        _job_owns_failure,
+                        _hand_over_streak,
+                        _auth_expiry=_cron_auth_expiry(job, _end_exc),
+                    )
+                    raise
+        else:
+            _released_key = _cron_unclaimed_released_key(job, session_key)
+            try:
+                # This attempt holds no key here: it failed before it acquired one,
+                # or handed its key to a retry. A failed one stops the key's runs
+                # when no session is left under it; a session the transient arm
+                # released and no re-run claimed is ended below instead.
+                if _turn_failed and _released_key is None:
+                    await _end_failed_cron_turn(self.sessions, session_key)
+            finally:
+                if _reprojected:
+                    # A retry arm released early; the gap ends with this run too,
+                    # even when the run is cancelled while its cleanup waits.
+                    from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
+
+                    close_reprojection_gap(self.sessions, session_key)
+            if _released_key is not None:
                 # The transient arm released this key's session and no re-run
                 # claimed it (a deadline in the backoff, a failed re-claim, a
                 # re-run that stopped first): it is this run's to end.
                 await _cron_end_run_session(self, job, session_key)
             # The claim failed, or a retry arm handed the key on: with no session
-            # under it the reaper has nothing to end, so the key is retired.
+            # under it the reaper has nothing to end, so the key is retired. That
+            # covers runs the failed attempt stopped above, which deliver no
+            # completion that would retire it.
             elif self.cron_svc is not None and not self.sessions.has_session(session_key):
                 self.cron_svc.clear_active_session_key(job.id, session_key)
         if _result_delivered:

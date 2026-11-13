@@ -237,7 +237,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "drain_warm_pool": ("function", True, "f5423acdeebc", "runtimes"),
     "drop_slack_link_claim": ("function", False, "4f445823e35f", "links"),
     "effective_autocompact_pct": ("function", False, "c61b0946c307", "turn_context"),
-    "end_children_for": ("function", True, "958babeb61c8", "teardown"),
+    "end_children_for": ("function", True, "f434e4d5ef08", "teardown"),
     "ending_key": ("function", False, "469a6932a4c0", "claims"),
     "enqueue": ("function", False, "d3c6da093136", "claims"),
     "fence_update_restart": ("function", False, "a6632a57e602", "claims"),
