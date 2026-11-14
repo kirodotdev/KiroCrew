@@ -15,7 +15,9 @@ The guard's own arms are pinned in ``test_agent_home_isolation*.py``.
 
 from __future__ import annotations
 
+import codecs
 import json
+import logging
 from pathlib import Path
 
 import pytest
@@ -77,10 +79,11 @@ def _installed_manifest(tmp_path, app_env) -> AppManifest:
 
 
 def test_a_foreign_owned_shared_spec_is_left_byte_identical_by_app_mcp_registration(
-    tmp_path, app_env, monkeypatch
+    tmp_path, app_env, monkeypatch, caplog
 ):
     """The reported shape: a gateway on a scratch ``KIROCREW_HOME`` registers its apps
-    at boot and must not touch the live gateway's ``kirocrew.json``."""
+    at boot and must not touch the live gateway's ``kirocrew.json``. The refusal is
+    reported as a refused write, not a refused removal."""
     from kiro_crew import agent as agent_mod
 
     events = _capture_sel(monkeypatch, agent_mod)
@@ -89,12 +92,48 @@ def test_a_foreign_owned_shared_spec_is_left_byte_identical_by_app_mcp_registrat
     spec_path.write_text(foreign, encoding="utf-8")
     manifest = _installed_manifest(tmp_path, app_env)
 
-    registered = _register_mcp_servers("test-app", manifest)
+    with caplog.at_level(logging.WARNING):
+        registered = _register_mcp_servers("test-app", manifest)
 
     assert registered == []
     assert spec_path.read_bytes() == foreign.encode("utf-8")
     denied = [e for e in events if e.get("outcome") == "denied"]
     assert len(denied) == 1 and denied[0]["operation"] == "agent_home_write"
+    assert denied[0]["error"] == "data home does not own the shared agent home; write refused"
+    assert f"Not writing app entries in {spec_path.parent}" in caplog.text
+    assert "Not removing" not in caplog.text
+
+
+def test_boot_keeps_a_denied_apps_foreign_owned_shared_dir_untouched(
+    tmp_path, app_env, monkeypatch, caplog
+):
+    """A denied app leaves foreign-owned shared files unchanged.
+
+    The ownership guard reports that no app entries were removed. Boot keeps its
+    normal summary because the guard, rather than a second provenance probe,
+    owns the detailed diagnostic.
+    """
+    import kiro_crew.apps.backend as backend_mod
+
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    spec_path.write_text(_spec_pinned_to(tmp_path / "someone-elses-home"), encoding="utf-8")
+    _installed_manifest(tmp_path, app_env)
+    files = _app_files(spec_path.parent)
+    before = {path: path.read_bytes() for path in [spec_path, *files]}
+    monkeypatch.setattr(
+        backend_mod, "list_apps", lambda: [{"name": "test-app", "enabled": True, "manifest": {}}]
+    )
+    monkeypatch.setattr(backend_mod, "_app_activation_denied", lambda _name, **_kw: "denied")
+    monkeypatch.setattr(
+        backend_mod, "start_app_backend", lambda *_a, **_k: pytest.fail("denied app started")
+    )
+
+    with caplog.at_level(logging.WARNING):
+        backend_mod.start_enabled_app_backends()
+
+    assert {path: path.read_bytes() for path in before} == before
+    assert "its specs belong to another data home" in caplog.text
+    assert "revoked executable resources for denied app test-app: denied" in caplog.text
 
 
 def test_a_foreign_owned_shared_spec_keeps_its_app_entries_through_deregistration(
@@ -123,7 +162,7 @@ def test_a_relocated_home_can_remove_the_app_entries_it_created(tmp_path, app_en
     assert servers["kirocrew-core"]["env"]["KIROCREW_HOME"] == str(app_env["home"])
 
 
-def test_a_relocated_home_creates_no_shared_spec_it_could_not_mark_as_its_own(
+def test_a_relocated_home_reports_an_unresolvable_shared_spec_owner_pin(
     tmp_path, app_env, monkeypatch
 ):
     from kiro_crew import agent as agent_mod
@@ -132,8 +171,243 @@ def test_a_relocated_home_creates_no_shared_spec_it_could_not_mark_as_its_own(
     manifest = _installed_manifest(tmp_path, app_env)
     monkeypatch.setattr(agent_mod, "managed_mcp_spec_entry", lambda name, **kw: None)
 
-    assert _register_mcp_servers("test-app", manifest) == []
-    assert not spec_path.exists()
+    before = spec_path.read_bytes() if spec_path.exists() else None
+
+    with pytest.raises(OSError, match="cannot resolve the owner pin"):
+        _register_mcp_servers("test-app", manifest)
+
+    assert (spec_path.read_bytes() if spec_path.exists() else None) == before
+
+
+def test_unreadable_spec_provenance_reports_disable_cleanup_incomplete(
+    tmp_path, app_env, monkeypatch
+):
+    from kiro_crew.apps.backend_runtime.registration import _drop_disabled_app_resources
+    from kiro_crew.apps.bridges import deregister_app
+
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    manifest = _installed_manifest(tmp_path, app_env)
+    assert _register_mcp_servers("test-app", manifest) == ["test-app:srv"]
+    worker_path = spec_path.parent / "kirocrew-worker.json"
+    worker_path.write_text("{", encoding="utf-8")
+    files = _app_files(spec_path.parent)
+    before = spec_path.read_bytes()
+
+    result = deregister_app("test-app")
+
+    assert any(error.startswith("agent deregistration failed: ") for error in result.errors)
+    assert any(error.startswith("MCP server deregistration failed: ") for error in result.errors)
+    assert _drop_disabled_app_resources("test-app") is False
+    assert spec_path.read_bytes() == before
+    assert worker_path.read_bytes() == b"{"
+    assert all(path.exists() for path in files)
+    assert "test-app:srv" in json.loads(spec_path.read_text(encoding="utf-8"))["mcpServers"]
+
+
+def test_an_unreadable_shared_removal_records_a_denied_sel_event(tmp_path, app_env, monkeypatch):
+    from kiro_crew import agent as agent_mod
+
+    events = _capture_sel(monkeypatch, agent_mod)
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    manifest = _installed_manifest(tmp_path, app_env)
+    assert _register_mcp_servers("test-app", manifest) == ["test-app:srv"]
+    (spec_path.parent / "kirocrew-worker.json").write_text("{", encoding="utf-8")
+
+    with pytest.raises(OSError, match="cannot verify ownership"):
+        _deregister_mcp_servers("test-app")
+
+    denied = [event for event in events if event.get("outcome") == "denied"]
+    assert denied == [
+        {
+            "caller": "system",
+            "operation": "agent_home_write",
+            "outcome": "denied",
+            "source": "derived-spec",
+            "resources": str(spec_path.parent),
+            "error": "ownership of the shared agent home could not be verified; removal refused",
+        }
+    ]
+
+
+def test_a_shared_spec_with_only_another_apps_mcp_entry_skips_empty_agent_sweeps(
+    tmp_path, app_env, monkeypatch, caplog
+):
+    """An unreadable ownership answer does not block a sweep with no app files."""
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.apps.bridges import _prune_stale_app_resources, deregister_app
+
+    events = _capture_sel(monkeypatch, agent_mod)
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    spec_path.write_text(
+        json.dumps({"name": "kirocrew", "mcpServers": {"other-app:srv": _SERVER}}),
+        encoding="utf-8",
+    )
+    manifest = _installed_manifest(tmp_path, app_env)
+
+    assert agent_mod._spec_provenance(spec_path.parent, app_env["home"].resolve()) == "unreadable"
+    assert deregister_app("test-app").errors == []
+    assert [event for event in events if event.get("outcome") == "denied"] == []
+
+    caplog.clear()
+    with caplog.at_level(logging.WARNING):
+        _prune_stale_app_resources("test-app", manifest, app_env["home"] / "apps" / "test-app")
+
+    assert "Could not prune stale agents for test-app" not in caplog.text
+    assert [event for event in events if event.get("outcome") == "denied"] == []
+
+
+def test_an_unreadable_shared_spec_with_an_app_agent_still_refuses_the_sweep(
+    tmp_path, app_env, monkeypatch
+):
+    """An app agent candidate keeps the ownership guard in front of its unlink."""
+    from kiro_crew.apps.bridges import _deregister_agents
+
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    spec_path.write_text(
+        json.dumps({"name": "kirocrew", "mcpServers": {"other-app:srv": _SERVER}}),
+        encoding="utf-8",
+    )
+    _installed_manifest(tmp_path, app_env)
+    (spec_path.parent / "test-app--dropped.json").write_text(
+        json.dumps({"name": "dropped"}), encoding="utf-8"
+    )
+
+    with pytest.raises(OSError, match="cannot verify ownership"):
+        _deregister_agents("test-app")
+
+
+def test_a_foreign_pin_settles_ownership_beside_an_unreadable_spec(tmp_path, app_env, monkeypatch):
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.apps.bridges import _deregister_agents
+
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    spec_path.write_text("{", encoding="utf-8")
+    worker_path = spec_path.parent / "kirocrew-worker.json"
+    worker_path.write_text(_spec_pinned_to(tmp_path / "someone-elses-home"), encoding="utf-8")
+    files = _app_files(spec_path.parent)
+    before = {path: path.read_bytes() for path in [spec_path, worker_path, *files]}
+
+    assert agent_mod._spec_provenance(spec_path.parent, app_env["home"].resolve()) == "foreign"
+    assert _deregister_agents("test-app") == 0
+    assert {path: path.read_bytes() for path in before} == before
+
+
+def test_a_utf8_bom_spec_reads_self_pin_as_mine_and_foreign_pin_as_foreign(
+    tmp_path, app_env, monkeypatch
+):
+    from kiro_crew import agent as agent_mod
+
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    own_home = app_env["home"].resolve()
+
+    spec_path.write_bytes(codecs.BOM_UTF8 + _spec_pinned_to(own_home).encode("utf-8"))
+    assert agent_mod._spec_provenance(spec_path.parent, own_home) == "mine"
+
+    spec_path.write_bytes(
+        codecs.BOM_UTF8 + _spec_pinned_to(tmp_path / "someone-elses-home").encode("utf-8")
+    )
+    assert agent_mod._spec_provenance(spec_path.parent, own_home) == "foreign"
+
+
+def test_a_default_home_spec_settles_a_relocated_homes_removal_as_foreign(
+    tmp_path, app_env, monkeypatch
+):
+    """The default-home writer pins no ``KIROCREW_HOME``; a relocated home reads its
+    specs as another home's, so disabling an app there is a settled no-op, not an
+    error the health watch retries forever."""
+    from kiro_crew.apps.backend_runtime.registration import _drop_disabled_app_resources
+    from kiro_crew.apps.bridges import deregister_app
+
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    default_written = {
+        "name": "kirocrew",
+        "mcpServers": {"kirocrew-core": {"command": "kirocrew"}, "test-app:srv": dict(_SERVER)},
+    }
+    spec_path.write_text(json.dumps(default_written, indent=2) + "\n", encoding="utf-8")
+    _installed_manifest(tmp_path, app_env)
+    files = _app_files(spec_path.parent)
+    before = {path: path.read_bytes() for path in [spec_path, *files]}
+
+    result = deregister_app("test-app")
+
+    assert result.errors == []
+    assert _drop_disabled_app_resources("test-app") is True
+    assert {path: path.read_bytes() for path in before} == before
+
+
+def test_an_unreadable_shared_sibling_leaves_registration_unlanded_and_audited(
+    tmp_path, app_env, monkeypatch
+):
+    import kiro_crew.apps.backend as backend_mod
+    from kiro_crew import agent as agent_mod
+
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    manifest = _installed_manifest(tmp_path, app_env)
+    assert _register_mcp_servers("test-app", manifest) == ["test-app:srv"]
+    events = _capture_sel(monkeypatch, agent_mod)
+    worker_path = spec_path.parent / "kirocrew-worker.json"
+    worker_path.write_text("{", encoding="utf-8")
+    before = {spec_path: spec_path.read_bytes(), worker_path: worker_path.read_bytes()}
+
+    assert backend_mod._gate_mcp_registration("test-app", 9170, healthy=True) is False
+    assert {path: path.read_bytes() for path in before} == before
+    denied = [event for event in events if event.get("outcome") == "denied"]
+    assert len(denied) == 1
+    assert denied[0]["operation"] == "agent_home_write"
+
+
+def test_an_app_only_shared_spec_keeps_disable_cleanup_retryable(tmp_path, app_env, monkeypatch):
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.apps.backend_runtime.registration import _drop_disabled_app_resources
+    from kiro_crew.apps.bridges import deregister_app
+
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    spec_path.write_text(
+        json.dumps({"name": "kirocrew", "mcpServers": {"test-app:srv": dict(_SERVER)}}),
+        encoding="utf-8",
+    )
+    _installed_manifest(tmp_path, app_env)
+    before = spec_path.read_bytes()
+
+    assert agent_mod._spec_provenance(spec_path.parent, app_env["home"].resolve()) == "unreadable"
+    result = deregister_app("test-app")
+
+    assert any(error.startswith("MCP server deregistration failed: ") for error in result.errors)
+    assert _drop_disabled_app_resources("test-app") is False
+    assert spec_path.read_bytes() == before
+
+
+@pytest.mark.parametrize("env_value", [[], None, "x"])
+def test_a_non_object_managed_env_keeps_disable_cleanup_retryable(
+    tmp_path, app_env, monkeypatch, env_value
+):
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.apps.backend_runtime.registration import _drop_disabled_app_resources
+    from kiro_crew.apps.bridges import deregister_app
+
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    spec_path.write_text(
+        json.dumps(
+            {
+                "name": "kirocrew",
+                "mcpServers": {
+                    "kirocrew-core": {"command": "kirocrew", "env": env_value},
+                    "test-app:srv": dict(_SERVER),
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+    _installed_manifest(tmp_path, app_env)
+    before = spec_path.read_bytes()
+
+    assert agent_mod._spec_provenance(spec_path.parent, app_env["home"].resolve()) == "unreadable"
+    result = deregister_app("test-app")
+
+    assert any(error.startswith("MCP server deregistration failed: ") for error in result.errors)
+    assert _drop_disabled_app_resources("test-app") is False
+    assert spec_path.read_bytes() == before
+    assert "test-app:srv" in json.loads(spec_path.read_text(encoding="utf-8"))["mcpServers"]
 
 
 def test_a_default_home_instance_still_registers_app_mcp_servers(tmp_path, app_env, monkeypatch):
@@ -259,7 +533,7 @@ def test_the_ownership_check_and_every_delete_of_a_deregistration_share_the_spec
     held = []
     seen = []
     real_lock = agent_mod.agents_spec_lock
-    real_guard = agent_mod._declined_foreign_spec_write
+    real_guard = agent_mod._declined_foreign_spec_removal
     real_remove = agent_launch.remove_app_agent_launches
 
     @contextlib.contextmanager
@@ -280,7 +554,7 @@ def test_the_ownership_check_and_every_delete_of_a_deregistration_share_the_spec
         return real_remove(*args, **kwargs)
 
     monkeypatch.setattr(agent_mod, "agents_spec_lock", recording_lock)
-    monkeypatch.setattr(agent_mod, "_declined_foreign_spec_write", recording_guard)
+    monkeypatch.setattr(agent_mod, "_declined_foreign_spec_removal", recording_guard)
     monkeypatch.setattr(agent_launch, "remove_app_agent_launches", recording_remove)
 
     assert _deregister_agents("test-app") == 2
@@ -344,6 +618,30 @@ def test_an_agent_spec_lock_that_cannot_be_taken_still_lets_boot_revoke_a_denied
     assert all(f.exists() for f in files)
 
 
+def test_an_unavailable_agent_spec_lock_does_not_block_disable_without_agent_files(
+    app_env, monkeypatch
+):
+    """A no-op agent sweep skips a lock that another process cannot open."""
+    import contextlib
+
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.apps.bridges import _deregister_agents, deregister_app
+
+    @contextlib.contextmanager
+    def unopenable_lock(agents_dir):
+        raise PermissionError(
+            13,
+            "Permission denied",
+            str(agents_dir / ".kirocrew-agents.lock"),
+        )
+        yield  # pragma: no cover
+
+    monkeypatch.setattr(agent_mod, "agents_spec_lock", unopenable_lock)
+
+    assert _deregister_agents("test-app") == 0
+    assert deregister_app("test-app").errors == []
+
+
 def test_an_unavailable_agent_spec_lock_reports_disable_cleanup_incomplete(app_env, monkeypatch):
     import contextlib
 
@@ -382,6 +680,7 @@ def test_an_unavailable_agent_spec_lock_does_not_skip_the_stale_mcp_prune(
     manifest = _installed_manifest(tmp_path, app_env)
     assert _register_mcp_servers("test-app", manifest) == ["test-app:srv"]
     manifest.mcpServers = {}
+    (app_env["kiro_agents"] / "test-app--dropped.json").write_text("{}", encoding="utf-8")
 
     @contextlib.contextmanager
     def unopenable_lock(agents_dir):
@@ -399,3 +698,183 @@ def test_an_unavailable_agent_spec_lock_does_not_skip_the_stale_mcp_prune(
     servers = json.loads((tmp_path / "mcp.json").read_text(encoding="utf-8"))["mcpServers"]
     assert "test-app:srv" not in servers
     assert "Could not prune stale agents for test-app" in caplog.text
+
+
+def _default_home_in_a_linked_worktree(tmp_path, app_env, monkeypatch) -> tuple[Path, list[Path]]:
+    """A default-home gateway run from a linked worktree, with ``test-app`` registered.
+
+    The shared spec carries the app's MCP entry and no ``KIROCREW_HOME`` pin (the
+    default-home writer's signature), and the agents dir holds the app's agent spec,
+    its launch copy and its template record.
+    """
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.config import paths
+
+    monkeypatch.setattr(paths, "_resolve_default_home", lambda: app_env["home"].resolve())
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    monkeypatch.setattr(agent_mod, "_in_linked_git_worktree", lambda _checkout: True)
+    _installed_manifest(tmp_path, app_env)
+    spec = {"name": "kirocrew", "mcpServers": {"test-app:srv": dict(_SERVER)}}
+    spec_path.write_text(json.dumps(spec, indent=2) + "\n", encoding="utf-8")
+    template = spec_path.parent / "test-app--dropped.template"
+    template.write_text("{}", encoding="utf-8")
+    return spec_path, [*_app_files(spec_path.parent), template]
+
+
+def test_a_default_home_gateway_in_a_linked_worktree_revokes_a_denied_app(
+    tmp_path, app_env, monkeypatch
+):
+    """The boot revocation of a denied app removes this home's own entries even from
+    a linked worktree: a removal pins nothing of the worktree into the shared specs."""
+    import kiro_crew.apps.backend as backend_mod
+
+    spec_path, files = _default_home_in_a_linked_worktree(tmp_path, app_env, monkeypatch)
+    monkeypatch.setattr(
+        backend_mod, "list_apps", lambda: [{"name": "test-app", "enabled": True, "manifest": {}}]
+    )
+    monkeypatch.setattr(backend_mod, "_app_activation_denied", lambda _name, **_kw: "denied")
+    monkeypatch.setattr(
+        backend_mod, "start_app_backend", lambda *_a, **_k: pytest.fail("denied app started")
+    )
+
+    backend_mod.start_enabled_app_backends()
+
+    assert not any(f.exists() for f in files)
+    assert "test-app:srv" not in json.loads(spec_path.read_text(encoding="utf-8"))["mcpServers"]
+
+
+def test_a_default_home_gateway_in_a_linked_worktree_writes_app_entries(
+    tmp_path, app_env, monkeypatch
+):
+    """The app MCP writer asks only ownership, so a default-home worktree keeps
+    mainline behavior and writes the app's entry into its shared spec."""
+    spec_path, _files = _default_home_in_a_linked_worktree(tmp_path, app_env, monkeypatch)
+    manifest = AppManifest.from_json_file(
+        app_env["home"] / "apps" / "test-app" / APP_MANIFEST_FILENAME
+    )
+
+    assert _register_mcp_servers("test-app", manifest) == ["test-app:srv"]
+    assert "test-app:srv" in json.loads(spec_path.read_text(encoding="utf-8"))["mcpServers"]
+
+
+def test_a_default_home_worktree_scrubs_a_dead_http_entry_on_health_demotion(
+    tmp_path, app_env, monkeypatch
+):
+    import kiro_crew.apps.backend as backend_mod
+    import kiro_crew.apps.bridges as bridges_mod
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.config import paths
+
+    monkeypatch.setattr(paths, "_resolve_default_home", lambda: app_env["home"].resolve())
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    monkeypatch.setattr(agent_mod, "_in_linked_git_worktree", lambda _checkout: True)
+    install_app(
+        _make_app_source(
+            tmp_path,
+            mcpServers={"srv": {"url": "http://127.0.0.1:9100/mcp"}},
+            backend={"entryPoint": "backend.py", "port": "auto"},
+        )
+    )
+    surviving = {"command": "echo", "args": ["still-live"]}
+    spec_path.write_text(
+        json.dumps(
+            {
+                "name": "kirocrew",
+                "mcpServers": {
+                    "test-app:srv": {"url": "http://127.0.0.1:9100/mcp"},
+                    "other:survives": surviving,
+                },
+                "tools": ["@test-app:srv", "@other:survives"],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(backend_mod, "_app_enabled_state", lambda _name: True)
+    monkeypatch.setattr(bridges_mod, "refresh_app_agents", lambda *_args, **_kwargs: [])
+
+    assert backend_mod._gate_mcp_registration("test-app", 9100, healthy=False) is True
+
+    written = json.loads(spec_path.read_text(encoding="utf-8"))
+    assert "test-app:srv" not in written["mcpServers"]
+    assert written["mcpServers"]["other:survives"] == surviving
+    assert written["tools"] == ["@other:survives"]
+
+
+def test_a_default_home_worktree_health_scrub_rewrites_the_remaining_stdio_entry(
+    tmp_path, app_env, monkeypatch
+):
+    import kiro_crew.apps.backend as backend_mod
+    import kiro_crew.apps.bridges as bridges_mod
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.config import paths
+
+    monkeypatch.setattr(paths, "_resolve_default_home", lambda: app_env["home"].resolve())
+    spec_path = _share(monkeypatch, tmp_path / "agents")
+    monkeypatch.setattr(agent_mod, "_in_linked_git_worktree", lambda _checkout: True)
+    install_app(
+        _make_app_source(
+            tmp_path,
+            mcpServers={
+                "http": {"url": "http://127.0.0.1:9100/mcp"},
+                "stdio": {"command": "python3", "args": ["-m", "server"]},
+            },
+            backend={"entryPoint": "backend.py", "port": "auto"},
+        )
+    )
+    on_disk_stdio = {
+        "command": "/owner/bin/python",
+        "args": ["-m", "owner_server"],
+        "env": {"OWNER": "main"},
+    }
+    spec_path.write_text(
+        json.dumps(
+            {
+                "name": "kirocrew",
+                "mcpServers": {
+                    "test-app:http": {"url": "http://127.0.0.1:9100/mcp"},
+                    "test-app:stdio": on_disk_stdio,
+                },
+                "tools": ["@test-app:http", "@test-app:stdio"],
+            },
+            indent=2,
+        )
+        + "\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(backend_mod, "_app_enabled_state", lambda _name: True)
+    monkeypatch.setattr(bridges_mod, "refresh_app_agents", lambda *_args, **_kwargs: [])
+    monkeypatch.setattr(
+        bridges_mod,
+        "resolve_stdio_command",
+        lambda cfg, app_root=None: {**cfg, "command": "/worktree/bin/python"},
+    )
+
+    assert backend_mod._gate_mcp_registration("test-app", 9100, healthy=False) is True
+
+    written = json.loads(spec_path.read_text(encoding="utf-8"))
+    assert "test-app:http" not in written["mcpServers"]
+    assert written["mcpServers"]["test-app:stdio"]["command"] == "/worktree/bin/python"
+    assert written["mcpServers"]["test-app:stdio"]["args"] == ["-m", "server"]
+    assert written["mcpServers"]["test-app:stdio"]["x-kirocrew-app-source"] == "test-app:stdio"
+    assert written["tools"] == ["@test-app:stdio"]
+
+
+def test_an_admitted_removal_from_the_shared_dir_is_audited_as_allowed(
+    tmp_path, app_env, monkeypatch
+):
+    """Every admitted shared-home permission decision leaves a SEL record, removals too:
+    a default-home gateway's deregistration records one ``allowed`` event per sweep."""
+    from kiro_crew import agent as agent_mod
+    from kiro_crew.apps.bridges_agents import _deregister_agents
+
+    spec_path, _files = _default_home_in_a_linked_worktree(tmp_path, app_env, monkeypatch)
+    events = _capture_sel(monkeypatch, agent_mod)
+
+    assert _deregister_mcp_servers("test-app") == 1
+    assert _deregister_agents("test-app") > 0
+
+    writes = [e for e in events if e.get("operation") == "agent_home_write"]
+    assert [e["outcome"] for e in writes] == ["allowed", "allowed"]
+    assert all(e["resources"] == str(spec_path.parent) for e in writes)

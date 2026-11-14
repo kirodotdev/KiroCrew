@@ -152,11 +152,27 @@ def _prune_stale_app_resources(app_name: str, manifest: AppManifest, app_root: P
     if current_links is not None and agents_dir.is_dir():
         # A dropped agent's launch copy (apps.agent_launch) carries its grants, and
         # kiro-cli would keep loading it as a mode, so it goes with the spec.
-        from kiro_crew.apps.agent_launch import remove_app_agent_launches
+        from kiro_crew.apps.agent_launch import (
+            app_agent_launch_copy_predicate,
+            remove_app_agent_launches,
+        )
 
         prefix = _safe_link_name(app_name + "/")
+        is_launch_copy = app_agent_launch_copy_predicate(app_name, keep_agents=current_agent_names)
+
+        def has_candidates() -> bool:
+            return any(
+                (
+                    entry.name.startswith(prefix)
+                    and entry.name.endswith(".json")
+                    and entry.name not in current_links
+                )
+                or is_launch_copy(entry)
+                for entry in agents_dir.iterdir()
+            )
+
         try:
-            with _owned_agents_dir(agents_dir) as owned:
+            with _owned_agents_dir(agents_dir, has_candidates) as owned:
                 if owned:
                     for entry in agents_dir.iterdir():
                         if (
@@ -189,7 +205,7 @@ def _prune_stale_app_resources(app_name: str, manifest: AppManifest, app_root: P
                 del servers[k]
             if stale:
                 _sync_app_tool_refs(data, app_name)
-                if _write_mcp_json_unlocked(data):
+                if _write_mcp_json_unlocked(data, removal=True):
                     logger.info("Pruned %d stale app MCP server(s) for %s", len(stale), app_name)
 
 

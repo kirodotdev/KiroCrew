@@ -1170,10 +1170,10 @@ def _register_mcp_servers(
         _sync_app_tool_refs(mcp_data, app_name)
         written = _write_mcp_json_unlocked(mcp_data)
     if not written:
-        # This data home does not own the shared agent spec; nothing was written,
-        # so nothing is registered. The guard has already logged and audited it.
+        # A settled foreign-owner refusal left the shared spec unchanged, so this
+        # instance registered no app MCP entries.
         logger.info(
-            "App %s: MCP server registration skipped, this data home does not own the "
+            "App %s: MCP server registration skipped; nothing was written to the "
             "shared agent spec",
             app_name,
         )
@@ -1372,7 +1372,7 @@ def _deregister_mcp_servers(app_name: str) -> int:
         # A refused write (this data home does not own the shared spec) removed
         # nothing: the owner's entries stay on disk, so report none removed.
         tools_changed = mcp_data.get("tools") != before
-        if (to_remove or tools_changed) and not _write_mcp_json_unlocked(mcp_data):
+        if (to_remove or tools_changed) and not _write_mcp_json_unlocked(mcp_data, removal=True):
             to_remove = []
     # NOT scrubbed here: the legacy shared ~/.kiro/settings/mcp.json is held by
     # OTHER processes (Kiro IDE, other kiro-cli agents), so its cross-process

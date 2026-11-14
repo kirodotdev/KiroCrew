@@ -19,7 +19,7 @@ import re
 import stat
 from contextlib import contextmanager
 from pathlib import Path
-from typing import Any, Container, Iterator, Mapping
+from typing import Any, Callable, Container, Iterator, Mapping
 
 from kiro_crew import pinned_fs, platform_compat
 from kiro_crew.apps.agent_mcp_policy_entry import (
@@ -1420,23 +1420,26 @@ def _register_agents(
 
 
 @contextmanager
-def _owned_agents_dir(agents_dir: Path) -> Iterator[bool]:
-    """Hold the agent-spec lock for a removal sweep; yield whether this home owns it.
+def _owned_agents_dir(agents_dir: Path, has_candidates: Callable[[], bool]) -> Iterator[bool]:
+    """Yield ``False`` without a lock when a removal sweep has no candidates.
 
-    ``False`` means another data home owns *agents_dir*. That is the settled state,
-    not a failure, since ``_register_agents`` declines every write there, so
-    nothing in it is this home's to remove. A lock that cannot be opened or
-    acquired raises ``OSError`` so callers report the transient failure and retry.
-    The ownership answer and every unlink in the sweep share one critical section,
-    the lock every spec writer of this directory holds, so ownership cannot change
-    between the check and a delete. Asked once per sweep: the guard answers for the
-    directory, not per file.
+    A sweep with candidates repeats the check under the agent-spec lock, so its
+    ownership answer and every unlink share one critical section. A lock that
+    cannot be opened or acquired then raises ``OSError`` so callers report the
+    failure and retry.
     """
     from kiro_crew import agent as _agent
     from kiro_crew.agent_files import AGENT_FILENAME
 
+    if not has_candidates():
+        yield False
+        return
+
     with _agent.agents_spec_lock(agents_dir):
-        yield not _agent._declined_foreign_spec_write(agents_dir / AGENT_FILENAME)
+        if not has_candidates():
+            yield False
+            return
+        yield not _agent._declined_foreign_spec_removal(agents_dir / AGENT_FILENAME)
 
 
 def _deregister_agents(app_name: str) -> int:
@@ -1448,9 +1451,24 @@ def _deregister_agents(app_name: str) -> int:
         return 0
     # The launch copies the app's palette sessions ran under (apps.agent_launch)
     # describe the specs removed here, so they go with them.
-    from kiro_crew.apps.agent_launch import remove_app_agent_launches
+    from kiro_crew.apps.agent_launch import (
+        app_agent_launch_copy_predicate,
+        remove_app_agent_launches,
+    )
 
-    with _owned_agents_dir(agents_dir) as owned:
+    is_launch_copy = app_agent_launch_copy_predicate(app_name)
+
+    def has_candidates() -> bool:
+        return any(
+            (
+                entry.name.startswith(prefix)
+                and (entry.name.endswith(".json") or entry.name.endswith(_TEMPLATE_RECORD_SUFFIX))
+            )
+            or is_launch_copy(entry)
+            for entry in agents_dir.iterdir()
+        )
+
+    with _owned_agents_dir(agents_dir, has_candidates) as owned:
         if not owned:
             return 0
         for entry in agents_dir.iterdir():
