@@ -480,8 +480,9 @@ def loaded_snapshots(
 ) -> tuple[set[str], tuple[str, set[str]], set[str]]:
     tmp_path = tmp_path_factory.mktemp("loaded_snapshots")
     (tmp_path / "home").mkdir()
+    # "keep" carries a starter, so the load cleans one (kiro_crew.control_chars).
     (tmp_path / "home" / "config.json").write_text(
-        json.dumps({"agents": {"../x": {}, "keep": {}}}), encoding="utf-8"
+        json.dumps({"agents": {"../x": {}, "keep": {"starters": ["Hi"]}}}), encoding="utf-8"
     )
     handler_module, _ = mcp_entry.SLIM_SERVERS["mcp-core"]
     done = subprocess.run(
