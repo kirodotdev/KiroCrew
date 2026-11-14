@@ -27,12 +27,15 @@ if TYPE_CHECKING:
         _decline_shared_agent_home,
         _mc_config_path,
         _rebuild_spec_install_admitted,
+        _shared_agents_target,
+        _spec_provenance,
         _warn_declined_home_once,
         kiro_agents_dir,
         logger,
         platform_compat,
         replace_with_retry,
         sel,
+        shared_kiro_agents_writable,
     )
 
 
@@ -60,9 +63,10 @@ def _declined_foreign_spec_write(path: Path) -> bool:
     writer of ``kirocrew.json`` itself) and the auto_improvement runner's
     self-registration call this function themselves, the first under
     :func:`agents_spec_lock` and the second under the file's own ``_mcp_lock``.
-    The app removals in the same directory (``_deregister_agents`` and the agent
-    prune in ``_prune_stale_app_resources``) ask it once per sweep, through
-    ``apps/bridges_agents.py`` ``_owned_agents_dir``.
+    The app removals in the same directory (``_deregister_agents``, the agent
+    prune in ``_prune_stale_app_resources`` and the app MCP entry removals) ask
+    :func:`_declined_foreign_spec_removal` instead, which keeps only the
+    ownership arm.
     What this covers on its own is the set that goes through
     :func:`_atomic_json_write`: ``worker_agent``, the conductor agents, the
     service agents, the default-spec commit, the fork refresh and the read-only
@@ -144,6 +148,50 @@ def _declined_foreign_spec_write(path: Path) -> bool:
         )
     except Exception:  # noqa: BLE001 — a lost record must not turn a refusal into a write
         logger.debug("SEL audit unavailable for a refused shared write", exc_info=True)
+    return True
+
+
+def _declined_foreign_spec_removal(path: Path) -> bool:
+    """Must this instance leave *path*'s agents directory untouched when removing?
+
+    Removal keeps only the ownership arm of :func:`_declined_foreign_spec_write`.
+    A foreign home is a settled no-op. Unreadable provenance is different: app
+    entries stay in place and the ``OSError`` reaches the lifecycle caller, which
+    records incomplete cleanup and retries instead of reporting success.
+    """
+    if path.parent.resolve() != kiro_agents_dir_path().resolve():
+        return False
+    shared = _shared_agents_target()
+    if shared is None:
+        return False
+    target, own_home = shared
+    if shared_kiro_agents_writable():
+        _audit_allowed_shared_write(path)
+        return False
+    provenance = _spec_provenance(target, own_home)
+    if provenance == "unreadable":
+        raise OSError(f"cannot verify ownership of {target}; app entries were left in place")
+    if provenance != "foreign":
+        _audit_allowed_shared_write(path)
+        return False
+    _warn_declined_home_once(
+        "derived-spec-removal",
+        path.parent,
+        "Not removing app entries from %s: its specs belong to another data home, "
+        "so nothing in it was registered by this one.",
+        path.parent,
+    )
+    try:
+        sel().log_api_access(
+            caller="system",
+            operation="agent_home_write",
+            outcome="denied",
+            source="derived-spec",
+            resources=str(path.parent),
+            error="data home does not own the shared agent home; removal refused",
+        )
+    except Exception:  # noqa: BLE001 — a lost record must not turn a refusal into a write
+        logger.debug("SEL audit unavailable for a refused shared removal", exc_info=True)
     return True
 
 

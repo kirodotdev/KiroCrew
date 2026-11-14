@@ -16,7 +16,7 @@ import json
 import os
 import stat
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
     from kiro_crew.agent import (
@@ -43,9 +43,10 @@ if TYPE_CHECKING:
 def _audit_allowed_shared_write(path: Path) -> None:
     """Record the "allowed" half of an admitted derived-spec write, best-effort.
 
-    Called only from :func:`_declined_foreign_spec_write` when the write is
+    Called from :func:`_declined_foreign_spec_write` when the write is
     admitted (``_decline_shared_agent_home`` returned ``None``) and NOT inside an
-    already-admitted rebuild. It closes the audit gap a per-dispatch writer leaves
+    already-admitted rebuild, and from :func:`_declined_foreign_spec_removal` when
+    a removal from the shared directory is admitted. It closes the audit gap a per-dispatch writer leaves
     when it is admitted OUTSIDE the boot rebuild -- the worker mirror re-derived
     on spawn after an app deregistration left it stale is the motivating case --
     so that write carries an ``agent_home_write`` / ``allowed`` event under its
@@ -100,106 +101,59 @@ _PROVENANCE_SPEC_CAP_BYTES = 256 * 1024
 _PROVENANCE_TOTAL_BUDGET_BYTES = 2 * 1024 * 1024
 
 
-def _existing_specs_are_mine(target: Path, own_home: Path | None) -> bool | None:
-    """Do the owned specs already in *target* record THIS instance as writer?
+def _spec_provenance(
+    target: Path, own_home: Path | None
+) -> Literal["absent", "mine", "foreign", "unreadable"]:
+    """Classify the owned specs in *target* without treating unreadable as foreign.
 
     The specs carry their own provenance: ``rebuild_agent_config`` pins the
     writing instance's ``KIROCREW_HOME`` into every managed server entry
-    (``_managed_mcp_env``), and a default-home writer pins nothing. Reading
-    that back is what lets the shared-home guard refuse FOREIGN specs instead
-    of ALL specs — a self-pinned spec is this instance's own, so its later
-    rebuilds keep refreshing it rather than locking themselves out.
+    (``_managed_mcp_env``). Only entries named in ``_MANAGED_MCP_SERVERS`` are
+    consulted, because custom entries come from user configuration and cannot
+    vouch. A matching managed pin is ``"mine"``. A mismatching valid pin is
+    ``"foreign"`` immediately, even if another sibling is unreadable. A spec
+    that cannot be read safely is ``"unreadable"`` only after every sibling is
+    checked, so app cleanup can report that it left entries in place instead of
+    claiming a settled foreign-owner no-op.
 
-    Only entries named in ``_MANAGED_MCP_SERVERS`` are consulted — custom
-    entries flow in from user configuration and cannot vouch — and EVERY
-    managed entry present must record *own_home*: the writer pins them all in
-    one rebuild, so a spec whose managed entries disagree (one pinned here,
-    one pinned elsewhere or not at all) was not written whole by this
-    instance and is foreign. A spec with no managed entry at all (the lite
-    and knowledge agents) carries no signature and is neutral rather than
-    foreign, so a complete self-written set reads back as its writer's.
-
-    Returns ``None`` when no owned spec exists (nothing to preserve — a fresh
-    write is safe), ``True`` when the specs that carry a signature all record
-    *own_home*, and ``False`` otherwise — including unreadable or malformed
-    specs and a set where only neutral siblings survive (ownership
-    unknowable). Every ``False`` shape refuses, the conservative direction
-    the capped reader already takes for anything it cannot parse.
-
-    **The recorded value is compared, never interpreted.** ``recorded`` is
-    spec content — untrusted by this function's own charter — so it performs
-    ZERO filesystem operations on it: no ``expanduser``, no ``resolve``, no
-    ``stat``. On Windows, resolving an attacker-planted UNC value
-    (``\\\\host\\share\\...``) fires outbound SMB authentication to that host;
-    lexical comparison cannot. The writer's pin is produced already-resolved
-    (``_managed_mcp_env`` pins ``str(_valid_override_home())``), so string
-    equality after ``os.path.normpath(...)`` — a pure string function, no OS
-    access — is exact against every pin this code ever writes. The comparison
-    is case-PRESERVING on purpose: ``normcase`` would fold ``C:\\Crew`` and
-    ``C:\\crew`` together, reading a distinct case-sensitive home's spec as
-    this instance's own — a fail-open. A pin that is merely
-    resolution-equivalent (a retargeted symlink, a moved home, a parent
-    directory that later becomes a symlink) reads foreign and refuses, which
-    is the conservative direction above and cannot lock out a self-written
-    install whose resolved home is stable: its pin came from the same
-    resolver the reader's *own_home* did. The spec files themselves are
-    admitted through the same :func:`_spec_path_is_safe` fence every other
-    reader in ``kiro_crew.agent`` applies — a symlinked or out-of-directory spec is
-    present-and-unvouchable, never followed.
+    The recorded value is compared, never interpreted. It is untrusted spec
+    content, so this function performs no filesystem operations on it. The
+    writer pins an already-resolved value, so ``os.path.normpath`` is a pure
+    lexical comparison that preserves case and avoids following a planted UNC
+    path on Windows.
     """
     found = False
     signals = 0
+    unreadable = False
     expected = None if own_home is None else os.path.normpath(str(own_home))
-    # The ownership probe is bounded ON THE DESCRIPTOR IT READS: the bytes
-    # come through safe_read_file_bytes_nolink with max_bytes pinned to
-    # _PROVENANCE_SPEC_CAP_BYTES and the remaining loop budget, so a spec
-    # that grows after any earlier check still cannot exceed the cap — the
-    # reader opens O_NOFOLLOW, fstats THAT inode, rejects non-regular and
-    # hardlinked files, and refuses past the limit. The lstat pre-check
-    # rejects non-regular files (a FIFO would otherwise park the open) and
-    # over-cap sizes before any open. Residual, stated honestly: a same-uid
-    # writer racing the lstat->open window can swap in a FIFO and park the
-    # open — that writer already owns the account and this directory, the
-    # same inherited class as every other spec read here. The rebuild can
-    # run on the event loop (the gateway's boot path calls it directly), so
-    # these bounds are what keep a pathological "spec" from occupying it;
-    # the largest real owned spec is ~11 KB, nowhere near either bound. An
-    # over-bound spec refuses (False), the conservative direction every
-    # unparseable shape already takes.
     budget = _PROVENANCE_TOTAL_BUDGET_BYTES
     for name in OWNED_KIRO_AGENT_FILES:
         spec_path = target / name
-        # No-follow presence probe: exists() would FOLLOW a planted symlink,
-        # and a dangling one would then read as "no spec here" — an absence
-        # verdict an attacker can manufacture in the same-uid agents dir.
+        # Do not follow a planted symlink: a dangling link must not manufacture
+        # an absence verdict.
         if not os.path.lexists(spec_path):
             continue
-        # The dashboard-author stem was a user-creatable template name before it became
-        # owned, and its managed ``mcpServers`` entry carries no ``KIROCREW_HOME`` pin on
-        # either branch -- the installer's own write omits it, and a leftover user file at
-        # the stem never had one. So this stem can never contribute a legitimate home-pin
-        # signal, and letting it into the probe makes a non-default home read every such
-        # file (ours OR an untouched user leftover) as foreign and refuse creation of every
-        # required spec. Exclude it from the pin probe regardless of its provenance; its
-        # provenance is the installer-recorded ownership digest, checked at the install gate,
-        # not a home pin.
+        # This legacy stem has no managed home pin. Its ownership is checked by
+        # the installer digest instead of this provenance probe.
         if name == _DASHBOARD_AUTHOR_FILENAME:
             continue
         found = True
         if expected is None:
-            return False
+            return "foreign"
         if not _spec_path_is_safe(spec_path, target):
-            # Present but unvouchable (a symlink, an out-of-dir resolution):
-            # refuse rather than read through it.
-            return False
+            unreadable = True
+            continue
         try:
             st = spec_path.lstat()
         except OSError:
-            return False
+            unreadable = True
+            continue
         if not stat.S_ISREG(st.st_mode):
-            return False
+            unreadable = True
+            continue
         if st.st_size > _PROVENANCE_SPEC_CAP_BYTES or st.st_size > budget:
-            return False
+            unreadable = True
+            continue
         try:
             raw = safe_read_file_bytes_nolink(
                 str(spec_path),
@@ -207,22 +161,23 @@ def _existing_specs_are_mine(target: Path, own_home: Path | None) -> bool | None
                 max_bytes=min(_PROVENANCE_SPEC_CAP_BYTES, budget),
             )
         except FileTooLargeError:
-            # The file grew between the lstat and the descriptor read. The
-            # reader stopped at the bound, so memory stayed capped — refuse,
-            # never abort the rebuild over a spec that changed underneath us.
-            return False
+            unreadable = True
+            continue
         if raw is None:
-            return False
+            unreadable = True
+            continue
         budget -= len(raw)
         try:
-            parsed = json.loads(raw.decode("utf-8"))
+            data = json.loads(raw.decode("utf-8"))
         except (ValueError, UnicodeDecodeError):
-            return False
-        if not isinstance(parsed, dict):
-            return False
-        data = parsed
+            unreadable = True
+            continue
+        if not isinstance(data, dict):
+            unreadable = True
+            continue
         servers = data.get("mcpServers")
         has_managed_entry = False
+        malformed_pin = False
         if isinstance(servers, dict):
             for server_name in _MANAGED_MCP_SERVERS:
                 server_spec = servers.get(server_name)
@@ -230,18 +185,42 @@ def _existing_specs_are_mine(target: Path, own_home: Path | None) -> bool | None
                     continue
                 has_managed_entry = True
                 env = server_spec.get("env")
-                recorded = env.get("KIROCREW_HOME") if isinstance(env, dict) else None
+                if not isinstance(env, dict) or "KIROCREW_HOME" not in env:
+                    # The default-home writer pins nothing (``_managed_mcp_env``
+                    # returns ``{}``), so an entry with no pin was written by the
+                    # default home: another home's spec, not an unreadable one.
+                    return "foreign"
+                recorded = env["KIROCREW_HOME"]
                 if not isinstance(recorded, str) or "\x00" in recorded:
-                    # A NUL can raise from the C normpath on some platforms; a
-                    # provenance read refuses garbage, never aborts setup.
-                    return False
+                    malformed_pin = True
+                    continue
                 if os.path.normpath(recorded) != expected:
-                    return False
+                    return "foreign"
+        if malformed_pin:
+            unreadable = True
+            continue
         if has_managed_entry:
             signals += 1
+    if unreadable:
+        return "unreadable"
     if not found:
+        return "absent"
+    if signals:
+        return "mine"
+    return "foreign"
+
+
+def _existing_specs_are_mine(target: Path, own_home: Path | None) -> bool | None:
+    """Return the write-path ownership answer derived from :func:`_spec_provenance`.
+
+    The write guard keeps its conservative historical mapping: absent specs are
+    safe to create, matching pins are ours, and every other provenance result
+    refuses the write.
+    """
+    provenance = _spec_provenance(target, own_home)
+    if provenance == "absent":
         return None
-    return signals > 0
+    return provenance == "mine"
 
 
 #: (target, arm) pairs whose shared-home refusal already logged at WARNING.
@@ -317,6 +296,38 @@ def _new_shared_spec_needs_owner_pin(target_dir: Path) -> bool:
     return not shared_kiro_agents_writable()
 
 
+def _shared_agents_target() -> tuple[Path, Path | None] | None:
+    """The shared agents directory and this instance's override home, or ``None``.
+
+    ``None`` when the target is provably private: a caller redirected it somewhere
+    the ambient environment would never produce (a test's ``tmp_path``), or it is
+    EXACTLY ``isolated_agents_dir(own data home)``, the dedicated agents dir this
+    instance's teardown owns. Matched exactly, not by ancestry: "anywhere beneath
+    the data home" reads the machine-wide ``~/.kiro/agents`` as private whenever
+    the data home is an ancestor of it (``KIROCREW_HOME=$HOME`` suffices). A
+    different ``KIRO_HOME`` layout is refused rather than guessed.
+    """
+    target = kiro_agents_dir_path().resolve()
+    if target != ambient_agents_dir().resolve():
+        return None
+    own_home = _valid_override_home()
+    if own_home is not None and target == isolated_agents_dir(own_home).resolve():
+        return None
+    return target, own_home
+
+
+def _owned_by_another_home(target: Path, own_home: Path | None) -> bool:
+    """Do the specs in the shared *target* belong to a data home other than this one?
+
+    Only a non-default home can find them foreign: a default-home instance owns the
+    shared directory (:func:`shared_kiro_agents_writable`). The answer is read from
+    the specs' own provenance (:func:`_existing_specs_are_mine`). This is the one
+    refusal a removal asks (``_declined_foreign_spec_removal``); a write also asks
+    the ephemeral arms in :func:`_decline_shared_agent_home`.
+    """
+    return not shared_kiro_agents_writable() and _existing_specs_are_mine(target, own_home) is False
+
+
 def _decline_shared_agent_home(*, audit: bool = True) -> Path | None:
     """Return the spec path to report, WITHOUT writing, when this instance must
     not own the shared agent home; ``None`` when writing is safe.
@@ -376,22 +387,10 @@ def _decline_shared_agent_home(*, audit: bool = True) -> Path | None:
     ``~/.kiro/agents`` as private the moment the data home is an ancestor of it
     (``KIROCREW_HOME=$HOME`` is enough).
     """
-    target = kiro_agents_dir_path().resolve()
-    if target != ambient_agents_dir().resolve():
-        # A caller pointed the write somewhere of its own choosing; nothing is
-        # shared with the ambient install, so there is nothing to protect.
+    shared = _shared_agents_target()
+    if shared is None:
         return None
-
-    own_home = _valid_override_home()
-    if own_home is not None and target == isolated_agents_dir(own_home).resolve():
-        # The one supported opt-in: the DEDICATED agents dir beneath this
-        # instance's own data home, which its teardown owns. Matched exactly, not
-        # by ancestry — "anywhere beneath the data home" reads the machine-wide
-        # ~/.kiro/agents as private whenever the data home is an ancestor of it
-        # (KIROCREW_HOME=$HOME suffices), handing an ephemeral instance the very
-        # specs this guard protects. A different KIRO_HOME layout is refused
-        # rather than guessed; the warning below names the supported path.
-        return None
+    target, own_home = shared
 
     # A non-default data home refuses the SHARED write when the specs already
     # there belong to SOMEONE ELSE. The spec this write would produce pins THIS
@@ -422,7 +421,7 @@ def _decline_shared_agent_home(*, audit: bool = True) -> Path | None:
     # harness points ``KIRO_HOME`` at its own home, so its target is private
     # and exempted above, and an override that resolves to the default home
     # still writes (see :func:`shared_kiro_agents_writable`).
-    if not shared_kiro_agents_writable() and _existing_specs_are_mine(target, own_home) is False:
+    if _owned_by_another_home(target, own_home):
         if audit:
             _warn_declined_home_once(
                 "non-default-home",
