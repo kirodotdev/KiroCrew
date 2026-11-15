@@ -119,6 +119,7 @@ POST /api/member/self/goals/report api_member_self_goal_report
 POST /api/member/self/notes api_member_self_notes
 HEAD /api/members/{slug}/usage api_member_usage
 GET /api/members/{slug}/usage api_member_usage
+POST /api/member-routing/decision api_member_routing_decision
 PUT /api/members/{slug}/goals/long-term api_member_goals_long_term
 PUT /api/members/{slug}/goals/key-results api_member_goals_key_results
 PUT /api/members/{slug}/goals/schedules api_member_goals_schedules
