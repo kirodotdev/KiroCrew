@@ -280,6 +280,32 @@ check that the container reaches Kiro's management endpoint
 (`https://management.us-east-1.kiro.dev/` for an AWS Builder ID or a us-east-1
 account), then connect again.
 
+## Deploying on Railway
+
+[![Deploy on Railway](https://railway.com/button.svg)](https://railway.com/deploy/kirocrew-ai-agent-gateway)
+
+A community template runs the `stable` image on Railway with a persistent
+volume at `/home/kirocrew`, the `/api/health` healthcheck, and
+`KIROCREW_CORS_ORIGINS` set to the service's Railway domain. Railway
+containers cannot create user namespaces, so the template sets
+`KIROCREW_ALLOW_UNSANDBOXED=1` (see **Option B** below).
+
+Railway's edge connects to the container from changing addresses, so the
+per-IP session pin rejects dashboard API calls with `IP mismatch`. The
+template therefore ships an opt-in same-host relay, enabled with
+`KIROCREW_RELAY_ENABLED=1`: the gateway binds `127.0.0.1` and a small relay
+inside the container forwards the public port to it. This is the
+reverse-proxy pattern from
+[Remote Hosts and Mobile Access](remote-and-mobile.md#behind-a-reverse-proxy),
+and the public-internet notes there apply. Everyone who reaches the gateway
+through the relay shares one pinned address, so the pin no longer tells
+sessions apart, and the dashboard token alone is not the access control.
+Put an auth layer in front of the Railway domain (for example an access
+proxy on a custom domain), or do not give the service a public domain and
+reach it over a private network instead. Mint a login link with
+`railway ssh` and `kirocrew token --port 5477` (the gateway's port behind
+the relay).
+
 ## Sandbox troubleshooting
 
 Kiro Crew runs agent commands inside a Linux user-namespace sandbox that
