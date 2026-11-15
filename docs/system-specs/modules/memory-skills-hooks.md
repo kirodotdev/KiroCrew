@@ -4897,6 +4897,27 @@ three modes:
 | `replace` | the provider | the provider | on disk, untouched; comes back on a switch back |
 | `augment` | Crew, then the provider's read-only block and recall hits | Crew | in use |
 
+**Feature preview, off by default.** `memory_provider/preview.py` holds the one switch
+for the whole feature: `KIROCREW_MEMORY_PROVIDER_PREVIEW=1`, or the owner's stored
+choice in the keystone `memory_provider_preview.json`, written only by the owner-only
+`GET`/`PUT /api/memory/provider-preview` (`memory_provider/routes_preview.py`, the
+Settings > Feature previews row) and read once at gateway start. A `memory.provider.mode`
+of `replace` or `augment` already in config at start turns it on too
+(`preview.config_chose_provider`): 0.14.0 shipped that setting with no switch, so an
+owner who picked a provider there keeps it, and the Settings row shows on with no
+restart asked. A new setup with nothing chosen starts off. Both modules are thin
+bindings of the Shared Crew switch's mechanism (`shared_crew.preview.PreviewSwitch`,
+`PreviewSetting.of`, `gate`; `shared_crew.routes_preview.audit`, `respond_setting`,
+`put_setting`) to this switch's variable, keystone, owner gate and audit names. Off means: `resolver._chosen` answers `builtin` with no id, so
+`route_for`, the chokepoints, the CLI and the lesson routes all take Crew's own memory
+whatever `memory.provider` or a store's `provider_mode` says, and the native-memory pin in
+`harness_pin.py` reads the same `_chosen`, so it sends nothing; every `/api/memory/provider` and
+`/api/memory/provider/*` route, the host facade included, answers 404, checked per
+request (`preview.preview_only`, wrapped where `dashboard/routes/memory.py` registers
+them); `memoryAdmin` is neither granted (`apps.point_grants.grant_source`,
+`token_auth_app_scope`) nor honoured (`_app_holds_memory_admin`); and the dashboard
+mounts no picker card and no sheet host, so the App SDK verbs settle `'not_enabled'`.
+
 **One selection point.** `resolver.route_for(store_id, session_key=...)` is the only
 place a provider is chosen; no caller branches on a provider id. A caller asks
 `route.builtin_answers` (run today's code), `route.replaces` or `route.augments`. With
@@ -4918,7 +4939,8 @@ unreadable parent record leaves the child to freeze from config).
 stay on their provider.
 
 **No silent fallback.** A provider whose app is disabled or missing, whose backend the
-health watch does not report healthy, that sends memory off the machine without the owner's consent, that cannot isolate a
+health watch does not report healthy, that policy denies (`capabilities.memory_provider`),
+that sends memory off the machine without the owner's consent, that cannot isolate a
 Bot's store (`multi_store: false` for a store other than `default`), or that is asked
 for in a Shared Crew, gives a route with `unavailable` set. Prompts then carry
 `[Memory unavailable] <name> did not answer (...)`, recall carries a notice, and
@@ -4993,7 +5015,7 @@ neutralizer before a block), the sandbox, egress consent, steering, and manual m
 documents (persona, rules, briefing, guides).
 
 **Harness memory pin.** `harness_pin.harness_memory_settings` answers
-`{"userMemoryOptIn": {"enabled": false}}` while `memory.provider.mode` is `replace`, and
+`{"userMemoryOptIn": {"enabled": false}}` while the effective mode (`resolver._chosen`) is `replace`, and
 nothing otherwise. The spawn handshake (`runtime_spawn_launch._handshake_client_capabilities`)
 merges it into `_meta.kiro.settings` only inside its `client_meta_settings` branch, a
 positive capability of the harness, so a harness without that channel is sent nothing,
@@ -5048,7 +5070,7 @@ recall route do not use it; the host item routes, moves and the conformance kit 
 
 | Phase | What happens | Writes |
 |---|---|---|
-| Plan (`dry_run`) | refused like the run when the target takes no writes or does not replay keys; lists the source page by page; an item read already cut (past its kind's cap) is `refused:too_long`, never moved short; counts per kind and planned outcome (`would_write`, `refused:content_screen`, `refused:too_long`, `skipped:kind`, `skipped:from_target`, `skipped:documents_stay`, `skipped:retired`); keeps 20 samples per kind (300 characters, in memory only); asks a `dry_run_put` target for its dedup answer on them | none |
+| Plan (`dry_run`) | refused like the run when the target takes no writes or does not replay keys; lists the source page by page; an item read already cut (past its kind's cap) is `refused:too_long`, never moved short; counts per kind and planned outcome (`would_write`, `refused:content_screen`, `refused:too_long`, `skipped:kind`, `skipped:from_target`, `skipped:documents_stay`, `skipped:retired`); keeps 20 samples per kind (300 characters, in memory only); never sends memory to the target, so a plan an app asks for (directly or through the copy sheet) hands it nothing | none |
 | Run | only into a target that replays a repeated key (`writes.idempotent`); `put_batch` (or `put`) in the target's `max_batch`, keyed `crew-move:<job>:<hash of origin and source id>` (two source records can share a kept first origin); each batch appends one ledger line per item (`origin_id`, `target_id`, `outcome`, `text_sha256`) as it lands (the wire refuses an `inserted` answer without an id, so the batch stays pending), and each page saves the checkpoint. While a page is in flight the job also saves the counts at the committed cursor (`page_start`), and a resume after a restart restores them before it reads that page again, so the page is counted once. A resume settles a pending batch before it pages again. Only a missing ledger reads as empty; a damaged or unreadable one fails verify and undo. A batch retried after a lost reply, or a page a resumed job sends again, replays its keys; the contract has a replay answer the key's first outcome and id with `replayed: true`, so an item this job inserted stays on the rollback list and one that already existed (`deduped`) never joins it. An item over its kind's text cap is refused by name (`refused:too_long`), never shortened; an import refuses such a line the same way. A provider that asks to wait more than 5 times on one batch pauses the job, and a cancel is honoured between attempts. A page is counted whole: a page that pauses or fails gives back its counts, so a resume counts it once. A finished plan keeps its samples in the gateway's memory (the last 20 plans), never on disk. Plans and moves are kept 20 each, apart, so a plan never evicts a move's ledger | target only |
 | Verify | reads back 2% of the inserted ids (20 to 200) and compares text hashes; a mismatch or an id that cannot be read leaves the job `failed` (resume or undo), never `done` | none |
 | Rollback | deletes from the target every id the ledger marks `inserted` by this job, nothing else. Each batch's source ids are saved in the checkpoint (`pending_ids`, ids only) before the send and cleared once it is ledgered. A rollback first settles a batch whose reply was lost: it reads those items again (from the source, or for an import from the same file sent with the undo, else 409 `unacknowledged_writes`) and replays their keys, which answer the first application's outcome and id, so a cancelled move is settled too. A pending item no longer in the source keeps the undo open (`rollback_failed`) rather than be dropped. A refused delete leaves the item there and the job `rollback_failed`. A cancel during an undo stops it before the next delete (`rollback_failed`, ledger kept, so undoing again finishes it). A cancel while a resume or undo is still being prepared reaches the runner that starts (`_cancel_requested`), so it never runs over the cancel. A rollback that fails or is interrupted is `rollback_failed` and continues only as a rollback, never as a resume, so undoing a move cannot run it again | target only |
@@ -5133,7 +5155,7 @@ dropped. Answer mode renders hits through the provider render
 path's own framing and neutralizer and runs a reader and judge on the `background` role
 model (`agent.resolve_model("background")`, `"auto"` by default); prompt hashes and the
 resolved models go into the report, and `compare` refuses runs that differ in suite,
-variant (for own memory, the eval set), seed, instance limit, cut-offs, budget, models or prompts. The newest 20 runs are kept.
+variant (for own memory, the eval set), seed, instance limit, cut-offs, budget, models or prompts. The newest 20 plans and, apart, the newest 20 runs are kept, so a plan (which an app may make, with no scratch directory) never evicts a run's ledger; each saved plan prunes too.
 
 The own-memory builder (`own_memory.py`) copies each chosen store through a read-only
 SQLite connection into `evalsets/<id>/source/` (a private V2 store through its member
@@ -8553,7 +8575,12 @@ value server side and only the matched span changes.
 Owner-only `POST /api/memory/bulk/preview` accepts one store and either explicit
 record identities with revisions (up to 500), or an all-matching filter with
 exclusions. Operations are literal text replacement, single-record correction,
-restoring one record to a kept version, and forgetting. Replacement walks JSON string values; it never rewrites object
+restoring one record to a kept version, forgetting, `unforget` (clears the
+tombstone of a forgotten row in place, keeping its id, content and vector; a live
+row is unchanged) and `set_tier` (`applies: always | on_topic` on each selected
+lesson; other kinds and lessons already on that tier count as unchanged; a tier change
+keeps the lesson's `source` and `confidence`, since it says where the lesson is sent, not
+who stated it). Replacement walks JSON string values; it never rewrites object
 keys, repository scope, provenance or classification. Preview validates the
 entire selection, returns counts and the first 25 changed before/after pairs,
 and signs the selector, operation, store and full selection digest. A selection

@@ -30,6 +30,8 @@ import MemberMemoryPanel from './MemberMemoryPanel'
 import MemoryPageShell from './memoryPage/MemoryPageShell'
 import MemoryList from './memoryPage/MemoryList'
 import MemoryDocCard from './MemoryDocCard'
+import MemoryProviderPicker from '../settings/MemoryProviderPicker'
+import { useMemoryProviderPreviewSetting } from '../settings/memoryProviderPreviewSetting'
 import Modal from '../../components/Modal'
 import { useConfirm } from '../../components/ConfirmDialog'
 import ErrorNotice from '../../components/ErrorNotice'
@@ -291,6 +293,8 @@ export default function MemoryTab({ refreshTrigger, liveRefreshTrigger = 0, sele
 
 function GlobalMemoryTab({ switcher, notices, refreshTrigger, onDirtyChange, focusLessons = false, focusLessonKey, focusFailures = false, focusGraph = false }: { switcher: ReactNode; notices: ReactNode; refreshTrigger: number; onDirtyChange?: (dirty: boolean) => void; focusLessons?: boolean; focusLessonKey?: string; focusFailures?: boolean; focusGraph?: boolean }) {
   const queryClient = useQueryClient()
+  const memoryProviderPreview = useMemoryProviderPreviewSetting()
+  const memoryProviderPreviewActive = !!memoryProviderPreview.setting?.active
   // The failed-session link leaves this tab; through the same guard as the
   // outer tab's exits, since the drafts held here are what the guard protects.
   const navigate = useNavigate()
@@ -762,7 +766,7 @@ function GlobalMemoryTab({ switcher, notices, refreshTrigger, onDirtyChange, foc
   }
   const globalLabel = i18nT('pages.kiroCrewAgentsPage.global_memory_v1')
   return (<>
-    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} notices={notices} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={focusFailures ? 'failures' : focusGraph ? 'graph' : 'memories'} canCreate canRecall onCreated={() => { void showLessons('load') }}
+    <MemoryPageShell id="default" label={globalLabel} onDraftChange={onNewDraft} switcher={switcher} notices={<>{notices}{memoryProviderPreviewActive && <MemoryProviderPicker />}{memoryProviderPreview.failed && <ErrorNotice variant="inline" askAgent message={i18nT('pages.overview.memoryProvider.load_failed')} />}</>} embedded={<MemoryEmbeddedLine store="" />} mountAll initialTab={focusFailures ? 'failures' : focusGraph ? 'graph' : 'memories'} canCreate canRecall onCreated={() => { void showLessons('load') }}
       memories={controls => <>
         {/* With vector memory off the store has no records to list; its lessons are the card below. */}
         {!(vectorSettled && !vectorActive) && <MemoryList jump={controls.jump} store="default" storeName={globalLabel} privateMemory={false} focusKey={focusLessons ? focusLessonKey : undefined} focusLessons={focusLessons}

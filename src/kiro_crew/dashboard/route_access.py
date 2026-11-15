@@ -229,4 +229,21 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(
         "mcp.project_servers.approve", UNSTABLE
     ),
+    # The memory provider preview switch. Machine owner only, 403 for anyone else, and
+    # registered whether the preview is on or off (memory_provider/routes_preview.py).
+    ("GET", "/api/memory/provider-preview"): RouteAccess("memory.provider_preview.read", UNSTABLE),
+    # Same caller; writes the memory_provider_preview.json keystone for the next start.
+    ("PUT", "/api/memory/provider-preview"): RouteAccess("memory.provider_preview.set", UNSTABLE),
+    # Owner dashboard, or the facade below for an app with the owner-approved
+    # memoryAdmin grant (handlers/memory_app_host.py); reads only.
+    ("GET", "/api/memory/context-stack"): RouteAccess("memory.context_stack", UNSTABLE),
+    ("GET", "/api/memory/review"): RouteAccess("memory.review.list", UNSTABLE),
+    # Same callers; accepts or rejects one Dreaming proposal.
+    ("POST", "/api/memory/review/{id}"): RouteAccess("memory.review.resolve", UNSTABLE),
+    ("GET", "/api/members/{slug}/soul"): RouteAccess("members.soul.read", UNSTABLE),
+    # Same callers; writes the Bot's SOUL.md.
+    ("PUT", "/api/members/{slug}/soul"): RouteAccess("members.soul.write", UNSTABLE),
+    # An app with the owner-approved memoryAdmin grant; dispatches only to its
+    # allowlisted owner routes, each audited (handlers/memory_app_host.py).
+    ("*", "/api/memory/provider/host/{tail}"): RouteAccess("memory.provider.host", UNSTABLE),
 }

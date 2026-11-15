@@ -138,6 +138,10 @@ const ALL_TARGETS: readonly RefreshTarget[] = [
   // value to mint a new key. This also covers external/CLI config writes.
   { queryKey: ['resolved-model'] },
   { queryKey: ['agent-resolved-model'] },
+  // Which memory Crew uses, and the move list under it (`memory_provider` frame):
+  // a switch made in another window must reach the picker, whose cached overview
+  // is also the switch sheet's copy source.
+  { queryKey: ['memory-provider'] },
   ...ARTIFACT_TARGETS,
   MCP_SERVERS_TARGET,
 ]
@@ -378,6 +382,9 @@ export function refreshServerStateAfterReconnect(queryClient: QueryClient): void
   queryClient.invalidateQueries({ queryKey: ['kas-login-sources'] })
   queryClient.invalidateQueries({ queryKey: ['cloud', 'provisioners'] })
   queryClient.invalidateQueries({ queryKey: ['safety-switches'] })
+  // A reconnect is how a restarted gateway shows up, and the memory provider preview
+  // takes effect at that start: re-read whether this gateway runs it.
+  queryClient.invalidateQueries({ queryKey: ['memoryProvider', 'preview'] })
   queryClient.invalidateQueries({ queryKey: ['mcp-tool-grants'] })
   // And an `mcp_servers` frame from a probe that finished while the socket was
   // down, such as the one a gateway restart runs.

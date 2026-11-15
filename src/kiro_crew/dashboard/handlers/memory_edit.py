@@ -52,6 +52,8 @@ _RECORD_PARAMS = {
     "date_field",
     "mode",
     "weak",
+    "status",
+    "never_recalled",
     *memory_record_facets.FACET_GROUPS,
 }
 
@@ -94,7 +96,11 @@ async def api_memory_records(request: web.Request) -> web.Response:
         for bound in ("conf_min", "conf_max", "since", "until", "date_field"):
             if bound in request.query:
                 filters[bound] = request.query[bound]
-        query: dict = {key: request.query[key] for key in ("q", "kind") if key in request.query}
+        query: dict = {
+            key: request.query[key]
+            for key in ("q", "kind", "status", "never_recalled")
+            if key in request.query
+        }
         if filters:
             query["filters"] = filters
         tier = await vector_memory_for_store(request.app["state"], name)
@@ -162,6 +168,7 @@ async def api_memory_records_refresh(request: web.Request) -> web.Response:
             tier,
             body.get("items"),
             selection=body.get("selection"),
+            status=body.get("status"),
         )
     except memory_edit.MemoryEditError as exc:
         return _error(exc)
