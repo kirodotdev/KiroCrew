@@ -355,11 +355,14 @@ state are composed behind that facade:
   cold-start allocation, claims, and companion runtimes. The class binds its
   largest member groups from the `session_allocation_parts/` owners:
   `get_or_create.py` (claiming the live session for a key, or cold-starting
-  one), `eviction.py` (ending a registered session a claim cannot hand out,
+  one), `scratch_ownership.py` (recording a key's scratch binding and the
+  resume/mount ownership reads), `eviction.py` (ending a registered session a
+  claim cannot hand out,
   `_evict_stale_session`) and `companions.py` (companion and run runtimes, the
   parent-sharing decision and the runtimes' process rows); `errors.py` holds
   the refusals the class and `get_or_create.py` raise. New claim or cold-start
-  behaviour goes in `get_or_create.py`, new companion-runtime behaviour in
+  behaviour goes in `get_or_create.py`, new scratch-binding or ownership
+  behaviour in `scratch_ownership.py`, new companion-runtime behaviour in
   `companions.py`. Each moved member's body is a function there whose first
   parameter is `self`, bound on the class by name, so every member stays an
   attribute of the one class. A bound member's `__qualname__` and `__module__`

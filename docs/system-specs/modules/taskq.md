@@ -1330,6 +1330,10 @@ two are complementary rather than overlapping: the adopter also picks up the
 row this table just requeued from `admitted`, which for such a kind would
 otherwise sit claimable with nothing to claim it.
 
+## A pruned run's spawner (`recorded_sessions.py`)
+
+A subagent's run folder is pruned after it ends; its task row is not. `recorded_session_key(task_id)` returns the session a `subagent` row was accepted under, read through the coordinator the subagent manager registers (`dependency.current_coordinator`), and None when no coordinator or store is registered, no row exists, the row is of another kind, or the read fails. `task_store_open()` says which of the first case and the others applies. The scratch ownership check reads both for a subagent binding that has neither a run record nor a parent row (see [subagent](subagent.md)).
+
 ## Task timeline (`timeline.py`)
 
 One task's history is recorded in three places that share only an id: its

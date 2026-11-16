@@ -609,6 +609,10 @@ _UNRECLAIMABLE_MEMO: dict[str, tuple[tuple[object, ...], float]] = {}
 #: Not-yet-due runs: agent id -> (tombstone identity, death time, delivered).
 _NOT_DUE_MEMO: dict[str, tuple[tuple[int, int, int], int | float, bool]] = {}
 
+#: Runs whose folder a prune kept because their scratch binding's parent could not
+#: be recorded; each is warned about once.
+_BACKFILL_HELD: set[str] = set()
+
 
 def _file_identity(path: str) -> tuple[int, int, int] | None:
     """Inode, size and modification time of *path*, or None when absent.
@@ -964,6 +968,35 @@ def prune_stale_tombstones(
                     remove_recorded_worktree(
                         d.name, _parse_run_worktree_file(d / _RUN_WORKTREE_FILE)
                     )
+                    # The record is the last place a scratch binding's spawn parent
+                    # is read from; carry it into the parent row before it goes.
+                    parent = state.get("parent_session") if isinstance(state, dict) else None
+                    if isinstance(parent, str) and parent:
+                        from kiro_crew import agent_scratch_trees
+
+                        # A continuation binds its scratch under its record's key.
+                        bound_key = str(conversation_key or "")
+                        if subagent_id_from_conversation_key(bound_key) is None:
+                            bound_key = SUBAGENT_CONVERSATION_PREFIX + d.name
+                        if not agent_scratch_trees.backfill_parent(bound_key, parent):
+                            if within_retry_window:
+                                # The record is the only place the binding's parent is
+                                # read from: keep the folder until a sweep records it,
+                                # for at most the retry window.
+                                if d.name not in _BACKFILL_HELD:
+                                    _BACKFILL_HELD.add(d.name)
+                                    logger.warning(
+                                        "prune: kept subagent %s's run folder: its scratch "
+                                        "binding's parent could not be recorded",
+                                        d.name,
+                                    )
+                                continue
+                            logger.warning(
+                                "prune: removing subagent %s's run folder past its retry "
+                                "window; its scratch binding keeps no recorded parent",
+                                d.name,
+                            )
+                    _BACKFILL_HELD.discard(d.name)
                     shutil.rmtree(d, ignore_errors=True)
                     if not d.exists():
                         with _CLEANUP_IDENTITY_LOCK:

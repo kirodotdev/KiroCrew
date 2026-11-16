@@ -1745,6 +1745,8 @@ _ALLOCATION_OWNERS: tuple[str, ...] = (
     "kiro_crew.session_allocation_parts.pool_claim",
     "kiro_crew.session_allocation_parts.scratch_cwd",
     "kiro_crew.session_allocation_parts.joined_start",
+    "kiro_crew.session_allocation_parts.scratch_ownership",
+    "kiro_crew.session_allocation_parts.resume_cwd",
     "kiro_crew.session_allocation_parts.get_or_create",
 )
 #: Project names this module bound before the owners existed that only the owners read.

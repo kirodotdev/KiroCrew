@@ -36,8 +36,6 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
-import itertools
-import os
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
@@ -48,7 +46,6 @@ from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
 from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_OPENCODE,
-    ACP_BACKENDS_CWD_BOUND_SESSIONS,
     ACP_BACKENDS_MODEL_AT_LAUNCH,
 )
 from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE
@@ -88,10 +85,17 @@ from kiro_crew.session_allocation_parts.errors import (
 )
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
 from kiro_crew.session_allocation_parts.pool_claim import _revalidated_pin
+from kiro_crew.session_allocation_parts.resume_cwd import (  # noqa: F401 -- importers read it here
+    _resume_would_move_the_session,
+)
 from kiro_crew.session_allocation_parts.scratch_cwd import (  # noqa: F401 (re-exported)
     HIDDEN_SCRATCH_CWD_NOTICE,
     _note_skipped_hidden_cwd,
     _stored_cwd_is_hidden_scratch,
+)
+from kiro_crew.session_allocation_parts.scratch_ownership import (  # noqa: F401 -- _record_scratch_tree is re-exported
+    _record_scratch_tree,
+    _recorded_tree_of_own_session_tree,
 )
 from kiro_crew.session_lifecycle import adopt_parked_queue, allocation_identity
 from kiro_crew.session_map_selection import require_app_conversation
@@ -109,10 +113,6 @@ if TYPE_CHECKING:
         SessionAllocationService,
         SpeculativeStart,
     )
-
-#: Registration-order ticket for scratch tree records: handed out at CALL time
-#: (registration order), so a delayed executor write cannot retire a successor.
-_scratch_record_tickets = itertools.count()
 
 
 async def _end_started_provider(owner: Any, provider: Any) -> None:
@@ -195,23 +195,6 @@ def _model_is_a_launch_argument(provider: Any) -> bool:
     """Whether *provider*'s harness reads its model at launch, so a switch relaunches it."""
     backend = getattr(getattr(provider, "client", None), "backend", None)
     return isinstance(backend, str) and backend in ACP_BACKENDS_MODEL_AT_LAUNCH
-
-
-def _resume_would_move_the_session(provider: Any, stored_cwd: str) -> bool:
-    """Whether loading *provider*'s saved session would restore it outside its own folder.
-
-    Only for a harness in ``ACP_BACKENDS_CWD_BOUND_SESSIONS``, which serves a session
-    only in the directory it was created in. A saved session with no recorded folder
-    (its project was cleared) counts as moved: a fresh session with the conversation
-    replayed is always correct there, and a load in the wrong folder is not.
-    """
-    backend = getattr(getattr(provider, "client", None), "backend", None)
-    if not (isinstance(backend, str) and backend in ACP_BACKENDS_CWD_BOUND_SESSIONS):
-        return False
-    cwd = getattr(provider, "cwd", "")
-    if not stored_cwd or not isinstance(cwd, str) or not cwd:
-        return True
-    return os.path.normpath(stored_cwd) != os.path.normpath(cwd)
 
 
 async def _session_runs_remotely(session_key: str) -> bool:
@@ -354,35 +337,6 @@ def _dispatch_hard_kill(self: SessionAllocationService, provider: LLMProvider) -
         # During executor shutdown, a daemon thread is safer than running
         # waitpid/taskkill inline and wedging the event loop.
         threading.Thread(target=kill, args=(provider,), daemon=True).start()
-
-
-async def _record_scratch_tree(self: SessionAllocationService, key: str, tree: Path) -> bool:
-    """Attempt best-effort persistence off-loop before publishing the session identity.
-
-    Return False when *tree* did not become *key*'s binding, or when a disk
-    row naming another tree survives a failed drop; the caller then retires
-    the binding. Otherwise a failed write of an admitted binding returns True:
-    the in-memory binding is the tree this session is using, so it is kept.
-    """
-    persisted = await run_to_completion(
-        asyncio.to_thread(
-            agent_scratch_trees.record_tree,
-            key,
-            tree,
-            ticket=next(_scratch_record_tickets),
-        )
-    )
-    if persisted:
-        return True
-    self._deps.logger.warning(
-        "Could not persist scratch binding; continuing session allocation. "
-        "This session may start a fresh tree after a gateway restart."
-    )
-    if not agent_scratch_trees.holds_live_tree(key, tree):
-        return False
-    # A row naming another tree that could not be dropped would resume the
-    # discarded tree after a restart, so the caller's retirement handles it.
-    return await run_to_completion(asyncio.to_thread(agent_scratch_trees.drop_other_row, key, tree))
 
 
 def _remove_reservation_now(self: SessionAllocationService, key: str, token: object) -> None:
@@ -660,6 +614,8 @@ async def _get_or_create_impl(
     # default directory. Any other caller keeps its cwd, so a start there fails loudly
     # instead of running in another repository. Never handed to a factory.
     fallback_hidden_cwd = bool(extra_factory_kwargs.pop("fallback_hidden_cwd", False))
+    # The session the gateway spawned this subagent for, from the spawn call.
+    scratch_parent = str(extra_factory_kwargs.pop("scratch_parent", "") or "")
     from kiro_crew.execution_context import read_session_execution
 
     execution = await asyncio.to_thread(read_session_execution, key)
@@ -806,6 +762,7 @@ async def _get_or_create_impl(
             app_launch_agent=app_launch_agent,
             owning_app=owning_app,
             fallback_hidden_cwd=fallback_hidden_cwd,
+            scratch_parent=scratch_parent,
             **extra_factory_kwargs,
         )
 
@@ -875,6 +832,7 @@ async def _get_or_create_impl(
             focus_resume=focus_resume,
             app_name=app_name,
             fallback_hidden_cwd=fallback_hidden_cwd,
+            scratch_parent=scratch_parent,
             **claim,
         )
 
@@ -942,7 +900,7 @@ async def _get_or_create_impl(
         if readable_scratch is None and memory_mode == "persistent" and resume_sid:
             # A resume rejoins its recorded tree (bound as ``shared_scratch`` below),
             # so a cwd inside that tree stays readable to the new process.
-            readable_scratch = await asyncio.to_thread(agent_scratch_trees.recorded_tree, key)
+            readable_scratch = await _recorded_tree_of_own_session_tree(key, self._deps.logger)
             cwd_kept_by_recorded_tree = readable_scratch is not None
         cwd_is_hidden = await asyncio.to_thread(
             _stored_cwd_is_hidden_scratch,
@@ -1457,7 +1415,7 @@ async def _get_or_create_impl(
             and resume_sid
             and extra_factory_kwargs.get("shared_scratch") is None
         ):
-            recorded_scratch = await asyncio.to_thread(agent_scratch_trees.recorded_tree, key)
+            recorded_scratch = await _recorded_tree_of_own_session_tree(key, self._deps.logger)
             if recorded_scratch is not None:
                 extra_factory_kwargs["shared_scratch"] = recorded_scratch
                 provider = build_provider()
@@ -1813,7 +1771,21 @@ async def _get_or_create_impl(
                         # declare it must retire any predecessor binding.
                         work_scratch = getattr(provider, "work_scratch_dir", None)
                         if isinstance(work_scratch, Path):
-                            must_retire = not await self._record_scratch_tree(key, work_scratch)
+                            # The binding and its spawn parent go in one checked write.
+                            recorded = await self._record_scratch_tree(
+                                key, work_scratch, scratch_parent
+                            )
+                            if recorded == "unrecorded":
+                                # Fail closed: drop the live binding, and the existing
+                                # rollback below closes the provider and publishes nothing.
+                                await run_to_completion(
+                                    asyncio.to_thread(agent_scratch_trees.abandon_tree, key)
+                                )
+                                raise RuntimeError(
+                                    f"could not record session {key} as an owner of the "
+                                    f"shared scratch directory {work_scratch.name!r}"
+                                )
+                            must_retire = recorded == "retire"
                         else:
                             must_retire = had_resume_sid or await run_to_completion(
                                 asyncio.to_thread(agent_scratch_trees.has_live_tree, key)
@@ -1988,6 +1960,7 @@ async def _get_or_create_impl(
             app_launch_agent=app_launch_agent,
             owning_app=owning_app,
             fallback_hidden_cwd=fallback_hidden_cwd,
+            scratch_parent=scratch_parent,
             **extra_factory_kwargs,
         )
 
