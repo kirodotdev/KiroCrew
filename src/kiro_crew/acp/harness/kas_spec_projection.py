@@ -19,6 +19,7 @@ from kiro_crew.acp.default_crew_servers import with_default_crew_servers
 from kiro_crew.acp.kas_agents import KasAgentTranslationError
 from kiro_crew.acp.kas_prompt import spec_prompt
 from kiro_crew.acp.session_mcp import project_agent_spec
+from kiro_crew.agent_discovery import in_agents_dir_revision_scope
 from kiro_crew.agent_files import LITE_AGENT_FILENAME
 from kiro_crew.config import paths as paths_mod
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
@@ -115,6 +116,7 @@ def session_projects_folder_hooks(session_key: str) -> bool:
     return not session_key.startswith(CRON_SESSION_KEY_PREFIX) or PERSON_TURN.get()
 
 
+@in_agents_dir_revision_scope
 def resolve_projected_spec(
     agents_dir: Path,
     agent: str,
