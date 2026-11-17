@@ -4,7 +4,8 @@ Sidecar buffer on ``slot._side``; isolated ``side:{slot.key}`` LLM session;
 read-only tool calls auto-approved (unless a spec PreToolUse hook refuses one)
 and everything else hard-rejected via ``READ_ONLY`` (the Reads approval mode's
 classifier with reject as the fallback instead of the approval card). Side
-messages never enter ``slot.messages`` or any persistent store.
+messages never enter ``slot.messages`` or any persistent store. The slot lookup
+and app-isolation check every handler runs live in ``side_slot_access``.
 """
 
 from __future__ import annotations
@@ -22,6 +23,7 @@ from kiro_crew import name_grant, redaction_seams
 from kiro_crew.acp.client import AcpAuthRequired
 from kiro_crew.acp_backends import (
     ACP_BACKEND_GOOSE,
+    ACP_BACKEND_MIMOCODE,
     ACP_BACKEND_STRANDS,
     ACP_BACKENDS_SIDE_READONLY,
 )
@@ -40,6 +42,10 @@ from kiro_crew.config.loader import (
     resolve_agent_bindings,
 )
 from kiro_crew.dashboard.handlers.side_queue_body import read_side_queue_body
+from kiro_crew.dashboard.handlers.side_slot_access import (
+    _check_slot_ownership,
+    _resolve_side_queue_slot,
+)
 from kiro_crew.dashboard.request_priority import owner_start_priority
 from kiro_crew.dashboard.side_context import build_side_message
 from kiro_crew.dashboard.side_readonly_spec import ReadOnlySpecError, publish_readonly_spec
@@ -50,7 +56,7 @@ from kiro_crew.dashboard.side_state import (
     STEER_REQUEUED,
     SideState,
 )
-from kiro_crew.dashboard.slot_ownership import deny_app_slot_access, slot_not_found
+from kiro_crew.dashboard.slot_ownership import slot_not_found
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.ws import (
     broadcast_side_closed,
@@ -672,14 +678,24 @@ async def _run_side_turn(
         claude_side = tools_available and is_claude_backend_name(side_backend)
         goose_side = tools_available and side_backend == ACP_BACKEND_GOOSE
         strands_side = tools_available and side_backend == ACP_BACKEND_STRANDS
+        mimocode_side = tools_available and side_backend == ACP_BACKEND_MIMOCODE
         side_session_kwargs: dict[str, Any] = {}
-        if strands_side:
+        if mimocode_side:
+            # MiMo Code reads no kiro agent spec. Its launch seeds the side session
+            # with every writer, the shell and every unasked tool denied, mounts no
+            # MCP server and refuses the session when a deny is not in force, so
+            # every call left reaches the READ_ONLY gate below.
+            side_agent: str | None = kiro_agent or slot_agent
+            approval_policy = ToolApprovalPolicy.READ_ONLY
+            binding: tuple[str, ...] = (side_agent or "", project or "", "mimocode_read_only")
+            side_session_kwargs["side_read_only"] = True
+        elif strands_side:
             # Strands reads no kiro agent spec. Every call asks through Crew's gate
             # module; on a ``side_read_only`` session only the harness's own file
             # read is proven, and every other call is refused before the gate.
-            side_agent: str | None = kiro_agent or slot_agent
+            side_agent = kiro_agent or slot_agent
             approval_policy = ToolApprovalPolicy.READ_ONLY
-            binding: tuple[str, ...] = (side_agent or "", project or "", "strands_read_only")
+            binding = (side_agent or "", project or "", "strands_read_only")
             side_session_kwargs["side_read_only"] = True
         elif goose_side:
             # goose reads no kiro agent spec either. Its launch starts the side
@@ -819,7 +835,7 @@ async def _run_side_turn(
         # card to fall back to, so the boundary names no shell. The check stats
         # files, so it runs off the loop and only for a turn that sends the
         # boundary.
-        shell_available = not (claude_side or goose_side or strands_side)
+        shell_available = not (claude_side or goose_side or strands_side or mimocode_side)
         if send_envelope and shell_available:
             shell_available = await asyncio.to_thread(name_grant.environment_refusal) is None
         message = build_side_message(
@@ -830,6 +846,7 @@ async def _run_side_turn(
             shell_available=shell_available,
             file_reads_available=not goose_side,
             searches_available=not strands_side,
+            web_available=not mimocode_side,
             cfg=cfg,
         )
         try:
@@ -1052,21 +1069,6 @@ async def _run_side_turn(
         # Only the DISPATCH is withheld, so nothing is lost, merely paused.
         if not auth_required and not cancelled:
             _drain_side_queue(state, slot, run_id)
-
-
-def _check_slot_ownership(
-    request: web.Request,
-    slot,
-    operation: str,
-) -> web.Response | None:
-    """The uniform app-isolation 404 if the request app can't access ``slot``, else None.
-
-    App Kit §5.2: dashboard users (empty ``request_app``) can access everything.
-    The auth gate is upstream in ``token_auth_middleware`` and the per-slot
-    checkpoint (``slot_ownership_middleware``) has already made this decision for
-    every /side route; this re-applies the same shared decision at the handler.
-    """
-    return deny_app_slot_access(request.get("app", ""), slot, slot.key, operation)
 
 
 async def api_side_open(request: web.Request) -> web.Response:
@@ -1788,28 +1790,6 @@ async def _cancel_and_settle_side_turn(
     # audit; the frontend ignores the response body (fires the mutation,
     # wires only ``onError``), so the success body is the minimal ``{ok}``.
     return web.json_response({"ok": True})
-
-
-def _resolve_side_queue_slot(
-    request: web.Request, operation: str
-) -> tuple[Any, web.Response | None]:
-    """Shared lookup for the side-queue mutation endpoints.
-
-    Returns ``(slot, None)`` on success or ``(None, response)`` to send.
-    """
-    state: DashboardState = request.app["state"]
-    slot = state._slots.get(request.match_info["slot"])
-    if not slot:
-        return None, slot_not_found()
-    own = _check_slot_ownership(request, slot, operation)
-    if own is not None:
-        return None, own
-    if slot._side is None or not slot._side.open:
-        return None, web.json_response(
-            {"error": "side conversation is not open", "code": "side_not_open"},
-            status=409,
-        )
-    return slot, None
 
 
 async def api_side_queue_cancel(request: web.Request) -> web.Response:
