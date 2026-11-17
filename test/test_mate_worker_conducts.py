@@ -647,8 +647,8 @@ class TestTheKitFollowsTheClientsMount:
 
 class TestTheMirrorsHandTheMountDown:
     """The mirrors that host a worker pass the start's mount answer to the projection
-    (``session_control_mounted``): claude through its keyword arguments, codex by name,
-    which the runtime fills on ``session/new`` and ``session/load``."""
+    (``session_control_mounted``): claude through its keyword arguments, codex and
+    mimocode by name, which the runtime fills on ``session/new`` and ``session/load``."""
 
     @pytest.fixture(autouse=True)
     def _base(self, bot, _floor_monkeypatch):
@@ -680,10 +680,37 @@ class TestTheMirrorsHandTheMountDown:
             mate_worker.MATE_WORKER_AGENT, session_key=WORKER, session_control_mounted=mounted
         )
 
-    @pytest.mark.parametrize("mirror", ["_claude", "_codex"])
+    @staticmethod
+    def _mimocode(mounted):
+        from kiro_crew.providers.mirrors.mimocode import MimoCodeMirror
+
+        return MimoCodeMirror().session_projection(
+            mate_worker.MATE_WORKER_AGENT, session_key=WORKER, session_control_mounted=mounted
+        )
+
+    @pytest.mark.parametrize("mirror", ["_claude", "_codex", "_mimocode"])
     @pytest.mark.parametrize(("mounted", "kit"), [(True, True), (False, False), (None, True)])
     def test_the_projection_follows_the_answer(self, mirror, mounted, kit):
         assert _has_kit(getattr(self, mirror)(mounted).agent_spec) is kit
+
+    @pytest.mark.parametrize("mounted", [True, False, None])
+    def test_the_mimocode_wire_face_hands_the_answer_down(self, monkeypatch, mounted):
+        """``session_params`` is ``session_projection(...).params``, so it passes the
+        same mount answer on; drop it there and the wire face reads the switch."""
+        from kiro_crew.providers.mirrors import mimocode
+
+        seen: list[object] = []
+        real = mimocode.mimocode_projection
+
+        def _spy(agent, **kwargs):
+            seen.append(kwargs.get("session_control_mounted", "not passed"))
+            return real(agent, **kwargs)
+
+        monkeypatch.setattr(mimocode, "mimocode_projection", _spy)
+        mimocode.MimoCodeMirror().session_params(
+            mate_worker.MATE_WORKER_AGENT, session_key=WORKER, session_control_mounted=mounted
+        )
+        assert seen == [mounted]
 
 
 class TestTheContextBlockFollowsTheMount:
