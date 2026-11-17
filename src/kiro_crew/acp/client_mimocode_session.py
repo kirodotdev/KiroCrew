@@ -7,8 +7,9 @@ prompt (``acp/no_model_provider.py``). A turn that still reaches a model call Mi
 cannot make (a picked Xiaomi model with no sign-in gets 401) is answered ``end_turn``
 with no content and zero usage, and MiMo Code puts nothing of the error on the wire;
 :func:`raise_if_empty_turn` fails that turn instead of showing an empty reply.
-It also holds the shell-permission deferral the prompt loop of every ``AcpClient`` calls
-for this harness.
+It also holds the shell and Side Chat read permission deferrals the prompt loop of every
+``AcpClient`` calls for this harness; their match of the running update and their re-queue
+live in ``acp/mimocode_running_input.py``, which reads no client state.
 
 Each function here whose first parameter is ``self`` is a method of the class it names
 (``MimocodeAcpClient``, or ``AcpClient`` for the deferral). The class binds it by name,
@@ -17,8 +18,8 @@ class or on an instance reaches every caller.
 
 Instance fields written: none.
 
-Instance fields read: ``_buffer``, ``_resolved_model_id``, ``_tool_call_is_shell``,
-``_tool_call_params``.
+Instance fields read: ``_buffer``, ``_resolved_model_id``, ``_side_read_only``,
+``_tool_call_harness_tool_name``, ``_tool_call_is_shell``, ``_tool_call_params``.
 """
 
 from __future__ import annotations
@@ -27,6 +28,11 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp._dispatch import parse_prompt_token_usage
 from kiro_crew.acp.client_timeouts import _MIMOCODE_PERMISSION_REFINEMENT_TIMEOUT
+from kiro_crew.acp.harness_tool_names import MIMOCODE_READ_ONLY_BUILTINS
+from kiro_crew.acp.mimocode_running_input import (
+    _MIMOCODE_COMMANDLESS_SHELL_ASKS,
+    _put_running_input_first,
+)
 from kiro_crew.acp.no_model_provider import (
     MIMOCODE_HOSTED_PREFIX,
     AcpNoModelProvider,
@@ -83,43 +89,6 @@ def _refuse_harness_default_model(self: MimocodeAcpClient) -> None:
     raise AcpNoModelProvider(mimocode_hosted_fallback_message(shown))
 
 
-#: The permission categories MiMo Code's shell tool asks under with NO metadata,
-#: so their request carries no command: ``tool/bash.ts:399-413`` on 0.1.15 asks
-#: ``external_directory`` and then ``bash`` with ``metadata: {}``, and the ACP layer
-#: forwards a request's metadata as its ``rawInput`` and its category as its
-#: ``title`` (``acp/agent.ts:198-205``). ``bash_delete`` is not one of them: it asks
-#: with ``{command, deletes}`` (``:424-432``), and only after ``bash`` was answered.
-_MIMOCODE_COMMANDLESS_SHELL_ASKS = frozenset({"bash", "external_directory"})
-
-
-def _is_mimocode_running_input(
-    update_frame: JsonRpcMessage, session_id: object, call_id: str
-) -> bool:
-    """Whether *update_frame* is MiMo Code's running-state update carrying the command.
-
-    MiMo Code sends one ``tool_call_update`` per state of a tool part, and the
-    running one carries the parsed input as ``rawInput`` and no output yet
-    (``acp/agent.ts:284-336`` on 0.1.15).
-    """
-    frame_params = update_frame.params if isinstance(update_frame.params, dict) else {}
-    update = frame_params.get("update")
-    update = update if isinstance(update, dict) else {}
-    raw_input = update.get("rawInput")
-    command = raw_input.get("command") if isinstance(raw_input, dict) else None
-    return (
-        update_frame.is_method(METHOD_SESSION_UPDATE)
-        and isinstance(session_id, str)
-        and frame_params.get("sessionId") == session_id
-        and update.get("sessionUpdate") == "tool_call_update"
-        and update.get("toolCallId") == call_id
-        and update.get("status") == "in_progress"
-        and isinstance(command, str)
-        and bool(command)
-        and not update.get("content")
-        and not update.get("rawOutput")
-    )
-
-
 async def _defer_mimocode_shell_permission(
     self: AcpClient, msg: JsonRpcMessage, remaining: float
 ) -> bool:
@@ -154,17 +123,48 @@ async def _defer_mimocode_shell_permission(
     following = await self._read_message(
         timeout=min(_MIMOCODE_PERMISSION_REFINEMENT_TIMEOUT, remaining)
     )
-    if following is None:
+    return following is not None and _put_running_input_first(
+        self._buffer, msg, following, call_id, "command"
+    )
+
+
+async def _defer_mimocode_side_read_permission(
+    self: AcpClient, msg: JsonRpcMessage, remaining: float
+) -> bool:
+    """Let a MiMo Code Side Chat read's running update reach the cache first.
+
+    A side read is allowed only on its target as the harness parsed it, and the
+    trusted source of that is the part's running update: the call's first
+    ``tool_call`` frame states ``rawInput: {}``, and the permission's own
+    ``rawInput`` is the request's metadata, which never fills the trusted cache.
+    0.1.15 sent the update before the ``read`` request and after the ``grep`` and
+    ``glob`` ones (``test/fixtures/acp_frames/mimocode/side-read-only-live.jsonl``),
+    so a request that arrives first is held for one frame, as a shell one is.
+
+    Side Chat only, and only for a call the tool_call frame named as one of
+    :data:`~kiro_crew.acp.harness_tool_names.MIMOCODE_READ_ONLY_BUILTINS`.
+    """
+    if not getattr(self, "_side_read_only", False):
         return False
-    room = self._buffer.maxlen is None or len(self._buffer) <= self._buffer.maxlen - 2
-    if not (room and _is_mimocode_running_input(following, params.get("sessionId"), call_id)):
-        # Not the update: hand it back untouched, ahead of everything still queued.
-        self._buffer.appendleft(following)
+    params = msg.params if isinstance(msg.params, dict) else {}
+    tool_call = params.get("toolCall")
+    tool_call = tool_call if isinstance(tool_call, dict) else {}
+    call_id = tool_call.get("toolCallId")
+    if not isinstance(call_id, str):
         return False
-    # Update first, so the dispatcher caches the command before it builds the permission.
-    self._buffer.appendleft(msg)
-    self._buffer.appendleft(following)
-    return True
+    names = getattr(self, "_tool_call_harness_tool_name", None) or {}
+    entry = MIMOCODE_READ_ONLY_BUILTINS.get(names.get(call_id, ""))
+    if entry is None:
+        return False
+    cached = self._tool_call_params.get(call_id, {})
+    if isinstance(cached, dict) and cached.get(entry[1]):
+        return False
+    following = await self._read_message(
+        timeout=min(_MIMOCODE_PERMISSION_REFINEMENT_TIMEOUT, remaining)
+    )
+    return following is not None and _put_running_input_first(
+        self._buffer, msg, following, call_id, entry[1]
+    )
 
 
 #: The ``session/update`` kinds that show MiMo Code answered a turn. A ``usage_update``
