@@ -1747,7 +1747,10 @@ The limits a registrant must design for:
   its own host or the core will probe whatever address it returns.
 - Owner credentials follow the fail-closed built-in rule by default: never from
   a channel-created monitor, and from a dashboard one only through the recorded
-  grant. A registration may set `channel_owner_credentials=True` to take the
+  grant. A dashboard directive records that grant only when the authenticated
+  owner started that turn; non-owner dashboard users and unattended turns
+  receive none, and a later owner-started update can rebind only an exact grant
+  the monitor already held. A registration may set `channel_owner_credentials=True` to take the
   GitHub/GitLab rule instead (owner credentials on every creation surface); the
   controller reads it from the registered plugin on each probe. A registrant may
   set it only when the provider's reads use the owner's own local sign-in, never a
