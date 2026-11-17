@@ -9,6 +9,7 @@ import { useGuideRevealScope } from '../../guide/GuideRevealScope'
 import { OverlayPortal } from '../../components/overlayRoot'
 import { useNavTip } from './navTip'
 import { useViewportSegments } from '../../hooks/useViewportSegments'
+import { useLockNote } from '../../hooks/useLockNote'
 import { leadingEdge } from '../../lib/layoutFormTransition'
 import { PackLoaderImage } from '../../pages/chat/PackLoaderImage'
 
@@ -47,9 +48,6 @@ export function RailHeaderGlyph({ avatar, boxClass, iconSize }: { avatar: string
   )
 }
 
-/** How long a press on the locked toggle shows its reason. */
-const LOCK_NOTE_MS = 2000
-
 /** The rail header: the brand mark that is also the collapse toggle. */
 export function RailBrandToggle({ effectiveCollapsed, locked = false, toggleNav, avatar, branding, botName }: {
   effectiveCollapsed: boolean
@@ -70,13 +68,7 @@ export function RailBrandToggle({ effectiveCollapsed, locked = false, toggleNav,
   // A tap or a key press on the locked toggle shows why, below the mark, for
   // LOCK_NOTE_MS: on touch the hover tip never shows, so the press is the only
   // moment to say it. Cleared on blur and when the lock lifts.
-  const [lockNote, setLockNote] = useState(0)
-  useEffect(() => {
-    if (!lockNote) return
-    const t = setTimeout(() => setLockNote(0), LOCK_NOTE_MS)
-    return () => clearTimeout(t)
-  }, [lockNote])
-  useEffect(() => { if (!locked) setLockNote(0) }, [locked])
+  const { note: lockNote, press: pressLock, clear: clearLock } = useLockNote(locked)
   // Where the press's reason sits: the row's box, read when the press lands.
   // The note ends at the fold: its width is bounded by the leading segment's
   // right edge (the hinge), and it wraps rather than crossing it.
@@ -132,12 +124,12 @@ export function RailBrandToggle({ effectiveCollapsed, locked = false, toggleNav,
         // the name that says why the rail is held.
         aria-disabled={locked || undefined}
         className="group relative flex items-center gap-2 w-full p-0 bg-transparent border-none cursor-pointer aria-disabled:cursor-default text-left"
-        onClick={() => { dismissTip(); if (locked) setLockNote(n => n + 1); else toggleNav() }}
+        onClick={() => { dismissTip(); if (locked) pressLock(); else toggleNav() }}
         {...pointerProps}
         onMouseEnter={showTip}
         onMouseLeave={hideTip}
         onFocus={showTip}
-        onBlur={() => { hideTip(); setLockNote(0) }}
+        onBlur={() => { hideTip(); clearLock() }}
         title={label}
         // Spelled out (same keys and condition as `label`): the ui-index reader registers literals and catalog keys only.
         aria-label={locked ? i18nT('app.sidebar_compact_while_folded') : effectiveCollapsed ? i18nT('app.expand_sidebar') : i18nT('app.collapse_sidebar')}

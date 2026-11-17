@@ -3754,6 +3754,7 @@
     "webPreviewPanel": {
       "exit_expanded_preview": "Collapse",
       "expand_preview": "Expand preview",
+      "unfold_to_expand_preview": "Unfold the screen to expand the preview",
       "expand_preview_hide_nav_sessions": "Expand (hide nav and sessions)",
       "responsive_desktop": "Responsive (desktop)",
       "can_t_preview_this_dashboard_here": "Can't preview this dashboard here",

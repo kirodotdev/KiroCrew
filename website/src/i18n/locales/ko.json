@@ -9003,6 +9003,7 @@
       "enter_your_dev_server_url_above_e_g_a_vite_or_st": "위에 개발 서버 URL을 입력하면(예: localhost에서 실행 중인 Vite 또는 정적 서버)\n 작업 중인 사이트를 미리 볼 수 있습니다 — 편집할 때마다 실시간으로 새로 고쳐집니다.",
       "exit_expanded_preview": "접기",
       "expand_preview": "미리 보기 확대",
+      "unfold_to_expand_preview": "미리 보기를 확장하려면 화면을 펼치세요",
       "expand_preview_hide_nav_sessions": "펼치기 (내비게이션·세션 숨기기)",
       "forward": "앞으로",
       "load_preview": "미리 보기 불러오기",

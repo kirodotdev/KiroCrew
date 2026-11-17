@@ -71,9 +71,16 @@ export function usePointerDrag(opts: PointerDragOptions) {
   // event can still be heard.
   const fallback = useRef<{ pointerId: number, dispose: () => void } | null>(null)
 
+  // The element the drag started on can leave the document while the owner
+  // stays mounted (a fold drops the side panel's resize handle). Removed, it
+  // hears nothing again, capture or not, so the removal itself ends the drag.
+  const detachWatch = useRef<MutationObserver | null>(null)
+
   const disarmFallback = useCallback(() => {
     fallback.current?.dispose()
     fallback.current = null
+    detachWatch.current?.disconnect()
+    detachWatch.current = null
   }, [])
 
   // Stable identity for the window fallback (armed in onPointerDown) without
@@ -118,6 +125,16 @@ export function usePointerDrag(opts: PointerDragOptions) {
           window.removeEventListener('pointercancel', onWindowEnd)
         },
       }
+    }
+    // Each ancestor's own child list, never a subtree: removing the handle or
+    // any wrapper above it (an exit animation's subtree) shows on one of them,
+    // and a DOM change elsewhere (a streaming transcript) is not observed.
+    if (typeof MutationObserver !== 'undefined') {
+      const watch = new MutationObserver(() => {
+        if (!el.isConnected) endRef.current({ type: 'detached', pointerId: e.pointerId } as unknown as PointerEvent)
+      })
+      for (let n = el.parentNode; n; n = n.parentNode) watch.observe(n, { childList: true })
+      detachWatch.current = watch
     }
     optsRef.current.onStart?.(e)
     if (s.committed) {

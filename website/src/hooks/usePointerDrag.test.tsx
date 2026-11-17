@@ -398,3 +398,64 @@ describe('usePointerDrag capture-acquisition failure', () => {
     expect(removed.length).toBeGreaterThanOrEqual(2)
   })
 })
+
+describe('usePointerDrag when the handle leaves the document mid-drag', () => {
+  function Owner({ show, ...props }: PointerDragOptions & { show: boolean }) {
+    // The drag's owner stays mounted (as useSidePanelSize does); only the handle goes.
+    const drag = usePointerDrag(props)
+    return <div>{show && <div data-testid="drag-handle" {...drag} />}</div>
+  }
+
+  it('regression pin for GPT finding F1 on 6e58e6ea54: a resizer whose handle is removed mid-drag ends the drag at its last position', async () => {
+    const onEnd = vi.fn()
+    const { getByTestId, rerender } = render(<Owner show onMove={() => {}} onEnd={onEnd} threshold={0} />)
+    const handle = getByTestId('drag-handle')
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 100, clientY: 10 })
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 140, clientY: 10 })
+    rerender(<Owner show={false} onMove={() => {}} onEnd={onEnd} threshold={0} />)
+    // The observer reports the removal in a microtask.
+    await Promise.resolve()
+    expect(onEnd).toHaveBeenCalledTimes(1)
+    expect(onEnd.mock.calls[0][0]).toMatchObject({ dx: 40, x: 140, committed: true })
+  })
+})
+
+describe('usePointerDrag watches only the handle\'s parent for its removal', () => {
+  it('regression pin for Design note 7098087693 on 6b70ebef89: a DOM change outside the handle\'s parent during a drag runs no detach check', async () => {
+    const Observer = globalThis.MutationObserver
+    let calls = 0
+    globalThis.MutationObserver = class extends Observer {
+      constructor(cb: MutationCallback) { super((m, o) => { calls++; cb(m, o) }) }
+    } as typeof MutationObserver
+    try {
+      const outside = document.createElement('div')
+      document.body.appendChild(outside)
+      const { handle } = renderHandle({ onMove: () => {}, onEnd: () => {} })
+      fireEvent.pointerDown(handle, { pointerId: 1, clientX: 10, clientY: 10 })
+      outside.appendChild(document.createElement('span'))
+      await Promise.resolve()
+      expect(calls).toBe(0)
+      outside.remove()
+    } finally {
+      globalThis.MutationObserver = Observer
+    }
+  })
+})
+
+describe('usePointerDrag when an ancestor of the handle leaves the document', () => {
+  function Shell({ open, ...props }: PointerDragOptions & { open: boolean }) {
+    // The drag's owner stays mounted; a wrapper further up (an exit animation's
+    // subtree) is what goes, taking the handle's parent with it.
+    const drag = usePointerDrag(props)
+    return <div>{open && <section><div><div data-testid="drag-handle" {...drag} /></div></section>}</div>
+  }
+
+  it('regression pin for GPT block r51 (dcee306e99): removing an ancestor of the handle mid-drag ends the drag', async () => {
+    const onEnd = vi.fn()
+    const { getByTestId, rerender } = render(<Shell open onMove={() => {}} onEnd={onEnd} threshold={0} />)
+    fireEvent.pointerDown(getByTestId('drag-handle'), { pointerId: 1, clientX: 10, clientY: 10 })
+    rerender(<Shell open={false} onMove={() => {}} onEnd={onEnd} threshold={0} />)
+    await Promise.resolve()
+    expect(onEnd).toHaveBeenCalledTimes(1)
+  })
+})

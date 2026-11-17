@@ -9441,6 +9441,7 @@
       "enter_your_dev_server_url_above_e_g_a_vite_or_st": "Informe acima a URL do seu servidor de desenvolvimento (ex.: um servidor Vite ou estático em localhost) para\n              visualizar o site em que você está trabalhando — ele recarrega automaticamente conforme você edita.",
       "exit_expanded_preview": "Recolher",
       "expand_preview": "Expandir prévia",
+      "unfold_to_expand_preview": "Desdobre a tela para expandir a prévia",
       "expand_preview_hide_nav_sessions": "Expandir (ocultar navegação e sessões)",
       "forward": "Avançar",
       "load_preview": "Carregar prévia",

@@ -9003,6 +9003,7 @@
       "enter_your_dev_server_url_above_e_g_a_vite_or_st": "上記に開発サーバーの URL を入力すると（例: localhost で実行中の Vite または静的サーバー）、作業中のサイトをプレビューできます。編集時にライブリロードされます。",
       "exit_expanded_preview": "拡大プレビューを終了",
       "expand_preview": "プレビューを拡大",
+      "unfold_to_expand_preview": "プレビューを広げるには、画面を開いてください",
       "expand_preview_hide_nav_sessions": "プレビューを拡大（ナビゲーションとセッションを非表示）",
       "forward": "進む",
       "load_preview": "プレビューを読み込む",
