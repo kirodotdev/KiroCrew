@@ -89,6 +89,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_held_asks: tuple[str, ...] = ()
         # Whether those held limits cover MCP, so the session runs strictMcpConfig.
         self._claude_held_mcp = False
+        # The spec's ``claudeCodeAgent``, read off the loop before each envelope
+        # (_prepare_claude_side_read_denies). Empty runs the main thread agentless.
+        self._claude_main_thread_agent_name = ""
         # Project-file holds are read off-loop before each session envelope.
         self._claude_held_project_servers: tuple[str, ...] = ()
         # Whether that file exists but cannot be read, so the session runs strictMcpConfig.
