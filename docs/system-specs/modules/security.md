@@ -2837,7 +2837,12 @@ pass `skills_discovery._installed_builtin_app_file_match`: the `RECORD` lists it
 `kiro_crew/apps/builtins/<app>/`, and its bytes hash to the recorded sha256 or
 stronger digest. A `RECORD`-listed `.json` the manifest does not declare, a
 hardlinked spec in the agents directory, an installed third-party app, a released
-builtin's data-home tree or a project stays refused. The kernel may name ANY link of a
+builtin's data-home tree or a project stays refused. A regular file that
+`pinned_fs.open_fenced_for_read` opened with NO link left is not a hardlink: a
+writer renamed another file onto the name between the open and the `fstat` (a
+tool that rewrites the agents directory by temp file and rename), so a call
+without `allow_hardlinked` opens the name again, every check re-run, and refuses
+only after `_REPLACED_OPENS` opens that each found a replaced file. The kernel may name ANY link of a
 multi-link inode (macOS `F_GETPATH` returns a sibling about one read in a hundred),
 so for `st_nlink > 1` a name that differs from the validated path is not on its own a
 swap: `_hardlink_alias_matches` walks the validated name through a pinned parent with
