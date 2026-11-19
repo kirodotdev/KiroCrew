@@ -42,7 +42,7 @@ STARTS_NOTHING = frozenset("""
     knowledge_remove_source knowledge_dedup search_chat_history get_chat_session list_sessions
     workflow_library_list workflow_status workflow_result workflow_list workflow_cancel browser
     request_server propose_hook resource_subscriptions resource_unsubscribe aws_access
-    app_store_search
+    app_store_search waiting_on_you waiting_on_you_clear
 
     cron_list cron_remove cron_remove_all cron_pause
 

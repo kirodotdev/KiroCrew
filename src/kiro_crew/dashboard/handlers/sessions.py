@@ -188,6 +188,7 @@ if TYPE_CHECKING:
         _release_cron_ownership,
         _resolve_history_delete_claim,
         _rollback_ledger_exclusion,
+        _row_conversation,
         _row_crew_log_slots,
         _row_slot_spellings,
         _stranded_job_ids,

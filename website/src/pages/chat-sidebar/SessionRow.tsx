@@ -19,7 +19,7 @@ import { switchSlot, selectSidebarWorkflowActive, selectAutomationForSlot, selec
 import { api } from '../../api/client'
 import { recencyTintShadow } from '../../utils/recencyTint'
 import { resolveSessionColor } from '../../utils/sessionColors'
-import { toolStatusLabel, type ToolStatusDetail } from '../../utils/toolStatusLabel'
+import { slotStatusText } from './slotStatusText'
 import { IconButton, IconButtonGroup } from '../../components/ui'
 import { useSimplifiedToolNames } from '../../hooks/useSimplifiedToolNames'
 import { useLanguage } from '../../i18n/LanguageProvider'
@@ -66,6 +66,8 @@ import { crewRowOwnState } from './CrewRowState'
 // Moved to ./CrewRowState with the state words; this path keeps serving its callers.
 export { crewRowOwnState, type CrewRowOwnState } from './CrewRowState'
 import { crewWaitingApprovals, openedSessionRunning } from '../chat/command-center/model'
+import { actionForYouRowEntry } from './rowAskEntries'
+import { actionForYouLabel } from '../../components/waitingOnYou/actionForYouLabel'
 import { MemberRowHead } from './MemberRowFace'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { useInterruptedRowLabel } from './interruptedRowLabel'
@@ -145,25 +147,13 @@ const ROW_ICON_PX = 10
 const LIVE_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['running', 'subagents', 'snapshot_live_work'])
 /** The row states that are a decision the session itself owes the person: a crew
  *  member's waiting approval never takes the line from one of them. */
-const OWED_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['pending_approval', 'subagent_awaiting', 'needs_input', 'loop_waiting'])
+const OWED_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['pending_approval', 'subagent_awaiting', 'needs_input', 'waiting_on_you', 'loop_waiting'])
 
 /** Branches that also mean "working right now" but that a full card names on
  *  its own secondary line (a loop, a workflow run, a monitor wake). A title-only
  *  card has no secondary line, so in that mode these light the live dot too;
  *  otherwise an executing loop or workflow would read as an idle title. */
 const COMPACT_LIVE_ROW_STATE_KEYS: ReadonlySet<string> = new Set(['goal_loop', 'workflow', 'structured_monitor_action'])
-
-/** A slot's running-status line. A compaction says the chat footer's word, whatever
- *  phase the status detail still holds. Every other phase resolves through
- *  toolStatusLabel: `thinking`/`streaming` map to catalog keys at render time, a
- *  server-supplied status (`kind: 'thinking'` with its own `label`) passes through,
- *  and a `tool` phase honors `simplifiedToolNames`, as the transcript's tool pill
- *  does. The generic copy covers whatever resolves to nothing (an early `idle`). */
-function slotStatusText(detail: ToolStatusDetail | undefined, compacting: boolean, simplifiedToolNames: boolean, uiLang: string, queued = false): string {
-  // A turn still waiting in Shared Crew fair admission has not started.
-  if (queued) return i18nT('sharedCrew.queued_send')
-  return compacting ? i18nT('pages.chat.chatFooter.compacting') : toolStatusLabel(detail, simplifiedToolNames, uiLang) || i18nT('pages.chatSidebar.thinking')
-}
 
 export { connectedChannelLinks }
 
@@ -811,6 +801,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
           </div>
         ),
       },
+      actionForYouRowEntry(s, ROW_STATUS_LINE_CLS, ROW_ICON_PX),
       {
         // An armed loop (goal loop or structured monitor) whose newest reply is
         // an `[OPTIONS:]` ask. Ranked with the owed-decision cluster, above
@@ -1098,6 +1089,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         case 'subagent_awaiting': return subagentApprovalLabel
         case 'crew_approval': return i18nT('components.crewMode.summary_approval', { n: crewWaiting })
         case 'needs_input': return needsInputLabel
+        case 'waiting_on_you': return actionForYouLabel(s)
         case 'loop_waiting': return !goalLoop && !monitorOwnsRunning ? i18nT('pages.chatSidebar.loop_waiting_on_you') : `${i18nT('pages.chatSidebar.loop_waiting_on_you')} · ${goalLoop
           ? (goalLoop.maxCycles > 0
             ? i18nT('pages.chatSidebar.loop_waiting_cycle', { count: fmtNumber(goalLoop.cycleCount), total: fmtNumber(goalLoop.maxCycles) })

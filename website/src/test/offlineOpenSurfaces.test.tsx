@@ -18,7 +18,9 @@ import { sseConnected, sseDisconnected } from '../store/dashboardSlice'
 import { readsOfflineNow } from '../lib/offlineReading'
 import { KeptPaneCard } from '../components/KeptOfflinePane'
 import ShownLink from '../components/ShownLink'
-import type { ChatMessage } from '../types'
+import type { ChatMessage, WaitingOnYouAsk } from '../types'
+import WaitingOnYouStack from '../components/waitingOnYou/WaitingOnYouStack'
+import { api } from '../api/client'
 
 vi.mock('../lib/embedded', () => ({ isEmbeddedPane: vi.fn(() => true) }))
 
@@ -245,5 +247,21 @@ describe('surfaces open when the pane goes offline', () => {
     act(() => { store.dispatch(sseConnected()); store.dispatch(sseDisconnected()) })
     fireEvent.doubleClick(screen.getByText('Option'))
     expect(onDouble).not.toHaveBeenCalled()
+  })
+
+  it('holds a pinned ask\'s choices offline and keeps its text readable', async () => {
+    vi.spyOn(api, 'viewerOwnerOk').mockResolvedValue(true)
+    const pinned: WaitingOnYouAsk = {
+      key: 'scope-override', ask_id: 'wy-0000000000000001', title: 'Post the override', detail: '',
+      options: [{ label: 'I posted it', description: '' }], ts: 1795550000,
+    }
+    const { store } = renderWithProviders(<><OfflineWatcher /><WaitingOnYouStack slotKey="s1" asks={[pinned]} agent="kirocrew" /></>)
+    act(() => { store.dispatch(sseConnected()) })
+    const option = await screen.findByTestId('waiting-on-you-option', {}, { timeout: 5000 })
+    act(() => { store.dispatch(sseDisconnected()) })
+    expect(option.getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByTestId('waiting-on-you-dismiss').getAttribute('aria-disabled')).toBe('true')
+    expect(screen.getByText('Post the override')).toBeTruthy()
+    expect(screen.getAllByText('Answer when back online')).toHaveLength(1)
   })
 })

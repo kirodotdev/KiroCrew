@@ -73,6 +73,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
 )
 from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_superseded_by_steer
 from kiro_crew.dashboard.steer_wire_origin import steer_origin_kwargs  # noqa: F401
+from kiro_crew.dashboard.waiting_on_you_events import waiting_on_you_answer_view
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.history_schema import (  # noqa: F401 -- the steer lifecycle's import path
     DELAYED_DELIVERY_META_KEY,
@@ -429,11 +430,15 @@ async def steer_into_running_turn(
     text_injected: bool = False,
     sender_key: str = "",
     wire_automation: bool = False,
+    shown_at_send: dict[str, Any] | None = None,
 ) -> str:
     """Inject *message* into the slot's RUNNING turn; return a ``STEER_*`` outcome.
 
     ``wire_automation`` tells the harness the host wrote the text (KAS's steer
     ``origin``) and requeues it as a ``cron`` turn: a script cron's steer.
+
+    ``shown_at_send`` is the owner's send-time ask stamp (``shown_asks_meta``), read
+    before the caller's own awaits; without it the asks pinned at this call are used.
 
     ``held_peer`` marks a peer steer the gateway held for this tool boundary: on a
     harness that can drop an accepted steer it skips the ``peer_steer_loss_recovery``
@@ -823,6 +828,15 @@ async def steer_into_running_turn(
         )
     if admission is not None:
         slot._steer_admissions[message] = admission
+    # The asks the owner could see now: a steer the turn ends before taking drains
+    # as a queued row later, which must retire only these, as a queued send does.
+    shown_at_steer: dict[str, Any] = {}
+    if owner_origin and shown_at_send is not None:
+        shown_at_steer = dict(shown_at_send)
+    elif owner_origin:
+        from kiro_crew.dashboard.waiting_on_you_events import shown_asks_meta
+
+        shown_at_steer = shown_asks_meta(state, slot.key)
     if (
         attachments
         or quote
@@ -835,6 +849,7 @@ async def steer_into_running_turn(
         or author
         or text_injected
         or wire_automation
+        or shown_at_steer
     ):
         # Retained for the REQUEUE with the attachment lists: a steer the turn
         # ended before consuming is drained as a queued row, and that row is
@@ -859,6 +874,7 @@ async def steer_into_running_turn(
             # The server-named Shared Crew author, so a requeued steer's drained row
             # names its person as the delivered row below does.
             **({MESSAGE_AUTHOR_META_KEY: dict(author)} if author else {}),
+            **shown_at_steer,
             **({"appLabel": app_label} if app_label else {}),
             **({TURN_ACTOR_META_KEY: "app"} if app_actor else {}),
             **({CHAT_BANNER_META_KEY: banner} if banner else {}),
@@ -1248,6 +1264,9 @@ async def steer_into_running_turn(
         # its live push name them.
         **({MESSAGE_AUTHOR_META_KEY: dict(author)} if author else {}),
         **({TEXT_INJECTED_META_KEY: True} if text_injected else {}),
+        # The asks the owner could see on sending: one the agent pinned while the
+        # RPC was awaited stays pinned, as it does for a requeued steer.
+        **shown_at_steer,
     }
     if user_origin:
         # A PERSON typed this into the session's own surface, same as an ordinary
@@ -1486,6 +1505,8 @@ def queue_for_next_turn(
     pastes: list[dict[str, Any]] | None = None,
     source_channels: tuple[str, ...] = (),
     text_injected: bool = False,
+    waiting_on_you: dict[str, Any] | None = None,
+    shown_at_send: dict[str, Any] | None = None,
 ) -> str:
     """Append *message* to the slot's queue and announce it; return the queue id.
 
@@ -1626,6 +1647,19 @@ def queue_for_next_turn(
     if pastes:
         meta[PASTES_META_KEY] = pastes
     channels: dict[str, Any] = {"source_channels": source_channels} if source_channels else {}
+    if waiting_on_you:
+        # A card answer's ``waitingOnYouAnswer`` claim, checked when the drain writes
+        # its row. The drain never merges such an entry, so its row answers one ask.
+        meta.update(waiting_on_you)
+    elif directive_owner_origin and shown_at_send is not None:
+        # The drain writes the row after any ask pinned meanwhile; it retires only
+        # the asks pinned when the owner sent it.
+        meta.update(shown_at_send)
+    elif directive_owner_origin:
+        from kiro_crew.dashboard.waiting_on_you_events import shown_asks_meta
+
+        # The drain writes the row after any ask pinned meanwhile; it retires only these.
+        meta.update(shown_asks_meta(state, slot.key))
     qid = slot.queue_append(
         message,
         meta=meta,
@@ -1684,6 +1718,7 @@ def queue_for_next_turn(
         # Another open tab draws this send from the frame: without its author a
         # teammate's waiting message reads as the reader's own until it drains.
         push.setdefault("meta", {}).update(queue_author_meta(meta))
+    push.update(waiting_on_you_answer_view(meta))
     # Accepted, and possibly not persisted: the write ceilings refuse an entry
     # past the count cap or the byte budget and the send is still accepted, so
     # that case is logged at WARNING and drawn on the card this frame makes.
@@ -1809,8 +1844,8 @@ def queue_author_meta(meta: Any) -> dict[str, Any]:
 
 
 def queue_entry_view(item: dict[str, Any]) -> dict[str, Any]:
-    """The wire form of one queue entry: ``id``, ``content``, and ``meta``
-    holding its attachment lists when it carries any.
+    """The wire form of one queue entry: ``id``, ``content``, optional card
+    ``meta``, and a validated ``waiting_on_you_answer`` claim when present.
 
     ``content`` passes :func:`queued_text_for_display`: as typed for an entry
     the session's own human wrote (:func:`queue_entry_is_user_origin`),
@@ -1854,6 +1889,7 @@ def queue_entry_view(item: dict[str, Any]) -> dict[str, Any]:
         view.setdefault("meta", {}).update(knowledge)
     if author := queue_author_meta(item.get("meta")):
         view.setdefault("meta", {}).update(author)
+    view.update(waiting_on_you_answer_view(item.get("meta")))
     # The structural kind tag rides in ``meta`` so the queue card can classify
     # a system entry (an MCP-App message, for one) without parsing its text —
     # the same enqueue-time source the server's own drain reads, and the same

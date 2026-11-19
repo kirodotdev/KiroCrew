@@ -47,6 +47,8 @@ SURFACE_LESSON = "lesson"
 SURFACE_PINNED = "pinned"
 #: Memories a ``memory.send`` card copied into this bot's memory.
 SURFACE_RECEIVED = "received"
+#: A waiting-on-you ask pinned, answered, dismissed, cleared or expired.
+SURFACE_WAITING = "waiting"
 
 #: The status a proposal is born with, per surface.
 _PROPOSED = {SURFACE_CHANGE: "pending", SURFACE_GUIDE: "offered"}
@@ -579,3 +581,28 @@ def hide_received_row(state: Any, slot: Any, item_id: str) -> None:
             _patch_row(state, slot, row, {"status": "undone"})
     except Exception:
         logger.warning("could not hide a received row in its conversation", exc_info=True)
+
+
+def record_waiting(state: Any, slot_key: str, status: str, verb: str, ask: dict[str, Any]) -> None:
+    """One line of history for a waiting-on-you ask: "Pinned: <title>". Never raises.
+
+    The live ask is the store's (``dashboard/waiting_on_you.py``); this row only
+    records when it came and went, so nothing is read back from it.
+    """
+    try:
+        slot = _get_slot(state, slot_key)
+        title = _clean(ask.get("title"), _TITLE_MAX)
+        item_id = str(ask.get("ask_id") or "")
+        if slot is None or not title or not item_id:
+            return
+        meta = _row_meta(
+            SURFACE_WAITING,
+            item_id,
+            slot_key,
+            key=str(ask.get("key") or ""),
+            title=title,
+            status=status,
+        )
+        _append_row(slot, f"{verb}: {title}", meta)
+    except Exception:
+        logger.warning("could not record a waiting-on-you row in its conversation", exc_info=True)

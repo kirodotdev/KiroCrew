@@ -352,6 +352,7 @@ _BLOCK_ORDER_OMITTED = {
     "interrupted_turn": "context_assembly/replay.py restore notice",
     "change_card_results": "change-card outcome block for the next turn",
     "memory_received": "memory.send copy-ended block for the receiving bot's next turn",
+    "waiting_on_you": "the pinned waiting-on-you asks, prefixed by turn_dispatch_gates",
 }
 
 
