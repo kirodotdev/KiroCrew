@@ -17,6 +17,7 @@ from typing import Any, Callable
 from kiro_crew.dashboard.chat_utils import effective_session_key, slot_history_key
 from kiro_crew.dashboard.handlers.sessions_parts.delete_claim import (
     _capture_history_delete_claim,
+    _history_delete_candidate_keys,
     _HistoryDeleteClaim,
     _live_slot_sid,
     _release_cron_ownership,
@@ -179,6 +180,16 @@ async def _remove_slot_for_history_key(
         from kiro_crew.dashboard.handlers.remote_work_item import close_work_item_for_slot
 
         await close_work_item_for_slot(worker_key)
+
+    # The deleted conversation's waiting-on-you asks go with it, by every slot-key
+    # spelling it had, and only its own. Imported here, never at boot.
+    from kiro_crew.dashboard.waiting_on_you_events import forget_deleted_session
+
+    await forget_deleted_session(
+        state,
+        set(_history_delete_candidate_keys(key)) | ({slot.key} if slot is not None else set()),
+        claim.conversation_created_at,
+    )
 
     # Pins, work ledgers, and autocompact overrides are independent state. A
     # transcript can be created or restored by another process after any owner

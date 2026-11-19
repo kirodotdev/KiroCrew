@@ -680,6 +680,7 @@ PANE_ALLOW_ROUTES: frozenset[tuple[str, str]] = frozenset(
         ("POST", "/api/chat/slots/{slot}/switch-variant"),
         ("POST", "/api/chat/slots/{slot}/turn-timeout"),
         ("POST", "/api/chat/slots/{slot}/ultracode"),
+        ("POST", "/api/chat/slots/{slot}/waiting-on-you/{key}/dismiss"),
         ("POST", "/api/chat/slots/{slot}/workspace"),
         ("POST", "/api/chat/tag-columns"),
         ("POST", "/api/chat/tags"),

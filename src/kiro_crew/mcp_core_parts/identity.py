@@ -333,6 +333,7 @@ REFLEXIVE_TOOL_MODULES: frozenset[str] = frozenset(
         "mcp_tools/control.py",
         "mcp_tools/control_parts/mcp_wait.py",
         "mcp_tools/control_parts/monitor.py",
+        "mcp_tools/control_parts/waiting.py",
         "mcp_tools/control_parts/webhook.py",
         "mcp_tools/desktop_sessions.py",
         "mcp_tools/learn.py",

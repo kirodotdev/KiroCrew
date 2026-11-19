@@ -16,6 +16,7 @@ from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.slot_preparing import is_preparing, preparing_caption
 from kiro_crew.dashboard.slot_queue_repository import is_held_queue_entry
 from kiro_crew.dashboard.slot_row_memo import memo_redacted, memo_row_summary, summarize_rows
+from kiro_crew.dashboard.waiting_on_you import slot_payload as waiting_on_you_payload
 from kiro_crew.history_schema import transcript_sort_key
 from kiro_crew.safety_override import safety_override, yolo_policy_permits
 from kiro_crew.session_lifecycle import STOP_DECLINED_ESCALATION_SECS
@@ -807,6 +808,9 @@ class SlotProjection:
             "needs_input": needs_input,
             # A change card, guide offer or browser ask: ChatEmbed cannot draw them.
             "needs_full_chat": bool(needs_full_chat),
+            # What the agent pinned for the person with ``waiting_on_you``, oldest
+            # first. Read from its own store, so ``needs_input`` stays unchanged.
+            "waiting_on_you": waiting_on_you_payload(slot.key, slot.created_at),
             "interrupted": interrupted,
             # ``_has_conversation``'s answer on the rows this row reads: the
             # composer offers Continue from it when the rows it loaded hold no floor.

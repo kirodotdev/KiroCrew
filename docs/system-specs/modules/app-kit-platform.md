@@ -7204,13 +7204,16 @@ the live state, the message count and the newest message. `needsFullChat` is the
 list's `needs_full_chat`, read as a literal `true`: the session waits on a change card the
 person can still act on (not dismissed, and `pending`, `failed` or `applying` in a state
 the store's own expiry pass, `CardStore._refresh`, would leave as it is), a live
-guide offer (`offered`, `active` or `target_missing` before its expiry) or a browser `ask`
-parked on the live card before its deadline, or an MCP server's question nobody has
-answered yet (drawn read-only, answered only in the full chat). `ChatEmbed` answers none of these, so a host
+guide offer (`offered`, `active` or `target_missing` before its expiry), a browser `ask`
+parked on the live card before its deadline, an MCP server's question nobody has
+answered yet (drawn read-only, answered only in the full chat), or a waiting-on-you ask
+the agent pinned and nothing has retired yet. `ChatEmbed` answers none of these, so a host
 sends the person to the session. `dashboard/full_chat_waits.py` reads each from the store
 that owns it (`CardStore.holds_open_card`, `GuideStore.holds_live_guide`, the live hub's
-quick-ask binding), never from transcript rows, and the card and guide broadcasts and the
-hub's ask listener push the slot list when one moves. A wait that ends with nobody acting
+quick-ask binding, the waiting-on-you store's `slot_payload`), never from transcript rows,
+and the card and guide broadcasts and the hub's ask listener push the slot list when one
+moves. A waiting-on-you change patches the slot's `waiting_on_you` and `needs_full_chat`
+together. A wait that ends with nobody acting
 (a card past its expiry or its running step gone stale, a guide offer or an ask past its
 deadline) moves no store, so each push also sets one timer per gateway, read from the
 same stores (`CardStore.next_close_in`, `GuideStore.next_lapse_in`,

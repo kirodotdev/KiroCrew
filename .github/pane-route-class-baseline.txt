@@ -330,6 +330,8 @@ POST /api/agent-panel/dashboard/rollback
 POST /api/agent-panel/dashboard/save
 POST /api/agent-panel/dashboard/write
 POST /api/agent-panel/publish
+POST /api/agent-waiting/clear
+POST /api/agent-waiting/set
 POST /api/agents/b64/{name_b64}/avatar
 POST /api/agents/b64/{name_b64}/capabilities/detach
 POST /api/agents/b64/{name_b64}/capabilities/preview

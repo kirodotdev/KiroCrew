@@ -942,7 +942,10 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
     expansions, and where the injected-text mark (:data:`TEXT_INJECTED_META_KEY`)
     changes, so a typed message keeps its pictures, and where the Slack sender
     (``slack.sender_label``) changes, so each person's words run under their own
-    name; an entry that starts no run pops alone.
+    name, and where the owner's queued-edit mark changes, so the owner's
+    replacement words are never folded under another sender's, and where the
+    author changes, so the owner's words keep their author; an entry that starts
+    no run pops alone.
     """
     group = not selected and slot._queue and slot._queue[0].get(PUT_BACK_KEY)
     if len(slot._queue) > 1 and (merge_enabled or group):
@@ -951,6 +954,7 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
 
         # circular import: chat_delivery imports chat_utils, which loads this module.
         from kiro_crew.dashboard.chat_delivery import EXPANSIONS_OFF_META_KEY
+        from kiro_crew.dashboard.waiting_on_you_events import owner_edited
         from kiro_crew.slack.sender_label import label_of
 
         to_merge: list[dict] = []
@@ -967,6 +971,8 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
                 or (item.get("meta") or {}).get(DRAINS_ALONE_META) is True
                 # A decision's receipt names one message; a merged row has one meta.
                 or (item.get("meta") or {}).get("decisions_strip")
+                # A card answer retires only its own ask, so its row holds it alone.
+                or (item.get("meta") or {}).get("waitingOnYouAnswer")
             ):
                 break
             # A put-back group drains as the run it was, under its one row.
@@ -996,6 +1002,15 @@ def _dequeue_next_message(slot, merge_enabled: bool, *, selected: bool = False) 
             if to_merge and ((item.get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True) != (
                 (to_merge[0].get("meta") or {}).get(TEXT_INJECTED_META_KEY) is True
             ):
+                break
+            # Words the owner replaced are the owner's; a run holds one kind only.
+            if to_merge and owner_edited(item) != owner_edited(to_merge[0]):
+                break
+            # The row keeps an author only when every entry shares it, and the
+            # owner's row retires the asks the owner saw, so a run holds one author.
+            if to_merge and (item.get("meta") or {}).get("author") != (
+                to_merge[0].get("meta") or {}
+            ).get("author"):
                 break
             to_merge.append(item)
         if len(to_merge) > 1:

@@ -4457,7 +4457,12 @@ answers `tools/list` from):
   answers only for the attested caller resolved by `require_strict_session_key`;
   see [memory-skills-hooks](../system-specs/modules/memory-skills-hooks.md),
   "Pinned memory")
-- **Questions:** `ask_question`
+- **Questions:** `ask_question`, and `waiting_on_you` / `waiting_on_you_clear`,
+  which pin and clear an ask above the composer that stays across turns, in a
+  plain chat only: a conductor chat or a Bot chat is refused `plain_chats_only`
+  (see [waiting-on-you](../../src/kiro_crew/docs/waiting-on-you.md) and
+  [learn-cron-dashboard](../system-specs/modules/learn-cron-dashboard.md),
+  "Waiting-on-you cards")
 - **The session's own MCP servers:** `mcp_server_wait` (one parked call that
   returns when a named server of the calling session has connected, or says why
   it will not; see "A server that is still starting" below)
@@ -5009,6 +5014,7 @@ of its responsibility:
 | `control_parts/monitor.py` | `monitor_start`, `monitor_watch`, `monitor_inspect`, `monitor_update`, `monitor_stop`, `autonudge_stop`, and their context and preflight refusals |
 | `control_parts/mcp_wait.py` | `mcp_server_wait` with its deferred step, and the text the model is given for each state a server can be in |
 | `control_parts/webhook.py` | `webhook_connection`, and the wording of its answers |
+| `control_parts/waiting.py` | `waiting_on_you` and `waiting_on_you_clear`: validate the declaration and forward it to the strict `/api/agent-waiting/*` routes under the caller's attested session key |
 | `spawn.py` | `spawn_run` with its deferred step and receipt, `spawn_continue`, `spawn_steer`, `spawn_release`, `resource_status`, `HANDLERS` |
 | `spawn_parts/schemas.py` | every spawn descriptor, the agent roster hint and the parent allowlist filter |
 | `spawn_parts/listing.py` | `spawn_list`, `spawn_status` and the queued-wait wording |

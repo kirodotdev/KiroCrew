@@ -738,6 +738,7 @@ async def accept(
         knowledge=knowledge_meta(meta),
         pastes=paste_meta(meta, message),
         text_injected=text_injected,
+        shown_at_send=_shown_at_send(request),
     )
     entry = next(item for item in slot._queue if item["id"] == qid)
     entry[RESPONSIVE_KEY] = True
@@ -905,6 +906,15 @@ def steer_unconsumed(slot: Any, message: str) -> bool:
     return message in slot._pending_steers
 
 
+def _shown_at_send(request: web.Request) -> dict[str, Any] | None:
+    """The asks the owner could see when the send arrived, read by the send handler
+    before its awaits (``waiting_on_you_events.shown_at_arrival``)."""
+    from kiro_crew.dashboard.waiting_on_you_events import SHOWN_AT_SEND_REQUEST_KEY
+
+    shown = request.get(SHOWN_AT_SEND_REQUEST_KEY)
+    return shown if isinstance(shown, dict) else None
+
+
 async def _steer_first(
     request: web.Request,
     state: Any,
@@ -943,6 +953,7 @@ async def _steer_first(
         # requeued entry name them, or every open window draws it as its own.
         author=author_meta(actor_of(request)),
         text_injected=text_injected,
+        shown_at_send=_shown_at_send(request),
     )
     if outcome not in (STEER_STEERED, STEER_REQUEUED):
         return None
