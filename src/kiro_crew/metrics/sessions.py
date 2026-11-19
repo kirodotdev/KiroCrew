@@ -96,6 +96,7 @@ from collections.abc import Iterable, Sequence
 from pathlib import Path
 
 from kiro_crew.metrics.harness import ATTR_HARNESS, HARNESS_UNKNOWN, HARNESS_VALUES, harness_of
+from kiro_crew.tracing import sessions as trace_sessions
 
 logger = logging.getLogger(__name__)
 
@@ -336,6 +337,10 @@ async def record_session_started(
             await asyncio.to_thread(_write_crumb, session_key, started_at, tuple(orphaned), harness)
         except Exception:
             logger.debug("session start crumb handoff failed", exc_info=True)
+    # After the cancellable hop for the counter's reason: a rolled-back start never
+    # existed, so it gets no span either. Opened before the counter, whose own
+    # failure returns early, so a counter error never drops the span.
+    trace_sessions.opened(session_key, provider, started_at, harness=harness)
     # Counted LAST, after the only cancellable point in this function. Emitted
     # before it, a cancellation during the handoff -- which the caller answers by
     # rolling the registry entry back and discarding the start -- would leave this
@@ -671,6 +676,7 @@ async def record_session_ended(session_key: str, *, end_reason: str) -> bool:
         _emit_duration(session_key, time.time() - started_at, end_reason, harness)
     except Exception:
         logger.debug("session end emit failed", exc_info=True)
+    trace_sessions.closed(session_key, end_reason, started_at)
     # Consumed OUTSIDE the table lock and OFF the loop. Removing the file even when
     # the duration could not be emitted is deliberate -- the session is over, so its
     # crumb must not survive for the next boot to read as a crash. The path names
@@ -734,6 +740,7 @@ async def record_sessions_ended(session_keys: Iterable[str], *, end_reason: str)
             _emit_duration(key, ended_at - started_at, end_reason, harness)
         except Exception:
             logger.debug("session end emit failed", exc_info=True)
+        trace_sessions.closed(key, end_reason, started_at)
     try:
         await _unlink_generations(consumed)
     except BaseException:
