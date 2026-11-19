@@ -17,6 +17,7 @@ import functools
 import time
 from typing import TYPE_CHECKING, Any, Callable
 
+from kiro_crew.agent_sdk import request_limit as request_limit_gate
 from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_GIVE_UP_TEXT,
     TRANSIENT_NOTICE_GIVE_UP,
@@ -806,6 +807,21 @@ async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) ->
         )
 
 
+def _throttle_retry_base_delay(exc: BaseException, attempt: int) -> float:
+    """The ladder's wait before re-sending a throttled turn, before the shared floor.
+
+    Kiro's per-user limit waits only what is left of the request limit gate's
+    cool-down, because the gate holds the re-send for the rest of it; with no active
+    gate it is the ladder's own curve. The curve's attempt is clamped to
+    ``TRANSIENT_RETRIES``: that limit's window can run past it by hundreds of
+    attempts, and the curve's power of two overflows a float past attempt 1024.
+    """
+    delay = throttle_retry_delay(min(attempt, TRANSIENT_RETRIES))
+    if getattr(exc, "user_rate_limit", False) is True:
+        delay = request_limit_gate.retry_delay(delay)
+    return delay
+
+
 async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     """A transient error before the first token: retry the turn."""
     _is_synthetic = turn._is_synthetic
@@ -851,7 +867,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
     if acp_error_is_connection_failure(exc):
         _base_delay = connection_retry_delay(slot._transient_5xx_retries)
     elif _throttled:
-        _base_delay = throttle_retry_delay(slot._transient_5xx_retries)
+        _base_delay = _throttle_retry_base_delay(exc, slot._transient_5xx_retries)
     else:
         _base_delay = transient_retry_delay(slot._transient_5xx_retries)
     # Local curve, floored by the dependency coordinator's shared
@@ -1161,8 +1177,12 @@ async def _pre_token_transient_step(turn: _ChatTurn, exc: BaseException) -> bool
     slot = turn.slot
     if turn._turn_emitted or not acp_error_is_transient(exc):
         return False
-    if slot._transient_5xx_retries < TRANSIENT_RETRIES or connection_recovery_open(
-        exc, slot._transient_ladder_started
+    if (
+        slot._transient_5xx_retries < TRANSIENT_RETRIES
+        or connection_recovery_open(exc, slot._transient_ladder_started)
+        # Kiro's per-user limit: the turn keeps its place while the request limit
+        # gate paces every re-send.
+        or request_limit_gate.recovery_open(exc, slot._transient_ladder_started)
     ):
         await _on_acp_transient_retry(turn, exc)
         return True

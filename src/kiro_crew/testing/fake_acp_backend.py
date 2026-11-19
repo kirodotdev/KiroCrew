@@ -107,6 +107,11 @@ answer's ``result.accessToken`` equals the variable's value the prompt fails wit
 spawn (no engine flag) never sends the request, and with the variable unset
 nothing changes.
 
+With ``KIROCREW_FAKE_ACP_RATE_DIR`` naming a directory, every prompt first spends
+a request limit that every fake process sharing the directory counts, and fails
+with Kiro's per-user limit frame when it runs out
+(:mod:`kiro_crew.testing.fake_acp_rate_limit` documents the knobs).
+
 Observing a cancel mid-turn requires reading stdin while a prompt is streaming,
 so ``main()`` reads on a background thread into a queue rather than looping
 read->handle. Calling ``_handle`` directly (as the unit tests do) leaves that
@@ -252,6 +257,8 @@ ERROR_MESSAGE = "fake ACP backend: injected failure"
 #: Names the reply script (``kiro_crew.testing.scripted_replies.SCRIPT_ENV``,
 #: spelled here so this module stays stdlib-only at import time).
 SCRIPT_ENV = "KIROCREW_FAKE_ACP_SCRIPT"
+#: Names the shared per-user request limit's directory (``fake_acp_rate_limit``).
+RATE_DIR_ENV = "KIROCREW_FAKE_ACP_RATE_DIR"
 _SCRIPT_TOOL_IDS = itertools.count(1)
 #: Characters per scripted message chunk. A character grows to at most 12 bytes
 #: once JSON-escaped, so a chunk stays near 3 MiB, well under the 10 MiB line
@@ -1021,6 +1028,19 @@ def _handle(msg: dict[str, Any]) -> None:
             return
         servers, cwd = session
         text = _prompt_text(params)
+        if os.environ.get(RATE_DIR_ENV):
+            # A shared per-user request limit (fake_acp_rate_limit): the turn's calls
+            # spend it first, and an empty bucket fails the prompt as Kiro does. Run
+            # as a script, this file's directory is first on the path.
+            try:
+                from kiro_crew.testing import fake_acp_rate_limit
+            except ImportError:
+                import fake_acp_rate_limit  # type: ignore[no-redef]
+
+            refused = fake_acp_rate_limit.run_turn(session_id, text)
+            if refused is not None:
+                _send({"jsonrpc": "2.0", "id": req_id, "error": refused})
+                return
         store = _native_store()
         if store:
             _native_prompt(store, session_id, text)

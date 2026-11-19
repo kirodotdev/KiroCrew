@@ -1,0 +1,408 @@
+"""The host-wide gate for Kiro's per-user request limit (``acp.request_limit_gate``).
+
+Every test drives the gate on a stepped clock. A waiter reads the clock when it is
+woken, so a step is followed by ``poke()`` and a bounded wait for the waiter's task.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import random
+
+import pytest
+
+from kiro_crew.acp import request_limit_gate as rlg
+from kiro_crew.testing.wait import await_until
+
+KAS = "kas"
+
+
+class _Clock:
+    def __init__(self) -> None:
+        self.t = 1000.0
+
+    def __call__(self) -> float:
+        return self.t
+
+
+def _gate(clock: _Clock, *, enabled: bool = True, seed: int = 7) -> rlg.RequestLimitGate:
+    return rlg.RequestLimitGate(
+        clock=clock, wall=lambda: clock.t, rng=random.Random(seed), enabled=lambda: enabled
+    )
+
+
+async def _settle() -> None:
+    for _ in range(5):
+        await asyncio.sleep(0)
+
+
+async def _admitted(task: asyncio.Task) -> rlg.Ticket:
+    return await await_until(task, what="the gate admits")
+
+
+async def _hold(gate: rlg.RequestLimitGate, n: int) -> list[rlg.Ticket]:
+    return [await gate.admit(object(), KAS) for _ in range(n)]
+
+
+@pytest.mark.asyncio
+async def test_open_gate_counts_without_holding():
+    gate = _gate(_Clock())
+    ticket = await gate.admit(object(), KAS)
+    assert ticket.counted and not ticket.aborted
+    assert gate.in_flight == 1 and gate.limit is None
+    ticket.release()
+    ticket.release()
+    assert gate.in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_other_backends_pass_uncounted():
+    gate = _gate(_Clock())
+    gate.note_throttle()
+    ticket = await gate.admit(object(), "claude")
+    assert not ticket.counted and gate.in_flight == 0
+
+
+@pytest.mark.asyncio
+async def test_throttle_halves_what_is_in_flight_and_opens_one_cool_down():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 10)
+    gate.note_throttle()
+    assert gate.limit == 5
+    first_end = gate.cool_until
+    assert clock.t + rlg.COOL_BASE_SECS / 2 <= first_end <= clock.t + rlg.COOL_BASE_SECS
+    # Throttles from prompts already in flight land inside the same window.
+    clock.t += 3
+    gate.note_throttle()
+    gate.note_throttle()
+    assert gate.limit == 5 and gate.cool_until == first_end and gate.streak == 1
+    for t in held:
+        t.release()
+
+
+@pytest.mark.asyncio
+async def test_cap_never_goes_below_the_floor():
+    gate = _gate(_Clock())
+    (await gate.admit(object(), KAS)).release()
+    gate.note_throttle()
+    assert gate.limit == rlg.FLOOR
+
+
+@pytest.mark.asyncio
+async def test_a_start_waits_out_the_cool_down():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 6)
+    gate.note_throttle()
+    for t in held:
+        t.release()
+    task = asyncio.create_task(gate.admit(object(), KAS))
+    await _settle()
+    assert not task.done()
+    clock.t = gate.cool_until + 0.1
+    gate.poke()
+    ticket = await _admitted(task)
+    assert ticket.counted and gate.in_flight == 1
+
+
+@pytest.mark.asyncio
+async def test_a_typed_turn_waits_for_the_cool_down_but_not_the_cap():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 4)
+    gate.note_throttle()
+    assert gate.limit == 2 and gate.in_flight == 4
+    typed = asyncio.create_task(gate.admit(object(), KAS, rlg.PRIORITY_INTERACTIVE))
+    normal = asyncio.create_task(gate.admit(object(), KAS, rlg.PRIORITY_NORMAL))
+    await _settle()
+    assert not typed.done() and not normal.done()
+    clock.t = gate.cool_until + 0.1
+    gate.poke()
+    assert (await _admitted(typed)).counted
+    await _settle()
+    assert not normal.done(), "the cap still holds a turn nobody typed"
+    for t in held:
+        t.release()
+    assert (await _admitted(normal)).counted
+
+
+@pytest.mark.asyncio
+async def test_waiters_start_by_priority_then_arrival():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 4)
+    gate.note_throttle()
+    assert gate.limit == 2
+    held.pop().release()
+    held.pop().release()
+    clock.t = gate.cool_until + 0.1
+    order: list[str] = []
+
+    async def start(name: str, level: int) -> None:
+        ticket = await gate.admit(object(), KAS, level)
+        order.append(name)
+        held.append(ticket)
+
+    tasks = [
+        asyncio.create_task(start("bg", rlg.PRIORITY_BACKGROUND)),
+        asyncio.create_task(start("cron-1", rlg.PRIORITY_NORMAL)),
+        asyncio.create_task(start("cron-2", rlg.PRIORITY_NORMAL)),
+    ]
+    await _settle()
+    assert order == []
+    for step in range(3):
+        held.pop(0).release()
+        clock.t += rlg.SPACING_SECS
+        gate.poke()
+        await _settle()
+        assert len(order) == step + 1
+    assert order == ["cron-1", "cron-2", "bg"]
+    await await_until(asyncio.gather(*tasks), what="every waiter starts")
+
+
+@pytest.mark.asyncio
+async def test_starts_are_spaced_while_the_cap_applies():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 8)
+    gate.note_throttle()
+    assert gate.limit == 4
+    for t in held:
+        t.release()
+    clock.t = gate.cool_until + 0.1
+    first = asyncio.create_task(gate.admit(object(), KAS))
+    second = asyncio.create_task(gate.admit(object(), KAS))
+    gate.poke()
+    await _admitted(first)
+    await _settle()
+    assert not second.done(), "a second start inside the spacing waits"
+    clock.t += rlg.SPACING_SECS
+    gate.poke()
+    await _admitted(second)
+
+
+@pytest.mark.asyncio
+async def test_the_cap_grows_only_while_it_holds_work_back():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 4)
+    gate.note_throttle()
+    assert gate.limit == 2
+    held[2].release()
+    held[3].release()
+    clock.t = gate.cool_until + rlg.GROW_SECS + 1
+    snap = gate.snapshot()
+    assert snap["limit"] == 3, "two of two in flight is demand at the cap"
+    held[0].release()
+    held[1].release()
+    clock.t += rlg.GROW_SECS + 1
+    assert gate.snapshot()["limit"] == 3, "no demand, no growth"
+
+
+@pytest.mark.asyncio
+async def test_the_cap_is_dropped_after_a_quiet_spell():
+    clock = _Clock()
+    gate = _gate(clock)
+    for t in await _hold(gate, 6):
+        t.release()
+    gate.note_throttle()
+    clock.t += rlg.OPEN_AFTER_SECS + 1
+    snap = gate.snapshot()
+    assert snap["state"] == "open" and snap["limit"] is None
+    assert gate.streak == 0
+
+
+@pytest.mark.asyncio
+async def test_a_throttle_right_after_the_cool_down_doubles_the_next_one():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 8)
+    gate.note_throttle()
+    clock.t = gate.cool_until + 5
+    gate.note_throttle()
+    assert gate.streak == 2
+    assert gate.limit == 2, "the cut reads the cap, not the prompts left in flight"
+    span = 2 * rlg.COOL_BASE_SECS
+    assert clock.t + span / 2 <= gate.cool_until <= clock.t + span
+    for t in held:
+        t.release()
+
+
+def test_a_streak_past_a_thousand_windows_still_opens_the_longest_cool_down():
+    clock = _Clock()
+    gate = _gate(clock)
+    gate.streak = 2000
+    gate.last_throttle_at = gate.cool_until = clock.t
+    clock.t += 5
+    gate.note_throttle()
+    assert gate.streak == 2001
+    span = rlg.COOL_MAX_SECS
+    assert clock.t + span / 2 <= gate.cool_until <= clock.t + span
+
+
+def test_the_cool_down_comes_from_the_shared_retry_schedule(monkeypatch):
+    from kiro_crew.recovery.policy import LayerPolicy
+
+    fixed = LayerPolicy(
+        layer="t", trigger="t", max_attempts=1, base_secs=7.0, max_secs=7.0, jitter=False
+    )
+    monkeypatch.setattr(rlg, "_COOL_SCHEDULE", fixed)
+    clock = _Clock()
+    gate = _gate(clock)
+    gate.note_throttle()
+    assert gate.cool_until == clock.t + 7.0
+
+
+@pytest.mark.asyncio
+async def test_abort_ends_a_wait_with_nothing_counted():
+    clock = _Clock()
+    gate = _gate(clock)
+    gate.note_throttle()
+    owner = object()
+    task = asyncio.create_task(gate.admit(owner, KAS))
+    await _settle()
+    assert gate.is_waiting(owner)
+    assert gate.abort(owner) is True
+    ticket = await _admitted(task)
+    assert ticket.aborted and not ticket.counted
+    assert gate.in_flight == 0 and not gate.is_waiting(owner)
+    assert gate.abort(owner) is False
+
+
+@pytest.mark.asyncio
+async def test_a_cancelled_waiter_leaves_the_queue():
+    clock = _Clock()
+    gate = _gate(clock)
+    gate.note_throttle()
+    owner = object()
+    task = asyncio.create_task(gate.admit(owner, KAS))
+    await _settle()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await await_until(task, what="the gate admits")
+    assert not gate.is_waiting(owner)
+    assert gate.snapshot()["waiting"] == {"interactive": 0, "normal": 0, "background": 0}
+
+
+@pytest.mark.asyncio
+async def test_the_hold_listener_is_told_once():
+    clock = _Clock()
+    gate = _gate(clock)
+    gate.note_throttle()
+    told: list[float] = []
+    with rlg.hold_listener(told.append):
+        task = asyncio.create_task(gate.admit(object(), KAS))
+        await _settle()
+        assert told == []
+        clock.t += rlg.NOTICE_AFTER_SECS + 0.5
+        gate.poke()
+        await _settle()
+        assert len(told) == 1 and told[0] > 0
+        clock.t += 1
+        gate.poke()
+        await _settle()
+        assert len(told) == 1
+        clock.t = gate.cool_until + 0.1
+        gate.poke()
+        await _admitted(task)
+
+
+@pytest.mark.asyncio
+async def test_switched_off_the_gate_holds_nothing():
+    clock = _Clock()
+    gate = _gate(clock, enabled=False)
+    gate.note_throttle()
+    ticket = await await_until(
+        asyncio.ensure_future(gate.admit(object(), KAS)), what="the gate admits"
+    )
+    assert ticket.counted
+
+
+@pytest.mark.asyncio
+async def test_priority_comes_from_the_context():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 4)
+    gate.note_throttle()
+    clock.t = gate.cool_until + 0.1
+    with rlg.request_priority(rlg.PRIORITY_INTERACTIVE):
+        ticket = await await_until(
+            asyncio.ensure_future(gate.admit(object(), KAS)), what="the gate admits"
+        )
+    assert ticket.counted and gate.in_flight == 5
+    for t in held:
+        t.release()
+
+
+@pytest.mark.asyncio
+async def test_without_an_installed_gate_nothing_is_held_or_recorded():
+    rlg.uninstall()
+    rlg.note_throttle()
+    ticket = await rlg.admit(object(), KAS)
+    assert not ticket.counted and rlg.gate() is None
+    assert rlg.cool_until_wall() is None and not rlg.active()
+
+
+class _Throttle(Exception):
+    user_rate_limit = True
+
+
+@pytest.mark.asyncio
+async def test_recovery_window_needs_an_active_gate(monkeypatch):
+    monkeypatch.setattr(rlg, "gate_enabled", lambda: True)
+    monkeypatch.setattr(rlg, "wait_secs", lambda: 900.0)  # flake-ok: a window read on a fixed now
+    rlg.uninstall()
+    assert not rlg.recovery_open(_Throttle(), 100.0, now=200.0)
+    rlg.install(_gate(_Clock()))
+    try:
+        assert rlg.recovery_open(_Throttle(), 100.0, now=200.0)
+        assert not rlg.recovery_open(_Throttle(), 100.0, now=1001.0)
+        assert not rlg.recovery_open(Exception(), 100.0, now=200.0)
+        assert not rlg.recovery_open(_Throttle(), 0.0, now=200.0)
+    finally:
+        rlg.uninstall()
+
+
+@pytest.mark.asyncio
+async def test_the_wait_watch_brackets_each_wait():
+    clock = _Clock()
+    gate = _gate(clock)
+    calls: list[tuple] = []
+
+    async def run() -> rlg.Ticket:
+        rlg.set_task_wait_watch(
+            lambda: calls.append(("queued",)), lambda ms: calls.append(("done", ms))
+        )
+        first = await gate.admit(object(), KAS)
+        assert calls == [], "an admission that does not wait reports nothing"
+        first.release()
+        gate.note_throttle()
+        return await gate.admit(object(), KAS)
+
+    task = asyncio.create_task(run())
+    await _settle()
+    assert calls == [("queued",)]
+    clock.t = gate.cool_until + 0.5
+    gate.poke()
+    await _admitted(task)
+    assert calls[-1][0] == "done" and calls[-1][1] > 0 and len(calls) == 2
+
+
+@pytest.mark.asyncio
+async def test_the_cap_is_soft_after_a_long_hold():
+    clock = _Clock()
+    gate = _gate(clock)
+    held = await _hold(gate, 4)
+    gate.note_throttle()
+    clock.t = gate.cool_until + 0.1
+    task = asyncio.create_task(gate.admit(object(), KAS, rlg.PRIORITY_BACKGROUND))
+    gate.poke()
+    await _settle()
+    assert not task.done(), "four in flight against a cap of two"
+    clock.t += rlg.MAX_CAP_HOLD_SECS
+    gate.poke()
+    assert (await _admitted(task)).counted
+    assert gate.in_flight == 5
+    for t in held:
+        t.release()

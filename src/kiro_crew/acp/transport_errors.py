@@ -19,6 +19,7 @@ from dataclasses import dataclass
 from typing import Any, Sequence
 
 from kiro_crew import kiro_cli
+from kiro_crew.acp import user_rate_limit_errors as _url
 from kiro_crew.acp.compaction_errors import (  # noqa: F401 - re-exported via this module's facade
     _COMPACTION_DETAIL_KEYS,
     _COMPACTION_DETAIL_MAX_CHARS,
@@ -91,11 +92,6 @@ from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
     ACP_BACKENDS_HOST_AUTH_CALLBACK,
     ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
-)
-from kiro_crew.acp.user_rate_limit_errors import (
-    USER_RATE_LIMIT_TEXT,
-    is_user_rate_limit,
-    note_user_rate_limit,
 )
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.credential_errors import is_credential_propagation_delay
@@ -1551,8 +1547,8 @@ def _format_acp_error_worded(
                 f"wait a minute and retry."
                 f"{req_id_suffix}"
             )
-        elif is_user_rate_limit(haystack):  # per user, not per model: no switch advice
-            formatted = USER_RATE_LIMIT_TEXT + req_id_suffix
+        elif _url.is_user_rate_limit(haystack):  # per user, not per model: no switch advice
+            formatted = _url.USER_RATE_LIMIT_TEXT + req_id_suffix
         elif _RE_THROTTLE_NAMED.search(haystack) or _RE_THROTTLE_GENERIC.search(haystack):
             # Throttle / rate limit (usage and user-rate limits checked above).
             # Worded by backend: only kiro-cli reaches the model through Bedrock,
@@ -1860,11 +1856,10 @@ def _raise_acp_error(
     raw_message_field = str(error.get("message", "") or "") if isinstance(error, dict) else ""
     _data_kind = classify_provider_error(raw_data, data=raw_data_field).kind
     err.model_unavailable = bool(err.transient) and _data_kind == PROVIDER_ERROR_MODEL_UNAVAILABLE
-    err.user_rate_limit = bool(err.throttle) and is_user_rate_limit(
-        f"{raw_data_field} {raw_message_field}"
-    )
+    _frame_text = f"{raw_data_field} {raw_message_field}"
+    err.user_rate_limit = _url.pace_user_rate_limit(err.throttle, _frame_text)
     if err.user_rate_limit and backend in (ACP_BACKEND_KIRO, ACP_BACKEND_KAS):
-        note_user_rate_limit()  # pauses the dashboard's background one-liners
+        _url.note_user_rate_limit()  # pauses the dashboard's background one-liners
     # The claude adapter's overflow rides in ``message`` (anchored, _RE_ADAPTER_INPUT_TOO_LONG)
     # and the size cap in either field (_RE_REQUEST_SIZE_EXCEEDED); other tags are data-scoped.
     _context_overflow = bool(

@@ -176,6 +176,8 @@ from kiro_crew.config.sections_agent_fields import (  # noqa: F401
     MODEL_CONTEXT_TOKENS_MAX,
     MODEL_CONTEXT_TOKENS_MAX_ENTRIES,
     MODEL_CONTEXT_TOKENS_MIN,
+    REQUEST_LIMIT_GATE_HELP,
+    REQUEST_LIMIT_WAIT_HELP,
     ROLE_MODEL_KEYS,
     YOLO_UNTIL_SHUTDOWN,
     _bot_name_char,

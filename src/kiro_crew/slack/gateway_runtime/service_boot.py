@@ -1257,6 +1257,12 @@ async def run(self: GatewayOrchestrator) -> None:
         print(f"KIROCREW_READY:{json.dumps(ready_payload)}", flush=True)
 
     self._session_environments_ready = True
+    # One gate for Kiro's per-user request limit, shared by every Kiro prompt this
+    # process sends. Past KIROCREW_READY (no-new-work-on-gateway-boot-path): it
+    # builds one object, and a prompt sent before it exists is not held.
+    from kiro_crew.agent_sdk import request_limit
+
+    request_limit.install()
     if not self._test_mode:
         _start_coder_retention(live.snapshot() or self._cfg)
 

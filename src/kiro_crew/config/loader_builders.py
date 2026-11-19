@@ -1064,6 +1064,9 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         dependency_wake_spacing_secs=section.read(
             "dependency_wake_spacing_secs", _safe_float, 0.0, 60.0
         ),
+        # Kiro request limit gate (acp/request_limit_gate.py).
+        request_limit_gate=section.read("request_limit_gate", _safe_bool),
+        request_limit_wait_secs=section.read("request_limit_wait_secs", _safe_float, 0.0, 86400.0),
         # Tool-stall watchdog (acp/session_handle_watchdog.py WatchdogSettings).
         interactive_command_policy=(
             "wait"

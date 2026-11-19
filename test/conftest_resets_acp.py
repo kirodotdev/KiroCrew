@@ -290,3 +290,25 @@ def _reset_user_rate_limit_pause():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _no_request_limit_gate():
+    """Start and end each test with no Kiro request limit gate installed.
+
+    A test that boots a gateway in-process installs one (``acp.request_limit_gate``),
+    a module global. Left behind, every later Kiro prompt on that xdist worker would
+    pass through it and read the live config on each admission.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.acp.request_limit_gate")
+        if module is not None:
+            module._gate = None
+            module._config_cache.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

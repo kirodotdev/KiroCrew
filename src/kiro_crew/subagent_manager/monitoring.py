@@ -1752,7 +1752,9 @@ class OrphanStallMonitor(ManagerComponent):
         # stalled — the permission request bumps `turns` before the approval
         # wait, so without this a slow approval would be mislabelled idle.
         # Its prompt-start hooks are running: Crew's wait, not the runtime's.
-        if info._awaiting_approval or info._prompt_hooks_running:
+        # Kiro's request limit gate holds its prompt: Crew's wait too, and the
+        # admission restarts the activity clock.
+        if info._awaiting_approval or info._prompt_hooks_running or info._request_limit_waiting:
             return
         idle = now - info.last_activity
         if not info.stalled and idle > self._manager._stall_idle_secs:

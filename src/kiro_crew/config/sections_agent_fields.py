@@ -893,3 +893,22 @@ def validate_acp_failover(value: object) -> dict:
     if unusable:
         raise ValueError(f"chain names {unusable}, which cannot be selected here")
     return dict(value)
+
+
+#: ``agent.request_limit_gate`` (``acp/request_limit_gate.py``).
+REQUEST_LIMIT_GATE_HELP = (
+    "Pace every Kiro prompt in the gateway together once Kiro answers with "
+    "its per-user request limit (USER_REQUEST_RATE_EXCEEDED). One throttle "
+    "opens one cool-down for every session (30 s, doubling to 120 s) and caps "
+    "the prompts in flight at half of what was in flight, then the cap grows "
+    "by one per clean minute. A turn a person typed is never held by the cap, "
+    "and sub-agents start after chats and crons. False sends every prompt at "
+    "once, as each session did before."
+)
+#: ``agent.request_limit_wait_secs``.
+REQUEST_LIMIT_WAIT_HELP = (
+    "How long a chat turn that Kiro throttled for the per-user request limit "
+    "keeps re-sending through the request limit gate before it ends on the "
+    "throttle row with Resume. Applies only while request_limit_gate is on. "
+    "Clamped to 0..86400."
+)
