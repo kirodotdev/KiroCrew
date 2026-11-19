@@ -305,6 +305,8 @@
   "pages.knowledge.index.stats_items",
   "pages.knowledge.index.stats_relations",
   "pages.knowledge.index.stats_sources",
+  "hooks.useSessionActions.close_confirm.conductor_title",
+  "hooks.useSessionActions.close_confirm.reason_workers",
   "pages.knowledge.sourcesList.files_failed_count",
   "pages.knowledge.sourcesList.items_count",
   "pages.knowledge.sourcesList.word_count",
