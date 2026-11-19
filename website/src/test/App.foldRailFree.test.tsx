@@ -1,0 +1,208 @@
+/**
+ * The rail a fold holds compact can be freed (GPT P2 on r31). A 768px window
+ * folded into two 384px segments holds the rail compact while the sessions
+ * list is on screen (`foldHoldsRailCompact`). A press on the locked toggle
+ * closes the list through requestSessionsListClose, which frees the rail, and
+ * expands it, so the guide's Report issue step (shown_by shell.nav-toggle)
+ * reaches an operable target.
+ *
+ * Harness as App.foldRailSnap.test.tsx: the real shell and nav rail, routed
+ * pages mocked; the chat page stand-in registers its close as sessionsDrawer.ts does.
+ */
+import { describe, it, expect, vi, afterEach } from 'vitest'
+import { useEffect, useLayoutEffect, useSyncExternalStore } from 'react'
+import { setSessionsListOnScreen, registerSessionsListClose, __resetSessionsListOnScreen } from '../hooks/useSessionsListOnScreen'
+import { render, screen, cleanup, waitFor, fireEvent } from '@testing-library/react'
+import { GUIDE_PLANS } from '../uiLocations/guidePlans.gen'
+import { namedCeiling } from './namedCeiling'
+import { MemoryRouter } from 'react-router-dom'
+import { Provider } from 'react-redux'
+import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
+import { configureStore } from '@reduxjs/toolkit'
+import dashboardReducer from '../store/dashboardSlice'
+import chatReducer from '../store/chatSlice'
+import notificationsReducer from '../store/notificationsSlice'
+import instancesReducer from '../store/instancesSlice'
+import App from '../App'
+import { ThemeProvider } from '../hooks/useTheme'
+import { api } from '../api/client'
+
+const listMock = vi.hoisted(() => ({ open: true, closable: true, subs: new Set<() => void>() }))
+const segmentsMock = vi.hoisted(() => ({ value: null as null | { x: number; width: number }[] }))
+vi.mock('../hooks/useViewportSegments', async (orig) => ({
+  ...(await orig<typeof import('../hooks/useViewportSegments')>()),
+  useViewportSegments: () => segmentsMock.value,
+}))
+vi.mock('../hooks/useIsMobile', async (orig) => ({
+  ...(await orig<typeof import('../hooks/useIsMobile')>()),
+  useIsMobile: () => false,
+}))
+
+// Mock the routed pages so App mounts without real page trees — the test
+// asserts the NAV RAIL's rows, not page content.
+vi.mock('../pages/ChatPage', () => ({ default: function ChatPageWithList() {
+  // Stands in for the sessions drawer's publisher (sessionsDrawer.ts): the list
+  // is on screen while the chat page shows it, and goes when the page goes.
+  const open = useSyncExternalStore(cb => { listMock.subs.add(cb); return () => { listMock.subs.delete(cb) } }, () => listMock.open)
+  useLayoutEffect(() => { setSessionsListOnScreen(open) }, [open])
+  useLayoutEffect(() => () => setSessionsListOnScreen(false), [])
+  // Optional call: on a tree without the close request the case fails on behaviour, not on a missing export.
+  // Registered only while the page can close the list, as sessionsDrawer.ts does.
+  useEffect(() => (listMock.closable ? registerSessionsListClose?.(() => { listMock.open = false; listMock.subs.forEach(s => s()); return true }) : undefined), [])
+  return <div data-testid="chat-page" data-list={String(open)} />
+} }))
+vi.mock('../pages/apps/DiscoverPage', () => ({ default: () => <div data-testid="discover-page" /> }))
+vi.mock('../pages/apps/LibraryPage', () => ({ default: () => <div data-testid="library-page" /> }))
+vi.mock('../pages/AppPage', () => ({ default: () => <div data-testid="app-page" /> }))
+vi.mock('../pages/AppDetailPage', () => ({ default: () => <div data-testid="app-detail-page" /> }))
+vi.mock('../pages/MigrationPage', () => ({ default: () => <div data-testid="migration-page" /> }))
+vi.mock('../pages/NotificationsPage', () => ({ default: () => null }))
+vi.mock('../pages/KiroCrewAgentsPage', () => ({ default: () => null }))
+vi.mock('../pages/ProjectsPage', () => ({ default: () => null }))
+vi.mock('../pages/LogsPage', () => ({ default: () => null }))
+vi.mock('../pages/SettingsPage', () => ({ default: () => null }))
+vi.mock('../pages/SchedulePage', () => ({ default: () => null }))
+vi.mock('../pages/HooksPage', () => ({ default: () => null }))
+vi.mock('../pages/CapabilitiesPage', () => ({ default: () => null }))
+vi.mock('../pages/KnowledgePage', () => ({ default: () => null }))
+vi.mock('../pages/DeveloperPage', () => ({ default: () => null }))
+vi.mock('../pages/ArtifactsPage', () => ({ default: () => null }))
+vi.mock('../pages/ArtifactDetailPage', () => ({ default: () => null }))
+vi.mock('../pages/ArtifactDeployPage', () => ({ default: () => null }))
+vi.mock('../pages/EmbedSettingsPage', () => ({ default: () => null }))
+vi.mock('../pages/PopoutFrame', () => ({ default: () => null }))
+vi.mock('../pages/ArtifactPopoutFrame', () => ({ default: () => null }))
+vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {}, subscribeSubagents: () => {}, forceReconnect: () => {} }) }))
+vi.mock('../hooks/useAgents', () => ({ useAgents: vi.fn(() => ({ agents: [{ name: 'kirocrew' }], defaultAgent: 'kirocrew' })) }))
+vi.mock('../hooks/useDashboardHealthProbe', () => ({ useDashboardHealthProbe: () => {} }))
+vi.mock('../providers/context', () => ({ useProvider: () => ({ id: 'acp' }) }))
+vi.mock('../components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <span>{content}</span>, Lightbox: () => null }))
+vi.mock('../api/client', () => ({
+  api: {
+    chatSlots: vi.fn().mockResolvedValue([]),
+    notifications: vi.fn().mockResolvedValue({ notifications: [] }),
+    status: vi.fn().mockResolvedValue({ uptime: '1h', sessions: 0, messages: 0, cron_jobs: 0, subagents: 0, lessons: 0 }),
+    sessionsUsage: vi.fn().mockResolvedValue({ usage: { available: false } }),
+    listApps: vi.fn().mockResolvedValue([]),
+    members: vi.fn().mockResolvedValue({ members: [] }),
+    listRegistry: vi.fn().mockResolvedValue({ apps: [], categoryOrder: [], editorialSections: [] }),
+    system: vi.fn().mockResolvedValue({ mem_used_gb: 4.0, mem_total_gb: 16.0, cpu_pct: 25.0, disk_total_gb: 100.0, disk_free_gb: 60.0 }),
+    chatSlotAgent: vi.fn().mockResolvedValue({}),
+    chatSlotReasoningEffort: vi.fn().mockResolvedValue({}),
+    chatSlotModel: vi.fn().mockResolvedValue({}),
+    chatMode: vi.fn().mockResolvedValue({}),
+    listInstances: vi.fn().mockResolvedValue({ instances: [], warm_set_cap: 5 }),
+    approvals: vi.fn().mockResolvedValue([]),
+  },
+  isAuthBannerShown: vi.fn(() => false),
+  ApiError: class extends Error { status: number; constructor(s: number, m: string) { super(m); this.status = s } },
+}))
+
+Object.defineProperty(window, 'matchMedia', {
+  writable: true,
+  value: vi.fn().mockImplementation(query => ({
+    matches: false, media: query, onchange: null,
+    addListener: vi.fn(), removeListener: vi.fn(),
+    addEventListener: vi.fn(), removeEventListener: vi.fn(),
+    dispatchEvent: vi.fn(),
+  })),
+})
+globalThis.ResizeObserver = class {
+  observe() {}
+  unobserve() {}
+  disconnect() {}
+} as unknown as typeof ResizeObserver
+
+/** Renders App at /chat (nav rail visible, no store page mounted). */
+function renderApp() {
+  const store = configureStore({
+    reducer: {
+      dashboard: dashboardReducer,
+      chat: chatReducer,
+      notifications: notificationsReducer,
+      instances: instancesReducer,
+    },
+  })
+  const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+  render(
+    <Provider store={store}>
+      <QueryClientProvider client={qc}>
+        <ThemeProvider>
+          <MemoryRouter initialEntries={['/chat']}>
+            <App />
+          </MemoryRouter>
+        </ThemeProvider>
+      </QueryClientProvider>
+    </Provider>,
+  )
+  return qc
+}
+
+afterEach(() => { segmentsMock.value = null; listMock.open = true; listMock.closable = true; cleanup(); __resetSessionsListOnScreen(); localStorage.clear() })
+
+/** Renders App and waits for its first reads and the nav rail to land. */
+async function renderSettled() {
+  // The person's rail is expanded (`mc-nav` 0), so only the fold can take it compact.
+  localStorage.setItem('mc-nav', '0')
+  const qc = renderApp()
+  await waitFor(() => expect(vi.mocked(api.listApps)).toHaveBeenCalled())
+  await waitFor(() => expect(screen.getByRole('button', { name: /sidebar|menu stays narrow|hide sessions list/i })).toBeInTheDocument())
+  // App's shell issues its mount-time queries and lazy layers, and each answer
+  // updates App: wait until all queries have answered, so none lands after the
+  // test's last barrier (ThemeProvider's `custom-themes-catalog` never idles).
+  await waitFor(
+    () => expect(qc.isFetching({ predicate: q => q.queryKey[0] !== 'custom-themes-catalog' })).toBe(0),
+    namedCeiling('SHELL_QUERIES_SETTLED', 5000),
+  )
+  return document.querySelector<HTMLElement>('[style*="grid-template-areas"]')!
+}
+
+const at = (id: string) => document.querySelector<HTMLElement>(`[data-ui-location="${id}"]`)
+
+describe('a press on the rail toggle the fold holds compact', () => {
+  it('closes the sessions list and expands the rail', async () => {
+    segmentsMock.value = [{ x: 0, width: 384 }, { x: 384, width: 384 }]
+    const grid = await renderSettled()
+    expect(grid.style.gridTemplateColumns.startsWith('74px')).toBe(true)
+    fireEvent.click(screen.getByRole('button', { name: /hide sessions list to widen menu/i }))
+    await waitFor(() => expect(screen.getByTestId('chat-page')).toHaveAttribute('data-list', 'false'))
+    await waitFor(() => expect(grid.style.gridTemplateColumns.startsWith('236px')).toBe(true))
+    expect(localStorage.getItem('mc-nav')).toBe('0')
+    // The rail is free, so no note explains a hold.
+    expect(screen.queryByTestId('rail-lock-note')).toBeNull()
+  })
+
+  it('keeps the rail and the saved preference when the page cannot close the list', async () => {
+    segmentsMock.value = [{ x: 0, width: 384 }, { x: 384, width: 384 }]
+    listMock.closable = false
+    const grid = await renderSettled()
+    localStorage.setItem('mc-nav', '1')
+    fireEvent.click(screen.getByRole('button', { name: /menu stays narrow/i }))
+    expect(screen.getByTestId('chat-page')).toHaveAttribute('data-list', 'true')
+    expect(grid.style.gridTemplateColumns.startsWith('74px')).toBe(true)
+    expect(localStorage.getItem('mc-nav')).toBe('1')
+    // The hold stays, so the press says why and its description promises no close.
+    expect(screen.getByTestId('rail-lock-note')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: /menu stays narrow/i })).not.toHaveAttribute('aria-describedby')
+  })
+
+  it('lets the ui.show plan for Report issue reach an operable target', async () => {
+    segmentsMock.value = [{ x: 0, width: 384 }, { x: 384, width: 384 }]
+    await renderSettled()
+    const steps = GUIDE_PLANS['shell.report-problem'].placements.find(p => p.viewport === 'desktop')!.steps
+    expect(steps.map(s => s.location)).toEqual(['shell.nav-toggle', 'shell.report-problem'])
+    // Locked, the target sits in the compact rail's inert block.
+    expect(at('shell.report-problem')?.closest('[inert]')).not.toBeNull()
+    // The guide points at the revealer and the person presses it.
+    fireEvent.click(at('shell.nav-toggle')!)
+    await waitFor(() => expect(at('shell.report-problem')?.closest('[inert]')).toBeNull())
+  })
+
+  it('leaves the unlocked toggle as before: it collapses the rail and keeps the list', async () => {
+    const grid = await renderSettled()
+    fireEvent.click(screen.getByRole('button', { name: /collapse sidebar/i }))
+    await waitFor(() => expect(grid.style.gridTemplateColumns.startsWith('74px')).toBe(true))
+    expect(screen.getByTestId('chat-page')).toHaveAttribute('data-list', 'true')
+    expect(localStorage.getItem('mc-nav')).toBe('1')
+  })
+})

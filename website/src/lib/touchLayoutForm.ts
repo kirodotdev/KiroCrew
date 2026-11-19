@@ -1,4 +1,23 @@
+import { useLayoutEffect } from 'react'
+import { FOLD_TWO_PANE_QUERY } from '../hooks/useViewportSegments'
+import { isChatRoute } from './chatRoute'
+import { appPathname } from './basePath'
 import { safeGetItem, safeSetItem } from '../utils/safeStorage'
+
+/** The width the phone form ends at; `useIsMobile` re-exports it. Kept here, in
+ *  a module tests do not stub. */
+export const MOBILE_BREAKPOINT = 768
+
+/** Fired on `window` when the route changes (shell/appShell.tsx), so `useIsMobile`
+ *  re-reads the form: the fold's two-pane form depends on the route. */
+export const LAYOUT_ROUTE_CHANGED_EVENT = 'mc:layout-route-changed'
+
+/** Fire LAYOUT_ROUTE_CHANGED_EVENT when `pathname` changes, from a layout
+ *  effect: `useIsMobile` re-reads the form and React re-renders before the new
+ *  route paints, so it never paints once in the old route's form. */
+export function useLayoutRouteSignal(pathname: string): void {
+  useLayoutEffect(() => { window.dispatchEvent(new Event(LAYOUT_ROUTE_CHANGED_EVENT)) }, [pathname])
+}
 
 export const TOUCH_LAYOUT_KEY = 'kc-touch-layout'
 export const TOUCH_LAYOUT_CHOICES = ['auto', 'phone', 'desktop'] as const
@@ -33,6 +52,13 @@ export function isTouchFirst(): boolean {
  * layout" choice, else the browser's own mobile/desktop mode rather than the
  * window's width.
  *
+ * A reported fold at 640px and wider returns `false` (the two-pane form) on the
+ * chat route, on any device, ahead of the browser's mode. Only the person's own
+ * Phone layout choice comes before it. Every other route keeps the unfolded
+ * rule: below 768px only the chat shell takes the two-pane form
+ * (rfc-foldable-viewport-segments, "Which poses switch"). A flat foldable reports no fold, so it keeps the rule
+ * below.
+ *
  * A touch-first device is one whose primary pointer is coarse AND cannot hover.
  * On it the browser already knows which form the person wants: a phone browser
  * reports itself as mobile, its "Request desktop site" toggle (and iPad Safari
@@ -50,7 +76,15 @@ export function isTouchFirst(): boolean {
  * for everything else, including the Desktop choice and a desktop-mode browser:
  * both get the desktop form from 768px up and keep the phone form below it.
  */
-export function touchFirstForm(): true | null {
+export function touchFirstForm(): boolean | null {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') return null
+  if (isTouchFirst() && readTouchLayoutChoice() === 'phone') return true
+  if (isChatRoute(appPathname()) && window.matchMedia(FOLD_TWO_PANE_QUERY).matches) return false
+  return touchFirstUnfoldedForm()
+}
+
+/** `touchFirstForm` as it reads with no fold reported: the touch-first rule alone. */
+function touchFirstUnfoldedForm(): true | null {
   if (!isTouchFirst()) return null
   const choice = readTouchLayoutChoice()
   if (choice !== 'auto') return choice === 'phone' ? true : null

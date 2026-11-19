@@ -1,5 +1,5 @@
 import type { MotionValue } from 'motion-dom'
-import { useCallback, useEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type MutableRefObject } from 'react'
 import { createPortal } from 'react-dom'
 import { AnimatePresence, motion } from 'framer-motion'
 import { Search } from 'lucide-react'
@@ -22,6 +22,7 @@ import { CHAT_HISTORY_SEARCH_TAB_ID, useChatHistorySearchTab } from '../useChatH
 import { useAppDispatch } from '../../../store'
 import { closeActivityPanel } from '../../../store/chatSlice'
 import { AdoptPaneHost, KeptHostMovesProvider, useKeptPaneHost } from '../../../components/AdoptPaneHost'
+import { setSidePanelMounted } from '../../../hooks/sidePanelMounted'
 
 // A chunk that fails to load shows its notice in the Search tab, with Try Again.
 // No hand-off: the chat composer beside the pane may hold an unsent draft.
@@ -192,6 +193,14 @@ export default function ChatSidePanels({
   const panelWasMounted = useRef(false)
   const panelMounted = panelSurfaces > 0 || (panelWasMounted.current && shouldMountSidePanel(mountInput))
   useEffect(() => { panelWasMounted.current = panelMounted })
+  // Published for readers outside this component (hooks/sidePanelMounted.ts):
+  // the kept host's own mounted state, so the fact and the render cannot drift.
+  // An embedded chat or a popout does not publish: one writer, the page's own.
+  useLayoutEffect(() => {
+    if (embedded) return
+    setSidePanelMounted(panelMounted)
+    return () => setSidePanelMounted(false)
+  }, [embedded, panelMounted])
   // A narrow desktop window where the panel fills the chat column needs no mark:
   // it squeezes the transcript to zero width, which the on-screen backstop sees
   // (paneVisibility, #23564), and a bottom-docked panel leaves it on screen.

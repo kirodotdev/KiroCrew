@@ -91,6 +91,10 @@ export const UI_CONDITIONS = {
   job_not_running: 'the open job is not running now (while it runs, Cancel Run stands in this place)',
   // Shell
   nav_rail_expanded: 'the navigation rail is expanded, showing labels',
+  // The shell's foldCompactRail (appShell.tsx) with a sessions list that can close.
+  nav_rail_held_by_fold: 'the screen is folded and the open sessions list holds the navigation rail compact; pressing its toggle hides the list and widens the menu',
+  // The same foldCompactRail with no sessions, so the list cannot close.
+  nav_rail_held_no_sessions: 'the screen is folded and, with no sessions, the sessions list stays open and holds the navigation rail compact; pressing its toggle cannot widen the menu',
   // Artifacts
   cloud_deploy_available: "this installation can publish to a public cloud URL (the built-in AWS destination is offered)",
   // Added with the demand-gap batch (each checked against its render site).
