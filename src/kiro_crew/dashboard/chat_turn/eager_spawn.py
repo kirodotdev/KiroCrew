@@ -63,7 +63,10 @@ if TYPE_CHECKING:
         app_session_selects_bot,
     )
     from kiro_crew.dashboard.chat_turn.context_cap import _context_cap_owns_start
-    from kiro_crew.dashboard.chat_turn.crew_log_attribution import _slot_predecessor_store
+    from kiro_crew.dashboard.chat_turn.crew_log_attribution import (
+        _crew_log_lineage,
+        _slot_predecessor_store,
+    )
     from kiro_crew.dashboard.chat_turn.model_fallback import (
         _app_allocation_kwargs,
         _slot_backend_allocation_kwargs,
@@ -1411,6 +1414,11 @@ async def _spawn_admitted_prefetch(
         # get_or_create's docstring.
         from kiro_crew.agent_sdk.kas_project_hooks import person_turn_claim
 
+        # The parent this session's lifecycle span names (tracing): this
+        # prefetch can register the session before the first turn's claim.
+        from kiro_crew.dashboard.trace_binding import note_slot_lineage
+
+        note_slot_lineage(state, slot, session_key, creator=_crew_log_lineage(slot)[0])
         try:
             # The tab's own next turn is its person's, so the start it prefetches is
             # marked as that turn's (``kas_project_hooks.PERSON_TURN``).
