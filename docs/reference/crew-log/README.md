@@ -27,6 +27,7 @@ and frame that serve them, read
 | [fold-paths.md](fold-paths.md) | Every path each advertised session fold renders, with the type its empty state carries, derived by calling the folds themselves. |
 | [crew-types.md](crew-types.md) | The crew's log's type families and the two dispatch contracts. |
 | [member-event-log](../../system-specs/modules/member-event-log.md) | The canonical `member`-kind vocabulary, projections, migration, and multi-writer adapter. |
+| [surface-types.md](surface-types.md) | Every surface log entry type, its writers, and the surface record it folds to. |
 | [reading-and-writing.md](reading-and-writing.md) | Reader API, writer rules, ownership, and the fail-soft emitter. |
 | [errors.md](errors.md) | Every `CrewLogError` code, its trigger, and what a caller does about it. |
 | [reading-from-an-agent.md](reading-from-an-agent.md) | The read-only `kirocrew-crew-log` MCP server: its three tools, their caps and codes, who may read what, and the one-line agent-spec grant. |
@@ -39,7 +40,7 @@ thing; these pages say *crew log* throughout.
 
 **unit** — the thing a crew log belongs to. One unit, one crew log.
 
-**kind** — which unit type a crew log is: `crew`, `session` or `member`. A kind
+**kind** — which unit type a crew log is: `crew`, `session`, `member` or `surface`. A kind
 decides which `type` domains may be written to the file and which `src` values may
 write them.
 
@@ -54,6 +55,11 @@ the place `thread` and guest-namespaced types are used.
 **the member's log** — a `member`-kind crew log keyed by a member slug. It uses
 the same storage and envelope, while the [member event log specification](../../system-specs/modules/member-event-log.md)
 owns its event vocabulary and projections.
+
+**the surface's log** — a `surface`-kind crew log keyed by a surface id, holding one
+surface's target, conductor, threads, access rules and status. It is never aged by
+retention and is removed when the surface is deleted.
+[surface-types.md](surface-types.md) covers it.
 
 **entry** — one line after the header: an envelope plus a type-specific `data`
 object.

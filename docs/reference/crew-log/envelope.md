@@ -3,10 +3,11 @@
 **Local page, not a mirror.** Part of the [crew log reference](README.md), which is
 marked as a named exception in [the Reference index](../README.md).
 
-Everything here is kind-independent: it holds for a session's log, a crew's log
-and a member's log alike. What differs between kinds is which `type` domains and
-which `src` values are allowed, which [session-types.md](session-types.md) and
-[crew-types.md](crew-types.md) cover.
+Everything here is kind-independent: it holds for a session's log, a crew's log,
+a member's log and a surface's log alike. What differs between kinds is which
+`type` domains and which `src` values are allowed, which
+[session-types.md](session-types.md), [crew-types.md](crew-types.md) and
+[surface-types.md](surface-types.md) cover.
 
 ## File layout
 
@@ -14,11 +15,13 @@ which `src` values are allowed, which [session-types.md](session-types.md) and
 <data home>/crew-log/crews/<store name>/log.jsonl
 <data home>/crew-log/sessions/<store name>/log.jsonl
 <data home>/crew-log/members/<store name>/log.jsonl
+<data home>/crew-log/surfaces/<store name>/log.jsonl
 ```
 
-`crew-log` is one shared root for all three kinds, which is what lets a single
+`crew-log` is one shared root for all four kinds, which is what lets a single
 fence entry cover every unit kind at once. Under it, `crews/` holds crew units,
-`sessions/` holds session units, and `members/` holds member units.
+`sessions/` holds session units, `members/` holds member units, and `surfaces/`
+holds surface units.
 
 `<store name>` is not the raw unit id. It is a readable-prefix-plus-digest fold of
 it (`session_ledger._store_name`), because a unit id may legitimately carry a colon
@@ -50,17 +53,20 @@ above 1 is a pruned front and is read without complaint.
 `type` on the header line is the kind, and `createdAt` is epoch milliseconds.
 `version` is the header schema version, `1`.
 
-Common to all three kinds:
+Common to all four kinds:
 
 | Field | Type | Required | Meaning | Enum |
 |---|---|---|---|---|
-| `type` | string | required | The unit kind this file belongs to. | `crew`, `session`, `member` |
+| `type` | string | required | The unit kind this file belongs to. | `crew`, `session`, `member`, `surface` |
 | `version` | int | required | Header schema version. A file declaring a version this build does not read is refused with [`unsupported_version`](errors.md#unsupported_version). | `1` |
 | `id` | string | required | The raw unit id. Must match the id the reader opened. | |
 | `createdAt` | int | required | Epoch milliseconds the unit's crew log was created. | |
 
 A **crew** header carries nothing beyond those four: a crew's identity is its id,
 and every fact about it is an entry rather than a header field.
+
+A **surface** header carries nothing beyond those four either. Its target, name and
+conductor can each change during the surface's life, so each arrives as an entry.
 
 A **member** header may add one field:
 
@@ -148,7 +154,7 @@ to, and a reader resolves the pointer when it wants them.
 
 | Field | Type | Required | Meaning | Enum |
 |---|---|---|---|---|
-| `unit` | string | required | The kind of crew log being cited. | `crew`, `session`, `member` |
+| `unit` | string | required | The kind of crew log being cited. | `crew`, `session`, `member`, `surface` |
 | `id` | string | required | The cited unit's raw id. | |
 | `from` | int ≥ 1 | required | First cited `seq`. | |
 | `to` | int ≥ `from` | optional | Last cited `seq`. Absent cites the single line at `from`. | |

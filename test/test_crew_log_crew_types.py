@@ -33,11 +33,18 @@ from kiro_crew.crew_log.entry_types import (
     CREW_TARGET_KINDS,
     ENTRY_TYPES,
     SESSION_ENTRY_TYPES,
+    SURFACE_ENTRY_TYPES,
     declaration_for,
     render_markdown,
     validate_data,
 )
-from kiro_crew.crew_log.schema import KIND_CREW, KIND_SESSION, TYPE_OWNERSHIP, check_ownership
+from kiro_crew.crew_log.schema import (
+    KIND_CREW,
+    KIND_SESSION,
+    KIND_SURFACE,
+    TYPE_OWNERSHIP,
+    check_ownership,
+)
 from kiro_crew.work_vocab import WORK_WORKER_STATUSES
 
 CREW = "qa"
@@ -90,9 +97,11 @@ def test_the_crew_kind_declares_exactly_the_two_contract_types():
 
 
 def test_the_registry_answers_per_kind_and_the_two_tables_are_distinct():
-    assert set(ENTRY_TYPES) == {KIND_CREW, KIND_SESSION}
+    assert set(ENTRY_TYPES) == {KIND_CREW, KIND_SESSION, KIND_SURFACE}
     assert ENTRY_TYPES[KIND_CREW] is CREW_ENTRY_TYPES
     assert ENTRY_TYPES[KIND_SESSION] is SESSION_ENTRY_TYPES
+    assert ENTRY_TYPES[KIND_SURFACE] is SURFACE_ENTRY_TYPES
+    assert set(SURFACE_ENTRY_TYPES).isdisjoint(set(CREW_ENTRY_TYPES) | set(SESSION_ENTRY_TYPES))
     # No type is declared under both kinds. ``message`` is owned by both, so a
     # shared declaration would be the plausible mistake: the two carry different
     # ``data`` and one table for both would validate a crew's payload against a

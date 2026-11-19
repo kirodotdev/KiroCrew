@@ -360,6 +360,14 @@ class Artifact:
     #: version or add a lifecycle event (like retag, rename and set_folder).
     #: Missing in meta.json loads as unpinned. The library can filter on it.
     pinned: bool = False
+    #: Ids of the surfaces driven from this artifact, each a ``surface``-kind crew
+    #: log unit (:mod:`kiro_crew.surfaces`). An index that leads to the units, which
+    #: stay the authority: a reader drops an id whose unit is gone. Set only by
+    #: :meth:`ArtifactStore.set_surfaces`, never from a client-supplied body, and
+    #: like ``pinned`` it does NOT bump the version. Never part of the content, so
+    #: an export of the doc or canvas carries no surface data. Missing in meta.json
+    #: loads as an empty list.
+    surfaces: list[str] = field(default_factory=list)
     #: Session key of the chat/session that saved this artifact (session
     #: provenance). Persisted; the dashboard live-resolves it to the
     #: session's current title for the Source column (falling back to

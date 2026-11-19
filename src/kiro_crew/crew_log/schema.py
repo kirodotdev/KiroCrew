@@ -78,6 +78,7 @@ SCHEMA_VERSION = 1
 KIND_CREW = "crew"
 KIND_SESSION = "session"
 KIND_MEMBER = "member"
+KIND_SURFACE = "surface"
 
 #: The units that own a crew log. A kind is also the ``unit`` a ref names.
 #:
@@ -89,7 +90,13 @@ KIND_MEMBER = "member"
 #: miss it the same way: an audit record an agent can rewrite is not an audit
 #: record, and that property has to hold by where the file lives rather than by
 #: someone remembering to list it.
-KINDS: frozenset[str] = frozenset({KIND_CREW, KIND_SESSION, KIND_MEMBER})
+#:
+#: A surface's log is a fourth kind for the reason a member's is a third, plus one
+#: of its own: a surface outlives every conversation that works on it. Its
+#: threads, access rules and status recorded in a conductor's session units would
+#: drop out when retention removes a closed unit, so the surface gets a unit no
+#: sweep ages, removed only when the surface is deleted.
+KINDS: frozenset[str] = frozenset({KIND_CREW, KIND_SESSION, KIND_MEMBER, KIND_SURFACE})
 
 #: Serialized-line ceiling. A line past this is refused, not clipped.
 MAX_ENTRY_BYTES = 64 * 1024
@@ -113,6 +120,11 @@ TYPE_OWNERSHIP: dict[str, frozenset[str]] = {
     # the same sense it has messages -- what differs is the unit the file belongs
     # to, which is the kind's job to say.
     KIND_MEMBER: frozenset({"member", "activity", "slot", "patrol"}),
+    # One surface's state: the surface itself (its target and conductor), the
+    # threads anchored on it, who may change which part of it, and the status
+    # drawn over it. A thread's messages are not here; they stay in the thread's
+    # own conversation, which ``thread/opened`` names.
+    KIND_SURFACE: frozenset({"surface", "thread", "access", "status"}),
     KIND_SESSION: frozenset(
         {
             "session",
@@ -214,6 +226,10 @@ KIND_FIXED_SOURCES: dict[str, frozenset[str]] = {
     # reason: these facts are observed BY the gateway, the dashboard and the
     # patrol loop about the member, never written by the member itself.
     KIND_MEMBER: frozenset({"gateway", "dashboard", "patrol"}),
+    # The person's appends arrive through the dashboard; the agent tools and the
+    # create, delete and repair paths run in the gateway. No patrol watches a
+    # surface, so ``patrol`` is not a writer here.
+    KIND_SURFACE: frozenset({"gateway", "dashboard"}),
 }
 
 #: The guest emitter prefixes each kind accepts. A guest names an instance, so
@@ -234,6 +250,10 @@ KIND_SOURCE_PREFIXES: dict[str, tuple[str, ...]] = {
     # member's history, and accepting ``crew:<name>`` here would let one write an
     # entry a reader attributes to this member's own record.
     KIND_MEMBER: (APP_SOURCE_PREFIX,),
+    # No guests. Surfaces are internal to Kiro Crew: an installed app or a script
+    # cron writing here would put facts on a surface its owner never made, and
+    # the access rules it holds are what the gateway enforces writes against.
+    KIND_SURFACE: (),
 }
 
 #: Every fixed emitter name the format knows, for a caller that wants the
@@ -810,6 +830,31 @@ class MemberHeader:
 
 
 @dataclass(frozen=True)
+class SurfaceHeader:
+    """Line 1 of a surface's log: which surface this file belongs to, and since when.
+
+    No target, name or conductor: each can change during the surface's life, so
+    each arrives as an entry (``surface/opened``, ``surface/target_changed``,
+    ``surface/conductor_set``) that the fold applies. A value on line 1 would be
+    the first thing to go stale and the one thing nothing can correct.
+    """
+
+    id: str
+    created_at: int
+    version: int = SCHEMA_VERSION
+
+    kind: str = KIND_SURFACE
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "type": KIND_SURFACE,
+            "version": self.version,
+            "id": self.id,
+            "createdAt": self.created_at,
+        }
+
+
+@dataclass(frozen=True)
 class SessionHeader:
     """Line 1 of a session's log."""
 
@@ -844,7 +889,7 @@ class SessionHeader:
         }
 
 
-Header = CrewHeader | MemberHeader | SessionHeader
+Header = CrewHeader | MemberHeader | SurfaceHeader | SessionHeader
 
 _REQUIRED_HEADER_FIELDS: dict[str, tuple[str, ...]] = {
     KIND_CREW: (),
@@ -852,12 +897,14 @@ _REQUIRED_HEADER_FIELDS: dict[str, tuple[str, ...]] = {
     # None: the slug in ``id`` is the whole identity, and every roster field a
     # reader wants arrives as a ``member/config`` entry it can fold.
     KIND_MEMBER: (),
+    KIND_SURFACE: (),
 }
 
 _OPTIONAL_HEADER_FIELDS: dict[str, tuple[str, ...]] = {
     KIND_CREW: (),
     KIND_SESSION: ("task", "pack", "slot", "thread", "cwd", "remote"),
     KIND_MEMBER: ("name",),
+    KIND_SURFACE: (),
 }
 
 _STR_HEADER_FIELDS = frozenset({"owner", "agent", "task", "pack", "slot", "cwd", "name"})
@@ -898,6 +945,8 @@ def build_header(kind: str, unit_id: str, created_at: int, fields: dict[str, Any
             )
     if kind == KIND_CREW:
         return CrewHeader(id=unit_id, created_at=created_at)
+    if kind == KIND_SURFACE:
+        return SurfaceHeader(id=unit_id, created_at=created_at)
     if kind == KIND_MEMBER:
         # A distinct variable: the loops above bind ``name`` to a FIELD NAME, and
         # reusing it for a field's value makes one identifier mean two things in
@@ -982,6 +1031,8 @@ def parse_header(raw: Any, *, kind: str, unit_id: str) -> Header:
         )
     if kind == KIND_CREW:
         return CrewHeader(id=unit_id, created_at=created_at, version=version)
+    if kind == KIND_SURFACE:
+        return SurfaceHeader(id=unit_id, created_at=created_at, version=version)
     if kind == KIND_MEMBER:
         raw_name = raw.get("name")
         # A non-string ``name`` is dropped rather than refused: an unknown or

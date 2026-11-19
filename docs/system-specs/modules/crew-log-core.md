@@ -22,6 +22,7 @@ A fact with no unit to belong to still has a home: a script cron, or gateway lif
 <data home>/crew-log/crews/<store name>/log.jsonl
 <data home>/crew-log/sessions/<store name>/log.jsonl
 <data home>/crew-log/members/<store name>/log.jsonl
+<data home>/crew-log/surfaces/<store name>/log.jsonl
 .lock                                                # sibling, per crew log
 .lease                                               # sibling, per crew log
 ```
@@ -62,7 +63,7 @@ whole units", "A joined spelling with carries of its own").
 
 ## 4. Envelope
 
-Line 1 is the header; every later line is an entry. This section is the part that is the same for all three kinds -- the fields, the bounds, and what `ref` and `thread` mean. What belongs to one kind alone is in 4a through 4c.
+Line 1 is the header; every later line is an entry. This section is the part that is the same for all four kinds -- the fields, the bounds, and what `ref` and `thread` mean. What belongs to one kind alone is in 4a through 4d.
 
 ```json
 {"type":"crew","version":1,"id":"qa","createdAt":1789000000000}
@@ -122,7 +123,7 @@ The families, from the RFC:
 | knowledge | `crew/finding`, `crew/summary`, `crew/note-*`, `crew/link` | the segment covered |
 | memory | `memory/bound\|copied\|forgotten\|restored` | -- |
 
-Two of these families carry a contract with REQUIRED fields. **Required here is a contract on the writer, and what enforces it is a declaration rather than a branch:** a per-type `data` requirement belongs to the type registry, next to that type's own `data` shape, not to `check_ownership`, which answers who may write a type rather than what the type must contain. `kiro_crew.crew_log.entry_types` declares both kinds: `SESSION_ENTRY_TYPES` for the session families and `CREW_ENTRY_TYPES` for these two contracts, keyed into `ENTRY_TYPES` by kind, so `validate_data` answers for the unit the entry is being written into and a crew's `data` is checked on the same append path a session's is. What the registry cannot state stays a writer's obligation: a CONDITIONAL requirement has no spelling in a declaration, so `target`'s exclusive `slot`-or-`name` pairing and `crew/report`'s required `ref` are enforced where the entry is built, and a field one legitimate form omits is declared optional rather than refusing a valid entry.
+Two of these families carry a contract with REQUIRED fields. **Required here is a contract on the writer, and what enforces it is a declaration rather than a branch:** a per-type `data` requirement belongs to the type registry, next to that type's own `data` shape, not to `check_ownership`, which answers who may write a type rather than what the type must contain. `kiro_crew.crew_log.entry_types` declares three kinds: `SESSION_ENTRY_TYPES` for the session families, `CREW_ENTRY_TYPES` for these two contracts and `SURFACE_ENTRY_TYPES` for the surface kind (section 4d), keyed into `ENTRY_TYPES` by kind, so `validate_data` answers for the unit the entry is being written into and a crew's `data` is checked on the same append path a session's is. What the registry cannot state stays a writer's obligation: a CONDITIONAL requirement has no spelling in a declaration, so `target`'s exclusive `slot`-or-`name` pairing and `crew/report`'s required `ref` are enforced where the entry is built, and a field one legitimate form omits is declared optional rather than refusing a valid entry.
 
 **`crew/dispatch`** -- a parent asking for an item to be worked.
 
@@ -178,6 +179,22 @@ optional display name; `src` is `gateway`, `dashboard`, `patrol`, or an
 writers, projections, migration, and transport are owned by
 [member-event-log.md](member-event-log.md); this core owns only the shared
 envelope, storage, lease, and damage rules it uses.
+
+### 4d. The surface's log
+
+A surface log is the fourth crew-log kind: one unit per surface, under
+`crew-log/surfaces/`, keyed by the surface id. A surface is an artifact a person
+drives work from, and its unit holds what the artifact's content does not: its
+target, conductor, threads, access rules and status. The header carries nothing
+beyond the common four fields. The kind owns the `surface`, `thread`, `access` and
+`status` domains; `src` is `gateway` or `dashboard`, with no guest prefix, so an app
+or a script cron cannot write one. Its types are declared in
+`kiro_crew.crew_log.entry_types_surface_unit` and composed into `SURFACE_ENTRY_TYPES`;
+the surface record is their fold, in `kiro_crew.surfaces.record`. It is a kind of its
+own rather than entries in a conductor's session log because a surface outlives the
+conversations that work on it, and the retention sweep removes closed session units.
+The sweep never walks it; the unit goes when the surface is deleted. Types, writers
+and the record: [surface-types.md](../../reference/crew-log/surface-types.md).
 
 ## 5. The session-log format and its compatibility rule
 
@@ -504,7 +521,7 @@ with the first fold that actually performs it rather than shipped ahead of any c
 
 Every refusal is a `CrewLogError` carrying a stable `code`; the codes are API surface and are additive-only.
 
-**Ownership** answers whether a kind of unit has such events at all. `schema.TYPE_OWNERSHIP` maps kind to owned `type` domains -- crew: `member` `activity` `slot` `patrol` `message` `crew` `item` `memory`; member: `member` `activity` `slot` `patrol`; session: `session` `turn` `step` `tool` `approval` `model` `compaction` `plan` `ledger` `object` `message` `request` `context` `background` `subagent` `write` `work` `panel` `dashboard` `card` `guide` -- and anything else is `event_type_not_owned`. It is prefix-based, so a new action under an owned domain needs no change: `crew/dispatch` and `crew/report` are owned by the `crew` domain the registry already lists. `message` appears in the crew and session registries, which is what ownership means: a crew forwards messages and a session records its own bodies, so both kinds have such events and neither name is a collision.
+**Ownership** answers whether a kind of unit has such events at all. `schema.TYPE_OWNERSHIP` maps kind to owned `type` domains -- crew: `member` `activity` `slot` `patrol` `message` `crew` `item` `memory`; member: `member` `activity` `slot` `patrol`; surface: `surface` `thread` `access` `status`; session: `session` `turn` `step` `tool` `approval` `model` `compaction` `plan` `ledger` `object` `message` `request` `context` `background` `subagent` `write` `work` `panel` `dashboard` `card` `guide` -- and anything else is `event_type_not_owned`. It is prefix-based, so a new action under an owned domain needs no change: `crew/dispatch` and `crew/report` are owned by the `crew` domain the registry already lists. `message` appears in the crew and session registries, which is what ownership means: a crew forwards messages and a session records its own bodies, so both kinds have such events and neither name is a collision.
 
 **Namespacing** answers whether an emitter may write it, and it is a rule about `src`. Two halves:
 

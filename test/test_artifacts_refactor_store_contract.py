@@ -109,6 +109,7 @@ class TestPersistedBytes:
             '  "source_copy_only": false,\n'
             '  "source_path": "",\n'
             '  "source_root": "",\n'
+            '  "surfaces": [],\n'
             '  "tags": [\n'
             '    "ops",\n'
             '    "b"\n'
@@ -336,6 +337,7 @@ class TestResponseShape:
             "source_copy_only",
             "folder_id",
             "pinned",
+            "surfaces",
             "session_key",
             "auto_registered",
             "goal_report",

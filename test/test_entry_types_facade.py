@@ -40,7 +40,7 @@ import source_corpus
 
 import kiro_crew.crew_log as crew_log_package
 from kiro_crew.crew_log import entry_types
-from kiro_crew.crew_log.schema import KIND_CREW, KIND_SESSION
+from kiro_crew.crew_log.schema import KIND_CREW, KIND_SESSION, KIND_SURFACE
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 pytestmark = pytest.mark.xdist_group(name="tree_scan_entry_types_facade")
@@ -58,6 +58,10 @@ _DOCUMENTED = {
         re.compile(r"^### `([a-z]+/[a-z_]+)`\s*$", re.M),
     ),
     KIND_CREW: (_REFERENCE / "crew-types.md", re.compile(r"^## `([a-z]+/[a-z_]+)`\s*$", re.M)),
+    KIND_SURFACE: (
+        _REFERENCE / "surface-types.md",
+        re.compile(r"^### `([a-z]+/[a-z_]+)`\s*$", re.M),
+    ),
 }
 
 
@@ -121,6 +125,15 @@ _SCHEMA_DIGESTS: dict[str, str] = {
     "dashboard/custom_value": "081599d743b2ec9d384eb75653350287",
     "dashboard/custom_failed": "144633a23583fc8f2eca57e14a8120b6",
     "dashboard/stale_wake": "f41890e0a445d918431855c7c6f7c123",
+    "surface/opened": "89d9b808fbf93695dad5703cf645b746",
+    "surface/conductor_set": "2138a6047c418507aa5761708eab61ec",
+    "surface/target_changed": "ac8ad18d7b80467045583a0a3d2594e0",
+    "thread/opened": "2150a2ef8dd1b44fdfc2e4ebcf3f6cfb",
+    "thread/anchor_changed": "21004af3b7ea56489d97683f22606b24",
+    "thread/closed": "a7749dede1d6018dfe488d56dd406352",
+    "access/set": "d6b6af1227180ccd6bb7b127d9fa01e0",
+    "status/set": "5ddfbd0f6b5b6d21db156c3d7ffc2a4f",
+    "status/cleared": "4715f06cb63a9934730bafebe6f5386c",
 }
 
 
@@ -213,7 +226,7 @@ def test_the_session_table_is_its_owners_types_in_owner_order() -> None:
     assert all(entry_types.SESSION_ENTRY_TYPES[s.type] is s for s in entry_types._SESSION_TYPES)
 
 
-@pytest.mark.parametrize("kind", [KIND_SESSION, KIND_CREW])
+@pytest.mark.parametrize("kind", [KIND_SESSION, KIND_CREW, KIND_SURFACE])
 def test_each_table_declares_exactly_the_documented_types(kind: str) -> None:
     """The reference page is the published contract for what a log may hold: a type the
     registry drops or renames is one the page still names, and a new type is declared
@@ -224,16 +237,17 @@ def test_each_table_declares_exactly_the_documented_types(kind: str) -> None:
 
 
 def test_every_lookup_answers_with_the_tables_own_declaration() -> None:
-    assert list(entry_types.ENTRY_TYPES) == [KIND_SESSION, KIND_CREW]
+    assert list(entry_types.ENTRY_TYPES) == [KIND_SESSION, KIND_CREW, KIND_SURFACE]
     assert entry_types.ENTRY_TYPES[KIND_SESSION] is entry_types.SESSION_ENTRY_TYPES
     assert entry_types.ENTRY_TYPES[KIND_CREW] is entry_types.CREW_ENTRY_TYPES
+    assert entry_types.ENTRY_TYPES[KIND_SURFACE] is entry_types.SURFACE_ENTRY_TYPES
     for kind, table in entry_types.ENTRY_TYPES.items():
         for type_name, spec in table.items():
             assert entry_types.declaration_for(kind, type_name) is spec
     assert entry_types.declaration_for("member", "session/opened") is None
 
 
-@pytest.mark.parametrize("kind", [KIND_SESSION, KIND_CREW, "member"])
+@pytest.mark.parametrize("kind", [KIND_SESSION, KIND_CREW, KIND_SURFACE, "member"])
 def test_the_reference_tables_render_one_section_per_declaration(kind: str) -> None:
     assert _render_mismatches(kind, entry_types.render_markdown(kind)) == []
     if kind == KIND_SESSION:
@@ -275,7 +289,9 @@ def test_every_sibling_that_declares_types_is_an_owner() -> None:
     declaring = {
         name for name, path in _owner_paths().items() if "TYPES" in _top_level_names(_parsed(path))
     }
-    assert declaring == {owner.__name__ for owner in entry_types._SESSION_OWNERS}
+    assert declaring == {owner.__name__ for owner in entry_types._SESSION_OWNERS} | {
+        entry_types._surface_unit.__name__
+    }
     assert LEAF in _owner_paths()
     assert LEAF not in declaring
 
@@ -474,6 +490,7 @@ def test_the_family_modules_hold_nothing_that_runs_after_import() -> None:
     allowed = {
         LEAF: {"Field", "EntryType", "_turn"},
         "kiro_crew.crew_log.entry_types_surfaces": {"_conversation_row"},
+        "kiro_crew.crew_log.entry_types_surface_unit": {"_target", "_anchor", "_thread_id"},
     }
     for name, path in _owner_paths().items():
         defined = {

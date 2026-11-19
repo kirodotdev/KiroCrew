@@ -167,6 +167,23 @@ def _decode_tags(raw: Any) -> _List[str]:
     return tags
 
 
+def surface_ids_from_raw(raw: Any) -> _List[str]:
+    """The ``surfaces`` of a parsed ``meta.json``: non-empty strings, first occurrence kept.
+
+    Tolerant, like the rest of this load: anything that is not a list reads as no
+    surfaces, and an entry that is not a non-empty string is dropped. A bad id costs
+    nothing worse than a missed surface, because the units are the authority and
+    the repair sweep rewrites this list from them.
+    """
+    if not isinstance(raw, list):
+        return []
+    ids: _List[str] = []
+    for item in raw:
+        if isinstance(item, str) and item and item not in ids:
+            ids.append(item)
+    return ids
+
+
 def decode_meta(raw: Any, path: Path) -> Artifact:
     """Build an :class:`Artifact` from a parsed ``meta.json`` (the file at *path*).
 
@@ -241,6 +258,7 @@ def decode_meta(raw: Any, path: Path) -> Artifact:
         source_copy_only=bool(raw.get("source_copy_only", False)),
         folder_id=str(raw.get("folder_id") or ""),
         pinned=bool(raw.get("pinned", False)),
+        surfaces=surface_ids_from_raw(raw.get("surfaces")),
         session_key=str(raw.get("session_key", "")),
         auto_registered=bool(raw.get("auto_registered", False)),
         goal_report=raw.get("goal_report") is True,

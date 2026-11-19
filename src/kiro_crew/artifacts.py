@@ -594,6 +594,29 @@ class ArtifactStore:
             logger.info("artifact pin set: slug=%s pinned=%s", slug, art.pinned)
             return art
 
+    def set_surfaces(self, slug: str, surface_ids: list[str]) -> Artifact:
+        """Replace the ids of the surfaces driven from an artifact — metadata-only.
+
+        Like :meth:`set_pinned`, this does NOT bump the version, write a snapshot,
+        or emit a lifecycle event. Each id must be a valid crew log unit id; the
+        list is stored deduplicated in the given order. Only the surface create,
+        delete and repair paths call this, never a client-supplied body.
+        """
+        from kiro_crew.crew_log.schema import require_unit_id
+
+        slug = _validate_slug(slug)
+        ids: list[str] = []
+        for surface_id in surface_ids:
+            require_unit_id(surface_id, field="surfaces")
+            if surface_id not in ids:
+                ids.append(surface_id)
+        with self._lock:
+            art = self._load_meta(slug)
+            art.surfaces = ids
+            self._write_meta(art)
+            logger.info("artifact surfaces set: slug=%s count=%d", slug, len(ids))
+            return art
+
     def mark_webapp_expired(self, slug: str) -> Artifact:
         """Tombstone a kind="webapp" artifact: set lifecycle.status to "expired".
 

@@ -116,6 +116,7 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
     "set_fork_metadata": ("function", "5a4f908b4a9e", "artifacts"),
     "set_pinned": ("function", "66425dd2ce5a", "artifacts"),
     "set_publication": ("function", "0403ef194407", "artifacts"),
+    "set_surfaces": ("function", "361dcebb40ee", "artifacts"),
     "settle_blank": ("function", "043dda7da009", "artifacts_writes"),
     "unmark_webapp_expired": ("function", "9eb144e76c6f", "artifacts"),
     "update": ("function", "58ad30705e7d", "artifacts_writes"),

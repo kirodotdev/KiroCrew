@@ -27,6 +27,7 @@ from kiro_crew.crew_log.schema import (
     KIND_CREW,
     KIND_MEMBER,
     KIND_SESSION,
+    KIND_SURFACE,
     require_kind,
     require_unit_id,
 )
@@ -69,6 +70,7 @@ _ROOT_DIR: dict[str, str] = {
     KIND_CREW: "crews",
     KIND_SESSION: "sessions",
     KIND_MEMBER: "members",
+    KIND_SURFACE: "surfaces",
 }
 
 

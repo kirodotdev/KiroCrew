@@ -194,6 +194,10 @@ export interface Artifact {
   /** User pin/favorite mark. Metadata-only (no version bump). Drives the
    * All | Pinned filter on the Artifacts page. */
   pinned?: boolean
+  /** Ids of the surfaces driven from this artifact. Metadata-only (no version
+   * bump), written by the gateway's surface paths alone. Empty or absent means
+   * the artifact opens as a plain doc or canvas. */
+  surfaces?: string[]
   /** True when the store created this record itself from a chat-emitted
    * `<mcwidget>` rather than from an explicit save. Serialized straight off the
    * backend dataclass field of the same name (`Artifact.to_dict` is an

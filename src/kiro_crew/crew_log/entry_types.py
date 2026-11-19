@@ -71,6 +71,7 @@ from kiro_crew.crew_log import entry_types_delegated as _delegated
 from kiro_crew.crew_log import entry_types_exchange as _exchange
 from kiro_crew.crew_log import entry_types_ledgers as _ledgers
 from kiro_crew.crew_log import entry_types_lifecycle as _lifecycle
+from kiro_crew.crew_log import entry_types_surface_unit as _surface_unit
 from kiro_crew.crew_log import entry_types_surfaces as _surfaces
 from kiro_crew.crew_log.entry_types_fields import (  # noqa: F401
     JSON_ARRAY,
@@ -95,6 +96,20 @@ from kiro_crew.crew_log.entry_types_lifecycle import (  # noqa: F401
     ACTOR_VALUES,
     SLOT_CARRY_ENTRY_TYPE,
     SUPERSEDED_CLOSE_REASON,
+)
+from kiro_crew.crew_log.entry_types_surface_unit import (  # noqa: F401
+    ACCESS_RULES,
+    ACCESS_SET_TYPE,
+    STATUS_CLEARED_TYPE,
+    STATUS_SET_TYPE,
+    STATUS_STATES,
+    SURFACE_ADAPTERS,
+    SURFACE_CONDUCTOR_SET_TYPE,
+    SURFACE_OPENED_TYPE,
+    SURFACE_TARGET_CHANGED_TYPE,
+    THREAD_ANCHOR_CHANGED_TYPE,
+    THREAD_CLOSED_TYPE,
+    THREAD_OPENED_TYPE,
 )
 from kiro_crew.crew_log.entry_types_surfaces import (  # noqa: F401
     CARD_FINISHED_STATUSES,
@@ -145,7 +160,7 @@ from kiro_crew.crew_log.entry_types_surfaces import (  # noqa: F401
     WAITING_FOLD_NAME,
 )
 from kiro_crew.crew_log.errors import CODE_BAD_DATA_FIELD, CrewLogError
-from kiro_crew.crew_log.schema import KIND_CREW, KIND_SESSION
+from kiro_crew.crew_log.schema import KIND_CREW, KIND_SESSION, KIND_SURFACE
 from kiro_crew.work_vocab import (  # noqa: F401
     WORK_ACTIONS,
     WORK_ACTORS,
@@ -168,6 +183,9 @@ from kiro_crew.work_vocab import (  # noqa: F401
 #   entry_types_delegated -- subagent/, background/
 #   entry_types_ledgers   -- ledger/, object/, work/
 #   entry_types_surfaces  -- panel/, dashboard/, card/, guide/
+#
+# The surface kind's types are declared in ``entry_types_surface_unit`` and composed
+# into ``SURFACE_ENTRY_TYPES`` below; they are not session types.
 #
 # A new session type goes into the owner of its prefix. A new prefix goes into the owner
 # whose docstring describes it, or into a new owner listed in ``_SESSION_OWNERS`` at the
@@ -297,12 +315,16 @@ _CREW_TYPES: tuple[EntryType, ...] = (
 #: The crew types that have a writer. Keyed by ``type`` for the append path.
 CREW_ENTRY_TYPES: dict[str, EntryType] = {item.type: item for item in _CREW_TYPES}
 
+#: The surface kind's declared types, from its one owner module.
+SURFACE_ENTRY_TYPES: dict[str, EntryType] = {item.type: item for item in _surface_unit.TYPES}
+
 #: Per kind, because the question "what does this type carry" is asked of a unit.
 #: The member kind declares nothing here: its vocabulary, writers and projections
 #: are owned by the member event log, and an undeclared type passes through.
 ENTRY_TYPES: dict[str, dict[str, EntryType]] = {
     KIND_SESSION: SESSION_ENTRY_TYPES,
     KIND_CREW: CREW_ENTRY_TYPES,
+    KIND_SURFACE: SURFACE_ENTRY_TYPES,
 }
 
 
