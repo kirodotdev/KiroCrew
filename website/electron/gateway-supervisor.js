@@ -135,6 +135,8 @@ const POLL_INTERVAL_MS = 500;
 // poll rounds up is time the person waits. One probe runs at a time, and off
 // Windows a refused loopback dial costs well under a millisecond.
 const OWN_CHILD_POLL_INTERVAL_MS = 25;
+// The systems a connected-computer host runs on, for the preview read and both hosts.
+const CONNECTED_COMPUTER_PLATFORMS = Object.freeze(["linux", "darwin", "win32"]);
 // The failure dialog's actions that go on to start or reconnect a gateway.
 const RETRY_ACTIONS = new Set(["retry", "force-retry", "enable-retry", "configure-remote"]);
 // loadFile query that tells loading.html it is being painted by a reconnect
@@ -410,13 +412,17 @@ function createGatewaySupervisor({
   // main.js starts it, and only while the preview is on; constructing it runs
   // nothing. Its environment is the tunnel keeper's: ssh runs by name here too,
   // so the launchd PATH is recovered per spawn.
+  // Linux and macOS fence shared work in an OS sandbox; Windows shares with
+  // none (the consent dialog says so). Any other system runs no host.
+  const connectedComputersSupported = CONNECTED_COMPUTER_PLATFORMS.includes(processObj.platform);
+
   // The sharing switch of the data home this app hands its gateway: true on,
   // false an authoritative off, null unknown (the query failed or timed out,
   // or the config could not be read). A query that reads off also revokes
   // every active grant in that data home. Asynchronous: a cold Python CLI
   // start must never hold the main thread, so no window waits on it.
   function readConnectedComputersPreview() {
-    if (processObj.platform !== "linux") return Promise.resolve(false);
+    if (!connectedComputersSupported) return Promise.resolve(false);
     return new Promise((resolve) => {
       try {
         execFile(resolveGatewayBin(), ["connected-computer", "preview"], {
@@ -448,14 +454,21 @@ function createGatewaySupervisor({
     return recovered ? { ...hostEnv, PATH: recovered.path } : hostEnv;
   }
 
+  // The connected-computer hosts read the same data folder the app hands its
+  // gateway, so a share asked for from that gateway's dashboard finds its
+  // Remote Crew connections.
+  function connectedComputersHostEnv() {
+    return { ...sshHelperEnv(), KIROCREW_HOME };
+  }
+
   const connectedComputersHost = createConnectedComputersHost({
     enabled: readConnectedComputersPreview,
     spawn,
     resolveBin: resolveGatewayBin,
-    getEnv: sshHelperEnv,
+    getEnv: connectedComputersHostEnv,
     getInstances: () => instancesFromStore(store),
     onState: (state) => onConnectedComputersState(state),
-    supported: processObj.platform === "linux",
+    supported: connectedComputersSupported,
     log: glog,
     setTimeoutFn,
     clearTimeoutFn,
@@ -470,9 +483,9 @@ function createGatewaySupervisor({
       consentOnly: true,
       spawn,
       resolveBin: resolveGatewayBin,
-      getEnv: sshHelperEnv,
+      getEnv: connectedComputersHostEnv,
       getInstances: () => instancesFromStore(store),
-      supported: processObj.platform === "linux",
+      supported: connectedComputersSupported,
       log: glog,
       setTimeoutFn,
       clearTimeoutFn,
@@ -1719,4 +1732,4 @@ function createGatewaySupervisor({
   });
 }
 
-module.exports = { createGatewaySupervisor };
+module.exports = { createGatewaySupervisor, CONNECTED_COMPUTER_PLATFORMS };

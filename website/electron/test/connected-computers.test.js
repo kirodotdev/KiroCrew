@@ -69,3 +69,15 @@ test("the native dialog can approve the full limit and offers no excess server",
   assert.deepEqual(result.mcp, servers.slice(0, MAX_MCP_PROMPTS).map((s) => s.name));
   assert.equal(dialog.shown.filter((s) => s.kind === "message").length, MAX_MCP_PROMPTS + 1);
 });
+
+test("a fenced or older describe keeps the folder-only wording", async () => {
+  const { FENCED_DETAIL } = require(MODULE_PATH);
+  for (const confinement of [{ plan: "macos-seatbelt", fenced: true }, undefined]) {
+    const dialog = fakeDialog({ confirm: 1 });
+    await askNative("Work crew", [], { dialog, window: null }, confinement);
+    const first = dialog.shown[0].opts;
+    assert.equal(first.type, "question");
+    assert.equal(first.defaultId, 0);
+    assert.ok(first.detail.includes(FENCED_DETAIL));
+  }
+});

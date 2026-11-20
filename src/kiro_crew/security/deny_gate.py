@@ -583,12 +583,12 @@ def _windows_ssh_self_hit(
     and that reading with its in-word escapes dropped (:func:`_fold_win_in_word_escapes`), on
     Windows only. A command another program runs (a git ``core.sshCommand`` the dispatcher
     re-enters) is not read so: a POSIX shell runs it and joins its lines."""
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
     pattern = _submodule("denied_rules")._SELF_PROTECTION_FLOOR_BY_ID.get("sandbox-escape-ssh-self")
     if pattern is None or floor_enabled is not None and pattern not in floor_enabled:
         return None
-    windows = platform_compat.IS_WINDOWS
+    windows = _guest_platform.reads_windows()
     lines = _windows_line_ends(raw_text) if windows and "\\\n" in lower else raw_text
     reaches = _submodule("argv_floor")._reaches_self_over_ssh
     for text in dict.fromkeys((lines, _fold_win_in_word_escapes(lines)) if windows else ()):
@@ -715,12 +715,12 @@ def _self_protection_floor_hit(
         (_argv._with_backslash_path_separators(lower), None),
         *((view.lower(), view) for view in escape_views(raw_text)),
     )
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
     # cmd joins a line that ends in ``^`` to the next one and PowerShell one that ends in a blank
     # and a backtick, so on Windows each reading is also judged with those lines joined, after
     # the readings above, unless only a remote workspace's ``sh`` runs it (*posix_shell_only*).
-    if platform_compat.IS_WINDOWS and not posix_shell_only:
+    if _guest_platform.reads_windows() and not posix_shell_only:
         join = _submodule("deny_gate_windows").continued_lines_joined
         readings += tuple(
             (join(text), None if submitted is None else join(submitted))
@@ -793,10 +793,10 @@ def _reading_script_blocks(judge):  # type: ignore[no-untyped-def]
 
     @functools.wraps(judge)
     def run(tool_name: str, *args, **kwargs):  # type: ignore[no-untyped-def]
-        from kiro_crew import platform_compat
+        from kiro_crew.security import guest_platform as _guest_platform
 
         view = tool_name
-        if platform_compat.IS_WINDOWS and not kwargs.get("posix_shell_only"):
+        if _guest_platform.reads_windows() and not kwargs.get("posix_shell_only"):
             view = _submodule("deny_gate_windows").script_block_view(tool_name)
         if view == tool_name:
             return judge(tool_name, *args, **kwargs)
@@ -1479,10 +1479,10 @@ def _deny_pattern_passes(
     # On Windows, unless only a POSIX ``sh`` runs it, each of those is matched once more
     # with its environment reads spelt as POSIX ones (``env_read_view``), after them:
     # ``Get-ChildItem Env: | Select-String AWS_SECRET`` spans a separator too.
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
     _windows = _submodule("deny_gate_windows")
-    windows = platform_compat.IS_WINDOWS and not posix_shell_only
+    windows = _guest_platform.reads_windows() and not posix_shell_only
     wholes = [lower, *_windows._unsuffixed_whole_views(lower)]
     if windows:
         try:

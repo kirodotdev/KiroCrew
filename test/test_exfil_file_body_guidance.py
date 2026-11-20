@@ -14,7 +14,7 @@ from __future__ import annotations
 import pytest
 
 from kiro_crew import deny_guidance as dg
-from kiro_crew import security
+from kiro_crew import platform_compat, security
 from kiro_crew.security import audit_bash_exfiltration as audit
 from kiro_crew.security import diagnostics
 from kiro_crew.security.diagnostics import REFUSAL_DIAGNOSTIC_PREFIX
@@ -51,9 +51,7 @@ class TestGuidanceNamesWhatPasses:
         assert dg.classify_deny(reason) == dg.DENY_CLASS_EXFIL_SHAPE
         # POSIX-pinned: the regex-tier carve-out is off on Windows (cmd.exe reads
         # the line differently), so this allow assertion is for the POSIX shell.
-        from kiro_crew.security import exfil_bash
-
-        monkeypatch.setattr(exfil_bash.platform_compat, "IS_WINDOWS", False)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)
         search = 'grep -rn "' + _CLIENT + ' --data @x" src'
         assert security.is_denied(search) is None
         real = security.is_denied(_CLIENT + " --data @x" + _URL) or ""

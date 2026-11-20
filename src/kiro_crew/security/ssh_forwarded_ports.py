@@ -348,9 +348,9 @@ def _windows_host() -> bool:
     Those shells read ``^``, ``%VAR%``, ``&`` and quotes in ways this bash reader does
     not model, so the reader cannot know the words ssh gets: the list never applies.
     """
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
-    return bool(platform_compat.IS_WINDOWS)
+    return bool(_guest_platform.reads_windows())
 
 
 def _port(text: str) -> int:

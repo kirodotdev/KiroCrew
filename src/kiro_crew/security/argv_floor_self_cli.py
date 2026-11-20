@@ -172,11 +172,11 @@ def _written_chat_lead(source: str, tokens: "list[str]") -> int:
     a written list as long as *tokens* is split at the same places and its words line up
     with them.
     """
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
     # A Windows hook can run the command under cmd.exe or PowerShell, which read quotes, a CR
     # and a backslash-newline differently, so the bash reading below may be the wrong shell.
-    if platform_compat.IS_WINDOWS:
+    if _guest_platform.reads_windows():
         return -1
     n = _shell_normalizer
     # Bash removes a backslash-newline while it lexes, outside single quotes.
