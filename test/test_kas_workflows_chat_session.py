@@ -217,11 +217,15 @@ class _Slot:
 
 
 class _State:
-    def __init__(self, yolo=False):
+    def __init__(self, yolo=False, reaches=True):
         self.yolo = yolo
+        self.reaches = reaches
 
     def is_yolo_active(self):
         return self.yolo
+
+    def yolo_reaches(self, slot):
+        return self.reaches
 
 
 @pytest.mark.parametrize(
@@ -231,6 +235,8 @@ class _State:
         (_State(), _Slot(trust_reads=True), ("trust_reads", "trust_reads")),
         (_State(), _Slot(trust=True, trust_reads=True), ("trust", "trust")),
         (_State(yolo=True), _Slot(), ("trust", "yolo")),
+        # The ``--approval yolo`` grant on a channel-linked chat: it does not reach the step.
+        (_State(yolo=True, reaches=False), _Slot(), ("normal", "")),
     ],
 )
 def test_step_mode_reader_uses_the_chats_own_precedence(state, slot, expected):
