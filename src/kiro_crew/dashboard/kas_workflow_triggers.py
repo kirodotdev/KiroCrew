@@ -1,11 +1,14 @@
 """What the dashboard does for Kiro Workflows without a request.
 
-The router (:mod:`kiro_crew.kas_workflows.router`) moves its ``revision`` on
-every change a surface would render. The dashboard pushes that number to owner
-sockets over ``/api/ws`` as one coalesced ``kas_workflow_revision`` frame, and a
-client re-reads ``GET /api/workflows/kas/state`` when it arrives. The frame
-carries only the integer: the routes stay the one place run data is served
-from, redacted.
+- The router (:mod:`kiro_crew.kas_workflows.router`) moves its ``revision`` on
+  every change a surface would render. The dashboard pushes that number to
+  owner sockets over ``/api/ws`` as one coalesced ``kas_workflow_revision``
+  frame, and a client re-reads ``GET /api/workflows/kas/state`` when it
+  arrives. The frame carries only the integer: the routes stay the one place
+  run data is served from, redacted.
+- A chat's approval mode changing re-decides the step approvals held under its
+  previous mode (:func:`recheck_step_approvals`), from the mode route and the
+  approval card's Trust, Trust-reads and YOLO presses.
 """
 
 from __future__ import annotations
@@ -14,6 +17,8 @@ import asyncio
 import dataclasses
 import logging
 from typing import Any, Callable
+
+from kiro_crew.kas_workflows import chat as kas_chat
 
 logger = logging.getLogger(__name__)
 
@@ -87,6 +92,29 @@ def revision_publisher(
     return publish
 
 
+async def recheck_step_approvals() -> int:
+    """Re-decide held step approvals under their chats' current mode; how many were answered.
+
+    Called after a chat's approval mode changes. The router skips every held
+    approval whose chat's mode did not change, so one call covers every chat.
+    Nothing is decided while ``agent.kas_workflows`` is off: a held step then
+    waits for a person. A gateway holding no approval reads no config. Never
+    raises, so a mode change never fails on it.
+    """
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = getattr(router_mod, "_ROUTER", None)
+    try:
+        if router is None or not router.approvals():
+            return 0
+        if not await asyncio.to_thread(kas_chat.chat_workflows_enabled):
+            return 0
+        return int(await router.recheck_pending())
+    except Exception:  # noqa: BLE001 -- the mode change already took; a held step waits
+        logger.debug("KAS step approval recheck failed", exc_info=True)
+        return 0
+
+
 def install_kas_workflow_triggers(state: Any) -> None:
     """Give the router *state*'s hooks: bell notes, marker rows and the revision push.
 
@@ -109,6 +137,7 @@ __all__ = [
     "KAS_REVISION_FRAME",
     "REVISION_PUSH_WINDOW_SECS",
     "install_kas_workflow_triggers",
+    "recheck_step_approvals",
     "revision_publisher",
     "uninstall_kas_workflow_triggers",
 ]

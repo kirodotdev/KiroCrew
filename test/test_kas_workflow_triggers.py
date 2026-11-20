@@ -1,11 +1,27 @@
-"""The dashboard's Kiro Workflows triggers: the revision push over ``/api/ws``."""
+"""The dashboard's Kiro Workflows triggers.
+
+The revision push over ``/api/ws``, and the re-decision of held step approvals
+when a chat's approval mode changes.
+"""
 
 from __future__ import annotations
 
 import pytest
+from kas_workflow_helpers import ChatProvider, FakeRuntime, make_router
 
 from kiro_crew.dashboard import kas_workflow_triggers as triggers
+from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.kas_workflows import router as router_mod
+from kiro_crew.kas_workflows import wire
+from kiro_crew.testing.wait import async_wait_until
+
+
+@pytest.fixture(autouse=True)
+def _tmp_path_is_a_recent_project(_floor_monkeypatch, tmp_path):
+    """tmp_path is the run's project; listing it as recent keeps the real confinement."""
+    _floor_monkeypatch.setattr(
+        "kiro_crew.kas_workflows.project_root.recent_project_dirs", lambda: [str(tmp_path)]
+    )
 
 
 class _Owners:
@@ -110,3 +126,108 @@ def test_install_adds_the_push_to_the_dashboard_hooks_and_uninstall_removes_them
 
     triggers.uninstall_kas_workflow_triggers()
     assert router_mod._HOOKS is None
+
+
+# ── A chat's mode change re-decides its held step approvals ──
+
+
+async def _no_refusal(_cmd: str):
+    return None
+
+
+async def _held_step(tmp_path, mode: list[str]):
+    """A router holding one step approval of chat-1's run, asked under *mode*."""
+    chat_rt = FakeRuntime()
+    chat_rt.answers[wire.METHOD_NEW] = {
+        "workflowId": "w1",
+        "initialState": {
+            "status": "running",
+            "workflowName": "investigate",
+            "parentSessionId": "acp-parent",
+        },
+    }
+    router = make_router(name_grant=_no_refusal, audit=lambda **_f: None)
+    sink = router.sink_for(chat_rt)
+    launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://investigate", {})
+    await router.start_in_session(chat_rt, "acp-parent", launch)
+    sink.on_notification(
+        wire.NOTIFY_RUN_START,
+        {"workflowId": "w1", "nodeTree": [{"type": "step", "id": "a", "label": "Plan"}]},
+    )
+    sink.on_notification(
+        wire.NOTIFY_NODE_START,
+        {"workflowId": "w1", "nodeId": "a", "type": "step", "sessionId": "step-1"},
+    )
+    router.note_chat_session("chat-1", ChatProvider(chat_rt), lambda: (mode[0], mode[0]))
+    sink.on_step_request(
+        12,
+        "step-1",
+        "session/request_permission",
+        {
+            "sessionId": "step-1",
+            "toolCall": {"title": "Run it", "rawInput": {"command": "npm test"}},
+            "options": [
+                {"optionId": "yes", "kind": "allow_once", "name": "Allow"},
+                {"optionId": "no", "kind": "reject_once", "name": "Reject"},
+            ],
+        },
+    )
+    await async_wait_until(lambda: router.approvals())
+    return router, chat_rt
+
+
+@pytest.mark.asyncio
+async def test_recheck_with_no_router_reads_no_config(monkeypatch):
+    monkeypatch.setattr(router_mod, "_ROUTER", None)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: pytest.fail("read config"))
+
+    assert await triggers.recheck_step_approvals() == 0
+
+
+@pytest.mark.asyncio
+async def test_recheck_with_nothing_held_reads_no_config(monkeypatch):
+    monkeypatch.setattr(router_mod, "_ROUTER", make_router())
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: pytest.fail("read config"))
+
+    assert await triggers.recheck_step_approvals() == 0
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_off_a_held_step_keeps_waiting(tmp_path, monkeypatch):
+    mode = ["normal"]
+    router, chat_rt = await _held_step(tmp_path, mode)
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: False)
+    mode[0] = "trust"
+
+    assert await triggers.recheck_step_approvals() == 0
+    assert len(router.approvals()) == 1
+    assert chat_rt.responses == []
+
+
+@pytest.mark.asyncio
+async def test_a_chat_switched_to_trust_releases_its_held_step(tmp_path, monkeypatch):
+    mode = ["normal"]
+    router, chat_rt = await _held_step(tmp_path, mode)
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
+    mode[0] = "trust"
+
+    assert await triggers.recheck_step_approvals() == 1
+    assert router.approvals() == []
+    assert chat_rt.responses == [(12, {"outcome": {"outcome": "selected", "optionId": "yes"}})]
+
+
+@pytest.mark.asyncio
+async def test_a_failing_recheck_answers_zero(monkeypatch):
+    class _Broken:
+        def approvals(self):
+            return [{"key": "k"}]
+
+        async def recheck_pending(self):
+            raise RuntimeError("runtime gone")
+
+    monkeypatch.setattr(router_mod, "_ROUTER", _Broken())
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
+
+    assert await triggers.recheck_step_approvals() == 0

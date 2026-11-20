@@ -506,9 +506,12 @@ chat's turns to it.
   reads the routes again on the frame (`dashboard/kas_workflow_triggers.py`,
   [learn-cron-dashboard.md](learn-cron-dashboard.md)).
   Each read of the state or of a project's runs also sends a reconnect turn to every
-  chat `due_reconnects` names, and each read of the state re-decides the held
-  approvals (`recheck_pending`). `POST .../slots/{slot}/reconnect` sends a chat its
+  chat `due_reconnects` names. `POST .../slots/{slot}/reconnect` sends a chat its
   reconnect turn at once and resets its automatic tries.
+- A chat's approval-mode change (`POST /api/chat/mode`, and the approval card's
+  Trust, Trust reads and YOLO presses) re-decides the held step approvals under the
+  new mode (`recheck_pending`, through `kas_workflow_triggers.recheck_step_approvals`)
+  before the route answers.
 - At startup the dashboard starts `start_kas_boot_recovery` once per process.
   `recover_runs_on_boot` reads the gate, waits `OWNER_ABANDON_SECS` plus
   `BOOT_RECOVERY_SLACK_SECS`, reads the gate again, and calls `recover_on_boot` with

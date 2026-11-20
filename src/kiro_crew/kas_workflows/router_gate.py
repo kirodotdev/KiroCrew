@@ -350,9 +350,9 @@ async def recheck_pending(self: KasWorkflowRouter) -> int:
 
     A step that asked while its chat was in Normal waits for a person. If
     the person then switches the chat to Trust, that held step must follow
-    the switch like every later step does, not keep waiting. Called from the
-    dashboard's state poll, so a mode change lands within one poll. Returns
-    how many were answered here.
+    the switch like every later step does, not keep waiting. Called when a
+    chat's approval mode changes (the dashboard's mode route and approval
+    card), so the change lands at once. Returns how many were answered here.
     """
     answered = 0
     for stale in [k for k in self._decided_under if k not in self._pending]:

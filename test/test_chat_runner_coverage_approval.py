@@ -1151,6 +1151,25 @@ class TestRunChatAutoApproveRungs:
 
 class TestRunChatApprovalWindow:
     @pytest.mark.asyncio
+    async def test_a_trust_reads_press_rechecks_held_step_approvals(self, tmp_path):
+        """The card's Trust-reads press changes the chat's mode, so held Kiro
+        Workflows steps are re-decided under it once."""
+        state, client = _runner_state(tmp_path)
+        slot = _slot()
+        _set_stream(client, [_permission(), _complete()])
+        state.push_slots_update.side_effect = lambda: _answer_card(slot, "approved_trust_reads")
+
+        with patch(
+            "kiro_crew.dashboard.kas_workflow_triggers.recheck_step_approvals",
+            new=AsyncMock(return_value=0),
+        ) as recheck:
+            await _drive(state, slot)
+
+        assert slot._trust_reads is True
+        recheck.assert_awaited_once_with()
+        client.approve_tool.assert_awaited_once_with("req-cov-1")
+
+    @pytest.mark.asyncio
     async def test_non_shell_card_separates_display_from_collision_free_trust_key(self, tmp_path):
         state, client = _runner_state(tmp_path)
         slot = _slot()

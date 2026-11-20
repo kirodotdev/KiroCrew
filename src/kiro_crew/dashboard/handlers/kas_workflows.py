@@ -616,10 +616,11 @@ async def api_kas_runs(request: web.Request) -> web.Response:
 
 
 async def api_kas_state(request: web.Request) -> web.Response:
-    """GET /api/workflows/kas/state — cheap poll: revision, known runs, approvals.
+    """GET /api/workflows/kas/state — revision, known runs, approvals, questions.
 
-    Reads only what the router already holds and starts no process; it may send
-    a reconnect turn to the chat of a run whose process died (see
+    Reads only what the router already holds and starts no process; it decides
+    no held approval (a chat's mode change does, ``kas_workflow_triggers``). It
+    may send a reconnect turn to the chat of a run whose process died (see
     :func:`_auto_reconnect`).
     """
     refusal = await _refusal(request, "workflow.kas.state")
@@ -629,11 +630,6 @@ async def api_kas_state(request: web.Request) -> web.Response:
 
     router = get_router()
     await _auto_reconnect(request, router)
-    try:
-        # A chat switched to Trust after a step asked: the held step follows it.
-        await router.recheck_pending()
-    except Exception:  # noqa: BLE001 -- the poll still answers
-        logger.debug("KAS approval recheck failed", exc_info=True)
     return web.json_response(
         _redact_obj(
             {
@@ -641,7 +637,7 @@ async def api_kas_state(request: web.Request) -> web.Response:
                 "runs": router.rows(),
                 "approvals": router.approvals(),
                 "questions": router.questions(),
-                # The recipe list's own poll key: bumped on every KAS
+                # The recipe list's own change key: bumped on every KAS
                 # ``recipes_changed`` push, so a client invalidates its cached
                 # recipe list the moment the set on disk changes (gap 16).
                 "recipesRevision": router.recipes_revision,

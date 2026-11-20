@@ -804,6 +804,11 @@ async def apply_approval_mode(
         policy = "auto" if trust_reaches_subagents(slot) or yolo else ""
         state.sessions.set_approval_policy(effective_session_key(slot), policy)
 
+    # A Kiro Workflows step that asked under a chat's previous mode follows the
+    # new one, as its next step would.
+    from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals
+
+    await recheck_step_approvals()
     state.push_slots_update()
     return web.json_response({"ok": True, "mode": mode})
 
@@ -1651,6 +1656,12 @@ async def api_chat_slot_approve(request: web.Request) -> web.Response:
     if resolution is not None and resolution.decision is not None:
         shared_decisions.broadcast_decision(state, resolution.decision)
     state.push_slots_update()
+    if original_action in ("trust", "yolo"):
+        # A Kiro Workflows step that asked under this chat's previous mode
+        # follows the new one, as its next step would.
+        from kiro_crew.dashboard.kas_workflow_triggers import recheck_step_approvals
+
+        await recheck_step_approvals()
     # SEL audit (best-effort — must not block the UI-unblocking path above)
     try:
         sel().log_api_access(

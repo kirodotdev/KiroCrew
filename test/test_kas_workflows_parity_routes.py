@@ -8,6 +8,7 @@ dashboard calls and reads the KAS verb the fake process received.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 from aiohttp import web
@@ -54,6 +55,14 @@ def _app() -> web.Application:
     app["state"] = SimpleNamespace(get_slot=lambda _k: None)
     server._register_mcp_routes(app)
     return app
+
+
+async def test_the_state_route_decides_nothing(kas):
+    kas.router.recheck_pending = AsyncMock(side_effect=AssertionError("decided on a read"))
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.get("/api/workflows/kas/state")
+        assert resp.status == 200, await resp.text()
+    kas.router.recheck_pending.assert_not_awaited()
 
 
 async def test_grant_route_calls_resume_with_extend_repeat(kas):
