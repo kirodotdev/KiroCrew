@@ -32,6 +32,7 @@ from kiro_crew.config.loader import APPROVAL_TURN_MARGIN_SECS
 from kiro_crew.dashboard import turn_dispatch as td
 from kiro_crew.kas_workflows import asks
 from kiro_crew.kas_workflows import chat as kas_chat
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 # ── fixtures ────────────────────────────────────────────────────────────────
 
@@ -315,10 +316,12 @@ class _Router:
         return self._rows
 
 
-def _row(status: str, created: str, slot: str = "src", wid: str = "wf_1") -> dict:
+def _row(
+    status: str, created: str, slot: str = "src", wid: str = "wf_1", name: str = "build"
+) -> dict:
     return {
         "workflowId": wid,
-        "name": "build",
+        "name": name,
         "status": status,
         "createdAt": created,
         "slotKey": slot,
@@ -398,6 +401,27 @@ class TestTheRewindRoute:
         # Nothing changed: the history and the conversation are as they were.
         assert [m["content"] for m in slot.messages] == ["first", "a1", "second", "a2"]
         state.sessions.discard_conversation.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_rewind_redacts_the_run_name(self, tmp_path, router) -> None:
+        # Given: a live run whose name carries a GitHub token
+        token = github_classic()
+        router([_row("paused", "2026-05-21T16:00:02.500Z", name=f"deploy {token}")])
+        state = _make_state(tmp_path)
+        _populate(state)
+        state.sessions._session_map.get = MagicMock(return_value="")
+        # When: the person rewinds past the run's launch
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/src/rewind", json={"at_message_index": 2, "content": "edited"}
+            )
+            assert resp.status == 409
+            raw = await resp.text()
+            body = await resp.json()
+        # Then: the refusal names the run with the token masked
+        assert body["runs"][0]["workflowId"] == "wf_1"
+        assert body["runs"][0]["name"].startswith("deploy ")
+        assert token not in raw
 
     @pytest.mark.asyncio
     async def test_an_earlier_message_than_the_run_is_still_refused(self, tmp_path, router) -> None:
@@ -482,6 +506,37 @@ class TestTheGuardHasNoOpenDoor:
         assert body["runs"] == [{"workflowId": "wf_1", "name": "build"}]
         assert [m["content"] for m in slot.messages] == ["first", "a1", "second", "a2"]
         state.sessions.discard_conversation.assert_not_awaited()
+
+    @pytest.mark.asyncio
+    async def test_a_refused_edit_resend_redacts_the_run_name(
+        self, tmp_path, router, monkeypatch
+    ) -> None:
+        from kiro_crew.dashboard.chat_regenerate import api_chat_slot_edit_resend
+
+        # Given: a live run whose name carries a GitHub token
+        monkeypatch.setattr(
+            "kiro_crew.dashboard.chat_regenerate._run_chat", AsyncMock(return_value=None)
+        )
+        token = github_classic()
+        router([_row("running", "2026-05-21T16:00:02.500Z", name=f"deploy {token}")])
+        state = _make_state(tmp_path)
+        state.sessions.discard_conversation = AsyncMock(return_value=True)
+        state.sessions.aflush = AsyncMock()
+        state.sessions._session_map.get = MagicMock(return_value="")
+        _populate(state)
+        app = web.Application()
+        app["state"] = state
+        app.router.add_post("/api/chat/slots/{slot}/edit-resend", api_chat_slot_edit_resend)
+        # When: the person edits and resends a message from before the run
+        async with TestClient(TestServer(app)) as client:
+            resp = await client.post(
+                "/api/chat/slots/src/edit-resend",
+                json={"ts": "2026-05-21T16:00:02Z", "content": "edited"},
+            )
+            assert resp.status == 409
+            raw = await resp.text()
+        # Then: the token appears nowhere in the refusal
+        assert token not in raw
 
     @pytest.mark.asyncio
     async def test_rewind_refuses_when_the_router_is_unreadable(
