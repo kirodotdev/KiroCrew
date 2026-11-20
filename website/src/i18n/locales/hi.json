@@ -8415,6 +8415,30 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "इस चैट की पिन की गई स्मृति लोड नहीं की जा सकी।"
+    },
+    "canvasSurface": {
+      "conductor": "कंडक्टर",
+      "conductor_close": "बंद करें",
+      "conductor_open_full": "बातचीत खोलें",
+      "conductor_placeholder": "सरफ़ेस कंडक्टर से पूछें…",
+      "conductor_send": "भेजें",
+      "conductor_send_failed": "संदेश नहीं भेजा जा सका",
+      "conductor_working": "काम हो रहा है…",
+      "error_title": "सरफ़ेस अपडेट नहीं हो सका",
+      "open_thread": "थ्रेड खोलें",
+      "protect": "एजेंटों से बचाएँ",
+      "protected_hint": "एजेंट इस सेक्शन को नहीं बदल सकते",
+      "state_blocked": "रुका हुआ",
+      "state_done": "पूरा हुआ",
+      "state_failed": "विफल",
+      "state_running": "चल रहा है",
+      "state_waiting": "प्रतीक्षा में",
+      "thread": "थ्रेड",
+      "thread_title": "थ्रेड · {{section}}",
+      "tool_conductor": "सरफ़ेस कंडक्टर",
+      "tool_thread": "थ्रेड",
+      "unprotect": "एजेंटों को बदलने दें",
+      "untitled_section": "बिना नाम का सेक्शन"
     }
   },
   "hooks": {

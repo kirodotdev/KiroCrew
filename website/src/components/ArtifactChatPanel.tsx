@@ -43,17 +43,21 @@ import { i18nT } from '../i18n/t'
  *   the user never wrote in it (the page then discards it).
  */
 export function ArtifactChatPanel({
+  title,
   slotKey,
   creating,
   onNewChat,
   onOpenFull,
   onClose,
 }: {
+  /** The header's label; unset, the companion chat's. */
+  title?: string
   /** Bound session's slot key, or null when no active bound session exists. */
   slotKey: string | null
   /** True while a bound session create is in flight. */
   creating: boolean
-  onNewChat: () => void
+  /** Unset hides New chat: a conversation that belongs to something else is not replaced from here. */
+  onNewChat?: () => void
   onOpenFull: () => void
   onClose: () => void
 }) {
@@ -80,9 +84,9 @@ export function ArtifactChatPanel({
       <div className="flex items-center gap-1 px-2 py-1.5 border-b border-border shrink-0">
         <Sparkles size={13} className="text-accent shrink-0" />
         <span className="text-[12px] font-medium text-text flex-1 truncate">
-          {i18nT('components.artifactChatPanel.agent_chat')}
+          {title ?? i18nT('components.artifactChatPanel.agent_chat')}
         </span>
-        {slotKey && (
+        {slotKey && onNewChat && (
           <button
             type="button"
             onClick={onNewChat}

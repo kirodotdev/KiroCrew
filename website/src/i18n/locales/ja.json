@@ -8254,6 +8254,30 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "このチャットのピン留めメモリを読み込めませんでした。"
+    },
+    "canvasSurface": {
+      "conductor": "コンダクター",
+      "conductor_close": "閉じる",
+      "conductor_open_full": "会話を開く",
+      "conductor_placeholder": "サーフェスのコンダクターに質問…",
+      "conductor_send": "送信",
+      "conductor_send_failed": "メッセージを送信できませんでした",
+      "conductor_working": "作業中…",
+      "error_title": "サーフェスを更新できませんでした",
+      "open_thread": "スレッドを開く",
+      "protect": "エージェントから保護",
+      "protected_hint": "エージェントはこのセクションを変更できません",
+      "state_blocked": "ブロック中",
+      "state_done": "完了",
+      "state_failed": "失敗",
+      "state_running": "実行中",
+      "state_waiting": "待機中",
+      "thread": "スレッド",
+      "thread_title": "スレッド · {{section}}",
+      "tool_conductor": "サーフェスのコンダクター",
+      "tool_thread": "スレッド",
+      "unprotect": "エージェントの編集を許可",
+      "untitled_section": "無題のセクション"
     }
   },
   "hooks": {

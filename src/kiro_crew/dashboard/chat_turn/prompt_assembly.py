@@ -1084,6 +1084,22 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             session_dashboard = await root_session_dashboard_block(slot) or None
         except Exception:
             logger.debug("session dashboard block failed", exc_info=True)
+        # A surface's [SURFACE] block: this conversation's role on the surface, the
+        # brief for its target's type and the live turn block. Only for a slot whose
+        # tag the surface unit confirms; gateway-generated, so it rides in the prefix
+        # context. A failure leaves the turn without it rather than failing the turn.
+        if getattr(slot, "_surface_tag", None):
+            try:
+                from kiro_crew.surfaces.turn_context import surface_turn_context
+
+                _surface_block = await asyncio.to_thread(
+                    surface_turn_context, slot.key, slot._surface_tag
+                )
+                if _surface_block:
+                    _request_prefix_context += _surface_block
+                    turn._request_prefix_context = _request_prefix_context
+            except Exception:
+                logger.debug("surface block failed", exc_info=True)
         _color_theme = getattr(slot, "color_theme", "")
         # Governance gate: installed-pack persona injection
         # is a governable capability. A policy can force-disable it wholesale

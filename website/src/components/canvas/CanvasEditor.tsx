@@ -29,7 +29,7 @@ import {
   type EmphasisStyle, emphasisChord, isPlaceholder,
 } from './canvasModel'
 import { gapPath, guidesFor, inView, snapDelta, type Guides } from './canvasGuides'
-import CanvasContextMenu, { type MenuAction } from './CanvasContextMenu'
+import CanvasContextMenu, { type ExtraMenuItem, type MenuAction } from './CanvasContextMenu'
 import { newShapeStyle, sharedGroup, sharedStyle, withDefault, type StyleGroup } from './canvasDefaults'
 import {
   ACTIVE_STICKER, FLOAT_SHADOW, NOTE_DROP, TAPE, TAPE_SHADOW, noteClip, noteFold, LABEL_ORIGIN, SECTION_RIM, STICKER_DROP, STICKER_EDGE, TAG_SHADOW, solidBorder, stickerShadow,
@@ -53,7 +53,7 @@ import {
 } from './connectorGeometry'
 import { attach, collapsed, detach, endBox, freePoints, isFree, routeBetween, sameLine, shifted, touches, type End } from './connectorEnds'
 
-type Tool = 'select' | 'hand' | 'connector' | ShapeKind
+type Tool = 'select' | 'hand' | 'connector' | ShapeKind | `host:${string}`
 
 type Box = { x: number; y: number; w: number; h: number }
 
@@ -237,12 +237,39 @@ export interface CanvasEditorProps {
    * counts as coming from this canvas.
    */
   documentId?: string
+  /**
+   * Drawn above the shapes, told where each shape is on screen, so it pans and
+   * zooms with the canvas. Its layer takes no pointer events; a child that should
+   * be clickable turns them back on.
+   */
+  overlay?: (view: OverlayView) => ReactNode
+  /** More right-click items after the canvas's own, for where the menu opened and the shapes it acts on. */
+  extraMenuItems?: (at: Pt, ids: string[]) => ExtraMenuItem[]
+  /** The host's own dock tools, after the canvas's. */
+  hostTools?: HostTool[]
+  /** Drawn just above the dock, for a host tool that opens something there. */
+  aboveDock?: ReactNode
 }
 
 /** *b* with line *id*'s label set to *label*. */
 const withLabel = (b: Canvas, id: string, label: string | undefined): Canvas => ({ ...b, connectors: b.connectors.map(k => (k.id === id ? { ...k, label } : k)) })
 
-export default function CanvasEditor({ canvas: stored, onChange: save, readOnly = false, epoch = 0, imageSrc, uploadImage, documentId }: CanvasEditorProps) {
+/**
+ * A dock tool the host owns. A `place` tool is picked like any other and hands the
+ * next click on the canvas to `onPlace`, then the dock goes back to Select; a
+ * `toggle` tool only calls `onToggle`, and `active` says whether it is on.
+ */
+export type HostTool =
+  | { id: string; icon: ReactNode; label: string; key?: string; mode: 'place'; onPlace: (at: Pt) => void }
+  | { id: string; icon: ReactNode; label: string; key?: string; mode: 'toggle'; active: boolean; onToggle: () => void }
+
+/** A shape's box in the canvas's own px. */
+export interface ScreenBox { x: number; y: number; w: number; h: number }
+
+/** Where things on the canvas are on screen, in the canvas's own px. */
+export interface OverlayView { place: (s: Shape) => ScreenBox; point: (p: Pt) => Pt }
+
+export default function CanvasEditor({ canvas: stored, onChange: save, readOnly = false, epoch = 0, imageSrc, uploadImage, documentId, overlay, extraMenuItems, hostTools = [], aboveDock }: CanvasEditorProps) {
   const { t } = useTranslation()
   const root = useRef<HTMLDivElement>(null)
   // Only the copy/cut event belonging to a keyboard selection may replace the system clipboard.
@@ -843,12 +870,18 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       return
     }
 
+    if (tool.startsWith('host:')) {
+      const host = hostTools.find(h => `host:${h.id}` === tool)
+      setTool('select')
+      if (host?.mode === 'place') host.onPlace(world)
+      return
+    }
     if (tool !== 'select' && tool !== 'connector') {
       // The press creates a shape and focuses its text editor. Left to its
       // default, the same press then moves focus to the canvas, which ends the
       // edit at once (and an empty text box or sticky is deleted when its edit ends).
       e.preventDefault()
-      setDrag({ kind: 'create', shape: tool, start: world, snapshot: doc, id: null })
+      setDrag({ kind: 'create', shape: tool as ShapeKind, start: world, snapshot: doc, id: null })
       return
     }
     const hit = shapeAt(doc.shapes, world, { zoom: view.zoom })
@@ -1181,7 +1214,10 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
     }
     if (!mod && !e.altKey) {
       const next = TOOL_BY_KEY.get(e.key.toLowerCase())
+      const host = hostTools.find(h => h.key?.toLowerCase() === e.key.toLowerCase())
       if (next) setTool(next)
+      else if (host?.mode === 'place') setTool(`host:${host.id}`)
+      else if (host?.mode === 'toggle') host.onToggle()
     }
   }
 
@@ -1497,12 +1533,19 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
         </div>
       )}
 
+      {overlay && (
+        <div className="pointer-events-none absolute inset-0" style={{ zIndex: 6 }} data-testid="canvas-overlay">
+          {overlay({ place: screenBox, point: toScreen })}
+        </div>
+      )}
+
       {menu && (() => {
         const menuDefaults = defaultActions(canvas.shapes.filter(s => menu.ids.includes(s.id) && !s.locked))
         return (
         <CanvasContextMenu x={menu.x} y={menu.y} bounds={{ w: root.current?.clientWidth ?? 9999, h: root.current?.clientHeight ?? 9999 }}
           hasSelection={menu.ids.length > 0} canEdit={menu.ids.some(id => !canvas.shapes.find(s => s.id === id)?.locked)} canPaste={!!pasteable()} anyLocked={canvas.shapes.some(s => s.locked)}
           canSetDefault={!!menuDefaults?.canSet} canResetDefault={!!menuDefaults?.canReset}
+          extra={extraMenuItems?.(menu.at, menu.ids)}
           onAction={a => {
             const copied = runAction(a, menu.ids, menu.at)
             // Guard immediately, including while an async clipboard write is pending.
@@ -1538,6 +1581,18 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
                 onChange={e => images.onPicked(e.target.files)} />
             </>
           )}
+          {hostTools.length > 0 && <span aria-hidden className="mx-1 h-6 w-px shrink-0 bg-border" />}
+          {hostTools.map(h => (
+            <DockTool key={h.id} tool={`host:${h.id}`} icon={h.icon} label={h.label} shortcut={h.key ?? ''}
+              active={h.mode === 'toggle' ? h.active : tool === `host:${h.id}`}
+              onPick={() => { if (h.mode === 'toggle') h.onToggle(); else { setTool(`host:${h.id}`); root.current?.focus() } }} />
+          ))}
+        </div>
+      )}
+      {!readOnly && aboveDock && (
+        <div data-canvas-ui data-testid="canvas-above-dock" className="absolute bottom-[68px] left-1/2 w-[min(560px,calc(100%-1.5rem))] -translate-x-1/2 md:bottom-[84px]"
+          style={{ zIndex: 9 }} onPointerDown={e => e.stopPropagation()}>
+          {aboveDock}
         </div>
       )}
 

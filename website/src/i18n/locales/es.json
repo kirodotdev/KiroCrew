@@ -8576,6 +8576,30 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "No se pudo cargar la memoria fijada de este chat."
+    },
+    "canvasSurface": {
+      "conductor": "Director",
+      "conductor_close": "Cerrar",
+      "conductor_open_full": "Abrir la conversación",
+      "conductor_placeholder": "Pregunta al director de la superficie…",
+      "conductor_send": "Enviar",
+      "conductor_send_failed": "No se pudo enviar el mensaje",
+      "conductor_working": "Trabajando…",
+      "error_title": "No se pudo actualizar la superficie",
+      "open_thread": "Abrir hilo",
+      "protect": "Proteger de los agentes",
+      "protected_hint": "Los agentes no pueden cambiar esta sección",
+      "state_blocked": "Bloqueado",
+      "state_done": "Hecho",
+      "state_failed": "Fallido",
+      "state_running": "En curso",
+      "state_waiting": "En espera",
+      "thread": "Hilo",
+      "thread_title": "Hilo · {{section}}",
+      "tool_conductor": "Director de la superficie",
+      "tool_thread": "Hilo",
+      "unprotect": "Permitir que los agentes editen",
+      "untitled_section": "Sección sin título"
     }
   },
   "hooks": {

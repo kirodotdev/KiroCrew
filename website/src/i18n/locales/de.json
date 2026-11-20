@@ -8415,6 +8415,30 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Das angeheftete Gedächtnis dieses Chats konnte nicht geladen werden."
+    },
+    "canvasSurface": {
+      "conductor": "Dirigent",
+      "conductor_close": "Schließen",
+      "conductor_open_full": "Unterhaltung öffnen",
+      "conductor_placeholder": "Frag den Dirigenten der Arbeitsfläche…",
+      "conductor_send": "Senden",
+      "conductor_send_failed": "Die Nachricht konnte nicht gesendet werden",
+      "conductor_working": "Wird bearbeitet…",
+      "error_title": "Die Arbeitsfläche konnte nicht aktualisiert werden",
+      "open_thread": "Thread öffnen",
+      "protect": "Vor Agenten schützen",
+      "protected_hint": "Agenten können diesen Abschnitt nicht ändern",
+      "state_blocked": "Blockiert",
+      "state_done": "Erledigt",
+      "state_failed": "Fehlgeschlagen",
+      "state_running": "Läuft",
+      "state_waiting": "Wartet",
+      "thread": "Thread",
+      "thread_title": "Thread · {{section}}",
+      "tool_conductor": "Dirigent der Arbeitsfläche",
+      "tool_thread": "Thread",
+      "unprotect": "Agenten bearbeiten lassen",
+      "untitled_section": "Abschnitt ohne Titel"
     }
   },
   "hooks": {

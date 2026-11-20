@@ -3790,6 +3790,30 @@
       "zoom_in": "Zoom in",
       "zoom_out": "Zoom out",
       "zoom_percent": "{{percent}}%"
+    },
+    "canvasSurface": {
+      "conductor": "Conductor",
+      "conductor_close": "Close",
+      "conductor_open_full": "Open the conversation",
+      "conductor_placeholder": "Ask the surface conductor…",
+      "conductor_send": "Send",
+      "conductor_send_failed": "The message could not be sent",
+      "conductor_working": "Working…",
+      "error_title": "The surface could not be updated",
+      "open_thread": "Open thread",
+      "protect": "Protect from agents",
+      "protected_hint": "Agents cannot change this section",
+      "state_blocked": "Blocked",
+      "state_done": "Done",
+      "state_failed": "Failed",
+      "state_running": "Running",
+      "state_waiting": "Waiting",
+      "thread": "Thread",
+      "thread_title": "Thread · {{section}}",
+      "tool_conductor": "Surface conductor",
+      "tool_thread": "Thread",
+      "unprotect": "Let agents edit",
+      "untitled_section": "Untitled section"
     }
   },
   "connectedComputers": {

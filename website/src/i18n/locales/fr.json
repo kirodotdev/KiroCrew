@@ -8576,6 +8576,30 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "Impossible de charger la mémoire épinglée de ce chat."
+    },
+    "canvasSurface": {
+      "conductor": "Chef d'orchestre",
+      "conductor_close": "Fermer",
+      "conductor_open_full": "Ouvrir la conversation",
+      "conductor_placeholder": "Demandez au chef d'orchestre de la surface…",
+      "conductor_send": "Envoyer",
+      "conductor_send_failed": "Le message n'a pas pu être envoyé",
+      "conductor_working": "En cours…",
+      "error_title": "Impossible de mettre à jour la surface de travail",
+      "open_thread": "Ouvrir le fil",
+      "protect": "Protéger des agents",
+      "protected_hint": "Les agents ne peuvent pas modifier cette section",
+      "state_blocked": "Bloqué",
+      "state_done": "Terminé",
+      "state_failed": "Échec",
+      "state_running": "En cours",
+      "state_waiting": "En attente",
+      "thread": "Fil",
+      "thread_title": "Fil · {{section}}",
+      "tool_conductor": "Chef d'orchestre de la surface",
+      "tool_thread": "Fil",
+      "unprotect": "Laisser les agents modifier",
+      "untitled_section": "Section sans titre"
     }
   },
   "hooks": {

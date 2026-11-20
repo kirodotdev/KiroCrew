@@ -6,7 +6,8 @@
  * The pill holds two groups: Back and the title (click to rename) with the save state,
  * then the version, the agent chat and a menu. The menu holds Star, Comments, Tags,
  * Activity, Snapshot, Copy, Send to a session and Download; on a past version it leads
- * with Revert instead of Star and Tags. The page's failure notices and the generic page's
+ * with Revert instead of Star and Tags. The board's surface conductor and its threads
+ * (the dock's Kiro and Thread tools) open their conversations in the same right column. The page's failure notices and the generic page's
  * publication status float under the pill. Tags open in a popover under the pill; comments,
  * activity and the agent chat each open as the one full-height column on the right.
  *
@@ -91,13 +92,13 @@ interface Props {
 /** The column on the right, when one is open. The chat is the generic page's `panel`;
  *  comments and activity are this page's own, so the generic page's auto-reveal of the
  *  comments panel (written for a document beside it) never takes width from the board. */
-type Column = 'chat' | 'comments' | 'activity' | 'publish'
+type Column = 'chat' | 'comments' | 'activity' | 'publish' | 'surface'
 type OwnColumn = Exclude<Column, 'chat'>
 
 const COLUMN_HEAD = 'flex shrink-0 items-center gap-1 border-b border-border px-2 py-1.5'
 
 /** Each column's width: the agent chat panel's own 480px, and this page's 340px columns. */
-const COLUMN_PX: Record<Column, number> = { chat: 480, comments: 340, activity: 340, publish: 340 }
+const COLUMN_PX: Record<Column, number> = { chat: 480, comments: 340, activity: 340, publish: 340, surface: 480 }
 /** The board keeps at least this width beside an open column: the pill, with a few words of
  *  its title, left of the zoom control's corner. */
 const BOARD_MIN_PX = 400
@@ -145,6 +146,18 @@ export default function ArtifactDetailPageCanvas({
   const [boardFailed, setBoardFailed] = useState(false)
   // Opening the chat (from the pill or anywhere else) replaces this page's own column.
   useEffect(() => { if (panel === 'chat') setOwn(null) }, [panel])
+  // The board's surface conversation (its conductor or a thread), rendered by the board
+  // into this slot: the board asks for the column, and closes its conversation when the
+  // column goes to something else.
+  const [surfaceSlot, setSurfaceSlot] = useState<HTMLDivElement | null>(null)
+  const onSurfaceSide = useCallback((open: boolean) => {
+    if (open) {
+      if (panel === 'chat') { sidebarUserToggledRef.current = true; setPanel('none') }
+      setOwn('surface')
+    } else {
+      setOwn(cur => (cur === 'surface' ? null : cur))
+    }
+  }, [panel, setPanel, sidebarUserToggledRef])
   const column: Column | null = chatOpen ? 'chat' : own
   /** Toggles comments, activity or publish, closing the chat if it holds the column. */
   const toggleOwn = (next: OwnColumn) => {
@@ -425,6 +438,9 @@ export default function ArtifactDetailPageCanvas({
           onStatus={setStatus}
           noticeSlot={boardNotices}
           keepOnFailure={<ReportBoardFailure onFailed={setBoardFailed} />}
+          sideSlot={surfaceSlot}
+          sideOpen={column === 'surface'}
+          onSideOpen={onSurfaceSide}
         />
       </div>
       {/* One full-height column on the right: the chat, comments or activity. The board shrinks
@@ -526,6 +542,9 @@ export default function ArtifactDetailPageCanvas({
                 <ActivityTimeline events={eventsQuery.data?.events ?? []} navigateToSlot={(slotKey) => sendNav({ path: '/chat', slotKey })} />
               </div>
             </aside>
+          )}
+          {column === 'surface' && (
+            <div ref={setSurfaceSlot} className={`flex min-h-0 flex-1 flex-col ${narrowColumnOpen ? '' : 'w-[480px]'}`} data-testid="canvas-page-surface" />
           )}
           {column === 'publish' && (
             <div className={`min-h-0 flex-1 overflow-y-auto p-3 ${narrowColumnOpen ? '' : 'w-[340px]'}`} data-testid="canvas-page-publish">

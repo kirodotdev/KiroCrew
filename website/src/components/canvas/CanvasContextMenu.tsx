@@ -17,6 +17,9 @@ export type MenuAction =
 
 interface Item { action: MenuAction; label: string; keys?: string; needsSelection?: boolean }
 
+/** An item a host adds after the canvas's own, already bound to where the menu opened. */
+export interface ExtraMenuItem { id: string; label: string; disabled?: boolean; onSelect: () => void }
+
 const isMac = typeof navigator !== 'undefined' && /Mac|iPhone|iPad/.test(navigator.platform)
 
 interface Props {
@@ -36,9 +39,11 @@ interface Props {
   canResetDefault: boolean
   onAction: (a: MenuAction) => void
   onClose: () => void
+  /** The host's own items, drawn as a last group. */
+  extra?: ExtraMenuItem[]
 }
 
-export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit, canPaste, anyLocked, canSetDefault, canResetDefault, onAction, onClose }: Props) {
+export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit, canPaste, anyLocked, canSetDefault, canResetDefault, onAction, onClose, extra = [] }: Props) {
   const { t } = useTranslation()
   const ref = useRef<HTMLDivElement>(null)
   const [pos, setPos] = useState({ x, y })
@@ -126,6 +131,16 @@ export default function CanvasContextMenu({ x, y, bounds, hasSelection, canEdit,
           ))}
         </div>
       ))}
+      {extra.length > 0 && (
+        <div className="mt-1.5 border-t border-border pt-1.5" data-testid="canvas-context-menu-extra">
+          {extra.map(it => (
+            <button key={it.id} type="button" role="menuitem" disabled={it.disabled} onClick={() => { it.onSelect(); onClose() }}
+              className="mx-1.5 flex w-[calc(100%-12px)] items-center rounded-[10px] px-3 py-1.5 text-left outline-none enabled:hover:bg-accent enabled:hover:text-accent-fg focus-visible:bg-accent focus-visible:text-accent-fg disabled:opacity-40">
+              {it.label}
+            </button>
+          ))}
+        </div>
+      )}
     </div>
   )
 }

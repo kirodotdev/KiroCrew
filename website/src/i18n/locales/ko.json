@@ -8254,6 +8254,30 @@
     },
     "pinnedMemoryPanel": {
       "load_failed": "이 채팅의 고정 메모리를 불러올 수 없습니다."
+    },
+    "canvasSurface": {
+      "conductor": "지휘자",
+      "conductor_close": "닫기",
+      "conductor_open_full": "대화 열기",
+      "conductor_placeholder": "서피스 지휘자에게 물어보세요…",
+      "conductor_send": "보내기",
+      "conductor_send_failed": "메시지를 보내지 못했습니다",
+      "conductor_working": "작업 중…",
+      "error_title": "서피스를 업데이트하지 못했습니다",
+      "open_thread": "스레드 열기",
+      "protect": "에이전트로부터 보호",
+      "protected_hint": "에이전트가 이 섹션을 변경할 수 없습니다",
+      "state_blocked": "막힘",
+      "state_done": "완료",
+      "state_failed": "실패",
+      "state_running": "진행 중",
+      "state_waiting": "대기 중",
+      "thread": "스레드",
+      "thread_title": "스레드 · {{section}}",
+      "tool_conductor": "서피스 지휘자",
+      "tool_thread": "스레드",
+      "unprotect": "에이전트 편집 허용",
+      "untitled_section": "제목 없는 섹션"
     }
   },
   "hooks": {

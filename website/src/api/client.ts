@@ -79,6 +79,7 @@ import { createUpdatesEndpoints } from './client/updates'
 import { createAgentChannelsEndpoints } from './client/agentChannels'
 import { createAppsEndpoints } from './client/apps'
 import { createArtifactsEndpoints } from './client/artifacts'
+import { createSurfacesEndpoints } from './client/surfaces'
 import { createBrowserAndComputerUseEndpoints } from './client/browserAndComputerUse'
 export type {
   BrowserKind,
@@ -1795,6 +1796,7 @@ const updates = createUpdatesEndpoints(transport)
 const agentChannels = createAgentChannelsEndpoints(transport)
 const apps = createAppsEndpoints(transport)
 const artifacts = createArtifactsEndpoints(transport)
+const surfaces = createSurfacesEndpoints(transport)
 const browserAndComputerUse = createBrowserAndComputerUseEndpoints(transport)
 const browserHarness = createBrowserHarnessEndpoints(transport)
 const decisions = createDecisionsEndpoints(transport)
@@ -1982,6 +1984,7 @@ export const api = {
   ...apps.fileMenu,
   ...apps.sessionCreate,
   ...artifacts.publishing,
+  ...surfaces.surfaces,
   ...featureDiscovery.tips,
   ...browserLive.browserLive,
   ...sharedCrew.requests,

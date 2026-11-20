@@ -21,6 +21,12 @@
  * The full page draws its own controls outside this lazily loaded body, so they
  * stay while its chunk loads or fails: the body reports its save state through
  * `onStatus` and renders its notices into the page's `noticeSlot`.
+ *
+ * The board's surface (`useCanvasSurfaceUi`) adds the dock's Thread and Kiro tools,
+ * thread pins, section protection and the conductor's input above the dock. A thread's
+ * or the conductor's conversation opens in the page's right column through `sideSlot`:
+ * the body says when it wants the column (`onSideOpen`) and closes it when the page
+ * gives the column to something else (`sideOpen` turning false).
  */
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
@@ -38,6 +44,7 @@ import CanvasEditor from './CanvasEditor'
 import { storedImageSrc } from './canvasImages'
 import { parseCanvas, serializeCanvas, type Canvas } from './canvasModel'
 import { registerCanvasPending } from './canvasPending'
+import { useCanvasSurfaceUi } from './surface/useCanvasSurfaceUi'
 
 /** How long after the last change a canvas saves. */
 const SAVE_DELAY_MS = 700
@@ -70,7 +77,7 @@ function maskedRefusal(err: unknown): Refusal | null {
 
 const isOwnToken = (own: ReadonlySet<string>, token: string | undefined) => !!token && own.has(token)
 
-export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noticeSlot }: {
+export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noticeSlot, sideSlot, sideOpen, onSideOpen }: {
   artifact: Artifact
   isCurrent: boolean
   /** Hands the page the save state, or why the canvas is read-only (null when there is nothing
@@ -80,6 +87,13 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
   /** Where the page wants this canvas's notices (a failed or refused save, an unreadable
    *  document): under its own controls. Without it they float in the canvas's own corner. */
   noticeSlot?: HTMLElement | null
+  /** Where the page wants a surface conversation: its right column. Without it the
+   *  conversation docks at the board's own right edge. */
+  sideSlot?: HTMLElement | null
+  /** Whether the page's column is showing this body's conversation. */
+  sideOpen?: boolean
+  /** Told when this body opens or closes a conversation for the column. */
+  onSideOpen?: (open: boolean) => void
 }) {
   const { t } = useTranslation()
   const qc = useQueryClient()
@@ -125,6 +139,17 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
   // drops an undo history that describes a document no longer on screen.
   const [epoch, setEpoch] = useState(0)
   const { confirm, confirmDialog } = useConfirm()
+  const surface = useCanvasSurfaceUi({ slug: artifact.slug, isCurrent, shapes: canvas?.shapes ?? [] })
+  const surfaceOpen = !!surface.panel
+  useEffect(() => { onSideOpen?.(surfaceOpen) }, [onSideOpen, surfaceOpen])
+  useEffect(() => () => onSideOpen?.(false), [onSideOpen])
+  // The page gave its column to its own chat, comments or activity: close ours.
+  const { closePanel } = surface
+  const sideWas = useRef(sideOpen)
+  useEffect(() => {
+    if (sideWas.current && sideOpen === false && surfaceOpen) closePanel()
+    sideWas.current = sideOpen
+  }, [sideOpen, surfaceOpen, closePanel])
 
   // What the server holds as far as this page knows: the bytes last read or
   // written, and the token that names them.
@@ -492,6 +517,7 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
           )}
         />
       )}
+      {surface.notice}
     </>
   )
 
@@ -502,8 +528,14 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
       {confirmDialog}
       <div data-testid="canvas-artifact" className="absolute inset-0 overflow-hidden">
         <CanvasEditor canvas={canvas} onChange={onChange} readOnly={!editable} epoch={epoch} documentId={artifact.slug}
-          imageSrc={imageSrc} uploadImage={artifact.source_path && !artifact.source_copy_only ? undefined : uploadImage} />
+          imageSrc={imageSrc} uploadImage={artifact.source_path && !artifact.source_copy_only ? undefined : uploadImage}
+          overlay={surface.overlay} extraMenuItems={editable ? surface.menuItems : undefined}
+          hostTools={editable ? surface.hostTools : undefined} aboveDock={editable ? surface.aboveDock : undefined} />
       </div>
+      {/* A page that has a column passes its slot, null until the column has mounted. */}
+      {surface.panel && (sideSlot === undefined
+        ? <div className="absolute bottom-0 right-0 top-0 flex border-l border-border bg-card" style={{ zIndex: 11 }}>{surface.panel}</div>
+        : sideSlot && createPortal(surface.panel, sideSlot))}
       {noticeSlot ? placeNotices(notices) : (
         <div className="pointer-events-none absolute left-3 right-3 top-3 flex flex-col items-start gap-2" style={{ zIndex: 10 }}>
           {!onStatus && statusChip}
