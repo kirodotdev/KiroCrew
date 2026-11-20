@@ -74,7 +74,7 @@ function createIpcRegistrar({
   getRequiredChannel = requiredUpdateChannelFor(),
   clipboardImageTimeoutMs = 1000,
   // Connected computers (29949): the dashboard's native share. The channel is
-  // registered only on Linux with a local gateway (main.js decides), and every
+  // registered only on a sharing system with a local gateway (main.js decides), and every
   // share runs on a fresh consent-only desktop host from `openConnectedComputersConsentHost`.
   connectedComputers = require("./connected-computers"),
   connectedComputersEnabled = false,

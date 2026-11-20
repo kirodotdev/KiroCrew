@@ -565,12 +565,12 @@ def _windows_ssh_self_hit(
     and that reading with its in-word escapes dropped (:func:`_fold_win_in_word_escapes`), on
     Windows only. A command another program runs (a git ``core.sshCommand`` the dispatcher
     re-enters) is not read so: a POSIX shell runs it and joins its lines."""
-    from kiro_crew import platform_compat
+    from kiro_crew.security import guest_platform as _guest_platform
 
     pattern = _submodule("denied_rules")._SELF_PROTECTION_FLOOR_BY_ID.get("sandbox-escape-ssh-self")
     if pattern is None or floor_enabled is not None and pattern not in floor_enabled:
         return None
-    windows = platform_compat.IS_WINDOWS
+    windows = _guest_platform.reads_windows()
     lines = _windows_line_ends(raw_text) if windows and "\\\n" in lower else raw_text
     reaches = _submodule("argv_floor")._reaches_self_over_ssh
     for text in dict.fromkeys((lines, _fold_win_in_word_escapes(lines)) if windows else ()):

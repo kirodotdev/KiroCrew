@@ -112,7 +112,7 @@ function reopenCrewCompanionAfterUpdate() {
 }
 /** The desktop windows and shortcuts apps declare in their manifest; see app-window-host.js. */
 let appWindowHost = null;
-const { createGatewaySupervisor } = require("./gateway-supervisor");
+const { createGatewaySupervisor, CONNECTED_COMPUTER_PLATFORMS } = require("./gateway-supervisor");
 const {
   createShellBundleWatch,
   promptRestartForPrunedBundle,
@@ -625,19 +625,20 @@ const gateway = createGatewaySupervisor({
   },
 });
 
-// Connected computers (issue 29949), Linux only and only without a local
+// Connected computers (issue 29949), on Linux, macOS and Windows, without a local
 // gateway (a window on a Remote Crew only): this app supervises the local
 // controller itself and offers it from the native menu; no page can reach it.
 // The preview switch is read by the host before it starts, off the main
 // thread; the menu items stay hidden unless the host runs, so with the preview
 // off nothing is shown and no host runs.
-// The dashboard's share bridge (preload `connectedComputersAPI`): Linux with a
-// local gateway, the case the native menu does not serve. Every share starts a
+// The dashboard's share bridge (preload `connectedComputersAPI`): a sharing
+// system with a local gateway, the case the native menu does not serve. Every share starts a
 // consent-only desktop host, which reads the switch at its hello and refuses
 // when the preview is off.
-const CONNECTED_COMPUTERS_BRIDGE = process.platform === "linux" && isLocalGatewayEnabled(store);
+const CONNECTED_COMPUTERS_SYSTEM = CONNECTED_COMPUTER_PLATFORMS.includes(process.platform);
+const CONNECTED_COMPUTERS_BRIDGE = CONNECTED_COMPUTERS_SYSTEM && isLocalGatewayEnabled(store);
 
-const desktopSharing = process.platform !== "linux" || isLocalGatewayEnabled(store)
+const desktopSharing = !CONNECTED_COMPUTERS_SYSTEM || isLocalGatewayEnabled(store)
   ? null
   : createDesktopSharing({
     dialog,

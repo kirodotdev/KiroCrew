@@ -9,11 +9,11 @@ from __future__ import annotations
 import bisect
 import re
 
-from .. import platform_compat
 from ..trust_patterns import ENV_ASSIGNMENT_RE
 from . import shell_commands as _commands
 from . import shell_normalizer as _shell
 from .denied_rules import BUILTIN_DENIED_RULES
+from .guest_platform import reads_windows as _windows
 from .shell_normalizer_escapes import _ANSI_C_QUOTE_RE
 
 _RM_FLOOR_RULE_IDS = {
@@ -90,7 +90,7 @@ def _pull_trailing_fd_prefix(seg: "list[str]") -> str:
 
 
 def _can_fire(command: str) -> bool:
-    if platform_compat.IS_WINDOWS and _WINDOWS_CAN_FIRE_RE.search(command):
+    if _windows() and _WINDOWS_CAN_FIRE_RE.search(command):
         return True
     if _CAN_FIRE_RE.search(command):
         return True
@@ -225,7 +225,7 @@ def _names_rm_word(command: str) -> bool:
 
 def _is_drive_root(word: str) -> bool:
     """*word* is a drive root on Windows (:data:`_DRIVE_ROOT_RE`)."""
-    return platform_compat.IS_WINDOWS and _DRIVE_ROOT_RE.fullmatch(word) is not None
+    return _windows() and _DRIVE_ROOT_RE.fullmatch(word) is not None
 
 
 def _target_kind(word: str, git_bash: bool = True) -> "str | None":
@@ -239,7 +239,7 @@ def _target_kind(word: str, git_bash: bool = True) -> "str | None":
     if word.startswith("/") and base == "":
         return "root"
     drive = len(base) == 2 and base[0] == "/" and base[1].isascii() and base[1].isalpha()
-    if drive and git_bash and platform_compat.IS_WINDOWS:
+    if drive and git_bash and _windows():
         return "root"
     return "home" if base in _HOME_WORDS else None
 
@@ -462,7 +462,7 @@ def _rm_wipe_targets(command: str) -> "set[str]":
         for track in (True, False)
         for s in _render_segments(command, track, quoted_tilde=False, also_dropped=True)
     ]
-    if platform_compat.IS_WINDOWS:
+    if _windows():
         # PowerShell joins a line that ends in a backtick to the next one, so
         # ``Remove-Item -Recurse -Force `` + backtick-newline + ``~`` is one command; the
         # shared reader splits it at the newline, so the joined text is read as well.
@@ -482,7 +482,7 @@ def _rm_wipe_targets(command: str) -> "set[str]":
         while (launched := _program_words(_past_wrappers(words))) != words:
             words = launched
         name = _shell._program_basename(words[0]) if words else ""
-        if platform_compat.IS_WINDOWS:
+        if _windows():
             kinds |= _windows_wipe_targets(name.lower(), words[1:])
         if not rm_reads:
             continue

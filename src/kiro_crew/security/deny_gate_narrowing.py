@@ -14,6 +14,7 @@ with the other owners that read the resolver.
 from __future__ import annotations
 
 from kiro_crew.security import _submodule
+from kiro_crew.security import guest_platform as _guest_platform
 
 #: SEL ``mechanism`` value for the s3 download narrowing. Distinct from the glob
 #: carve-out map's ``_DENY_EXCEPTIONS`` so the audit trail can tell the two apart.
@@ -60,7 +61,7 @@ def _file_body_narrows(pattern: str, raw: str, shipped: frozenset[str]) -> bool:
     # reading this carve-out relies on is the wrong shell. Gating the regex tier
     # here keeps the row fail-closed on Windows without touching the substring
     # tier's own behaviour.
-    if exfil.platform_compat.IS_WINDOWS:
+    if _guest_platform.reads_windows():
         return False
     return exfil._file_body_line_is_inert(raw)
 
