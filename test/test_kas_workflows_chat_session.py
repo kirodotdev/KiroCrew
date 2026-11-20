@@ -16,6 +16,7 @@ from aiohttp.test_utils import make_mocked_request
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.runtime import AcpRuntime
 from kiro_crew.acp.types import ACP_BACKEND_KAS, METHOD_SESSION_LOAD
+from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
 from kiro_crew.kas_workflows import chat
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
@@ -23,6 +24,12 @@ from kiro_crew.testing.ids import UNALLOCATABLE_PID
 @pytest.fixture(autouse=True)
 def _clean_enabled_chats(_floor_monkeypatch):
     _floor_monkeypatch.setattr(chat, "_ENABLED_CHATS", {})
+
+
+@pytest.fixture(autouse=True)
+def _clean_workflow_sessions(_floor_monkeypatch):
+    """No KAS session starts out recorded as last driven with workflows on."""
+    _floor_monkeypatch.setattr(chat, "_WORKFLOW_SESSIONS", {})
 
 
 @pytest.fixture(autouse=True)
@@ -95,12 +102,14 @@ async def test_an_opted_in_chat_resumes_with_workflows_on_beside_its_agents(monk
 @pytest.mark.asyncio
 async def test_the_setting_off_sends_enabled_false_and_forgets_the_chat(monkeypatch):
     chat._ENABLED_CHATS["chat-abc"] = None
+    # Crew last loaded this session with the surface on.
+    chat.note_workflow_session("sid-1", on=True)
     monkeypatch.setattr(chat, "chat_workflows_enabled", lambda: False)
     rt, sent = _kas_runtime(monkeypatch)
     await rt.load_session("", "sid-1", cwd="/work", agent="kirocrew", session_key="chat-abc")
     # Gap 5b: the switch-off state is sent EXPLICITLY. Without it KAS falls back
-    # to the persisted value, and a chat that once ran with the surface on would
-    # keep its /workflow-* commands and steering across a reload. The agent batch
+    # to the persisted value, and a chat that ran with the surface on would keep
+    # its /workflow-* commands and steering across a reload. The agent batch
     # still names no workflow tools.
     assert _workflows_meta(sent[0][1]) == {"enabled": False}
     assert sent[0][1]["_meta"]["kiro"]["customAgents"][0]["tools"] == []
@@ -146,10 +155,10 @@ async def test_a_runtime_with_no_sink_never_turns_it_on(monkeypatch):
     assert _workflows_meta(sent[0][1]) is None
 
 
-def test_attach_merges_into_an_existing_kiro_envelope():
+def test_the_workflow_setting_merges_into_an_existing_kiro_envelope():
     params = {"_meta": {"kiro": {"customAgents": [1], "settings": {"other": 2}}, "x": 3}}
-    chat.attach_workflow_settings(params)
-    assert params == {
+    merged = with_client_meta_settings(params, chat.workflow_settings(True))
+    assert merged == {
         "_meta": {
             "kiro": {"customAgents": [1], "settings": {"other": 2, "workflows": {"enabled": True}}},
             "x": 3,

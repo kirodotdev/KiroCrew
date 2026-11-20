@@ -132,7 +132,10 @@ def test_boot_recovery_follows_the_gate():
 
 def test_chat_surface_follows_the_gate(monkeypatch):
     from kiro_crew.kas_workflows import chat
+    from kiro_crew.kas_workflows import router as router_mod
 
+    # The dashboard's turn starter is installed, so the gate alone decides.
+    monkeypatch.setattr(router_mod, "_TURN_STARTER", object())
     monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: _cfg(KAS, True))
     assert chat.chat_workflows_enabled() is True
     monkeypatch.setattr("kiro_crew.config.live.snapshot", lambda: _cfg(KAS, False))
@@ -240,17 +243,16 @@ async def test_off_on_a_non_kas_backend_has_no_read_window(monkeypatch):
     assert resp is not None and resp.status == 409
 
 
-# ── Gap 5b: attach_workflow_settings sends an EXPLICIT enabled ──
+# ── Gap 5b: workflow_settings sends an EXPLICIT enabled ──
 
 
-def test_attach_workflow_settings_sends_explicit_enabled():
-    from kiro_crew.kas_workflows.chat import attach_workflow_settings
+def test_workflow_settings_sends_explicit_enabled():
+    from kiro_crew.agent_sdk.tool_search import with_client_meta_settings
+    from kiro_crew.kas_workflows.chat import workflow_settings
 
-    on: dict = {}
-    attach_workflow_settings(on)
+    on = with_client_meta_settings({}, workflow_settings(True))
     assert on["_meta"]["kiro"]["settings"]["workflows"] == {"enabled": True}
 
-    off: dict = {}
-    attach_workflow_settings(off, enabled=False)
+    off = with_client_meta_settings({}, workflow_settings(False))
     # Explicit False, not absent.
     assert off["_meta"]["kiro"]["settings"]["workflows"] == {"enabled": False}

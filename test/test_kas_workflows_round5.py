@@ -17,11 +17,13 @@ from aiohttp.test_utils import TestClient, TestServer
 import kiro_crew.dashboard.handlers.kas_workflows as kas_handlers
 from kiro_crew.dashboard import server
 from kiro_crew.kas_workflows import router as router_mod
+from kiro_crew.testing.synthetic_credentials import github_classic
 
 pytestmark = pytest.mark.asyncio
 
-#: AWS's documented example access key: credential-shaped, not a credential.
-_KEY = "AKIAIOSFODNN7EXAMPLE"
+#: A GitHub token of the real shape, built at run time: the redactor removes it
+#: wherever it appears, while it keeps an AWS key ID visible.
+_KEY = github_classic()
 
 
 class _TranscriptRouter:
