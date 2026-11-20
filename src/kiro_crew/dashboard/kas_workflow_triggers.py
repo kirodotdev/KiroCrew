@@ -9,6 +9,12 @@
 - A chat's approval mode changing re-decides the step approvals held under its
   previous mode (:func:`recheck_step_approvals`), from the mode route and the
   approval card's Trust, Trust-reads and YOLO presses.
+- A Kiro Agent process exiting sends the chats of runs left with no process
+  their reconnect turn (:func:`reconnect_after_process_exit`), through a
+  :func:`kiro_crew.runtime_death.subscribe` listener. Together with the boot pass
+  (``handlers/kas_workflows.start_kas_boot_recovery``) and each chat's own
+  ordinary turn (``schedule_reattach``), that is every way an interrupted run
+  reconnects; none of them is a timer.
 """
 
 from __future__ import annotations
@@ -18,6 +24,7 @@ import dataclasses
 import logging
 from typing import Any, Callable
 
+from kiro_crew import runtime_death
 from kiro_crew.kas_workflows import chat as kas_chat
 
 logger = logging.getLogger(__name__)
@@ -115,15 +122,109 @@ async def recheck_step_approvals() -> int:
         return 0
 
 
-def install_kas_workflow_triggers(state: Any) -> None:
-    """Give the router *state*'s hooks: bell notes, marker rows and the revision push.
+def _gateway_stopping(state: Any) -> bool:
+    sessions = getattr(state, "sessions", None)
+    return (
+        getattr(state, "workflow_startup_stopping", False) is True
+        or getattr(sessions, "admission_closed", False) is True
+    )
 
-    Installing again replaces the earlier install.
+
+async def reconnect_after_process_exit(state: Any) -> list[str]:
+    """Send each chat whose run lost its Kiro Agent process a reconnect turn; the keys sent.
+
+    Run after a process exits. Nothing is sent while the gateway is stopping, with
+    no router, or while ``agent.kas_workflows`` is off: an interrupted run then
+    stays parked, as the routes refuse to resume it. The router's own bounds pick
+    the chats (``due_reconnects``: one try per chat every
+    ``RECONNECT_INTERVAL_SECS``, at most ``RECONNECT_MAX_TRIES``).
+
+    A chat whose turn is running is waited for, up to ``BOOT_RECOVERY_TURN_SECS``:
+    that turn most likely ran on the process that died, and turn admission
+    reattaches runs only on an ordinary turn, which the failed one is not. A chat
+    still busy after the wait is left to its own next ordinary turn.
+    """
+    from kiro_crew.kas_workflows import router as router_mod
+
+    router = getattr(router_mod, "_ROUTER", None)
+    if _gateway_stopping(state) or router is None:
+        return []
+    if not await asyncio.to_thread(kas_chat.chat_workflows_enabled):
+        return []
+    from kiro_crew.dashboard.handlers.kas_workflows import _send_reconnect
+
+    async def one(slot_key: str) -> bool:
+        slot = state.get_slot(slot_key)
+        if slot is None:
+            return False
+        task = getattr(slot, "task", None)
+        if getattr(slot, "running", False) and isinstance(task, asyncio.Future):
+            try:
+                await asyncio.wait_for(
+                    asyncio.shield(task), timeout=router_mod.BOOT_RECOVERY_TURN_SECS
+                )
+            except asyncio.CancelledError:
+                if not task.cancelled():
+                    raise  # this pass was cancelled, not the chat's turn
+            except Exception:  # noqa: BLE001 -- a timeout or a failed turn reports itself
+                logger.debug("chat %s turn did not settle before its reconnect", slot_key)
+            slot = state.get_slot(slot_key)
+        if slot is None or getattr(slot, "running", False) or _gateway_stopping(state):
+            return False
+        return _send_reconnect(state, router, slot_key)
+
+    due = router.due_reconnects()
+    sent = await asyncio.gather(*(one(slot_key) for slot_key in due))
+    return [slot_key for slot_key, ok in zip(due, sent) if ok]
+
+
+def _death_listener(state: Any) -> Callable[[object, runtime_death.RuntimeDeath], None]:
+    """The ``runtime_death`` listener that schedules :func:`reconnect_after_process_exit`."""
+
+    def on_death(_runtime: object, _death: runtime_death.RuntimeDeath) -> None:
+        from kiro_crew.kas_workflows import router as router_mod
+
+        if _gateway_stopping(state) or getattr(router_mod, "_ROUTER", None) is None:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+
+        async def _go() -> None:
+            try:
+                await reconnect_after_process_exit(state)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 -- the chats' next turns still reattach
+                logger.info("KAS workflow reconnect after a process exit failed", exc_info=True)
+
+        task = loop.create_task(_go(), name="kas-workflow-exit-reconnect")
+        tasks = getattr(state, "_background_tasks", None)
+        if isinstance(tasks, set):
+            tasks.add(task)
+            task.add_done_callback(tasks.discard)
+
+    return on_death
+
+
+#: The unsubscribe of the death listener this process installed.
+_UNSUBSCRIBE: list[Callable[[], None]] = []
+
+
+def install_kas_workflow_triggers(state: Any) -> None:
+    """Give the router *state*'s hooks and listen for Kiro Agent process exits.
+
+    The hooks are the bell notes, the marker rows and the revision push; a
+    process exit schedules :func:`reconnect_after_process_exit`. Installing again
+    replaces the earlier install.
     """
     from kiro_crew.kas_workflows.router import dashboard_hooks, install_dashboard_hooks
 
     hooks = dataclasses.replace(dashboard_hooks(state), changed=revision_publisher(state))
     install_dashboard_hooks(hooks)
+    _unsubscribe_all()
+    _UNSUBSCRIBE.append(runtime_death.subscribe(_death_listener(state)))
 
 
 def uninstall_kas_workflow_triggers() -> None:
@@ -131,6 +232,12 @@ def uninstall_kas_workflow_triggers() -> None:
     from kiro_crew.kas_workflows.router import install_dashboard_hooks
 
     install_dashboard_hooks(None)
+    _unsubscribe_all()
+
+
+def _unsubscribe_all() -> None:
+    while _UNSUBSCRIBE:
+        _UNSUBSCRIBE.pop()()
 
 
 __all__ = [
@@ -138,6 +245,7 @@ __all__ = [
     "REVISION_PUSH_WINDOW_SECS",
     "install_kas_workflow_triggers",
     "recheck_step_approvals",
+    "reconnect_after_process_exit",
     "revision_publisher",
     "uninstall_kas_workflow_triggers",
 ]

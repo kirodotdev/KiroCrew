@@ -57,11 +57,21 @@ def _app() -> web.Application:
     return app
 
 
-async def test_the_state_route_decides_nothing(kas):
+async def test_the_read_routes_decide_nothing_and_send_no_turn(kas, tmp_path, monkeypatch):
+    monkeypatch.setattr(
+        "kiro_crew.kas_workflows.project_root.recent_project_dirs", lambda: [str(tmp_path)]
+    )
     kas.router.recheck_pending = AsyncMock(side_effect=AssertionError("decided on a read"))
+
+    def no_reconnect():
+        raise AssertionError("a read sent a reconnect")
+
+    kas.router.due_reconnects = no_reconnect
     async with TestClient(TestServer(_app())) as client:
-        resp = await client.get("/api/workflows/kas/state")
-        assert resp.status == 200, await resp.text()
+        state = await client.get("/api/workflows/kas/state")
+        assert state.status == 200, await state.text()
+        runs = await client.get("/api/workflows/kas/runs", params={"cwd": str(tmp_path)})
+        assert runs.status == 200, await runs.text()
     kas.router.recheck_pending.assert_not_awaited()
 
 

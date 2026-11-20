@@ -274,3 +274,25 @@ async def test_a_steer_during_an_ordinary_turn_is_still_offered(tmp_path, router
     await _drive(state, slot, "hello")
     assert seen["steer"] != STEER_UNAVAILABLE
     client.client.steer.assert_awaited()
+
+
+@pytest.mark.parametrize(("switch", "reattached"), [(True, ["chat-cov-1"]), (False, [])])
+@pytest.mark.asyncio
+async def test_an_ordinary_turn_reattaches_only_while_the_switch_is_on(
+    tmp_path, router, monkeypatch, switch, reattached
+):
+    # Turn admission's code runs on chat_runner's globals (chat_turn.compose).
+    from kiro_crew.dashboard import chat_runner
+
+    state, client = _runner_state(tmp_path)
+    state.sessions.get_or_create.return_value = (client, False, False)
+    _kas_client(client)
+    _scripted(client, [])
+    seen: list[str] = []
+    router.schedule_reattach = lambda slot_key, _provider: seen.append(slot_key)
+    monkeypatch.setattr(chat_runner, "kas_workflows_enabled", lambda _cfg: switch)
+    slot = _slot()
+
+    await _drive(state, slot, "hello")
+
+    assert seen == reattached

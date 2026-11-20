@@ -20,6 +20,7 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.slot_queue_repository import UNREADABLE_SOURCE_CHANNEL
 from kiro_crew.dashboard.state import durable_row_count
+from kiro_crew.kas_workflows.engine import kas_workflows_enabled
 from kiro_crew.kas_workflows.router import KasWorkflowRouter
 from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
 from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
@@ -1520,10 +1521,13 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             return _Flow.END
     # An ordinary turn on a chat whose workflow run lost its Kiro Agent process
     # (a restart) re-attaches the run in the background; a no-op otherwise.
-    try:
-        get_kas_workflow_router().schedule_reattach(slot.key, client)
-    except Exception:  # noqa: BLE001 -- never costs the turn
-        logger.debug("KAS workflow reattach not scheduled", exc_info=True)
+    # With the switch off an interrupted run stays parked, as the routes refuse
+    # to resume it.
+    if kas_workflows_enabled(loaded_cfg):
+        try:
+            get_kas_workflow_router().schedule_reattach(slot.key, client)
+        except Exception:  # noqa: BLE001 -- never costs the turn
+            logger.debug("KAS workflow reattach not scheduled", exc_info=True)
     if _deferred_options_expiry:
         _deferred_options_expiry = False
         turn._deferred_options_expiry = _deferred_options_expiry

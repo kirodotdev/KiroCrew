@@ -225,7 +225,8 @@ def start_kas_boot_recovery(state: Any) -> None:
     """Start :func:`recover_runs_on_boot` once per process, off the boot path.
 
     It waits out KAS's owner window before doing anything, and a failure only
-    leaves interrupted runs for their chats' next turn or poll to reconnect.
+    leaves interrupted runs for their chats' next turn or the next Kiro Agent
+    process exit to reconnect.
     """
     if _BOOT_RECOVERY:
         return
@@ -273,26 +274,6 @@ def observe_turn_starter(state: Any) -> Any:
         return started
 
     return start
-
-
-async def _auto_reconnect(request: web.Request, router: Any) -> None:
-    """While the dashboard is watching, reconnect runs that lost their process.
-
-    A run's process can die mid-run (a chat runtime recycled or crashed, the
-    gateway restarted). Each poll sends the chat of any such run a short,
-    visible reconnect turn, bounded per chat by the router's interval and
-    try count, so a run another process still holds is not chased forever.
-    A busy chat is skipped: its own turn re-attaches it.
-    """
-    try:
-        state = request.app.get("state")
-        for slot_key in router.due_reconnects():
-            slot = state.get_slot(slot_key) if state is not None else None
-            if slot is None or getattr(slot, "running", False):
-                continue
-            _send_reconnect(state, router, slot_key)
-    except Exception:  # noqa: BLE001 -- a poll must not fail on a reconnect
-        logger.debug("automatic KAS workflow reconnect failed", exc_info=True)
 
 
 #: A model id or effort level a launch may name: KAS treats an unknown model as a
@@ -602,7 +583,6 @@ async def api_kas_runs(request: web.Request) -> web.Response:
         runs = await router.runs(cwd)
     except Exception as exc:  # noqa: BLE001
         return _router_error(exc)
-    await _auto_reconnect(request, router)
     return web.json_response(
         _redact_obj(
             {
@@ -618,10 +598,11 @@ async def api_kas_runs(request: web.Request) -> web.Response:
 async def api_kas_state(request: web.Request) -> web.Response:
     """GET /api/workflows/kas/state — revision, known runs, approvals, questions.
 
-    Reads only what the router already holds and starts no process; it decides
-    no held approval (a chat's mode change does, ``kas_workflow_triggers``). It
-    may send a reconnect turn to the chat of a run whose process died (see
-    :func:`_auto_reconnect`).
+    Reads only what the router already holds: it starts no process, sends no
+    turn and decides no held approval. A chat's mode change re-decides held
+    approvals and a process exit reconnects interrupted runs
+    (``kas_workflow_triggers``); a client learns of either from the
+    ``kas_workflow_revision`` frame on ``/api/ws``.
     """
     refusal = await _refusal(request, "workflow.kas.state")
     if refusal is not None:
@@ -629,7 +610,6 @@ async def api_kas_state(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     router = get_router()
-    await _auto_reconnect(request, router)
     return web.json_response(
         _redact_obj(
             {

@@ -492,7 +492,7 @@ chat's turns to it.
   start a run, so a launched run and one the model starts both find their chat. The
   launch and reconnect markers are answered by `launch_from_turn` and the observe
   marker by `observe_from_turn`, with no model prompt; an ordinary turn schedules
-  `schedule_reattach`. In a chat's own turn a KAS plan handoff waits on the person's
+  `schedule_reattach` while the switch is on. In a chat's own turn a KAS plan handoff waits on the person's
   card in every approval mode, for the person window rather than the approval
   window, and a steer sent during an observe turn is queued as the chat's next turn.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`
@@ -505,9 +505,14 @@ chat's turns to it.
   sockets as a coalesced `kas_workflow_revision` frame on `/api/ws`, so a client
   reads the routes again on the frame (`dashboard/kas_workflow_triggers.py`,
   [learn-cron-dashboard.md](learn-cron-dashboard.md)).
-  Each read of the state or of a project's runs also sends a reconnect turn to every
-  chat `due_reconnects` names. `POST .../slots/{slot}/reconnect` sends a chat its
-  reconnect turn at once and resets its automatic tries.
+  No read sends a turn or decides a held approval. `POST .../slots/{slot}/reconnect`
+  sends a chat its reconnect turn at once and resets its automatic tries.
+- When a Kiro Agent process exits (`runtime_death.subscribe`), the dashboard sends a
+  reconnect turn to every chat `due_reconnects` names
+  (`kas_workflow_triggers.reconnect_after_process_exit`), after waiting up to
+  `BOOT_RECOVERY_TURN_SECS` for a chat's running turn; a chat still busy is left to
+  its next ordinary turn. Nothing is sent while the gateway stops or with the switch
+  off.
 - A chat's approval-mode change (`POST /api/chat/mode`, and the approval card's
   Trust, Trust reads and YOLO presses) re-decides the held step approvals under the
   new mode (`recheck_pending`, through `kas_workflow_triggers.recheck_step_approvals`)

@@ -1,14 +1,24 @@
 """The dashboard's Kiro Workflows triggers.
 
-The revision push over ``/api/ws``, and the re-decision of held step approvals
-when a chat's approval mode changes.
+The revision push over ``/api/ws``, the re-decision of held step approvals when a
+chat's approval mode changes, and the reconnect a Kiro Agent process exit sends.
 """
 
 from __future__ import annotations
 
-import pytest
-from kas_workflow_helpers import ChatProvider, FakeRuntime, make_router
+import asyncio
+from types import SimpleNamespace
 
+import pytest
+from kas_workflow_helpers import (
+    ChatProvider,
+    FakeRuntime,
+    listed_run,
+    make_router,
+    name_chat_session,
+)
+
+from kiro_crew import runtime_death
 from kiro_crew.dashboard import kas_workflow_triggers as triggers
 from kiro_crew.kas_workflows import chat as kas_chat
 from kiro_crew.kas_workflows import router as router_mod
@@ -231,3 +241,145 @@ async def test_a_failing_recheck_answers_zero(monkeypatch):
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
 
     assert await triggers.recheck_step_approvals() == 0
+
+
+# ── A Kiro Agent process exit reconnects the runs it left without a process ──
+
+
+@pytest.fixture(autouse=True)
+def _no_listener_outlives_a_test():
+    yield
+    triggers._unsubscribe_all()
+
+
+def _undriven_router() -> router_mod.KasWorkflowRouter:
+    """A router that mirrors one paused run of chat-1 that no live process drives."""
+    router = make_router()
+    name_chat_session(router, "chat-1", "acp-parent")
+    listed_run(router, "w1", "paused")
+    return router
+
+
+class _Chat:
+    def __init__(self, *, running: bool = False, task=None) -> None:
+        self.key = "chat-1"
+        self.running = running
+        self.task = task
+        self.sent: list[str] = []
+
+    def enqueue_or_run_prompt(self, message, *_args):
+        self.sent.append(message)
+        return True
+
+
+def _gateway(chat: _Chat | None, *, stopping: bool = False) -> SimpleNamespace:
+    return SimpleNamespace(
+        get_slot=lambda key: chat if chat is not None and key == chat.key else None,
+        push_slots_update=lambda: None,
+        workflow_startup_stopping=stopping,
+        sessions=SimpleNamespace(admission_closed=False),
+        _background_tasks=set(),
+    )
+
+
+def _is_reconnect(message: str) -> bool:
+    return router_mod.KasWorkflowRouter.reconnect_token(message) is not None
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_off_an_exit_sends_nothing(monkeypatch):
+    router = _undriven_router()
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: False)
+    chat = _Chat()
+
+    assert await triggers.reconnect_after_process_exit(_gateway(chat)) == []
+    assert chat.sent == []
+    assert "chat-1" not in router._reconnect_tries
+
+
+@pytest.mark.asyncio
+async def test_an_idle_chat_gets_one_reconnect_turn(monkeypatch):
+    monkeypatch.setattr(router_mod, "_ROUTER", _undriven_router())
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
+    chat = _Chat()
+
+    assert await triggers.reconnect_after_process_exit(_gateway(chat)) == ["chat-1"]
+    assert len(chat.sent) == 1 and _is_reconnect(chat.sent[0])
+    # The router's interval bound holds: a second exit right after sends nothing.
+    assert await triggers.reconnect_after_process_exit(_gateway(chat)) == []
+
+
+@pytest.mark.asyncio
+async def test_a_busy_chat_is_reconnected_once_its_turn_settles(monkeypatch):
+    router = _undriven_router()
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
+    turn = asyncio.get_running_loop().create_future()
+    chat = _Chat(running=True, task=turn)
+
+    pass_ = asyncio.ensure_future(triggers.reconnect_after_process_exit(_gateway(chat)))
+    await async_wait_until(lambda: "chat-1" in router._reconnect_tries)
+    assert chat.sent == []
+    chat.running = False
+    turn.set_result(None)
+
+    assert await pass_ == ["chat-1"]
+    assert len(chat.sent) == 1 and _is_reconnect(chat.sent[0])
+
+
+@pytest.mark.asyncio
+async def test_a_chat_still_busy_after_its_turn_is_left_to_its_next_turn(monkeypatch):
+    router = _undriven_router()
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
+    turn = asyncio.get_running_loop().create_future()
+    chat = _Chat(running=True, task=turn)
+
+    pass_ = asyncio.ensure_future(triggers.reconnect_after_process_exit(_gateway(chat)))
+    await async_wait_until(lambda: "chat-1" in router._reconnect_tries)
+    # The failed turn ends, and a queued one starts at once.
+    turn.set_result(None)
+
+    assert await pass_ == []
+    assert chat.sent == []
+
+
+@pytest.mark.asyncio
+async def test_a_stopping_gateway_sends_nothing(monkeypatch):
+    monkeypatch.setattr(router_mod, "_ROUTER", _undriven_router())
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
+    chat = _Chat()
+
+    assert await triggers.reconnect_after_process_exit(_gateway(chat, stopping=True)) == []
+    assert chat.sent == []
+
+
+@pytest.mark.asyncio
+async def test_each_process_exit_schedules_one_pass_until_uninstalled(monkeypatch):
+    monkeypatch.setattr(router_mod, "_ROUTER", make_router())
+    monkeypatch.setattr(router_mod, "_HOOKS", None)
+    passes: list[object] = []
+
+    async def recorder(state):
+        passes.append(state)
+        return []
+
+    monkeypatch.setattr(triggers, "reconnect_after_process_exit", recorder)
+    gateway = _gateway(None)
+
+    def exit_once() -> None:
+        runtime_death.announce(
+            SimpleNamespace(), reason="exit", expected=False, leases=0, acp_sessions=1
+        )
+
+    triggers.install_kas_workflow_triggers(gateway)
+    triggers.install_kas_workflow_triggers(gateway)  # a second install replaces the first
+    exit_once()
+    await async_wait_until(lambda: passes == [gateway])
+    await async_wait_until(lambda: not gateway._background_tasks)
+
+    triggers.uninstall_kas_workflow_triggers()
+    exit_once()
+    assert not gateway._background_tasks
+    assert passes == [gateway]
