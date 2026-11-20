@@ -252,6 +252,14 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             ),
             source="local fallback",
         )
+    if backend == "antigravity":
+        # What this session advertised for its model, so a later empty draft on it can
+        # show the control before any message (``harness_effort``).
+        from kiro_crew import advertised_effort_cache
+
+        advertised_effort_cache.remember(
+            backend, str(getattr(provider, "served_model", "") or ""), levels if supported else []
+        )
     # The slot's level stays picked when this model does not offer it; the
     # composer chip names the level that runs instead. With no pick the chip
     # names the level a session on this slot inherits, from the crew its
