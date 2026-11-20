@@ -20,7 +20,6 @@ from kiro_crew.dashboard.chat_utils import (
 )
 from kiro_crew.dashboard.slot_queue_repository import UNREADABLE_SOURCE_CHANNEL
 from kiro_crew.dashboard.state import durable_row_count
-from kiro_crew.kas_workflows.engine import kas_workflows_enabled
 from kiro_crew.kas_workflows.router import KasWorkflowRouter
 from kiro_crew.kas_workflows.router import get_router as get_kas_workflow_router
 from kiro_crew.kas_workflows.router import is_observe_turn as is_kas_observe_turn
@@ -46,6 +45,7 @@ if TYPE_CHECKING:
         effective_session_key,
         expire_slack_options,
         invalidate_stale_kas_session,
+        kas_workflows_enabled,
         logger,
         publish_turn_identity,
         read_beside_claim,
