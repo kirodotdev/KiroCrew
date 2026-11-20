@@ -13,9 +13,11 @@ import pytest
 from kas_workflow_helpers import (
     ChatProvider,
     FakeRuntime,
+    driven,
     listed_run,
     make_router,
     name_chat_session,
+    step_node,
 )
 
 from kiro_crew import runtime_death
@@ -241,6 +243,94 @@ async def test_a_failing_recheck_answers_zero(monkeypatch):
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
 
     assert await triggers.recheck_step_approvals() == 0
+
+
+# ── A chat whose run works or waits is held off the idle clock ──
+
+
+def _run_state(status: str, *, asks: bool = False) -> dict:
+    state = {
+        "status": status,
+        "workflowName": "walk",
+        "parentSessionId": "acp-parent",
+        "root": {
+            "nodeId": "w1",
+            "type": "sequence",
+            "status": status,
+            "children": [step_node("ask", status, "s1")],
+        },
+    }
+    if asks:
+        state["attention"] = [{"kind": "question", "nodeId": "ask", "sessionId": "s1"}]
+    return state
+
+
+def _chat_run_router(state: dict, *, live_process: bool) -> router_mod.KasWorkflowRouter:
+    """A router whose run w1 belongs to chat-1, driven by a live process or by none.
+
+    The router holds its driving process weakly, so the router keeps it here.
+    """
+    router = make_router()
+    name_chat_session(router, "chat-1", "acp-parent")
+    if live_process:
+        router._test_process = driven(router, state)  # type: ignore[attr-defined]
+    else:
+        router.mirror.apply_load({"workflowId": "w1", "state": state, "nodePlan": []})
+    return router
+
+
+@pytest.mark.parametrize(
+    "state,live_process,held",
+    [
+        pytest.param(_run_state("running"), True, True, id="running"),
+        pytest.param(_run_state("paused", asks=True), True, True, id="waiting_on_a_person"),
+        pytest.param(_run_state("paused"), True, False, id="paused_with_no_ask"),
+        pytest.param(_run_state("completed"), True, False, id="finished"),
+        pytest.param(_run_state("running"), False, False, id="no_live_process"),
+    ],
+)
+def test_a_chat_is_held_while_its_run_works_or_waits_on_a_person(
+    monkeypatch, state, live_process, held
+):
+    monkeypatch.setattr(router_mod, "_ROUTER", _chat_run_router(state, live_process=live_process))
+
+    keys = triggers.idle_held_sessions(_gateway(_Chat()))
+
+    assert keys == (frozenset({"dashboard:chat-1"}) if held else frozenset())
+
+
+def test_a_run_whose_chat_is_gone_holds_nothing(monkeypatch):
+    router = _chat_run_router(_run_state("running"), live_process=True)
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+
+    assert triggers.idle_held_sessions(_gateway(None)) == frozenset()
+
+
+def test_unreadable_rows_hold_nothing(monkeypatch):
+    class _Broken:
+        def rows(self):
+            raise RuntimeError("mirror broken")
+
+    monkeypatch.setattr(router_mod, "_ROUTER", _Broken())
+
+    assert triggers.idle_held_sessions(_gateway(_Chat())) == frozenset()
+
+
+def test_install_hands_the_session_manager_the_hold_and_uninstall_takes_it_back(monkeypatch):
+    monkeypatch.setattr(router_mod, "_HOOKS", None)
+    monkeypatch.setattr(
+        router_mod, "_ROUTER", _chat_run_router(_run_state("running"), live_process=True)
+    )
+    holds: list[object] = []
+    gateway = _gateway(_Chat())
+    gateway.sessions = SimpleNamespace(admission_closed=False, set_idle_hold=holds.append)
+
+    triggers.install_kas_workflow_triggers(gateway)
+    assert len(holds) == 1 and callable(holds[0])
+    assert holds[0]() == frozenset({"dashboard:chat-1"})
+
+    triggers.uninstall_kas_workflow_triggers()
+    assert holds[1:] == [None]
 
 
 # ── A Kiro Agent process exit reconnects the runs it left without a process ──

@@ -15,6 +15,9 @@
   (``handlers/kas_workflows.start_kas_boot_recovery``) and each chat's own
   ordinary turn (``schedule_reattach``), that is every way an interrupted run
   reconnects; none of them is a timer.
+- A chat whose run is working or waiting on a person is held off the idle clock
+  (:func:`idle_held_sessions`, installed as the session manager's idle hold), so
+  the idle sweep does not stop the process the run lives in.
 """
 
 from __future__ import annotations
@@ -122,6 +125,44 @@ async def recheck_step_approvals() -> int:
         return 0
 
 
+def idle_held_sessions(state: Any) -> frozenset[str]:
+    """The session keys of chats whose run is working or waiting on a person here.
+
+    The session manager's idle hold (``SessionManager.set_idle_hold``). A run
+    lives in its chat's Kiro Agent process, and only the chat's own turns move
+    the idle clock, so without the hold a step still working an idle timeout
+    after the chat's last turn dies with the process. A run counts while a live
+    process of this gateway drives it and it is running, or paused on an ask
+    that waits for a person (``attention``). A run paused for any other reason,
+    a finished one, one with no live process and one whose chat is gone hold
+    nothing, so such a chat expires on the usual clock. Never raises: rows that
+    cannot be read hold nothing for that sweep.
+    """
+    from kiro_crew.dashboard.chat_utils import effective_session_key
+    from kiro_crew.kas_workflows import router as router_mod
+    from kiro_crew.kas_workflows import wire
+
+    router = getattr(router_mod, "_ROUTER", None)
+    if router is None:
+        return frozenset()
+    try:
+        rows = router.rows()
+    except Exception:  # noqa: BLE001 -- the sweep then runs as it would with no runs
+        logger.warning("KAS run rows unreadable; no chat held off the idle clock", exc_info=True)
+        return frozenset()
+    held: set[str] = set()
+    for row in rows:
+        status = row.get("status")
+        waiting = status == wire.STATUS_PAUSED and bool(row.get("attention"))
+        if not row.get("driven") or (status != wire.STATUS_RUNNING and not waiting):
+            continue
+        slot_key = row.get("slotKey")
+        slot = state.get_slot(slot_key) if isinstance(slot_key, str) else None
+        if slot is not None:
+            held.add(effective_session_key(slot))
+    return frozenset(held)
+
+
 def _gateway_stopping(state: Any) -> bool:
     sessions = getattr(state, "sessions", None)
     return (
@@ -208,16 +249,17 @@ def _death_listener(state: Any) -> Callable[[object, runtime_death.RuntimeDeath]
     return on_death
 
 
-#: The unsubscribe of the death listener this process installed.
+#: What :func:`install_kas_workflow_triggers` undoes on the next install or uninstall.
 _UNSUBSCRIBE: list[Callable[[], None]] = []
 
 
 def install_kas_workflow_triggers(state: Any) -> None:
-    """Give the router *state*'s hooks and listen for Kiro Agent process exits.
+    """Give the router *state*'s hooks, listen for Kiro Agent process exits, hold busy chats.
 
     The hooks are the bell notes, the marker rows and the revision push; a
-    process exit schedules :func:`reconnect_after_process_exit`. Installing again
-    replaces the earlier install.
+    process exit schedules :func:`reconnect_after_process_exit`; and
+    :func:`idle_held_sessions` becomes *state*'s session manager's idle hold.
+    Installing again replaces the earlier install.
     """
     from kiro_crew.kas_workflows.router import dashboard_hooks, install_dashboard_hooks
 
@@ -225,6 +267,10 @@ def install_kas_workflow_triggers(state: Any) -> None:
     install_dashboard_hooks(hooks)
     _unsubscribe_all()
     _UNSUBSCRIBE.append(runtime_death.subscribe(_death_listener(state)))
+    set_idle_hold = getattr(getattr(state, "sessions", None), "set_idle_hold", None)
+    if callable(set_idle_hold):
+        set_idle_hold(lambda: idle_held_sessions(state))
+        _UNSUBSCRIBE.append(lambda: set_idle_hold(None))
 
 
 def uninstall_kas_workflow_triggers() -> None:
@@ -243,6 +289,7 @@ def _unsubscribe_all() -> None:
 __all__ = [
     "KAS_REVISION_FRAME",
     "REVISION_PUSH_WINDOW_SECS",
+    "idle_held_sessions",
     "install_kas_workflow_triggers",
     "recheck_step_approvals",
     "reconnect_after_process_exit",

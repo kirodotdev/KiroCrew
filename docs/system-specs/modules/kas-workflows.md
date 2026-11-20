@@ -422,8 +422,11 @@ A run is undriven when the mirror holds it, it is not finished, it belongs to a 
 A run lives in its chat's Kiro Agent process, and the idle sweep counts only the
 chat's own turns. The session manager's idle hold (`SessionManager.set_idle_hold`,
 [session.md](session.md)) is where the dashboard keeps the process of a chat whose
-run is running or paused on an ask for a person; nothing installs a hold yet, so
-such a chat's process still expires on `session.timeout_secs`.
+run is running or paused on an ask for a person: the workflow triggers install
+`kas_workflow_triggers.idle_held_sessions`, which names the chat of each run a live
+process here drives that is running, or paused with an ask waiting for a person.
+Such a chat's process does not expire on `session.timeout_secs`; a run paused for
+any other reason, a finished one and one with no live process hold nothing.
 
 - `reattach(slot, runtime, session_id)` loads each of the chat's undriven runs on the
   chat's live process. A run KAS reconciled to paused with
