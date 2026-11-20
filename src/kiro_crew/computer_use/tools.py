@@ -1,4 +1,4 @@
-"""The eleven computer-use tools and the single in-gateway dispatch chokepoint.
+"""The twelve computer-use tools and the single in-gateway dispatch chokepoint.
 
 **Everything in this module runs in the GATEWAY process**, never in the stdio MCP
 sidecar. :mod:`kiro_crew.mcp_computer` is a thin shim that resolves the caller's
@@ -133,6 +133,7 @@ from kiro_crew.computer_use.types import (
     TOOL_GET_STATE,
     TOOL_LAUNCH_APP,
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     TOOL_PERFORM_ACTION,
     TOOL_PRESS_KEY,
     TOOL_SCROLL,
@@ -150,6 +151,7 @@ from kiro_crew.computer_use.types import (
     Snapshot,
     SnapshotRequest,
     StaleIndex,
+    WindowRef,
 )
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.platform.context import PlatformCompositionError
@@ -211,6 +213,7 @@ _QUOTED_RUN_RE = re.compile(r"\"[^\"]*\"|'[^']*'")
 # both are queried with ``requires_app_identity=False``.
 _APP_SCOPED_TOOLS: frozenset[str] = frozenset(
     {
+        TOOL_LIST_WINDOWS,
         TOOL_GET_STATE,
         TOOL_CLICK,
         TOOL_DRAG,
@@ -677,6 +680,23 @@ def _run(
 
     assert target is not None  # every remaining tool is app-scoped (step 2)
 
+    if tool_name == TOOL_LIST_WINDOWS:
+        # Window list only — no tree walk, no pixels. The target policy at step (5)
+        # already ran on the resolved app, and on macOS that resolution surfaces a
+        # denied window of the process if it has one, so a process hosting Kiro
+        # Crew's own dashboard is refused before its other windows are enumerated.
+        # Each listed window is then held to the same ``policy.check_app`` the app
+        # list applies, because an operator's ``extra_denied_apps`` pattern can match
+        # one window's title and not the resolved one's: that title is the content
+        # the denylist keeps out of the model's context.
+        return _render_windows(
+            target,
+            _permitted_windows(svc, target, cfg),
+            session_key=session_key,
+            agent=agent,
+            app=app,
+        )
+
     if tool_name == TOOL_GET_STATE:
         req = service.snapshot_request(
             max_nodes=_opt_int(clean, ARG_MAX_TREE_NODES),
@@ -1112,6 +1132,44 @@ def _render_apps(apps: Sequence[AppRef], *, session_key: str, agent: str, app: s
     return _with_notes(render.render_apps(rebuilt), shaped)
 
 
+#: The payload key of a window listing. Not one of :mod:`.gate`'s own keys: the
+#: ceiling passes every key through today, and a ceiling that narrows window
+#: titles reads each entry's ``APP_WINDOW_TITLE_KEY`` the way it does for apps.
+_PAYLOAD_WINDOWS = "windows"
+
+
+def _render_windows(
+    target: AppRef, windows: Sequence[WindowRef], *, session_key: str, agent: str, app: str
+) -> str:
+    """Shape and render one app's window list through the observation ceiling.
+
+    Each window's title travels under the same key as an app entry's, so a ceiling
+    that narrows ``window_titles`` treats both listings alike.
+    """
+    payload = {
+        _PAYLOAD_WINDOWS: tuple(
+            {
+                "window_id": win.window_id,
+                gate.APP_WINDOW_TITLE_KEY: win.title,
+                "bounds": win.bounds,
+            }
+            for win in windows
+        ),
+        gate.PAYLOAD_NOTES: (),
+    }
+    shaped = gate.apply_observation_ceiling(payload, session_key=session_key, agent=agent, app=app)
+    rebuilt = tuple(
+        WindowRef(
+            window_id=int(entry.get("window_id") or 0),
+            title=str(entry.get(gate.APP_WINDOW_TITLE_KEY) or ""),
+            bounds=entry.get("bounds"),
+        )
+        for entry in shaped.get(_PAYLOAD_WINDOWS) or ()
+        if isinstance(entry, Mapping)
+    )
+    return _with_notes(render.render_windows(target, rebuilt), shaped)
+
+
 def _render_snapshot(
     snap: Snapshot,
     req: SnapshotRequest,
@@ -1253,8 +1311,8 @@ def _with_notes(body: str, shaped: Mapping[str, Any]) -> str:
 def _declared_observations(tool_name: str) -> tuple[str, ...]:
     """The observation channels a tool's reply would carry, for the gate.
 
-    Only the MANDATORY channel of each observation tool is declared, and only for
-    the observation tools:
+    Only the MANDATORY channel of each reading tool is declared, and only for the
+    reading tools:
 
     * ``computer_get_state`` declares ``a11y_tree``. Denying it denies the call —
       correct, because "no accessibility tree" has no partial form. ``screenshot``
@@ -1263,18 +1321,37 @@ def _declared_observations(tool_name: str) -> tuple[str, ...]:
       succeeds with the image omitted and annotated) rather than by a gate denial.
     * ``computer_list_apps`` declares ``window_titles`` — the only user data it
       can disclose.
-    * A mutator declares nothing. Its refreshed tree is narrowed by the response
+    * ``computer_list_windows`` declares ``window_titles`` for the same reason. Its
+      ``mutate`` class records that it is meant to be approved per call; it
+      synthesizes no input.
+    * An input tool declares nothing. Its refreshed tree is narrowed by the response
       shaper; declaring a channel here would let "deny screenshots" silently
       become "deny clicking".
     """
     if tool_name == TOOL_GET_STATE:
         return (OBS_A11Y_TREE,)
-    if tool_name == TOOL_LIST_APPS:
+    if tool_name in (TOOL_LIST_APPS, TOOL_LIST_WINDOWS):
         return (OBS_WINDOW_TITLES,)
     return ()
 
 
 # ── Helpers ──
+
+
+def _permitted_windows(
+    svc: "service.ComputerUseService", target: AppRef, cfg: PolicyConfig
+) -> "tuple[WindowRef, ...]":
+    """The app's windows the target policy lets the model see.
+
+    Each window is judged on its own title by the same ``policy.check_app`` that
+    ``computer_list_apps`` applies, so a window the operator denies is left out.
+    """
+    return tuple(
+        win
+        for win in svc.list_windows(target)
+        if policy.check_app(replace(target, window_id=win.window_id, window_title=win.title), cfg)
+        is None
+    )
 
 
 def _mutation_walk_budget(
