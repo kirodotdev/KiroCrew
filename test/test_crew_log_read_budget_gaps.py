@@ -272,6 +272,9 @@ PINNED_WHOLE_UNIT_CALLERS: "dict[str, int]" = {
     "crew_log/read.py": 1,
     "dashboard_templates/instance.py": 1,
     "eventlog/log.py": 4,
+    # The cold rebuild of a surface record, run only when the savepoint beside the unit
+    # is missing, damaged or names an older unit; every other read resumes from it.
+    "surfaces/rebuild.py": 1,
 }
 
 

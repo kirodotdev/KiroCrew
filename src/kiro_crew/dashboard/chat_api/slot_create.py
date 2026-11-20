@@ -972,6 +972,13 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             from kiro_crew.dashboard.cron_inject import seed_minted_cron_tab
 
             seed_minted_cron_tab(state, slot, persisted_cron_meta)
+        # Tag the slot as a surface's conductor or one of its threads. Validated by
+        # the same rule the codec reads it back with; anything else is dropped. The
+        # tag grants nothing until the surface unit names this slot.
+        if isinstance(body, dict) and "surface_tag" in body and slot._surface_tag is None:
+            from kiro_crew.surfaces.tag import surface_tag
+
+            slot._surface_tag = surface_tag(body.get("surface_tag"))
         # File the slot before the coalesced broadcast, so its first appearance
         # in every client is already inside the folder.
         folder_applied = False

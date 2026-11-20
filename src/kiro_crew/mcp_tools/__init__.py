@@ -39,6 +39,7 @@ DOMAIN_MODULES: tuple[str, ...] = (
     "control",
     "messaging",
     "artifacts",
+    "surfaces",
     "knowledge",
     "sessions",
     "workflows",

@@ -48,6 +48,9 @@ from kiro_crew.validation_parts.artifact_schemas import (
     CHAT_TAG_UPDATE_SCHEMA,
     DEPLOY_ARTIFACT_SCHEMA,
     SESSION_MOVE_TO_COLUMN_SCHEMA,
+    SURFACE_STATE_SCHEMA,
+    SURFACE_STATUS_CLEAR_SCHEMA,
+    SURFACE_STATUS_SET_SCHEMA,
 )
 from kiro_crew.validation_parts.ask_question_card import ASK_QUESTION_SCHEMA
 from kiro_crew.validation_parts.core_agent_schemas import (
@@ -206,6 +209,9 @@ MCP_CORE_SCHEMAS: dict[str, ToolSchema] = {
     "artifact_post_comment": ARTIFACT_POST_COMMENT_SCHEMA,
     "artifact_reply_comment": ARTIFACT_REPLY_COMMENT_SCHEMA,
     "artifact_mark_review": ARTIFACT_MARK_REVIEW_SCHEMA,
+    "surface_state": SURFACE_STATE_SCHEMA,
+    "surface_status_set": SURFACE_STATUS_SET_SCHEMA,
+    "surface_status_clear": SURFACE_STATUS_CLEAR_SCHEMA,
     "artifact_delete_comment": ARTIFACT_DELETE_COMMENT_SCHEMA,
     "artifact_folder_list": ARTIFACT_FOLDER_LIST_SCHEMA,
     "artifact_folder_create": ARTIFACT_FOLDER_CREATE_SCHEMA,

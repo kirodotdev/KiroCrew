@@ -109,10 +109,54 @@ class SurfaceRecord:
                     "label": s.label,
                     "conversation": s.conversation,
                 }
-                for s in sorted(self.status.values(), key=lambda s: s.seq)
+                for s in self.status.values()
             ],
             "last_seq": self.last_seq,
         }
+
+
+def record_from_dict(raw: Mapping[str, Any]) -> SurfaceRecord:
+    """The record :meth:`SurfaceRecord.to_dict` wrote, or raise ``ValueError``.
+
+    For a savepoint the gateway wrote itself; a payload of the wrong shape is
+    refused so the caller rebuilds from the unit instead of serving a guess.
+    """
+    try:
+        record = SurfaceRecord(
+            id=str(raw["id"]),
+            target=dict(raw["target"]) if raw.get("target") is not None else None,
+            name=raw.get("name"),
+            conductor=dict(raw["conductor"]) if raw.get("conductor") is not None else None,
+            access_default=str(raw["access"]["default"]),
+            last_seq=int(raw["last_seq"]),
+        )
+        for t in raw["threads"]:
+            record.threads[str(t["id"])] = SurfaceThread(
+                id=str(t["id"]),
+                conversation=str(t["conversation"]),
+                agent=t.get("agent"),
+                anchor=dict(t["anchor"]) if t.get("anchor") is not None else None,
+                lost=bool(t.get("lost")),
+                last_text=t.get("last_text"),
+                closed=bool(t.get("closed")),
+            )
+        for rule in raw["access"]["rules"]:
+            record.access_rules[anchor_key(rule["anchor"])] = {
+                "anchor": dict(rule["anchor"]),
+                "rule": str(rule["rule"]),
+            }
+        # ``to_dict`` lists status oldest first; the position keeps that order.
+        for position, s in enumerate(raw["status"]):
+            record.status[anchor_key(s["anchor"])] = SurfaceStatus(
+                anchor=dict(s["anchor"]),
+                state=str(s["state"]),
+                label=s.get("label"),
+                conversation=s.get("conversation"),
+                seq=position,
+            )
+    except (KeyError, TypeError, AttributeError) as exc:
+        raise ValueError(f"not a surface record: {exc}") from exc
+    return record
 
 
 def _step(record: SurfaceRecord, entry: Entry) -> None:
@@ -155,6 +199,8 @@ def _step(record: SurfaceRecord, entry: Entry) -> None:
             for rule in data.get("rules", ())
         }
     elif kind == STATUS_SET_TYPE:
+        # Popped first so a re-set status moves to the end, as a fresh one does.
+        record.status.pop(anchor_key(data["anchor"]), None)
         record.status[anchor_key(data["anchor"])] = SurfaceStatus(
             anchor=dict(data["anchor"]),
             state=data["state"],

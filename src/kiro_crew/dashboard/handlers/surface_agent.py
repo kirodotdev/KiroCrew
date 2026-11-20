@@ -1,0 +1,175 @@
+"""The agent's surface routes, behind ``surface_status_set``, ``surface_status_clear``
+and ``surface_state`` on ``kirocrew-core``.
+
+MCP-only, under the strict ``/api/surface/agent`` prefix (``server_internal_paths``):
+loopback plus the internal secret, never a cookie. The surface a call acts on is
+never named by the caller. It is the one the calling conversation works on: the
+session key must be one the transport attests, its dashboard slot must carry a
+``surface_tag``, and the surface unit must name that slot as its conductor or as the
+open thread the tag names (:func:`kiro_crew.surfaces.store.surface_for_conversation`).
+A conversation that is not on a surface is refused with ``not_on_surface``.
+
+* ``GET  /api/surface/agent/state``        -> the record, with the caller's role
+* ``POST /api/surface/agent/status``       ``{"anchor", "state", "label"?}``
+* ``POST /api/surface/agent/status/clear`` ``{"anchor"}``
+
+Status entries are stamped ``src: "gateway"`` and carry the calling conversation's
+slot key as ``conversation``, from the resolved caller rather than the body. Each
+conversation may append :data:`APPENDS_PER_MINUTE` times a minute, counted before the
+body is read, so a runaway agent cannot grow a surface unit without bound.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import threading
+import time
+from collections import deque
+from typing import Any
+
+from aiohttp import web
+
+from kiro_crew.crew_log.entry_types import STATUS_CLEARED_TYPE, STATUS_SET_TYPE
+from kiro_crew.surfaces import store as surfaces
+
+#: Appends one conversation may make to its surface in any 60-second window.
+APPENDS_PER_MINUTE = 60
+
+#: The largest request body this door reads.
+MAX_BODY_BYTES = 8 * 1024
+
+_WINDOW_SECONDS = 60.0
+_appends: dict[str, deque[float]] = {}
+_appends_lock = threading.Lock()
+
+
+class _Refused(Exception):
+    def __init__(self, status: int, code: str, error: str) -> None:
+        super().__init__(error)
+        self.response = web.json_response({"error": error, "code": code}, status=status)
+
+
+def reset_for_tests() -> None:
+    """Forget every conversation's append count."""
+    with _appends_lock:
+        _appends.clear()
+
+
+def _over_quota(slot_key: str, *, now: float | None = None) -> bool:
+    moment = time.monotonic() if now is None else now
+    with _appends_lock:
+        window = _appends.setdefault(slot_key, deque())
+        while window and moment - window[0] >= _WINDOW_SECONDS:
+            window.popleft()
+        if len(window) >= APPENDS_PER_MINUTE:
+            return True
+        window.append(moment)
+        return False
+
+
+async def _resolve(request: web.Request) -> "tuple[str, str, str]":
+    """``(slot key, surface id, thread id or "")`` for the verified caller."""
+    from kiro_crew.dashboard.handlers._shared import _read_session_key
+    from kiro_crew.dashboard.session_control import caller_slot_key
+    from kiro_crew.member_memory_auth import session_key_is_attested
+
+    if request.get("internal_auth") is not True:
+        raise _Refused(403, "internal_secret_required", "forbidden")
+    if request.get("app", ""):
+        raise _Refused(403, "app_caller", "apps cannot write a surface")
+    sk = _read_session_key(request)
+    if not sk:
+        raise _Refused(400, "missing_session_key", "missing X-Session-Key")
+    if sk.startswith("subagent:"):
+        raise _Refused(
+            403,
+            "subagent_caller",
+            "a subagent is not on a surface; report to the conversation that is",
+        )
+    if not await asyncio.to_thread(session_key_is_attested, request, sk):
+        raise _Refused(403, "unattested_caller", "this session could not be verified")
+    state = request.app["state"]
+    slot_key = caller_slot_key(state, sk)
+    slot = state.get_slot(slot_key) if slot_key else None
+    if not slot_key or slot is None:
+        raise _Refused(409, "no_live_slot", "this session is not open in a dashboard conversation")
+    found = await asyncio.to_thread(
+        surfaces.surface_for_conversation, slot_key, getattr(slot, "_surface_tag", None)
+    )
+    if found is None:
+        raise _Refused(403, "not_on_surface", "this conversation is not working on a surface")
+    surface_id, thread_id = found
+    return slot_key, surface_id, thread_id
+
+
+async def _body(request: web.Request) -> dict[str, Any]:
+    raw = await request.content.read(MAX_BODY_BYTES + 1)
+    if len(raw) > MAX_BODY_BYTES:
+        raise _Refused(413, "body_too_large", f"the body is limited to {MAX_BODY_BYTES} bytes")
+    try:
+        body = json.loads(raw or b"{}")
+    except ValueError as exc:
+        raise _Refused(400, "invalid_json", "invalid JSON body") from exc
+    if not isinstance(body, dict):
+        raise _Refused(400, "invalid_json", "the body must be a JSON object")
+    return body
+
+
+def _answer(record: surfaces.SurfaceRecord, thread_id: str) -> dict[str, Any]:
+    return {
+        "surface": record.to_dict(),
+        "role": "thread" if thread_id else "conductor",
+        "thread": thread_id or None,
+    }
+
+
+async def api_surface_agent_state(request: web.Request) -> web.Response:
+    """GET /api/surface/agent/state -- the caller's surface record."""
+    try:
+        _slot_key, surface_id, thread_id = await _resolve(request)
+        record = await asyncio.to_thread(surfaces.read, surface_id)
+    except _Refused as exc:
+        return exc.response
+    except surfaces.SurfaceError as exc:
+        return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
+    return web.json_response(_answer(record, thread_id))
+
+
+async def _append(request: web.Request, entry_type: str, fields: tuple[str, ...]) -> web.Response:
+    try:
+        slot_key, surface_id, thread_id = await _resolve(request)
+        if _over_quota(slot_key):
+            raise _Refused(
+                429,
+                "quota_exceeded",
+                f"this conversation wrote {APPENDS_PER_MINUTE} surface entries in the last "
+                "minute; wait before writing more",
+            )
+        body = await _body(request)
+        data = {name: body[name] for name in fields if name in body}
+        if entry_type == STATUS_SET_TYPE:
+            data["conversation"] = slot_key
+        record = await asyncio.to_thread(
+            surfaces.append,
+            surface_id,
+            entry_type,
+            data,
+            src="gateway",
+            allowed=surfaces.AGENT_TYPES,
+        )
+    except _Refused as exc:
+        return exc.response
+    except surfaces.SurfaceError as exc:
+        return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
+    return web.json_response({"ok": True, **_answer(record, thread_id)})
+
+
+async def api_surface_agent_status(request: web.Request) -> web.Response:
+    """POST /api/surface/agent/status -- show progress on a spot."""
+    return await _append(request, STATUS_SET_TYPE, ("anchor", "state", "label"))
+
+
+async def api_surface_agent_status_clear(request: web.Request) -> web.Response:
+    """POST /api/surface/agent/status/clear -- clear the progress on a spot."""
+    return await _append(request, STATUS_CLEARED_TYPE, ("anchor",))

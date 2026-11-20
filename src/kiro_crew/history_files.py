@@ -324,6 +324,16 @@ def _cleanup_expired_crew_logs(retention_days: int, now: float) -> None:
         sweep_expired(retention_days, now=now)
     except Exception:
         logger.debug("The session's log retention sweep failed", exc_info=True)
+    # Surface units are never aged, but a create or delete interrupted between its
+    # two writes leaves one no artifact names; the same hourly pass re-links or
+    # removes those. Independent of the retention switch, which does not govern them.
+    try:
+        from kiro_crew.artifacts import get_default_store
+        from kiro_crew.surfaces.store import repair
+
+        repair(get_default_store())
+    except Exception:
+        logger.debug("The surface repair sweep failed", exc_info=True)
 
 
 def _safe_key(key: str) -> str:

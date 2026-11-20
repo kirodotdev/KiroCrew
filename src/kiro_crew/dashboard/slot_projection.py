@@ -593,6 +593,7 @@ class SlotProjection:
             "cron_run_read_only": is_cron_run_read_only(slot),
             "row_identity": resolved_row_identity(slot),
             "artifact": slot._artifact,
+            "surface_tag": slot._surface_tag,
             # Durable rows only, like ``last_ts``: the save path keeps no other row.
             "messages": durable_rows,
             # The greeting the welcome page draws while the chat has no row (an

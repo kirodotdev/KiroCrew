@@ -381,6 +381,26 @@ def _register_mcp_routes(app: web.Application) -> None:
         "/api/member/self/memory/list",
         _deferred("member_memory_self", "api_member_self_memory_list"),
     )
+    # Surfaces. The person's half (``surfaces``) is owner-only cookie auth and
+    # refuses an internal-secret caller; the agent's half (``surface_agent``, the
+    # kirocrew-core surface tools) is MCP-only under the strict
+    # "/api/surface/agent" prefix and acts on the caller's own surface.
+    for _method, _path, _module, _name in (
+        ("POST", "/api/surfaces", "surfaces", "api_surface_create"),
+        ("GET", "/api/surfaces/{surface_id}", "surfaces", "api_surface_get"),
+        ("POST", "/api/surfaces/{surface_id}/entries", "surfaces", "api_surface_append"),
+        ("DELETE", "/api/surfaces/{surface_id}", "surfaces", "api_surface_delete"),
+        ("GET", "/api/artifacts/{slug}/surfaces", "surfaces", "api_artifact_surfaces"),
+        ("GET", "/api/surface/agent/state", "surface_agent", "api_surface_agent_state"),
+        ("POST", "/api/surface/agent/status", "surface_agent", "api_surface_agent_status"),
+        (
+            "POST",
+            "/api/surface/agent/status/clear",
+            "surface_agent",
+            "api_surface_agent_status_clear",
+        ),
+    ):
+        app.router.add_route(_method, _path, _deferred(_module, _name))
     # The crewmate's capability catalog (``find_capabilities``), MCP-only under
     # the same strict prefix.
     app.router.add_post(

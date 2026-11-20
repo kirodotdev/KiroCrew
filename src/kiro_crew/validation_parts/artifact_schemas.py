@@ -672,3 +672,24 @@ DEPLOY_ARTIFACT_SCHEMA = ToolSchema(
         FieldSpec("ttl_hours", int, min_val=0, max_val=8760),
     ],
 )
+
+
+# Surface tools. The gateway resolves which surface a call acts on and re-checks every
+# value against the surface unit's declarations; these bound what reaches it.
+_SURFACE_STATUS_STATES = frozenset({"running", "waiting", "blocked", "done", "failed"})
+
+SURFACE_STATE_SCHEMA = ToolSchema(tool_name="surface_state", fields=[])
+
+SURFACE_STATUS_SET_SCHEMA = ToolSchema(
+    tool_name="surface_status_set",
+    fields=[
+        FieldSpec("anchor", dict, required=True),
+        FieldSpec("state", str, required=True, allowed=_SURFACE_STATUS_STATES),
+        FieldSpec("label", str, max_len=200),
+    ],
+)
+
+SURFACE_STATUS_CLEAR_SCHEMA = ToolSchema(
+    tool_name="surface_status_clear",
+    fields=[FieldSpec("anchor", dict, required=True)],
+)

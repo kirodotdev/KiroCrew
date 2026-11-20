@@ -457,6 +457,7 @@ _BASE_SLOT_DEFAULTS: dict[str, tuple[str, str | None]] = {
     "_approval_instances": ("value", "{}"),
     "_approval_stopped": ("value", "set()"),
     "_artifact": ("value", "''"),
+    "_surface_tag": ("value", "None"),
     "_auto_tagged": ("value", "False"),
     "_binding": ("type", "kiro_crew.dashboard.transcript_binding.TranscriptBinding"),
     "_batch_rejected": ("value", "False"),

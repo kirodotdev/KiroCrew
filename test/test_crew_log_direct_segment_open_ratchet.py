@@ -148,6 +148,7 @@ NOT_A_SEGMENT: "dict[str, dict[str, str]]" = {
     "crew_log/store_paths.py": {"_open_lock": "the unit's .lock file"},
     "eventlog/service.py": {"_remove_legacy_activity": "a directory fd (O_DIRECTORY)"},
     "session_ledger.py": {"purge_matching": "a session-ledger key file"},
+    "surfaces/store.py": {"_load_savepoint": "the surface record savepoint JSON"},
 }
 
 #: Names that let a module reach a segment path through the store's helpers.

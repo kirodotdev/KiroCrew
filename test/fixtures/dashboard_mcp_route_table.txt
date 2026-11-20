@@ -107,6 +107,14 @@ POST /api/member/self/update api_member_self_update
 POST /api/member/self/propose api_member_self_propose
 POST /api/members/{slug}/self-changes/{change_id}/undo api_member_self_undo
 POST /api/member/self/memory/list api_member_self_memory_list
+POST /api/surfaces api_surface_create
+GET /api/surfaces/{surface_id} api_surface_get
+POST /api/surfaces/{surface_id}/entries api_surface_append
+DELETE /api/surfaces/{surface_id} api_surface_delete
+GET /api/artifacts/{slug}/surfaces api_artifact_surfaces
+GET /api/surface/agent/state api_surface_agent_state
+POST /api/surface/agent/status api_surface_agent_status
+POST /api/surface/agent/status/clear api_surface_agent_status_clear
 POST /api/member/self/capabilities api_member_self_capabilities
 GET /api/members/{slug}/goals api_member_goals_get
 DELETE /api/members/{slug}/goals/key-results/{kr_id} api_member_goals_key_result_delete

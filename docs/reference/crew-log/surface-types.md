@@ -20,11 +20,14 @@ Two `src` values may write a surface unit:
 
 | `src` | Writes |
 |---|---|
-| `dashboard` | What the person does on the Artifacts page: threads, access rules. |
-| `gateway` | Agent status through gateway tools, and the create, delete and repair paths. |
+| `dashboard` | What the person does on the Artifacts page: `surface/conductor_set`, `thread/*`, `access/set`. |
+| `gateway` | Agent status (`status/*`) through the surface tools, and `surface/opened` from create. |
 
 No `app:` or `crew:` guest is accepted, so an installed app or a script cron cannot
 write a surface unit; any other `src` is refused with [`bad_src`](errors.md#bad_src).
+Which `src` an entry carries, and which types a caller may write, is decided by the
+route the call came through, never by the request body
+(`kiro_crew.surfaces.store`: `PERSON_TYPES`, `AGENT_TYPES`).
 
 An **anchor** is a spot on the target in its adapter's own format: shape or section
 ids on a canvas, a block id, heading or quote in a doc. It is declared as an object
@@ -38,11 +41,70 @@ which `thread/opened` names.
 The retention sweep walks `crew-log/sessions` only, so a surface unit is never aged.
 It is removed when its surface is deleted.
 
+**Write order.** Create appends `surface/opened` to the new unit, then adds the id to
+the target artifact's `surfaces`; delete removes the id, then the unit. A crash
+between the two steps of either leaves a unit no artifact names. The repair sweep
+(`kiro_crew.surfaces.store.repair`, run on the hourly transcript-archive pass) re-links
+such a unit to its target, or removes it when the target is gone. An id in `surfaces`
+whose unit is gone is dropped when the artifact's surfaces are read.
+
+## Which conversation works on a surface
+
+A conversation is created with a `surface_tag`, `{"id"}` for a conductor or
+`{"id", "thread"}` for a thread (`POST /api/chat/slots` body `surface_tag`; persisted with
+the slot's metadata). The tag only says where to look. A conversation works on the
+surface only while the unit names it too: as the conductor (`surface/conductor_set`)
+or as an open thread (`thread/opened`, not yet `thread/closed`). The person's route
+refuses a conductor or thread entry naming a conversation whose tag does not point at
+that surface and thread, so the two halves are written together.
+
+## Routes and tools
+
+The person's routes are owner-only cookie auth and refuse an internal-secret caller
+(`kiro_crew.dashboard.handlers.surfaces`):
+
+| Route | Does |
+|---|---|
+| `POST /api/surfaces` `{artifact, name?}` | Creates a surface over an artifact. The adapter follows the artifact's kind: `canvas`, `md` for markdown, `generic-file` otherwise. |
+| `GET /api/surfaces/{id}` | The surface record. |
+| `POST /api/surfaces/{id}/entries` `{type, data}` | One `dashboard` entry of the person's types. |
+| `DELETE /api/surfaces/{id}` | Removes the surface, in the write order above. |
+| `GET /api/artifacts/{slug}/surfaces` | The artifact's live surfaces. |
+
+The agent's routes are under the strict `/api/surface/agent` prefix: loopback and the
+internal secret, an attested session key, a live dashboard slot, and a surface that
+names that slot (`kiro_crew.dashboard.handlers.surface_agent`). The `kirocrew-core`
+tools behind them send the strict session key and never name a surface:
+
+| Tool | Route | Does |
+|---|---|---|
+| `surface_state` | `GET /api/surface/agent/state` | The record, and whether the caller is the conductor or a thread. |
+| `surface_status_set` | `POST /api/surface/agent/status` | `status/set` on an anchor, with the caller's slot as `conversation`. |
+| `surface_status_clear` | `POST /api/surface/agent/status/clear` | `status/cleared` on an anchor. |
+
+A subagent, an app, an unattested session and a conversation not on a surface are
+refused, and each conversation may write 60 entries a minute.
+
+**Limits the writer enforces.** An anchor is a non-empty object of at most 2 KiB; a
+thread id is one plain name of at most 64 characters, unique on the surface; a thread
+change names an open thread and carries either `anchor` or `lost: true`; a status
+label is at most 200 characters; a surface holds at most 500 threads and 200 access
+rules.
+
 ## The surface record
 
 `kiro_crew.surfaces.record.fold_surface` folds a unit's entries, oldest first, into
 one record. It can continue an earlier record, so a reader that keeps one folds only
-the entries appended since. The record:
+the entries appended since.
+
+The gateway is the only writer, so it keeps each surface's record current as it
+writes and saves it beside the unit (`<unit dir>/surface-record.json`, with the
+unit's `createdAt` and a resume point). A read loads that savepoint and decodes only
+the entries after it, which is normally none. The one read from the first entry,
+`kiro_crew.surfaces.rebuild`, runs when the savepoint is missing, damaged, or names a
+unit created at another time.
+
+The record:
 
 | Field | From |
 |---|---|

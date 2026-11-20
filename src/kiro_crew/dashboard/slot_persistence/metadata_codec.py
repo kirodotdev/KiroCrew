@@ -70,6 +70,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
 from kiro_crew.history import transcript_stem, transcript_stems
 from kiro_crew.memory_stores import named_store_or_empty
 from kiro_crew.messaging.link import is_channel_session_key
+from kiro_crew.surfaces.tag import surface_tag
 from kiro_crew.validation import ARTIFACT_SLUG_RE, normalize_theme_consent_sha
 
 if TYPE_CHECKING:
@@ -710,6 +711,14 @@ def _read_artifact(r: _Read) -> None:
         r.slot._artifact = artifact
 
 
+def _read_surface_tag(r: _Read) -> None:
+    # Re-validated on read: the line is agent-editable, and the value reaches every
+    # client. A tag never grants anything on its own (``surfaces.tag``).
+    tag = surface_tag(r.meta.get("surface_tag"))
+    if tag is not None:
+        r.slot._surface_tag = tag
+
+
 def _read_pinned(r: _Read) -> None:
     if r.meta.get("pinned"):
         r.slot.pinned = True
@@ -1335,6 +1344,16 @@ FIELDS: tuple[Field, ...] = (
             "and so lands unbound"
         ),
     ),
+    # The surface tag: set once at creation and never cleared, so the merge carries it
+    # forward like ``backend`` and a line without one stays byte-identical.
+    Field(
+        "surface_tag",
+        _ALL,
+        attr="_surface_tag",
+        line=_truthy(lambda s: s._surface_tag),
+        merge=_truthy(lambda s: s._surface_tag),
+        read=_read_surface_tag,
+    ),
     Field(
         "pinned",
         _ALL,
@@ -1694,6 +1713,7 @@ LINE_ORDER: tuple[str, ...] = (
     "attribution",
     "participants",
     "artifact",
+    "surface_tag",
     "pinned",
     "mutes_opened",
     "muted",
@@ -1732,6 +1752,7 @@ MERGE_ORDER: tuple[str, ...] = (
     "source_links_off",
     "mode",
     "artifact",
+    "surface_tag",
     "reasoning_effort",
     "effort_overlay_clear",
     "color_index",

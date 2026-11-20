@@ -4123,6 +4123,11 @@ answers `tools/list` from):
   `artifact_folder_rename`, `artifact_folder_move`, `artifact_folder_delete`,
   `artifact_get_comments`, `artifact_post_comment`, `artifact_reply_comment`,
   `artifact_delete_comment`, `artifact_mark_review`, `deploy_artifact`
+- **Surfaces:** `surface_state`, `surface_status_set`, `surface_status_clear`.
+  They name no surface: the gateway's strict `/api/surface/agent` routes act on the
+  surface the calling conversation works on, confirmed by the surface unit, and the
+  tools send the strict session key
+  ([surface-types](../reference/crew-log/surface-types.md#routes-and-tools)).
 - **Knowledge and skills:** `local_knowledge_search`, `knowledge_add_document`,
   `skill_discover`, `skill_search`, `skill_fetch`. (`knowledge_dedup` and
   `knowledge_list_sources` have CLI twins — see the table above.)
