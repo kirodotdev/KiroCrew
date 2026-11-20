@@ -60,6 +60,21 @@ function Harness() {
     return ok
   }
   w.__state = () => ({ playing: playback.playing })
+  // The board in three calls, landing as a conductor's did (0 s, 5 s, 11 s).
+  ;(w as unknown as { __playBatches: () => void }).__playBatches = () => {
+    const cols = board.shapes.filter(s => s.kind === 'section')
+    const batches: Canvas[] = [
+      { ...board, shapes: cols, connectors: [] },
+      { ...board, shapes: board.shapes.filter(s => s.kind === 'section' || s.x < 640), connectors: [] },
+      board,
+    ]
+    let prev = emptyCanvas()
+    batches.forEach((b, i) => {
+      const from = prev
+      prev = b
+      setTimeout(() => { playback.start(from, b); setCanvas(b) }, [0, 5000, 11000][i])
+    })
+  }
   return (
     <div style={{ position: 'fixed', inset: 0 }}>
       <CanvasEditor canvas={playback.display ?? canvas} onChange={setCanvas} camera={camera} />

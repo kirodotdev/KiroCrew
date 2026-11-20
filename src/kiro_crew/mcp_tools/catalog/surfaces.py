@@ -58,6 +58,44 @@ def schemas() -> list[dict[str, Any]]:
             },
         },
         {
+            "name": "canvas_apply",
+            "description": (
+                "Change the canvas this conversation's surface works on with a list of "
+                "steps that says only what changes, instead of rewriting the whole canvas. "
+                "Send the whole change in one call, in a natural order; only a change of "
+                "more than 60 steps needs another call. The call applies whole or not at "
+                "all, and the person sees it play on the board. Give new shapes short ids "
+                "of your own so later steps can name them. "
+                "Coordinates are canvas units, x right, y down, x/y the top-left corner. "
+                "Shapes inside a protected section cannot be changed."
+            ),
+            "inputSchema": {
+                "type": "object",
+                "properties": {
+                    "steps": {
+                        "type": "array",
+                        "maxItems": 60,
+                        "description": (
+                            'Each step is an object with an "op": '
+                            '{"op":"add","id":"todo","kind":"section","x":0,"y":0,"w":300,"h":600,"text":"To do"}; '
+                            '{"op":"add","id":"c1","kind":"sticky","x":24,"y":48,"text":"Write copy","color":"yellow"} '
+                            "(kinds: sticky, rect, ellipse, diamond, text, section; w/h optional); "
+                            '{"op":"move","id":"c1","x":348,"y":48}; '
+                            '{"op":"text","id":"c1","text":"New text"} (a section\'s title too); '
+                            '{"op":"style","id":"c1","color":"red"}; '
+                            '{"op":"delete","id":"c1"}; '
+                            '{"op":"connect","id":"l1","from":"c1","to":"c2"}; '
+                            '{"op":"unlink","id":"l1"}. Colours: black, dark, red, orange, '
+                            "yellow, green, teal, blue, violet, magenta, white, silver, smoke, "
+                            "rose, peach, cream, mint, ice, sky, lavender, blush."
+                        ),
+                        "items": {"type": "object"},
+                    },
+                },
+                "required": ["steps"],
+            },
+        },
+        {
             "name": "surface_status_clear",
             "description": (
                 "Remove the status shown on one spot of your surface, when it no longer "

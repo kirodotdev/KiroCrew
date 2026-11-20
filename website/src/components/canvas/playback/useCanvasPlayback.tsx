@@ -5,8 +5,9 @@
  * board is locked: a shield takes every press and wheel, and a chip at the top
  * says what is happening with a Skip button. A Kiro cursor flies to each step;
  * a new shape is drawn as a dashed outline first, text types out, a moved shape
- * travels along a curve, a line draws itself. The camera eases to any step that
- * would land out of view. When the last step lands `display` goes back to null
+ * travels along a curve, a line draws itself. Every element plays at one fixed
+ * speed (`MS` in `playbackPlan`), so a change takes as long as its elements add up
+ * to. The camera eases to any step that would land out of view. When the last step lands `display` goes back to null
  * and the editor shows the saved canvas, which the steps have arrived at.
  *
  * `thinking` shows the cursor in the middle of the board while the agent's turn
@@ -19,7 +20,7 @@ import { FLOAT_SHADOW } from '../canvasPaint'
 import { connectorRoute } from '../connectorGeometry'
 import type { Canvas, Pt } from '../canvasModel'
 import {
-  FLY_MS, GAP_MS, MAX_STEPS, applyStep, cameraMove, easeInOut, estimate, openingView, paceFor, planSteps, stepBox, typeMs, typedAt, viewToShow,
+  MAX_STEPS, MS, applyStep, cameraMove, easeInOut, openingView, planSteps, stepBox, typedAt, viewToShow,
   type Box, type SafeArea, type Step, type View,
 } from './playbackPlan'
 
@@ -49,7 +50,7 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
   const { t } = useTranslation()
   const [display, setDisplay] = useState<Canvas | null>(null)
   const [progress, setProgress] = useState<{ done: number; total: number } | null>(null)
-  const run = useRef<{ skip: boolean } | null>(null)
+  const run = useRef<{ skip: boolean; queued: Canvas | null } | null>(null)
   const alive = useRef(true)
   useEffect(() => () => { alive.current = false; if (run.current) run.current.skip = true }, [])
 
@@ -115,23 +116,28 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
    * play, too much to play, or the person asked for less motion: the editor then
    * shows *after* straight away.
    */
+  const startRef = useRef<(before: Canvas, after: Canvas) => boolean>(() => false)
   const start = useCallback((before: Canvas, after: Canvas): boolean => {
-    if (run.current) { run.current.skip = true; return false }
+    // An agent building in batches sends the next one while this one plays: keep
+    // the newest and play it, from where this one ends, straight after.
+    if (run.current) {
+      if (run.current.skip) return false
+      run.current.queued = after
+      return true
+    }
     const cam = camera.current
     if (!cam || prefersReducedMotion()) return false
     const steps = planSteps(before, after)
     if (!steps.length || steps.length > MAX_STEPS) return false
 
-    const me = { skip: false }
+    const me: { skip: boolean; queued: Canvas | null } = { skip: false, queued: null }
     run.current = me
     view.current = cam.get()
     let disp = before
-    let pace = 1
     const show = (c: Canvas) => { disp = c; if (alive.current) setDisplay(c) }
     const setView = (v: View) => { view.current = v; cam.set(v) }
 
-    const animate = (ms: number, fn: (e: number) => void, ease: (t: number) => number = easeInOut, floor = 0) => {
-      const d = ms * Math.max(pace, floor)
+    const animate = (d: number, fn: (e: number) => void, ease: (t: number) => number = easeInOut) => {
       if (me.skip || d <= 4) { fn(1); return Promise.resolve() }
       return new Promise<void>(res => {
         const t0 = performance.now()
@@ -153,9 +159,9 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
       const to = viewToShow(b, view.current, area)
       if (!to) return
       const move = cameraMove(view.current, to, area)
-      await animate(move.ms, e => setView(move.at(e)), easeInOut, 0.3)
+      await animate(MS.camera, e => setView(move.at(e)))
     }
-    const fly = async (p: Pt, base = FLY_MS) => {
+    const fly = async (p: Pt, ms: number = MS.fly) => {
       if (!m.cursor) {
         const a = safeArea(cam.size()), v = view.current
         m.cursor = { x: ((a.l + a.r) / 2 - v.x) / v.zoom, y: ((a.t + a.b) / 2 - v.y) / v.zoom }
@@ -165,7 +171,7 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
       if (d < 1) return
       const k = Math.min(90, d * 0.18)
       const q = { x: (from.x + p.x) / 2 - (dy / d) * k, y: (from.y + p.y) / 2 + (dx / d) * k }
-      await animate(base * Math.min(1.5, 0.55 + (d * view.current.zoom) / 700), e => {
+      await animate(ms, e => {
         const a = (1 - e) * (1 - e), b = 2 * (1 - e) * e, c = e * e
         m.cursor = { x: a * from.x + b * q.x + c * p.x, y: a * from.y + b * q.y + c * p.y }
       })
@@ -177,18 +183,17 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
 
     const type = async (step: Step & ({ op: 'add' } | { op: 'text' }), from: string, to: string, box: Box) => {
       m.ring = box
-      const keep = commonStart(from, to)
-      await animate(typeMs(from.length + to.length - 2 * keep), e => show(applyStep(disp, step, typedAt(from, to, e))), linear)
+      await animate(MS.type, e => show(applyStep(disp, step, typedAt(from, to, e))), linear)
       show(applyStep(disp, step, to))
       m.ring = null
     }
 
     const play = async (step: Step) => {
       switch (step.op) {
-        case 'unlink': show(applyStep(disp, step)); await pause(120); return
+        case 'unlink': show(applyStep(disp, step)); await pause(MS.unlink); return
         case 'delete': {
           const s = shapeIn(step.id)
-          if (s) { await bringIntoView(s); await fly({ x: s.x + s.w / 2, y: s.y + s.h / 2 }); m.ring = s; await pause(320); m.ring = null }
+          if (s) { await bringIntoView(s); await fly({ x: s.x + s.w / 2, y: s.y + s.h / 2 }); m.ring = s; await pause(MS.delete); m.ring = null }
           show(applyStep(disp, step)); return
         }
         case 'add': {
@@ -196,16 +201,16 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
           await bringIntoView(s)
           await fly({ x: s.x, y: s.y })
           m.pressed = true
-          await animate(420, e => {
+          await animate(MS.outline, e => {
             m.ghost = { x: s.x, y: s.y, w: s.w * e, h: s.h * e, opacity: 1 }
             m.cursor = { x: s.x + s.w * e, y: s.y + s.h * e }
           })
           m.pressed = false
           show(applyStep(disp, step, ''))
-          await animate(220, e => { m.ghost = { ...s, opacity: 1 - e } })
+          await animate(MS.drop, e => { m.ghost = { ...s, opacity: 1 - e } })
           m.ghost = null
           if (s.text) {
-            await fly(typingSpot(s), 260)
+            await fly(typingSpot(s), MS.toText)
             await type(step, '', s.text, s)
           }
           return
@@ -214,7 +219,7 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
           const s = shapeIn(step.id)
           if (!s) { show(applyStep(disp, step)); return }
           await bringIntoView(s)
-          await fly(typingSpot(s), 380)
+          await fly(typingSpot(s), MS.toEdit)
           await type(step, step.from, step.to, s)
           return
         }
@@ -229,7 +234,7 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
           const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1
           const k = Math.min(70, d * 0.15)
           const q = { x: (a.x + b.x) / 2 - (dy / d) * k, y: (a.y + b.y) / 2 + (dx / d) * k - 30 }
-          await animate(900, e => {
+          await animate(MS.move, e => {
             const u = (1 - e) * (1 - e), v = 2 * (1 - e) * e, w = e * e
             const x = u * a.x + v * q.x + w * b.x, y = u * a.y + v * q.y + w * b.y
             const box = { x, y, w: a.w + (b.w - a.w) * e, h: a.h + (b.h - a.h) * e }
@@ -246,7 +251,7 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
           if (s) { await bringIntoView(s); await fly({ x: s.x + s.w - 18, y: s.y + 18 }) }
           m.pressed = true
           show(applyStep(disp, step))
-          await pause(350)
+          await pause(MS.style)
           m.pressed = false
           return
         }
@@ -261,7 +266,7 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
           const path = trailEl.current
           if (path) path.setAttribute('d', route.d)
           const len = path && typeof path.getTotalLength === 'function' ? path.getTotalLength() : 0
-          await animate(700, e => {
+          await animate(MS.connect, e => {
             if (path && len) {
               path.style.strokeDasharray = String(len)
               path.style.strokeDashoffset = String(len * (1 - e))
@@ -277,7 +282,6 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
     }
 
     void (async () => {
-      const t0 = performance.now()
       const counted = steps.filter(s => s.op !== 'unlink').length
       let done = 0
       show(before)
@@ -286,21 +290,23 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
       const opening = openingView(steps, before, after, view.current, area)
       if (opening) {
         const move = cameraMove(view.current, opening, area)
-        await animate(move.ms, e => setView(move.at(e)), easeInOut, 0.3)
+        await animate(MS.camera, e => setView(move.at(e)))
       }
       for (let i = 0; i < steps.length; i++) {
-        const left = steps.slice(i).reduce((n, s) => n + estimate(s) + GAP_MS, 0)
-        pace = paceFor(performance.now() - t0, left)
         await play(steps[i])
         if (steps[i].op !== 'unlink') { done++; if (alive.current) setProgress({ done, total: counted }) }
-        await pause(GAP_MS)
+        await pause(MS.gap)
       }
-      marks.current = { cursor: null, pressed: false, ghost: null, ring: null }
       run.current = null
+      const next = me.skip ? null : me.queued
+      // The next batch plays on from this one's last frame, cursor and all.
+      if (next && alive.current && startRef.current(after, next)) return
+      marks.current = { cursor: null, pressed: false, ghost: null, ring: null }
       if (alive.current) { setDisplay(null); setProgress(null) }
     })()
     return true
   }, [camera])
+  startRef.current = start
 
   const cursor = (
     <div ref={cursorEl} aria-hidden data-testid="canvas-playback-cursor" data-thinking={thinking && !playing ? 'true' : 'false'}
@@ -359,11 +365,5 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
   ) : null
 
   return { display, playing, start, skip, layer }
-}
-
-function commonStart(a: string, b: string): number {
-  let i = 0
-  while (i < a.length && i < b.length && a[i] === b[i]) i++
-  return i
 }
 

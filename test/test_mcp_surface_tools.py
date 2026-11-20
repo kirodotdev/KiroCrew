@@ -73,3 +73,38 @@ def test_a_refused_write_says_nothing_was_shown(monkeypatch) -> None:
     )
     out = tools.surface_status_set("surface_status_set", {"anchor": {"a": 1}, "state": "done"})
     assert "not working on a surface" in out and "do not say it was" in out
+
+
+def test_canvas_apply_sends_only_the_steps_under_the_strict_key(calls, monkeypatch) -> None:
+    sent = []
+
+    def post(path, body, session_key=None):
+        sent.append((path, body, session_key))
+        return {"ok": True, "steps": 1, "version": 4, "created": ["c1"]}
+
+    monkeypatch.setattr(mcp_core, "_post", post)
+    out = tools.canvas_apply(
+        "canvas_apply", {"steps": [{"op": "add", "id": "c1", "kind": "sticky", "x": 0, "y": 0}]}
+    )
+    assert sent and sent[0][0] == "/api/surface/agent/canvas"
+    assert list(sent[0][1]) == ["steps"]
+    assert sent[0][2] is not None
+    assert "version 4" in out and "c1" in out
+
+
+def test_canvas_apply_says_why_a_batch_was_refused(calls, monkeypatch) -> None:
+    monkeypatch.setattr(
+        mcp_core,
+        "_post",
+        lambda *a, **k: {
+            "error": "step 1: there is no shape 'x' on the canvas; nothing was applied",
+            "code": "bad_step",
+        },
+    )
+    out = tools.canvas_apply("canvas_apply", {"steps": [{"op": "move", "id": "x"}]})
+    assert out.startswith("Error: step 1")
+
+
+def test_canvas_apply_needs_a_list_of_steps(calls) -> None:
+    with pytest.raises(ValidationError):
+        tools.canvas_apply("canvas_apply", {"steps": "add a sticky"})

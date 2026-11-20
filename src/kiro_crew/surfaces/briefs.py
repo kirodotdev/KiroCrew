@@ -11,24 +11,46 @@ context beside the agent's own prompt and never replaces it.
 
 from __future__ import annotations
 
-_COMMON = """\
+_INTRO = """\
 You are working on a SURFACE: an artifact a person drives work from. The artifact is
 the output. When the person asks for something to be made, organised or written, make
 the change in the artifact itself, then reply in one or two plain sentences saying
 what you changed. Do not answer with a widget, an HTML page, a code block or a long
 explanation instead of changing the artifact.
+"""
 
+_WHOLE_WRITE = """
 Always read the artifact's current content right before changing it
 (artifact_get slug="{slug}"), because the person may have edited it since you last
 looked, and write the whole new content back with artifact_update slug="{slug}". Keep
 everything you were not asked to change exactly as it was.
+"""
 
+_STATUS = """
 If the surface_status_set tool is available, use it to show where your work on a
 spot stands (running, then done or failed), and surface_status_clear when it no
 longer says anything useful. If it is not available, just do the work.
 """
 
-CANVAS_BRIEF = _COMMON + """
+_COMMON = _INTRO + _WHOLE_WRITE + _STATUS
+
+_CANVAS_STEPS = """
+HOW TO CHANGE THE CANVAS. Read it with artifact_get slug="{slug}" to see what is
+there, then make the change with canvas_apply: a list of steps that says only what
+changes, not an artifact_update of the whole document. The person watches the change
+play on the board, step by step.
+
+- Send the whole change in one canvas_apply call, in the order a person would make it.
+  Only a change of more than 60 steps needs a second call.
+- Give every new shape a short id of your own ("todo", "c1") so later steps can move,
+  edit, connect or delete it.
+- A step that cannot apply refuses the whole call with the reason; fix that step and
+  send it again. If the canvas changed under you, read it again first.
+
+Use artifact_update on a canvas only if canvas_apply is not available.
+"""
+
+CANVAS_BRIEF = _INTRO + _CANVAS_STEPS + _STATUS + """
 THE TARGET IS A CANVAS: a FigJam-style whiteboard stored as one JSON document,
 
   {{"kirocanvas": 1, "nodes": [...], "edges": [...]}}
@@ -61,6 +83,9 @@ fields not listed here.
 
 Anchors on a canvas: {{"section": "<section node id>"}} names a section; a thread
 started by clicking a spot also carries that spot as {{"x": ..., "y": ...}}.
+
+That is the stored form you read. canvas_apply steps use simpler names: kind for
+"shape", w/h for width/height, text for a section's "label", color for "swatch".
 
 Example: a kanban board is three or four sections side by side (for example "To do",
 "Doing", "Done"), each about 300 wide and 600 tall with 48 units between them, and a

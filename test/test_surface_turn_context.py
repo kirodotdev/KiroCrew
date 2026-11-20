@@ -133,4 +133,13 @@ def test_a_conversation_the_surface_does_not_name_gets_nothing(surface, slot, ta
 
 def test_every_adapter_has_a_brief_naming_the_artifact() -> None:
     for adapter in BRIEFS:
+        assert 'artifact_get slug="doc"' in brief_for(adapter, "doc")
+    for adapter in set(BRIEFS) - {"canvas"}:
         assert 'artifact_update slug="doc"' in brief_for(adapter, "doc")
+
+
+def test_the_canvas_brief_sends_the_change_as_one_list_of_steps() -> None:
+    brief = brief_for("canvas", "doc")
+    assert "canvas_apply" in brief
+    assert "not an artifact_update of the whole document" in brief
+    assert "one canvas_apply call" in brief

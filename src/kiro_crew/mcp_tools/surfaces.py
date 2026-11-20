@@ -1,4 +1,4 @@
-"""``kirocrew-core`` surface tools: read the caller's surface and show status on it.
+"""``kirocrew-core`` surface tools: read the caller's surface, show status on it, edit its canvas.
 
 The tools never name a surface. The gateway's ``/api/surface/agent`` routes act on the
 surface the calling conversation works on (its conductor or one of its threads), so
@@ -15,6 +15,7 @@ from typing import Any
 from kiro_crew import mcp_core
 from kiro_crew.mcp_tools.catalog.surfaces import schemas  # noqa: F401
 from kiro_crew.validation import (
+    CANVAS_APPLY_SCHEMA,
     SURFACE_STATE_SCHEMA,
     SURFACE_STATUS_CLEAR_SCHEMA,
     SURFACE_STATUS_SET_SCHEMA,
@@ -76,8 +77,27 @@ def surface_status_clear(name: str, args: dict[str, Any]) -> str:
     return "The status on that spot is cleared."
 
 
+def canvas_apply(name: str, args: dict[str, Any]) -> str:
+    args = validate_tool_args(args, CANVAS_APPLY_SCHEMA)
+    sk = mcp_core._resolve_session_key_strict()
+    if not sk:
+        return _NO_IDENTITY
+    d = mcp_core._post("/api/surface/agent/canvas", {"steps": args["steps"]}, session_key=sk)
+    if d.get("error"):
+        if d.get("code") in ("bad_step", "canvas_changed", "quota_exceeded"):
+            return f"Error: {d['error']}"
+        return _refusal(d) + "\nNothing on the canvas changed; do not say it did."
+    made = d.get("created") or []
+    return (
+        f"Applied {d.get('steps')} step(s); the canvas is now version {d.get('version')}."
+        + (f" New ids, in order: {', '.join(made)}." if made else "")
+        + " The person sees them play on the board."
+    )
+
+
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
     "surface_state": surface_state,
     "surface_status_set": surface_status_set,
     "surface_status_clear": surface_status_clear,
+    "canvas_apply": canvas_apply,
 }

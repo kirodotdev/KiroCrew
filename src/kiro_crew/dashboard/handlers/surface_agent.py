@@ -12,6 +12,13 @@ A conversation that is not on a surface is refused with ``not_on_surface``.
 * ``GET  /api/surface/agent/state``        -> the record, with the caller's role
 * ``POST /api/surface/agent/status``       ``{"anchor", "state", "label"?}``
 * ``POST /api/surface/agent/status/clear`` ``{"anchor"}``
+* ``POST /api/surface/agent/canvas``       ``{"steps": [...]}`` -> edits the canvas target
+
+``canvas`` applies a batch of steps (:mod:`kiro_crew.surfaces.canvas_ops`) to the
+surface's own canvas artifact, never one the caller names, under the surface's
+access rules, and saves it as an agent version based on the content it read, so a
+person's edit that lands in between is never overwritten. Each batch counts as one
+append against the same per-minute quota.
 
 Status entries are stamped ``src: "gateway"`` and carry the calling conversation's
 slot key as ``conversation``, from the resolved caller rather than the body. Each
@@ -103,10 +110,14 @@ async def _resolve(request: web.Request) -> "tuple[str, str, str]":
     return slot_key, surface_id, thread_id
 
 
-async def _body(request: web.Request) -> dict[str, Any]:
-    raw = await request.content.read(MAX_BODY_BYTES + 1)
-    if len(raw) > MAX_BODY_BYTES:
-        raise _Refused(413, "body_too_large", f"the body is limited to {MAX_BODY_BYTES} bytes")
+#: The largest batch of canvas steps this door reads.
+MAX_CANVAS_BODY_BYTES = 64 * 1024
+
+
+async def _body(request: web.Request, limit: int = MAX_BODY_BYTES) -> dict[str, Any]:
+    raw = await request.content.read(limit + 1)
+    if len(raw) > limit:
+        raise _Refused(413, "body_too_large", f"the body is limited to {limit} bytes")
     try:
         body = json.loads(raw or b"{}")
     except ValueError as exc:
@@ -173,3 +184,77 @@ async def api_surface_agent_status(request: web.Request) -> web.Response:
 async def api_surface_agent_status_clear(request: web.Request) -> web.Response:
     """POST /api/surface/agent/status/clear -- clear the progress on a spot."""
     return await _append(request, STATUS_CLEARED_TYPE, ("anchor",))
+
+
+def _apply_canvas(surface_id: str, slot_key: str, steps: Any) -> dict[str, Any]:
+    """Apply *steps* to the surface's canvas and save it. Runs off the event loop."""
+    from kiro_crew.artifacts import ArtifactConflictError, ArtifactNotFoundError, get_default_store
+    from kiro_crew.surfaces import canvas_ops
+
+    record = surfaces.read(surface_id)
+    target = record.target or {}
+    slug = target.get("artifact")
+    if target.get("adapter") != "canvas" or not isinstance(slug, str):
+        raise _Refused(409, "not_a_canvas", "this surface's target is not a canvas")
+    store = get_default_store()
+    try:
+        art = store.get(slug)
+    except ArtifactNotFoundError as exc:
+        raise _Refused(404, "target_missing", "the surface's canvas no longer exists") from exc
+    based_on = art.content_token
+    if not based_on:
+        raise _Refused(409, "target_unversioned", "this canvas cannot be edited by steps")
+    try:
+        doc = canvas_ops.parse(art.content)
+        out, made = canvas_ops.apply(
+            doc,
+            steps,
+            access_default=record.access_default,
+            access_rules=list(record.access_rules.values()),
+        )
+    except canvas_ops.CanvasOpError as exc:
+        raise _Refused(400, "bad_step", f"{exc}; nothing was applied") from exc
+    except ValueError as exc:
+        raise _Refused(409, "unreadable_canvas", str(exc)) from exc
+    try:
+        saved = store.update(
+            slug,
+            content=canvas_ops.serialize(out),
+            actor="agent",
+            session_id=slot_key,
+            snapshot=True,
+            expected_token=based_on,
+        )
+    except ArtifactConflictError as exc:
+        raise _Refused(
+            409,
+            "canvas_changed",
+            "the canvas changed while these steps were applied; nothing was applied, "
+            "read it again and resend",
+        ) from exc
+    return {"slug": slug, "version": saved.version, "created": made, "steps": len(steps)}
+
+
+async def api_surface_agent_canvas(request: web.Request) -> web.Response:
+    """POST /api/surface/agent/canvas -- apply a batch of steps to the surface's canvas."""
+    from kiro_crew.dashboard.handlers.artifacts_parts.route_plumbing import (
+        _notify_artifact_update,
+    )
+
+    try:
+        slot_key, surface_id, _thread_id = await _resolve(request)
+        if _over_quota(slot_key):
+            raise _Refused(
+                429,
+                "quota_exceeded",
+                f"this conversation wrote to its surface {APPENDS_PER_MINUTE} times in the "
+                "last minute; wait before writing more",
+            )
+        body = await _body(request, MAX_CANVAS_BODY_BYTES)
+        result = await asyncio.to_thread(_apply_canvas, surface_id, slot_key, body.get("steps"))
+    except _Refused as exc:
+        return exc.response
+    except surfaces.SurfaceError as exc:
+        return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
+    _notify_artifact_update(request.app.get("state"), result["slug"], result["version"])
+    return web.json_response({"ok": True, **result})

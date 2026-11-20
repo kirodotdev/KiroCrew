@@ -72,6 +72,27 @@ if (build > 15.3) { console.log('build ran past the 15 s budget'); failures++ }
 const short = await run('board', 'short', [900])
 if (short > 4) { console.log('the two-move change was stretched'); failures++ }
 
+// Three calls landing 0 s, 5 s and 11 s in, as a conductor's did: each plays when
+// it lands, one arriving mid-play queues behind it, and the board ends complete,
+// soon after the last one lands.
+{
+  const page = await browser.newPage({ viewport: { width: 1400, height: 860 } })
+  const errors = []
+  page.on('pageerror', e => errors.push(String(e)))
+  await page.goto(`${base}/capture/canvas-playback.html`, { waitUntil: 'networkidle' })
+  await page.waitForSelector('[data-testid="canvas-editor"]')
+  const t0 = Date.now()
+  await page.evaluate(() => window.__playBatches())
+  await page.waitForTimeout(11300)
+  await page.waitForFunction(() => !window.__state().playing, null, { timeout: 30000, polling: 50 })
+  const took = (Date.now() - t0) / 1000
+  const shapes = await page.locator('[data-testid="canvas-shape"]').count()
+  await page.screenshot({ path: `${OUT}/batches-end.png` })
+  console.log(`batches: last one done ${(took - 11).toFixed(1)} s after it landed, ${shapes} shapes, errors: ${JSON.stringify(errors)}`)
+  if (shapes !== 13 || errors.length || took > 16) failures++
+  await page.close()
+}
+
 await browser.close()
 await server.close()
 process.exit(failures ? 1 : 0)

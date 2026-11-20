@@ -30,6 +30,7 @@ ROUTES = [
     ("GET", "/api/surface/agent/state", agent_routes.api_surface_agent_state),
     ("POST", "/api/surface/agent/status", agent_routes.api_surface_agent_status),
     ("POST", "/api/surface/agent/status/clear", agent_routes.api_surface_agent_status_clear),
+    ("POST", "/api/surface/agent/canvas", agent_routes.api_surface_agent_canvas),
 ]
 
 
@@ -239,3 +240,88 @@ def test_a_conversation_is_held_to_its_append_quota(store, monkeypatch) -> None:
         )
         codes.append(body.get("code", status))
     assert codes == [200, 200, "quota_exceeded"]
+
+
+def _canvas_surface(state: FakeState, store: ArtifactStore, monkeypatch, content: str = "{}"):
+    import kiro_crew.artifacts as artifacts
+
+    monkeypatch.setattr(artifacts, "get_default_store", lambda: store)
+    sid = _surface_with_conductor_and_thread(state, store)
+    slug = surfaces.read(sid).target["artifact"]
+    if content != "{}":
+        store.update(slug, content=content)
+    return sid, slug
+
+
+def test_the_conductor_edits_its_canvas_by_steps(store, monkeypatch) -> None:
+    import json
+
+    state = FakeState()
+    _sid, slug = _canvas_surface(state, store, monkeypatch)
+    before = store.get(slug).version
+    status, body = _call(
+        state,
+        "POST",
+        "/api/surface/agent/canvas",
+        agent("dashboard:conductor-1"),
+        {
+            "steps": [
+                {"op": "add", "id": "todo", "kind": "section", "x": 0, "y": 0, "text": "To do"},
+                {"op": "add", "id": "c1", "kind": "sticky", "x": 24, "y": 48, "text": "Card"},
+            ]
+        },
+    )
+    assert status == 200, body
+    assert (body["created"], body["slug"]) == (["todo", "c1"], slug)
+    saved = store.get(slug)
+    assert saved.version > before
+    assert [n["id"] for n in json.loads(saved.content)["nodes"]] == ["todo", "c1"]
+
+
+def test_a_bad_step_or_a_protected_section_writes_nothing(store, monkeypatch) -> None:
+    state = FakeState()
+    sid, slug = _canvas_surface(
+        state,
+        store,
+        monkeypatch,
+        content='{"nodes": [{"id": "intro", "type": "group", "shape": "section", "x": 0, "y": 0, '
+        '"width": 300, "height": 300, "label": "Intro"}], "edges": []}',
+    )
+    _call(
+        state,
+        "POST",
+        f"/api/surfaces/{sid}/entries",
+        OWNER,
+        {
+            "type": "access/set",
+            "data": {"default": "allow", "rules": [{"anchor": INTRO, "rule": "deny"}]},
+        },
+    )
+    content = store.get(slug).content
+    caller = agent("dashboard:conductor-1")
+    for steps in (
+        [{"op": "add", "kind": "sticky", "x": 40, "y": 40}],
+        [
+            {"op": "add", "kind": "sticky", "x": 900, "y": 0},
+            {"op": "move", "id": "missing", "x": 0},
+        ],
+    ):
+        status, body = _call(state, "POST", "/api/surface/agent/canvas", caller, {"steps": steps})
+        assert (status, body["code"]) == (400, "bad_step"), body
+    assert store.get(slug).content == content
+
+
+def test_a_caller_not_on_the_surface_cannot_edit_its_canvas(store, monkeypatch) -> None:
+    state = FakeState()
+    _sid, slug = _canvas_surface(state, store, monkeypatch)
+    state.open_slot("loose-1")
+    content = store.get(slug).content
+    status, body = _call(
+        state,
+        "POST",
+        "/api/surface/agent/canvas",
+        agent("dashboard:loose-1"),
+        {"steps": [{"op": "add", "kind": "sticky", "x": 0, "y": 0}]},
+    )
+    assert body["code"] == "not_on_surface", (status, body)
+    assert store.get(slug).content == content

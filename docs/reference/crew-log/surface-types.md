@@ -81,9 +81,15 @@ tools behind them send the strict session key and never name a surface:
 | `surface_state` | `GET /api/surface/agent/state` | The record, and whether the caller is the conductor or a thread. |
 | `surface_status_set` | `POST /api/surface/agent/status` | `status/set` on an anchor, with the caller's slot as `conversation`. |
 | `surface_status_clear` | `POST /api/surface/agent/status/clear` | `status/cleared` on an anchor. |
+| `canvas_apply` | `POST /api/surface/agent/canvas` | A batch of up to 60 steps (add, move, text, style, delete, connect, unlink) applied to the surface's own canvas and saved as one agent version (`kiro_crew.surfaces.canvas_ops`). |
 
 A subagent, an app, an unattested session and a conversation not on a surface are
-refused, and each conversation may write 60 entries a minute.
+refused, and each conversation may write 60 entries a minute; a `canvas_apply` batch
+counts as one. A batch applies whole or not at all: a step that cannot apply, or that
+would change a shape in a section agents may not change, refuses it with the step's
+index, and a batch saved over a canvas that changed since it was read is refused with
+`canvas_changed`. The canvas brief has the conductor send a whole change in one call,
+in a natural order, splitting it only past the 60-step limit.
 
 **Limits the writer enforces.** An anchor is a non-empty object of at most 2 KiB; a
 thread id is one plain name of at most 64 characters, unique on the surface; a thread

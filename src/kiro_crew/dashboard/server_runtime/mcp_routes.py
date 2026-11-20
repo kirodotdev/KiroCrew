@@ -399,6 +399,7 @@ def _register_mcp_routes(app: web.Application) -> None:
             "surface_agent",
             "api_surface_agent_status_clear",
         ),
+        ("POST", "/api/surface/agent/canvas", "surface_agent", "api_surface_agent_canvas"),
     ):
         app.router.add_route(_method, _path, _deferred(_module, _name))
     # The crewmate's capability catalog (``find_capabilities``), MCP-only under

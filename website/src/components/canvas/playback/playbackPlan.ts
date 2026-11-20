@@ -6,9 +6,9 @@
  * The saved canvas is never touched here: the steps only drive a display copy
  * of the board, and the last step always leaves it equal to the saved canvas.
  *
- * Stage 1 works the steps out from the two canvases (`planSteps`). Order:
- * removals first, then new sections, then new shapes section by section (top to
- * bottom inside each), then moves, text and colour changes, then new lines.
+ * The steps are worked out from the two canvases (`planSteps`). Order: removals
+ * first, then section by section in reading order, each new section followed by
+ * the new shapes inside it, then moves, text and colour changes, then new lines.
  */
 import type { Canvas, Connector, Pt, Shape } from '../canvasModel'
 
@@ -64,18 +64,17 @@ export function planSteps(before: Canvas, after: Canvas): Step[] {
   }
   for (const s of before.shapes) if (!now.has(s.id)) steps.push({ op: 'delete', id: s.id })
 
-  // New shapes: sections first, then each section's new contents, then the rest.
+  // New shapes, section by section in reading order: a new section, then the new
+  // shapes inside it top to bottom, then the next; shapes in no section last.
   const added = after.shapes.filter(s => !was.has(s.id))
   const sections = after.shapes.filter(s => s.kind === 'section').sort(reading)
-  const newSections = added.filter(s => s.kind === 'section').sort(reading)
-  const others = added.filter(s => s.kind !== 'section')
   const home = (s: Shape) => sections.findIndex(sec => inside(centre(s), sec))
-  others.sort((a, b) => {
-    const ha = home(a), hb = home(b)
-    if (ha !== hb) return (ha < 0 ? Infinity : ha) - (hb < 0 ? Infinity : hb)
-    return reading(a, b)
-  })
-  for (const s of [...newSections, ...others]) steps.push({ op: 'add', shape: s })
+  const others = added.filter(s => s.kind !== 'section')
+  for (const sec of sections) {
+    if (!was.has(sec.id)) steps.push({ op: 'add', shape: sec })
+    for (const s of others.filter(o => sections[home(o)] === sec).sort(reading)) steps.push({ op: 'add', shape: s })
+  }
+  for (const s of others.filter(o => home(o) < 0).sort(reading)) steps.push({ op: 'add', shape: s })
 
   for (const b of after.shapes) {
     const a = was.get(b.id)
@@ -133,38 +132,34 @@ export function typedAt(from: string, to: string, t: number): string {
   return n <= erase ? from.slice(0, from.length - n) : to.slice(0, keep + n - erase)
 }
 
-/** Typing speed: about 40 characters a second, never more than 1.5 s for one text. */
-export const typeMs = (chars: number) => Math.min(chars * 26, 1500)
-
-export const FLY_MS = 420
-export const GAP_MS = 90
-
-/** The natural length of a step, before pacing. */
-export function estimate(step: Step): number {
-  switch (step.op) {
-    case 'add': return FLY_MS + 420 + 220 + (step.shape.text ? 260 + typeMs(step.shape.text.length) : 0)
-    case 'text': return FLY_MS + typeMs(Math.abs(step.to.length - step.from.length) + 4)
-    case 'move': return FLY_MS + 900
-    case 'style': return FLY_MS + 350
-    case 'connect': return FLY_MS + 700
-    case 'delete': return FLY_MS + 320
-    case 'unlink': return 120
-  }
-}
-
-/** The whole change plays in at most this long; a short one keeps its natural length. */
-export const BUDGET_MS = 15000
 /**
- * Pacing aims a little under the ceiling: an added camera move and the camera's
- * minimum speed are only known once they happen.
+ * How long each part of a step takes, in ms. Every element plays at this one fixed
+ * speed whatever the size of the change: a change takes as long as its elements add
+ * up to, and nothing is stretched or squeezed to fit a budget. Tune the feel here.
  */
-export const TARGET_MS = 13800
-
-/** How fast the steps still to come must run to finish inside the budget (1 is natural speed). */
-export function paceFor(spentMs: number, remainingMs: number): number {
-  if (remainingMs <= 0) return 1
-  return Math.max(0.05, Math.min(1, (TARGET_MS - spentMs) / remainingMs))
-}
+export const MS = {
+  /** The cursor's flight to a step. */
+  fly: 140,
+  /** Dragging out a new shape's outline. */
+  outline: 110,
+  /** The shape dropping in as the outline fades. */
+  drop: 50,
+  /** The cursor's hop from a new shape's corner to where its text types. */
+  toText: 60,
+  /** The cursor's flight to text that changes. */
+  toEdit: 120,
+  /** Typing a text out, however long it is. */
+  type: 140,
+  move: 300,
+  style: 120,
+  connect: 220,
+  delete: 120,
+  unlink: 40,
+  /** A camera move to bring a step into view. */
+  camera: 500,
+  /** Between two steps. */
+  gap: 40,
+} as const
 
 // ---- the camera ---------------------------------------------------------------
 
@@ -205,9 +200,9 @@ export function viewToShow(box: Box, v: View, area: SafeArea): View | null {
 /**
  * A camera move from *a* to *b*: slow, fast, slow, on a log zoom scale so every
  * doubling takes as long. A far jump dips out a little mid-way, so the person sees
- * where the view is going. Returns the move's natural length and its view at *e*.
+ * where the view is going. Returns its view at *e*; it takes `MS.camera`.
  */
-export function cameraMove(a: View, b: View, area: SafeArea): { ms: number; at: (e: number) => View } {
+export function cameraMove(a: View, b: View, area: SafeArea): { at: (e: number) => View } {
   const cx = (area.l + area.r) / 2, cy = (area.t + area.b) / 2
   const ca = { x: (cx - a.x) / a.zoom, y: (cy - a.y) / a.zoom }
   const cb = { x: (cx - b.x) / b.zoom, y: (cy - b.y) / b.zoom }
@@ -215,9 +210,7 @@ export function cameraMove(a: View, b: View, area: SafeArea): { ms: number; at: 
   const width = Math.max(area.r - area.l, 1)
   const d = Math.hypot(cb.x - ca.x, cb.y - ca.y) * Math.min(a.zoom, b.zoom) / width
   const dip = d > 0.5 ? Math.min(0.6, (d - 0.5) * 0.45) : 0
-  const ms = 650 + 550 * Math.min(1, d / 1.4) + 260 * Math.abs(lb - la)
   return {
-    ms,
     at: e => {
       const zoom = Math.exp(la + (lb - la) * e - dip * Math.sin(Math.PI * e))
       const p = { x: ca.x + (cb.x - ca.x) * e, y: ca.y + (cb.y - ca.y) * e }
@@ -227,8 +220,9 @@ export function cameraMove(a: View, b: View, area: SafeArea): { ms: number; at: 
 }
 
 /**
- * The opening view: everything the change touches, fitted into the safe area but
- * never closer than 100%, so the person sees the whole change before it starts.
+ * The opening view: everything the change touches, brought into the safe area,
+ * zooming out if it would not fit but never in, so the person sees the whole
+ * change before it starts and a run of batches never zooms back and forth.
  * Null when it is already in view.
  */
 export function openingView(steps: Step[], before: Canvas, after: Canvas, v: View, area: SafeArea): View | null {
@@ -237,8 +231,7 @@ export function openingView(steps: Step[], before: Canvas, after: Canvas, v: Vie
     const b = stepBox(step, step.op === 'delete' ? before : after)
     if (b) box = box ? union(box, b) : b
   }
-  if (!box || onScreen(box, v, area)) return null
-  return viewCentredOn(centre(box), Math.min(1, fitZoom(box, area)), area)
+  return box ? viewToShow(box, v, area) : null
 }
 
 /** Where a step happens on the board, for the camera and the cursor. */

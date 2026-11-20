@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { emptyCanvas, type Canvas, type Connector, type Shape } from '../canvasModel'
 import {
-  BUDGET_MS, TARGET_MS, applyStep, cameraMove, estimate, paceFor, planSteps, typedAt, viewToShow, type SafeArea, type Step,
+  MS, applyStep, cameraMove, planSteps, typedAt, viewToShow, type SafeArea, type Step,
 } from './playbackPlan'
 
 const shape = (id: string, x: number, y: number, extra: Partial<Shape> = {}): Shape =>
@@ -36,7 +36,13 @@ describe('planning a change', () => {
     expect(byId(end.connectors)).toEqual(byId(after.connectors))
   })
 
-  it('removes first, then adds sections, then each section’s new shapes top to bottom, then the rest', () => {
+  it('draws each new section and then its own shapes, before the next section', () => {
+    const cols = board([section('a', 0, 'A'), section('b', 320, 'B'), shape('b1', 340, 60), shape('a1', 20, 60), shape('a2', 20, 200)])
+    const order = planSteps(board([]), cols).map(s => (s.op === 'add' ? s.shape.id : s.op))
+    expect(order).toEqual(['a', 'a1', 'a2', 'b', 'b1'])
+  })
+
+  it('removes first, then adds section by section, then the rest', () => {
     expect(steps.map(s => s.op === 'add' ? `add:${s.shape.id}` : s.op === 'unlink' || s.op === 'delete' ? `${s.op}:${s.id}` : s.op)).toEqual([
       'unlink:l1', 'delete:gone',
       'add:doing', 'add:c1', 'add:c2', 'add:loose',
@@ -58,16 +64,12 @@ describe('typing', () => {
   })
 })
 
-describe('pacing', () => {
-  it('plays a short change at its natural speed', () => {
-    const two: Step[] = [{ op: 'move', id: 'a', x: 1, y: 1, w: 1, h: 1 }, { op: 'move', id: 'b', x: 1, y: 1, w: 1, h: 1 }]
-    expect(paceFor(0, two.reduce((n, s) => n + estimate(s), 0))).toBe(1)
-  })
-
-  it('speeds a long change up to finish inside the budget', () => {
-    expect(TARGET_MS).toBeLessThan(BUDGET_MS)
-    expect(paceFor(0, 40_000)).toBeCloseTo(TARGET_MS / 40_000)
-    expect(paceFor(10_000, 20_000)).toBeCloseTo((TARGET_MS - 10_000) / 20_000)
+describe('timing', () => {
+  it('gives every element one fixed time, whatever the size of the change', () => {
+    const add = MS.fly + MS.outline + MS.drop + MS.toText + MS.type
+    expect(add).toBeLessThanOrEqual(600)
+    expect(MS.fly + MS.move).toBeLessThanOrEqual(600)
+    expect(MS.fly + MS.connect).toBeLessThanOrEqual(600)
   })
 })
 
