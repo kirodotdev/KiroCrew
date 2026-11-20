@@ -473,6 +473,8 @@ def arm_model_switch_reset(state: "DashboardState", slot: "_ChatSlot") -> None:
     eager = slot._eager_spawn_task
     if state.sessions.get_provider(key) is not None or (eager is not None and not eager.done()):
         slot._pending_reset_history_key = slot._pending_reset_history_key or key
+        # A model change is owed even to a session already in the chat's project.
+        slot._pending_reset_project_only = False
 
 
 async def apply_deferred_model_switch(

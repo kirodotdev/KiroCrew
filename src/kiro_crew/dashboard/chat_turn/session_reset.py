@@ -283,6 +283,19 @@ def _a_completion_is_queued(slot: "_ChatSlot") -> bool:
     )
 
 
+def _session_runs_in_slot_project(state: DashboardState, slot: _ChatSlot, key: str) -> bool:
+    """Whether the live session under *key* runs in *slot*'s project; False when unknown."""
+    project = slot.project
+    if not project:
+        return False
+    try:
+        provider = state.sessions.get_provider(key)
+        cwd = provider.cwd if provider is not None else ""
+    except Exception:  # noqa: BLE001 -- an unreadable session keeps the reset owed
+        return False
+    return isinstance(cwd, str) and cwd == project
+
+
 async def _consume_pending_reset(
     state: DashboardState, slot: _ChatSlot, *, allow_discard: bool = False, own_turn: bool = False
 ) -> bool:
@@ -343,7 +356,9 @@ async def _consume_pending_reset(
 
     Each flag is cleared only after its own effect succeeds, and compare-and-
     cleared so a key queued by a concurrent producer during the await is not
-    clobbered.
+    clobbered. The one exception spends the reset with no teardown: only
+    project changes armed it (``_pending_reset_project_only``) and the session
+    under its key already runs in ``slot.project``.
     """
     torn_down = False
     if slot._pending_reset_history_key:
@@ -363,7 +378,24 @@ async def _consume_pending_reset(
             slot._pending_reset_history_key = current_key
             _arm_pending_reset_retry(state, slot)
             return torn_down
-        if await subagents_attached_async(state, slot, pending_key, "consume_pending_reset"):
+        if slot._pending_reset_project_only and _session_runs_in_slot_project(
+            state, slot, pending_key
+        ):
+            # Only project changes armed this reset, and the session under the
+            # key already runs in the chat's project, so it started after the
+            # pick (a new chat's first turn creates it there) and has nothing
+            # to move. Tearing it down would stop what it runs, a Kiro
+            # Workflows run that turn started included. No await since the
+            # read, so the clear cannot drop a key armed meanwhile.
+            logger.debug(
+                "Spending queued project-change reset for slot %s: "
+                "its session already runs in the project",
+                slot.key,
+            )
+            slot._pending_reset_history_key = None
+            slot._pending_reset_clears_cwd = False
+            slot._pending_reset_project_only = False
+        elif await subagents_attached_async(state, slot, pending_key, "consume_pending_reset"):
             # Left armed on purpose, same as the discard branch below: the
             # reset releases the shared runtime attached children run on, so
             # applying it now would discard their work. The retry task owns
@@ -391,7 +423,8 @@ async def _consume_pending_reset(
                 # with the flag already gone. Leaving it armed is always safe:
                 # the next consume lands it, at worst costing one redundant
                 # cold start after the reset tears down an already-correct
-                # idle session.
+                # idle session (a reset only project changes armed is spent
+                # above instead).
                 if not slot.project and slot._pending_reset_clears_cwd:
                     # Again here: a cold start already in flight when the project was
                     # cleared stores the old directory as it registers.
@@ -427,6 +460,7 @@ async def _consume_pending_reset(
                     if slot._pending_reset_history_key == pending_key:
                         slot._pending_reset_history_key = None
                         slot._pending_reset_clears_cwd = False
+                        slot._pending_reset_project_only = False
                     # Freshness push for open tabs; verdict-driven (see
                     # _broadcast_expired_oauth_banners).
                     _broadcast_expired_oauth_banners(state, slot)

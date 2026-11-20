@@ -144,7 +144,11 @@ Every run has a visible parent, the chat it belongs to:
   `Start workflow ... (launch <token>)` with a 32-hex token. The turn that message
   starts claims the chat's session, and `launch_from_turn` sends
   `_kiro/workflow/new` and `invoke` on the chat's own process with the chat's ACP
-  session as `parentSessionId`. No model prompt is sent for the launch.
+  session as `parentSessionId`. No model prompt is sent for the launch. When the
+  launch is a new chat's first turn, the project pick before it armed a deferred
+  session reset; that reset spends itself with no teardown because the session
+  already runs in the chat's project, so the run is not stopped at the turn's end
+  (learn-cron-dashboard.md, "Project switch during a response").
 - **Adoption.** A run the chat's model starts with `run_workflow` is adopted into
   that chat by its `parentSessionId`, once a turn of the chat has named that
   session. A run's parent is fixed once known.

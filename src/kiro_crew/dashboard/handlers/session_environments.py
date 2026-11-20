@@ -884,6 +884,8 @@ async def api_chat_slot_environment_put(request: web.Request) -> web.Response:
                 if profile is None:
                     # The deferred reset retires a runtime still on the old machine.
                     slot._pending_reset_history_key = key
+                    # Owed whatever directory the session runs in.
+                    slot._pending_reset_project_only = False
                     schedule_eager_spawn(state, slot)
                 else:
                     # A local prewarm in flight or registered must not serve this session.
