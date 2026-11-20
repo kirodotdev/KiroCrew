@@ -295,6 +295,12 @@ file starts an empty ledger; the runs themselves stay in KAS.
 A run is undriven when the ledger names it, it is not known finished, and no live
 process of this gateway drives it.
 
+A run lives in its chat's Kiro Agent process, and the idle sweep counts only the
+chat's own turns. The session manager's idle hold (`SessionManager.set_idle_hold`,
+[session.md](session.md)) is where the dashboard keeps the process of a chat whose
+run is running or paused on an ask for a person; nothing installs a hold yet, so
+such a chat's process still expires on `session.timeout_secs`.
+
 - `reattach(slot, runtime, session_id)` loads each of the chat's undriven runs on the
   chat's live process. A run KAS reconciled to paused with
   `STALE_RUNNING_PAUSE_REASON` is resumed there, which is where KAS hands that process

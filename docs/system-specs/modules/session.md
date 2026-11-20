@@ -2273,7 +2273,17 @@ against sweep completeness, and are torn down at `close_all`.
   cold start on every wake. `SessionCleanup._idle_exempt_keys()` reads the list
   at every sweep, so a config write applies at the next one. It exempts the idle
   axis only: the owner-gone axis below still reaps a listed session whose owning
-  slot has closed, and the RSS recycle never consults the list. A listed key that
+  slot has closed, and the RSS recycle never consults the list. A runtime source
+  adds to the list without writing the config: `SessionManager.set_idle_hold(fn)`
+  installs a callable naming the keys to hold right now, `_idle_exempt_keys()`
+  adds them (folded onto the live keys) at every sweep, and the sweep asks again
+  just before each idle reset, so a key the hold starts naming while the sweep
+  waits on its probes is kept. A held key is exempt on the idle axis only, as a
+  listed one is. A source that raises stops that sweep, which then expires
+  nothing. The hold is for the dashboard's chats whose Kiro Workflows run is
+  working or waiting on a person, and no code installs one yet
+  ([kas-workflows.md](kas-workflows.md)).
+  Tests: `test/test_session_idle_hold.py`. A listed key that
   no slot ever claimed, such as a cron job that runs without a tab, is reaped on
   neither axis, even after its job is deleted. The RSS recycle, when enabled, or
   a restart still ends it. So does the identity sweep

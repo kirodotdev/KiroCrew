@@ -36,7 +36,7 @@ import re  # noqa: F401
 import sys
 import time
 from collections import deque  # noqa: F401
-from collections.abc import Awaitable, Callable, Iterator  # noqa: F401
+from collections.abc import Awaitable, Callable, Iterable, Iterator  # noqa: F401
 from contextlib import AbstractContextManager, contextmanager  # noqa: F401
 from dataclasses import dataclass, field  # noqa: F401
 from enum import Enum, auto  # noqa: F401
@@ -825,6 +825,8 @@ class SessionManager:
     _has_attached_subagents = _sweeps._has_attached_subagents
     set_injection_probe = _sweeps.set_injection_probe
     _has_pending_injection = _sweeps._has_pending_injection
+    set_idle_hold = _sweeps.set_idle_hold
+    _idle_held_keys = _sweeps._idle_held_keys
     set_idle_compaction_probe = _sweeps.set_idle_compaction_probe
     _idle_compaction_blocker = _sweeps._idle_compaction_blocker
     _expire_idle_hook = _sweeps._expire_idle_hook
@@ -893,6 +895,9 @@ class SessionManager:
         # Installed by the gateway once it owns this manager (set_injection_probe);
         # None means "no gateway, so no completion injection can be in flight".
         self._injection_probe: "Callable[[str], bool] | None" = None
+        # Installed by the dashboard (set_idle_hold); None means the idle clock
+        # holds only the keys ``session.idle_exempt_keys`` lists.
+        self._idle_hold: "Callable[[], Iterable[str]] | None" = None
         # Installed by the dashboard (set_idle_compaction_probe); None means no
         # chat can be shown idle, so no idle compaction runs.
         self._idle_compaction_probe: "Callable[[str], str | None] | None" = None
