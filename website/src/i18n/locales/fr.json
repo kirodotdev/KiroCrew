@@ -8535,7 +8535,12 @@
       "weight_thin": "Fin",
       "zoom_in": "Zoom avant",
       "zoom_out": "Zoom arrière",
-      "zoom_percent": "{{percent}} %"
+      "zoom_percent": "{{percent}} %",
+      "playback_cursor": "Kiro",
+      "playback_thinking": "Kiro is thinking",
+      "playback_editing": "Kiro is editing the board",
+      "playback_progress": "{{done}} of {{total}}",
+      "playback_skip": "Skip to end"
     },
     "firstRunHarnessSetup": {
       "aside_headline": "Configure ton agent",
@@ -8599,7 +8604,8 @@
       "tool_conductor": "Chef d'orchestre de la surface",
       "tool_thread": "Fil",
       "unprotect": "Laisser les agents modifier",
-      "untitled_section": "Section sans titre"
+      "untitled_section": "Section sans titre",
+      "conductor_needs_you": "Needs your OK"
     }
   },
   "hooks": {

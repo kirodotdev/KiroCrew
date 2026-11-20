@@ -13,7 +13,7 @@
  * back through `onChange`. Undo history is kept here, one step per gesture.
  * `readOnly` keeps pan and zoom and drops everything that edits.
  */
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type ReactNode } from 'react'
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MutableRefObject, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useImeGuard } from '../../hooks/useImeGuard'
 import { copyToClipboard } from '../../utils/clipboard'
@@ -31,6 +31,7 @@ import {
 import { gapPath, guidesFor, inView, snapDelta, type Guides } from './canvasGuides'
 import CanvasContextMenu, { type ExtraMenuItem, type MenuAction } from './CanvasContextMenu'
 import { newShapeStyle, sharedGroup, sharedStyle, withDefault, type StyleGroup } from './canvasDefaults'
+import type { CanvasCamera } from './playback/useCanvasPlayback'
 import {
   ACTIVE_STICKER, FLOAT_SHADOW, NOTE_DROP, TAPE, TAPE_SHADOW, noteClip, noteFold, LABEL_ORIGIN, SECTION_RIM, STICKER_DROP, STICKER_EDGE, TAG_SHADOW, solidBorder, stickerShadow,
 } from './canvasPaint'
@@ -249,6 +250,8 @@ export interface CanvasEditorProps {
   hostTools?: HostTool[]
   /** Drawn just above the dock, for a host tool that opens something there. */
   aboveDock?: ReactNode
+  /** Filled with a handle on the view, for a host that moves the camera itself (change playback). */
+  camera?: MutableRefObject<CanvasCamera | null>
 }
 
 /** *b* with line *id*'s label set to *label*. */
@@ -269,7 +272,7 @@ export interface ScreenBox { x: number; y: number; w: number; h: number }
 /** Where things on the canvas are on screen, in the canvas's own px. */
 export interface OverlayView { place: (s: Shape) => ScreenBox; point: (p: Pt) => Pt }
 
-export default function CanvasEditor({ canvas: stored, onChange: save, readOnly = false, epoch = 0, imageSrc, uploadImage, documentId, overlay, extraMenuItems, hostTools = [], aboveDock }: CanvasEditorProps) {
+export default function CanvasEditor({ canvas: stored, onChange: save, readOnly = false, epoch = 0, imageSrc, uploadImage, documentId, overlay, extraMenuItems, hostTools = [], aboveDock, camera }: CanvasEditorProps) {
   const { t } = useTranslation()
   const root = useRef<HTMLDivElement>(null)
   // Only the copy/cut event belonging to a keyboard selection may replace the system clipboard.
@@ -324,6 +327,15 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   canvasRef.current = canvas
   const viewRef = useRef(view)
   viewRef.current = view
+  useEffect(() => {
+    if (!camera) return
+    camera.current = {
+      get: () => viewRef.current,
+      set: v => { viewRef.current = v; setView(v) },
+      size: () => ({ w: root.current?.clientWidth ?? 0, h: root.current?.clientHeight ?? 0 }),
+    }
+    return () => { camera.current = null }
+  }, [camera])
   const undo = useRef<{ before: Canvas; after: Canvas }[]>([])
   const redo = useRef<{ before: Canvas; after: Canvas }[]>([])
   /** Further values replace the top colour entry unless a fresh gesture starts. */

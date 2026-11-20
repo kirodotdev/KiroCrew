@@ -8374,7 +8374,12 @@
       "weight_thin": "पतला",
       "zoom_in": "ज़ूम इन करो",
       "zoom_out": "ज़ूम आउट करो",
-      "zoom_percent": "{{percent}}%"
+      "zoom_percent": "{{percent}}%",
+      "playback_cursor": "Kiro",
+      "playback_thinking": "Kiro is thinking",
+      "playback_editing": "Kiro is editing the board",
+      "playback_progress": "{{done}} of {{total}}",
+      "playback_skip": "Skip to end"
     },
     "firstRunHarnessSetup": {
       "aside_headline": "अपना एजेंट सेट करो",
@@ -8438,7 +8443,8 @@
       "tool_conductor": "सरफ़ेस कंडक्टर",
       "tool_thread": "थ्रेड",
       "unprotect": "एजेंटों को बदलने दें",
-      "untitled_section": "बिना नाम का सेक्शन"
+      "untitled_section": "बिना नाम का सेक्शन",
+      "conductor_needs_you": "Needs your OK"
     }
   },
   "hooks": {

@@ -1,25 +1,36 @@
 /**
  * The surface conductor, talked to from just above the canvas dock.
  *
- * One input and the conductor's newest reply. The first message creates the
- * surface and its conductor conversation; after that every message goes to the
- * same conversation, which also opens in full beside the canvas or in Chat.
+ * One input and a status: working while the conductor's turn runs, and a
+ * button to open the conversation beside the canvas when a tool is waiting for
+ * the person's permission. Replies are read on the board itself and in that
+ * conversation, not here. The first message creates the surface and its
+ * conductor conversation; after that every message goes to the same one.
  *
  * This is not the artifact page's companion chat (its own button in the page
  * header): the conductor belongs to the surface, and its threads and agents work
  * on the canvas through the surface's tools.
  */
 
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, Maximize2, X } from 'lucide-react'
+import { ArrowUp, Maximize2, ShieldAlert, X } from 'lucide-react'
 import { api } from '../../../api/client'
+import type { ChatMessage } from '../../../types'
 import { KiroGhostMark } from '../../KiroGhostMark'
 import { FLOAT_SHADOW } from '../canvasPaint'
 
 /** How often the conductor's conversation is read while the bar is open. */
 const REPLY_POLL_MS = 2000
+
+/** A tool permission the conductor's turn is still waiting on. */
+export function waitingPermission(messages: readonly ChatMessage[]): boolean {
+  return messages.some(m => {
+    if (m.role !== 'permission' || m.meta?.resolved) return false
+    try { return !(JSON.parse(m.cls || '{}') as { resolved?: unknown }).resolved } catch { return true }
+  })
+}
 
 interface Props {
   conversation: string | null
@@ -27,9 +38,11 @@ interface Props {
   ensure: () => Promise<string | null>
   onOpenFull: (conversation: string) => void
   onClose: () => void
+  /** Told whenever the conductor's turn starts or stops running. */
+  onRunning?: (running: boolean) => void
 }
 
-export default function SurfaceConductorBar({ conversation, ensure, onOpenFull, onClose }: Props) {
+export default function SurfaceConductorBar({ conversation, ensure, onOpenFull, onClose, onRunning }: Props) {
   const { t } = useTranslation()
   const [text, setText] = useState('')
   const [sending, setSending] = useState(false)
@@ -41,9 +54,11 @@ export default function SurfaceConductorBar({ conversation, ensure, onOpenFull, 
     refetchInterval: REPLY_POLL_MS,
     refetchIntervalInBackground: false,
   })
-  const messages = detail.data?.messages ?? []
-  const reply = [...messages].reverse().find(m => (m.role === 'assistant' || m.role === 'streaming') && m.content?.trim())
   const running = !!detail.data?.running
+  const needsYou = running && waitingPermission(detail.data?.messages ?? [])
+  const busy = running || sending
+  useEffect(() => { onRunning?.(busy) }, [busy, onRunning])
+  useEffect(() => () => onRunning?.(false), [onRunning])
 
   const send = async () => {
     const message = text.trim()
@@ -66,14 +81,6 @@ export default function SurfaceConductorBar({ conversation, ensure, onOpenFull, 
 
   return (
     <div data-testid="surface-conductor-bar" className="flex flex-col gap-2 rounded-2xl bg-bg-elevated p-2 text-text" style={{ boxShadow: FLOAT_SHADOW }}>
-      {(reply || running || failed) && (
-        <div className="max-h-48 overflow-auto rounded-xl bg-card px-3 py-2 text-[13px] text-card-fg" data-testid="surface-conductor-reply">
-          {failed ? <span className="text-danger">{failed}</span>
-            : running && !reply ? <span className="animate-pulse text-muted">{t('components.canvasSurface.conductor_working')}</span>
-              : <span className="whitespace-pre-wrap">{reply?.content}</span>}
-          {running && reply && <div className="mt-1 animate-pulse text-[11px] text-muted">{t('components.canvasSurface.conductor_working')}</div>}
-        </div>
-      )}
       <form className="flex items-center gap-2" onSubmit={e => { e.preventDefault(); void send() }}>
         <span className="ml-1 flex shrink-0 text-accent"><KiroGhostMark size={20} /></span>
         <input
@@ -86,6 +93,18 @@ export default function SurfaceConductorBar({ conversation, ensure, onOpenFull, 
           aria-label={t('components.canvasSurface.conductor_placeholder')}
           className="min-w-0 flex-1 bg-transparent px-1 py-1.5 text-[14px] text-text outline-none placeholder:text-muted"
         />
+        {failed ? (
+          <span className="max-w-[40%] shrink-0 truncate text-[12px] text-danger" data-testid="surface-conductor-status" title={failed}>{failed}</span>
+        ) : needsYou && conversation ? (
+          <button type="button" onClick={() => onOpenFull(conversation)} data-testid="surface-conductor-status"
+            className="flex shrink-0 items-center gap-1.5 rounded-full bg-warn/15 px-2.5 py-1 text-[12px] font-medium text-warn-text hover:bg-warn/25">
+            <ShieldAlert size={13} aria-hidden />{t('components.canvasSurface.conductor_needs_you')}
+          </button>
+        ) : busy ? (
+          <span className="flex shrink-0 items-center gap-1.5 text-[12px] text-muted" data-testid="surface-conductor-status" aria-live="polite">
+            <span className="h-1.5 w-1.5 animate-pulse rounded-full bg-accent" aria-hidden />{t('components.canvasSurface.conductor_working')}
+          </span>
+        ) : null}
         {conversation && (
           <button type="button" onClick={() => onOpenFull(conversation)} title={t('components.canvasSurface.conductor_open_full')} aria-label={t('components.canvasSurface.conductor_open_full')}
             className="flex h-8 w-8 shrink-0 items-center justify-center rounded-lg text-muted hover:bg-bg-hover hover:text-text">

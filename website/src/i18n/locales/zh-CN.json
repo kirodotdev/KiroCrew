@@ -8213,7 +8213,12 @@
       "weight_thin": "细",
       "zoom_in": "放大",
       "zoom_out": "缩小",
-      "zoom_percent": "{{percent}}%"
+      "zoom_percent": "{{percent}}%",
+      "playback_cursor": "Kiro",
+      "playback_thinking": "Kiro is thinking",
+      "playback_editing": "Kiro is editing the board",
+      "playback_progress": "{{done}} of {{total}}",
+      "playback_skip": "Skip to end"
     },
     "firstRunHarnessSetup": {
       "aside_headline": "设置你的智能体",
@@ -8277,7 +8282,8 @@
       "tool_conductor": "工作面指挥",
       "tool_thread": "话题",
       "unprotect": "允许智能体修改",
-      "untitled_section": "未命名分区"
+      "untitled_section": "未命名分区",
+      "conductor_needs_you": "Needs your OK"
     }
   },
   "hooks": {

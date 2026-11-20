@@ -237,10 +237,31 @@ describe('the conductor bar', () => {
     expect(sendChat.mock.calls[0].slice(0, 2)).toEqual(['Plan Q1', 'cond-1'])
   })
 
-  it('shows the newest assistant reply of an existing conductor', async () => {
-    chatSlotDetail.mockResolvedValue({ running: true, messages: [{ role: 'assistant', content: 'Drafted the intro', cls: '' }, { role: 'tool', content: 'x', cls: '' }] })
+  it('shows only a status, not the reply, while the conductor works', async () => {
+    chatSlotDetail.mockResolvedValue({ running: true, messages: [{ role: 'assistant', content: 'Drafted the intro', cls: '' }] })
     render(wrapper({ children: <SurfaceConductorBar conversation="cond-1" ensure={vi.fn()} onOpenFull={() => {}} onClose={() => {}} /> }))
-    await waitFor(() => expect(screen.getByTestId('surface-conductor-reply').textContent).toContain('Drafted the intro'))
+    await waitFor(() => expect(screen.getByTestId('surface-conductor-status').textContent).toContain('Working'))
+    expect(screen.queryByText('Drafted the intro')).toBeNull()
+  })
+
+  it('offers to open the conversation when a tool waits for permission', async () => {
+    chatSlotDetail.mockResolvedValue({ running: true, messages: [{ role: 'permission', content: 'Run shell?', cls: JSON.stringify({ request_id: 'r1' }) }] })
+    const onOpenFull = vi.fn()
+    render(wrapper({ children: <SurfaceConductorBar conversation="cond-1" ensure={vi.fn()} onOpenFull={onOpenFull} onClose={() => {}} /> }))
+    const status = await screen.findByRole('button', { name: /Needs your OK/ })
+    fireEvent.click(status)
+    expect(onOpenFull).toHaveBeenCalledWith('cond-1')
+  })
+})
+
+describe('a waiting permission', () => {
+  it('is a permission row nothing has answered yet', async () => {
+    const { waitingPermission } = await import('../components/canvas/surface/SurfaceConductorBar')
+    const row = (cls: object, meta?: object) => ({ role: 'permission', content: '', cls: JSON.stringify(cls), ...(meta ? { meta } : {}) }) as never
+    expect(waitingPermission([row({ request_id: 'r1' })])).toBe(true)
+    expect(waitingPermission([row({ request_id: 'r1', resolved: 'approved' })])).toBe(false)
+    expect(waitingPermission([row({ request_id: 'r1' }, { resolved: 'rejected' })])).toBe(false)
+    expect(waitingPermission([{ role: 'assistant', content: 'hi', cls: '' } as never])).toBe(false)
   })
 })
 

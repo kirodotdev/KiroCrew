@@ -8535,7 +8535,12 @@
       "weight_thin": "Sottile",
       "zoom_in": "Aumenta zoom",
       "zoom_out": "Riduci zoom",
-      "zoom_percent": "{{percent}}%"
+      "zoom_percent": "{{percent}}%",
+      "playback_cursor": "Kiro",
+      "playback_thinking": "Kiro is thinking",
+      "playback_editing": "Kiro is editing the board",
+      "playback_progress": "{{done}} of {{total}}",
+      "playback_skip": "Skip to end"
     },
     "firstRunHarnessSetup": {
       "aside_headline": "Configura il tuo agente",
@@ -8599,7 +8604,8 @@
       "tool_conductor": "Direttore della superficie",
       "tool_thread": "Thread",
       "unprotect": "Consenti agli agenti di modificare",
-      "untitled_section": "Sezione senza titolo"
+      "untitled_section": "Sezione senza titolo",
+      "conductor_needs_you": "Needs your OK"
     }
   },
   "hooks": {

@@ -8213,7 +8213,12 @@
       "weight_thin": "細",
       "zoom_in": "拡大",
       "zoom_out": "縮小",
-      "zoom_percent": "{{percent}}%"
+      "zoom_percent": "{{percent}}%",
+      "playback_cursor": "Kiro",
+      "playback_thinking": "Kiro is thinking",
+      "playback_editing": "Kiro is editing the board",
+      "playback_progress": "{{done}} of {{total}}",
+      "playback_skip": "Skip to end"
     },
     "firstRunHarnessSetup": {
       "aside_headline": "エージェントを設定",
@@ -8277,7 +8282,8 @@
       "tool_conductor": "サーフェスのコンダクター",
       "tool_thread": "スレッド",
       "unprotect": "エージェントの編集を許可",
-      "untitled_section": "無題のセクション"
+      "untitled_section": "無題のセクション",
+      "conductor_needs_you": "Needs your OK"
     }
   },
   "hooks": {

@@ -8374,7 +8374,12 @@
       "weight_thin": "পাতলা",
       "zoom_in": "জুম ইন করো",
       "zoom_out": "জুম আউট করো",
-      "zoom_percent": "{{percent}}%"
+      "zoom_percent": "{{percent}}%",
+      "playback_cursor": "Kiro",
+      "playback_thinking": "Kiro is thinking",
+      "playback_editing": "Kiro is editing the board",
+      "playback_progress": "{{done}} of {{total}}",
+      "playback_skip": "Skip to end"
     },
     "firstRunHarnessSetup": {
       "aside_headline": "তোমার এজেন্ট সেট আপ করো",
@@ -8438,7 +8443,8 @@
       "tool_conductor": "সারফেস কন্ডাক্টর",
       "tool_thread": "থ্রেড",
       "unprotect": "এজেন্টদের বদলাতে দিন",
-      "untitled_section": "নামহীন সেকশন"
+      "untitled_section": "নামহীন সেকশন",
+      "conductor_needs_you": "Needs your OK"
     }
   },
   "hooks": {

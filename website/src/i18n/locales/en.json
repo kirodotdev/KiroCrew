@@ -3789,7 +3789,12 @@
       "weight_thin": "Thin",
       "zoom_in": "Zoom in",
       "zoom_out": "Zoom out",
-      "zoom_percent": "{{percent}}%"
+      "zoom_percent": "{{percent}}%",
+      "playback_cursor": "Kiro",
+      "playback_thinking": "Kiro is thinking",
+      "playback_editing": "Kiro is editing the board",
+      "playback_progress": "{{done}} of {{total}}",
+      "playback_skip": "Skip to end"
     },
     "canvasSurface": {
       "conductor": "Conductor",
@@ -3813,7 +3818,8 @@
       "tool_conductor": "Surface conductor",
       "tool_thread": "Thread",
       "unprotect": "Let agents edit",
-      "untitled_section": "Untitled section"
+      "untitled_section": "Untitled section",
+      "conductor_needs_you": "Needs your OK"
     }
   },
   "connectedComputers": {

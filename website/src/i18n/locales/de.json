@@ -8374,7 +8374,12 @@
       "weight_thin": "Dünn",
       "zoom_in": "Vergrößern",
       "zoom_out": "Verkleinern",
-      "zoom_percent": "{{percent}} %"
+      "zoom_percent": "{{percent}} %",
+      "playback_cursor": "Kiro",
+      "playback_thinking": "Kiro is thinking",
+      "playback_editing": "Kiro is editing the board",
+      "playback_progress": "{{done}} of {{total}}",
+      "playback_skip": "Skip to end"
     },
     "firstRunHarnessSetup": {
       "aside_headline": "Richte deinen Agenten ein",
@@ -8438,7 +8443,8 @@
       "tool_conductor": "Dirigent der Arbeitsfläche",
       "tool_thread": "Thread",
       "unprotect": "Agenten bearbeiten lassen",
-      "untitled_section": "Abschnitt ohne Titel"
+      "untitled_section": "Abschnitt ohne Titel",
+      "conductor_needs_you": "Needs your OK"
     }
   },
   "hooks": {

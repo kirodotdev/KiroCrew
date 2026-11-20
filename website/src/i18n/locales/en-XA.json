@@ -6080,7 +6080,12 @@
       "weight_thin": "[Ţĥìñ ······]",
       "zoom_in": "[Žøøɱ ìñ ···········]",
       "zoom_out": "[Žøøɱ øùţ ············]",
-      "zoom_percent": "[{{percent}}% ··]"
+      "zoom_percent": "[{{percent}}% ··]",
+      "playback_cursor": "[Ķìŕø ······]",
+      "playback_thinking": "[Ķìŕø ìş ţĥìñķìñğ ··············]",
+      "playback_editing": "[Ķìŕø ìş èðìţìñğ ţĥè ƀøàŕð ··················]",
+      "playback_progress": "[{{done}} øƒ {{total}} ······]",
+      "playback_skip": "[Şķìþ ţø èñð ··········]"
     },
     "canvasSurface": {
       "conductor": "[Çøñðùçţøŕ ··············]",
@@ -6104,7 +6109,8 @@
       "tool_conductor": "[Şùŕƒàçè çøñðùçţøŕ ···············]",
       "tool_thread": "[Ţĥŕèàð ·········]",
       "unprotect": "[Ĺèţ àğèñţş èðìţ ··············]",
-      "untitled_section": "[Ùñţìţĺèð şèçţìøñ ··············]"
+      "untitled_section": "[Ùñţìţĺèð şèçţìøñ ··············]",
+      "conductor_needs_you": "[Ñèèðş ýøùŕ ØĶ ············]"
     },
     "crewPrFacts": {
       "read": "[ŕèàð {{time}} ········]"

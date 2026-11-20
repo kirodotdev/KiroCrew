@@ -43,6 +43,7 @@ export function useCanvasSurfaceUi({ slug, isCurrent, shapes }: Args) {
   const s = useCanvasSurface(slug, isCurrent)
   const [open, setOpen] = useState<{ key: string; title: string; thread: string | null } | null>(null)
   const [conductorOpen, setConductorOpen] = useState(false)
+  const [conductorRunning, setConductorRunning] = useState(false)
 
   const threadTitle = useCallback((section: Shape | null) => {
     const name = section?.text.trim()
@@ -92,6 +93,7 @@ export function useCanvasSurfaceUi({ slug, isCurrent, shapes }: Args) {
       ensure={() => s.conductor(conductorTitle)}
       onOpenFull={key => setOpen({ key, title: conductorTitle, thread: null })}
       onClose={() => setConductorOpen(false)}
+      onRunning={setConductorRunning}
     />
   ) : null
 
@@ -129,5 +131,9 @@ export function useCanvasSurfaceUi({ slug, isCurrent, shapes }: Args) {
     ? <SurfaceChatPanel slotKey={open.key} title={open.title} onClose={closePanel} />
     : null
 
-  return { hostTools, aboveDock, overlay, menuItems, notice, panel, closePanel }
+  // The person is talking to the board's agents: the conductor's input or a
+  // conversation beside the board is open. Changes then play on the board.
+  const conversing = isCurrent && (conductorOpen || !!open)
+  const agentRunning = conversing && conductorOpen && !conductorExpanded && conductorRunning
+  return { hostTools, aboveDock, overlay, menuItems, notice, panel, closePanel, conversing, agentRunning }
 }

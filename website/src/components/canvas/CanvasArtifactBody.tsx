@@ -44,6 +44,7 @@ import CanvasEditor from './CanvasEditor'
 import { storedImageSrc } from './canvasImages'
 import { parseCanvas, serializeCanvas, type Canvas } from './canvasModel'
 import { registerCanvasPending } from './canvasPending'
+import { useCanvasPlayback, type CanvasCamera } from './playback/useCanvasPlayback'
 import { useCanvasSurfaceUi } from './surface/useCanvasSurfaceUi'
 
 /** How long after the last change a canvas saves. */
@@ -150,6 +151,17 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     if (sideWas.current && sideOpen === false && surfaceOpen) closePanel()
     sideWas.current = sideOpen
   }, [sideOpen, surfaceOpen, closePanel])
+  // A change that arrives while the person is talking to the board's agents plays
+  // on the board step by step; any other outside change appears at once.
+  const camera = useRef<CanvasCamera | null>(null)
+  const playback = useCanvasPlayback({ camera, thinking: isCurrent && surface.agentRunning })
+  const playRef = useRef<(before: Canvas, after: Canvas) => void>(() => {})
+  playRef.current = (before, after) => {
+    if (!surface.conversing || !isCurrent) return
+    if (playback.start(before, after)) (document.activeElement as HTMLElement | null)?.blur?.()
+  }
+  const playingRef = useRef(false)
+  playingRef.current = playback.playing
 
   // What the server holds as far as this page knows: the bytes last read or
   // written, and the token that names them.
@@ -183,6 +195,10 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     setMaskedRead(redacted)
   }, [])
 
+  // What the screen shows, for handlers that run between renders.
+  const shown = useRef({ canvas, isCurrent })
+  shown.current = { canvas, isCurrent }
+
   // A deferred read is reconsidered whenever the draft becomes clean. Own
   // tokens and the base token are ignored as a whole, bytes included, so an
   // echo cannot roll back either the canvas or its next save's token.
@@ -213,6 +229,8 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     // page already holds): take the token, keep the canvas and its undo history.
     if (body === baseRef.current) return
     baseRef.current = body
+    const before = shown.current.canvas
+    if (before && read.ok) playRef.current(before, read.canvas)
     setCanvas(read.ok ? read.canvas : null)
     setEpoch(e => e + 1)
     setError(null)
@@ -293,8 +311,6 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     return !draftRef.current && !inFlight.current
   }, [save])
 
-  const shown = useRef({ canvas, isCurrent })
-  shown.current = { canvas, isCurrent }
   /** What the screen shows on the current version, waiting edits included. */
   const currentDocument = useCallback((): string | null => {
     const { canvas: now, isCurrent: live } = shown.current
@@ -338,8 +354,9 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
 
   const onChange = useCallback((next: Canvas) => {
     // A Reload or Keep mine in flight replaces the canvas: an edit made meanwhile would be
-    // saved against the token the replacement is about to move.
-    if (!editableRef.current || resolvingRef.current) return
+    // saved against the token the replacement is about to move. The board is also
+    // locked while a change plays: the editor shows a display copy.
+    if (!editableRef.current || resolvingRef.current || playingRef.current) return
     setCanvas(next)
     draftRef.current = next
     if (stateRef.current === 'conflict') return
@@ -527,10 +544,11 @@ export default function CanvasArtifactBody({ artifact, isCurrent, onStatus, noti
     <div className="relative min-h-0 min-w-0 flex-1" data-testid="canvas-artifact-page">
       {confirmDialog}
       <div data-testid="canvas-artifact" className="absolute inset-0 overflow-hidden">
-        <CanvasEditor canvas={canvas} onChange={onChange} readOnly={!editable} epoch={epoch} documentId={artifact.slug}
+        <CanvasEditor canvas={playback.display ?? canvas} onChange={onChange} readOnly={!editable} epoch={epoch} camera={camera} documentId={artifact.slug}
           imageSrc={imageSrc} uploadImage={artifact.source_path && !artifact.source_copy_only ? undefined : uploadImage}
           overlay={surface.overlay} extraMenuItems={editable ? surface.menuItems : undefined}
           hostTools={editable ? surface.hostTools : undefined} aboveDock={editable ? surface.aboveDock : undefined} />
+        {playback.layer}
       </div>
       {/* A page that has a column passes its slot, null until the column has mounted. */}
       {surface.panel && (sideSlot === undefined

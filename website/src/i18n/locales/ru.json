@@ -8696,7 +8696,12 @@
       "weight_thin": "Тонкая",
       "zoom_in": "Увеличить",
       "zoom_out": "Уменьшить",
-      "zoom_percent": "{{percent}}%"
+      "zoom_percent": "{{percent}}%",
+      "playback_cursor": "Kiro",
+      "playback_thinking": "Kiro is thinking",
+      "playback_editing": "Kiro is editing the board",
+      "playback_progress": "{{done}} of {{total}}",
+      "playback_skip": "Skip to end"
     },
     "firstRunHarnessSetup": {
       "aside_headline": "Настрой своего агента",
@@ -8760,7 +8765,8 @@
       "tool_conductor": "Дирижёр поверхности",
       "tool_thread": "Ветка",
       "unprotect": "Разрешить агентам изменять",
-      "untitled_section": "Раздел без названия"
+      "untitled_section": "Раздел без названия",
+      "conductor_needs_you": "Needs your OK"
     }
   },
   "hooks": {

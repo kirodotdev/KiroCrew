@@ -8213,7 +8213,12 @@
       "weight_thin": "가늘게",
       "zoom_in": "확대",
       "zoom_out": "축소",
-      "zoom_percent": "{{percent}}%"
+      "zoom_percent": "{{percent}}%",
+      "playback_cursor": "Kiro",
+      "playback_thinking": "Kiro is thinking",
+      "playback_editing": "Kiro is editing the board",
+      "playback_progress": "{{done}} of {{total}}",
+      "playback_skip": "Skip to end"
     },
     "firstRunHarnessSetup": {
       "aside_headline": "에이전트 설정",
@@ -8277,7 +8282,8 @@
       "tool_conductor": "서피스 지휘자",
       "tool_thread": "스레드",
       "unprotect": "에이전트 편집 허용",
-      "untitled_section": "제목 없는 섹션"
+      "untitled_section": "제목 없는 섹션",
+      "conductor_needs_you": "Needs your OK"
     }
   },
   "hooks": {
