@@ -151,7 +151,8 @@ drives each run and each step session, which chat each parent ACP session belong
 to, each chat's approval-mode reader and session binding (both from
 `note_chat_session`), the held approvals and questions, and two counters every
 surface reads as its change key: `revision` (moved on every change a surface would
-render) and `recipes_revision` (moved on `recipes_changed`).
+render; each move calls `DashboardHooks.changed`, which must return at once) and
+`recipes_revision` (moved on `recipes_changed`).
 
 Every run has a visible parent, the chat it belongs to:
 
@@ -500,6 +501,10 @@ chat's turns to it.
   that has not started answers 404 `step_unknown`.
 - `GET .../slots/{slot}/runs` serves `chat_runs`, and `GET .../state` the mirror's
   rows, the held approvals and questions and both revisions, starting no process.
+  The dashboard's `changed` hook pushes each move of `revision` to the owner's
+  sockets as a coalesced `kas_workflow_revision` frame on `/api/ws`, so a client
+  reads the routes again on the frame (`dashboard/kas_workflow_triggers.py`,
+  [learn-cron-dashboard.md](learn-cron-dashboard.md)).
   Each read of the state or of a project's runs also sends a reconnect turn to every
   chat `due_reconnects` names, and each read of the state re-decides the held
   approvals (`recheck_pending`). `POST .../slots/{slot}/reconnect` sends a chat its

@@ -231,15 +231,12 @@ def _register_workflow_lifecycle(app: web.Application, state: DashboardState) ->
         # The KAS workflow router owns a session-less query process for catalog
         # and history reads; it is stopped here with the workflow service.
         from kiro_crew.dashboard.handlers.kas_workflows import cancel_kas_boot_recovery
-        from kiro_crew.kas_workflows.router import (
-            close_router,
-            install_dashboard_hooks,
-            install_turn_starter,
-        )
+        from kiro_crew.dashboard.kas_workflow_triggers import uninstall_kas_workflow_triggers
+        from kiro_crew.kas_workflows.router import close_router, install_turn_starter
 
         cancel_kas_boot_recovery()
         install_turn_starter(None)
-        install_dashboard_hooks(None)
+        uninstall_kas_workflow_triggers()
         try:
             await close_router()
         except Exception:  # noqa: BLE001 -- shutdown must reach the drain below
@@ -273,16 +270,13 @@ def _kick_workflow_initialization(state: DashboardState) -> None:
             observe_turn_starter,
             start_kas_boot_recovery,
         )
-        from kiro_crew.kas_workflows.router import (
-            dashboard_hooks,
-            install_dashboard_hooks,
-            install_turn_starter,
-        )
+        from kiro_crew.dashboard.kas_workflow_triggers import install_kas_workflow_triggers
+        from kiro_crew.kas_workflows.router import install_turn_starter
 
         install_turn_starter(observe_turn_starter(state))
-        # Bell notes for held asks and the outcome/note rows reach the
-        # dashboard only through these hooks.
-        install_dashboard_hooks(dashboard_hooks(state))
+        # Bell notes for held asks, the outcome/note rows and the run-change
+        # frames on /api/ws reach the dashboard only through these hooks.
+        install_kas_workflow_triggers(state)
         # Reattach this gateway's own interrupted runs once KAS's owner window
         # has passed; it gates itself on the backend and the KAS switch.
         start_kas_boot_recovery(state)
