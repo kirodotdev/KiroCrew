@@ -4547,9 +4547,13 @@ Two things computer use still shares with this module, neither of them a decisio
 * `_CU_ACTION_CLASSES` — the code-owned `observe` / `mutate` / `pointer` /
   `keyboard` / `text_entry` / `control` labels. `hooks` reads them for the
   read-only auto-approve — the one live consumer. `gate.is_mutating_action` reads
-  them too so "which verbs synthesize input" has one definition, but it currently has
+  them too so "which verbs are `mutate`" has one definition, but it currently has
   no caller in the package: it is retained as the accessor an edition would use
-  rather than re-deriving the classes, not as a control on the dispatch path;
+  rather than re-deriving the classes, not as a control on the dispatch path.
+  `mutate` marks every tool that synthesizes input, and also two that synthesize
+  none: `launch_app` (no row of its own, so the unknown-action default) and
+  `list_windows`, which only reads and whose row records that it is meant to be
+  approved per call;
 * `CU_MCP_SERVER` / `is_computer_use_title` — the server key and title prefix, used
   by `classify_tool_title` to route a computer-use title to the ordinary `mcp` pair.
 

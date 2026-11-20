@@ -54,6 +54,7 @@ _REC = ElementRec(index=0, role="AXButton")
 _DRIVER_CALLS = (
     ("list_apps", ()),
     ("resolve_app", ("Probe",)),
+    ("list_windows", (_APP,)),
     ("snapshot", (_APP, SnapshotRequest())),
     ("click", (_APP, _REC, ClickRequest())),
     ("drag", (_APP, DragRequest(start=(10.0, 20.0), end=(30.0, 40.0)))),
@@ -230,6 +231,7 @@ class TestAbcContract:
             "probe_permissions",
             "list_apps",
             "resolve_app",
+            "list_windows",
             "launch_app",
             "snapshot",
             "click",

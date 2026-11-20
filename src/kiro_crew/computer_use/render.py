@@ -35,10 +35,13 @@ from kiro_crew.computer_use.types import (
     TRUNCATED_NOTE,
     TRUNCATED_WINDOW_NOTE,
     UNLISTED_APPS_NOTE,
+    UNLISTED_WINDOWS_NOTE,
     WINDOW_ORIGIN_NOTE,
+    WINDOWS_HEADER,
     AppRef,
     ElementRec,
     Snapshot,
+    WindowRef,
 )
 from kiro_crew.imessage.plaintext import _grapheme_boundary
 
@@ -47,10 +50,11 @@ from kiro_crew.imessage.plaintext import _grapheme_boundary
 _KIB = 1024.0
 _MIB = _KIB * _KIB
 
-#: Per-field cap for the ``computer_list_apps`` listing. An app name, bundle id or
-#: window title is one line item here, so this bounds a single hostile app from
-#: crowding out the rest of the list; the flattening it comes with (see ``_clip``)
-#: is what stops an embedded newline forging additional entries.
+#: Per-field cap for the ``computer_list_apps`` and ``computer_list_windows``
+#: listings. An app name, bundle id or window title is one line item here, so this
+#: bounds a single hostile app from crowding out the rest of the list; the
+#: flattening it comes with (see ``_clip``) is what stops an embedded newline
+#: forging additional entries.
 _APP_FIELD_LIMIT = 200
 
 
@@ -68,16 +72,49 @@ def render_apps(apps: "tuple[AppRef, ...]") -> str:
         # Flattened for the same reason as the tree header: the name, bundle id and
         # window title all come from the target process and are one-per-line here,
         # so an embedded newline could forge extra "applications" in this list.
-        parts = [_clip(app.name, _APP_FIELD_LIMIT) or "(unnamed)"]
+        parts = [_clip_field(app.name) or "(unnamed)"]
         if app.bundle_id:
-            parts.append(_clip(app.bundle_id, _APP_FIELD_LIMIT))
+            parts.append(_clip_field(app.bundle_id))
         parts.append(f"pid {app.pid}")
         line = f"- {parts[0]} [{', '.join(parts[1:])}]"
         if app.window_title:
-            line += f' — "{_clip(app.window_title, _APP_FIELD_LIMIT)}"'
+            line += f' — "{_clip_field(app.window_title)}"'
         lines.append(line)
     lines.append(UNLISTED_APPS_NOTE)
     return policy.redact_result("\n".join(lines))
+
+
+def render_windows(app: AppRef, windows: "tuple[WindowRef, ...]") -> str:
+    """Render one application's on-screen windows, front to back.
+
+    One line per window: the ``window_id`` that names it, the title, and the screen
+    rect. The rect is what tells a 66x20 helper from the real document window, so
+    it is shown even though the title usually suffices. Titles are redacted,
+    flattened and clipped like the app list's fields (:func:`_clip_field`), and the
+    whole listing ends with :data:`UNLISTED_WINDOWS_NOTE` and the redaction pass,
+    for the same reasons as :func:`render_apps`.
+    """
+    label = _clip_field(app.bundle_id or app.name) or "(unnamed)"
+    lines = [WINDOWS_HEADER.format(count=len(windows), app=label)]
+    for win in windows:
+        line = f"- window_id {win.window_id}"
+        title = _clip_field(win.title)
+        line += f' "{title}"' if title else " (untitled)"
+        if win.bounds is not None:
+            line += " " + _render_frame(win.bounds)
+        lines.append(line)
+    lines.append(UNLISTED_WINDOWS_NOTE)
+    return policy.redact_result("\n".join(lines))
+
+
+def _clip_field(text: str) -> str:
+    """One listing field, redacted and then flattened and clipped (:func:`_clip`).
+
+    Redacted FIRST: the clip can cut through a credential and leave a prefix too
+    short for the redaction patterns to match, which the pass over the whole listing
+    then lets through.
+    """
+    return _clip(policy.redact_result(text), _APP_FIELD_LIMIT)
 
 
 def render_tree(snap: Snapshot, *, text_limit: int) -> str:

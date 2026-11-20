@@ -358,7 +358,7 @@ flipping one flag.
 
 ---
 
-## The 11-tool contract
+## The 12-tool contract
 
 Server `kirocrew-computer` (slash-free: kiro-cli splits an agent `@server`
 reference on `/`). All tools prefixed `computer_` so the GUI plane is
@@ -367,6 +367,7 @@ namespace-distinct from every other server's tools.
 | Tool | Required | Optional | Class |
 |---|---|---|---|
 | `computer_list_apps` | — | — | observe |
+| `computer_list_windows` | `app` | — | mutate |
 | `computer_launch_app` | `app` (≤128) | — | mutate |
 | `computer_get_state` | `app` | `text_limit` (1..20000, d=500), `max_tree_nodes` (1..5000, d=1200), `max_tree_depth` (1..128, d=64), `screenshot` (bool, d from config) | observe |
 | `computer_click` | `app` + **exactly one of** (`element_index` \| `x`+`y`) | `click_count` (1..3, d=1), `mouse_button` (`left`\|`right`\|`middle`, d=left), `click_method` (`auto`\|`accessibility`\|`app_post`\|`sky_click`\|`global`, d=auto) | mutate, pointer |
@@ -416,7 +417,24 @@ stdio loop and kills the server.
 `computer_end_turn` is control-plane (it drops Kiro Crew's *own* cached snapshots
 and touches no other application, so it is neither observe nor mutate). The
 class labels above are the code-owned `governance._CU_ACTION_CLASSES` table —
-see [governance.md](governance.md).
+see [governance.md](governance.md). `computer_list_windows` only reads, yet carries
+`mutate` and sits in `MUTATING_TOOLS`. The row records that the listing is meant to
+be approved per call; it changes no approval decision. The ACP `kind` decides, in
+`hook_runtime.gate_tiers._tier_read_only`: on the interactive path, a call whose kind
+is `read` or `fetch` is auto-approved whatever the tool by the kind allow-list, before
+the Computer Use branch that consults `_cu_read_only_auto_approve` and this table, and
+a `kirocrew-computer` call with any other kind, or none, is never auto-approved there
+(the kind-absent title fallback rejects every `mcp__kirocrew-computer__*` title). So
+`computer_list_windows`, `computer_list_apps`, `computer_get_state` and
+`computer_click` get the same decision for the same kind. The tiers around it do not
+read the class either: an operator's `hooks.auto_approve_tools` pattern, which runs
+before this tier, can approve any of them; under `classifier_only` or
+`defer_reads_to_approver` no kind auto-approves one; and a `hooks.confirm_tools`
+match stops the auto-approval only for a call whose frame carries an MCP server
+identity (`_meta.kiro.mcpServerName`), because `_tier_read_only` consults the confirm
+list only when `call.mcp_server` is set. A call without that identity is judged by
+its kind as above, so kind `read` or `fetch` is auto-approved even when a
+`confirm_tools` pattern names the tool.
 
 All three spool writers (`service._persist_image`, `capture_macos.persist_jpeg`
 and `capture_windows.persist_jpeg`) name their files with `tempfile.mkstemp`, not
@@ -442,6 +460,63 @@ bundle id nor a display name is dropped because there is nothing to show. Termin
 and password managers appear in the list like everything else. Every listing ends
 with `UNLISTED_APPS_NOTE`, so neither a short list nor an empty one reads as every
 app that is open; the note names no hidden app and counts none.
+
+### Window listing (`computer_list_windows`)
+
+`computer_list_windows(app)` lists the resolved app's on-screen windows, front to
+back, one line each with its `window_id`, title and screen rect
+(`render.render_windows`). The agent otherwise sees one window per app:
+`apps_macos.list_apps` collapses a process to its frontmost TITLED window, so a
+66x20 helper titled "Window" in front of a document window wins, and nothing tells
+the agent the document window exists. The `window_id` only identifies a window in
+the listing: no tool accepts it as an argument.
+
+Windows already lists one entry per top-level HWND, and its `resolve_app` also
+matches a title fragment, so there a listed title passed as `app` can reach that
+window. `apps_windows.resolve_app` tries the name and bundle id first (an exact
+match, then the `.exe` stem, then a substring of either) and window titles only
+after that, so a short title can resolve to a DIFFERENT APPLICATION whose name or
+bundle id contains it: `Window` resolves to `WindowsTerminal.exe` before any window
+titled "Window". Among titles, the fragment tier returns the frontmost window whose
+title CONTAINS the query, so a title contained in another window's title
+(`a.txt - Notepad` inside `data.txt - Notepad`) or shared by two windows can resolve
+to the other window, and a title longer than 200 characters is clipped in the
+listing (`render._clip`). The skill therefore tells the model to check both the
+`App=` line and the `Window:` line of the tree it gets back before it acts. Pinned
+by `test_windows_a_short_title_can_resolve_to_another_application` and
+`test_windows_a_title_inside_another_or_shared_can_reach_the_other_window`.
+
+- **macOS** (`apps_macos.list_windows`): every layer-0 window of the pid, titled or
+  not and however small, the same filter `list_apps` applies before it collapses.
+- **Windows** (`apps_windows.list_windows`): the `list_apps` entries with the same
+  pid AND published identity (`_same_app`), because `ApplicationFrameHost.exe`
+  fronts unrelated packaged apps under one pid. Each rect is read inside the DPI
+  scope.
+- **The target policy runs twice.** `tools._dispatch` runs `policy.check_app` on the
+  resolved app before anything is listed; on macOS that resolution already surfaces
+  a denied window of the process (the `list_apps` collapse rule), so a process
+  showing Kiro Crew's own dashboard is refused outright when the resolution sees
+  that window. The resolution and the listing read the window list separately, so
+  a dashboard window that opens between the two reads is left out by the
+  per-window check instead, and the process's other windows are listed. Then
+  `tools._permitted_windows` holds each listed window to `policy.check_app` on its
+  own title, so a sibling an operator `extra_denied_apps` pattern or the built-in
+  floor denies is left out, as `computer_list_apps` leaves it out. Every listing
+  ends with `UNLISTED_WINDOWS_NOTE`, so neither a short listing nor an empty one
+  reads as every window the app has; the note names no hidden window and counts
+  none.
+- **Output.** The tool declares the `window_titles` channel, and its reply goes
+  through `gate.apply_observation_ceiling` (`tools._render_windows`, the twin of
+  `_render_apps`) and ends with `policy.redact_result`, so a credential in a window
+  title is redacted. Each title, and the app label, is redacted before it is clipped
+  to 200 characters (`render._clip_field`, which `render_apps` uses for its fields
+  too): a cut through a credential leaves a prefix too short for the redaction
+  patterns to match, so the final pass over the whole listing could not catch it.
+- **Approval.** `_tier_read_only` auto-approves no `kirocrew-computer` call without
+  a `read` or `fetch` kind, this one included; its `mutate` class does not decide
+  that, as described under the tool table.
+- `list_windows` is abstract on `ComputerUseBackend`, so every backend states how
+  it enumerates windows; `UnsupportedBackend` refuses it like its other methods.
 
 ### Result shape: text only, by construction
 
@@ -2559,7 +2634,7 @@ overlay built at the gateway's start, the answer the MCP tab gives. On every oth
 backend the line names only the Kiro CLI backend, routed or not. The projection's
 own withhold warnings are silenced for this one question: no session runs in it.
 
-### `call` is a harness, not an eleventh tool
+### `call` is a harness, not a thirteenth tool
 
 `call` runs the existing tools through `tools.dispatch_tool` — **the same ordered
 chokepoint an agent call traverses**. The fail-closed primary enable, the
@@ -2594,7 +2669,7 @@ reply carries the `Error: ` prefix.
 
 `call` has **no MCP twin**, and that is the MCP-first rule being followed rather
 than bent: the rule exists so the model gets a structured tool instead of being
-told to shell out, and the model already has all eleven tools. A tool that runs other
+told to shell out, and the model already has all twelve tools. A tool that runs other
 tools would let a model launder one per-call gate decision into many.
 
 ### Deliberately not ported from the reference implementation

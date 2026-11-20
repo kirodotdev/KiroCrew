@@ -31,6 +31,7 @@ PLATFORM_UNSUPPORTED = "unsupported"
 # All prefixed ``computer_`` so a browser tool can never collide with one of
 # these in a shared allowlist.
 TOOL_LIST_APPS = "computer_list_apps"
+TOOL_LIST_WINDOWS = "computer_list_windows"
 TOOL_LAUNCH_APP = "computer_launch_app"
 TOOL_GET_STATE = "computer_get_state"
 TOOL_CLICK = "computer_click"
@@ -47,18 +48,32 @@ TOOL_END_TURN = "computer_end_turn"
 #
 # ``computer_launch_app`` is deliberately NOT here: it starts a process, which is
 # the most consequential thing in this tool set and the opposite of read-only.
+# ``computer_list_windows`` only reads but is not here either: see
+# ``MUTATING_TOOLS``.
 READ_ONLY_TOOLS: frozenset[str] = frozenset({TOOL_LIST_APPS, TOOL_GET_STATE})
-# Every tool that synthesizes input into another application's window. These
-# are the ones the PreToolUse gate must NEVER auto-approve.
+# The tools meant to be approved per call rather than auto-approved as reads:
+# every tool that synthesizes input into another application's window, plus the
+# two below, which synthesize none. The set records that intent; it decides no
+# approval itself (see the last paragraph).
 #
-# ``computer_launch_app`` is in this set even though it synthesizes no input, and
-# the reason is the classification's PURPOSE rather than its name: this is the set
-# of verbs that change the world outside Kiro Crew, and starting a process is the
-# largest such change the tool set can make. Leaving it out would have put the one
-# verb that creates a process on the same footing as reading a tree.
+# ``computer_launch_app`` is here because starting a process is the largest change
+# to the world outside Kiro Crew the tool set can make. Leaving it out would have
+# put the one verb that creates a process on the same footing as reading a tree.
+#
+# ``computer_list_windows`` only reads and changes nothing outside Kiro Crew. It is
+# here because its listing is meant to be approved per call like the input tools,
+# so it is not a read-only tool in this sense.
+#
+# Neither set nor the governance class table (which classes every tool here
+# ``mutate``, ``computer_launch_app`` through its default for an action with no
+# row) decides an approval: on the interactive path the gate's
+# ``_tier_read_only`` auto-approves a call whose ACP kind is ``read`` or ``fetch``
+# whatever the tool before it reads the class table, and auto-approves no
+# ``kirocrew-computer`` call with any other kind.
 MUTATING_TOOLS: frozenset[str] = frozenset(
     {
         TOOL_LAUNCH_APP,
+        TOOL_LIST_WINDOWS,
         TOOL_CLICK,
         TOOL_DRAG,
         TOOL_TYPE_TEXT,
@@ -70,6 +85,7 @@ MUTATING_TOOLS: frozenset[str] = frozenset(
 )
 ALL_TOOLS: tuple[str, ...] = (
     TOOL_LIST_APPS,
+    TOOL_LIST_WINDOWS,
     TOOL_LAUNCH_APP,
     TOOL_GET_STATE,
     TOOL_CLICK,
@@ -576,6 +592,14 @@ UNLISTED_APPS_NOTE = (
 NO_APPS_NOTE = (
     "No application computer use may drive has an on-screen window. "
     f"{UNLISTED_APPS_NOTE} Other apps can still be open."
+)
+WINDOWS_HEADER = "{count} on-screen window(s) of '{app}', front to back (screen coordinates):"
+#: ``computer_list_windows`` leaves out each window the target policy refuses, so a
+#: listing that does not say so reads as every window the app has, and an empty one
+#: as an app whose windows all closed. Static, like :data:`UNLISTED_APPS_NOTE`: it
+#: names no hidden window and counts none, so nothing refused reaches the model.
+UNLISTED_WINDOWS_NOTE = (
+    "Windows blocked in Computer Use settings or by its built-in denylist are never listed."
 )
 
 # ── Permission probe states (ADVISORY ONLY — never a hard gate) ──
@@ -1188,6 +1212,25 @@ class DriverResult:
     apps: tuple[AppRef, ...] = ()
     app: AppRef | None = None
     snapshot: Snapshot | None = None
+    windows: "tuple[WindowRef, ...]" = ()
+
+
+@dataclass(frozen=True)
+class WindowRef:
+    """One on-screen window of an application, for ``computer_list_windows``.
+
+    ``window_id`` is an opaque handle: the CoreGraphics window number on macOS, the
+    top-level HWND on Windows. It is only meaningful together with the app it was
+    listed for, because both platforms recycle the numbers.
+
+    ``bounds`` is the screen rect in the package's top-left convention, or ``None``
+    when the window server did not report one. A small rect is worth showing: a
+    66x20 helper window is told apart from the document window by its size.
+    """
+
+    window_id: int
+    title: str = ""
+    bounds: "tuple[float, float, float, float] | None" = None
 
 
 @dataclass(frozen=True)
