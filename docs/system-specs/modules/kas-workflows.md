@@ -61,6 +61,7 @@ nobody claimed.
 | `src/kiro_crew/acp/workflow_sink.py` | The seam a runtime hands the frames its session demux cannot place through. |
 | `src/kiro_crew/messaging/workflow_markers.py` | The human line a linked channel thread shows for a workflow marker row or event row. |
 | `src/kiro_crew/person_holds.py` | The requests only a person may answer, a plan handoff among them, for every approval path outside this package. |
+| `website/src/components/workflows/kas/` | The dashboard's client of the Kiro Workflows routes ("The dashboard client", below). |
 
 ## Wire and mirror
 
@@ -552,6 +553,22 @@ chat's turns to it.
   (below) before they change anything, and Kiro Crew's own workflow authoring routes
   refuse a chat whose model holds KAS's `run_workflow` (409 `kas_workflows_in_chat`,
   `chat.AUTHOR_REDIRECT`).
+
+## The dashboard client
+
+`website/src/components/workflows/kas/` is the dashboard's client of these routes,
+over the API methods in `website/src/api/client/workflows.ts`: the run model that
+maps a run row's server-decided controls, waits and steps onto what a surface draws
+(`kasModel.ts`), the query and recipe hooks (`useKasWorkflows.ts`,
+`useKasRecipes.ts`), the launch helper that files a new chat under the Workflows
+folder, sets its project and starts the run in it (`launchKasWorkflow.ts`), the
+rewind guard that disables an edit past a live run before the gateway's 409
+(`kasRewindGuard.ts`), and the folder name and chat title prefix a launch uses,
+which are lookup keys and never translated (`wireNames.ts`). It calls
+`/api/workflows/kas/*` and the chat routes, never the Workflows app's backend, so
+it is core and not part of the app ([workflows.md](workflows.md)). No component in
+this tree renders it. Its tests sit beside it, with shared fixtures in
+`website/src/test/kasFixtures.ts`.
 
 ## Plan handoffs on every approval path
 

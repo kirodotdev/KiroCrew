@@ -1622,7 +1622,7 @@ export default [
   // `Workflow: ` chat-title prefix the backend itself writes for workflow chats
   // (`dashboard/workflow_inject.py`). Scoped to this one copy-free module.
   {
-    files: ['src/apps/workflows/kas/wireNames.ts'],
+    files: ['src/components/workflows/kas/wireNames.ts'],
     rules: {
       'i18next/no-literal-string': 'off',
     },
