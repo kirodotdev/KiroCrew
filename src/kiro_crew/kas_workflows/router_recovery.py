@@ -16,7 +16,7 @@ import json
 import logging
 import secrets
 import weakref
-from typing import TYPE_CHECKING, Any, Awaitable, Callable
+from typing import TYPE_CHECKING, Any, Awaitable, Callable, Collection
 
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.router_base import (
@@ -188,8 +188,25 @@ def schedule_reattach(self: KasWorkflowRouter, slot_key: str, provider: Any) -> 
     self._spawn(_go())
 
 
-def due_reconnects(self: KasWorkflowRouter) -> list[str]:
-    """Chats whose undriven runs are due an automatic reconnect turn, marked tried."""
+def slots_driven_by(self: KasWorkflowRouter, runtime: Any) -> frozenset[str]:
+    """The chats of the unfinished ledger runs routed to *runtime*, alive or not.
+
+    Read when *runtime* dies, while the router still holds its routes, so the
+    answer names the chats that death left with no process.
+    """
+    slots: set[str] = set()
+    for wid, ref in self._run_runtime.items():
+        entry = self._ledger.get(wid)
+        if entry is not None and not entry.get("ended") and ref() is runtime:
+            slots.add(entry["slot"])
+    return frozenset(slots)
+
+
+def due_reconnects(self: KasWorkflowRouter, only: Collection[str] | None = None) -> list[str]:
+    """Chats whose undriven runs are due an automatic reconnect turn, marked tried.
+
+    *only* limits the answer, and the tries it marks, to those chats.
+    """
     now = self._clock()
     due = []
     # A chat no ledger run names any more has no reconnect left to count.
@@ -197,6 +214,8 @@ def due_reconnects(self: KasWorkflowRouter) -> list[str]:
     for slot_key in [s for s in self._reconnect_tries if s not in slots]:
         self._reconnect_tries.pop(slot_key, None)
     for slot_key in sorted({self._ledger[w]["slot"] for w in self._undriven_live()}):
+        if only is not None and slot_key not in only:
+            continue
         tries, last = self._reconnect_tries.get(slot_key, (0, 0.0))
         if tries >= RECONNECT_MAX_TRIES or now - last < RECONNECT_INTERVAL_SECS:
             continue
@@ -259,7 +278,7 @@ async def recover_on_boot(
     runs included, which would take over work that is not Crew's.
 
     Runs are grouped by chat and each chat gets ONE *reconnect* (the
-    reconnect turn a chat's own poll already sends; it dispatches no model
+    same reconnect turn a process crash sends; it dispatches no model
     prompt), at most *concurrency* at a time and *max_chats* per boot, most
     recent first. *chat_workspace* names a chat's workspace, or None when
     the chat does not exist any more; a chat that is gone, or whose workspace is
@@ -313,8 +332,8 @@ async def recover_on_boot(
         if not mine:
             return
         async with gate:
-            # Counts as this chat's first automatic try, so the dashboard
-            # poll does not send a second reconnect on top of this one.
+            # Counts as this chat's first automatic try, so the crash
+            # pass does not send a second reconnect on top of this one.
             self._reconnect_tries[slot_key] = (1, self._clock())
             try:
                 sent = await reconnect(slot_key)

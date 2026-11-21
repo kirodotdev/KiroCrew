@@ -313,7 +313,16 @@ such a chat's process still expires on `session.timeout_secs`.
   `reattach` from a chat turn and writes one line per run in the chat; the model is
   sent nothing. `schedule_reattach` runs it in the background on an ordinary chat
   turn. `due_reconnects` names the chats due an automatic reconnect: at most one per
-  chat every 120 s and three tries per loss.
+  chat every 120 s and three tries per loss; with `only` it names, and marks tried,
+  only the chats given.
+- `slots_driven_by(runtime)` names the chats of the unfinished ledger runs routed to
+  a process, alive or not, so it still answers when read at that process's death.
+  With `due_reconnects(only=...)` it serves the dashboard's crash pass: after a Kiro
+  Agent process crashes, the pass waits out KAS's claim on its runs (30 s, one beat)
+  and reconnects only the chats that crash left with no process, since a reconnect
+  of any other chat could start a process whose stale-run sweep claims the crashed
+  chat's run first. A teardown the gateway chose, an idle expiry included, sends no
+  reconnect. Nothing in this tree calls `due_reconnects` or `slots_driven_by` yet.
 - `recover_on_boot` is run once at startup, after its caller waits
   `OWNER_ABANDON_SECS` (135 s, KAS's default stale window) plus
   `BOOT_RECOVERY_SLACK_SECS` (15 s). It considers only ledger runs, so a run

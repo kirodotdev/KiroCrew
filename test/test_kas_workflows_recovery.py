@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import weakref
 
 import pytest
 from kas_workflow_helpers import FakeRuntime
@@ -217,6 +218,28 @@ def test_automatic_reconnects_stop_after_their_tries(tmp_path, monkeypatch):
     assert router.due_reconnects() == [], "tries spent"
     router.reset_reconnect_tries("chat-1")
     assert router.due_reconnects() == ["chat-1"]
+
+
+def test_a_limited_reconnect_names_and_marks_only_its_chats(tmp_path):
+    router = _router(tmp_path)
+    router._ledger["w1"] = _entry("chat-1", 1.0)
+    router._ledger["w2"] = _entry("chat-2", 2.0)
+    assert router.due_reconnects(only={"chat-1"}) == ["chat-1"]
+    assert "chat-2" not in router._reconnect_tries
+    assert router.due_reconnects() == ["chat-2"], "chat-2 kept its try"
+
+
+def test_a_dead_process_names_the_chats_of_its_unfinished_runs(tmp_path):
+    router = _router(tmp_path)
+    process, other = FakeRuntime(), FakeRuntime()
+    router._ledger["w1"] = _entry("chat-1", 1.0)
+    router._ledger["w2"] = _entry("chat-2", 2.0, ended=True)
+    router._ledger["w3"] = _entry("chat-3", 3.0)
+    router._route_run("w1", weakref.ref(process))
+    router._route_run("w2", weakref.ref(process))
+    router._route_run("w3", weakref.ref(other))
+    process.alive = False
+    assert router.slots_driven_by(process) == frozenset({"chat-1"})
 
 
 def test_a_step_session_loads_in_its_runs_project(tmp_path):
