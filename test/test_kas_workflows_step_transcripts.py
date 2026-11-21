@@ -229,6 +229,9 @@ def test_one_field_keeps_at_most_twice_its_shown_cap():
         kept.observe(SID, _say("x" * step_transcripts.MAX_TEXT_CHARS), STEP)
     [raw] = kept.snapshot(SID)["entries"]
     assert len(raw["_text"]) == 2 * step_transcripts.MAX_TEXT_CHARS
+    kept.observe(SID, _say("more"), STEP)
+    [again] = kept.snapshot(SID)["entries"]
+    assert again["_text"] is raw["_text"], "a full field builds no new string per chunk"
     [shown] = render(kept.snapshot(SID), WID, "n", SID)["entries"]
     assert len(shown["text"]) == step_transcripts.MAX_TEXT_CHARS + 1, "capped, with an ellipsis"
 

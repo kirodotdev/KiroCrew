@@ -228,6 +228,18 @@ def _set_text(held: _Transcript, entry: dict[str, Any], key: str, text: str, lim
     entry[key] = new
 
 
+def _append_text(held: _Transcript, entry: dict[str, Any], key: str, text: str, limit: int) -> None:
+    """Add one streamed chunk to ``entry[key]``; a field already at its kept cap takes no more.
+
+    The check comes first so a long reply costs no copy of the kept text per
+    chunk once that text is full.
+    """
+    old = entry.get(key) or ""
+    room = limit * 2 - len(old)
+    if room > 0:
+        _set_text(held, entry, key, old + text[:room], limit)
+
+
 def _fold(held: _Transcript, update: Mapping[str, Any]) -> bool:
     """Apply one update to *held*; True when what the step pane shows changed."""
     from kiro_crew.acp.types import (
@@ -257,7 +269,7 @@ def _fold(held: _Transcript, update: Mapping[str, Any]) -> bool:
             and message_id is not None
             and last.get("_message") == message_id
         ):
-            _set_text(held, last, "_text", last["_text"] + text, MAX_TEXT_CHARS)
+            _append_text(held, last, "_text", text, MAX_TEXT_CHARS)
             return True
         entry = _new_entry(held, "user", ts, _message=message_id)
         _set_text(held, entry, "_text", text, MAX_TEXT_CHARS)
@@ -269,7 +281,7 @@ def _fold(held: _Transcript, update: Mapping[str, Any]) -> bool:
         reasoning = kind == UPDATE_AGENT_THOUGHT_CHUNK
         last = held.entries[-1] if held.entries else None
         if last is not None and last["kind"] == "assistant" and last["reasoning"] == reasoning:
-            _set_text(held, last, "_text", last["_text"] + text, MAX_TEXT_CHARS)
+            _append_text(held, last, "_text", text, MAX_TEXT_CHARS)
             return True
         entry = _new_entry(held, "assistant", ts, reasoning=reasoning)
         _set_text(held, entry, "_text", text, MAX_TEXT_CHARS)
