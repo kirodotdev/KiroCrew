@@ -471,9 +471,10 @@ the way past.
 One layer is pushed the death: `runtime_death.subscribe(listener)` calls the
 listener with `(runtime, death)` after each `announce`, once the record is stored.
 Its one consumer is the dashboard's Kiro Workflows reconnect
-(`dashboard/kas_workflow_triggers`), because a workflow run lives in its chat's
-process and can lose it while no turn is in flight on it, so no tenant's poisoned
-queue would report it. A listener runs inside the death path: it schedules its
+(`dashboard/kas_workflow_triggers`), which acts on a crash (`expected` False)
+only, because a workflow run lives in its chat's process and can lose it while
+no turn is in flight on it, so no tenant's poisoned queue would report it. A
+listener runs inside the death path: it schedules its
 work and returns, and never awaits there. One that raises is logged and skipped,
 and the record stays readable. `subscribe` returns the unsubscribe.
 

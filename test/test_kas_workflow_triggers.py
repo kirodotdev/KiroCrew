@@ -376,6 +376,9 @@ def _is_reconnect(message: str) -> bool:
     return router_mod.KasWorkflowRouter.reconnect_token(message) is not None
 
 
+CHAT_1 = frozenset({"chat-1"})
+
+
 @pytest.mark.asyncio
 async def test_with_the_switch_off_an_exit_sends_nothing(monkeypatch):
     router = _undriven_router()
@@ -383,7 +386,7 @@ async def test_with_the_switch_off_an_exit_sends_nothing(monkeypatch):
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: False)
     chat = _Chat()
 
-    assert await triggers.reconnect_after_process_exit(_gateway(chat)) == []
+    assert await triggers.reconnect_after_process_exit(_gateway(chat), CHAT_1) == []
     assert chat.sent == []
     assert "chat-1" not in router._reconnect_tries
 
@@ -394,10 +397,22 @@ async def test_an_idle_chat_gets_one_reconnect_turn(monkeypatch):
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
     chat = _Chat()
 
-    assert await triggers.reconnect_after_process_exit(_gateway(chat)) == ["chat-1"]
+    assert await triggers.reconnect_after_process_exit(_gateway(chat), CHAT_1) == ["chat-1"]
     assert len(chat.sent) == 1 and _is_reconnect(chat.sent[0])
     # The router's interval bound holds: a second exit right after sends nothing.
-    assert await triggers.reconnect_after_process_exit(_gateway(chat)) == []
+    assert await triggers.reconnect_after_process_exit(_gateway(chat), CHAT_1) == []
+
+
+@pytest.mark.asyncio
+async def test_a_chat_the_crash_did_not_reach_gets_no_turn_and_keeps_its_tries(monkeypatch):
+    router = _undriven_router()
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
+    chat = _Chat()
+
+    assert await triggers.reconnect_after_process_exit(_gateway(chat), {"chat-2"}) == []
+    assert chat.sent == []
+    assert "chat-1" not in router._reconnect_tries
 
 
 @pytest.mark.asyncio
@@ -408,7 +423,7 @@ async def test_a_busy_chat_is_reconnected_once_its_turn_settles(monkeypatch):
     turn = asyncio.get_running_loop().create_future()
     chat = _Chat(running=True, task=turn)
 
-    pass_ = asyncio.ensure_future(triggers.reconnect_after_process_exit(_gateway(chat)))
+    pass_ = asyncio.ensure_future(triggers.reconnect_after_process_exit(_gateway(chat), CHAT_1))
     await async_wait_until(lambda: "chat-1" in router._reconnect_tries)
     assert chat.sent == []
     chat.running = False
@@ -426,7 +441,7 @@ async def test_a_chat_still_busy_after_its_turn_is_left_to_its_next_turn(monkeyp
     turn = asyncio.get_running_loop().create_future()
     chat = _Chat(running=True, task=turn)
 
-    pass_ = asyncio.ensure_future(triggers.reconnect_after_process_exit(_gateway(chat)))
+    pass_ = asyncio.ensure_future(triggers.reconnect_after_process_exit(_gateway(chat), CHAT_1))
     await async_wait_until(lambda: "chat-1" in router._reconnect_tries)
     # The failed turn ends, and a queued one starts at once.
     turn.set_result(None)
@@ -441,35 +456,159 @@ async def test_a_stopping_gateway_sends_nothing(monkeypatch):
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
     chat = _Chat()
 
-    assert await triggers.reconnect_after_process_exit(_gateway(chat, stopping=True)) == []
+    assert await triggers.reconnect_after_process_exit(_gateway(chat, stopping=True), CHAT_1) == []
     assert chat.sent == []
 
 
-@pytest.mark.asyncio
-async def test_each_process_exit_schedules_one_pass_until_uninstalled(monkeypatch):
-    monkeypatch.setattr(router_mod, "_ROUTER", make_router())
-    monkeypatch.setattr(router_mod, "_HOOKS", None)
-    passes: list[object] = []
+def _process_of(router: router_mod.KasWorkflowRouter, wid: str, slot_key: str) -> FakeRuntime:
+    """A live process driving run *wid* of chat *slot_key*; the router keeps it here."""
+    name_chat_session(router, slot_key, f"acp-{slot_key}")
+    state = {**_run_state("running"), "parentSessionId": f"acp-{slot_key}"}
+    runtime = driven(router, state, wid=wid)
+    router._test_processes = [*getattr(router, "_test_processes", []), runtime]
+    return runtime
 
-    async def recorder(state):
-        passes.append(state)
+
+def _recorded_passes(monkeypatch) -> tuple[router_mod.KasWorkflowRouter, list[tuple]]:
+    router = make_router()
+    monkeypatch.setattr(router_mod, "_ROUTER", router)
+    passes: list[tuple] = []
+
+    async def recorder(state, chats):
+        passes.append((state, set(chats)))
         return []
 
     monkeypatch.setattr(triggers, "reconnect_after_process_exit", recorder)
+    return router, passes
+
+
+@pytest.mark.asyncio
+async def test_each_crash_schedules_one_pass_until_uninstalled(monkeypatch):
+    monkeypatch.setattr(router_mod, "_HOOKS", None)
+    monkeypatch.setattr(triggers, "EXIT_RECONNECT_WAIT_SECS", 0.0)
+    router, passes = _recorded_passes(monkeypatch)
+    process = _process_of(router, "w1", "chat-1")
     gateway = _gateway(None)
 
-    def exit_once() -> None:
-        runtime_death.announce(
-            SimpleNamespace(), reason="exit", expected=False, leases=0, acp_sessions=1
-        )
+    def crash_once() -> None:
+        runtime_death.announce(process, reason="exit", expected=False, leases=0, acp_sessions=1)
 
     triggers.install_kas_workflow_triggers(gateway)
     triggers.install_kas_workflow_triggers(gateway)  # a second install replaces the first
-    exit_once()
-    await async_wait_until(lambda: passes == [gateway])
+    crash_once()
+    await async_wait_until(lambda: passes == [(gateway, {"chat-1"})])
     await async_wait_until(lambda: not gateway._background_tasks)
 
     triggers.uninstall_kas_workflow_triggers()
-    exit_once()
+    crash_once()
     assert not gateway._background_tasks
-    assert passes == [gateway]
+    assert passes == [(gateway, {"chat-1"})]
+
+
+class _Handle:
+    def __init__(self, delay: float, callback) -> None:
+        self.delay = delay
+        self.callback = callback
+        self.cancelled = False
+
+    def cancel(self) -> None:
+        self.cancelled = True
+
+
+class _Later:
+    """A ``call_later`` that records each armed handle; the test fires them by hand."""
+
+    def __init__(self) -> None:
+        self.handles: list[_Handle] = []
+
+    def __call__(self, delay: float, callback) -> _Handle:
+        handle = _Handle(delay, callback)
+        self.handles.append(handle)
+        return handle
+
+    def live(self) -> list[_Handle]:
+        return [h for h in self.handles if not h.cancelled]
+
+
+def _death(*, expected: bool) -> runtime_death.RuntimeDeath:
+    reason = "provider shutdown" if expected else "exit"
+    return runtime_death.RuntimeDeath(
+        pid=None, reason=reason, expected=expected, leases=1, acp_sessions=1
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_teardown_the_gateway_chose_sends_no_reconnect(monkeypatch):
+    router, _passes = _recorded_passes(monkeypatch)
+    process = _process_of(router, "w1", "chat-1")
+    later = _Later()
+    on_death, _cancel = triggers._death_listener(_gateway(None), schedule=later)
+
+    on_death(process, _death(expected=True))
+
+    assert later.handles == []
+
+
+@pytest.mark.asyncio
+async def test_a_crash_of_a_process_that_drove_no_run_sends_no_reconnect(monkeypatch):
+    router, _passes = _recorded_passes(monkeypatch)
+    _process_of(router, "w1", "chat-1")
+    later = _Later()
+    on_death, _cancel = triggers._death_listener(_gateway(None), schedule=later)
+
+    on_death(FakeRuntime(), _death(expected=False))
+
+    assert later.handles == []
+
+
+@pytest.mark.asyncio
+async def test_a_crash_reconnects_its_own_chats_only_after_the_claim_window(monkeypatch):
+    router, passes = _recorded_passes(monkeypatch)
+    process = _process_of(router, "w1", "chat-1")
+    _process_of(router, "w2", "chat-2")
+    gateway = _gateway(None)
+    later = _Later()
+    on_death, _cancel = triggers._death_listener(gateway, schedule=later)
+
+    process.alive = False
+    on_death(process, _death(expected=False))
+    assert passes == []
+    [handle] = later.live()
+    # KAS's claim on a dead process's run holds 30 s, one beat interval.
+    assert handle.delay == triggers.EXIT_RECONNECT_WAIT_SECS > 30
+
+    handle.callback()
+    await async_wait_until(lambda: passes == [(gateway, {"chat-1"})])
+
+
+@pytest.mark.asyncio
+async def test_a_second_crash_inside_the_wait_moves_the_one_pass_after_it(monkeypatch):
+    router, passes = _recorded_passes(monkeypatch)
+    first_process = _process_of(router, "w1", "chat-1")
+    second_process = _process_of(router, "w2", "chat-2")
+    gateway = _gateway(None)
+    later = _Later()
+    on_death, _cancel = triggers._death_listener(gateway, schedule=later)
+
+    on_death(first_process, _death(expected=False))
+    on_death(second_process, _death(expected=False))
+
+    first, second = later.handles
+    assert first.cancelled and not second.cancelled
+    second.callback()
+    await async_wait_until(lambda: passes == [(gateway, {"chat-1", "chat-2"})])
+    await async_wait_until(lambda: not gateway._background_tasks)
+    assert passes == [(gateway, {"chat-1", "chat-2"})]
+
+
+@pytest.mark.asyncio
+async def test_the_cancel_drops_a_pass_that_has_not_started(monkeypatch):
+    router, _passes = _recorded_passes(monkeypatch)
+    process = _process_of(router, "w1", "chat-1")
+    later = _Later()
+    on_death, cancel = triggers._death_listener(_gateway(None), schedule=later)
+    on_death(process, _death(expected=False))
+
+    cancel()
+
+    assert later.live() == []

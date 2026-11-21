@@ -226,7 +226,7 @@ def start_kas_boot_recovery(state: Any) -> None:
 
     It waits out KAS's owner window before doing anything, and a failure only
     leaves interrupted runs for their chats' next turn or the next Kiro Agent
-    process exit to reconnect.
+    process crash to reconnect.
     """
     if _BOOT_RECOVERY:
         return
@@ -600,7 +600,7 @@ async def api_kas_state(request: web.Request) -> web.Response:
 
     Reads only what the router already holds: it starts no process, sends no
     turn and decides no held approval. A chat's mode change re-decides held
-    approvals and a process exit reconnects interrupted runs
+    approvals and a process crash reconnects interrupted runs
     (``kas_workflow_triggers``); a client learns of either from the
     ``kas_workflow_revision`` frame on ``/api/ws``.
     """

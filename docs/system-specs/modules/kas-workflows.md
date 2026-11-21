@@ -449,7 +449,8 @@ any other reason, a finished one and one with no live process hold nothing.
   and reconnects only the chats that crash left with no process, since a reconnect
   of any other chat could start a process whose stale-run sweep claims the crashed
   chat's run first. A teardown the gateway chose, an idle expiry included, sends no
-  reconnect. Nothing in this tree calls `due_reconnects` or `slots_driven_by` yet.
+  reconnect. The dashboard's crash listener is their caller ("The dashboard",
+  below).
 - `recover_on_boot(chat_exists, reconnect, *, folders=())` is run once at startup,
   after its caller waits `OWNER_ABANDON_SECS` (135 s, KAS's default stale window)
   plus `BOOT_RECOVERY_SLACK_SECS` (15 s). It sends the query process one
@@ -510,12 +511,16 @@ chat's turns to it.
   [learn-cron-dashboard.md](learn-cron-dashboard.md)).
   No read sends a turn or decides a held approval. `POST .../slots/{slot}/reconnect`
   sends a chat its reconnect turn at once and resets its automatic tries.
-- When a Kiro Agent process exits (`runtime_death.subscribe`), the dashboard sends a
-  reconnect turn to every chat `due_reconnects` names
-  (`kas_workflow_triggers.reconnect_after_process_exit`), after waiting up to
-  `BOOT_RECOVERY_TURN_SECS` for a chat's running turn; a chat still busy is left to
-  its next ordinary turn. Nothing is sent while the gateway stops or with the switch
-  off.
+- When a Kiro Agent process crashes (`runtime_death.subscribe`, a death whose
+  `expected` is False), the dashboard waits `EXIT_RECONNECT_WAIT_SECS` (45 s: KAS's
+  30 s claim on the dead process's runs plus 15 s) and sends a reconnect turn to
+  each chat whose runs that process drove (`slots_driven_by`) and that
+  `due_reconnects(only=...)` names (`kas_workflow_triggers.reconnect_after_process_exit`),
+  after waiting up to `BOOT_RECOVERY_TURN_SECS` for a chat's running turn; a chat
+  still busy is left to its next ordinary turn. A crash inside the wait moves the one
+  pass to the same delay after it. A teardown the gateway chose, an idle expiry
+  included, sends nothing, nor does anything while the gateway stops or with the
+  switch off.
 - A chat's approval-mode change (`POST /api/chat/mode`, and the approval card's
   Trust, Trust reads and YOLO presses) re-decides the held step approvals under the
   new mode (`recheck_pending`, through `kas_workflow_triggers.recheck_step_approvals`)
