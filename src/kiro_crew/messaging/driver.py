@@ -1655,6 +1655,11 @@ class TurnDriver:
         from kiro_crew.approval_mode_policy import session_mode_permitted
 
         if held:
+            # Only a decider reaches a person, and under ``auto`` or ``trust`` most
+            # channels build none (messaging.md, "A held request skips the ladder"),
+            # so a held call is refused there, never approved. A plan handoff gets
+            # here only from a dashboard chat resumed in a channel, and that chat
+            # asks for its plans on a turn sent from the dashboard.
             if self.decider is None:
                 return False
         elif self.approval_mode == APPROVAL_AUTO:
