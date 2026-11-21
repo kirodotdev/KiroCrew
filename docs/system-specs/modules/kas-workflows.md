@@ -51,7 +51,8 @@ fail-closed answer to a step request nobody claimed.
 | `src/kiro_crew/kas_workflows/router_recovery.py` | The run ledger, reconnects and boot recovery. |
 | `src/kiro_crew/kas_workflows/asks.py` | Step questions in both of KAS's shapes, and the plan view of a plan approval. |
 | `src/kiro_crew/kas_workflows/policy.py` | The deny-rule screen and the tool gate on a step's request. |
-| `src/kiro_crew/kas_workflows/transcript.py` | A step's conversation, read from KAS's session files. |
+| `src/kiro_crew/kas_workflows/step_transcripts.py` | Each step session's conversation, kept in memory from the frames its process sends. |
+| `src/kiro_crew/kas_workflows/transcript.py` | A step's conversation, read from KAS's session files; no caller. |
 | `src/kiro_crew/kas_workflows/project_root.py` | Which project directories a request may name. |
 | `src/kiro_crew/kas_workflows/step_identity.py` | Re-exports the step identity caches from `src/kiro_crew/agent_sdk/kas_step_identity.py`. |
 | `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply. |
@@ -86,8 +87,8 @@ backend has none and its reader loop is unchanged. The reader loop
   and never to the session demux, because they name a run, not a session.
 - `session/update` and `_kiro/session/notify` are watched: the router sees them and
   the demux still routes them. A step session's `session/update` frames feed its
-  tool identity caches; a step's note to its run's parent becomes a notice row and
-  may start an observe turn.
+  transcript and its tool identity caches; a step's note to its run's parent
+  becomes a notice row and may start an observe turn.
 - `session/request_permission` and `_kiro/userInput` on a step session (one KAS
   opened itself, registered nowhere) are claimed only when the router knows the
   step's process, the step's run, and a mode reader for the run's chat
@@ -271,14 +272,34 @@ rule prevents. Boot recovery's ownership check below is the one exception.
 
 ### Step transcript
 
-`step_transcript(workflow_id, node_id, path)` serves a step's own conversation for a
-run the mirror or the ledger knows. The step's session id comes from KAS's run
-state (an `inspect` first when the step sessions are not mirrored), never from the
-caller. `transcript.read_step_transcript` then reads that session's `messages.jsonl`
-from KAS's session store under the Kiro home, off the event loop: only a `sess_<uuid>`
-id, only a directory directly under the sessions root whose `session.json` names the
-same workflow, only the newest 8 MiB of the log, at most 400 entries, every text field
-capped and passed through the credential redactor.
+`step_transcripts.StepTranscripts` keeps each step session's conversation in memory,
+folded from the `session/update` frames the step's Kiro Agent process already sends
+(`router_gate._observe_step_update`, which reads only the frames of the process that
+drives the step): prompts, replies and reasoning, each tool call with its input,
+status and result, whether a turn is running, and the credits its turns report. Kiro
+Agent's own `send_message` (title "Send Message", no MCP server) reads as
+`send_message`, the step's note to its parent; an MCP server's tool of that name
+stays an ordinary row. A held permission request marks its call `waiting_approval`
+until the next frame for it. A `node_start` naming a session no run in the mirror
+knew opens a complete transcript; a session first seen any other way (a step resumed
+after a restart, one the bound dropped) opens as partial. Text is kept as Kiro Agent
+sent it and is neutralized, redacted and capped only when served (`render`, off the
+loop), so a secret split across streamed chunks is redacted as one. Each change
+calls `DashboardHooks.transcript_changed(workflow_id, node_id)`, which must return at
+once.
+
+`step_transcript(workflow_id, node_id, path)` serves that copy for a step of a run
+the mirror or the ledger knows. The step's session id comes from KAS's run state (an
+`inspect` on the query process first when the step sessions are not mirrored), never
+from the caller. A step whose transcript is not complete is replayed once first: a
+strict `session/load` (`_meta.kiro.requireExisting`, so no session is created) with
+no MCP servers on the process that drives the run, in the run's project as that
+process's `inspect` reports it (`state.workspacePath`), else the process's
+directory. The step is routed to that process first, so the replayed frames reach
+its transcript, and concurrent readers share one load. With no live process driving
+the run, or when the load is refused, the transcript is served as held, marked
+`truncated`, and the next read tries again. `transcript.read_step_transcript`, the
+earlier reader of KAS's session files, has no caller.
 
 ## The run ledger
 
@@ -348,12 +369,13 @@ cannot be read refuses the edit too. The refusal lists each live run's id and na
 
 ## Redaction
 
-`src/kiro_crew/security_posture_sinks_gateway.py` registers three sinks:
+`src/kiro_crew/security_posture_sinks_gateway.py` registers four sinks:
 `kas_workflows/router.py` (run and step names, step notes, held approval titles,
 commands and plan text, the launch and reconnect replies), `kas_workflows/asks.py`
-(question text, answer labels, plan task text) and `kas_workflows/transcript.py`
-(step transcript text). Each redacts where the text is built or read, before any
-chat row, bell note, security log row or card sees it.
+(question text, answer labels, plan task text), `kas_workflows/step_transcripts.py`
+(a step's conversation, redacted as it is rendered) and `kas_workflows/transcript.py`
+(the uncalled session file reader). Each redacts where the text is built or read,
+before any chat row, bell note, security log row or card sees it.
 
 ## Limits
 
@@ -368,7 +390,9 @@ chat row, bell note, security log row or card sees it.
 | Reconnects | one per chat per 120 s, 3 tries | `RECONNECT_INTERVAL_SECS`, `RECONNECT_MAX_TRIES` |
 | Boot recovery | 2 chats at once, 16 per boot, 120 s per turn | `BOOT_RECOVERY_CONCURRENCY`, `BOOT_RECOVERY_MAX_CHATS`, `BOOT_RECOVERY_TURN_SECS` |
 | Recipe definition read | 512 KiB | `MAX_DEFINITION_BYTES` |
-| Step transcript | newest 8 MiB, 400 entries | `transcript.MAX_READ_BYTES`, `transcript.MAX_ENTRIES` |
+| Step transcripts | 64 step sessions, the least recently changed dropped first | `step_transcripts.MAX_SESSIONS` |
+| One step transcript | 400 entries and 1,000,000 kept characters, the oldest dropped first; a field kept to twice its shown cap | `step_transcripts.MAX_ENTRIES`, `MAX_SESSION_CHARS`, `MAX_TEXT_CHARS`, `MAX_TOOL_INPUT_CHARS`, `MAX_TOOL_OUTPUT_CHARS` |
+| Step transcript file read (uncalled) | newest 8 MiB, 400 entries | `transcript.MAX_READ_BYTES`, `transcript.MAX_ENTRIES` |
 | Request timeout to KAS | 30 s | `KasWorkflowRouter` `request_timeout` |
 
 ## Tests and capture

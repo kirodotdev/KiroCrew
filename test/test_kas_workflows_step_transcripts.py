@@ -1,0 +1,470 @@
+"""A Kiro Workflows step's own conversation, kept from the frames its process sends."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import weakref
+
+import pytest
+from kas_workflow_helpers import FakeRuntime, make_router
+
+from kiro_crew.kas_workflows import step_transcripts, wire
+from kiro_crew.kas_workflows.router_base import DashboardHooks
+from kiro_crew.kas_workflows.step_transcripts import StepTranscripts, render
+
+SID = "sess_81c4db41-9212-49ba-a7d3-2f09908a77b5"
+WID = "wf_4d59ddebfbc27732"
+STEP = (WID, "investigate")
+
+
+@pytest.fixture(autouse=True)
+def _plain_redaction(_floor_monkeypatch):
+    _floor_monkeypatch.setattr(
+        "kiro_crew.platform.redact_via_context", lambda text: text.replace("SECRET", "[redacted]")
+    )
+
+
+@pytest.fixture(autouse=True)
+def _no_session_file_is_read(_floor_monkeypatch):
+    def refuse(*_a, **_k):
+        raise AssertionError("a step transcript was read from Kiro Agent's session files")
+
+    _floor_monkeypatch.setattr("kiro_crew.kas_workflows.transcript.read_step_transcript", refuse)
+    _floor_monkeypatch.setattr("kiro_crew.kas_workflows.transcript.locate", refuse)
+
+
+def _user(text: str, message_id: str = "m1") -> dict:
+    return {
+        "sessionUpdate": "user_message_chunk",
+        "content": {"type": "text", "text": text},
+        "_meta": {"kiro": {"messageId": message_id, "timestamp": "2026-11-21T10:00:00Z"}},
+    }
+
+
+def _say(text: str, *, thought: bool = False) -> dict:
+    kind = "agent_thought_chunk" if thought else "agent_message_chunk"
+    return {"sessionUpdate": kind, "content": {"type": "text", "text": text}}
+
+
+def _call(call_id: str, title: str, raw_input: dict, *, kind: str = "execute", **kiro) -> dict:
+    return {
+        "sessionUpdate": "tool_call",
+        "toolCallId": call_id,
+        "title": title,
+        "kind": kind,
+        "status": "pending",
+        "rawInput": raw_input,
+        "_meta": {"kiro": {"toolOrigin": "default", **kiro}},
+    }
+
+
+def _done(call_id: str, output: str, *, status: str = "completed") -> dict:
+    return {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": call_id,
+        "status": status,
+        "content": [{"type": "content", "content": {"type": "text", "text": output}}],
+    }
+
+
+def _marker(kind: str, **fields) -> dict:
+    return {
+        "sessionUpdate": "session_info_update",
+        "_meta": {
+            "kiro": {"kind": kind, "timestamp": f"2026-11-21T10:0{len(kind) % 9}:00Z", **fields}
+        },
+    }
+
+
+def _fold(updates: list[dict], *, complete: bool = True) -> dict:
+    kept = StepTranscripts()
+    kept.open(SID, STEP, complete=complete)
+    for update in updates:
+        kept.observe(SID, update, STEP)
+    return render(kept.snapshot(SID), WID, "investigate", SID)
+
+
+# ── Folding one step's frames ──
+
+
+def test_a_steps_frames_become_its_transcript():
+    out = _fold(
+        [
+            _marker("turn_start"),
+            _user("You are running a READ-ONLY investigation."),
+            _say("I'll start by ", thought=True),
+            _say("cloning the repo.", thought=True),
+            _call("c1", "Run command", {"command": "gh repo clone x SECRET"}),
+            {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress"},
+            _done("c1", "Cloning into 'x'..."),
+            _call("c2", "Read File", {"path": "/r/lib/routes.ts", "offset": 0}, kind="read"),
+            _done("c2", "export const routes = []"),
+            _say("Found the routes."),
+            _marker("turn_completion", promptTurnSummaries=[{"unit": "credit", "usage": 27.177}]),
+            _marker("turn_completion", promptTurnSummaries=[{"unit": "credit", "usage": 1.5}]),
+            _marker("turn_end"),
+        ]
+    )
+    kinds = [(e["kind"], e.get("reasoning")) for e in out["entries"]]
+    assert kinds == [
+        ("user", None),
+        ("assistant", True),
+        ("tool", None),
+        ("tool", None),
+        ("assistant", False),
+    ]
+    user, thought, clone, read, say = out["entries"]
+    assert thought["text"] == "I'll start by cloning the repo.", "adjacent chunks of one kind join"
+    assert clone["status"] == "completed" and clone["output"] == "Cloning into 'x'..."
+    assert clone["input"] == "gh repo clone x [redacted]", "text is redacted before it leaves"
+    assert clone["toolKind"] == "execute" and clone["title"] == "Run command"
+    assert read["input"] == "/r/lib/routes.ts" and read["toolKind"] == "read"
+    assert say["text"] == "Found the routes."
+    assert out["credits"] == pytest.approx(28.677)
+    assert out["status"] == "idle" and out["truncated"] is False
+    assert out["sessionId"] == SID and out["nodeId"] == "investigate"
+    assert len({e["id"] for e in out["entries"]}) == 5, "every entry has its own id"
+
+
+def test_a_step_mid_turn_reads_running():
+    out = _fold([_marker("turn_start"), _call("c1", "Run command", {"command": "ls"})])
+    assert out["status"] == "running"
+    assert out["entries"][0]["status"] == "pending"
+
+
+def test_kiro_agents_send_message_is_the_steps_note_and_an_mcp_servers_is_not():
+    note = {"sessionId": "parent", "message": "Pick a colour", "severity": "warning"}
+    out = _fold(
+        [
+            _call("n1", "Send Message", note, kind="other"),
+            _call(
+                "n2",
+                "Send Message",
+                {"text": "Build finished"},
+                kind="other",
+                serverName="kirocrew-core",
+            ),
+        ]
+    )
+    native, crew = out["entries"]
+    assert native["name"] == "send_message"
+    assert json.loads(native["input"]) == note, "the note's fields reach the pane as JSON"
+    assert crew["name"] == "@kirocrew-core/Send Message"
+
+
+def test_a_held_request_shows_its_call_waiting_until_kiro_agent_runs_it():
+    kept = StepTranscripts()
+    kept.open(SID, STEP, complete=True)
+    kept.observe(SID, _call("c1", "Run command", {"command": "ls"}), STEP)
+
+    assert kept.asked(SID, "c1") == STEP
+    assert render(kept.snapshot(SID), WID, "n", SID)["entries"][0]["status"] == "waiting_approval"
+    kept.observe(
+        SID,
+        {"sessionUpdate": "tool_call_update", "toolCallId": "c1", "status": "in_progress"},
+        STEP,
+    )
+    assert render(kept.snapshot(SID), WID, "n", SID)["entries"][0]["status"] == "running"
+    assert kept.asked(SID, "unknown-call") is None
+
+
+def test_only_a_session_the_router_names_is_opened():
+    kept = StepTranscripts()
+    assert kept.observe(SID, _say("hi"), None) is None
+    assert kept.snapshot(SID) is None
+
+
+def test_a_transcript_opened_mid_session_reads_truncated():
+    kept = StepTranscripts()
+    assert kept.observe(SID, _say("late"), STEP) == STEP
+    out = render(kept.snapshot(SID), WID, "investigate", SID)
+    assert out["truncated"] is True and kept.complete(SID) is False
+    assert [e["text"] for e in out["entries"]] == ["late"]
+
+
+def test_no_transcript_renders_empty_and_truncated():
+    out = render(None, WID, "investigate", SID)
+    assert out["entries"] == [] and out["truncated"] is True and out["status"] == "idle"
+
+
+def test_entries_are_capped_oldest_dropped(monkeypatch):
+    monkeypatch.setattr(step_transcripts, "MAX_ENTRIES", 3)
+    out = _fold([_user(f"m{n}", message_id=f"id{n}") for n in range(5)])
+    assert [e["text"] for e in out["entries"]] == ["m2", "m3", "m4"] and out["truncated"]
+
+
+def test_kept_text_is_capped_oldest_dropped(monkeypatch):
+    monkeypatch.setattr(step_transcripts, "MAX_SESSION_CHARS", 25)
+    out = _fold(
+        [
+            _user("a" * 10, message_id="1"),
+            _user("b" * 10, message_id="2"),
+            _user("c" * 10, message_id="3"),
+        ]
+    )
+    assert [e["text"] for e in out["entries"]] == ["b" * 10, "c" * 10] and out["truncated"]
+
+
+def test_sessions_are_capped_least_recently_changed_dropped(monkeypatch):
+    monkeypatch.setattr(step_transcripts, "MAX_SESSIONS", 2)
+    kept = StepTranscripts()
+    for sid in ("s1", "s2"):
+        kept.open(sid, STEP, complete=True)
+    kept.observe("s1", _say("still going"), STEP)
+    kept.open("s3", STEP, complete=True)
+    assert kept.snapshot("s1") is not None and kept.snapshot("s3") is not None
+    assert kept.snapshot("s2") is None
+
+
+def test_one_field_keeps_at_most_twice_its_shown_cap():
+    kept = StepTranscripts()
+    kept.open(SID, STEP, complete=True)
+    for _ in range(5):
+        kept.observe(SID, _say("x" * step_transcripts.MAX_TEXT_CHARS), STEP)
+    [raw] = kept.snapshot(SID)["entries"]
+    assert len(raw["_text"]) == 2 * step_transcripts.MAX_TEXT_CHARS
+    [shown] = render(kept.snapshot(SID), WID, "n", SID)["entries"]
+    assert len(shown["text"]) == step_transcripts.MAX_TEXT_CHARS + 1, "capped, with an ellipsis"
+
+
+@pytest.mark.parametrize("cuts", [(), (1,), (4, 9), (1, 2, 3, 5, 8, 13)])
+def test_where_kiro_agent_cuts_its_chunks_does_not_change_the_text(cuts):
+    text = "the key=SECRET2, done and more text after it"
+    pieces, start = [], 0
+    for cut in (*cuts, len(text)):
+        pieces.append(text[start:cut])
+        start = cut
+    out = _fold([_say(piece) for piece in pieces if piece])
+    assert [e["text"] for e in out["entries"]] == [text.replace("SECRET", "[redacted]")]
+
+
+def test_a_secret_split_across_streamed_chunks_is_redacted_as_one(monkeypatch):
+    import re as _re
+
+    # A bearer-like pattern: once the first half is replaced, the tag ends the
+    # match, so a second pass over the merged text cannot reach the second half.
+    monkeypatch.setattr(
+        "kiro_crew.platform.redact_via_context",
+        lambda text: _re.sub(r"key=[A-Za-z0-9]+", "key=[redacted]", text),
+    )
+    [say] = _fold([_say("the key=SEC"), _say("RET2, done")])["entries"]
+    assert say["text"] == "the key=[redacted], done"
+
+
+@pytest.mark.parametrize("field", ["title", "kind", "status", "toolCallId"])
+def test_every_shown_line_is_neutralized_redacted_then_capped(field):
+    value = "x" * (200 - 3) + "SECRET" + "\u202e\n"
+    call = _call("c1", "Run command", {"command": "ls"})
+    call[field] = value
+    [tool] = _fold([call])["entries"]
+    shown = {
+        "title": tool["title"],
+        "kind": tool["toolKind"],
+        "status": tool["status"],
+        "toolCallId": tool["toolCallId"],
+    }[field]
+    assert "SEC" not in shown and "\u202e" not in shown and "\n" not in shown
+
+
+def test_a_steps_text_keeps_its_lines_but_loses_bidi_overrides():
+    [user] = _fold([_user("line one\nline\u202e two")])["entries"]
+    assert user["text"] == "line one\nline  two"
+
+
+# ── Through the router ──
+
+
+class _Step:
+    """A router whose run ``WID`` is driven by one fake Kiro Agent process."""
+
+    def __init__(self) -> None:
+        self.runtime = FakeRuntime()
+        self.runtime._work_dir = "/work/project"
+        self.moved: list[tuple[str, str]] = []
+        self.router = make_router()
+        self.router._hooks = DashboardHooks(
+            transcript_changed=lambda w, n: self.moved.append((w, n))
+        )
+        self.sink = self.router.sink_for(self.runtime)
+        self.sink.on_notification(wire.NOTIFY_RUN_START, {"workflowId": WID, "workflowName": "x"})
+
+    def start(self, session: str = SID, **extra) -> None:
+        self.sink.on_notification(
+            wire.NOTIFY_NODE_START,
+            {"workflowId": WID, "nodeId": "investigate", "sessionId": session, **extra},
+        )
+
+    def frame(self, update: dict, session: str = SID) -> None:
+        self.sink.on_watched_notification(
+            "session/update", {"sessionId": session, "update": update}
+        )
+
+    def loads(self) -> list[dict]:
+        return [p for m, p in self.runtime.calls if m == wire.METHOD_SESSION_LOAD]
+
+
+def _known_from_a_restart(step: _Step, session: str = SID) -> None:
+    """The mirror knows the step's session, as a reattach after a restart leaves it."""
+    step.router.mirror.apply_load(
+        {
+            "workflowId": WID,
+            "state": {
+                "status": "running",
+                "root": {
+                    "id": "root",
+                    "type": "sequence",
+                    "status": "running",
+                    "children": [{"id": "investigate", "type": "step", "status": "running"}],
+                },
+            },
+            "stepSessions": [
+                {"nodeId": "investigate", "nodePath": "investigate", "sessionId": session}
+            ],
+        }
+    )
+    step.router._route_step(session, weakref.ref(step.runtime))
+
+
+def _replays(step: _Step, frames: list[dict], *, workspace: str = "/work/run-project"):
+    step.runtime.answers[wire.METHOD_INSPECT] = {"state": {"workspacePath": workspace}}
+
+    def load(params):
+        for update in frames:
+            step.frame(update, params["sessionId"])
+        return {}
+
+    step.runtime.answers[wire.METHOD_SESSION_LOAD] = load
+
+
+@pytest.mark.asyncio
+async def test_a_step_seen_from_its_start_is_served_from_its_frames_with_no_load():
+    step = _Step()
+    step.start()
+    step.frame(_user("go"))
+    step.frame(_say("done"))
+
+    out = await step.router.step_transcript(WID, "investigate")
+    assert [e["kind"] for e in out["entries"]] == ["user", "assistant"]
+    assert out["truncated"] is False
+    assert step.loads() == []
+    assert step.moved == [STEP, STEP], "each change tells the dashboard which step moved"
+
+
+@pytest.mark.asyncio
+async def test_a_reply_continuing_a_step_keeps_what_came_before():
+    step = _Step()
+    step.start()
+    step.frame(_user("go"))
+    step.start()  # Kiro Agent sends node_start again when a reply continues the session.
+    step.frame(_user("my reply", message_id="m2"))
+
+    out = await step.router.step_transcript(WID, "investigate")
+    assert [e["text"] for e in out["entries"]] == ["go", "my reply"] and step.loads() == []
+
+
+@pytest.mark.asyncio
+async def test_a_step_whose_start_was_not_seen_is_replayed_once_on_its_runs_process():
+    step = _Step()
+    _known_from_a_restart(step)
+    step.frame(_say("resumed work"))  # live frames of the resumed step: a partial transcript
+    _replays(step, [_user("go"), _say("earlier work"), _say(" and then more")])
+
+    out = await step.router.step_transcript(WID, "investigate")
+    assert [e.get("text") for e in out["entries"]] == ["go", "earlier work and then more"]
+    assert out["truncated"] is False
+    [load] = step.loads()
+    assert load == {
+        "sessionId": SID,
+        "cwd": "/work/run-project",
+        "mcpServers": [],
+        "_meta": {"kiro": {"requireExisting": True}},
+    }, "strict, in the run's own project as inspect reports it"
+
+    await step.router.step_transcript(WID, "investigate")
+    assert len(step.loads()) == 1, "loaded once"
+
+
+@pytest.mark.asyncio
+async def test_two_readers_share_one_replay():
+    step = _Step()
+    _known_from_a_restart(step)
+    _replays(step, [_user("go")])
+
+    first, second = await asyncio.gather(
+        step.router.step_transcript(WID, "investigate"),
+        step.router.step_transcript(WID, "investigate"),
+    )
+    assert first["entries"] == second["entries"] and len(step.loads()) == 1
+
+
+@pytest.mark.asyncio
+async def test_with_no_process_driving_the_run_what_is_held_is_served_truncated():
+    step = _Step()
+    _known_from_a_restart(step)
+    step.runtime.alive = False
+
+    out = await step.router.step_transcript(WID, "investigate")
+    assert out["entries"] == [] and out["truncated"] is True
+    assert step.loads() == []
+
+
+@pytest.mark.asyncio
+async def test_a_refused_replay_is_tried_again_on_the_next_read():
+    step = _Step()
+    _known_from_a_restart(step)
+    step.runtime.answers[wire.METHOD_SESSION_LOAD] = RuntimeError("busy")
+
+    out = await step.router.step_transcript(WID, "investigate")
+    assert out["truncated"] is True and len(step.loads()) == 1
+    _replays(step, [_user("go")])
+    out = await step.router.step_transcript(WID, "investigate")
+    assert [e["text"] for e in out["entries"]] == ["go"] and out["truncated"] is False
+    assert len(step.loads()) == 2
+
+
+@pytest.mark.asyncio
+async def test_without_a_reported_project_the_replay_runs_in_the_process_directory():
+    step = _Step()
+    _known_from_a_restart(step)
+    _replays(step, [_user("go")])
+    step.runtime.answers[wire.METHOD_INSPECT] = RuntimeError("no inspect")
+
+    await step.router.step_transcript(WID, "investigate")
+    assert step.loads()[0]["cwd"] == "/work/project"
+
+
+@pytest.mark.asyncio
+async def test_an_earlier_loop_iteration_is_replayed_by_its_path():
+    step = _Step()
+    first, later = SID, "sess_00000000-0000-4000-8000-000000000001"
+    step.start(first, nodePath=[WID, "loop", "iter-0", "investigate"])
+    step.start(later, nodePath=[WID, "loop", "iter-1", "investigate"])
+    step.router._step_transcripts.forget(first)  # dropped by the session bound meanwhile
+    _replays(step, [_user("first pass")])
+
+    out = await step.router.step_transcript(WID, "investigate", "loop/iter-0/investigate")
+    assert out["sessionId"] == first
+    assert [e["text"] for e in out["entries"]] == [
+        "first pass"
+    ], "the replay of a session the mirror does not name as the node's is kept"
+
+
+@pytest.mark.asyncio
+async def test_a_held_permission_request_marks_its_call_waiting():
+    step = _Step()
+    step.start()
+    step.frame(_call("c1", "Run command", {"command": "ls"}))
+    step.sink.on_step_request(
+        3,
+        SID,
+        "session/request_permission",
+        {
+            "sessionId": SID,
+            "toolCall": {"toolCallId": "c1", "title": "Run command", "rawInput": {"command": "ls"}},
+            "options": [{"optionId": "no", "kind": "reject_once", "name": "Reject"}],
+        },
+    )
+    out = await step.router.step_transcript(WID, "investigate")
+    assert out["entries"][0]["status"] == "waiting_approval"
+    await asyncio.gather(*list(step.router._tasks), return_exceptions=True)

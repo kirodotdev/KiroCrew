@@ -21,7 +21,7 @@ import logging
 from typing import TYPE_CHECKING, Any, Mapping
 
 from kiro_crew.kas_workflows import router_answers as _r_answers
-from kiro_crew.kas_workflows import router_base
+from kiro_crew.kas_workflows import router_base, wire
 from kiro_crew.kas_workflows.router_base import PendingApproval
 
 if TYPE_CHECKING:
@@ -35,10 +35,14 @@ _SESSION_UPDATE = "session/update"
 def _observe_step_update(
     self: KasWorkflowRouter, method: str, params: Mapping[str, Any], runtime: Any = None
 ) -> None:
-    """Feed a step session's ``session/update`` to the identity caches. On the reader loop.
+    """Feed a step session's ``session/update`` to its transcript and identity caches.
 
-    Only a frame from the runtime that drives that step (the one its ``node_start``
-    came on, as ``_claims_step`` requires of its requests) is read.
+    On the reader loop. Only a frame from the runtime that drives that step (the
+    one its ``node_start`` came on, as ``_claims_step`` requires of its requests)
+    is read. The transcript also takes the frames of a step session the router
+    is replaying (``router_reads.step_transcript``), which may be an earlier loop
+    iteration's session the mirror does not name as its node's; the identity
+    caches take only the sessions the mirror names.
     """
     if method != _SESSION_UPDATE or runtime is None:
         return
@@ -49,11 +53,58 @@ def _observe_step_update(
     owner = self._step_runtime.get(session_id)
     if owner is None or owner() is None or owner() is not runtime():
         return
-    if self.mirror.run_for_step_session(session_id) is None:
+    step = self.mirror.run_for_step_session(session_id)
+    update = params.get("update")
+    _transcript_moved(self, self._step_transcripts.observe(session_id, update, step))
+    if step is None:
         return
     # A turn_start here never clears a Stop: it may be the stopped turn's,
     # still buffered on the pipe (only Crew's re-drive clears it).
-    self._step_calls.observe(session_id, params.get("update"))
+    self._step_calls.observe(session_id, update)
+
+
+def _fresh_step_session(
+    self: KasWorkflowRouter, method: str, params: Mapping[str, Any]
+) -> str | None:
+    """The step session a ``node_start`` names when no run the mirror holds knew it yet.
+
+    Read before the mirror folds the notification in. Such a session was just
+    created, so the frames that follow are its whole history; a session the
+    mirror knew (a reply continuing it, a step resumed after a restart) has
+    history this gateway may not hold.
+    """
+    if method != wire.NOTIFY_NODE_START:
+        return None
+    step = wire.as_str(params.get("sessionId"))
+    if not step or step in self.mirror.step_session_ids():
+        return None
+    return step
+
+
+def _open_step_transcript(self: KasWorkflowRouter, session_id: str | None) -> None:
+    """Start the transcript of a step session :func:`_fresh_step_session` named, once routed."""
+    step = self.mirror.run_for_step_session(session_id) if session_id else None
+    if session_id and step is not None:
+        self._step_transcripts.open(session_id, step, complete=True)
+
+
+def _note_step_ask(self: KasWorkflowRouter, session_id: str, params: Mapping[str, Any]) -> None:
+    """Show the tool call a step's permission request names as waiting for an answer."""
+    tool_call = params.get("toolCall")
+    call_id = tool_call.get("toolCallId") if isinstance(tool_call, Mapping) else None
+    if isinstance(call_id, str):
+        _transcript_moved(self, self._step_transcripts.asked(session_id, call_id))
+
+
+def _transcript_moved(self: KasWorkflowRouter, step: tuple[str, str] | None) -> None:
+    """Tell the dashboard a step's transcript changed. Best effort, never blocks."""
+    hook = self._hooks.transcript_changed
+    if step is None or hook is None:
+        return
+    try:
+        hook(step[0], step[1])
+    except Exception:  # noqa: BLE001 -- a hook costs the signal, never the run
+        logger.debug("KAS workflow transcript hook failed", exc_info=True)
 
 
 def _identity_now(

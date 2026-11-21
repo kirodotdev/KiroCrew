@@ -153,6 +153,7 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     session_binding,
 )
 from kiro_crew.kas_workflows.step_identity import StepToolCalls
+from kiro_crew.kas_workflows.step_transcripts import StepTranscripts
 
 logger = logging.getLogger(__name__)
 
@@ -226,6 +227,8 @@ class KasWorkflowRouter:
         self._gate = gate
         #: Each step session's tool-call caches, fed from its frames (step_identity).
         self._step_calls = StepToolCalls()
+        #: Each step session's conversation, fed from the same frames (step_transcripts).
+        self._step_transcripts = StepTranscripts()
         self._identity = identity or self._step_calls.event_for
         #: Held keys a person's answer is deciding; the mode sweep leaves them.
         self._answering: set[str] = set()
@@ -359,6 +362,7 @@ class KasWorkflowRouter:
         workflow_id = wire.as_str(params.get("workflowId"))
         parent_before = self.mirror.parent_of(workflow_id) if workflow_id else None
         held_before = len(self.mirror)
+        fresh_step = _r_gate._fresh_step_session(self, method, params)
         if self.mirror.apply_notification(method, params) is not None:
             self.revision += 1
         if len(self.mirror) < held_before:
@@ -382,6 +386,7 @@ class KasWorkflowRouter:
             step = wire.as_str(params.get("sessionId"))
             if step and self.mirror.run_for_step_session(step) is not None:
                 self._route_step(step, runtime)
+            _r_gate._open_step_transcript(self, fresh_step)
         if workflow_id and method == wire.NOTIFY_RUN_START:
             # Running again (resume, retry, restart): its next end is a new one.
             self._marked_ends.pop(workflow_id, None)
@@ -605,6 +610,7 @@ class KasWorkflowRouter:
         # the reader takes after this request cannot change it (router_gate).
         # Registered now too, so a Stop answers it whatever the task has reached.
         claim = _r_answers._register(self, runtime, request_id, session_id, method)
+        _r_gate._note_step_ask(self, session_id, params)
         identity = (
             _r_gate._identity_now(self, params) if method == METHOD_REQUEST_PERMISSION else None
         )

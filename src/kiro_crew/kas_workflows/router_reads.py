@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import weakref
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.kas_workflows import wire
@@ -160,7 +161,7 @@ def _forget_deleted(self: KasWorkflowRouter, workflow_id: str) -> None:
 async def step_transcript(
     self: KasWorkflowRouter, workflow_id: str, node_id: str, path: str | None = None
 ) -> dict[str, Any]:
-    """One step's own conversation (the IDE's step chat), read-only.
+    """One step's own conversation (the IDE's step chat), from the frames its process sent.
 
     *path* (root-relative runtime path, e.g. ``loop/iter-1/code``) picks one
     instance of a node a loop runs more than once; without it the latest
@@ -169,10 +170,13 @@ async def step_transcript(
     Only a step of a run this router knows (mirrored, or in the ledger) is
     served, and its session id comes from KAS's own run state, never from the
     caller. A run whose step sessions are not mirrored yet (after a gateway
-    restart) is read once with ``inspect`` first. Raises
+    restart) is read once with ``inspect`` first. The conversation is the
+    router's own copy of the step's ``session/update`` frames
+    (:mod:`kiro_crew.kas_workflows.step_transcripts`); a step whose start this
+    gateway did not see is replayed once first (:func:`_replay_step`). Raises
     :class:`KasWorkflowError` when the step has not started.
     """
-    from kiro_crew.kas_workflows.transcript import StepTranscriptError, read_step_transcript
+    from kiro_crew.kas_workflows.step_transcripts import render
 
     await self.ensure_ledger()
     if self.mirror.status(workflow_id) is None and workflow_id not in self._ledger:
@@ -197,10 +201,76 @@ async def step_transcript(
         session_id = lookup()
     if session_id is None:
         raise StepNotStarted("This step has not started.")
-    try:
-        return await asyncio.to_thread(read_step_transcript, workflow_id, node_id, session_id)
-    except StepTranscriptError as exc:
-        raise StepNotStarted(str(exc)) from exc
+    if not self._step_transcripts.complete(session_id):
+        await _replay_step(self, workflow_id, node_id, session_id)
+    snapshot = self._step_transcripts.snapshot(session_id)
+    return await asyncio.to_thread(render, snapshot, workflow_id, node_id, session_id)
+
+
+async def _replay_step(
+    self: KasWorkflowRouter, workflow_id: str, node_id: str, session_id: str
+) -> None:
+    """Have the process that drives *workflow_id* replay one step's history, once.
+
+    ``session/load`` on that process makes Kiro Agent send the step's history as
+    ``session/update`` frames, which the step's transcript takes as they arrive
+    (``router_gate._observe_step_update``); the step is routed to that process
+    first so they reach it. A load already in flight for the step is awaited,
+    not repeated. The load is strict (``requireExisting``), so it never creates
+    a session, and runs in the run's own project as KAS's ``inspect`` reports it
+    (``state.workspacePath``), else the process's directory. With no live process
+    driving the run, or when the load is refused, the transcript keeps what it
+    holds and reads as truncated; the next request tries again.
+    """
+    loads = self._step_transcripts.loads
+    running = loads.get(session_id)
+    if running is not None:
+        await asyncio.shield(running)
+        return
+    runtime = _alive(self._run_runtime.get(workflow_id))
+    if runtime is None:
+        return
+
+    async def _go() -> None:
+        cwd = str(getattr(runtime, "_work_dir", "") or "")
+        try:
+            answer = await self._call(runtime, wire.METHOD_INSPECT, {"workflowId": workflow_id})
+            state = wire.as_mapping(answer.get("state")) or {}
+            cwd = wire.as_str(state.get("workspacePath")) or cwd
+        except KasWorkflowError:
+            pass
+        if not cwd:
+            return
+        self._route_step(session_id, weakref.ref(runtime))
+        self._step_transcripts.open(session_id, (workflow_id, node_id), complete=False)
+        try:
+            await self._call(
+                runtime,
+                wire.METHOD_SESSION_LOAD,
+                {
+                    "sessionId": session_id,
+                    "cwd": cwd,
+                    "mcpServers": [],
+                    "_meta": {"kiro": {"requireExisting": True}},
+                },
+            )
+        except KasWorkflowError:
+            logger.info("workflow step session did not load for %s", workflow_id)
+            return
+        self._step_transcripts.finish_replay(session_id, replayed=True)
+
+    task = asyncio.ensure_future(_go())
+    loads[session_id] = task
+
+    def _settled(done: asyncio.Future[None]) -> None:
+        if loads.get(session_id) is done:
+            loads.pop(session_id, None)
+        if not done.cancelled() and done.exception() is not None:
+            logger.info("workflow step replay failed for %s", workflow_id)
+
+    task.add_done_callback(_settled)
+    # Shielded: a request that goes away leaves the replay to finish for the next one.
+    await asyncio.shield(task)
 
 
 async def chat_runs(

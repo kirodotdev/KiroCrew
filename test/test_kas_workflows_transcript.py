@@ -8,7 +8,7 @@ from pathlib import Path
 import pytest
 
 from kiro_crew.kas_workflows import transcript, wire
-from kiro_crew.kas_workflows.router import KasWorkflowRouter, StepNotStarted
+from kiro_crew.kas_workflows.router import KasWorkflowRouter
 from kiro_crew.testing.links import make_dir_link
 
 SID = "sess_81c4db41-9212-49ba-a7d3-2f09908a77b5"
@@ -173,9 +173,6 @@ def test_a_symlinked_session_outside_the_root_is_not_followed(tmp_path):
         transcript.locate(SID, root=root)
 
 
-# ── Through the router ──
-
-
 class _Runtime:
     acp_backend = "kas"
 
@@ -189,78 +186,6 @@ class _Runtime:
     async def extension_request(self, method, params, *, timeout=30.0):
         self.calls.append(method)
         return self.answer
-
-
-def _router(runtime):
-    async def factory():
-        return runtime
-
-    return KasWorkflowRouter(factory, screen=lambda _c: None)
-
-
-@pytest.mark.asyncio
-async def test_router_serves_a_known_steps_chat_by_its_mirrored_session(tmp_path, monkeypatch):
-    monkeypatch.setattr(transcript, "_sessions_root", lambda: tmp_path)
-    _session(tmp_path, RECORDS)
-    rt = _Runtime()
-    router = _router(rt)
-    sink = router.sink_for(rt)
-    sink.on_notification(wire.NOTIFY_RUN_START, {"workflowId": WID, "workflowName": "x"})
-    sink.on_notification(
-        wire.NOTIFY_NODE_START, {"workflowId": WID, "nodeId": "investigate", "sessionId": SID}
-    )
-    out = await router.step_transcript(WID, "investigate")
-    assert out["sessionId"] == SID and len(out["entries"]) == 5
-
-
-@pytest.mark.asyncio
-async def test_router_serves_one_loop_iteration_by_its_path(tmp_path, monkeypatch):
-    monkeypatch.setattr(transcript, "_sessions_root", lambda: tmp_path)
-    _session(tmp_path, RECORDS)
-    rt = _Runtime()
-    router = _router(rt)
-    sink = router.sink_for(rt)
-    sink.on_notification(wire.NOTIFY_RUN_START, {"workflowId": WID, "workflowName": "x"})
-    sink.on_notification(
-        wire.NOTIFY_NODE_START,
-        {
-            "workflowId": WID,
-            "nodeId": "investigate",
-            "nodePath": [WID, "loop", "iter-0", "investigate"],
-            "sessionId": SID,
-        },
-    )
-    sink.on_notification(
-        wire.NOTIFY_NODE_START,
-        {
-            "workflowId": WID,
-            "nodeId": "investigate",
-            "nodePath": [WID, "loop", "iter-1", "investigate"],
-            "sessionId": "later-iteration",
-        },
-    )
-    # The first iteration is still reachable by its path, though the bare id
-    # now names the second.
-    out = await router.step_transcript(WID, "investigate", "loop/iter-0/investigate")
-    assert out["sessionId"] == SID
-    with pytest.raises(StepNotStarted):
-        await router.step_transcript(WID, "investigate", "loop/iter-5/investigate")
-
-
-@pytest.mark.asyncio
-async def test_router_refuses_unknown_runs_and_unstarted_steps(tmp_path, monkeypatch):
-    monkeypatch.setattr(transcript, "_sessions_root", lambda: tmp_path)
-    rt = _Runtime()
-    router = _router(rt)
-    with pytest.raises(Exception, match="not known"):
-        await router.step_transcript(WID, "investigate")
-    router.sink_for(rt).on_notification(
-        wire.NOTIFY_RUN_START, {"workflowId": WID, "workflowName": "x"}
-    )
-    with pytest.raises(StepNotStarted):
-        await router.step_transcript(WID, "investigate")
-    assert wire.METHOD_INSPECT in rt.calls, "an unmirrored step session is looked up read-only"
-    assert wire.METHOD_LOAD not in rt.calls
 
 
 # ── A chat's runs after a gateway restart ──

@@ -663,6 +663,14 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "channel approval card. Redacted where the question is parsed.",
     ),
     (
+        "Kiro Workflows step chat",
+        "kas_workflows/step_transcripts.py",
+        "Text of a workflow step's own session, kept from the session/update frames "
+        "its Kiro Agent process sends and served by the step transcript route. "
+        "Neutralized, redacted through redact_via_context and capped as each "
+        "transcript is rendered.",
+    ),
+    (
         "Kiro Workflows step transcripts",
         "kas_workflows/transcript.py",
         "Text of a workflow step's own session, read off Kiro Agent's session files "
