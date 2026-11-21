@@ -37,7 +37,7 @@ _LADDERS: dict[str, tuple[str, ...]] = {
         "test_kas_channel_person_hold.py::TestHeartbeatNeverApprovesIt",
     ),
     "slack/handler_runtime/permission_ladder.py": (
-        "test_slack_handler_more_coverage.py::TestKasRequestsWaitForAPerson",
+        "test_slack_ladder_held_bot_limit.py::test_a_kas_plan_handoff_reaches_the_prompt_on_every_auto_rung",
     ),
     "llm_helpers_parts/tool_approval.py": (
         "test_kas_unattended_person_hold.py::test_the_caller_less_default_does_not_answer_a_kas_request",
