@@ -5,7 +5,7 @@
  * recipe list can do three things that file does not: follow KAS's
  * `recipes_changed` push live, offer a manual Refresh, and create / delete
  * recipe files. They REUSE `useKasWorkflows`'s query key (`kasRecipesKey`) and
- * state poll, so there is still one recipe cache and one state poll — this file
+ * live state, so there is still one recipe cache and one state read — this file
  * only adds the invalidation and the mutations around them.
  */
 import { useEffect, useRef } from 'react'
@@ -28,7 +28,7 @@ export interface KasRecipesResult {
 
 /**
  * The recipes KAS lists for `cwd`, re-read whenever KAS reports the set on disk
- * changed. The state poll carries a `recipesRevision` that the gateway bumps on
+ * changed. The live state carries a `recipesRevision` that the gateway bumps on
  * every `recipes_changed` push; when it moves, this invalidates the recipe
  * query so the list re-reads without a human refresh (gap 16). `refresh`
  * forces the same re-read on demand.
@@ -42,7 +42,7 @@ export function useKasRecipesList(cwd: string, enabled: boolean): KasRecipesResu
     staleTime: 30_000,
   })
 
-  // Follow KAS's `recipes_changed` push: the shared state poll surfaces the
+  // Follow KAS's `recipes_changed` push: the shared live state surfaces the
   // revision, so a change to the recipe set on disk re-reads the list here.
   const state = useKasState(enabled && !!cwd)
   const revision = state.data?.recipesRevision

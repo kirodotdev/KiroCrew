@@ -1,7 +1,12 @@
 /**
  * Data hooks for KAS-native workflows: the engine probe that gates every KAS
- * surface, the cheap state poll, a project's recipes and run history, and the
- * run/approval mutations.
+ * surface, the router's live state, a project's recipes and run history, and
+ * the run/approval mutations.
+ *
+ * The live state (`KAS_STATE_KEY`) is re-read when the gateway says it moved:
+ * the socket's `kas_workflow_revision` frame and every socket open invalidate
+ * it (`hooks/websocket/kasWorkflows.ts`), and so does every mutation here.
+ * No hook re-reads it on a timer.
  */
 import { useSyncExternalStore } from 'react'
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
@@ -15,7 +20,7 @@ export const KAS_STATE_KEY = ['workflows', 'kas', 'state'] as const
 export const kasRecipesKey = (cwd: string) => ['workflows', 'kas', 'recipes', cwd] as const
 export const kasRunsKey = (cwd: string) => ['workflows', 'kas', 'runs', cwd] as const
 
-/** How often the state poll runs while the page is visible. */
+/** How often an open step chat re-reads its running step's transcript while the page is visible. */
 export const KAS_POLL_MS = 2000
 
 /**
@@ -43,7 +48,7 @@ export function useKasWorkflowsEnabled(): { enabled: boolean; loading: boolean }
 
 /**
  * Keep the previous snapshot object when the revision has not moved, so a
- * 2-second poll that brings nothing new re-renders nothing.
+ * re-read that brings nothing new (a socket reconnect) re-renders nothing.
  */
 export function keepSameRevision(prev: unknown, next: unknown): unknown {
   const a = prev as KasRunsSnapshot | undefined
@@ -52,16 +57,12 @@ export function keepSameRevision(prev: unknown, next: unknown): unknown {
   return next
 }
 
-/** The router's live runs and approvals, polled every ~2s while visible. */
+/** The router's live runs and approvals, re-read on each revision frame. */
 export function useKasState(enabled: boolean) {
   return useQuery({
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled,
-    refetchInterval: KAS_POLL_MS,
-    // A hidden tab stops polling; React Query's default, stated so a reader
-    // does not have to know it.
-    refetchIntervalInBackground: false,
     structuralSharing: keepSameRevision,
   })
 }
@@ -79,7 +80,7 @@ export function useKasRecipes(cwd: string, enabled: boolean) {
 /**
  * The project's run history from disk. Re-read whenever the live state learns
  * of a run it did not know (`knownIds` changes), so a run launched from here
- * joins the project list without a per-poll disk scan.
+ * joins the project list without a disk scan on every state read.
  */
 export function useKasProjectRuns(cwd: string, enabled: boolean, knownIds: string) {
   return useQuery({
@@ -90,7 +91,7 @@ export function useKasProjectRuns(cwd: string, enabled: boolean, knownIds: strin
   })
 }
 
-/** Run controls, approval answers and reconnect, each refreshing the state poll. */
+/** Run controls, approval answers and reconnect, each re-reading the live state. */
 export function useKasRunActions() {
   const queryClient = useQueryClient()
   const refresh = () => queryClient.invalidateQueries({ queryKey: ['workflows', 'kas'] })
@@ -262,9 +263,9 @@ export function useKasReplyToStep(workflowId: string, nodeId: string | null, pat
 }
 
 /**
- * One chat's runs as the gateway's run ledger knows them: the live poll only
+ * One chat's runs as the gateway's run ledger knows them: the live state only
  * holds runs that have spoken since the last gateway restart, so a chat reads
- * its own back once (read-only on the server) and merges them under the poll.
+ * its own back once (read-only on the server) and merges them under the live rows.
  */
 export function useKasChatRuns(slotKey: string | null | undefined, enabled: boolean) {
   return useQuery({
@@ -276,7 +277,7 @@ export function useKasChatRuns(slotKey: string | null | undefined, enabled: bool
   })
 }
 
-/** The live poll's rows, plus any ledger rows it does not hold (the poll wins). */
+/** The live state's rows, plus any ledger rows it does not hold (the live row wins). */
 export function mergeRuns(live: readonly KasRunRow[], ledger: readonly KasRunRow[] | undefined): KasRunRow[] {
   if (!ledger || ledger.length === 0) return [...live]
   const known = new Set(live.map(r => r.workflowId))
@@ -306,8 +307,8 @@ export function summarizeSidebarActivity(runs: readonly KasRunRow[], slotKey: st
 }
 
 /**
- * One session row's KAS run activity, from the shared state poll. `select`
- * narrows the snapshot to this row's primitives, so a poll that changes some
+ * One session row's KAS run activity, from the shared live state. `select`
+ * narrows the snapshot to this row's primitives, so a re-read that changes some
  * other chat's run re-renders no row but that chat's (the sidebar's per-row
  * render budget). Inert, with no request, until the preview is on and the
  * gateway answers `kas`.
@@ -318,8 +319,6 @@ export function useKasSidebarActivity(slotKey: string): KasSidebarActivity | und
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled: enabled && !!slotKey,
-    refetchInterval: KAS_POLL_MS,
-    refetchIntervalInBackground: false,
     structuralSharing: keepSameRevision,
     select: (snap: KasRunsSnapshot) => summarizeSidebarActivity(snap.runs ?? [], slotKey),
   })
@@ -340,7 +339,7 @@ export function approvalsForSlot(snap: KasRunsSnapshot, slotKey: string): KasApp
 /**
  * Gap 9: this chat's held KAS approvals, for a nested card ABOVE the composer,
  * so a step waiting on a person can be answered without hunting for the run
- * card (which scrolls away). Uses the ONE shared state poll (react-query dedupes
+ * card (which scrolls away). Uses the ONE shared live state (react-query dedupes
  * on `KAS_STATE_KEY`), narrowed to this slot's runs, plus the same answer
  * mutation the run cards use. Inert — no request, no approvals — unless the KAS
  * preview is on and this chat has a slot key.
@@ -355,8 +354,6 @@ export function useKasComposerApprovals(slotKey: string | null | undefined): {
     queryKey: KAS_STATE_KEY,
     queryFn: () => api.kasState(),
     enabled: enabled && !!slotKey,
-    refetchInterval: KAS_POLL_MS,
-    refetchIntervalInBackground: false,
     structuralSharing: keepSameRevision,
     select: (snap: KasRunsSnapshot) => approvalsForSlot(snap, slotKey as string),
   })

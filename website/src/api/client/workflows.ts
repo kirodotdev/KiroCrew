@@ -326,7 +326,7 @@ export interface KasRunsSnapshot {
   /** Open question-tool asks from steps (`/state` only). */
   questions?: KasQuestion[]
   revision: number
-  /** The recipe list's own poll key (`/state` only): bumped on every KAS
+  /** The recipe list's own change key (`/state` only): bumped on every KAS
    *  `recipes_changed` push, so a client re-reads recipes when the set changes. */
   recipesRevision?: number
 }
@@ -473,7 +473,8 @@ export function createWorkflowsEndpoints({ get, post, patch, del, j, jAccepted }
     /** Every run in project `cwd`, read from disk. Also folds them into `kasState`. */
     kasRuns: (cwd: string) =>
       get('/api/workflows/kas/runs?cwd=' + encodeURIComponent(cwd)).then(j) as Promise<KasRunsSnapshot>,
-    /** Cheap poll: the runs and approvals the router already holds, plus a revision. */
+    /** The runs and approvals the router already holds, plus a revision. Cheap:
+     *  read again on each `kas_workflow_revision` socket frame. */
     kasState: () =>
       get('/api/workflows/kas/state').then(j) as Promise<KasRunsSnapshot>,
     kasRun: (workflowId: string) =>

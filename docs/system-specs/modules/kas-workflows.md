@@ -570,6 +570,11 @@ it is core and not part of the app ([workflows.md](workflows.md)). No component 
 this tree renders it. Its tests sit beside it, with shared fixtures in
 `website/src/test/kasFixtures.ts`.
 
+The three state hooks share one read of `GET /api/workflows/kas/state`, which the
+dashboard reads again on each `kas_workflow_revision` frame and on every socket
+open, never on a timer ([learn-cron-dashboard.md](learn-cron-dashboard.md), the
+`kas_workflow_triggers.py` entry).
+
 ## Plan handoffs on every approval path
 
 A plan handoff (`chat.needs_a_person`: `_meta.kiro.toolId` `update_workflow`) waits
