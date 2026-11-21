@@ -24,6 +24,9 @@ from kiro_crew.kas_workflows.chat import needs_a_person
 #: The audit code of a refused or withheld plan handoff, beside ``web_ask_rule``.
 PLAN_HANDOFF_CODE = "kas_plan_handoff"
 
+#: Every code :func:`hold_code` returns, for a table keyed by them.
+HOLD_CODES: tuple[str, ...] = ("web_ask_rule", PLAN_HANDOFF_CODE)
+
 #: :func:`held_phrases`'s phrase for a plan handoff.
 _PLAN_HANDOFF_PHRASE = "this request hands a Kiro Workflows run its plan"
 

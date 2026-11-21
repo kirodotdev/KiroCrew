@@ -47,6 +47,7 @@ import kiro_crew.cli_chat as cli_chat
 import kiro_crew.messaging.auto_title as auto_title
 from kiro_crew.dashboard.handlers.hooks import _WEBHOOK_DENY_NOTICE, _webhook_deny_notice
 from kiro_crew.hooks import TOOL_ALLOW, TOOL_DENY, ToolHookResult
+from kiro_crew.person_holds import HOLD_CODES
 from kiro_crew.providers.base import (
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
@@ -224,6 +225,9 @@ class TestEveryRejectOnTheseSurfacesIsSteered:
             r"\"hook_deny\" if decision\.action == TOOL_DENY else (\"[a-z_]+\")", body
         )
         codes = {ast.literal_eval(m) for m in literals}
+        if "deny_error = _person_hold" in body:
+            # Any code ``person_holds.hold_code`` returns.
+            codes |= set(HOLD_CODES)
         assert len(codes) >= 5, f"the scan found only {codes} -- guard is stale"
         assert codes - {"hook_deny"} == set(_WEBHOOK_DENY_NOTICE), codes
 

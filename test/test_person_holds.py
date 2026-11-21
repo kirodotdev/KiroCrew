@@ -172,6 +172,7 @@ def test_a_plan_handoff_is_held_in_every_build():
     event = _plan()
     assert person_holds.held_phrases(event) == ["this request hands a Kiro Workflows run its plan"]
     assert person_holds.hold_code(event) == person_holds.PLAN_HANDOFF_CODE
+    assert person_holds.hold_code(event) in person_holds.HOLD_CODES
     assert person_holds.unattended_refusal(event) == (
         "this request hands a Kiro Workflows run its plan, so a person must approve it, "
         "and this surface has no approver"
@@ -219,4 +220,5 @@ def test_an_organisations_web_ask_keeps_its_own_phrase_and_code(monkeypatch):
     )
     assert person_holds.held_phrases(event) == web_ask_rule.held_phrases(event) != []
     assert person_holds.hold_code(event) == "web_ask_rule"
+    assert person_holds.hold_code(event) in person_holds.HOLD_CODES
     assert person_holds.unattended_refusal(event) == web_ask_rule.unattended_refusal(event)
