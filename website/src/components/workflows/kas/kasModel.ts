@@ -512,8 +512,22 @@ export function nodeCan(node: Pick<KasRunNode, 'actions'> | null | undefined, ac
   return !!node?.actions?.includes(action)
 }
 
-/** A loop iteration's segment in a runtime path (KAS `pathSegmentOf`: `iter-<n>`). */
-const ITERATION_SEGMENT = /(^|\/)iter-\d+(\/|$)/
+/** True when `text` is one or more of the digits 0 to 9. */
+function isDigits(text: string): boolean {
+  if (text.length === 0) return false
+  for (const ch of text) {
+    if (ch < '0' || ch > '9') return false
+  }
+  return true
+}
+
+/** The prefix of a loop iteration's segment in a runtime path (KAS `pathSegmentOf`: `iter-<n>`). */
+const ITERATION_PREFIX = 'iter-'
+
+/** True when one `/`-separated segment of `path` is a loop iteration's. */
+function insideIteration(path: string): boolean {
+  return path.split('/').some(seg => seg.startsWith(ITERATION_PREFIX) && isDigits(seg.slice(ITERATION_PREFIX.length)))
+}
 
 /**
  * Whether this one step can be retried on its own. `node.actions` carries no
@@ -525,7 +539,7 @@ const ITERATION_SEGMENT = /(^|\/)iter-\d+(\/|$)/
 export function stepRetryable(row: Pick<KasRunRow, 'actions'>, node: Pick<KasRunNode, 'status' | 'path'>): boolean {
   if (!runCan(row, 'retry')) return false
   if (node.status !== 'failed' && node.status !== 'aborted') return false
-  return !ITERATION_SEGMENT.test(node.path ?? '')
+  return !insideIteration(node.path ?? '')
 }
 
 /** Default and bounds of the "Grant more passes" count. KAS caps a loop's total at 1000. */
@@ -535,7 +549,7 @@ export const GRANT_MAX = 1000
 /** A typed grant count, or null when it is not a whole number in 1..GRANT_MAX. */
 export function parseGrantCount(raw: string | number): number | null {
   const text = typeof raw === 'number' ? String(raw) : raw.trim()
-  if (!/^\d+$/.test(text)) return null
+  if (!isDigits(text)) return null
   const n = Number(text)
   return n >= 1 && n <= GRANT_MAX ? n : null
 }
@@ -650,6 +664,38 @@ export function includeMemberLabel(label: string, groupId: string | null | undef
   return label.length > prefix.length && label.startsWith(prefix) ? label.slice(prefix.length) : label
 }
 
+const isUpper = (ch: string | undefined): boolean => ch !== undefined && ch >= 'A' && ch <= 'Z'
+const isLowerOrDigit = (ch: string | undefined): boolean =>
+  ch !== undefined && ((ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9'))
+const isLower = (ch: string | undefined): boolean => ch !== undefined && ch >= 'a' && ch <= 'z'
+
+/**
+ * The words of a code identifier, in order: a word ends at whitespace, `_` or
+ * `-`, and before an ASCII capital that follows a lowercase letter or a digit
+ * (`workItem`) or that starts a capitalized word after an acronym (`URLValue`).
+ */
+function identifierWords(name: string): string[] {
+  const words: string[] = []
+  let word = ''
+  for (let i = 0; i < name.length; i++) {
+    const ch = name[i]
+    if (ch === '_' || ch === '-' || ch.trim() === '') {
+      if (word) words.push(word)
+      word = ''
+      continue
+    }
+    const prev = name[i - 1]
+    const startsWord = isUpper(ch) && (isLowerOrDigit(prev) || (isUpper(prev) && isLower(name[i + 1])))
+    if (startsWord && word) {
+      words.push(word)
+      word = ''
+    }
+    word += ch
+  }
+  if (word) words.push(word)
+  return words
+}
+
 /** Acronyms kept all-caps when a launch input's raw name is humanized (gap: CX r8). */
 const INPUT_LABEL_ACRONYMS = new Set(['URL', 'PR', 'ID', 'API', 'CI'])
 
@@ -662,11 +708,7 @@ const INPUT_LABEL_ACRONYMS = new Set(['URL', 'PR', 'ID', 'API', 'CI'])
  * no description/title field to prefer, so the name is all there is to show.
  */
 export function humanizeInputName(name: string): string {
-  const words = name
-    .replace(/([a-z0-9])([A-Z])/g, '$1 $2')
-    .replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2')
-    .split(/[\s_-]+/)
-    .filter(Boolean)
+  const words = identifierWords(name)
   if (words.length === 0) return name
   return words
     .map((word, i) => {
@@ -929,10 +971,10 @@ export function includeStepCount(node: Pick<KasRunNode, 'children'>): number {
  *  Only Kiro Agent's own tool counts, which its session files name bare. An MCP
  *  server's tool of that name carries the server in its name (Crew's
  *  `@kirocrew-core/send_message` is a dashboard notification) and stays a tool row. */
-const PARENT_MESSAGE_RE = /^send_message$/
+const PARENT_MESSAGE_TOOL = 'send_message'
 
 export function isParentMessageTool(entry: KasStepEntry): entry is Extract<KasStepEntry, { kind: 'tool' }> {
-  return entry.kind === 'tool' && PARENT_MESSAGE_RE.test(entry.name)
+  return entry.kind === 'tool' && entry.name === PARENT_MESSAGE_TOOL
 }
 
 export interface ParentMessage {

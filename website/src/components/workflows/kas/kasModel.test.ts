@@ -10,6 +10,7 @@ import {
   findNode,
   findNodeByPath,
   foldReplies,
+  GRANT_MAX,
   humanizeInputName,
   isParentMessageTool,
   isRejectOption,
@@ -18,6 +19,7 @@ import {
   liveStatusLine,
   liveStepProgress,
   needsAttention,
+  parseGrantCount,
   planStepLines,
   planSummary,
   primaryControl,
@@ -55,6 +57,16 @@ describe('kasModel — controls follow row.controls', () => {
     expect(stepRetryable(row, { status: 'completed', path: 'review' })).toBe(false)
     expect(stepRetryable({ actions: ['restart', 'delete'] }, { status: 'failed', path: 'review' })).toBe(false)
   })
+
+  it('reads a loop iteration only from a whole iter-<digits> path segment', () => {
+    const row = { actions: ['retry'] as KasRunCapability[] }
+    const retryable = (path: string) => stepRetryable(row, { status: 'failed', path })
+    for (const path of ['iter-3', 'iter-3/code', 'loop/iter-10', 'a/iter-0/b/c']) expect(retryable(path), path).toBe(false)
+    for (const path of ['', 'loop/iter-/code', 'loop/xiter-2/code', 'loop/iter-2x/code', 'iter-\u0663', 'loop/iter-2.1']) {
+      expect(retryable(path), path).toBe(true)
+    }
+  })
+
   it('maps each primary to exactly one button kind', () => {
     expect(primaryControl(kasRow({ controls: kasControls({ primary: 'pause' }) }))).toEqual({ kind: 'pause' })
     expect(primaryControl(kasRow({ status: 'paused', controls: kasControls({ display: 'paused', primary: 'resume' }) }))).toEqual({ kind: 'resume' })
@@ -304,6 +316,58 @@ describe('humanizeInputName (CX r8)', () => {
   it('returns the raw name when there is nothing to split', () => {
     expect(humanizeInputName('')).toBe('')
     expect(humanizeInputName('__')).toBe('__')
+  })
+
+  it('starts a word after an acronym, after a digit, and at any whitespace', () => {
+    expect(humanizeInputName('URLValue')).toBe('URL value')
+    expect(humanizeInputName('item2Name')).toBe('Item2 name')
+    expect(humanizeInputName('HTTPServer')).toBe('Http server')
+    expect(humanizeInputName('base\tbranch\u00a0name')).toBe('Base branch name')
+  })
+
+  it('splits every name into the words the pattern-based split gave', () => {
+    // The reference: the same split written as patterns, which the character walk must match.
+    const patternWords = (name: string) =>
+      name.replace(/([a-z0-9])([A-Z])/g, '$1 $2').replace(/([A-Z]+)([A-Z][a-z])/g, '$1 $2').split(/[\s_-]+/).filter(Boolean)
+    const alphabet = ['a', 'b', 'Z', 'Y', 'A', '0', '7', '_', '-', ' ', '\t', '\u00a0', 'é', 'É']
+    // A fixed Park-Miller sequence, so every run checks the same names.
+    let seed = 7
+    const next = () => {
+      seed = (seed * 48271) % 2147483647
+      return seed
+    }
+    for (let n = 0; n < 2000; n++) {
+      const length = next() % 9
+      let name = ''
+      for (let i = 0; i < length; i++) name += alphabet[next() % alphabet.length]
+      const words = patternWords(name)
+      const expected = words.length === 0
+        ? name
+        : words
+          .map((word, i) => {
+            const upper = word.toUpperCase()
+            if (['URL', 'PR', 'ID', 'API', 'CI'].includes(upper)) return upper
+            const lower = word.toLowerCase()
+            return i === 0 ? lower.charAt(0).toUpperCase() + lower.slice(1) : lower
+          })
+          .join(' ')
+      expect(humanizeInputName(name), JSON.stringify(name)).toBe(expected)
+    }
+  })
+})
+
+describe('parseGrantCount', () => {
+  it('takes a whole number of passes from 1 to the cap, typed or given', () => {
+    expect(parseGrantCount('3')).toBe(3)
+    expect(parseGrantCount(' 12 ')).toBe(12)
+    expect(parseGrantCount(7)).toBe(7)
+    expect(parseGrantCount(String(GRANT_MAX))).toBe(GRANT_MAX)
+  })
+
+  it('refuses anything that is not ASCII digits within the bounds', () => {
+    for (const raw of ['', '0', String(GRANT_MAX + 1), '1.5', '-1', '+2', '1e3', '2 3', '\u0663', '\uff11', 1.5, 0]) {
+      expect(parseGrantCount(raw), String(raw)).toBeNull()
+    }
   })
 })
 
