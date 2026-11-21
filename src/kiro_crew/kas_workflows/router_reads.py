@@ -219,9 +219,12 @@ async def _replay_step(
     not repeated. The load is strict (``requireExisting``), so it never creates
     a session, and runs in the run's own project as KAS's ``inspect`` reports it
     (``state.workspacePath``), else the process's directory. With no live process
-    driving the run, or when the load is refused, the transcript keeps what it
-    holds and reads as truncated; the next request tries again.
+    driving the run, with ``agent.kas_workflows`` off, or when the load is
+    refused, the transcript keeps what it holds and reads as truncated; the next
+    request tries again.
     """
+    from kiro_crew.kas_workflows import chat as kas_chat
+
     loads = self._step_transcripts.loads
     running = loads.get(session_id)
     if running is not None:
@@ -232,6 +235,10 @@ async def _replay_step(
         return
 
     async def _go() -> None:
+        # A load replays the step's open permission requests, which the router
+        # then decides under the chat's mode; with the switch off the route reads.
+        if not await asyncio.to_thread(kas_chat.chat_workflows_enabled):
+            return
         cwd = str(getattr(runtime, "_work_dir", "") or "")
         try:
             answer = await self._call(runtime, wire.METHOD_INSPECT, {"workflowId": workflow_id})

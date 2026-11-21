@@ -26,6 +26,11 @@ def _plain_redaction(_floor_monkeypatch):
 
 
 @pytest.fixture(autouse=True)
+def _switch_on(_floor_monkeypatch):
+    _floor_monkeypatch.setattr("kiro_crew.kas_workflows.chat.chat_workflows_enabled", lambda: True)
+
+
+@pytest.fixture(autouse=True)
 def _no_session_file_is_read(_floor_monkeypatch):
     def refuse(*_a, **_k):
         raise AssertionError("a step transcript was read from Kiro Agent's session files")
@@ -407,6 +412,19 @@ async def test_with_no_process_driving_the_run_what_is_held_is_served_truncated(
     out = await step.router.step_transcript(WID, "investigate")
     assert out["entries"] == [] and out["truncated"] is True
     assert step.loads() == []
+
+
+@pytest.mark.asyncio
+async def test_with_the_switch_off_a_step_is_not_replayed(monkeypatch):
+    monkeypatch.setattr("kiro_crew.kas_workflows.chat.chat_workflows_enabled", lambda: False)
+    step = _Step()
+    _known_from_a_restart(step)
+    step.frame(_say("resumed work"))
+    _replays(step, [_user("go")])
+
+    out = await step.router.step_transcript(WID, "investigate")
+    assert [e["text"] for e in out["entries"]] == ["resumed work"] and out["truncated"] is True
+    assert step.loads() == [], "a load would replay the step's open requests for a decision"
 
 
 @pytest.mark.asyncio

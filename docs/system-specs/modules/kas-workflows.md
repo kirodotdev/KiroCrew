@@ -297,9 +297,12 @@ no MCP servers on the process that drives the run, in the run's project as that
 process's `inspect` reports it (`state.workspacePath`), else the process's
 directory. The step is routed to that process first, so the replayed frames reach
 its transcript, and concurrent readers share one load. With no live process driving
-the run, or when the load is refused, the transcript is served as held, marked
-`truncated`, and the next read tries again. `transcript.read_step_transcript`, the
-earlier reader of KAS's session files, has no caller.
+the run, with `agent.kas_workflows` off (`chat.chat_workflows_enabled`), or when the
+load is refused, the transcript is served as held, marked `truncated`, and the next
+read tries again. The switch matters because KAS answers a load by asking the step's
+open permission requests again, which the router would then decide under the chat's
+approval mode. `transcript.read_step_transcript`, the earlier reader of KAS's
+session files, has no caller.
 
 ## The run ledger
 
