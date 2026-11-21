@@ -10,6 +10,8 @@ and routes all three one way: no auto-approve rung answers the request, the
 approver is asked as a person's (``mate_held_rules.held_call``), a trust or YOLO
 sweep of pending approvals leaves it open (``person_only``), and a surface with no
 approver refuses it. A gate deny still refuses first.
+
+``test/test_person_holds.py`` lists every approval ladder.
 """
 
 from __future__ import annotations
