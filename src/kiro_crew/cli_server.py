@@ -375,8 +375,9 @@ async def _gateway(
 async def _run_task(args: argparse.Namespace) -> None:
     """Execute a spec file autonomously via TaskRunner."""
 
-    spec_path = Path(args.spec).resolve()
-    if not spec_path.exists():
+    # resolve() and exists() stat the spec's path, which may name a slow mount.
+    spec_path = await asyncio.to_thread(Path(args.spec).resolve)
+    if not await asyncio.to_thread(spec_path.exists):
         print(f"❌ Spec file not found: {spec_path}", file=sys.stderr)
         sys.exit(1)
 

@@ -86,6 +86,7 @@ from kiro_crew.dashboard.handlers.terminal_shell import (
     _is_bash_shell,
     _is_powershell,
     _is_windows_powershell,
+    _probed_isdir,
     _pty_child_env,
     _resolve_cwd,
     _resolve_shell,
@@ -683,7 +684,9 @@ async def api_terminal_ws(request: web.Request) -> web.WebSocketResponse | web.R
                     "terminal: configured shell %r not executable; falling back to %r",
                     rejected_shell, shell,
                 )
-            if not request.query.get("cwd") and not os.path.isdir(cwd):
+            if not request.query.get("cwd") and not await _probed_isdir(
+                cwd, _TERMINAL_CWD_TIMEOUT_S
+            ):
                 cwd = os.path.expanduser("~")
             env = _pty_child_env({"KIROCREW_TERMINAL": "1"})
             if _is_windows_powershell(shell):
