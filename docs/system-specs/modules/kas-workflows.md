@@ -570,6 +570,12 @@ it is core and not part of the app ([workflows.md](workflows.md)). No component 
 this tree renders it. Its tests sit beside it, with shared fixtures in
 `website/src/test/kasFixtures.ts`.
 
+Its data queries are keyed under `KAS_QUERY_PREFIX` (`['kas-workflows']`), which
+each run control reads again whole, and the engine probe of `/api/workflows/engine`
+under `KAS_ENGINE_KEY` (`['workflow-engine']`), outside it, so a control does not
+probe again. Neither sits under the Workflows app's `['workflows']` prefix, whose
+cache retention the app's page would apply to them (`appPrefixOwnership.test.ts`).
+
 The three state hooks share one read of `GET /api/workflows/kas/state`, which the
 dashboard reads again on each `kas_workflow_revision` frame and on every socket
 open, never on a timer ([learn-cron-dashboard.md](learn-cron-dashboard.md), the

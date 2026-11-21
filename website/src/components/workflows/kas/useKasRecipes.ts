@@ -13,10 +13,10 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 
 import { api } from '../../../api/client'
 import type { KasRecipe } from '../../../api/client'
-import { kasRecipesKey, useKasState } from './useKasWorkflows'
+import { KAS_QUERY_PREFIX, kasRecipesKey, useKasState } from './useKasWorkflows'
 
 export const kasRecipeDetailKey = (cwd: string, source: string) =>
-  ['workflows', 'kas', 'recipeDetail', cwd, source] as const
+  [...KAS_QUERY_PREFIX, 'recipeDetail', cwd, source] as const
 
 export interface KasRecipesResult {
   recipes: KasRecipe[]

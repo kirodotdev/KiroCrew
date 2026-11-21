@@ -15,10 +15,18 @@ import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import { isTerminalRun, liveStatusLine, needsAttention, runTitle } from './kasModel'
 
-export const KAS_ENGINE_KEY = ['workflows', 'engine'] as const
-export const KAS_STATE_KEY = ['workflows', 'kas', 'state'] as const
-export const kasRecipesKey = (cwd: string) => ['workflows', 'kas', 'recipes', cwd] as const
-export const kasRunsKey = (cwd: string) => ['workflows', 'kas', 'runs', cwd] as const
+/**
+ * The prefix of every Kiro Workflows query but the engine probe. No app owns
+ * it: a host query under a builtin app's prefix (`['workflows', ...]`) would
+ * take that app's cache retention whenever the app's page renders
+ * (`test/appPrefixOwnership.test.ts`). Invalidating it re-reads every KAS read.
+ */
+export const KAS_QUERY_PREFIX = ['kas-workflows'] as const
+/** `GET /api/workflows/engine`: which engine owns workflows on this gateway. */
+export const KAS_ENGINE_KEY = ['workflow-engine'] as const
+export const KAS_STATE_KEY = [...KAS_QUERY_PREFIX, 'state'] as const
+export const kasRecipesKey = (cwd: string) => [...KAS_QUERY_PREFIX, 'recipes', cwd] as const
+export const kasRunsKey = (cwd: string) => [...KAS_QUERY_PREFIX, 'runs', cwd] as const
 
 /** How often an open step chat re-reads its running step's transcript while the page is visible. */
 export const KAS_POLL_MS = 2000
@@ -94,7 +102,7 @@ export function useKasProjectRuns(cwd: string, enabled: boolean, knownIds: strin
 /** Run controls, approval answers and reconnect, each re-reading the live state. */
 export function useKasRunActions() {
   const queryClient = useQueryClient()
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['workflows', 'kas'] })
+  const refresh = () => queryClient.invalidateQueries({ queryKey: KAS_QUERY_PREFIX })
   const control = useMutation({
     mutationFn: ({ workflowId, action }: { workflowId: string; action: KasRunAction }) =>
       api.kasRunControl(workflowId, action),
@@ -114,7 +122,7 @@ export function useKasRunActions() {
 /** Retry / Run again, and the per-step writes (grant, mark done/failed, stop one step). */
 export function useKasParityActions() {
   const queryClient = useQueryClient()
-  const refresh = () => queryClient.invalidateQueries({ queryKey: ['workflows', 'kas'] })
+  const refresh = () => queryClient.invalidateQueries({ queryKey: KAS_QUERY_PREFIX })
   const retry = useMutation({
     mutationFn: ({ workflowId, nodeId, path }: { workflowId: string; nodeId?: string; path?: string | null }) =>
       api.kasRetryRun(workflowId, nodeId ? { nodeId, path } : undefined),
@@ -225,7 +233,7 @@ export function useKasWorkflowsSetting() {
 }
 
 export const kasStepTranscriptKey = (workflowId: string, nodeId: string, path?: string | null) =>
-  ['workflows', 'kas', 'transcript', workflowId, nodeId, path ?? ''] as const
+  [...KAS_QUERY_PREFIX, 'transcript', workflowId, nodeId, path ?? ''] as const
 
 /**
  * One step's own chat. Polled every ~2s while the step (or its session) is
@@ -269,7 +277,7 @@ export function useKasReplyToStep(workflowId: string, nodeId: string | null, pat
  */
 export function useKasChatRuns(slotKey: string | null | undefined, enabled: boolean) {
   return useQuery({
-    queryKey: ['workflows', 'kas', 'chat', slotKey ?? ''] as const,
+    queryKey: [...KAS_QUERY_PREFIX, 'chat', slotKey ?? ''] as const,
     queryFn: () => api.kasChatRuns(slotKey as string),
     enabled: enabled && !!slotKey,
     staleTime: 60_000,
