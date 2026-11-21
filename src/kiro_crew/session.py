@@ -36,7 +36,7 @@ import re  # noqa: F401
 import sys
 import time
 from collections import deque  # noqa: F401
-from collections.abc import Awaitable, Callable, Iterable, Iterator  # noqa: F401
+from collections.abc import Awaitable, Callable, Iterator  # noqa: F401
 from contextlib import AbstractContextManager, contextmanager  # noqa: F401
 from dataclasses import dataclass, field  # noqa: F401
 from enum import Enum, auto  # noqa: F401
@@ -44,6 +44,8 @@ from pathlib import Path  # noqa: F401
 from typing import TYPE_CHECKING, Any, Literal, Protocol, cast  # noqa: F401
 
 if TYPE_CHECKING:
+    from collections.abc import Iterable
+
     from kiro_crew.acp.runtime import AcpRuntime, AcpSessionHandle
     from kiro_crew.session_capabilities import LoadedCapabilities  # noqa: F401
     from kiro_crew.session_rss_rebound import RssHold
