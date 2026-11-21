@@ -64,7 +64,7 @@ class _Session:
         )
         yield LLMEvent(kind=EVENT_COMPLETE)
 
-    async def steer(self, message: str) -> bool:
+    async def steer(self, message: str, *, origin: str = "user") -> bool:
         self.steered.append(message)
         return True
 
