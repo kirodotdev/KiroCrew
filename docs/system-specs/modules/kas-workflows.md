@@ -504,9 +504,14 @@ chat's turns to it.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`
   ("Step transcript", above): the router's kept copy of the step's conversation,
   `?path=` naming one iteration of a loop's step. The route reads no file; a step
-  that has not started answers 404 `step_unknown`. Its answer carries the step's
-  model reading (`model`, `effort`, `defaultEffort`, `modelOptions`,
-  `effortOptions`), which the step composer's model picker shows and offers.
+  that has not started answers 404 `step_unknown`. Each change of a kept copy (the
+  router's `transcript_changed` hook) is pushed to the owner's sockets as a
+  `kas_step_transcript_changed` `{workflowId, nodeId}` frame on `/api/ws`,
+  coalesced per step over 1 s, both ids through the routes' redaction
+  (`kas_workflow_triggers.transcript_publisher`, a registered redaction sink), so a
+  client reads the route again on it. Its answer carries the step's model reading
+  (`model`, `effort`, `defaultEffort`, `modelOptions`, `effortOptions`), which the
+  step composer's model picker shows and offers.
 - `POST .../runs/{workflow_id}/steps/{node_id}/model` (`{model?, effort?, path?}`)
   serves `set_step_model` ("Reads and controls", above) and answers the model and
   effort now in force. A body with neither field, or with a field that is not a
