@@ -1,7 +1,8 @@
 /**
  * The KAS state hooks read the router's state when it moved, never on a clock:
  * mounted together they share one read, make no request while time passes, and
- * read again once per revision frame.
+ * read again once per invalidation of `KAS_STATE_KEY`, which is what the
+ * socket's revision frame does (`useWebSocket.kasWorkflowRevision.test.ts`).
  */
 import { act, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
@@ -9,9 +10,8 @@ import { QueryClient, QueryClientProvider } from '@tanstack/react-query'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../../../api/client'
-import { refreshKasWorkflowState } from '../../../hooks/websocket/kasWorkflows'
 import { kasRow } from '../../../test/kasFixtures'
-import { useKasComposerApprovals, useKasSidebarActivity, useKasState } from './useKasWorkflows'
+import { KAS_STATE_KEY, useKasComposerApprovals, useKasSidebarActivity, useKasState } from './useKasWorkflows'
 
 vi.mock('../../../api/client', () => ({
   api: {
@@ -39,7 +39,7 @@ describe('KAS state hooks and the revision frame', () => {
 
   const wrapper = ({ children }: { children: ReactNode }) => createElement(QueryClientProvider, { client: qc }, children)
 
-  it('share one read, make none while time passes, and read once per frame', async () => {
+  it('share one read, make none while time passes, and read once per invalidation', async () => {
     const { result } = renderHook(
       () => ({ state: useKasState(true), row: useKasSidebarActivity('chat-1'), composer: useKasComposerApprovals('chat-1') }),
       { wrapper },
@@ -54,7 +54,7 @@ describe('KAS state hooks and the revision frame', () => {
 
     kasState.mockResolvedValue({ runs: [], approvals: [], questions: [], revision: 2 })
     await act(async () => {
-      refreshKasWorkflowState(qc)
+      void qc.invalidateQueries({ queryKey: KAS_STATE_KEY })
       await vi.advanceTimersByTimeAsync(10)
     })
     expect(kasState).toHaveBeenCalledTimes(2)
