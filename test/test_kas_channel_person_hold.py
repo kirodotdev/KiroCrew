@@ -2,7 +2,7 @@
 
 The dashboard's trust rungs leave a KAS workflow plan handoff
 (``_meta.kiro.toolId: "update_workflow"``) to the person in every mode
-(``kas_workflows.chat.needs_a_person``). A chat model's own question is a
+(``person_holds``). A chat model's own question is a
 ``_kiro/userInput`` request answered on the elicitation path, not a hold here.
 
 Every channel path with its own auto-approve rules must hold it too. Each test

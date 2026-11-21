@@ -642,12 +642,7 @@ async def _resolve_permission(
     decides it is whether the rule survives without its pin.
     """
     from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY
-    from kiro_crew.kas_workflows.chat import needs_a_person
     from kiro_crew.sel import sel
-
-    # A KAS workflow plan handoff: no hook
-    # auto-approve and no caller-less default answers it (see below).
-    _kas_person_only = needs_a_person(event)
 
     def _log(outcome: str, **extra):
         # Single funnel for every decision path, so the sink cannot miss one.
@@ -872,9 +867,10 @@ async def _resolve_permission(
     # no rung below approves a call it covers on its own; the caller's approver
     # is asked as a person's (``held_call``), and with none the call is refused.
     # A READ_ONLY turn has no approver, so a held read is refused there.
-    # An organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the same
-    # way under every policy: KAS asks so a person answers.
-    from kiro_crew import mate_held_rules, web_ask_rule
+    # A request only a person may answer (``person_holds``: an organisation's ``ask``
+    # on a KAS web call, a Kiro Agent plan handoff) is held the same way under every
+    # policy.
+    from kiro_crew import mate_held_rules, person_holds
 
     _bot_held = (
         await asyncio.to_thread(
@@ -888,8 +884,8 @@ async def _resolve_permission(
         )
         else []
     )
-    _web_held = web_ask_rule.held_phrases(event)
-    _held = list(_bot_held) + _web_held
+    _person_held = person_holds.held_phrases(event)
+    _held = list(_bot_held) + _person_held
 
     if policy in (ToolApprovalPolicy.HOOK_BASED, ToolApprovalPolicy.READ_ONLY) and hooks:
         tool_result = await run_in_tool_gate_pool(
@@ -928,7 +924,7 @@ async def _resolve_permission(
             await _steer_host_deny(provider, event, tool_result.reason, cause=DENY_CAUSE_POLICY)
             await provider.reject_tool(event.request_id)
             return False
-        if tool_result.action == TOOL_AUTO_APPROVE and not _held and not _kas_person_only:
+        if tool_result.action == TOOL_AUTO_APPROVE and not _held:
             if policy == ToolApprovalPolicy.READ_ONLY and not tool_result.read_only:
                 # READ_ONLY honours the classifier's verdict alone, and the
                 # result says which route produced it: ``read_only`` is set only
@@ -1050,26 +1046,9 @@ async def _resolve_permission(
                 + "), so a person must approve it, and this surface has no approver"
             )
         else:
-            _log("rejected", metadata={"reason": "web_ask_rule_headless"})
-            _why = (
-                "; ".join(_web_held)
-                + ", so a person must approve it, and this surface has no approver"
-            )
+            _log("rejected", metadata={"reason": f"{person_holds.hold_code(event)}_headless"})
+            _why = person_holds.unattended_refusal(event)
         await _steer_host_deny(provider, event, _why, cause=DENY_CAUSE_SURFACE_POLICY)
-        await provider.reject_tool(event.request_id)
-        return False
-
-    # A KAS plan handoff is answered by a person or not at all: with
-    # no approver on this surface (cron, autonudge, heartbeat, Meetings, an
-    # AUTO_APPROVE caller) it is refused rather than auto-approved below.
-    if _kas_person_only and on_tool_approval is None:
-        _log("rejected", metadata={"reason": "kas_person_only_headless_reject"})
-        await _steer_host_deny(
-            provider,
-            event,
-            "a Kiro Workflows plan needs a person and this surface has no approver",
-            cause=DENY_CAUSE_SURFACE_POLICY,
-        )
         await provider.reject_tool(event.request_id)
         return False
 

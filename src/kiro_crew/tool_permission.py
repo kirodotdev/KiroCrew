@@ -14,7 +14,7 @@ The ladder, in order:
 1. each floor may refuse;
 2. the gate may refuse; otherwise its auto-approve becomes a :class:`Hit`;
 3. the grants are walked in order (none for a call only a person may approve:
-   a held Bot limit, or an organisation's ``ask`` on a web call, ``web_ask_rule``), the gate's hit standing at
+   a held Bot limit, or a request ``person_holds`` names), the gate's hit standing at
    :data:`GATE_GRANT`'s position. A low-fidelity child request under an enforced
    :class:`ChildRule` walks the rule's own grants instead and admits a hit only on
    evidence that reads no agent-authored event data. Otherwise the gate's
@@ -446,28 +446,17 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
     low = _low_fidelity(ask, policy)
     held: Hit | None = None
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``):
-    # no grant answers a call it covers; only a person can.
-    # An LTS organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the
-    # same way: KAS asks so a person answers.
-    from kiro_crew import mate_held_rules, web_ask_rule
+    # no grant answers a call it covers; only a person can. A request only a person
+    # may answer (``person_holds``) is held the same way.
+    from kiro_crew import mate_held_rules, person_holds
 
     bot_held = (
         mate_held_rules.current_held()
         or await asyncio.to_thread(
             mate_held_rules.held_for, ask.event, session_key=ask.session_key, agent=ask.agent
         )
-    ) + web_ask_rule.held_phrases(ask.event)
-    # A KAS workflow plan handoff is the person's call: no grant (the gate's own
-    # auto-approve included) answers it, so it reaches an attended responder or the
-    # unattended refusal. A gate deny above still wins.
-    from kiro_crew.kas_workflows.chat import needs_a_person
-
-    grants: tuple[Grant, ...] = (
-        ()
-        if bot_held or needs_a_person(ask.event)
-        else (policy.child.grants if low else policy.grants)
-    )
-    for grant in grants:
+    ) + person_holds.held_phrases(ask.event)
+    for grant in () if bot_held else (policy.child.grants if low else policy.grants):
         hit = verdict if grant is GATE_GRANT else await grant.offer(ask)
         if hit is not None and await _admitted(ask, policy, hit, low):
             held = hit

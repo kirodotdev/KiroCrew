@@ -722,21 +722,21 @@ class EvalRunner:
                     await provider.reject_tool(event.request_id)
                     continue
 
-                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``): an
-                # eval run has nobody to ask, so it is refused.
-                from kiro_crew.web_ask_rule import unattended_refusal
+                # A request only a person may answer (``person_holds``): an eval run
+                # has nobody to ask, so it is refused.
+                from kiro_crew.person_holds import hold_code, unattended_refusal
 
-                _web_refusal = unattended_refusal(event)
-                if _web_refusal:
+                _person_refusal = unattended_refusal(event)
+                if _person_refusal:
                     sel().log_tool_invocation(
                         session_key=session_key,
                         tool_name=event.title,
                         outcome="denied",
                         source="eval_runner",
-                        error="web_ask_rule",
+                        error=hold_code(event),
                     )
                     await _steer_host_deny(
-                        provider, event, _web_refusal, cause=DENY_CAUSE_SURFACE_POLICY
+                        provider, event, _person_refusal, cause=DENY_CAUSE_SURFACE_POLICY
                     )
                     await provider.reject_tool(event.request_id)
                     continue

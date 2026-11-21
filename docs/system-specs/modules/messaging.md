@@ -435,6 +435,8 @@ Four modes (constants, mirroring the native Slack + dashboard ladder):
 | `APPROVAL_TRUST_READS` | `"trust-reads"` | approve iff `event.tool_kind == "read"` |
 | `APPROVAL_INTERACTIVE` | `"interactive"` | **deny-by-default** unless the injected `decider` approves |
 
+**A held request skips the ladder.** A call under a moved Bot's limit (`mate_held_rules.held_for`) or a request only a person may answer (`person_holds.held_phrases`: an organisation's `ask` on a KAS web call, a Kiro Agent workflow plan handoff) passes no mode, neither predicate below and no `tool_gate` auto-approve. The prompt is drawn in any mode and the decider is asked inside `mate_held_rules.held_call`; with no decider the request is refused unasked.
+
 Two injected predicates take precedence over the ladder (both checked per permission request, and both auto-approve immediately — no buttons, no decider wait):
 
 - `auto_approve_tool: (permission_event) -> bool` — hook-driven auto-approve (e.g. `spawn_run` via the context builder's `auto_approve_subagent_spawn` hook). The predicate receives the whole PERMISSION EVENT — never just the title, which is model-authored — and keys on canonical identity only (`hooks.event_is_spawn_run`: `tool_name` == `spawn_run` with the `mcp_identity_trusted` provenance flag, served by `CORE_MCP_SERVER`; no title fallback — an event without canonical identity falls to the ladder below). Reason logged as `hook_auto_approve`.

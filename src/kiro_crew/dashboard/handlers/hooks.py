@@ -786,6 +786,12 @@ _WEBHOOK_DENY_NOTICE: dict[str, tuple[str, str]] = {
         "the organization's policy asks a person before this web call, and a webhook "
         "turn has no person to ask",
     ),
+    # ``person_holds.PLAN_HANDOFF_CODE``.
+    "kas_plan_handoff": (
+        DENY_CAUSE_SURFACE_POLICY,
+        "this request hands a Kiro Workflows run its plan, which a person must approve, "
+        "and a webhook turn has no person to ask",
+    ),
     "no_hook_store": (
         DENY_CAUSE_SURFACE_POLICY,
         "this webhook turn has no hook gate to authorize a tool call, so every call is refused",
@@ -1027,13 +1033,14 @@ async def _run_hook_inner(
                     approve = False
                     deny_error = "child_low_fidelity"
             if approve:
-                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``):
-                # nobody is attached to a webhook turn, so it is refused.
-                from kiro_crew.web_ask_rule import held_phrases
+                # A request only a person may answer (``person_holds``): nobody is
+                # attached to a webhook turn, so it is refused.
+                from kiro_crew.person_holds import hold_code
 
-                if held_phrases(event):
+                _person_hold = hold_code(event)
+                if _person_hold:
                     approve = False
-                    deny_error = "web_ask_rule"
+                    deny_error = _person_hold
             if approve:
                 # An auto-approve tier is a statement about a PROGRAM name,
                 # and the shell re-resolves that name through a PATH that can

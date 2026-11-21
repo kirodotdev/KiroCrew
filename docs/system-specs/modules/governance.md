@@ -605,7 +605,10 @@ in an oss build). One fetch is the Kiro control plane's
   scoped grant, trust sweep or `tool_permission` grant answers it, on the dashboard,
   Slack, messaging, channel, headless, cron and task-decomposition paths alike; a
   surface with nobody to ask refuses it. A KAS request with no tool id under such a
-  policy is treated the same way. A rule on a meta-capability
+  policy is treated the same way. Every path but the dashboard chat turn (which names
+  the term on its card) and a workflow step's gate reads it through
+  `kiro_crew.person_holds`, which also holds a
+  Kiro Agent workflow plan handoff for a person, in every build. A rule on a meta-capability
   (`all`, `builtin`, `filesystem`) reaches the managed capabilities beneath it in
   `acp/kas_permissions.py` `META_CAPABILITY_EXPANSION`; a deny on `all` reaches
   every managed capability, the stricter reading. An

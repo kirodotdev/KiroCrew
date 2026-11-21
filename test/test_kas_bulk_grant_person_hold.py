@@ -3,10 +3,10 @@
 ``api_chat_mode`` sweeps every pending background approval
 (``state._approval_futures``) and every channel card (``agent._approval_future``)
 when the grant is not scoped to one slot. A KAS plan handoff waits on the person
-in every mode (``kas_workflows.chat.needs_a_person``), so the sweep must leave it
-pending while it still settles an ordinary request parked beside it. Each test
-parks one of each through the real hold site, makes the grant through the real
-route, and checks both. The ordinary request proves the sweep ran.
+in every mode (``person_holds``), so the sweep must leave it pending while it
+still settles an ordinary request parked beside it. Each test parks one of each,
+makes the grant through the real route, and checks both. The ordinary request
+proves the sweep ran.
 """
 
 from __future__ import annotations
@@ -26,7 +26,6 @@ from chat_mode_security_helpers import (  # noqa: F401 -- fixtures are requested
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, AcpEvent
 from kiro_crew.dashboard.chat_handlers import api_chat_mode
-from kiro_crew.kas_workflows.person_hold import held_for_person, hold_for_person
 from kiro_crew.testing.wait import async_wait_until, await_until
 
 _GRANTS = [
@@ -78,18 +77,6 @@ def _ordinary(request_id: str) -> AcpEvent:
         tool_kind="edit",
         options=[{"optionId": "allow", "kind": "allow_once", "name": "Allow"}],
     )
-
-
-class TestTheMarker:
-    def test_only_a_marked_future_is_held(self) -> None:
-        loop = asyncio.new_event_loop()
-        try:
-            held, plain = loop.create_future(), loop.create_future()
-            hold_for_person(held)
-            assert held_for_person(held) and not held_for_person(plain)
-            assert not held_for_person(None)
-        finally:
-            loop.close()
 
 
 @pytest.mark.parametrize("grant", _GRANTS)

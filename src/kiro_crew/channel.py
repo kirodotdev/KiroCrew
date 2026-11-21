@@ -40,8 +40,6 @@ from kiro_crew.constants import (
     DENY_CAUSE_SURFACE_POLICY,
     TOOL_APPROVAL_TIMEOUT,
 )
-from kiro_crew.kas_workflows.chat import needs_a_person as kas_needs_a_person
-from kiro_crew.kas_workflows.person_hold import hold_for_person
 from kiro_crew.llm_helpers import (
     CREDENTIAL_RELOAD_RETRY_NOTICE,
     SESSION_NOT_FOUND_GIVE_UP_TEXT,
@@ -413,9 +411,9 @@ class ChannelAgent:
     # titles and request-body patterns are LLM-influenced and never scope a
     # grant. Set while ``_approval_future`` is pending, cleared with it.
     _pending_approval_command: str = field(default="", repr=False)
-    # The approval awaiting a decision is an organisation's ``ask`` on a KAS web
-    # call (``web_ask_rule``): a trust or YOLO sweep of pending approvals leaves it
-    # for a person. Set and cleared with ``_approval_future``.
+    # The approval awaiting a decision is a request only a person may answer
+    # (``person_holds``): a trust or YOLO sweep of pending approvals leaves it for
+    # the person. Set and cleared with ``_approval_future``.
     _pending_approval_person_only: bool = field(default=False, repr=False)
     # The provider's text when the last lost-session verdict was a credential
     # failure ("" otherwise), so the recovery notices can name the real cause.
@@ -1514,16 +1512,14 @@ async def _stream_task(
                     continue
                 # YOLO mode (global) or channel trust — auto-approve. A
                 # ``gateway --approval yolo`` grant is for dashboard chats only.
-                # Never for a KAS workflow plan handoff: it is the person's call
-                # and goes to the card below.
                 _yolo = bool(is_yolo and is_yolo()) and safety_override().is_cli_launch is not True
-                from kiro_crew import mate_held_rules, web_ask_rule
+                from kiro_crew import mate_held_rules, person_holds
 
                 # A moved Bot's limit its worker could not carry exactly
-                # (``mate_held_rules``), or an organisation's ``ask`` on a KAS web
-                # call (``web_ask_rule``): neither YOLO, channel trust nor a trusted
+                # (``mate_held_rules``), or a request only a person may answer
+                # (``person_holds``): neither YOLO, channel trust nor a trusted
                 # command answers a call it covers; it reaches the card.
-                _web_held = bool(web_ask_rule.held_phrases(event))
+                _person_held = bool(person_holds.held_phrases(event))
                 _held = (
                     bool(
                         await asyncio.to_thread(
@@ -1533,13 +1529,9 @@ async def _stream_task(
                             agent=agent.agent_name,
                         )
                     )
-                    or _web_held
+                    or _person_held
                 )
-                if (
-                    not _held
-                    and not kas_needs_a_person(event)
-                    and (_yolo or (channel.trusted and session_mode_permitted("trust")))
-                ):
+                if not _held and (_yolo or (channel.trusted and session_mode_permitted("trust"))):
                     approval_outcome = (
                         "auto_approved_yolo" if _yolo else "auto_approved_channel_trust"
                     )
@@ -1778,13 +1770,9 @@ async def _stream_task(
                 # grant scoped to the redacted form would silently cover
                 # commands the user never consented to.
                 approval_future = loop.create_future()
-                if kas_needs_a_person(event):
-                    # A plan handoff: only this card's buttons answer it, never
-                    # the all-slots trust/yolo sweep (``person_hold``).
-                    hold_for_person(approval_future)
                 agent._pending_approval_command = _cmd if _command_grantable else ""
                 agent._approval_future = approval_future
-                agent._pending_approval_person_only = _web_held
+                agent._pending_approval_person_only = _person_held
                 # The card's structured facts, beside the prose. The
                 # server is the only side that can refuse a per-command tier
                 # (``handlers_channel.approve``), so it states here which

@@ -416,12 +416,12 @@ async def decompose(
                     )
                     await client.reject_tool(event.request_id)
                     continue
-                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``):
-                # this phase has nobody to ask, so it is refused, never approved.
-                from kiro_crew.web_ask_rule import held_phrases
+                # A request only a person may answer (``person_holds``): this phase
+                # has nobody to ask, so it is refused, never approved.
+                from kiro_crew.person_holds import held_phrases, hold_code
 
-                _web_held = held_phrases(event)
-                if _web_held:
+                _person_held = held_phrases(event)
+                if _person_held:
                     sel().log_tool_invocation(
                         session_key=session_key,
                         agent=agent or "kirocrew",
@@ -430,13 +430,13 @@ async def decompose(
                         tool_kind=event.tool_kind,
                         outcome="denied",
                         request_id=event.request_id,
-                        error="web_ask_rule",
+                        error=hold_code(event),
                         metadata={"phase": "decomposition"},
                     )
                     await _steer_host_deny(
                         client,
                         event,
-                        "; ".join(_web_held)
+                        "; ".join(_person_held)
                         + ", so a person must approve it, and this phase has no approver",
                         cause=DENY_CAUSE_SURFACE_POLICY,
                     )

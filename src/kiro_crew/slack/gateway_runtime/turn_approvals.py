@@ -38,7 +38,6 @@ if TYPE_CHECKING:
         dashboard_slot_key,
         escape_mrkdwn,
         is_read_only_bash,
-        kas_needs_a_person,
         logger,
         name_grant,
         redact,
@@ -213,14 +212,15 @@ def _interactive_approval(
         _held_call = mate_held_rules.call_is_held() or bool(
             await asyncio.to_thread(mate_held_rules.held_for, event, session_key=parent_session_key)
         )
-        # An LTS organisation's ``ask`` on a KAS web call (``web_ask_rule``): only
+        # A request only a person may answer (``person_holds``: an LTS
+        # organisation's ``ask`` on a KAS web call, a Kiro Agent plan handoff): only
         # the person's prompt may answer it, as for a held Bot limit.
-        from kiro_crew import web_ask_rule
+        from kiro_crew import person_holds
 
-        _web_ask = web_ask_rule.needs_person(event)
+        _person_hold = person_holds.hold_code(event)
         # Passed only when set, so every other request is made exactly as before.
-        _person_only: dict[str, Any] = {"person_only": True} if _web_ask else {}
-        _held_call = _held_call or bool(_web_ask)
+        _person_only: dict[str, Any] = {"person_only": True} if _person_hold else {}
+        _held_call = _held_call or bool(_person_hold)
         if _held_call:
             _child_grant_eligible = False
         # A tool request's id is the backend's JSON-RPC id, counted per connection,
@@ -235,15 +235,6 @@ def _interactive_approval(
             if request_id.startswith("spawn:")
             else f"{request_id}-{uuid.uuid4().hex[:12]}"
         )
-        # A KAS workflow plan handoff is the person's call in every mode: none of the shortcuts below
-        # (per-source auto-approve, --approval yolo/reads, YOLO, slot
-        # trust) answers it, and it goes straight to the human prompt.
-        _kas_person_only = kas_needs_a_person(event)
-        if _kas_person_only:
-            # Parked for the person, as the web ask above is, and past the
-            # approval-mode ``auto`` rung, which reads ``_child_grant_eligible``.
-            _person_only = {"person_only": True}
-            _child_grant_eligible = False
         # Background callers pass the authoritative parent session key. Prefer it
         # over a request-ID resolver because a tool permission ID names no agent,
         # unlike spawn approvals (``spawn:<agent_id>``). Treating a tool request ID
@@ -292,11 +283,7 @@ def _interactive_approval(
             )
 
         # Per-source auto-approve (e.g. cron, taskrunner, subagent)
-        if (
-            source in self._cfg.hooks.get("auto_approve_sources", [])
-            and not _held_call
-            and not _kas_person_only
-        ):
+        if source in self._cfg.hooks.get("auto_approve_sources", []) and not _held_call:
             if not _child_grant_eligible:
                 # The operator explicitly configured this source to run
                 # UNATTENDED — nobody is watching the interactive window,
@@ -336,11 +323,7 @@ def _interactive_approval(
         # 'yolo' is an UNCONDITIONAL grant (consumes no event data) so a
         # verified-identity child qualifies; 'reads' classifies the
         # agent-authored TITLE, so it requires the composite fidelity.
-        if (
-            self._approval_mode in ("yolo", "reads")
-            and _child_grant_eligible
-            and not _kas_person_only
-        ):
+        if self._approval_mode in ("yolo", "reads") and _child_grant_eligible:
             # A shell command is a 'reads' grant only when the read-only
             # classifier accepts its own text and it runs no git, whatever its
             # title says: the title is agent-authored, and git reads
@@ -406,10 +389,10 @@ def _interactive_approval(
                 return _by_host(True)
 
         # Check both YOLO sources: Slack handler (!yolo on) and dashboard UI
-        if safety_override().is_active() and _child_grant_eligible and not _kas_person_only:
+        if safety_override().is_active() and _child_grant_eligible:
             return _by_host(True)
 
-        if self.dashboard_state and not _kas_person_only:
+        if self.dashboard_state:
             # Check if the parent slot is trusted (not all slots).
             # The parent comes from the authoritative parent session key or
             # an explicit slot_resolver -- never from a guess. When a
@@ -447,7 +430,7 @@ def _interactive_approval(
                     # is what blocks the auto-approve, so the audit names it.
                     _sel_log(
                         caller=f"slot:{_parent_slot_key}",
-                        operation=f"{source}.{'web_ask_rule' if _web_ask else 'bot_limit_held'}",
+                        operation=f"{source}.{_person_hold or 'bot_limit_held'}",
                         outcome="not_auto_approved",
                         resources=_safe_title,
                     )
@@ -719,11 +702,11 @@ def _interactive_approval(
                     else lambda cause: on_host_decision(request_id, cause)
                 ),
             )
-        if _child_lf or _held_call or _kas_person_only:
+        if _child_lf or _held_call:
             # No human surface answered and none of the (skipped)
-            # shortcuts may speak for an agent-authored request, for a
-            # call a held Bot limit covers, nor for a KAS plan handoff,
-            # which only a person answers: fail closed.
+            # shortcuts may speak for an agent-authored request, for a call a
+            # held Bot limit covers, or for one only a person may answer
+            # (``person_holds``): fail closed.
             return _by_host(False)
         return _by_host(True)  # no UI → auto-approve
 
@@ -795,23 +778,22 @@ async def _heartbeat_approval(
             critical=critical,
         )
 
-    from kiro_crew import web_ask_rule
+    from kiro_crew import person_holds
 
-    if web_ask_rule.needs_person(event):
-        # An organisation's ``ask`` on a KAS web call (``web_ask_rule``): the
-        # heartbeat has nobody to ask, so it refuses the call, never approves it.
+    _person_hold = person_holds.hold_code(event)
+    if _person_hold:
+        # A request only a person may answer (``person_holds``): the heartbeat has
+        # nobody to ask, so it refuses the call, never approves it.
         try:
-            _audit("denied", reason="web_ask_rule")
+            _audit("denied", reason=_person_hold)
         except Exception:
             logger.warning(
-                "SEL audit failed on heartbeat web-ask deny path — tool was still rejected",
+                "SEL audit failed on heartbeat person-hold deny path — tool was still rejected",
                 exc_info=True,
             )
         return False
 
-    if not kas_needs_a_person(event) and _is_heartbeat_safe_tool(event):
-        # A KAS plan handoff never rides the allowlist: its
-        # title is model-authored text, and nobody is here to answer it.
+    if _is_heartbeat_safe_tool(event):
         # A shell command passed on its text; the program names in it still
         # resolve through a PATH that can lead with agent-writable directories,
         # so run the name-grant check every other unattended auto-approve path
