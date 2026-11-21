@@ -3,10 +3,11 @@
  * surface, the router's live state, a project's recipes and run history, and
  * the run/approval mutations.
  *
- * The live state (`KAS_STATE_KEY`) is re-read when the gateway says it moved:
- * the socket's `kas_workflow_revision` frame and every socket open invalidate
- * it (`hooks/websocket/kasWorkflows.ts`), and so does every mutation here.
- * No hook re-reads it on a timer.
+ * The live state (`KAS_STATE_KEY`) and each step's transcript are re-read when
+ * the gateway says they moved: the socket's `kas_workflow_revision` and
+ * `kas_step_transcript_changed` frames and every socket open invalidate them
+ * (`hooks/websocket/kasWorkflows.ts`), and so does every mutation here. No hook
+ * re-reads either on a timer.
  */
 import { useSyncExternalStore } from 'react'
 import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
@@ -27,9 +28,6 @@ export const KAS_ENGINE_KEY = ['workflow-engine'] as const
 export const KAS_STATE_KEY = [...KAS_QUERY_PREFIX, 'state'] as const
 export const kasRecipesKey = (cwd: string) => [...KAS_QUERY_PREFIX, 'recipes', cwd] as const
 export const kasRunsKey = (cwd: string) => [...KAS_QUERY_PREFIX, 'runs', cwd] as const
-
-/** How often an open step chat re-reads its running step's transcript while the page is visible. */
-export const KAS_POLL_MS = 2000
 
 /**
  * True when the KAS surfaces should render: the gateway says KAS owns workflows.
@@ -236,31 +234,37 @@ export const kasStepTranscriptKey = (workflowId: string, nodeId: string, path?: 
   [...KAS_QUERY_PREFIX, 'transcript', workflowId, nodeId, path ?? ''] as const
 
 /**
- * One step's own chat. Polled every ~2s while the step (or its session) is
- * running, read once otherwise. A 404 (`step_unknown`) is an answer, not a
- * failure, so it is not retried. `path` names one loop iteration when the step
- * is inside one; different iterations are cached (and fetched) apart.
+ * The key prefix of step transcripts: every step's with no argument, one run's
+ * with `workflowId`, every loop iteration of one step with both.
  */
-export function useKasStepTranscript(
-  workflowId: string,
-  nodeId: string | null,
-  stepRunning: boolean,
-  path?: string | null,
-) {
+export function kasStepTranscriptPrefix(workflowId?: string, nodeId?: string): readonly string[] {
+  const prefix: string[] = [...KAS_QUERY_PREFIX, 'transcript']
+  if (workflowId === undefined) return prefix
+  prefix.push(workflowId)
+  if (nodeId !== undefined) prefix.push(nodeId)
+  return prefix
+}
+
+/**
+ * One step's own chat, re-read each time the gateway reports the step's
+ * transcript changed (`kas_step_transcript_changed`) and never on a timer. A
+ * 404 (`step_unknown`) is an answer, not a failure, so it is not retried.
+ * `path` names one loop iteration when the step is inside one; different
+ * iterations are cached (and fetched) apart.
+ */
+export function useKasStepTranscript(workflowId: string, nodeId: string | null, path?: string | null) {
   return useQuery({
     queryKey: kasStepTranscriptKey(workflowId, nodeId ?? '', path),
     queryFn: () => api.kasStepTranscript(workflowId, nodeId as string, path),
     enabled: !!nodeId,
     retry: false,
-    refetchInterval: query => (stepRunning || query.state.data?.status === 'running' ? KAS_POLL_MS : false),
-    refetchIntervalInBackground: false,
   })
 }
 
 /**
  * Send the person's reply to a step parked for their next message. On success
- * the step's transcript is refetched, so the reply (and the step's resumed
- * turn) appear without waiting for the next poll.
+ * the step's transcript is refetched, so the reply shows before the step's
+ * first frame arrives.
  */
 export function useKasReplyToStep(workflowId: string, nodeId: string | null, path?: string | null) {
   const queryClient = useQueryClient()

@@ -3,6 +3,7 @@
  * mounted together they share one read, make no request while time passes, and
  * read again once per invalidation of `KAS_STATE_KEY`, which is what the
  * socket's revision frame does (`useWebSocket.kasWorkflowRevision.test.ts`).
+ * A step's transcript is read the same way, on its own frame.
  */
 import { act, renderHook } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
@@ -11,16 +12,25 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { api } from '../../../api/client'
 import { kasRow } from '../../../test/kasFixtures'
-import { KAS_STATE_KEY, useKasComposerApprovals, useKasSidebarActivity, useKasState } from './useKasWorkflows'
+import {
+  KAS_STATE_KEY,
+  kasStepTranscriptPrefix,
+  useKasComposerApprovals,
+  useKasSidebarActivity,
+  useKasState,
+  useKasStepTranscript,
+} from './useKasWorkflows'
 
 vi.mock('../../../api/client', () => ({
   api: {
     kasState: vi.fn(),
+    kasStepTranscript: vi.fn(),
     workflowEngine: vi.fn(),
   },
 }))
 
 const kasState = vi.mocked(api.kasState)
+const kasStepTranscript = vi.mocked(api.kasStepTranscript)
 const workflowEngine = vi.mocked(api.workflowEngine)
 
 describe('KAS state hooks and the revision frame', () => {
@@ -60,5 +70,29 @@ describe('KAS state hooks and the revision frame', () => {
     expect(kasState).toHaveBeenCalledTimes(2)
     expect(result.current.state.data?.revision).toBe(2)
     expect(result.current.row).toBeUndefined()
+  })
+
+  it('reads a running step\'s transcript when it changed, never on a clock', async () => {
+    const transcript = (n: number) => ({
+      workflowId: 'wf-1', nodeId: 'plan', sessionId: 's', title: null, agent: null, model: null,
+      status: 'running', credits: null, startedAt: null, updatedAt: null, truncated: false,
+      entries: Array.from({ length: n }, (_v, i) => ({ kind: 'user' as const, id: `e${i}`, ts: null, text: 'go' })),
+    })
+    kasStepTranscript.mockReset()
+    kasStepTranscript.mockResolvedValue(transcript(1))
+    const { result } = renderHook(() => useKasStepTranscript('wf-1', 'plan'), { wrapper })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    expect(result.current.data?.entries).toHaveLength(1)
+
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(kasStepTranscript).toHaveBeenCalledTimes(1)
+
+    kasStepTranscript.mockResolvedValue(transcript(2))
+    await act(async () => {
+      void qc.invalidateQueries({ queryKey: kasStepTranscriptPrefix('wf-1', 'plan') })
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(kasStepTranscript).toHaveBeenCalledTimes(2)
+    expect(result.current.data?.entries).toHaveLength(2)
   })
 })
