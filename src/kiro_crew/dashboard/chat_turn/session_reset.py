@@ -378,7 +378,7 @@ async def _consume_pending_reset(
             slot._pending_reset_history_key = current_key
             _arm_pending_reset_retry(state, slot)
             return torn_down
-        if slot._pending_reset_project_only and _session_runs_in_slot_project(
+        if getattr(slot, "_pending_reset_project_only", False) and _session_runs_in_slot_project(
             state, slot, pending_key
         ):
             # Only project changes armed this reset, and the session under the

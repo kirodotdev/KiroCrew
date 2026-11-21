@@ -177,7 +177,9 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
                 if pending == effective_session_key(slot):
                     slot._pending_reset_history_key = pending
                     slot._pending_reset_clears_cwd = other._pending_reset_clears_cwd
-                    slot._pending_reset_project_only = other._pending_reset_project_only
+                    slot._pending_reset_project_only = getattr(
+                        other, "_pending_reset_project_only", False
+                    )
             return
     if any(other._binding is slot._binding for other in live):
         slot._binding = TranscriptBinding(
@@ -251,9 +253,9 @@ def arm_project_reset(state: Any, slot: Any, key: str, *, clears_cwd: bool = Fal
     arm sets a project and drops the mark.
     """
     for target in (slot, *_peers(state, slot)):
-        target._pending_reset_project_only = (
-            target._pending_reset_history_key is None or target._pending_reset_project_only
-        )
+        nothing_owed = getattr(target, "_pending_reset_history_key", None) is None
+        only_projects = getattr(target, "_pending_reset_project_only", False)
+        target._pending_reset_project_only = nothing_owed or only_projects
         target._pending_reset_history_key = key
         target._pending_reset_clears_cwd = clears_cwd
 
