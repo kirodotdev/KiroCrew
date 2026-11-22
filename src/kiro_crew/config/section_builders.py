@@ -54,6 +54,7 @@ from kiro_crew.config.integration_sections import (
     InstancesConfig,
     McpConfig,
     McpGatewayConfig,
+    McpResourceSubscriptionsConfig,
     PublishConfig,
     TunnelConfig,
     _resolve_cwd_use,
@@ -74,6 +75,7 @@ from kiro_crew.config.memory_sections import (
     _read_auto_add_documents,
     dream_mode_from,
     extraction_instructions_from,
+    fact_origin_gate_mode_from,
     kind_routing_mode_from,
     lesson_fold_mode_from,
     lesson_origin_gate_mode_from,
@@ -403,6 +405,7 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         lesson_fold=lesson_fold_mode_from(section.get("lesson_fold")),
         lesson_origin_gate=lesson_origin_gate_mode_from(section.get("lesson_origin_gate")),
         lesson_tier_policy=lesson_tier_policy_mode_from(section.get("lesson_tier_policy")),
+        fact_origin_gate=fact_origin_gate_mode_from(section.get("fact_origin_gate")),
         rule_authority_order=rule_authority_order_mode_from(section.get("rule_authority_order")),
         member_lesson_dedup=member_lesson_dedup_mode_from(section.get("member_lesson_dedup")),
         relevance_rule=relevance_rule_mode_from(section.get("relevance_rule")),
@@ -544,6 +547,11 @@ def _name_list(value: Any) -> list[str]:
 
 def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
     section = SectionReader(McpGatewayConfig, mcp_gateway_data)
+    # An unreadable resource_subscriptions value takes every default; the cap never drops below 0.
+    subscriptions_data = mcp_gateway_data.get("resource_subscriptions")
+    if not isinstance(subscriptions_data, dict):
+        subscriptions_data = {}
+    subscriptions = SectionReader(McpResourceSubscriptionsConfig, subscriptions_data)
     _spawn_min = section.read("spawn_concurrency_min", _safe_int, 1)
     _spawn_max = section.read("spawn_concurrency_max", _safe_int, _spawn_min)
     return McpGatewayConfig(
@@ -619,6 +627,10 @@ def _build_mcp_gateway_config(mcp_gateway_data: dict) -> McpGatewayConfig:
         keep_alive_servers=_name_list(section.get("keep_alive_servers")),
         read_buffer_limit_bytes=section.read("read_buffer_limit_bytes", _safe_int, 1024),
         response_spill_threshold_bytes=section.read("response_spill_threshold_bytes", _safe_int, 0),
+        resource_subscriptions=McpResourceSubscriptionsConfig(
+            enabled=subscriptions_data.get("enabled") is True,
+            max_pinned_backends=subscriptions.read("max_pinned_backends", _safe_int, 0),
+        ),
     )
 
 
@@ -655,17 +667,36 @@ def _build_tunnel_config(tunnel_data: dict) -> TunnelConfig:
         enabled=bool(section.get("enabled")),
         name_mode=str(section.get("name_mode")),
         name_override=str(section.get("name_override")),
-        # Only the JSON boolean ``true`` opens the relay path: a string or a number
-        # left by a hand edit keeps it off rather than reading as truthy.
-        relay_enabled=section.get("relay_enabled") is True,
+        relay_enabled=_relay_enabled(section.get("relay_enabled")),
         relay_lease_url=str(section.get("relay_lease_url") or ""),
         relay_lease_credential=str(section.get("relay_lease_credential") or ""),
         relay_lease_token_type=str(section.get("relay_lease_token_type") or ""),
+        # A value the person did not give (absent, null, empty or blank) leases from
+        # us-east-1; any value they gave must be a known Region, or the relay refuses
+        # and sends nothing.
+        relay_lease_region=_text_or_empty(section.get("relay_lease_region")),
         relay_handle_email_domains=_handle_email_domains(section.get("relay_handle_email_domains")),
-        # Only the JSON boolean ``true`` turns the viewer on, as for relay_enabled.
+        # Only the JSON boolean ``true`` turns the viewer's dev settings on: a string
+        # or a number left by a hand edit keeps them off rather than reading as truthy.
         relay_viewer_enabled=section.get("relay_viewer_enabled") is True,
         **_relay_viewer_targets(section),
     )
+
+
+def _text_or_empty(raw: object) -> str:
+    """``""`` for absent or null, else the value as text, so a given ``false`` is refused."""
+    return "" if raw is None else str(raw)
+
+
+def _relay_enabled(raw: object) -> bool | None:
+    """``tunnel.relay_enabled`` as stored: ``True``, ``False`` or unset (``None``).
+
+    Unset lets the Crew's credential decide (``remote_control.hosting``). A string
+    or a number left by a hand edit reads as off, never as truthy or as unset.
+    """
+    if raw is None or isinstance(raw, bool):
+        return raw
+    return False
 
 
 def _handle_email_domains(raw: object) -> list[str]:
@@ -778,6 +809,7 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
         tracking_channels=_validate_tracking_channels(section.get("tracking_channels")),
         open_channels=[c for c in section.get("open_channels") if isinstance(c, str)],
         command=section.get("command"),
+        setup_guide_url=str(section.get("setup_guide_url") or "").strip(),
         forward_to_agent_callback=str(
             section.get("forward_to_agent_callback") or section.default("forward_to_agent_callback")
         ).strip(),
@@ -810,14 +842,16 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
         # Default False: a missing or unparseable value must mean "open no
         # thread", never the reverse.
         auto_link_sessions=section.read("auto_link_sessions", _safe_bool),
-        # Default True: a missing or unparseable value keeps Slack conversations
-        # listed, as they were before the setting existed.
+        # Default False: a missing or unparseable value keeps Slack conversations
+        # out of the session list, as an unset key does.
         show_in_session_list=section.read("show_in_session_list", _safe_bool),
         # Default False for all three: an unparseable value must never declare the
         # app an agent, open code channels or let a code channel dispatch work.
         agent_sessions=section.read("agent_sessions", _safe_bool),
         code_channel_dispatch=section.read("code_channel_dispatch", _safe_bool),
         code_channels=section.read("code_channels", _safe_bool),
+        # Default False: an unparseable value must never add user scopes or PKCE.
+        slack_mcp=section.read("slack_mcp", _safe_bool),
         code_channel_defaults=_build_code_channel_defaults(slack_data.get("code_channel_defaults")),
         shared_access=_build_shared_access(slack_data.get("shared_access")),
     )
