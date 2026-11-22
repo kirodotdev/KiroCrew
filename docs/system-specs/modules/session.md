@@ -3636,17 +3636,30 @@ reservation taken after the clear, and the replacement session, start unflagged.
 reset keeps the stored directory. `arm_project_reset(..., clears_cwd=True)` sets
 that mark on every live alias, since aliases share one session.
 
+**Earlier session ids.** A key's `sid` changes when its conversation moves to
+another native session (a rewind's fork, a discard, a provider switch). Something
+recorded against the earlier id would then name no key: a Kiro Agent workflow run's
+parent is the chat's session when the run started, and the run keeps that parent
+after a rewind ([kas-workflows](kas-workflows.md)).
+So `set` keeps the id it replaces, the mapped one or the one a clear left in
+`discarded_sid`, in the entry's `previous_sids` list, newest first and at most
+`MAX_PREVIOUS_SIDS` (8); mapping the same id again keeps no copy.
+`SessionMap.sids_by_key()` answers every key's ids, the mapped one first, then
+`discarded_sid`, then the earlier ones. Nothing resumes an earlier id, and nothing
+but that reader uses the list.
+
 **Module layout:** `kiro_crew.session_map` is the import path and defines `SessionMap`
 itself: the constructor, the resume rule and both stale paths (`get`, `prune`, the per-read
 repair), the session pointer and the per-conversation state, the privacy rows, and the
 bind/unbind announcements beside the listeners they call. Every member that reads a name
 tests patch through that module, or the one ACP-layer constant, is defined there. The class
-binds its other members by name from two owner modules:
+binds its other members by name from three owner modules:
 
 | Owner | Owns |
 |---|---|
 | `session_map_store.py` | `_MAP_LOCK` and `_guarded`, the load and the refuse-writes state it can leave (`writes_refused`), the deferred flush's scheduling and snapshot claims, and the atomic write (`batched_save`, `_save`, `flush`, `aflush`, `aclose`, `_write_payload`); the debounced task itself, `_flush_async`, stays in the facade, where tests patch its debounce |
 | `session_map_links.py` | the Slack thread link and its reverse index, the channel-neutral mirror binding, the session's own link, the compare-and-clear unlinks, the mutes, the binding nonces and `ConversationOwnershipConflict` |
+| `session_map_sids.py` | each entry's earlier native session ids (`previous_sids`, written by `set` through `note_replaced_sid`) and `sids_by_key`, which reads them |
 
 New work goes to the module that owns its responsibility. A bound member reads as a method of
 the class: its `__qualname__`, `__module__` and signature are the ones it had when the class

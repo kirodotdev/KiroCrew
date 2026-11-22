@@ -1,7 +1,8 @@
 """``SessionMap`` keeps every member it had, and each is bound from the module that owns it.
 
-The map's lock-and-file members live in ``kiro_crew.session_map_store`` and its channel-link
-members in ``kiro_crew.session_map_links``: each body there is a module-level function, and the
+The map's lock-and-file members live in ``kiro_crew.session_map_store``, its channel-link
+members in ``kiro_crew.session_map_links`` and its reader of every key's earlier session ids in
+``kiro_crew.session_map_sids``: each body there is a module-level function, and the
 class binds it by name -- ``m = _owner.m`` for one whose first parameter is ``self``,
 ``staticmethod(_owner.f)`` for the three static helpers. The state stays on the instance, so the live map, a throwaway
 reader and every patch of a member see the same object they always did. Every member that
@@ -146,6 +147,8 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "set_slack_paused": ("function", False, "f83180910a99", "session_map_links"),
     "sid_head_pending": ("function", False, "1eda252b53bd", "session_map"),
     "sid_unlanded_pending": ("function", False, "1eda252b53bd", "session_map"),
+    # Added after the split, with its owner: every key's earlier ids.
+    "sids_by_key": ("function", False, "106fe105a92e", "session_map_sids"),
     "slack_link_nonce": ("function", False, "f1d40e624ae4", "session_map_links"),
     "stamp_privacy_headers": ("function", True, "fa6cfecd5574", "session_map"),
     "writes_refused": ("function", False, "a6632a57e602", "session_map_store"),
@@ -172,7 +175,7 @@ set_unbind_listener split_dm_session_key
 """.split())
 
 #: The names the split added to the facade: the owner aliases and the binding glue.
-_ADDED = frozenset({"_links", "_store", "_OWNERS", "_own_methods"})
+_ADDED = frozenset({"_links", "_sids", "_store", "_OWNERS", "_own_methods"})
 
 #: Module-level names the one-module ``session_map.py`` bound that the facade does not bind:
 #: standard-library and typing imports that only moved code reads, plus ``_serialized`` --

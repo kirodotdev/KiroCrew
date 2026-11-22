@@ -15,6 +15,7 @@ from collections.abc import Callable
 from pathlib import Path
 
 from kiro_crew import session_map_links as _links
+from kiro_crew import session_map_sids as _sids
 from kiro_crew import session_map_store as _store
 from kiro_crew._facade_bindings import own_methods as _own_methods
 from kiro_crew.acp.types import PROVIDER_LABEL_DEFAULT
@@ -939,6 +940,7 @@ class SessionMap:
                 existing.pop(UNLANDED_SID_FIELD, None)
             if existing.get(HEAD_SID_FIELD) not in (None, sid):
                 existing.pop(HEAD_SID_FIELD, None)
+            _sids.note_replaced_sid(existing, sid)
             existing["sid"] = sid
             existing.pop(NATIVE_FORK_FIELD, None)
             if provider:
@@ -1583,12 +1585,13 @@ class SessionMap:
     is_mirror_paused = _links.is_mirror_paused
     get_link = _links.get_link
     set_link = _links.set_link
+    sids_by_key = _sids.sids_by_key  # every key's earlier ids too: ``session_map_sids``
 
 
 #: The modules whose ``self``-first functions :class:`SessionMap` binds, lowest layer first:
 #: each imports only the ones before it, and none imports this module at run time.
 #: ``test/test_session_map_bindings.py`` pins the bindings and that direction.
-_OWNERS: tuple[str, ...] = ("kiro_crew.session_map_store", "kiro_crew.session_map_links")
+_OWNERS: tuple[str, ...] = (_store.__name__, _links.__name__, _sids.__name__)
 
 
 _own_methods(SessionMap, frozenset(_OWNERS), module=__name__)
