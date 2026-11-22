@@ -2077,7 +2077,14 @@ ctx.audit.record("publish", "denied", resources=doc_id, error="no edit access")
 ```
 
 `record(operation, outcome, *, resources="", error="")` **never raises** — an audit
-sink that is unwritable must not fail the user's publish.
+sink that is unwritable must not fail the user's publish. A failed write is logged
+at warning level.
+
+In a spawned backend the row is sent to the gateway, which signs it as
+`app:<your-app>`; the backend never holds the signing key. `operation` is normalized
+and the row is kept: every character outside letters, digits and `_ . -` becomes `_`,
+the result is clipped to 64 characters, and an empty one is stored as `unnamed`
+(`Publish Doc` is stored as `Publish_Doc`).
 
 `record_or_raise(operation, outcome, *, resources="", error="")` (level 17) is the
 fail-closed form, for an action that must not run unrecorded (an unattended agent
