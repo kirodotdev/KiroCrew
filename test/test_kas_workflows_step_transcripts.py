@@ -10,7 +10,7 @@ import pytest
 from kas_workflow_helpers import FakeRuntime, make_router
 
 from kiro_crew.kas_workflows import step_transcripts, wire
-from kiro_crew.kas_workflows.router_base import DashboardHooks
+from kiro_crew.kas_workflows.router_base import DashboardHooks, KasWorkflowError, StepNotStarted
 from kiro_crew.kas_workflows.step_transcripts import StepTranscripts, render
 
 SID = "sess_81c4db41-9212-49ba-a7d3-2f09908a77b5"
@@ -539,3 +539,35 @@ async def test_a_held_permission_request_marks_its_call_waiting():
     out = await step.router.step_transcript(WID, "investigate")
     assert out["entries"][0]["status"] == "waiting_approval"
     await asyncio.gather(*list(step.router._tasks), return_exceptions=True)
+
+
+@pytest.mark.asyncio
+async def test_a_run_this_router_does_not_know_is_refused():
+    # Given: a router with a live process and no run.
+    runtime = FakeRuntime()
+    router = make_router()
+    router.sink_for(runtime)
+
+    # When / Then: a step transcript of an unknown run is refused, and nothing is sent.
+    with pytest.raises(KasWorkflowError, match="not known"):
+        await router.step_transcript(WID, "investigate")
+    assert runtime.calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_unstarted_step_is_refused_after_a_read_only_lookup():
+    # Given: a run this router knows, whose step has not started.
+    runtime = FakeRuntime()
+    router = make_router()
+    router.sink_for(runtime).on_notification(
+        wire.NOTIFY_RUN_START, {"workflowId": WID, "workflowName": "x"}
+    )
+
+    # When / Then: the step transcript is refused as not started.
+    with pytest.raises(StepNotStarted):
+        await router.step_transcript(WID, "investigate")
+
+    # Then: the step's session was looked up with inspect alone; nothing was loaded.
+    methods = [method for method, _ in runtime.calls]
+    assert wire.METHOD_INSPECT in methods
+    assert wire.METHOD_LOAD not in methods and wire.METHOD_SESSION_LOAD not in methods
