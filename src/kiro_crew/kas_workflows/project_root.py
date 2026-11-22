@@ -30,7 +30,8 @@ def _home() -> str:
     return str(Path.home())
 
 
-def _recent_project_dirs() -> list[str]:
+def recent_project_dirs() -> list[str]:
+    """The directories the project picker recorded, in the file's order, at most 50."""
     from kiro_crew.config.paths import config_dir
 
     fp = config_dir() / _RECENT_PROJECTS_FILE
@@ -55,7 +56,7 @@ def allowed_project_roots(extra: Iterable[str] = ()) -> list[str]:
     env_project = os.environ.get("KIROCREW_PROJECT_DIR", "")
     if env_project:
         candidates.append(env_project)
-    candidates.extend(_recent_project_dirs())
+    candidates.extend(recent_project_dirs())
     candidates.extend(extra)
     roots: list[str] = []
     for candidate in candidates:

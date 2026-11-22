@@ -6,7 +6,7 @@ import json
 from typing import Any
 
 import pytest
-from kas_workflow_helpers import framed_identity
+from kas_workflow_helpers import framed_identity, name_chat_session
 
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.mirror import RunMirror
@@ -23,7 +23,7 @@ def _tmp_path_is_a_recent_project(_floor_monkeypatch, tmp_path):
     the path under test instead of switching it off.
     """
     _floor_monkeypatch.setattr(
-        "kiro_crew.kas_workflows.project_root._recent_project_dirs", lambda: [str(tmp_path)]
+        "kiro_crew.kas_workflows.project_root.recent_project_dirs", lambda: [str(tmp_path)]
     )
 
 
@@ -572,6 +572,7 @@ async def _started(tmp_path, chat_rt: FakeRuntime, router: KasWorkflowRouter):
         },
     }
     sink = router.sink_for(chat_rt)
+    name_chat_session(router)  # the launch turn named the chat's session first
     launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://investigate", {})
     await router.start_in_session(chat_rt, "acp-parent", launch)
     sink.on_notification(
@@ -843,14 +844,15 @@ async def test_a_run_deleted_elsewhere_leaves_the_project_list(tmp_path):
         {
             "runs": [
                 {"workflowId": "a", "status": "paused"},
-                {"workflowId": "b", "status": "paused"},
+                {"workflowId": "b", "status": "paused", "parentSessionId": "acp-parent"},
             ]
         },
         {"runs": [{"workflowId": "a", "status": "paused"}]},
     ]
     rt.answers[wire.METHOD_LIST] = lambda _p: lists.pop(0)
-    router._ledger["b"] = {"slot": "chat-1", "cwd": "", "createdAt": 0.0, "ended": False}
+    name_chat_session(router)
     assert {r["workflowId"] for r in await router.runs(str(tmp_path))} == {"a", "b"}
+    assert router._undriven_live("chat-1") == ["b"]
     assert {r["workflowId"] for r in await router.runs(str(tmp_path))} == {"a"}
     assert "b" not in router.mirror
-    assert router._ledger["b"]["ended"] is True, "a reconnect never chases it"
+    assert router._undriven_live("chat-1") == [], "a reconnect never chases it"

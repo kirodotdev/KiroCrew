@@ -14,7 +14,7 @@ import json
 from typing import Any
 
 import pytest
-from kas_workflow_helpers import FakeRuntime, make_router, stop_step
+from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session, stop_step
 
 from kiro_crew.kas_workflows import wire
 from kiro_crew.testing.wait import async_wait_until
@@ -25,6 +25,15 @@ _OPTIONS = [
     {"optionId": "always", "kind": "allow_always", "name": "Always"},
     {"optionId": "no", "kind": "reject_once", "name": "Reject"},
 ]
+
+#: Step ``a`` of run ``w0`` starting in session ``s0``; the run's parent is chat-1's session.
+_STEP_START = {
+    "workflowId": "w0",
+    "nodeId": "a",
+    "type": "step",
+    "sessionId": "s0",
+    "parentSessionId": "acp-parent",
+}
 
 
 def _shell(command: str = "ls", **kiro: Any) -> dict[str, Any]:
@@ -77,15 +86,18 @@ class _Rules:
 async def _router(mode: str, **kwargs: Any):
     audits: list[dict[str, Any]] = []
     router = make_router(audit=kwargs.pop("audit", lambda **kw: audits.append(kw)), **kwargs)
-    await router.ensure_ledger()
-    router._ledger["w0"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0}
+    name_chat_session(router)
     current = [mode]
     router.note_chat_session("chat-1", None, mode=lambda: (current[0], current[0]))
     rt = FakeRuntime()
     sink = router.sink_for(rt)
     sink.on_notification(
         wire.NOTIFY_RUN_START,
-        {"workflowId": "w0", "nodeTree": [{"type": "step", "id": "a", "label": "Do"}]},
+        {
+            "workflowId": "w0",
+            "parentSessionId": "acp-parent",
+            "nodeTree": [{"type": "step", "id": "a", "label": "Do"}],
+        },
     )
     sink.on_notification(
         wire.NOTIFY_NODE_START,
@@ -1258,15 +1270,11 @@ class _LockedRuntime(FakeRuntime):
 async def _locked_router(mode: str):
     audits: list[dict[str, Any]] = []
     router = make_router(audit=lambda **kw: audits.append(kw))
-    await router.ensure_ledger()
-    router._ledger["w0"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0}
+    name_chat_session(router)
     router.note_chat_session("chat-1", None, mode=lambda: (mode, mode))
     rt = _LockedRuntime()
     sink = router.sink_for(rt)
-    sink.on_notification(
-        wire.NOTIFY_NODE_START,
-        {"workflowId": "w0", "nodeId": "a", "type": "step", "sessionId": "s0"},
-    )
+    sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
     return router, rt, sink, audits
 
 
@@ -1458,15 +1466,11 @@ async def test_a_redrive_finishing_after_a_newer_stop_keeps_that_stop(redrive, m
     method, call = _REDRIVES[redrive]
     audits: list[dict[str, Any]] = []
     router = make_router(audit=lambda **kw: audits.append(kw))
-    await router.ensure_ledger()
-    router._ledger["w0"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0}
+    name_chat_session(router)
     router.note_chat_session("chat-1", None, mode=lambda: ("trust", "trust"))
     rt = _HeldRuntime(method)
     sink = router.sink_for(rt)
-    sink.on_notification(
-        wire.NOTIFY_NODE_START,
-        {"workflowId": "w0", "nodeId": "a", "type": "step", "sessionId": "s0"},
-    )
+    sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
     monkeypatch.setattr(router.mirror, "status", lambda _w: wire.STATUS_FAILED)
     monkeypatch.setattr(router.mirror, "step_awaits_reply", lambda _w, _s: True)
     await stop_step(router, "s0")  # the Stop the re-drive is sent over
@@ -1585,15 +1589,11 @@ async def test_a_redrive_sent_while_the_stop_is_written_ends_that_stop(redrive, 
 
     _method, call = _REDRIVES[redrive]
     router = make_router(audit=lambda **_kw: None)
-    await router.ensure_ledger()
-    router._ledger["w0"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0}
+    name_chat_session(router)
     router.note_chat_session("chat-1", None, mode=lambda: ("trust", "trust"))
     rt = _SlowCancelRuntime()
     sink = router.sink_for(rt)
-    sink.on_notification(
-        wire.NOTIFY_NODE_START,
-        {"workflowId": "w0", "nodeId": "a", "type": "step", "sessionId": "s0"},
-    )
+    sink.on_notification(wire.NOTIFY_NODE_START, _STEP_START)
     stop = asyncio.ensure_future(router.cancel_step("w0", "a"))
     await async_wait_until(lambda: rt.cancel_waiting)
     monkeypatch.setattr(router.mirror, "status", lambda _w: wire.STATUS_FAILED)

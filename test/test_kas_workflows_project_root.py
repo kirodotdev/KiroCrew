@@ -25,7 +25,7 @@ def roots(tmp_path, _floor_monkeypatch):
     outside = tmp_path / "outside"
     outside.mkdir()
     _floor_monkeypatch.setattr(project_root, "_home", lambda: str(home))
-    _floor_monkeypatch.setattr(project_root, "_recent_project_dirs", lambda: [])
+    _floor_monkeypatch.setattr(project_root, "recent_project_dirs", lambda: [])
     _floor_monkeypatch.delenv("KIROCREW_PROJECT_DIR", raising=False)
     return home, outside
 
@@ -52,7 +52,7 @@ def test_nothing_outside_every_root_is_stat_ed(roots, _floor_monkeypatch):
 
 def test_a_recent_project_outside_home_is_a_root(roots, _floor_monkeypatch):
     _, outside = roots
-    _floor_monkeypatch.setattr(project_root, "_recent_project_dirs", lambda: [str(outside)])
+    _floor_monkeypatch.setattr(project_root, "recent_project_dirs", lambda: [str(outside)])
     assert router_mod._project(str(outside)) == os.path.realpath(outside)
 
 
@@ -96,7 +96,7 @@ def test_the_gateway_project_and_recent_projects_are_roots_and_relative_ones_are
     env_dir.mkdir()
     _floor_monkeypatch.setenv("KIROCREW_PROJECT_DIR", str(env_dir))
     _floor_monkeypatch.setattr(
-        project_root, "_recent_project_dirs", lambda: [str(outside), "relative/dir", ""]
+        project_root, "recent_project_dirs", lambda: [str(outside), "relative/dir", ""]
     )
     found = project_root.allowed_project_roots(extra=[str(home / "proj")])
     assert os.path.normpath(env_dir) in found
@@ -122,7 +122,7 @@ def test_the_recent_projects_file_is_read_defensively(
     _floor_monkeypatch.setattr(paths, "config_dir", lambda: tmp_path)
     if content is not None:
         (tmp_path / "recent_projects.json").write_text(content, encoding="utf-8")
-    assert project_root._recent_project_dirs() == expected
+    assert project_root.recent_project_dirs() == expected
 
 
 def test_the_recent_projects_read_is_capped(tmp_path, _floor_monkeypatch):
@@ -131,7 +131,7 @@ def test_the_recent_projects_read_is_capped(tmp_path, _floor_monkeypatch):
     _floor_monkeypatch.setattr(paths, "config_dir", lambda: tmp_path)
     many = [f"/p{n}" for n in range(project_root._MAX_RECENT_ROOTS + 5)]
     (tmp_path / "recent_projects.json").write_text(str(many).replace("'", '"'), encoding="utf-8")
-    assert project_root._recent_project_dirs() == many[: project_root._MAX_RECENT_ROOTS]
+    assert project_root.recent_project_dirs() == many[: project_root._MAX_RECENT_ROOTS]
 
 
 @pytest.mark.parametrize("raw", [None, 7, "", "relative/x", "/a\x00b"])

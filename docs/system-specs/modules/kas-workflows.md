@@ -4,8 +4,9 @@ Kiro Crew drives the workflow engine Kiro Agent (KAS) brings, over KAS's
 `_kiro/workflow/*` extension methods. KAS owns recipes, runs and their history.
 Kiro Crew keeps an in-memory mirror of the run rows, holds every step question and
 plan approval for a person, answers a step's tool approvals under the approval mode
-of the chat that owns its run, and remembers which chat launched each run so the
-run can be reconnected after a restart. The code is `src/kiro_crew/kas_workflows/`
+of the chat that owns its run, and finds each run's chat from the run's parent
+session, so after a restart it can ask KAS for its runs and reconnect them. It
+keeps no record of its runs on disk. The code is `src/kiro_crew/kas_workflows/`
 plus the seams in the ACP layer named below. Kiro Crew's own engine, which runs
 `ctx` scripts on every harness, is a different subsystem:
 [workflows.md](workflows.md).
@@ -46,9 +47,10 @@ fail-closed answer to a step request nobody claimed.
 | `src/kiro_crew/kas_workflows/router_base.py` | The router's types, limits and pure helpers (`PendingLaunch`, `PendingApproval`, `DashboardHooks`, `session_binding`). |
 | `src/kiro_crew/kas_workflows/router_gate.py` | The judgement on a step's request: one identity event, the chat turn's checks, the mode-change sweep `recheck_pending`. |
 | `src/kiro_crew/kas_workflows/router_answers.py` | Exactly one answer per step request, and no allow after the step's Stop. |
-| `src/kiro_crew/kas_workflows/router_reads.py` | Reads: run rows, recipes, a project's runs, a chat's runs, a step transcript. |
+| `src/kiro_crew/kas_workflows/router_reads.py` | Reads: run rows, recipes, a project's runs, a chat's runs, a run's project, a step transcript. |
 | `src/kiro_crew/kas_workflows/router_controls.py` | Run and step controls on the process that drives the run. |
-| `src/kiro_crew/kas_workflows/router_recovery.py` | The run ledger, reconnects and boot recovery. |
+| `src/kiro_crew/kas_workflows/router_recovery.py` | Which chat a run belongs to, reconnects and boot recovery. |
+| `src/kiro_crew/kas_workflows/chat_sessions.py` | The session map's copy of each dashboard chat's Kiro Agent sessions, earlier ones included, and its folder. |
 | `src/kiro_crew/kas_workflows/asks.py` | Step questions in both of KAS's shapes, and the plan view of a plan approval. |
 | `src/kiro_crew/kas_workflows/policy.py` | The deny-rule screen and the tool gate on a step's request. |
 | `src/kiro_crew/kas_workflows/step_transcripts.py` | Each step session's conversation, kept in memory from the frames its process sends. |
@@ -132,7 +134,7 @@ nobody watches.
 `router.get_router()` creates the one router on first use, which is when the first
 Kiro Agent runtime is constructed. It holds the mirror and, in memory, which process
 drives each run and each step session, which chat each parent ACP session belongs
-to, each chat's approval-mode reader, workspace and session binding (all three from
+to, each chat's approval-mode reader and session binding (both from
 `note_chat_session`), the held approvals and questions, and two counters every
 surface reads as its change key: `revision` (moved on every change a surface would
 render) and `recipes_revision` (moved on `recipes_changed`).
@@ -149,9 +151,10 @@ Every run has a visible parent, the chat it belongs to:
   session reset; that reset spends itself with no teardown because the session
   already runs in the chat's project, so the run is not stopped at the turn's end
   (learn-cron-dashboard.md, "Project switch during a response").
-- **Adoption.** A run the chat's model starts with `run_workflow` is adopted into
-  that chat by its `parentSessionId`, once a turn of the chat has named that
-  session. A run's parent is fixed once known.
+- **Adoption.** A run the chat's model starts with `run_workflow` belongs to that
+  chat through its `parentSessionId`, like a launched one: the turn named the
+  chat's session before the model could start the run ("Which chat a run belongs
+  to", below). A run's parent is fixed once known.
 - **Observe.** When a run ends, KAS wakes its parent with a model turn no client
   prompted. On a terminal `run_complete`, or a step's `info`, `warning` or `error`
   note to its parent (`wire.WAKING_NOTE_SEVERITIES`), the router sends the chat an
@@ -252,15 +255,22 @@ snapshot) goes to any live Kiro Agent process with a sink, or to a session-less 
 process spawned for it (`kas_workflows_driver.spawn_query_runtime`). A run is never
 `load`-ed or resumed on a process that does not drive it, because each KAS process
 keeps its own run registry and two processes driving one run is the failure this
-rule prevents. Boot recovery's ownership check below is the one exception. A
-finished run's step session may be loaded on any process for its transcript (below);
-that `session/load` takes over no run.
+rule prevents. A finished run's step session may be loaded on any process for its
+transcript (below); that `session/load` takes over no run.
 
 - `runs(cwd)` lists one project with `_kiro/workflow/list`; a run an earlier list of
   that project returned and this one omits was deleted elsewhere and is dropped here,
   unless a process of this gateway still drives it.
-- `chat_runs(slot)` reads the chat's newest 20 runs from the ledger and fills the
-  ones the mirror does not hold with `_kiro/workflow/inspect`, once each.
+- `chat_runs(slot)` asks KAS with `_kiro/workflow/list` scoped by `sessionId`, once
+  for each of the chat's sessions (the current one and the earlier ones, at most
+  `MAX_CHAT_SESSIONS_LISTED`, 9), together. KAS answers each with every run of that
+  session's projects; the runs kept are those whose parent is one of the chat's
+  sessions, plus the chat's runs the mirror already holds. A session KAS cannot
+  find lists nothing. The newest 20 are returned, and a run whose step tree the
+  mirror does not hold is read once with `_kiro/workflow/inspect`.
+- `_run_project(workflow_id, runtime)` is a run's project as that process's
+  `inspect` reports it (`state.workspacePath`), else the process's directory: where a
+  step session is loaded to replay its transcript or to take a person's reply.
 - `recipe_detail` reads step prompts only from a `.workflow.json` recipe KAS lists
   for the project right now, at most 512 KiB.
 - The controls (`control` for pause, resume, stop and delete; `retry`, `restart`,
@@ -293,13 +303,14 @@ later list of its project (`_forget_deleted`), drops its steps' transcripts
 with no load, until the session bound drops them.
 
 `step_transcript(workflow_id, node_id, path)` serves that copy for a step of a run
-the mirror or the ledger knows. The step's session id comes from KAS's run state (an
-`inspect` on the query process first when the step sessions are not mirrored), never
-from the caller. A step whose transcript is not complete is replayed once first: a
-strict `session/load` (`_meta.kiro.requireExisting`, so no session is created) with
-no MCP servers on the process that drives the run, in the run's project as that
-process's `inspect` reports it (`state.workspacePath`), else the process's
-directory. A finished run has no such process after a restart or once its chat's
+the mirror holds, or of a run the mirror does not hold whose parent, as one
+`inspect` on the query process reports it, is one of this gateway's chats'
+sessions; any other run is refused as not known and is not folded in. The step's
+session id comes from KAS's run state (that `inspect`, or one when the step
+sessions are not mirrored), never from the caller. A step whose transcript is not
+complete is replayed once first: a strict `session/load`
+(`_meta.kiro.requireExisting`, so no session is created) with no MCP servers on the
+process that drives the run, in the run's project (`_run_project`). A finished run has no such process after a restart or once its chat's
 process is gone, so its step is replayed on any live process, the query process
 included (`_replay_runtime`), as any process may delete it; KAS takes no lease for
 a step session it loads, and a finished run's steps have no open request. An
@@ -314,20 +325,33 @@ permission requests again, which the router would then decide under the chat's
 approval mode. No code of this module reads KAS's session files: a step's
 conversation reaches Kiro Crew only as frames from a Kiro Agent process.
 
-## The run ledger
+## Which chat a run belongs to
 
-`<config dir>/kas_workflows/runs.json` (`config_dir()`), written atomically with mode
-0600, holds `{workflowId: {slot, cwd, createdAt, ended, workspace}}` for every run
-this gateway launched or adopted, so a restart still knows each run's chat. Writers:
-the launch, an adoption (with an empty `cwd`), a run's end, a re-drive (which clears
-`ended`) and a delete (which removes the entry).
-Past 500 runs (`LEDGER_MAX_RUNS`) the oldest finished runs go first. An unreadable
-file starts an empty ledger; the runs themselves stay in KAS.
+Kiro Crew keeps no record of its runs. KAS has every run with its `parentSessionId`,
+the chat's ACP session the run started under, and `slot_of(workflow_id)` is the chat
+whose session that parent is, or was:
+
+- First the sessions the chats' turns named (`note_chat_session`, at most 1,024). A
+  chat's earlier session stays mapped to it when the chat moves to a new one, so a
+  run started before a rewind still finds its chat.
+- Behind that, the session map's copy (`chat_sessions.read_chat_sessions`, a
+  read-only `SessionMap` read once off the loop by `_ensure_chat_sessions`, again
+  only after a failed read): each dashboard chat's mapped session, the earlier ones
+  the session map keeps (`previous_sids`, [session.md](session.md), "Earlier session
+  ids") and its folder. It answers for a chat that has had no turn since the gateway
+  started. A chat that starts or changes its session later does so on a turn, which
+  names the session first, so the copy is never read again.
+
+A run whose parent no chat of this gateway ever held, such as one the IDE started,
+has no chat: it is never reconnected or recovered, its step transcript is refused,
+and its row's `slotKey` is null. A launched run's mirror row carries the session it
+was launched from as its parent, whatever KAS's `initialState` says. A chat's named
+workspace, a memory scope KAS never sees, plays no part.
 
 ## Reconnect and boot recovery
 
-A run is undriven when the ledger names it, it is not known finished, and no live
-process of this gateway drives it.
+A run is undriven when the mirror holds it, it is not finished, it belongs to a chat
+(above), and no live process of this gateway drives it.
 
 A run lives in its chat's Kiro Agent process, and the idle sweep counts only the
 chat's own turns. The session manager's idle hold (`SessionManager.set_idle_hold`,
@@ -349,28 +373,35 @@ such a chat's process still expires on `session.timeout_secs`.
   turn. `due_reconnects` names the chats due an automatic reconnect: at most one per
   chat every 120 s and three tries per loss; with `only` it names, and marks tried,
   only the chats given.
-- `slots_driven_by(runtime)` names the chats of the unfinished ledger runs routed to
-  a process, alive or not, so it still answers when read at that process's death.
+- `slots_driven_by(runtime)` names the chats of the unfinished runs routed to a
+  process, alive or not, so it still answers when read at that process's death.
   With `due_reconnects(only=...)` it serves the dashboard's crash pass: after a Kiro
   Agent process crashes, the pass waits out KAS's claim on its runs (30 s, one beat)
   and reconnects only the chats that crash left with no process, since a reconnect
   of any other chat could start a process whose stale-run sweep claims the crashed
   chat's run first. A teardown the gateway chose, an idle expiry included, sends no
   reconnect. Nothing in this tree calls `due_reconnects` or `slots_driven_by` yet.
-- `recover_on_boot` is run once at startup, after its caller waits
-  `OWNER_ABANDON_SECS` (135 s, KAS's default stale window) plus
-  `BOOT_RECOVERY_SLACK_SECS` (15 s). It considers only ledger runs, so a run
-  another client started is never taken over, which is also why KAS's
-  `_kiro/workflow/resumeAll` is not used. For each undriven run it asks the query
-  process to `load` the run: `paused` means nobody drives it, `running` means a live
-  owner holds it and the run is skipped for this boot. The chats with runs to recover
-  get one reconnect turn each, newest first, two at a time and at most 16 per boot; a
-  chat that no longer exists, or whose workspace is not the one the run was started
-  in, is skipped and never recreated.
-- KAS serves that ownership `load` from disk without taking the run over, but when it
-  reconciles a stale run it writes the query process's pid into the run's beat file.
-  Until that stamp is older than KAS's stale window, KAS refuses another process's
-  resume of the run, the chat's reconnect included.
+- `recover_on_boot(chat_exists, reconnect, *, folders=())` is run once at startup,
+  after its caller waits `OWNER_ABANDON_SECS` (135 s, KAS's default stale window)
+  plus `BOOT_RECOVERY_SLACK_SECS` (15 s). It sends the query process one
+  `_kiro/workflow/list` per known project folder, all at once so KAS serves them
+  from one scan of its run store: *folders* (the open chats'), then the recent
+  projects, then the session map's chat folders, each confined
+  (`project_root.confine_project_dir`), once each, at most
+  `BOOT_RECOVERY_MAX_ROOTS` (64). A folder whose list fails is logged and the others
+  go on. Only the unfinished runs that belong to a chat (above) and that no live
+  process here drives are kept and folded into the mirror, so a run another client
+  started is never taken over, which is also why KAS's `_kiro/workflow/resumeAll`
+  is not used. Nothing is loaded: a list row says it all, since KAS reconciles a
+  dead owner's run to `paused` as it lists it. A `paused` run has no owner; a
+  `running` one has a live owner and is skipped for this boot. The chats with runs
+  to recover get one reconnect turn each, newest run first, two at a time and at
+  most 16 per boot; a chat *chat_exists* says is gone is skipped and never
+  recreated.
+- When KAS's list reconciles a stale run that had a beat stamp, it writes the query
+  process's pid into the run's beat file. Until that stamp is older than KAS's stale
+  window, KAS refuses another process's resume of the run, the chat's reconnect
+  included.
 
 ## Rewind guard
 
@@ -399,9 +430,11 @@ bell note, security log row or card sees it.
 | Launch and reconnect token life | 600 s | `LAUNCH_TTL_SECS` |
 | Step grants | 64 per step, 512 step sessions | `MAX_GRANTS_PER_STEP`, `MAX_GRANT_SESSIONS` |
 | Step sessions with identity caches | 256 | `MAX_STEP_SESSIONS` |
-| Ledger runs | 500 | `LEDGER_MAX_RUNS` |
+| Chats' sessions named on turns | 1,024 | `MAX_PARENT_SESSIONS` |
+| Runs remembered as read with `inspect` | 500 | `MAX_INSPECTED_RUNS` |
+| A chat's sessions its run list asks about | 9 | `MAX_CHAT_SESSIONS_LISTED` |
 | Reconnects | one per chat per 120 s, 3 tries | `RECONNECT_INTERVAL_SECS`, `RECONNECT_MAX_TRIES` |
-| Boot recovery | 2 chats at once, 16 per boot, 120 s per turn | `BOOT_RECOVERY_CONCURRENCY`, `BOOT_RECOVERY_MAX_CHATS`, `BOOT_RECOVERY_TURN_SECS` |
+| Boot recovery | 64 project folders listed, 2 chats at once, 16 per boot, 120 s per turn | `BOOT_RECOVERY_MAX_ROOTS`, `BOOT_RECOVERY_CONCURRENCY`, `BOOT_RECOVERY_MAX_CHATS`, `BOOT_RECOVERY_TURN_SECS` |
 | Recipe definition read | 512 KiB | `MAX_DEFINITION_BYTES` |
 | Step transcripts | 64 step sessions, the least recently changed dropped first | `step_transcripts.MAX_SESSIONS` |
 | One step transcript | 400 entries and 1,000,000 kept characters, the oldest dropped first; a field kept to twice its shown cap | `step_transcripts.MAX_ENTRIES`, `MAX_SESSION_CHARS`, `MAX_TEXT_CHARS`, `MAX_TOOL_INPUT_CHARS`, `MAX_TOOL_OUTPUT_CHARS` |

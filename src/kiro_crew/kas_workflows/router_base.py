@@ -146,8 +146,19 @@ BOOT_RECOVERY_MAX_CHATS = 16
 BOOT_RECOVERY_TURN_SECS = 120.0
 
 
-#: Runs remembered in the ledger. The oldest finished runs go first.
-LEDGER_MAX_RUNS = 500
+#: Runs remembered as already read with ``inspect``; past it an arbitrary one is forgotten
+#: and may be read once more.
+MAX_INSPECTED_RUNS = 500
+
+
+#: Project folders boot recovery lists at most: open chats' folders first, then recent
+#: projects, then the session map's.
+BOOT_RECOVERY_MAX_ROOTS = 64
+
+
+#: A chat's sessions its run list asks Kiro Agent about: the current one and the newest
+#: earlier ones, since a run keeps the session it started under as its parent.
+MAX_CHAT_SESSIONS_LISTED = 9
 
 
 class KasRuntime(Protocol):

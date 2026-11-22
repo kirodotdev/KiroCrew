@@ -1,4 +1,10 @@
-"""The KAS workflow router's run ledger, reconnects and boot recovery.
+"""The KAS workflow router's chat of a run, reconnects and boot recovery.
+
+Kiro Crew keeps no record of its runs: Kiro Agent has every run with its parent session,
+and a run belongs to the chat whose session that parent is, or was. The router learns a
+chat's session on its turns (``_parent_slot``); behind that, the session map's copy
+(:mod:`kiro_crew.kas_workflows.chat_sessions`) answers for a chat that has had no turn since
+the gateway started, and for a session the chat held before a rewind.
 
 Each function here whose first parameter is ``self`` is a
 :class:`~kiro_crew.kas_workflows.router.KasWorkflowRouter` method: the class binds it
@@ -12,18 +18,18 @@ sink.
 from __future__ import annotations
 
 import asyncio
-import json
 import logging
 import secrets
 import weakref
+from collections.abc import Iterable
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Collection
 
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.router_base import (
     BOOT_RECOVERY_CONCURRENCY,
     BOOT_RECOVERY_MAX_CHATS,
+    BOOT_RECOVERY_MAX_ROOTS,
     LAUNCH_TTL_SECS,
-    LEDGER_MAX_RUNS,
     MAX_PENDING_LAUNCHES,
     RECONNECT_INTERVAL_SECS,
     RECONNECT_MAX_TRIES,
@@ -39,75 +45,50 @@ if TYPE_CHECKING:
 logger = logging.getLogger("kiro_crew.kas_workflows.router")
 
 
-async def ensure_ledger(self: KasWorkflowRouter) -> None:
-    """Read the run ledger once, off the loop."""
-    if self._ledger_loaded:
+async def _ensure_chat_sessions(self: KasWorkflowRouter) -> None:
+    """Copy the session map's chats once, off the loop; a failed read is tried again later.
+
+    Once is enough: a chat that starts or changes its session after the copy does
+    so on a turn, which names the session to the router first (``note_chat_session``).
+    """
+    if self._chat_sessions_read:
         return
-    async with self._ledger_lock:
-        if self._ledger_loaded:
+    async with self._chat_sessions_lock:
+        if self._chat_sessions_read or self._read_chat_sessions is None:
             return
-        path = self._ledger_path
-        loaded: dict[str, dict[str, Any]] = {}
-        if path is not None:
-            try:
-                raw = await asyncio.to_thread(path.read_text, encoding="utf-8")
-                data = json.loads(raw)
-                runs = data.get("runs") if isinstance(data, dict) else None
-                for wid, entry in (runs or {}).items():
-                    if (
-                        isinstance(wid, str)
-                        and isinstance(entry, dict)
-                        and isinstance(entry.get("slot"), str)
-                    ):
-                        loaded[wid] = {
-                            "slot": entry["slot"],
-                            "cwd": str(entry.get("cwd") or ""),
-                            "createdAt": float(entry.get("createdAt") or 0),
-                            "ended": bool(entry.get("ended")),
-                            "workspace": str(entry.get("workspace") or ""),
-                        }
-            except FileNotFoundError:
-                pass
-            except Exception:  # noqa: BLE001 -- a bad ledger loses links, not runs
-                logger.warning("KAS workflow run ledger unreadable; starting empty")
-        # Entries written since startup win over what disk held.
-        self._ledger = {**loaded, **self._ledger}
-        self._ledger_loaded = True
-
-
-async def _save_ledger(self: KasWorkflowRouter) -> None:
-    path = self._ledger_path
-    if path is None:
-        return
-    await self.ensure_ledger()
-    from kiro_crew.atomic_write import atomic_write
-
-    async with self._ledger_save_lock:
-        if len(self._ledger) > LEDGER_MAX_RUNS:
-            # Oldest finished runs first, then oldest of all.
-            order = sorted(
-                self._ledger,
-                key=lambda w: (not self._ledger[w].get("ended"), self._ledger[w]["createdAt"]),
-            )
-            for wid in order[: len(self._ledger) - LEDGER_MAX_RUNS]:
-                self._ledger.pop(wid, None)
-        # Snapshot INSIDE the lock: a save that waited here writes the ledger
-        # as it is now, so the last write to finish is the newest state.
-        payload = json.dumps({"version": 1, "runs": self._ledger}, indent=1, sort_keys=True)
         try:
-            await asyncio.to_thread(path.parent.mkdir, parents=True, exist_ok=True)
-            await asyncio.to_thread(atomic_write, path, payload, mode=0o600)
-        except Exception:  # noqa: BLE001 -- the in-memory ledger still serves
-            logger.warning("KAS workflow run ledger not saved", exc_info=True)
+            self._chat_sessions = await asyncio.to_thread(self._read_chat_sessions)
+        except Exception:  # noqa: BLE001 -- a chat with no turn yet is found later
+            logger.warning("session map unreadable; runs find their chats on their turns")
+            return
+        self._chat_sessions_read = True
+        self.revision += 1
+
+
+def _chat_of_session(self: KasWorkflowRouter, session_id: str) -> str | None:
+    """The chat whose Kiro Agent session *session_id* is, or was, or None."""
+    if not session_id:
+        return None
+    return self._parent_slot.get(session_id) or self._chat_sessions.chat_of(session_id)
+
+
+def _chat_session_ids(self: KasWorkflowRouter, slot_key: str) -> list[str]:
+    """*slot_key*'s Kiro Agent session ids, the current one first, then the earlier ones."""
+    held = self._slot_binding.get(slot_key)
+    ids = [held[1]] if held else []
+    ids.extend(reversed([sid for sid, slot in self._parent_slot.items() if slot == slot_key]))
+    ids.extend(self._chat_sessions.sessions_of(slot_key))
+    return list(dict.fromkeys(ids))
 
 
 def _undriven_live(self: KasWorkflowRouter, slot_key: str | None = None) -> list[str]:
-    """Ledger runs not known finished and with no live driving process."""
+    """Unfinished runs of this gateway's chats that no live process here drives."""
     out = []
-    for wid, entry in self._ledger.items():
-        if entry.get("ended") or (slot_key is not None and entry["slot"] != slot_key):
-            continue
+    for wid in self.mirror:
         if self.mirror.status(wid) in wire.TERMINAL_RUN_STATUSES:
+            continue
+        chat = self.slot_of(wid)
+        if chat is None or (slot_key is not None and chat != slot_key):
             continue
         if _alive(self._run_runtime.get(wid)) is None:
             out.append(wid)
@@ -134,23 +115,15 @@ def _take_reconnect(self: KasWorkflowRouter, slot_key: str, token: str) -> bool:
     return True
 
 
-def _step_cwd(self: KasWorkflowRouter, workflow_id: str, runtime: Any) -> str:
-    """The directory a step session is loaded in: its run's project, else the process's."""
-    return str((self._ledger.get(workflow_id) or {}).get("cwd") or "") or str(
-        getattr(runtime, "_work_dir", "") or ""
-    )
-
-
 async def _reask_plans(
-    self: KasWorkflowRouter, runtime: Any, workflow_id: str, sessions: list[str]
+    self: KasWorkflowRouter, runtime: Any, workflow_id: str, sessions: list[str], cwd: str
 ) -> bool:
-    """Load each step session holding a kept plan approval, so KAS asks it again.
+    """Load each step session holding a kept plan approval, in *cwd*, so KAS asks it again.
 
     The step's runtime is recorded first: the re-asked request arrives right
     after the load answers and must reach this router, not the runtime's
     auto-reject. True when at least one load was accepted.
     """
-    cwd = self._step_cwd(workflow_id, runtime)
     if not cwd:
         return False
     ref = weakref.ref(runtime)
@@ -172,7 +145,7 @@ async def _reask_plans(
 
 def schedule_reattach(self: KasWorkflowRouter, slot_key: str, provider: Any) -> None:
     """On an ordinary chat turn, re-attach that chat's undriven runs in the background."""
-    if not self._ledger_loaded or not self._undriven_live(slot_key):
+    if not self._undriven_live(slot_key):
         return
     binding = session_binding(provider)
     if binding is None:
@@ -189,16 +162,18 @@ def schedule_reattach(self: KasWorkflowRouter, slot_key: str, provider: Any) -> 
 
 
 def slots_driven_by(self: KasWorkflowRouter, runtime: Any) -> frozenset[str]:
-    """The chats of the unfinished ledger runs routed to *runtime*, alive or not.
+    """The chats of the unfinished runs routed to *runtime*, alive or not.
 
     Read when *runtime* dies, while the router still holds its routes, so the
     answer names the chats that death left with no process.
     """
     slots: set[str] = set()
     for wid, ref in self._run_runtime.items():
-        entry = self._ledger.get(wid)
-        if entry is not None and not entry.get("ended") and ref() is runtime:
-            slots.add(entry["slot"])
+        if ref() is not runtime or self.mirror.status(wid) in wire.TERMINAL_RUN_STATUSES:
+            continue
+        chat = self.slot_of(wid)
+        if chat is not None:
+            slots.add(chat)
     return frozenset(slots)
 
 
@@ -209,11 +184,11 @@ def due_reconnects(self: KasWorkflowRouter, only: Collection[str] | None = None)
     """
     now = self._clock()
     due = []
-    # A chat no ledger run names any more has no reconnect left to count.
-    slots = {entry["slot"] for entry in self._ledger.values()}
+    # A chat no held run names has no reconnect left to count.
+    slots = {self.slot_of(wid) for wid in self.mirror}
     for slot_key in [s for s in self._reconnect_tries if s not in slots]:
         self._reconnect_tries.pop(slot_key, None)
-    for slot_key in sorted({self._ledger[w]["slot"] for w in self._undriven_live()}):
+    for slot_key in sorted({chat for w in self._undriven_live() if (chat := self.slot_of(w))}):
         if only is not None and slot_key not in only:
             continue
         tries, last = self._reconnect_tries.get(slot_key, (0, 0.0))
@@ -228,66 +203,105 @@ def reset_reconnect_tries(self: KasWorkflowRouter, slot_key: str) -> None:
     self._reconnect_tries.pop(slot_key, None)
 
 
-async def _owner_verdict(self: KasWorkflowRouter, workflow_id: str) -> str:
-    """KAS's own word on whether *workflow_id* has a live owner.
+def _boot_roots(open_folders: list[str], mapped_folders: list[str]) -> list[str]:
+    """The project folders boot recovery lists, confined and once each. Blocking.
 
-    ``_kiro/workflow/load`` on a process that does not hold the run serves
-    it from disk, read-only (kiro-agent ``workflow-handlers.ts``: "read
-    paths reconcile stale-running state but never register or claim
-    ownership"): a run whose owner stopped beating past KAS's window comes
-    back ``paused`` with :data:`STALE_RUNNING_PAUSE_REASON`, one a live
-    owner drives stays ``running``. Returns ``recover`` (paused: nobody
-    drives it), ``live``, ``finished``, ``other:<status>`` or ``unreadable``.
+    The open chats' folders first, then the recent projects, then the session
+    map's chat folders, at most :data:`BOOT_RECOVERY_MAX_ROOTS`.
     """
-    try:
-        loaded = await self._call(
-            await self._reader(), wire.METHOD_LOAD, {"workflowId": workflow_id}
+    from kiro_crew.kas_workflows.project_root import (
+        allowed_project_roots,
+        confine_project_dir,
+        recent_project_dirs,
+    )
+
+    allowed = allowed_project_roots()
+    roots: list[str] = []
+    for folder in [*open_folders, *recent_project_dirs(), *mapped_folders]:
+        root = confine_project_dir(folder, allowed)
+        if root is not None and root not in roots:
+            roots.append(root)
+    if len(roots) > BOOT_RECOVERY_MAX_ROOTS:
+        logger.info(
+            "KAS workflow boot recovery: %d project folders over the %d listed",
+            len(roots) - BOOT_RECOVERY_MAX_ROOTS,
+            BOOT_RECOVERY_MAX_ROOTS,
         )
-    except KasWorkflowError:
-        return "unreadable"
-    if self.mirror.apply_load(loaded) is not None:
+    return roots[:BOOT_RECOVERY_MAX_ROOTS]
+
+
+async def _boot_candidates(
+    self: KasWorkflowRouter, folders: Iterable[str]
+) -> list[wire.RunSummary]:
+    """This gateway's unfinished runs that no live process here drives, from KAS's lists.
+
+    One ``_kiro/workflow/list`` per project folder on the query process, sent
+    together so Kiro Agent serves them from one scan of its run store. A run is
+    this gateway's when its parent is, or was, one of its chats' sessions; a run
+    another client started has a parent no chat of this gateway ever held. The
+    runs kept are folded into the mirror, so the chats' reconnects find them.
+    """
+    roots = await asyncio.to_thread(_boot_roots, list(folders), self._chat_sessions.folders())
+    if not roots:
+        return []
+    reader = await self._reader()
+    answers = await asyncio.gather(
+        *(self._call(reader, wire.METHOD_LIST, {"workspacePaths": [root]}) for root in roots),
+        return_exceptions=True,
+    )
+    found: dict[str, wire.RunSummary] = {}
+    for root, answer in zip(roots, answers):
+        if isinstance(answer, BaseException):
+            if not isinstance(answer, Exception):
+                raise answer
+            logger.info("KAS workflow boot recovery: a project's runs could not be listed")
+            logger.debug("boot list failed for %s", root, exc_info=answer)
+            continue
+        for summary in wire.parse_run_list(answer):
+            wid = summary.workflow_id
+            if (
+                wid in found
+                or summary.status in wire.TERMINAL_RUN_STATUSES
+                or self._chat_of_session(summary.parent_session_id or "") is None
+                or _alive(self._run_runtime.get(wid)) is not None
+            ):
+                continue
+            found[wid] = summary
+    if self.mirror.apply_summaries(found.values()):
         self.revision += 1
-    state = wire.as_mapping(loaded.get("state")) or {}
-    status = wire.as_str(state.get("status")) or ""
-    if status in wire.TERMINAL_RUN_STATUSES:
-        self._note_ended(workflow_id)
-        return "finished"
-    if status == wire.STATUS_PAUSED:
-        return "recover"
-    if status == wire.STATUS_RUNNING:
-        return "live"
-    return f"other:{status or 'unknown'}"
+    return list(found.values())
 
 
 async def recover_on_boot(
     self: KasWorkflowRouter,
-    chat_workspace: Callable[[str], str | None],
+    chat_exists: Callable[[str], bool],
     reconnect: Callable[[str], Awaitable[bool]],
     *,
+    folders: Iterable[str] = (),
     max_chats: int = BOOT_RECOVERY_MAX_CHATS,
     concurrency: int = BOOT_RECOVERY_CONCURRENCY,
 ) -> list[tuple[str, str, str]]:
     """Reattach this gateway's own interrupted runs, once, at startup.
 
-    Only runs in Crew's own ledger are considered (a run another client
-    started is never in it), only those not known finished and not driven
-    by a live process here, and only those KAS itself reports ownerless
-    (:meth:`_owner_verdict`): a run another live owner holds is left alone.
-    KAS's ``_kiro/workflow/resumeAll`` is deliberately NOT used: it resumes
-    every interrupted run in the process's scope, IDE and other clients'
-    runs included, which would take over work that is not Crew's.
+    Kiro Agent lists every run of each known project folder (*folders*, the open
+    chats', plus the recent projects and the session map's chat folders;
+    :func:`_boot_candidates`), and only runs whose parent session is one of this
+    gateway's chats are considered, so a run another client started is never taken
+    over. KAS's ``_kiro/workflow/resumeAll`` is deliberately NOT used: it resumes
+    every interrupted run in the process's scope, IDE and other clients' runs
+    included. A listed run KAS reports ``paused`` has no live owner (a dead owner's
+    run is reconciled to paused by the list itself); one still ``running`` has a
+    live owner and is left alone.
 
     Runs are grouped by chat and each chat gets ONE *reconnect* (the
     same reconnect turn a process crash sends; it dispatches no model
     prompt), at most *concurrency* at a time and *max_chats* per boot, most
-    recent first. *chat_workspace* names a chat's workspace, or None when
-    the chat does not exist any more; a chat that is gone, or whose workspace is
-    not the one its run was started in, is skipped, never recreated.
+    recent first. A chat *chat_exists* says is gone is skipped, never recreated.
 
     Returns ``(workflowId, slot, outcome)`` per run considered; each is
     also logged.
     """
-    await self.ensure_ledger()
+    await self._ensure_chat_sessions()
     outcomes: list[tuple[str, str, str]] = []
 
     def note(wid: str, slot_key: str, outcome: str) -> None:
@@ -295,24 +309,18 @@ async def recover_on_boot(
         logger.info("KAS workflow boot recovery: run %s (chat %s) %s", wid, slot_key, outcome)
 
     by_chat: dict[str, list[str]] = {}
-    for wid in self._undriven_live():
-        slot_key = self._ledger[wid]["slot"]
-        verdict = await self._owner_verdict(wid)
-        if verdict == "recover":
-            by_chat.setdefault(slot_key, []).append(wid)
-        elif verdict == "live":
+    newest: dict[str, str] = {}
+    for summary in await self._boot_candidates(folders):
+        wid = summary.workflow_id
+        slot_key = self._chat_of_session(summary.parent_session_id or "") or ""
+        if summary.status != wire.STATUS_PAUSED:
+            # Running is the one other unfinished status: a live owner beats it.
             note(wid, slot_key, "skipped: a live owner still holds it")
-        elif verdict == "finished":
-            note(wid, slot_key, "skipped: already finished")
-        elif verdict == "unreadable":
-            note(wid, slot_key, "skipped: Kiro Agent could not read it")
-        else:
-            note(wid, slot_key, f"skipped: not paused ({verdict.split(':', 1)[1]})")
+            continue
+        by_chat.setdefault(slot_key, []).append(wid)
+        newest[slot_key] = max(newest.get(slot_key, ""), summary.created_at or "")
 
-    def newest(slot_key: str) -> float:
-        return max(self._ledger[w]["createdAt"] for w in by_chat[slot_key])
-
-    chats = sorted(by_chat, key=newest, reverse=True)
+    chats = sorted(by_chat, key=lambda slot_key: newest[slot_key], reverse=True)
     for slot_key in chats[max_chats:]:
         for wid in by_chat[slot_key]:
             note(wid, slot_key, f"skipped: over the {max_chats}-chat boot cap")
@@ -320,16 +328,9 @@ async def recover_on_boot(
 
     async def one(slot_key: str) -> None:
         runs = by_chat[slot_key]
-        workspace = chat_workspace(slot_key)
-        if workspace is None:
+        if not chat_exists(slot_key):
             for wid in runs:
                 note(wid, slot_key, "skipped: its chat no longer exists")
-            return
-        mine = [w for w in runs if self._ledger[w].get("workspace") in ("", workspace)]
-        for wid in runs:
-            if wid not in mine:
-                note(wid, slot_key, "skipped: started in another workspace")
-        if not mine:
             return
         async with gate:
             # Counts as this chat's first automatic try, so the crash
@@ -341,7 +342,7 @@ async def recover_on_boot(
                 logger.info("KAS workflow boot reconnect failed for %s", slot_key)
                 sent = False
         outcome = "reattached" if sent else "skipped: its chat could not take the turn"
-        for wid in mine:
+        for wid in runs:
             note(wid, slot_key, outcome)
 
     await asyncio.gather(*(one(s) for s in chats[:max_chats]))

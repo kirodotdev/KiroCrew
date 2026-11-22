@@ -28,7 +28,6 @@ async def _held(router, params=_RICH):
     from kiro_crew.testing.wait import async_wait_until
 
     rt = driven(router, parallel_state())
-    router._ledger["w1"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0, "ended": False}
     router.note_chat_session("chat-1", ChatProvider(rt), mode=lambda: ("trust", "trust"))
     router._step_runtime["sa"] = router._run_runtime["w1"]
     sink = router.sink_for(rt)
@@ -109,7 +108,6 @@ async def test_a_question_for_no_known_step_says_no_person_saw_it():
 def _ready(router):
     """A driven run whose chat reads step questions (``_held`` without the ask)."""
     rt = driven(router, parallel_state())
-    router._ledger["w1"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0, "ended": False}
     router.note_chat_session("chat-1", ChatProvider(rt), mode=lambda: ("trust", "trust"))
     router._step_runtime["sa"] = router._run_runtime["w1"]
     return rt, router.sink_for(rt)

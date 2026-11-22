@@ -277,16 +277,18 @@ def test_a_kas_runtime_is_born_with_the_routers_sink(monkeypatch):
 
 
 async def _router_sink(rt: AcpRuntime, tmp_path, *, reader: bool):
-    from kas_workflow_helpers import make_router
+    from kas_workflow_helpers import make_router, name_chat_session
 
     from kiro_crew.kas_workflows import wire
 
-    router = make_router(ledger_path=tmp_path / "runs.json")
-    await router.ensure_ledger()
-    router._ledger["w1"] = {"slot": "chat-1", "cwd": str(tmp_path), "createdAt": 1.0}
+    router = make_router()
+    name_chat_session(router)
     sink = router.sink_for(rt)
     rt.set_workflow_sink(sink)
-    sink.on_notification(wire.NOTIFY_RUN_START, {"workflowId": "w1", "workflowName": "x"})
+    sink.on_notification(
+        wire.NOTIFY_RUN_START,
+        {"workflowId": "w1", "workflowName": "x", "parentSessionId": "acp-parent"},
+    )
     sink.on_notification(
         wire.NOTIFY_NODE_START,
         {"workflowId": "w1", "nodeId": "a", "type": "step", "sessionId": "step-1"},

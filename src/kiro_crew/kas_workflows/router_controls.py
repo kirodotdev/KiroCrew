@@ -56,8 +56,6 @@ async def control(
         self.mirror.forget(workflow_id)
         self._run_runtime.pop(workflow_id, None)
         self._step_transcripts.forget_run(workflow_id)
-        if self._ledger.pop(workflow_id, None) is not None:
-            await self._save_ledger()
         for key in [k for k, a in self._pending.items() if a.workflow_id == workflow_id]:
             approval = self._pending.pop(key)
             self._drop_claim(approval.claim)
@@ -94,15 +92,11 @@ def _finished_runtime(self: KasWorkflowRouter, workflow_id: str) -> Any:
     return _alive(held[0])
 
 
-async def _redriven(self: KasWorkflowRouter, workflow_id: str, runtime: Any) -> None:
+def _redriven(self: KasWorkflowRouter, workflow_id: str, runtime: Any) -> None:
     """A finished run is running again on *runtime*: it is live in every record."""
     self._route_run(workflow_id, weakref.ref(runtime))
     self._observed_runs.pop(workflow_id, None)
     self._inspected.discard(workflow_id)
-    entry = self._ledger.get(workflow_id)
-    if entry is not None and entry.get("ended"):
-        entry["ended"] = False
-        await self._save_ledger()
     self.revision += 1
 
 
@@ -146,7 +140,7 @@ async def retry(
     stops = self._stops_of_run(workflow_id)
     response = await self._call(runtime, wire.METHOD_RETRY, params)
     self._end_stops(stops)
-    await self._redriven(workflow_id, runtime)
+    self._redriven(workflow_id, runtime)
     return [n for n in wire.as_list(response.get("retriedNodeIds")) if isinstance(n, str)]
 
 
@@ -161,7 +155,7 @@ async def restart(self: KasWorkflowRouter, workflow_id: str) -> None:
     stops = self._stops_of_run(workflow_id)
     await self._call(runtime, wire.METHOD_INVOKE, {"workflowId": workflow_id})
     self._end_stops(stops)
-    await self._redriven(workflow_id, runtime)
+    self._redriven(workflow_id, runtime)
 
 
 async def grant(
@@ -272,7 +266,7 @@ async def _send_step_reply(
     try:
         await self._call(runtime, wire.METHOD_SESSION_PROMPT, prompt)
     except KasWorkflowError:
-        cwd = self._step_cwd(workflow_id, runtime)
+        cwd = await self._run_project(workflow_id, runtime)
         if not cwd:
             raise
         # A load replays the step's open requests (a plan approval is asked

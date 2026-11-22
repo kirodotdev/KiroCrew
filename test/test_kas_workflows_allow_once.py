@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from kas_workflow_helpers import FakeRuntime, make_router
+from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session
 
 from kiro_crew.kas_workflows import asks, router_base, wire
 from kiro_crew.kas_workflows.router import KasWorkflowError
@@ -54,14 +54,17 @@ _SHAPES = {
 
 async def _router_with_step(mode: list[str]):
     router = make_router(audit=lambda **_k: None)
-    await router.ensure_ledger()
-    router._ledger["w0"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0}
+    name_chat_session(router)
     router.note_chat_session("chat-1", None, mode=lambda: (mode[0], mode[0]))
     rt = FakeRuntime()
     sink = router.sink_for(rt)
     sink.on_notification(
         wire.NOTIFY_RUN_START,
-        {"workflowId": "w0", "nodeTree": [{"type": "step", "id": "a", "label": "Do"}]},
+        {
+            "workflowId": "w0",
+            "parentSessionId": "acp-parent",
+            "nodeTree": [{"type": "step", "id": "a", "label": "Do"}],
+        },
     )
     sink.on_notification(
         wire.NOTIFY_NODE_START,

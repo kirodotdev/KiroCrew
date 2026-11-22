@@ -104,6 +104,24 @@ def framed_identity(params, *, plan: bool = False):
     return calls.event_for(params, plan=plan)
 
 
+def name_chat_session(
+    router: KasWorkflowRouter, slot_key: str = "chat-1", session_id: str = "acp-parent"
+) -> None:
+    """What a turn of *slot_key* tells the router: *session_id* is that chat's KAS session.
+
+    A run whose ``parentSessionId`` is *session_id* then belongs to *slot_key*.
+    """
+    router._parent_slot[session_id] = slot_key
+
+
+def listed_run(
+    router: KasWorkflowRouter, wid: str, status: str, parent: str = "acp-parent", **extra
+) -> None:
+    """Fold one run in as a ``_kiro/workflow/list`` row names it (what boot recovery reads)."""
+    row = {"workflowId": wid, "status": status, "name": wid, "parentSessionId": parent, **extra}
+    router.mirror.apply_summaries(wire.parse_run_list({"runs": [row]}))
+
+
 def make_router(**kwargs) -> KasWorkflowRouter:
     async def factory():
         return FakeRuntime()
@@ -208,6 +226,7 @@ def parallel_state() -> dict:
     return {
         "status": "running",
         "workflowName": "x",
+        "parentSessionId": "acp-parent",
         "root": {
             "nodeId": "w1",
             "type": "parallel",

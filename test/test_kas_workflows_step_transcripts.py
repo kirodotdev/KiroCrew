@@ -7,7 +7,7 @@ import json
 import weakref
 
 import pytest
-from kas_workflow_helpers import FakeRuntime, make_router
+from kas_workflow_helpers import FakeRuntime, make_router, name_chat_session
 
 from kiro_crew.kas_workflows import step_transcripts, wire
 from kiro_crew.kas_workflows.router_base import DashboardHooks, KasWorkflowError, StepNotStarted
@@ -548,17 +548,46 @@ async def test_a_held_permission_request_marks_its_call_waiting():
     await asyncio.gather(*list(step.router._tasks), return_exceptions=True)
 
 
+@pytest.mark.parametrize(
+    "answer",
+    [
+        RuntimeError("Workflow not found"),
+        {"workflowId": WID, "state": {"status": "completed", "parentSessionId": "s-ide"}},
+    ],
+    ids=["kas-does-not-know-it", "another-clients-run"],
+)
 @pytest.mark.asyncio
-async def test_a_run_this_router_does_not_know_is_refused():
-    # Given: a router with a live process and no run.
+async def test_a_run_no_chat_of_this_gateway_parents_is_refused(answer):
+    # Given: a router with a live process, no run mirrored, and KAS's word on the run.
     runtime = FakeRuntime()
+    runtime.answers[wire.METHOD_INSPECT] = answer
     router = make_router()
     router.sink_for(runtime)
 
-    # When / Then: a step transcript of an unknown run is refused, and nothing is sent.
+    # When / Then: its step transcript is refused after one inspect, and nothing is loaded.
     with pytest.raises(KasWorkflowError, match="not known"):
         await router.step_transcript(WID, "investigate")
-    assert runtime.calls == []
+    assert [method for method, _ in runtime.calls] == [wire.METHOD_INSPECT]
+    assert WID not in router.mirror
+
+
+@pytest.mark.asyncio
+async def test_a_chats_run_the_mirror_lost_is_read_with_one_inspect():
+    # Given: a run KAS holds under this gateway's chat, not mirrored (a gateway restart).
+    runtime = FakeRuntime()
+    runtime.answers[wire.METHOD_INSPECT] = {
+        "workflowId": WID,
+        "state": {"status": "completed", "workflowName": "x", "parentSessionId": "acp-parent"},
+    }
+    router = make_router()
+    router.sink_for(runtime)
+    name_chat_session(router)
+
+    # When / Then: the step is looked up with that one inspect and found not started.
+    with pytest.raises(StepNotStarted):
+        await router.step_transcript(WID, "investigate")
+    assert [method for method, _ in runtime.calls] == [wire.METHOD_INSPECT]
+    assert router.slot_of(WID) == "chat-1"
 
 
 @pytest.mark.asyncio
@@ -598,7 +627,7 @@ async def test_a_deleted_run_drops_its_steps_transcripts():
 async def test_a_run_deleted_elsewhere_drops_its_steps_transcripts(monkeypatch, tmp_path):
     # Given: a project's run whose step's transcript is kept, driven by no process here.
     monkeypatch.setattr(
-        "kiro_crew.kas_workflows.project_root._recent_project_dirs", lambda: [str(tmp_path)]
+        "kiro_crew.kas_workflows.project_root.recent_project_dirs", lambda: [str(tmp_path)]
     )
     runtime = FakeRuntime()
     router = make_router()

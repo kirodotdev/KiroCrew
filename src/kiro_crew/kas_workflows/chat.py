@@ -12,10 +12,10 @@ sub-agent, a cron turn, a task-runner step) keeps the surface off, because KAS's
 steering tells the model to hand substantive work to workflows, and a headless
 worker that did so would start runs nobody is watching.
 
-A run such a chat's model starts is parented by the chat's own session, so the
-router adopts it by that parent (:meth:`KasWorkflowRouter.note_chat_session`)
-and it joins the same run list, approvals and reconnect path as a run the
-dashboard launched.
+A run such a chat's model starts is parented by the chat's own session, so it
+belongs to that chat (:meth:`KasWorkflowRouter.slot_of`, through the session the
+chat's turn named, :meth:`KasWorkflowRouter.note_chat_session`) and it joins the
+same run list, approvals and reconnect path as a run the dashboard launched.
 """
 
 from __future__ import annotations

@@ -9,6 +9,7 @@ import pytest
 from kas_workflow_helpers import framed_identity
 
 from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows.chat_sessions import ChatSessions
 from kiro_crew.kas_workflows.router import (
     KasWorkflowError,
     KasWorkflowRouter,
@@ -27,7 +28,7 @@ def _tmp_path_is_a_recent_project(_floor_monkeypatch, tmp_path):
     the path under test instead of switching it off.
     """
     _floor_monkeypatch.setattr(
-        "kiro_crew.kas_workflows.project_root._recent_project_dirs", lambda: [str(tmp_path)]
+        "kiro_crew.kas_workflows.project_root.recent_project_dirs", lambda: [str(tmp_path)]
     )
 
 
@@ -95,6 +96,8 @@ async def _started(tmp_path, router=None):
         "initialState": {"status": "running", "workflowName": "investigate"},
     }
     sink = router.sink_for(chat_rt)
+    # The launch turn names the chat's session before it starts the run.
+    router.note_chat_session("chat-1", _Provider(chat_rt))
     launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://investigate", {"q": "why"})
     row = await router.start_in_session(chat_rt, "acp-parent", launch)
     sink.on_notification(
@@ -213,8 +216,7 @@ async def test_a_run_the_chat_model_started_is_adopted_by_its_process(tmp_path):
 
 @pytest.mark.asyncio
 async def test_a_run_a_noted_chats_model_started_belongs_to_that_chat(tmp_path):
-    ledger = tmp_path / "runs.json"
-    router, _ = _router(ledger_path=ledger)
+    router, _ = _router()
     rt = FakeRuntime()
     sink = router.sink_for(rt)
     router.note_chat_session("chat-7", _Provider(rt, "acp-chat-7"))
@@ -222,14 +224,13 @@ async def test_a_run_a_noted_chats_model_started_belongs_to_that_chat(tmp_path):
         wire.NOTIFY_RUN_START,
         {"workflowId": "w3", "workflowName": "x", "parentSessionId": "acp-chat-7"},
     )
-    await async_wait_until(lambda: router.slot_of("w3") == "chat-7")
+    assert router.slot_of("w3") == "chat-7"
     assert router.run("w3")["slotKey"] == "chat-7"
-    await async_wait_until(lambda: ledger.exists() and '"w3"' in ledger.read_text())
-    # A later frame of the same run does not re-adopt or move it.
-    router.note_chat_session("chat-8", _Provider(rt, "acp-chat-7"))
+    # A later frame naming another chat's session as the parent does not move it.
+    router.note_chat_session("chat-8", _Provider(rt, "acp-chat-8"))
     sink.on_notification(
         wire.NOTIFY_NODE_START,
-        {"workflowId": "w3", "nodeId": "a", "sessionId": "s", "parentSessionId": "acp-chat-7"},
+        {"workflowId": "w3", "nodeId": "a", "sessionId": "s", "parentSessionId": "acp-chat-8"},
     )
     assert router.slot_of("w3") == "chat-7"
 
@@ -755,41 +756,21 @@ async def test_close_kills_only_the_query_process(tmp_path):
     assert chat_rt.alive, "a chat's process belongs to its session"
 
 
-# ── Ledger and reconnect ──
+# ── Reconnect ──
 
 
-async def _ledgered(tmp_path):
-    """A router with an on-disk ledger and one run launched in chat-1."""
-    ledger = tmp_path / "ledger" / "runs.json"
-    router, spawned = _router(ledger_path=ledger)
-    router, chat_rt, sink, _ = await _started(tmp_path, router)
-    return router, chat_rt, sink, ledger
-
-
-@pytest.mark.asyncio
-async def test_ledger_survives_a_gateway_restart(tmp_path):
-    router, _chat_rt, _sink, ledger = await _ledgered(tmp_path)
-    assert ledger.exists()
-    fresh, _ = _router(ledger_path=ledger)
-    await fresh.ensure_ledger()
-    assert fresh.slot_of("w1") == "chat-1"
+async def _launched(tmp_path):
+    """A router with one run launched in chat-1."""
+    router, chat_rt, sink, _ = await _started(tmp_path)
+    return router, chat_rt, sink
 
 
 @pytest.mark.asyncio
-async def test_ledger_marks_a_finished_run_ended(tmp_path):
-    router, _chat_rt, sink, ledger = await _ledgered(tmp_path)
+async def test_a_finished_run_is_never_undriven(tmp_path):
+    router, chat_rt, sink = await _launched(tmp_path)
     sink.on_notification(wire.NOTIFY_RUN_COMPLETE, {"workflowId": "w1", "status": "completed"})
-    await async_wait_until(lambda: '"ended": true' in ledger.read_text())
+    chat_rt.alive = False
     assert router._undriven_live() == []
-
-
-@pytest.mark.asyncio
-async def test_unreadable_ledger_starts_empty(tmp_path):
-    ledger = tmp_path / "runs.json"
-    ledger.write_text("{not json")
-    router, _ = _router(ledger_path=ledger)
-    await router.ensure_ledger()
-    assert router.slot_of("w1") is None
 
 
 def _loaded(status: str, reason: str | None = None) -> dict:
@@ -807,7 +788,7 @@ def _loaded(status: str, reason: str | None = None) -> dict:
 async def test_reattach_resumes_a_run_a_restart_interrupted(tmp_path):
     from kiro_crew.kas_workflows.router import STALE_RUNNING_PAUSE_REASON
 
-    router, chat_rt, _sink, _ = await _ledgered(tmp_path)
+    router, chat_rt, _sink = await _launched(tmp_path)
     chat_rt.alive = False  # the chat's Kiro Agent process died
     assert router._undriven_live("chat-1") == ["w1"]
     new_rt = FakeRuntime()
@@ -822,7 +803,7 @@ async def test_reattach_resumes_a_run_a_restart_interrupted(tmp_path):
 
 @pytest.mark.asyncio
 async def test_reattach_leaves_a_deliberate_pause_paused(tmp_path):
-    router, chat_rt, _sink, _ = await _ledgered(tmp_path)
+    router, chat_rt, _sink = await _launched(tmp_path)
     chat_rt.alive = False
     new_rt = FakeRuntime()
     new_rt.answers[wire.METHOD_LOAD] = _loaded("paused", "Paused by user")
@@ -834,7 +815,7 @@ async def test_reattach_leaves_a_deliberate_pause_paused(tmp_path):
 
 @pytest.mark.asyncio
 async def test_reattach_never_steals_a_run_still_running_elsewhere(tmp_path):
-    router, chat_rt, _sink, _ = await _ledgered(tmp_path)
+    router, chat_rt, _sink = await _launched(tmp_path)
     chat_rt.alive = False
     new_rt = FakeRuntime()
     new_rt.answers[wire.METHOD_LOAD] = _loaded("running")
@@ -846,7 +827,7 @@ async def test_reattach_never_steals_a_run_still_running_elsewhere(tmp_path):
 
 @pytest.mark.asyncio
 async def test_reattach_skips_a_run_its_live_driver_still_holds(tmp_path):
-    router, _chat_rt, _sink, _ = await _ledgered(tmp_path)
+    router, _chat_rt, _sink = await _launched(tmp_path)
     other = FakeRuntime()
     assert await router.reattach("chat-1", other, "acp-parent") == []
     assert other.calls == []
@@ -857,8 +838,7 @@ async def test_due_reconnects_are_rate_limited_and_capped(tmp_path):
     from kiro_crew.kas_workflows import router as router_mod
 
     now = [1000.0]
-    ledger = tmp_path / "runs.json"
-    router, _ = _router(ledger_path=ledger, clock=lambda: now[0])
+    router, _ = _router(clock=lambda: now[0])
     router, chat_rt, _sink, _ = await _started(tmp_path, router)
     chat_rt.alive = False
     assert router.due_reconnects() == ["chat-1"]
@@ -877,7 +857,7 @@ async def test_reconnect_turn_round_trips_and_is_single_use(tmp_path, monkeypatc
     from kiro_crew.kas_workflows import router as router_mod
     from kiro_crew.kas_workflows.router import STALE_RUNNING_PAUSE_REASON
 
-    router, chat_rt, _sink, _ = await _ledgered(tmp_path)
+    router, chat_rt, _sink = await _launched(tmp_path)
     monkeypatch.setattr(router_mod, "_ROUTER", router)
     chat_rt.alive = False
     message = router.prepare_reconnect("chat-1")
@@ -897,7 +877,7 @@ async def test_reconnect_turn_round_trips_and_is_single_use(tmp_path, monkeypatc
 async def test_ordinary_turn_reattaches_in_the_background(tmp_path):
     from kiro_crew.kas_workflows.router import STALE_RUNNING_PAUSE_REASON
 
-    router, chat_rt, _sink, _ = await _ledgered(tmp_path)
+    router, chat_rt, _sink = await _launched(tmp_path)
     chat_rt.alive = False
     new_rt = FakeRuntime()
     new_rt.answers[wire.METHOD_LOAD] = _loaded("paused", STALE_RUNNING_PAUSE_REASON)
@@ -932,6 +912,11 @@ def _observing_router(**kwargs):
     sink = router.sink_for(rt)
     router.note_chat_session("chat-5", _Provider(rt, "acp-chat-5"))
     return router, rt, sink, started
+
+
+def _chat_9() -> ChatSessions:
+    """The session map of a restarted gateway: chat-9's session is ``acp-chat-9``."""
+    return ChatSessions({"chat-9": (("acp-chat-9",), "")})
 
 
 async def _settle() -> None:
@@ -983,10 +968,10 @@ async def test_no_observe_turn_without_a_known_chat_parent_or_a_terminal_status(
 
 
 @pytest.mark.asyncio
-async def test_after_a_restart_the_ledger_names_the_runs_chat_for_its_observe_turn():
-    router, _rt, sink, started = _observing_router()
+async def test_after_a_restart_the_session_map_names_the_runs_chat_for_its_observe_turn():
+    router, _rt, sink, started = _observing_router(chat_sessions=_chat_9)
     router._parent_slot.clear()  # a restarted gateway: no chat turn seen yet
-    router._ledger["w10"] = {"slot": "chat-9", "cwd": "", "createdAt": 1.0, "ended": False}
+    await router._ensure_chat_sessions()
     sink.on_notification(wire.NOTIFY_RUN_COMPLETE, _complete("w10", parent="acp-chat-9"))
     await async_wait_until(lambda: started)
     assert started[0][0] == "chat-9"
@@ -1062,10 +1047,10 @@ async def test_notes_that_wake_no_parent_send_nothing():
 
 
 @pytest.mark.asyncio
-async def test_after_a_restart_a_note_reaches_the_chat_the_ledger_names():
-    router, _rt, sink, started = _observing_router()
+async def test_after_a_restart_a_note_reaches_the_chat_the_session_map_names():
+    router, _rt, sink, started = _observing_router(chat_sessions=_chat_9)
     router._parent_slot.clear()
-    router._ledger["w22"] = {"slot": "chat-9", "cwd": "", "createdAt": 1.0, "ended": False}
+    await router._ensure_chat_sessions()
     sink.on_watched_notification(
         wire.NOTIFY_SESSION_NOTIFY, _note("warning", target="acp-chat-9", wid="w22")
     )
@@ -1243,12 +1228,16 @@ async def test_a_step_session_the_process_lost_is_loaded_then_prompted(tmp_path)
         chat_rt.calls.append((method, params))
         if method == wire.METHOD_SESSION_PROMPT:
             return prompt(params)
+        if method == wire.METHOD_INSPECT:
+            return {"workflowId": "w1", "state": {"workspacePath": str(tmp_path)}}
         return {}
 
     chat_rt.extension_request = flaky
     await router.reply_to_step("w1", "a", None, "go on")
-    assert [m for m, _ in chat_rt.calls[-3:]] == [
+    # The step session loads in the run's project, as its driver's inspect names it.
+    assert [m for m, _ in chat_rt.calls[-4:]] == [
         wire.METHOD_SESSION_PROMPT,
+        wire.METHOD_INSPECT,
         wire.METHOD_SESSION_LOAD,
         wire.METHOD_SESSION_PROMPT,
     ]
@@ -1329,39 +1318,6 @@ async def test_a_second_concurrent_reply_to_one_step_is_refused(tmp_path):
     assert [p["prompt"][0]["text"] for p in prompts] == ["one"]
     # The claim is released: a later reply is judged on the step's state again.
     assert router._replies_in_flight == set()
-
-
-@pytest.mark.asyncio
-async def test_two_ledger_saves_never_land_in_reverse_order(tmp_path, monkeypatch):
-    import threading
-
-    import kiro_crew.atomic_write as atomic_write_mod
-
-    router, _chat_rt, _sink, ledger = await _ledgered(tmp_path)
-    real = atomic_write_mod.atomic_write
-    gate = threading.Event()
-    writes: list[str] = []
-
-    def held_write(path, payload, mode=0o600):
-        writes.append(payload)
-        if len(writes) == 1:
-            gate.wait(10)
-        real(path, payload, mode=mode)
-
-    monkeypatch.setattr(atomic_write_mod, "atomic_write", held_write)
-    first = asyncio.ensure_future(router._save_ledger())
-    await async_wait_until(lambda: len(writes) == 1)
-    router._ledger["w2"] = {**router._ledger["w1"], "createdAt": "2026-10-19T00:00:00Z"}
-    second = asyncio.ensure_future(router._save_ledger())
-    lock = getattr(router, "_ledger_save_lock", None)
-    # Release the first write once the second has either written (no ordering)
-    # or is queued behind it (ordered) -- whichever the code under test does.
-    await async_wait_until(
-        lambda: len(writes) >= 2 or bool(lock is not None and getattr(lock, "_waiters", None))
-    )
-    gate.set()
-    await asyncio.gather(first, second)
-    assert '"w2"' in ledger.read_text(), "the newest ledger state is what is on disk"
 
 
 # ── A step's command is read one way by every reader; an unreadable one asks ──

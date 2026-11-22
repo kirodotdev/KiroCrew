@@ -11,7 +11,7 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
-from kas_workflow_helpers import FakeRuntime, framed_identity, make_router
+from kas_workflow_helpers import FakeRuntime, framed_identity, make_router, name_chat_session
 
 from kiro_crew.kas_workflows import policy, wire
 from kiro_crew.testing.wait import async_wait_until
@@ -53,15 +53,18 @@ _REFUSED = {
 
 async def _router(mode: str = "trust", **kwargs: Any):
     router = make_router(audit=kwargs.pop("audit", lambda **_k: None), **kwargs)
-    await router.ensure_ledger()
-    router._ledger["w0"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0}
+    name_chat_session(router)
     current = [mode]
     router.note_chat_session("chat-1", None, mode=lambda: (current[0], current[0]))
     rt = FakeRuntime()
     sink = router.sink_for(rt)
     sink.on_notification(
         wire.NOTIFY_RUN_START,
-        {"workflowId": "w0", "nodeTree": [{"type": "step", "id": "a", "label": "Do"}]},
+        {
+            "workflowId": "w0",
+            "parentSessionId": "acp-parent",
+            "nodeTree": [{"type": "step", "id": "a", "label": "Do"}],
+        },
     )
     sink.on_notification(
         wire.NOTIFY_NODE_START,

@@ -11,7 +11,7 @@ from __future__ import annotations
 import asyncio
 
 import pytest
-from kas_workflow_helpers import FakeRuntime, make_router
+from kas_workflow_helpers import FakeRuntime, listed_run, make_router, name_chat_session
 from test_acp_observe_turn import _feed, _session, _stop
 
 from kiro_crew.kas_workflows import mirror as mirror_mod
@@ -389,12 +389,15 @@ async def test_kas_naming_a_new_run_by_an_over_long_id_is_refused(tmp_path):
     launch = router.prepare_launch("chat-1", str(tmp_path), "bundled://x", {})
     with pytest.raises(KasWorkflowError, match="too long"):
         await router.start_in_session(rt, "acp-parent", launch)
-    assert router._ledger == {} and router._run_runtime == {}
+    assert len(router.mirror) == 0 and router._run_runtime == {}
 
 
-def test_reconnect_tries_of_chats_the_ledger_no_longer_names_are_dropped():
+def test_reconnect_tries_of_chats_no_held_run_names_are_dropped():
     router = make_router(audit=lambda **_k: None)
     router._reconnect_tries["chat-gone"] = (1, 0.0)
-    router._ledger["w1"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0, "ended": True}
+    router._reconnect_tries["chat-1"] = (1, 0.0)
+    name_chat_session(router)
+    listed_run(router, "w1", "completed")
     router.due_reconnects()
     assert "chat-gone" not in router._reconnect_tries
+    assert "chat-1" in router._reconnect_tries, "its finished run still names it"

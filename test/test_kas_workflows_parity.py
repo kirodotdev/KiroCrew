@@ -22,8 +22,10 @@ from kas_workflow_helpers import (
     FakeRuntime,
     driven,
     failed_state,
+    listed_run,
     loop_state,
     make_router,
+    name_chat_session,
     parallel_state,
     question_request,
     step_node,
@@ -324,21 +326,21 @@ async def test_end_step_sends_update_status_and_raises_kas_refusals():
 
 @pytest.mark.asyncio
 async def test_retry_sends_retry_and_marks_the_run_live_again(tmp_path):
-    router = make_router(ledger_path=tmp_path / "runs.json")
+    router = make_router()
     rt = driven(router, failed_state())
     # driven()'s notification spawns the router's first-sight inspect of the run;
     # let it land now, or under load it lands after the retry and is the last call.
     await asyncio.gather(*router._tasks)
-    await router.ensure_ledger()
-    router._ledger["w1"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0, "ended": True}
     rt.answers[wire.METHOD_RETRY] = {
         "workflowId": "w1",
         "status": "running",
         "retriedNodeIds": ["code"],
     }
+    router._observed_runs["w1"] = None  # its first end was observed
     assert await router.retry("w1") == ["code"]
     assert rt.calls[-1] == (wire.METHOD_RETRY, {"workflowId": "w1"})
-    assert router._ledger["w1"]["ended"] is False
+    assert "w1" not in router._observed_runs, "its next end is observed again"
+    assert router.run_row("w1")["driven"] is True
     with pytest.raises(KasWorkflowError, match="inside a loop"):
         await router.retry("w1", "code", "loop/iter-0/code")
     with pytest.raises(KasWorkflowError, match="failed or stopped step"):
@@ -359,7 +361,6 @@ async def test_retry_and_restart_refuse_a_live_run():
 async def test_restart_invokes_a_finished_run_on_its_chats_process():
     router = make_router()
     router.mirror.apply_load({"workflowId": "w1", "state": failed_state()})
-    router._ledger["w1"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0, "ended": True}
     with pytest.raises(KasWorkflowError, match="not connected"):
         await router.restart("w1")
     chat_rt = FakeRuntime()
@@ -374,8 +375,10 @@ async def test_restart_invokes_a_finished_run_on_its_chats_process():
 async def test_a_chat_on_another_session_does_not_redrive_the_run():
     router = make_router()
     router.mirror.apply_load({"workflowId": "w1", "state": failed_state()})
-    router._ledger["w1"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0, "ended": True}
+    # The run started under the chat's earlier session; the chat is on a newer one.
+    name_chat_session(router, "chat-1", "acp-parent")
     router.note_chat_session("chat-1", ChatProvider(FakeRuntime(), "acp-newer"))
+    assert router.slot_of("w1") == "chat-1"
     with pytest.raises(KasWorkflowError, match="not connected"):
         await router.restart("w1")
     assert router.run_row("w1")["actions"] == ["delete"]
@@ -441,7 +444,6 @@ async def _held_question(router: KasWorkflowRouter, mode: str = "trust"):
     from kiro_crew.testing.wait import async_wait_until
 
     rt = driven(router, parallel_state())
-    router._ledger["w1"] = {"slot": "chat-1", "cwd": "", "createdAt": 1.0, "ended": False}
     router.note_chat_session("chat-1", ChatProvider(rt), mode=lambda: (mode, mode))
     router._step_runtime["sa"] = router._run_runtime["w1"]
     router.sink_for(rt).on_step_request(11, "sa", PERM, question_request())
@@ -570,19 +572,15 @@ def test_a_plan_without_its_tree_keeps_only_the_text():
 @pytest.mark.asyncio
 async def test_an_open_plan_approval_is_asked_again_after_a_restart(tmp_path):
     """A kept plan wait: load the step session (KAS re-asks), never resume the run."""
-    router = make_router(ledger_path=tmp_path / "runs.json")
-    await router.ensure_ledger()
-    router._ledger["w1"] = {
-        "slot": "chat-1",
-        "cwd": str(tmp_path),
-        "createdAt": 1.0,
-        "ended": False,
-    }
+    router = make_router()
+    name_chat_session(router)
+    listed_run(router, "w1", "paused")  # what boot recovery's list folded in
     chat_rt = FakeRuntime()
     router.sink_for(chat_rt)
     state = {
         "status": "paused",
         "workflowName": "workflow-from-prompt",
+        "workspacePath": str(tmp_path),
         "pauseReason": wire.STALE_RUNNING_PAUSE_REASON,
         "attention": [
             {
@@ -681,14 +679,9 @@ def test_resume_is_hidden_only_while_a_plan_card_is_held():
 
 @pytest.mark.asyncio
 async def test_a_stale_run_without_a_kept_plan_still_resumes(tmp_path):
-    router = make_router(ledger_path=tmp_path / "runs.json")
-    await router.ensure_ledger()
-    router._ledger["w1"] = {
-        "slot": "chat-1",
-        "cwd": str(tmp_path),
-        "createdAt": 1.0,
-        "ended": False,
-    }
+    router = make_router()
+    name_chat_session(router)
+    listed_run(router, "w1", "paused")
     chat_rt = FakeRuntime()
     state = {
         "status": "paused",

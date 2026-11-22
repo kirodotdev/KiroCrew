@@ -41,14 +41,15 @@ KAS past the call; it also passes the same name-grant check every Crew
 auto-approve tier runs, and it is written to the security event log. A step
 whose chat is unknown (no turn has named it yet) waits for a person.
 
-Reads that need no parent (the recipe catalog, a project's run history) go to
-any live KAS process, or to a session-less query process spawned for them. A run
-is never ``load``-ed or resumed from a process that does not own it: each KAS
-process keeps its own in-memory run registry, and two processes driving one run
-is the failure this rule exists to prevent. The one exception is boot recovery's
-ownership check (:meth:`KasWorkflowRouter.recover_on_boot`), which asks the query
-process to ``load`` a run it has never held: KAS serves that from disk,
-read-only, registering and claiming nothing.
+Reads that need no parent (the recipe catalog, a project's or a chat's run list,
+boot recovery's lists) go to any live KAS process, or to a session-less query
+process spawned for them. A run is never ``load``-ed or resumed from a process
+that does not own it: each KAS process keeps its own in-memory run registry, and
+two processes driving one run is the failure this rule exists to prevent.
+
+Kiro Crew keeps no record of its runs. A run belongs to the chat whose Kiro Agent
+session is, or was, its parent (:meth:`KasWorkflowRouter.slot_of`), and after a
+restart Kiro Agent's own lists name the runs again (``router_recovery``).
 """
 
 from __future__ import annotations
@@ -62,7 +63,6 @@ import secrets
 import time
 import uuid
 import weakref
-from pathlib import Path
 from typing import Any, Awaitable, Callable, Mapping
 
 from kiro_crew._facade_bindings import own_methods
@@ -73,6 +73,7 @@ from kiro_crew.kas_workflows import router_gate as _r_gate
 from kiro_crew.kas_workflows import router_reads as _r_reads
 from kiro_crew.kas_workflows import router_recovery as _r_recovery
 from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows.chat_sessions import ChatSessions, read_chat_sessions
 from kiro_crew.kas_workflows.mirror import (
     MAX_LIVE_RUNS,
     MAX_RUN_ID_CHARS,
@@ -95,14 +96,16 @@ from kiro_crew.kas_workflows.router_base import (  # noqa: F401
     _VERBS,
     BOOT_RECOVERY_CONCURRENCY,
     BOOT_RECOVERY_MAX_CHATS,
+    BOOT_RECOVERY_MAX_ROOTS,
     BOOT_RECOVERY_SLACK_SECS,
     BOOT_RECOVERY_TURN_SECS,
     CONTROL_METHODS,
     LAUNCH_TTL_SECS,
-    LEDGER_MAX_RUNS,
+    MAX_CHAT_SESSIONS_LISTED,
     MAX_DEFINITION_BYTES,
     MAX_GRANT_SESSIONS,
     MAX_GRANTS_PER_STEP,
+    MAX_INSPECTED_RUNS,
     MAX_OBSERVED_RUNS,
     MAX_PATHS_PER_DEFINITION,
     MAX_PENDING_APPROVALS,
@@ -215,7 +218,7 @@ class KasWorkflowRouter:
         clock: Callable[[], float] = time.time,
         max_pending: int = MAX_PENDING_APPROVALS,
         request_timeout: float = 30.0,
-        ledger_path: Path | None = None,
+        chat_sessions: Callable[[], ChatSessions] | None = None,
         name_grant: Callable[[str], Awaitable[Any]] = _name_grant_refusal,
         read_only: Callable[[str], bool] = _read_only,
         audit: Callable[..., None] = _audit_auto_approval,
@@ -250,17 +253,12 @@ class KasWorkflowRouter:
         self._query_lock = asyncio.Lock()
         #: Which process drives each run (in memory: a process is not durable).
         self._run_runtime: dict[str, "weakref.ReferenceType[Any]"] = {}
-        #: Which chat parents each run the dashboard launched, ON DISK, so a
-        #: gateway restart still knows where to reconnect it:
-        #: ``{workflowId: {"slot", "cwd", "createdAt", "ended", "workspace"}}``.
-        self._ledger_path = ledger_path
-        self._ledger: dict[str, dict[str, Any]] = {}
-        self._ledger_loaded = ledger_path is None
-        self._ledger_lock = asyncio.Lock()
-        #: Serializes ledger WRITES: each save snapshots the ledger inside it, so
-        #: two saves can never land on disk in reverse order (an older snapshot
-        #: overwriting a newer adopt / end).
-        self._ledger_save_lock = asyncio.Lock()
+        #: The session map's chats and their sessions (``chat_sessions``), read
+        #: once by *chat_sessions*; None reads nothing (no chat outside the turns).
+        self._read_chat_sessions = chat_sessions
+        self._chat_sessions = ChatSessions()
+        self._chat_sessions_read = chat_sessions is None
+        self._chat_sessions_lock = asyncio.Lock()
         #: Step sessions with a person's reply on its way to KAS right now.
         self._replies_in_flight: set[str] = set()
         self._reconnects: dict[str, tuple[str, float]] = {}
@@ -272,8 +270,6 @@ class KasWorkflowRouter:
         self._parent_slot: dict[str, str] = {}
         #: Each chat's approval-mode reader, from its turns (note_chat_session).
         self._slot_mode: dict[str, ModeReader] = {}
-        #: Each chat's workspace, from its turns, stamped on the runs it starts.
-        self._slot_workspace: dict[str, str] = {}
         #: The chat mode each held approval was last decided under (recheck_pending).
         self._decided_under: dict[str, str | None] = {}
         #: Runs whose step tree was read with ``inspect`` (or is being read).
@@ -330,17 +326,15 @@ class KasWorkflowRouter:
     def _prune_routes(self) -> None:
         """Drop the routes of runs and step sessions the mirror does not hold.
 
-        A run this router launched and has not seen end keeps its route, since
-        KAS may not have reported it yet. Past that, the oldest routes go first.
+        A dropped run's next notification routes it again, from the process that
+        sends it. Past that, the oldest routes go first.
         shortcut: oldest-first can drop a live step's route when a single run
         holds more step sessions than :data:`MAX_ROUTED_STEPS`; its next ask is
         then refused as unclaimed, never answered for the person. Raise the bound
         if that shows up in practice.
         """
-        launched = {w for w, e in self._ledger.items() if not e.get("ended")}
         for workflow_id in [w for w in self._run_runtime if w not in self.mirror]:
-            if workflow_id not in launched:
-                self._run_runtime.pop(workflow_id, None)
+            self._run_runtime.pop(workflow_id, None)
         held_steps = self.mirror.step_session_ids()
         for session_id in [s for s in self._step_runtime if s not in held_steps]:
             self._step_runtime.pop(session_id, None)
@@ -360,7 +354,6 @@ class KasWorkflowRouter:
             self.recipes_revision += 1
             return
         workflow_id = wire.as_str(params.get("workflowId"))
-        parent_before = self.mirror.parent_of(workflow_id) if workflow_id else None
         held_before = len(self.mirror)
         fresh_step = _r_gate._fresh_step_session(self, method, params)
         if self.mirror.apply_notification(method, params) is not None:
@@ -372,16 +365,12 @@ class KasWorkflowRouter:
         # cap) or evicted is not routed either, so the routes stay as bounded as
         # the mirror (:meth:`_route_run`).
         if workflow_id and workflow_id in self.mirror:
-            # The process a run's notifications arrive on is the one driving it;
-            # this also adopts a run a chat's model started on its own. A run's
-            # parent is fixed once known (gap 29), so a conflicting
-            # ``parentSessionId`` never adopts it into another chat.
+            # The process a run's notifications arrive on is the one driving it.
+            # A run a chat's model started on its own needs nothing more: its
+            # chat is its parent session's (slot_of), and the mirror fixes a
+            # run's parent once known (gap 29), so a conflicting
+            # ``parentSessionId`` never moves it into another chat.
             self._route_run(workflow_id, runtime)
-            if workflow_id not in self._ledger:
-                parent = parent_before or wire.as_str(params.get("parentSessionId"))
-                slot_key = self._parent_slot.get(parent or "")
-                if slot_key is not None:
-                    self._spawn(self._adopt(workflow_id, slot_key))
         if method == wire.NOTIFY_NODE_START:
             step = wire.as_str(params.get("sessionId"))
             if step and self.mirror.run_for_step_session(step) is not None:
@@ -393,8 +382,6 @@ class KasWorkflowRouter:
         if workflow_id and method == wire.NOTIFY_RUN_COMPLETE:
             self._mark_outcome(workflow_id, params)
             self._schedule_observe(workflow_id, params)
-        if workflow_id and self.mirror.status(workflow_id) in wire.TERMINAL_RUN_STATUSES:
-            self._note_ended(workflow_id)
         if (
             workflow_id
             and workflow_id in self.mirror
@@ -430,15 +417,8 @@ class KasWorkflowRouter:
         finally:
             self._inspecting.discard(workflow_id)
             self._inspected.add(workflow_id)
-            while len(self._inspected) > LEDGER_MAX_RUNS:
+            while len(self._inspected) > MAX_INSPECTED_RUNS:
                 self._inspected.pop()
-
-    def _note_ended(self, workflow_id: str) -> None:
-        entry = self._ledger.get(workflow_id)
-        if entry is None or entry.get("ended"):
-            return
-        entry["ended"] = True
-        self._spawn(self._save_ledger())
 
     def _spawn(self, coro: Any) -> None:
         task = asyncio.ensure_future(coro)
@@ -463,9 +443,8 @@ class KasWorkflowRouter:
             raise KasWorkflowError(f"This Kiro Agent version does not support {verb}.")
 
     def _slot_for_run(self, workflow_id: str, parent: str | None = None) -> str | None:
-        """The chat a run belongs to: by its parent session, else by the ledger."""
-        parent = parent or self.mirror.parent_of(workflow_id)
-        return (self._parent_slot.get(parent) if parent else None) or self.slot_of(workflow_id)
+        """The chat a run belongs to: *parent*'s chat, else its mirrored parent's."""
+        return self._chat_of_session(parent or "") or self.slot_of(workflow_id)
 
     def _write_marker(self, slot_key: str | None, event: Mapping[str, Any]) -> bool:
         writer = self._hooks.append_marker
@@ -1153,51 +1132,42 @@ class KasWorkflowRouter:
         if not await self._send(question.claim, result):
             raise KasWorkflowError("The step's Kiro Agent session is gone; nothing was answered.")
 
-    # ── Ledger, reconnecting and boot recovery: ``kiro_crew.kas_workflows.router_recovery`` ──
+    # ── A run's chat, reconnecting and boot recovery: ``kiro_crew.kas_workflows.router_recovery`` ──
     # ``reattach`` stays here: the lines it returns are redacted where they are built.
-    ensure_ledger = _r_recovery.ensure_ledger
-    _save_ledger = _r_recovery._save_ledger
+    _ensure_chat_sessions = _r_recovery._ensure_chat_sessions
+    _chat_of_session = _r_recovery._chat_of_session
+    _chat_session_ids = _r_recovery._chat_session_ids
     _undriven_live = _r_recovery._undriven_live
     prepare_reconnect = _r_recovery.prepare_reconnect
     _take_reconnect = _r_recovery._take_reconnect
-    _step_cwd = _r_recovery._step_cwd
     _reask_plans = _r_recovery._reask_plans
     schedule_reattach = _r_recovery.schedule_reattach
     due_reconnects = _r_recovery.due_reconnects
     slots_driven_by = _r_recovery.slots_driven_by
     reset_reconnect_tries = _r_recovery.reset_reconnect_tries
-    _owner_verdict = _r_recovery._owner_verdict
+    _boot_candidates = _r_recovery._boot_candidates
     recover_on_boot = _r_recovery.recover_on_boot
 
     def slot_of(self, workflow_id: str) -> str | None:
-        entry = self._ledger.get(workflow_id)
-        return entry["slot"] if entry else None
+        """The chat *workflow_id* belongs to: the one whose session is, or was, its parent."""
+        parent = self.mirror.parent_of(workflow_id)
+        return self._chat_of_session(parent) if parent else None
 
     # ── Chat-started runs ──
 
     def note_chat_session(
-        self,
-        slot_key: str,
-        provider: Any,
-        mode: ModeReader | None = None,
-        *,
-        workspace: str | None = None,
+        self, slot_key: str, provider: Any, mode: ModeReader | None = None
     ) -> None:
         """Remember which chat *provider*'s KAS session belongs to, and its mode.
 
         Called on every chat turn, before the prompt goes out, so the
         notifications of a run that turn's model starts already find their chat.
-        *mode* reads the chat's approval mode at the moment a step asks, so a
-        mode change in the picker reaches the next step without another turn.
-        *workspace* is stamped on the ledger entry of a run this chat starts, so
-        boot recovery never reattaches it to a chat of another workspace.
-        Cheap and synchronous: dict writes, or nothing off Kiro Agent.
+        A session the chat held before stays the chat's, so a run started under
+        it still finds its chat. *mode* reads the chat's approval mode at the
+        moment a step asks, so a mode change in the picker reaches the next step
+        without another turn. Cheap and synchronous: dict writes, or nothing off
+        Kiro Agent.
         """
-        if workspace is not None:
-            self._slot_workspace.pop(slot_key, None)
-            self._slot_workspace[slot_key] = workspace
-            while len(self._slot_workspace) > MAX_PARENT_SESSIONS:
-                self._slot_workspace.pop(next(iter(self._slot_workspace)))
         if mode is not None:
             self._slot_mode.pop(slot_key, None)
             self._slot_mode[slot_key] = mode
@@ -1217,21 +1187,6 @@ class KasWorkflowRouter:
         self._parent_slot[session_id] = slot_key
         while len(self._parent_slot) > MAX_PARENT_SESSIONS:
             self._parent_slot.pop(next(iter(self._parent_slot)))
-
-    async def _adopt(self, workflow_id: str, slot_key: str) -> None:
-        """Record a run a chat's model started as that chat's, like a launched one."""
-        await self.ensure_ledger()
-        if workflow_id in self._ledger:
-            return
-        self._ledger[workflow_id] = {
-            "slot": slot_key,
-            "cwd": "",
-            "createdAt": self._clock(),
-            "ended": self.mirror.status(workflow_id) in wire.TERMINAL_RUN_STATUSES,
-            "workspace": self._slot_workspace.get(slot_key, ""),
-        }
-        self.revision += 1
-        await self._save_ledger()
 
     # ── Launching ──
 
@@ -1334,17 +1289,10 @@ class KasWorkflowRouter:
         if len(workflow_id) > MAX_RUN_ID_CHARS:
             raise KasWorkflowError("Kiro Agent named the run by an id too long to keep.")
         self._route_run(workflow_id, weakref.ref(runtime))
-        await self.ensure_ledger()
-        self._ledger[workflow_id] = {
-            "slot": launch.slot_key,
-            "cwd": launch.cwd,
-            "createdAt": self._clock(),
-            "ended": False,
-            "workspace": self._slot_workspace.get(launch.slot_key, ""),
-        }
-        await self._save_ledger()
         state = wire.as_mapping(created.get("initialState"))
         if state is not None:
+            # The parent names the run's chat (slot_of): the session it started under.
+            state = {"parentSessionId": session_id, **state}
             self.mirror.apply_load({"workflowId": workflow_id, "state": state})
         await self._call(runtime, wire.METHOD_INVOKE, {"workflowId": workflow_id})
         self.revision += 1
@@ -1448,10 +1396,9 @@ class KasWorkflowRouter:
             return
         parent = self.mirror.parent_of(workflow_id)
         if parent is None:
-            # A run not mirrored yet (a restart): the note's target is the
-            # parent only if it is a chat this router knows the run under.
-            ledger_slot = self.slot_of(workflow_id)
-            if ledger_slot is None or self._parent_slot.get(target) not in (None, ledger_slot):
+            # A run not mirrored yet (a restart): the note's target is taken as
+            # its parent only when it is, or was, one of this gateway's chats.
+            if self._chat_of_session(target) is None:
                 return
             parent = target
         if parent != target:
@@ -1470,20 +1417,17 @@ class KasWorkflowRouter:
     ) -> bool:
         """Queue one observe turn on *workflow_id*'s chat for *parent*'s woken turn.
 
-        Only for a run whose parent session is a chat this router has seen a
-        turn on (:meth:`note_chat_session`), or one the ledger names. Returns
-        whether a turn was queued. Never blocks.
+        Only for a run whose parent session is, or was, a chat's: one this router
+        has seen a turn on (:meth:`note_chat_session`), or, after a gateway
+        restart, one the session map names. Returns whether a turn was queued.
+        Never blocks. The observe turn itself re-checks that the chat's claimed
+        session IS the one KAS woke, so a parent that is not the chat's current
+        session shows a notice, not a read.
         """
         starter = self._turn_starter
         if starter is None or not parent or len(parent) > asks.MAX_ID_CHARS:
             return False
-        slot_key = self._parent_slot.get(parent)
-        if slot_key is None:
-            # After a gateway restart the in-memory map is empty until the chat
-            # has a turn, but the ledger (on disk) still names the run's chat.
-            # The observe turn itself re-checks that the chat's claimed session
-            # IS the one KAS woke, so a wrong guess shows a notice, not a read.
-            slot_key = self.slot_of(workflow_id)
+        slot_key = self._chat_of_session(parent)
         if slot_key is None:
             return False
         row = self.mirror.row(workflow_id) or {}
@@ -1523,7 +1467,6 @@ class KasWorkflowRouter:
         and left paused; a run still running belongs to a live process
         elsewhere and is left for a later try. Returns one line per run.
         """
-        await self.ensure_ledger()
         lines: list[str] = []
         ref = weakref.ref(runtime)
         for wid in self._undriven_live(slot_key):
@@ -1544,7 +1487,6 @@ class KasWorkflowRouter:
             name = self.mirror.row(wid) or {}
             label = f"**{_redact(str(name.get('name') or wid))}**"
             if status in wire.TERMINAL_RUN_STATUSES:
-                self._note_ended(wid)
                 lines.append(f"{label} had already finished ({status}).")
             elif status == wire.STATUS_PAUSED and (plan_steps := _kept_plan_waits(state)):
                 # KAS keeps a top-level step's open plan approval across an agent
@@ -1554,7 +1496,10 @@ class KasWorkflowRouter:
                 # step session is loaded here (its request then reaches this
                 # router) and the run is left paused; Allow resumes it in KAS.
                 self._route_run(wid, ref)
-                reasked = await self._reask_plans(runtime, wid, plan_steps)
+                cwd = wire.as_str(state.get("workspacePath")) or str(
+                    getattr(runtime, "_work_dir", "") or ""
+                )
+                reasked = await self._reask_plans(runtime, wid, plan_steps, cwd)
                 lines.append(
                     f"{label} is waiting for its plan approval again."
                     if reasked
@@ -1576,7 +1521,10 @@ class KasWorkflowRouter:
                     f"{label} is still held by another Kiro Agent process; "
                     "it will be retried shortly."
                 )
-        if any(_alive(self._run_runtime.get(w)) is runtime for w in self._ledger):
+        if any(
+            _alive(ref) is runtime and self.slot_of(w) == slot_key
+            for w, ref in self._run_runtime.items()
+        ):
             self._reconnect_tries.pop(slot_key, None)
         self.revision += 1
         return lines
@@ -1591,6 +1539,7 @@ class KasWorkflowRouter:
     recipes = _r_reads.recipes
     runs = _r_reads.runs
     _forget_deleted = _r_reads._forget_deleted
+    _run_project = _r_reads._run_project
     step_transcript = _r_reads.step_transcript
     chat_runs = _r_reads.chat_runs
     run = _r_reads.run
@@ -1927,11 +1876,7 @@ def get_router() -> KasWorkflowRouter:
     """The gateway's one router, created on first use."""
     global _ROUTER
     if _ROUTER is None:
-        from kiro_crew.config.paths import config_dir
-
-        _ROUTER = KasWorkflowRouter(
-            _spawn_query_runtime, ledger_path=config_dir() / "kas_workflows" / "runs.json"
-        )
+        _ROUTER = KasWorkflowRouter(_spawn_query_runtime, chat_sessions=read_chat_sessions)
         _ROUTER.set_turn_starter(_TURN_STARTER)
         _ROUTER.set_dashboard_hooks(_HOOKS)
     return _ROUTER

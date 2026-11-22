@@ -17,7 +17,8 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.router_base import (
-    LEDGER_MAX_RUNS,
+    MAX_CHAT_SESSIONS_LISTED,
+    MAX_INSPECTED_RUNS,
     KasWorkflowError,
     StepNotStarted,
     _alive,
@@ -131,12 +132,9 @@ async def runs(self: KasWorkflowRouter, cwd: str) -> list[dict[str, Any]]:
     )
     if changed or forgotten:
         self.revision += 1
-    await self.ensure_ledger()
+    await self._ensure_chat_sessions()
     for wid in forgotten:
         self._forget_deleted(wid)
-    for summary in summaries:
-        if summary.status in wire.TERMINAL_RUN_STATUSES:
-            self._note_ended(summary.workflow_id)
     ids = {s.workflow_id for s in summaries}
     return [row for row in self.rows() if row.get("workflowId") in ids]
 
@@ -155,8 +153,22 @@ def _forget_deleted(self: KasWorkflowRouter, workflow_id: str) -> None:
         question = self._questions.pop(key)
         self._drop_claim(question.claim)
         self._retire(key)
-    # Kept in the ledger (it names the chat), but never chased by a reconnect.
-    self._note_ended(workflow_id)
+
+
+async def _run_project(self: KasWorkflowRouter, workflow_id: str, runtime: Any) -> str:
+    """The directory a step session of *workflow_id* is loaded in on *runtime*.
+
+    The run's own project as *runtime*'s ``inspect`` reports it
+    (``state.workspacePath``), else the process's directory; ``""`` when neither
+    is known.
+    """
+    cwd = str(getattr(runtime, "_work_dir", "") or "")
+    try:
+        answer = await self._call(runtime, wire.METHOD_INSPECT, {"workflowId": workflow_id})
+    except KasWorkflowError:
+        return cwd
+    state = wire.as_mapping(answer.get("state")) or {}
+    return wire.as_str(state.get("workspacePath")) or cwd
 
 
 async def step_transcript(
@@ -168,10 +180,11 @@ async def step_transcript(
     instance of a node a loop runs more than once; without it the latest
     instance of *node_id* is read.
 
-    Only a step of a run this router knows (mirrored, or in the ledger) is
-    served, and its session id comes from KAS's own run state, never from the
-    caller. A run whose step sessions are not mirrored yet (after a gateway
-    restart) is read once with ``inspect`` first. The conversation is the
+    Only a step of a run the mirror holds, or of one whose parent session is, or
+    was, one of this gateway's chats (asked of KAS with ``inspect``), is served,
+    and its session id comes from KAS's own run state, never from the caller. A
+    run whose step sessions are not mirrored yet (after a gateway restart) is
+    read once with ``inspect`` first. The conversation is the
     router's own copy of the step's ``session/update`` frames
     (:mod:`kiro_crew.kas_workflows.step_transcripts`); a step whose start this
     gateway did not see is replayed once first (:func:`_replay_step`). Raises
@@ -179,9 +192,9 @@ async def step_transcript(
     """
     from kiro_crew.kas_workflows.step_transcripts import render
 
-    await self.ensure_ledger()
-    if self.mirror.status(workflow_id) is None and workflow_id not in self._ledger:
-        raise KasWorkflowError("That workflow run is not known here.")
+    inspected = self.mirror.status(workflow_id) is None
+    if inspected:
+        await _fold_own_run(self, workflow_id)
 
     def lookup() -> str | None:
         # A path names one instance (a loop body's iteration); a bare id
@@ -191,8 +204,8 @@ async def step_transcript(
         return self.mirror.step_session(workflow_id, node_id)
 
     session_id = lookup()
-    reader = await self._reader() if session_id is None else None
-    if session_id is None and self._serves(reader, wire.METHOD_INSPECT):
+    reader = await self._reader() if session_id is None and not inspected else None
+    if session_id is None and not inspected and self._serves(reader, wire.METHOD_INSPECT):
         try:
             response = await self._call(reader, wire.METHOD_INSPECT, {"workflowId": workflow_id})
         except KasWorkflowError:
@@ -206,6 +219,29 @@ async def step_transcript(
         await _replay_step(self, workflow_id, node_id, session_id)
     snapshot = self._step_transcripts.snapshot(session_id)
     return await asyncio.to_thread(render, snapshot, workflow_id, node_id, session_id)
+
+
+async def _fold_own_run(self: KasWorkflowRouter, workflow_id: str) -> None:
+    """Fold in a run the mirror does not hold, when one of this gateway's chats parents it.
+
+    KAS's ``inspect`` reads a run from any project and names its parent. Raises
+    :class:`KasWorkflowError` for a run KAS cannot read and for one whose parent
+    no chat of this gateway ever held, which is then not folded in.
+    """
+    await self._ensure_chat_sessions()
+    unknown = KasWorkflowError("That workflow run is not known here.")
+    reader = await self._reader()
+    if not self._serves(reader, wire.METHOD_INSPECT):
+        raise unknown
+    try:
+        response = await self._call(reader, wire.METHOD_INSPECT, {"workflowId": workflow_id})
+    except KasWorkflowError:
+        raise unknown from None
+    state = wire.as_mapping(response.get("state")) or {}
+    if self._chat_of_session(wire.as_str(state.get("parentSessionId")) or "") is None:
+        raise unknown
+    if self.mirror.apply_load(response) is not None:
+        self.revision += 1
 
 
 async def _replay_runtime(self: KasWorkflowRouter, workflow_id: str) -> Any:
@@ -259,13 +295,7 @@ async def _replay_step(
         runtime = await _replay_runtime(self, workflow_id)
         if runtime is None:
             return
-        cwd = str(getattr(runtime, "_work_dir", "") or "")
-        try:
-            answer = await self._call(runtime, wire.METHOD_INSPECT, {"workflowId": workflow_id})
-            state = wire.as_mapping(answer.get("state")) or {}
-            cwd = wire.as_str(state.get("workspacePath")) or cwd
-        except KasWorkflowError:
-            pass
+        cwd = await self._run_project(workflow_id, runtime)
         if not cwd:
             return
         self._route_step(session_id, weakref.ref(runtime))
@@ -303,26 +333,52 @@ async def _replay_step(
 async def chat_runs(
     self: KasWorkflowRouter, slot_key: str, *, limit: int = 20
 ) -> list[dict[str, Any]]:
-    """Every run *slot_key*'s chat parents, reloaded read-only when not mirrored.
+    """The newest *limit* runs *slot_key*'s chat parents, as KAS lists them.
 
     The mirror is memory: after a gateway restart it holds only runs that
-    have spoken since. The ledger survives the restart, so a chat's own
-    runs are read back from it with ``inspect`` (KAS's read-only snapshot,
-    which falls back to disk for a run no process holds) -- the newest
-    *limit* of them, once each. Never ``load``: that takes a run over.
+    have spoken since. So KAS is asked, with ``_kiro/workflow/list`` scoped by
+    session: once for the chat's current session and once for each earlier one
+    (at most :data:`MAX_CHAT_SESSIONS_LISTED` in all), since a run keeps the
+    session it started under as its parent. Each answer names every run of that
+    session's projects; only those whose parent is one of the chat's sessions
+    are kept. A run whose step tree is not mirrored is then read once with
+    ``inspect``. Never ``load``: that takes a run over.
     """
-    await self.ensure_ledger()
-    mine = sorted(
-        (w for w, e in self._ledger.items() if e["slot"] == slot_key),
-        key=lambda w: self._ledger[w]["createdAt"],
-        reverse=True,
-    )[:limit]
+    await self._ensure_chat_sessions()
+    sessions = self._chat_session_ids(slot_key)[:MAX_CHAT_SESSIONS_LISTED]
+    if not sessions:
+        return []
+    reader = await self._reader()
+    answers = await asyncio.gather(
+        *(self._call(reader, wire.METHOD_LIST, {"sessionId": sid}) for sid in sessions),
+        return_exceptions=True,
+    )
+    listed: dict[str, wire.RunSummary] = {}
+    for answer in answers:
+        if isinstance(answer, BaseException):
+            if not isinstance(answer, Exception):
+                raise answer
+            # A session KAS cannot find lists nothing; the others still do.
+            logger.debug("a chat session's runs could not be listed", exc_info=answer)
+            continue
+        for summary in wire.parse_run_list(answer):
+            if summary.parent_session_id in sessions:
+                listed.setdefault(summary.workflow_id, summary)
+    if self.mirror.apply_summaries(listed.values()):
+        self.revision += 1
+    # The chat's runs the mirror already holds count too, so a list that failed
+    # loses none of what this gateway has seen.
+    created = {
+        wid: str((self.mirror.row(wid) or {}).get("createdAt") or "")
+        for wid in self.mirror
+        if wid in listed or self.slot_of(wid) == slot_key
+    }
+    mine = sorted(created, key=lambda w: created[w], reverse=True)[:limit]
     missing = [w for w in mine if w not in self._inspected and not self.mirror.has_plan(w)]
-    reader = await self._reader() if missing else None
     if missing and self._serves(reader, wire.METHOD_INSPECT):
         for workflow_id in missing:
             self._inspected.add(workflow_id)
-            while len(self._inspected) > LEDGER_MAX_RUNS:
+            while len(self._inspected) > MAX_INSPECTED_RUNS:
                 self._inspected.pop()
             try:
                 response = await self._call(
@@ -333,8 +389,6 @@ async def chat_runs(
                 continue
             if self.mirror.apply_load(response) is not None:
                 self.revision += 1
-            if self.mirror.status(workflow_id) in wire.TERMINAL_RUN_STATUSES:
-                self._note_ended(workflow_id)
     return [row for row in (self._row(w) for w in mine) if row is not None]
 
 

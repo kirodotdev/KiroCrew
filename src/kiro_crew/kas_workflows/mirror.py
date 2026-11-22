@@ -21,7 +21,7 @@ import logging
 import time
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-from typing import Any, Callable, Iterable, Mapping
+from typing import Any, Callable, Iterable, Iterator, Mapping
 
 from kiro_crew.kas_workflows import wire
 
@@ -239,6 +239,10 @@ class RunMirror:
 
     def __len__(self) -> int:
         return len(self._runs)
+
+    def __iter__(self) -> Iterator[str]:
+        """The held runs' ids, as they are now: a later fold does not change the walk."""
+        return iter(list(self._runs))
 
     def status(self, workflow_id: str) -> str | None:
         run = self._runs.get(workflow_id)
