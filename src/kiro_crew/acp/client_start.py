@@ -84,6 +84,7 @@ from kiro_crew.acp.stderr_tail import safe_stderr_tail
 from kiro_crew.acp.transport_errors import (
     AcpAuthRequired,
     AcpError,
+    AcpModelUnavailable,
     AcpHeldProjectConfig,
     AcpProcessDied,
     AcpTimeoutError,
@@ -1508,6 +1509,13 @@ async def ensure_ready(self: AcpClient) -> None:
             except AcpNodeMissing:
                 # No node.exe for an npm harness's script: a respawn finds the same answer.
                 # Before the generic handler, which would retry it once.
+                await self._cleanup_failed_live_spawn()
+                self._reset_state()
+                raise
+            except AcpModelUnavailable:
+                # A strict model refusal survives a respawn; preserve it for the
+                # caller instead of spending another process and session on it.
+                _startup_outcome = "model_unavailable"
                 await self._cleanup_failed_live_spawn()
                 self._reset_state()
                 raise
