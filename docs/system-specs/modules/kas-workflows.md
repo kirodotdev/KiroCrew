@@ -253,7 +253,9 @@ snapshot) goes to any live Kiro Agent process with a sink, or to a session-less 
 process spawned for it (`kas_workflows_driver.spawn_query_runtime`). A run is never
 `load`-ed or resumed on a process that does not drive it, because each KAS process
 keeps its own run registry and two processes driving one run is the failure this
-rule prevents. Boot recovery's ownership check below is the one exception.
+rule prevents. Boot recovery's ownership check below is the one exception. A
+finished run's step session may be loaded on any process for its transcript (below);
+that `session/load` takes over no run.
 
 - `runs(cwd)` lists one project with `_kiro/workflow/list`; a run an earlier list of
   that project returned and this one omits was deleted elsewhere and is dropped here,
@@ -295,12 +297,18 @@ from the caller. A step whose transcript is not complete is replayed once first:
 strict `session/load` (`_meta.kiro.requireExisting`, so no session is created) with
 no MCP servers on the process that drives the run, in the run's project as that
 process's `inspect` reports it (`state.workspacePath`), else the process's
-directory. The step is routed to that process first, so the replayed frames reach
-its transcript, and concurrent readers share one load. With no live process driving
-the run, with `agent.kas_workflows` off (`chat.chat_workflows_enabled`), or when the
-load is refused, the transcript is served as held, marked `truncated`, and the next
-read tries again. The switch matters because KAS answers a load by asking the step's
-open permission requests again, which the router would then decide under the chat's
+directory. A finished run has no such process after a restart or once its chat's
+process is gone, so its step is replayed on any live process, the query process
+included (`_replay_runtime`), as any process may delete it; KAS takes no lease for
+a step session it loads, and a finished run's steps have no open request. An
+unfinished run is replayed only on its driver, because a load elsewhere could ask
+its steps' open requests on a process that does not drive the run. The step is
+routed to the process first, so the replayed frames reach its transcript, and
+concurrent readers share one load. With no process to load on, with
+`agent.kas_workflows` off (`chat.chat_workflows_enabled`), or when the load is
+refused, the transcript is served as held, marked `truncated`, and the next read
+tries again. The switch matters because KAS answers a load by asking the step's open
+permission requests again, which the router would then decide under the chat's
 approval mode. `transcript.read_step_transcript`, the earlier reader of KAS's
 session files, has no caller.
 

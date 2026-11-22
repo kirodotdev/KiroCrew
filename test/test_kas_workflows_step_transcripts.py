@@ -312,18 +312,18 @@ class _Step:
         return [p for m, p in self.runtime.calls if m == wire.METHOD_SESSION_LOAD]
 
 
-def _known_from_a_restart(step: _Step, session: str = SID) -> None:
+def _known_from_a_restart(step: _Step, session: str = SID, *, status: str = "running") -> None:
     """The mirror knows the step's session, as a reattach after a restart leaves it."""
     step.router.mirror.apply_load(
         {
             "workflowId": WID,
             "state": {
-                "status": "running",
+                "status": status,
                 "root": {
                     "id": "root",
                     "type": "sequence",
-                    "status": "running",
-                    "children": [{"id": "investigate", "type": "step", "status": "running"}],
+                    "status": status,
+                    "children": [{"id": "investigate", "type": "step", "status": status}],
                 },
             },
             "stepSessions": [
@@ -343,6 +343,23 @@ def _replays(step: _Step, frames: list[dict], *, workspace: str = "/work/run-pro
         return {}
 
     step.runtime.answers[wire.METHOD_SESSION_LOAD] = load
+
+
+def _other_process(step: _Step, frames: list[dict]) -> FakeRuntime:
+    """A second live Kiro Agent process of the gateway, which replays *frames* on a load."""
+    other = FakeRuntime()
+    sink = step.router.sink_for(other)
+    other.answers[wire.METHOD_INSPECT] = {"state": {"workspacePath": "/work/run-project"}}
+
+    def load(params):
+        for update in frames:
+            sink.on_watched_notification(
+                "session/update", {"sessionId": params["sessionId"], "update": update}
+            )
+        return {}
+
+    other.answers[wire.METHOD_SESSION_LOAD] = load
+    return other
 
 
 @pytest.mark.asyncio
@@ -415,6 +432,39 @@ async def test_with_no_process_driving_the_run_what_is_held_is_served_truncated(
     out = await step.router.step_transcript(WID, "investigate")
     assert out["entries"] == [] and out["truncated"] is True
     assert step.loads() == []
+
+
+@pytest.mark.asyncio
+async def test_a_finished_runs_step_is_replayed_on_another_process_when_none_drives_it():
+    # Given: a completed run known after a restart, whose chat's process is gone.
+    step = _Step()
+    _known_from_a_restart(step, status="completed")
+    step.runtime.alive = False
+    other = _other_process(step, [_user("go"), _say("done")])
+
+    # When: its step chat is read.
+    out = await step.router.step_transcript(WID, "investigate")
+
+    # Then: the other process replays the step and the whole chat is served.
+    assert [e["text"] for e in out["entries"]] == ["go", "done"] and out["truncated"] is False
+    assert [p["sessionId"] for m, p in other.calls if m == wire.METHOD_SESSION_LOAD] == [SID]
+    assert step.loads() == []
+
+
+@pytest.mark.asyncio
+async def test_an_unfinished_run_with_no_process_is_not_replayed_on_another():
+    # Given: a running run known after a restart, its process gone, another process up.
+    step = _Step()
+    _known_from_a_restart(step)
+    step.runtime.alive = False
+    other = _other_process(step, [_user("go")])
+
+    # When: its step chat is read.
+    out = await step.router.step_transcript(WID, "investigate")
+
+    # Then: no process loads the step, and what is held is served truncated.
+    assert out["entries"] == [] and out["truncated"] is True
+    assert [m for m, _ in other.calls if m == wire.METHOD_SESSION_LOAD] == []
 
 
 @pytest.mark.asyncio

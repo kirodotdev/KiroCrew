@@ -207,21 +207,40 @@ async def step_transcript(
     return await asyncio.to_thread(render, snapshot, workflow_id, node_id, session_id)
 
 
+async def _replay_runtime(self: KasWorkflowRouter, workflow_id: str) -> Any:
+    """The process a step of *workflow_id* is replayed on, or None.
+
+    The process that drives the run. A finished run has none after a gateway
+    restart or once its chat's process is gone; nothing drives it to race and
+    none of its steps' requests is open, so any process may replay it, as any
+    process may delete it. An unfinished run is never loaded elsewhere: the
+    load could ask its steps' open requests on a process that does not drive
+    the run, and an answer there would move the run on that process.
+    """
+    runtime = _alive(self._run_runtime.get(workflow_id))
+    if runtime is not None or self.mirror.status(workflow_id) not in wire.TERMINAL_RUN_STATUSES:
+        return runtime
+    try:
+        return await self._reader()
+    except KasWorkflowError:
+        return None
+
+
 async def _replay_step(
     self: KasWorkflowRouter, workflow_id: str, node_id: str, session_id: str
 ) -> None:
-    """Have the process that drives *workflow_id* replay one step's history, once.
+    """Have a Kiro Agent process replay one step's history, once.
 
-    ``session/load`` on that process makes Kiro Agent send the step's history as
-    ``session/update`` frames, which the step's transcript takes as they arrive
-    (``router_gate._observe_step_update``); the step is routed to that process
-    first so they reach it. A load already in flight for the step is awaited,
-    not repeated. The load is strict (``requireExisting``), so it never creates
-    a session, and runs in the run's own project as KAS's ``inspect`` reports it
-    (``state.workspacePath``), else the process's directory. With no live process
-    driving the run, with ``agent.kas_workflows`` off, or when the load is
-    refused, the transcript keeps what it holds and reads as truncated; the next
-    request tries again.
+    ``session/load`` on the process :func:`_replay_runtime` names makes Kiro
+    Agent send the step's history as ``session/update`` frames, which the step's
+    transcript takes as they arrive (``router_gate._observe_step_update``); the
+    step is routed to that process first so they reach it. A load already in
+    flight for the step is awaited, not repeated. The load is strict
+    (``requireExisting``), so it never creates a session, and runs in the run's
+    own project as KAS's ``inspect`` reports it (``state.workspacePath``), else
+    the process's directory. With no process to load on, with
+    ``agent.kas_workflows`` off, or when the load is refused, the transcript
+    keeps what it holds and reads as truncated; the next request tries again.
     """
     from kiro_crew.kas_workflows import chat as kas_chat
 
@@ -230,14 +249,14 @@ async def _replay_step(
     if running is not None:
         await asyncio.shield(running)
         return
-    runtime = _alive(self._run_runtime.get(workflow_id))
-    if runtime is None:
-        return
 
     async def _go() -> None:
         # A load replays the step's open permission requests, which the router
         # then decides under the chat's mode; with the switch off the route reads.
         if not await asyncio.to_thread(kas_chat.chat_workflows_enabled):
+            return
+        runtime = await _replay_runtime(self, workflow_id)
+        if runtime is None:
             return
         cwd = str(getattr(runtime, "_work_dir", "") or "")
         try:
