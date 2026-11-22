@@ -590,7 +590,7 @@ async def test_a_deleted_run_drops_its_steps_transcripts():
     # When: the run is deleted.
     await step.router.control(WID, "delete")
 
-    # Then: the step's transcript is no longer held.
+    # Then: the router holds no transcript for the step.
     assert step.router._step_transcripts.snapshot(SID) is None
 
 
@@ -608,8 +608,8 @@ async def test_a_run_deleted_elsewhere_drops_its_steps_transcripts(monkeypatch, 
     await router.runs(str(tmp_path))
     router._step_transcripts.open(SID, STEP, complete=True)
 
-    # When: a later list of the project no longer returns the run.
+    # When: a later list of the project omits the run.
     await router.runs(str(tmp_path))
 
-    # Then: the step's transcript is no longer held.
+    # Then: the router holds no transcript for the step.
     assert router._step_transcripts.snapshot(SID) is None
