@@ -52,7 +52,6 @@ fail-closed answer to a step request nobody claimed.
 | `src/kiro_crew/kas_workflows/asks.py` | Step questions in both of KAS's shapes, and the plan view of a plan approval. |
 | `src/kiro_crew/kas_workflows/policy.py` | The deny-rule screen and the tool gate on a step's request. |
 | `src/kiro_crew/kas_workflows/step_transcripts.py` | Each step session's conversation, kept in memory from the frames its process sends. |
-| `src/kiro_crew/kas_workflows/transcript.py` | A step's conversation, read from KAS's session files; no caller. |
 | `src/kiro_crew/kas_workflows/project_root.py` | Which project directories a request may name. |
 | `src/kiro_crew/kas_workflows/step_identity.py` | Re-exports the step identity caches from `src/kiro_crew/agent_sdk/kas_step_identity.py`. |
 | `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply. |
@@ -312,8 +311,8 @@ concurrent readers share one load. With no process to load on, with
 refused, the transcript is served as held, marked `truncated`, and the next read
 tries again. The switch matters because KAS answers a load by asking the step's open
 permission requests again, which the router would then decide under the chat's
-approval mode. `transcript.read_step_transcript`, the earlier reader of KAS's
-session files, has no caller.
+approval mode. No code of this module reads KAS's session files: a step's
+conversation reaches Kiro Crew only as frames from a Kiro Agent process.
 
 ## The run ledger
 
@@ -383,13 +382,13 @@ cannot be read refuses the edit too. The refusal lists each live run's id and na
 
 ## Redaction
 
-`src/kiro_crew/security_posture_sinks_gateway.py` registers four sinks:
+`src/kiro_crew/security_posture_sinks_gateway.py` registers three sinks:
 `kas_workflows/router.py` (run and step names, step notes, held approval titles,
 commands and plan text, the launch and reconnect replies), `kas_workflows/asks.py`
-(question text, answer labels, plan task text), `kas_workflows/step_transcripts.py`
-(a step's conversation, redacted as it is rendered) and `kas_workflows/transcript.py`
-(the uncalled session file reader). Each redacts where the text is built or read,
-before any chat row, bell note, security log row or card sees it.
+(question text, answer labels, plan task text) and
+`kas_workflows/step_transcripts.py` (a step's conversation, redacted as it is
+rendered). Each redacts where the text is built or served, before any chat row,
+bell note, security log row or card sees it.
 
 ## Limits
 
@@ -406,7 +405,6 @@ before any chat row, bell note, security log row or card sees it.
 | Recipe definition read | 512 KiB | `MAX_DEFINITION_BYTES` |
 | Step transcripts | 64 step sessions, the least recently changed dropped first | `step_transcripts.MAX_SESSIONS` |
 | One step transcript | 400 entries and 1,000,000 kept characters, the oldest dropped first; a field kept to twice its shown cap | `step_transcripts.MAX_ENTRIES`, `MAX_SESSION_CHARS`, `MAX_TEXT_CHARS`, `MAX_TOOL_INPUT_CHARS`, `MAX_TOOL_OUTPUT_CHARS` |
-| Step transcript file read (uncalled) | newest 8 MiB, 400 entries | `transcript.MAX_READ_BYTES`, `transcript.MAX_ENTRIES` |
 | Request timeout to KAS | 30 s | `KasWorkflowRouter` `request_timeout` |
 
 ## Tests and capture

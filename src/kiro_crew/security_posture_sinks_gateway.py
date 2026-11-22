@@ -671,12 +671,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "transcript is rendered.",
     ),
     (
-        "Kiro Workflows step transcripts",
-        "kas_workflows/transcript.py",
-        "Text of a workflow step's own session, read off Kiro Agent's session files "
-        "and served by the step transcript route. Redacted as each record is read.",
-    ),
-    (
         "Chat pin previews",
         "dashboard/chat_pins.py",
         "Message previews submitted to POST /api/chat/pins are persisted to "

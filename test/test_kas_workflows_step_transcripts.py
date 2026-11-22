@@ -30,15 +30,6 @@ def _switch_on(_floor_monkeypatch):
     _floor_monkeypatch.setattr("kiro_crew.kas_workflows.chat.chat_workflows_enabled", lambda: True)
 
 
-@pytest.fixture(autouse=True)
-def _no_session_file_is_read(_floor_monkeypatch):
-    def refuse(*_a, **_k):
-        raise AssertionError("a step transcript was read from Kiro Agent's session files")
-
-    _floor_monkeypatch.setattr("kiro_crew.kas_workflows.transcript.read_step_transcript", refuse)
-    _floor_monkeypatch.setattr("kiro_crew.kas_workflows.transcript.locate", refuse)
-
-
 def _user(text: str, message_id: str = "m1") -> dict:
     return {
         "sessionUpdate": "user_message_chunk",

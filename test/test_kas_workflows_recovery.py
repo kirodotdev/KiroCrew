@@ -249,3 +249,37 @@ def test_a_step_session_loads_in_its_runs_project(tmp_path):
     router._ledger["w1"] = _entry("chat-1", 1.0)
     assert router._step_cwd("w1", runtime) == "/w"
     assert router._step_cwd("unknown", runtime) == "/process"
+
+
+# ── A chat's runs after a gateway restart ──
+
+
+@pytest.mark.asyncio
+async def test_a_chats_runs_come_back_from_the_ledger_read_only(tmp_path):
+    wid = "wf_4d59ddebfbc27732"
+    (tmp_path / "runs.json").write_text(
+        json.dumps(
+            {
+                "version": 1,
+                "runs": {
+                    wid: {"slot": "chat-6", "cwd": "", "createdAt": 2.0, "ended": True},
+                    "wf_1111111111111111": {"slot": "chat-7", "cwd": "", "createdAt": 1.0},
+                },
+            }
+        )
+    )
+    reader = FakeRuntime()
+    reader.answers[wire.METHOD_INSPECT] = {
+        "workflowId": wid,
+        "state": {"status": "completed", "workflowName": "investigate"},
+        "nodePlan": [{"id": "investigate", "type": "step", "label": "Investigate"}],
+    }
+    router = _router(tmp_path, reader)
+    rows = await router.chat_runs("chat-6")
+    assert [r["workflowId"] for r in rows] == [wid]
+    assert rows[0]["slotKey"] == "chat-6" and rows[0]["status"] == "completed"
+    assert [m for m, _ in reader.calls] == [wire.METHOD_INSPECT], "inspect only; never load"
+    # Read once: a second open of the panel costs no call.
+    await router.chat_runs("chat-6")
+    assert [m for m, _ in reader.calls] == [wire.METHOD_INSPECT]
+    assert await router.chat_runs("chat-unknown") == []
