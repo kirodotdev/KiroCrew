@@ -195,8 +195,10 @@ class StepTranscripts:
         tool["status"] = "waiting_approval"
         return held.key
 
-    def forget(self, session_id: str) -> None:
-        self._sessions.pop(session_id, None)
+    def forget_run(self, workflow_id: str) -> None:
+        """Drop the transcript of every step of *workflow_id*, a run that was deleted."""
+        for session_id in [s for s, held in self._sessions.items() if held.key[0] == workflow_id]:
+            del self._sessions[session_id]
 
     def snapshot(self, session_id: str) -> dict[str, Any] | None:
         """A copy of *session_id*'s transcript as kept, for :func:`render`; None when none."""

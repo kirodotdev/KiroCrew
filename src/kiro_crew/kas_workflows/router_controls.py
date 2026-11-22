@@ -55,6 +55,7 @@ async def control(
     if action == "delete":
         self.mirror.forget(workflow_id)
         self._run_runtime.pop(workflow_id, None)
+        self._step_transcripts.forget_run(workflow_id)
         if self._ledger.pop(workflow_id, None) is not None:
             await self._save_ledger()
         for key in [k for k, a in self._pending.items() if a.workflow_id == workflow_id]:

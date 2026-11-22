@@ -145,6 +145,7 @@ def _forget_deleted(self: KasWorkflowRouter, workflow_id: str) -> None:
     """A run deleted outside this gateway: drop what is held for it here."""
     self._run_runtime.pop(workflow_id, None)
     self._inspected.discard(workflow_id)
+    self._step_transcripts.forget_run(workflow_id)
     for key in [k for k, a in self._pending.items() if a.workflow_id == workflow_id]:
         approval = self._pending.pop(key)
         self._drop_claim(approval.claim)

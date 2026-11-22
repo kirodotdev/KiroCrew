@@ -288,7 +288,10 @@ after a restart, one the bound dropped) opens as partial. Text is kept as Kiro A
 sent it and is neutralized, redacted and capped only when served (`render`, off the
 loop), so a secret split across streamed chunks is redacted as one. Each change
 calls `DashboardHooks.transcript_changed(workflow_id, node_id)`, which must return at
-once.
+once. A run deleted through the delete control, or found deleted elsewhere by a
+later list of its project (`_forget_deleted`), drops its steps' transcripts
+(`StepTranscripts.forget_run`); a finished run keeps them, so its step chats read
+with no load, until the session bound drops them.
 
 `step_transcript(workflow_id, node_id, path)` serves that copy for a step of a run
 the mirror or the ledger knows. The step's session id comes from KAS's run state (an

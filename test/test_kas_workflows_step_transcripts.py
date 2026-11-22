@@ -222,6 +222,21 @@ def test_sessions_are_capped_least_recently_changed_dropped(monkeypatch):
     assert kept.snapshot("s2") is None
 
 
+def test_forgetting_a_run_drops_only_its_steps_transcripts():
+    # Given: two steps of one run and one step of another, each with a transcript.
+    kept = StepTranscripts()
+    kept.open("s1", (WID, "a"), complete=True)
+    kept.open("s2", (WID, "b"), complete=True)
+    kept.open("s3", ("wf_other", "a"), complete=True)
+
+    # When: the first run is forgotten.
+    kept.forget_run(WID)
+
+    # Then: its two transcripts are gone and the other run's is kept.
+    assert kept.snapshot("s1") is None and kept.snapshot("s2") is None
+    assert kept.snapshot("s3") is not None
+
+
 def test_one_field_keeps_at_most_twice_its_shown_cap():
     kept = StepTranscripts()
     kept.open(SID, STEP, complete=True)
@@ -506,12 +521,13 @@ async def test_without_a_reported_project_the_replay_runs_in_the_process_directo
 
 
 @pytest.mark.asyncio
-async def test_an_earlier_loop_iteration_is_replayed_by_its_path():
+async def test_an_earlier_loop_iteration_is_replayed_by_its_path(monkeypatch):
+    monkeypatch.setattr(step_transcripts, "MAX_SESSIONS", 1)
     step = _Step()
     first, later = SID, "sess_00000000-0000-4000-8000-000000000001"
     step.start(first, nodePath=[WID, "loop", "iter-0", "investigate"])
+    # The later iteration's transcript takes the one place: the first one's is dropped.
     step.start(later, nodePath=[WID, "loop", "iter-1", "investigate"])
-    step.router._step_transcripts.forget(first)  # dropped by the session bound meanwhile
     _replays(step, [_user("first pass")])
 
     out = await step.router.step_transcript(WID, "investigate", "loop/iter-0/investigate")
@@ -571,3 +587,38 @@ async def test_an_unstarted_step_is_refused_after_a_read_only_lookup():
     methods = [method for method, _ in runtime.calls]
     assert wire.METHOD_INSPECT in methods
     assert wire.METHOD_LOAD not in methods and wire.METHOD_SESSION_LOAD not in methods
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_run_drops_its_steps_transcripts():
+    # Given: a run whose step's transcript is kept.
+    step = _Step()
+    step.start()
+    step.frame(_user("go"))
+
+    # When: the run is deleted.
+    await step.router.control(WID, "delete")
+
+    # Then: the step's transcript is no longer held.
+    assert step.router._step_transcripts.snapshot(SID) is None
+
+
+@pytest.mark.asyncio
+async def test_a_run_deleted_elsewhere_drops_its_steps_transcripts(monkeypatch, tmp_path):
+    # Given: a project's run whose step's transcript is kept, driven by no process here.
+    monkeypatch.setattr(
+        "kiro_crew.kas_workflows.project_root._recent_project_dirs", lambda: [str(tmp_path)]
+    )
+    runtime = FakeRuntime()
+    router = make_router()
+    router.sink_for(runtime)
+    lists = [{"runs": [{"workflowId": WID, "status": "completed"}]}, {"runs": []}]
+    runtime.answers[wire.METHOD_LIST] = lambda _p: lists.pop(0)
+    await router.runs(str(tmp_path))
+    router._step_transcripts.open(SID, STEP, complete=True)
+
+    # When: a later list of the project no longer returns the run.
+    await router.runs(str(tmp_path))
+
+    # Then: the step's transcript is no longer held.
+    assert router._step_transcripts.snapshot(SID) is None
