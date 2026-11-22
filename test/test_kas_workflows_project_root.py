@@ -68,7 +68,7 @@ def test_handler_refuses_relative_and_non_string_values(roots):
 
 def test_handler_accepts_a_recent_project_outside_home(roots, _floor_monkeypatch):
     _, outside = roots
-    _floor_monkeypatch.setattr(project_root, "_recent_project_dirs", lambda: [str(outside)])
+    _floor_monkeypatch.setattr(project_root, "recent_project_dirs", lambda: [str(outside)])
     assert kas_handlers._project_dir(str(outside)) == os.path.realpath(outside)
 
 

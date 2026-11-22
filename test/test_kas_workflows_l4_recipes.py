@@ -34,7 +34,7 @@ def _tmp_path_is_a_recent_project(_floor_monkeypatch, tmp_path):
     the path under test instead of switching it off.
     """
     _floor_monkeypatch.setattr(
-        "kiro_crew.kas_workflows.project_root._recent_project_dirs", lambda: [str(tmp_path)]
+        "kiro_crew.kas_workflows.project_root.recent_project_dirs", lambda: [str(tmp_path)]
     )
 
 

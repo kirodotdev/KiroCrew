@@ -168,9 +168,10 @@ async def recover_runs_on_boot(
 
     Waits out KAS's owner-abandonment window first, so the previous gateway's
     runs read stale to KAS. Then re-reads the gate (the operator may have
-    changed it meanwhile) and hands the router this gateway's chats: one
-    reconnect turn per chat, awaited, so the router's concurrency bound holds.
-    Never calls ``resumeAll`` (see :meth:`KasWorkflowRouter.recover_on_boot`).
+    changed it meanwhile) and hands the router the open chats' project folders
+    to list first, and this gateway's chats: one reconnect turn per chat,
+    awaited, so the router's concurrency bound holds. Never calls ``resumeAll``
+    (see :meth:`KasWorkflowRouter.recover_on_boot`).
     """
     from kiro_crew.config import KiroCrewConfig
     from kiro_crew.kas_workflows import router as router_mod
@@ -183,9 +184,8 @@ async def recover_runs_on_boot(
         return []
     router = router_mod.get_router()
 
-    def chat_workspace(slot_key: str) -> str | None:
-        slot = state.get_slot(slot_key) if state is not None else None
-        return None if slot is None else str(getattr(slot, "workspace", "") or "")
+    def chat_exists(slot_key: str) -> bool:
+        return state is not None and state.get_slot(slot_key) is not None
 
     async def reconnect(slot_key: str) -> bool:
         slot = state.get_slot(slot_key) if state is not None else None
@@ -206,7 +206,15 @@ async def recover_runs_on_boot(
                 logger.debug("boot reconnect turn for %s did not settle", slot_key)
         return True
 
-    return await router.recover_on_boot(chat_workspace, reconnect)
+    return await router.recover_on_boot(chat_exists, reconnect, folders=_open_chat_folders(state))
+
+
+def _open_chat_folders(state: Any) -> list[str]:
+    """The project folder of each open chat that has one, for boot recovery to list."""
+    slots = getattr(state, "_slots", None)
+    if not isinstance(slots, dict):
+        return []
+    return [str(slot.project) for slot in list(slots.values()) if getattr(slot, "project", "")]
 
 
 #: The one boot-recovery task this process started (cancelled at shutdown).
@@ -277,7 +285,6 @@ async def _auto_reconnect(request: web.Request, router: Any) -> None:
     A busy chat is skipped: its own turn re-attaches it.
     """
     try:
-        await router.ensure_ledger()
         state = request.app.get("state")
         for slot_key in router.due_reconnects():
             slot = state.get_slot(slot_key) if state is not None else None
@@ -739,7 +746,10 @@ async def api_kas_slot_runs(request: web.Request) -> web.Response:
 async def api_kas_step_transcript(request: web.Request) -> web.Response:
     """GET /api/workflows/kas/runs/{workflow_id}/steps/{node_id}/transcript — a step's chat.
 
-    ``?path=`` (the node's runtime path) picks one iteration of a loop's step.
+    Serves the router's kept copy of the step's conversation
+    (:meth:`KasWorkflowRouter.step_transcript`, folded from the frames the step's
+    Kiro Agent process sends); no session file is read. ``?path=`` (the node's
+    runtime path) picks one iteration of a loop's step.
     """
     refusal = await _refusal(request, "workflow.kas.step_transcript")
     if refusal is not None:
@@ -844,7 +854,6 @@ async def api_kas_slot_reconnect(request: web.Request) -> web.Response:
     from kiro_crew.kas_workflows.router import get_router
 
     router = get_router()
-    await router.ensure_ledger()
     slot_key = request.match_info["slot"]
     router.reset_reconnect_tries(slot_key)
     if not _send_reconnect(request.app.get("state"), router, slot_key):

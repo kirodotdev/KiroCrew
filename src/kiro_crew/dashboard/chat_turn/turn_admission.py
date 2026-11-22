@@ -1504,7 +1504,6 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             slot.key,
             client,
             _kas_step_mode_reader(state, slot),
-            workspace=str(getattr(slot, "workspace", "") or ""),
         )
     except Exception:  # noqa: BLE001 -- never costs the turn
         logger.debug("KAS workflow chat not noted", exc_info=True)
