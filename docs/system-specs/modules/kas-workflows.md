@@ -1,0 +1,365 @@
+# Kiro Workflows on Kiro Agent (`kas_workflows`)
+
+Kiro Crew drives the workflow engine Kiro Agent (KAS) brings, over KAS's
+`_kiro/workflow/*` extension methods. KAS owns recipes, runs and their history.
+Kiro Crew keeps an in-memory mirror of the run rows, holds every step question and
+plan approval for a person, answers a step's tool approvals under the approval mode
+of the chat that owns its run, and remembers which chat launched each run so the
+run can be reconnected after a restart. The code is `src/kiro_crew/kas_workflows/`
+plus the seams in the ACP layer named below. Kiro Crew's own engine, which runs
+`ctx` scripts on every harness, is a different subsystem:
+[workflows.md](workflows.md).
+
+## The gate
+
+- `engine.engine_for(backend)` answers `ENGINE_KAS` when the backend's capabilities
+  carry `native_workflows` (the backends in `ACP_BACKENDS_NATIVE_WORKFLOWS`, which
+  is Kiro Agent only), else `ENGINE_CREW`. Every branch between the two engines
+  reads it, never a backend id.
+- `engine.kas_workflows_enabled(config)` is the single gate for every Kiro
+  Workflows surface: the backend brings the engine and the operator turned on
+  `agent.kas_workflows` (default off). An unreadable config reads as off.
+- `chat.chat_workflows_enabled()` is that gate plus `chat.dashboard_wired()`: the
+  dashboard has installed the router's turn starter (`router.install_turn_starter`).
+  Without the turn starter nothing could answer a run's steps or read its end, so
+  the switch turns nothing on.
+
+The router's dashboard entry points (`router.launch_from_turn`,
+`router.observe_from_turn`, `KasWorkflowRouter.recover_on_boot`,
+`router.install_turn_starter` and `router.install_dashboard_hooks`) and the chat
+helpers `chat.rewind_refusal`, `chat.has_kas_workflows` and `chat.AUTHOR_REDIRECT`
+are the dashboard's to call, and nothing in the gateway calls them yet. So no
+session starts with the workflow surface on and no step request is claimed. What
+runs is the runtime sink, which folds run notifications into the mirror instead of
+fanning them out to every session on the process, and the reader loop's
+fail-closed answer to a step request nobody claimed.
+
+## Modules
+
+| Module | What it owns |
+|---|---|
+| `src/kiro_crew/kas_workflows/wire.py` | The one place a `_kiro/workflow/*` method, notification or payload field is spelled or parsed; the run-row control rules (`run_controls`). |
+| `src/kiro_crew/kas_workflows/mirror.py` | `RunMirror`, the pure reducer that folds list rows, `load`/`inspect` answers and notifications into bounded run rows. |
+| `src/kiro_crew/kas_workflows/engine.py` | The gate above. |
+| `src/kiro_crew/kas_workflows/chat.py` | Which sessions get KAS's model-facing surface, the workflow tool allowlist, the rewind guard. |
+| `src/kiro_crew/kas_workflows/router.py` | `KasWorkflowRouter`, the one gateway-wide router, its sinks, step admission, held approvals and questions, launch and observe turns, `reattach`, the redaction sites. |
+| `src/kiro_crew/kas_workflows/router_base.py` | The router's types, limits and pure helpers (`PendingLaunch`, `PendingApproval`, `DashboardHooks`, `session_binding`). |
+| `src/kiro_crew/kas_workflows/router_gate.py` | The judgement on a step's request: one identity event, the chat turn's checks, the mode-change sweep `recheck_pending`. |
+| `src/kiro_crew/kas_workflows/router_answers.py` | Exactly one answer per step request, and no allow after the step's Stop. |
+| `src/kiro_crew/kas_workflows/router_reads.py` | Reads: run rows, recipes, a project's runs, a chat's runs, a step transcript. |
+| `src/kiro_crew/kas_workflows/router_controls.py` | Run and step controls on the process that drives the run. |
+| `src/kiro_crew/kas_workflows/router_recovery.py` | The run ledger, reconnects and boot recovery. |
+| `src/kiro_crew/kas_workflows/asks.py` | Step questions in both of KAS's shapes, and the plan view of a plan approval. |
+| `src/kiro_crew/kas_workflows/policy.py` | The deny-rule screen and the tool gate on a step's request. |
+| `src/kiro_crew/kas_workflows/transcript.py` | A step's conversation, read from KAS's session files. |
+| `src/kiro_crew/kas_workflows/project_root.py` | Which project directories a request may name. |
+| `src/kiro_crew/kas_workflows/step_identity.py` | Re-exports the step identity caches from `src/kiro_crew/agent_sdk/kas_step_identity.py`. |
+| `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply. |
+| `src/kiro_crew/acp/workflow_sink.py` | The seam a runtime hands the frames its session demux cannot place through. |
+| `src/kiro_crew/messaging/workflow_markers.py` | The human line a linked channel thread shows for a workflow marker row or event row. |
+
+## Wire and mirror
+
+`wire.py` parses every payload the same way: a payload missing a required field
+(an id, a name, a known status) parses to `None` and is dropped, an unknown or
+malformed optional field is dropped and the rest kept, and unknown extra fields are
+ignored. So an additive KAS change cannot break Kiro Crew, and a row Kiro Crew
+cannot identify is never shown. `run_controls` gives each row one primary action
+(open to resolve, then pause, then resume), Stop in its own slot, "Pausing" while a
+pause is pending, and nothing on a terminal run.
+
+The mirror is memory only; KAS is the only durable store of runs. Each input moves
+only what it carries, so inputs may arrive in any order. Its bounds: 500 live runs
+(`MAX_LIVE_RUNS`, a new live run past it is not recorded), 200 terminal runs
+(`MAX_TERMINAL_RUNS`, oldest dropped first), 2,000 node instances per run, 64
+remembered project scopes, 1,000 characters per kept string, 20,000 values per
+payload. What a cap cuts is counted on `RunMirror.dropped`.
+
+## The runtime seam
+
+Every runtime whose backend is in `ACP_BACKENDS_NATIVE_WORKFLOWS` gets a sink at
+construction (`workflow_sink.sink_for`), bound to the router; a runtime on any other
+backend has none and its reader loop is unchanged. The reader loop
+(`src/kiro_crew/acp/runtime_reader_loop.py`) offers the sink three kinds of frame:
+
+- Run notifications (`wire.NOTIFICATION_METHODS`) are claimed: they go to the router
+  and never to the session demux, because they name a run, not a session.
+- `session/update` and `_kiro/session/notify` are watched: the router sees them and
+  the demux still routes them. A step session's `session/update` frames feed its
+  tool identity caches; a step's note to its run's parent becomes a notice row and
+  may start an observe turn.
+- `session/request_permission` and `_kiro/userInput` on a step session (one KAS
+  opened itself, registered nowhere) are claimed only when the router knows the
+  step's process, the step's run, and a mode reader for the run's chat
+  (`KasWorkflowRouter.note_chat_session`). A claimed request is the router's to
+  answer exactly once; a replay of one it still owes (a `session/load`) is skipped.
+  An unclaimed request gets the reader loop's fail-closed answer. A question whose
+  handler raised is answered "no person could answer", because KAS reads a
+  `cancelled` question as yes.
+
+Every sink method is synchronous and returns at once, since it runs on the one
+stdout demux of every session on that process.
+
+## Which sessions get the surface
+
+KAS gives a session `run_workflow`, `inspect_workflow`, `update_workflow`, the
+`/workflow-*` commands, the `wf-*` step agents and its orchestrator steering only
+when `session/new` or `session/load` carries
+`_meta.kiro.settings.workflows.enabled: true` (`chat.workflow_settings`). Kiro Crew
+sends it for a dashboard chat only (`chat.wants_workflows`, a `dashboard` session
+key), only on a runtime with a sink, and only while `chat_workflows_enabled()`
+holds. Sub-agents, cron turns and task-runner steps never get it: KAS's steering
+tells the model to hand work to workflows, and a headless worker would start runs
+nobody watches.
+
+- The active agent's `tools` allowlist filters KAS's own tools too, so the copy of
+  the agent sent with that session gains `chat.WORKFLOW_CHAT_TOOLS`
+  (`run_workflow`, `inspect_workflow`, `update_workflow`,
+  `save_workflow_definition`, `validate_workflow`; a `"*"` list is left alone).
+  KAS's `send_message` is left out, because Kiro Crew's own
+  `@kirocrew-core/send_message` means a dashboard notification.
+- A switched-off `session/new` carries no workflow key. A switched-off
+  `session/load` carries `enabled: false` only for a session Kiro Crew last started
+  or loaded with the surface on (`chat.was_workflow_session`), since KAS falls back
+  to the value it saved at creation when the load states none. That record is in
+  memory (1,024 session-id digests), so after a gateway restart a switched-off load
+  carries no key and KAS uses the value it saved when it created the session.
+- On every other harness the session request is the one it would be without
+  workflows (harness-parity H13, [harness-parity.md](harness-parity.md)).
+
+## The router
+
+`router.get_router()` creates the one router on first use, which is when the first
+Kiro Agent runtime is constructed. It holds the mirror and, in memory, which process
+drives each run and each step session, which chat each parent ACP session belongs
+to, each chat's approval-mode reader, workspace and session binding (all three from
+`note_chat_session`), the held approvals and questions, and two counters every
+surface reads as its change key: `revision` (moved on every change a surface would
+render) and `recipes_revision` (moved on `recipes_changed`).
+
+Every run has a visible parent, the chat it belongs to:
+
+- **Launch.** The dashboard registers a pending launch (`prepare_launch`, single
+  use, 600 s, at most 32 pending) and sends the chat a marker message,
+  `Start workflow ... (launch <token>)` with a 32-hex token. The turn that message
+  starts claims the chat's session, and `launch_from_turn` sends
+  `_kiro/workflow/new` and `invoke` on the chat's own process with the chat's ACP
+  session as `parentSessionId`. No model prompt is sent for the launch.
+- **Adoption.** A run the chat's model starts with `run_workflow` is adopted into
+  that chat by its `parentSessionId`, once a turn of the chat has named that
+  session. A run's parent is fixed once known.
+- **Observe.** When a run ends, KAS wakes its parent with a model turn no client
+  prompted. On a terminal `run_complete`, or a step's `info`, `warning` or `error`
+  note to its parent (`wire.WAKING_NOTE_SEVERITIES`), the router sends the chat an
+  observe marker (`[Workflow ... <status>] ... (observe <token>)`, once per run end,
+  at most 32 pending). Its turn sends nothing and reads the engine's turn through
+  the chat-turn pipeline (`AcpSessionHandle.observe_turn`,
+  `AcpSessionProvider.stream_observe`), so the reply shows and its approvals follow
+  the chat's mode. The observed turn ends on the engine's own `turn_end` after its
+  `turn_start`, or with a synthetic `end_turn` when neither a `turn_start` nor a
+  permission request arrives within 20 s. `observe_from_turn` refuses a token that
+  is spent, foreign or expired, and a chat whose claimed session is not the one KAS
+  woke.
+- **Rows in the chat.** Each run end and each step note to the parent writes one
+  `notice` row in the chat (`DashboardHooks.append_marker`), and each held ask
+  posts one critical bell note (`DashboardHooks.notify`) that is marked read once
+  the ask is gone. A linked channel thread echoes the three marker messages and the
+  notice rows as plain English lines (`workflow_markers.mirror_line`,
+  `workflow_markers.event_line`), never with the token or the working directory.
+
+### A step's request
+
+The router answers a claimed step request in this order:
+
+1. A request id over 256 characters is refused at once.
+2. A `_kiro/userInput` question is held for a person; with no run owning the step
+   it is answered with the no-answer reply.
+3. A request on a step no mirrored run owns is rejected.
+4. A command the request names (`policy.resolve_step_command`) is screened by
+   `policy.deny_reason`: the effective deny set (Settings > Security opt-outs
+   honoured, governance pins re-added), the sensitive-path check and the
+   exfiltration audit, as the cron `command` field is screened. A match is
+   rejected and never shown as a card.
+5. A request with no option is rejected. A question on KAS's legacy permission
+   bridge is held.
+6. `router_gate` builds one identity event the way a chat turn builds it for the
+   same engine: the step's `tool_call` frames, seen before its request, are parsed
+   by the chat path's own parser into `StepToolCalls` caches, and the request is
+   built into an event by the chat path's own builder. A request with no trusted
+   identity is refused. The event then meets the chat turn's checks: the title and
+   tool-input screen (`llm_helpers_parts.tool_approval.tool_input_screen`, which
+   `policy.step_input_denial` shares with the chat path), the tool gate
+   (`HookManager.on_tool_call`), the PreToolUse hooks and a moved Bot's held rules
+   (`policy.step_gate`). A refusal is rejected; a held rule keeps the request for a
+   person. A plan handoff (`_meta.kiro.toolId` `update_workflow`, no command) that
+   passes these checks is held for a person whatever the chat's mode.
+7. A person's earlier "Always" in this step session (`_step_grant_key`, at most 64
+   per step and 512 step sessions) allows it once.
+8. The chat's approval mode decides the rest: Trust (or a process-wide override)
+   allows, Trust reads allows only a read-only shell command that runs no git, and
+   Normal holds. An unknown chat or an unreadable mode holds. An auto-approval
+   selects the request's allow-once option only, passes the name-grant check every
+   auto-approve tier runs, and is written to the security event log first; a write
+   that fails holds the request instead.
+9. A held request waits on a card, at most 64 at once; past that it is rejected. A
+   command the router cannot read is held too, and no mode answers it.
+
+A person's allow meets every admission check again before it is sent, so a rule
+added while the step waited still refuses it. "Always" on a tool is sent to KAS as
+allow-once and recorded as the step grant above, so no rule persists in KAS that
+would skip Kiro Crew's screen. On a plan the option the person chose is sent to KAS
+unchanged and with no `_meta.kiro.consent` scope, so KAS saves an "Always allow"
+as a session rule on the step session, which ends with the step. When a chat's mode
+changes, `recheck_pending` decides the held tool approvals again under the new mode;
+plans, unreadable commands, requests a held rule covers and requests a person is
+answering are left alone.
+
+`router_answers` keeps one claim per request from the moment the reader reads it.
+Every answer is written through that claim with a check that runs under the
+runtime's stdin write lock, so a request is written at most once. A Stop marks its
+step stopped before its `session/cancel` is queued: every open claim of that step is
+answered `cancelled` (one security log row each) and no allow is written for it
+later, including a request read after the Stop.
+
+What the screen reaches: KAS already evaluates every step call against the policy
+of the chat that launched the run as well as the step's own, which carries the
+`permissions` block Kiro Crew projects into the chat's agent. The router's screen is
+a second gate on the requests KAS sends. A call KAS allows by its own policy (a
+workspace read, a read-only shell command, a rule in the operator's KAS permission
+files) never becomes a request, so neither `policy.deny_reason` nor the tool gate
+sees it. A chat's own calls have the same limit.
+
+### Questions
+
+A step question reaches Kiro Crew as `_kiro/userInput`, which every Kiro Agent
+handshake asks for (the `userInput` client capability), or on KAS's legacy
+permission bridge, one `allow_once` option per answer and no reject option, which is
+how `asks.is_question_request` tells it apart. A `_kiro/userInput` question carries
+each option's title, description, `recommended` flag and sub-option toggles, and one
+with no options is answered with free text. Either way a question waits for a person
+in every approval mode: picking an answer is not an allow. A question nobody answers
+is answered as `answered` with text saying so, since KAS reads any other reply as
+"move on".
+
+### Reads and controls
+
+A read that needs no parent (the recipe catalog, a project's run list, a run's
+snapshot) goes to any live Kiro Agent process with a sink, or to a session-less query
+process spawned for it (`kas_workflows_driver.spawn_query_runtime`). A run is never
+`load`-ed or resumed on a process that does not drive it, because each KAS process
+keeps its own run registry and two processes driving one run is the failure this
+rule prevents. Boot recovery's ownership check below is the one exception.
+
+- `runs(cwd)` lists one project with `_kiro/workflow/list`; a run an earlier list of
+  that project returned and this one omits was deleted elsewhere and is dropped here,
+  unless a process of this gateway still drives it.
+- `chat_runs(slot)` reads the chat's newest 20 runs from the ledger and fills the
+  ones the mirror does not hold with `_kiro/workflow/inspect`, once each.
+- `recipe_detail` reads step prompts only from a `.workflow.json` recipe KAS lists
+  for the project right now, at most 512 KiB.
+- The controls (`control` for pause, resume, stop and delete; `retry`, `restart`,
+  `grant`, `cancel_step`, `reply_to_step`, `end_step`) run on the process that drives
+  the run. A finished run is re-driven only on its chat's current process.
+- Every project directory a request names is confined first
+  (`project_root.confine_project_dir`): it must sit under the home directory, the
+  gateway's project directory (`KIROCREW_PROJECT_DIR`) or a recent project, checked
+  on the normalized string and again after `realpath`.
+
+### Step transcript
+
+`step_transcript(workflow_id, node_id, path)` serves a step's own conversation for a
+run the mirror or the ledger knows. The step's session id comes from KAS's run
+state (an `inspect` first when the step sessions are not mirrored), never from the
+caller. `transcript.read_step_transcript` then reads that session's `messages.jsonl`
+from KAS's session store under the Kiro home, off the event loop: only a `sess_<uuid>`
+id, only a directory directly under the sessions root whose `session.json` names the
+same workflow, only the newest 8 MiB of the log, at most 400 entries, every text field
+capped and passed through the credential redactor.
+
+## The run ledger
+
+`<config dir>/kas_workflows/runs.json` (`config_dir()`), written atomically with mode
+0600, holds `{workflowId: {slot, cwd, createdAt, ended, workspace}}` for every run
+this gateway launched or adopted, so a restart still knows each run's chat. Writers:
+the launch, an adoption (with an empty `cwd`), a run's end, a re-drive (which clears
+`ended`) and a delete (which removes the entry).
+Past 500 runs (`LEDGER_MAX_RUNS`) the oldest finished runs go first. An unreadable
+file starts an empty ledger; the runs themselves stay in KAS.
+
+## Reconnect and boot recovery
+
+A run is undriven when the ledger names it, it is not known finished, and no live
+process of this gateway drives it.
+
+- `reattach(slot, runtime, session_id)` loads each of the chat's undriven runs on the
+  chat's live process. A run KAS reconciled to paused with
+  `STALE_RUNNING_PAUSE_REASON` is resumed there, which is where KAS hands that process
+  ownership. A run paused on a plan approval KAS kept across the restart is attached,
+  its step session is loaded so KAS asks again, and the run stays paused. A run
+  paused for any other reason is attached and left paused, since that pause is
+  someone's decision. A run still `running` belongs to another live process and is
+  left for a later try.
+- A reconnect marker message (`Reconnect workflow runs (reconnect <token>)`) runs
+  `reattach` from a chat turn and writes one line per run in the chat; the model is
+  sent nothing. `schedule_reattach` runs it in the background on an ordinary chat
+  turn. `due_reconnects` names the chats due an automatic reconnect: at most one per
+  chat every 120 s and three tries per loss.
+- `recover_on_boot` is run once at startup, after its caller waits
+  `OWNER_ABANDON_SECS` (135 s, KAS's default stale window) plus
+  `BOOT_RECOVERY_SLACK_SECS` (15 s). It considers only ledger runs, so a run
+  another client started is never taken over, which is also why KAS's
+  `_kiro/workflow/resumeAll` is not used. For each undriven run it asks the query
+  process to `load` the run: `paused` means nobody drives it, `running` means a live
+  owner holds it and the run is skipped for this boot. The chats with runs to recover
+  get one reconnect turn each, newest first, two at a time and at most 16 per boot; a
+  chat that no longer exists, or whose workspace is not the one the run was started
+  in, is skipped and never recreated.
+- KAS serves that ownership `load` from disk without taking the run over, but when it
+  reconciles a stale run it writes the query process's pid into the run's beat file.
+  Until that stamp is older than KAS's stale window, KAS refuses another process's
+  resume of the run, the chat's reconnect included.
+
+## Rewind guard
+
+`chat.rewind_refusal(slot, message_ts)` answers the 409 body
+(`code: rewind_workflow_running`) that refuses an edit of an earlier message while a
+run launched at or after it is still live, a paused run included. A run whose start
+time cannot be read counts as launched after the message, and a router whose rows
+cannot be read refuses the edit too. The refusal lists each live run's id and name.
+
+## Redaction
+
+`src/kiro_crew/security_posture_sinks_gateway.py` registers three sinks:
+`kas_workflows/router.py` (run and step names, step notes, held approval titles,
+commands and plan text, the launch and reconnect replies), `kas_workflows/asks.py`
+(question text, answer labels, plan task text) and `kas_workflows/transcript.py`
+(step transcript text). Each redacts where the text is built or read, before any
+chat row, bell note, security log row or card sees it.
+
+## Limits
+
+| Limit | Value | Where |
+|---|---|---|
+| Held approvals | 64 | `MAX_PENDING_APPROVALS` |
+| Pending launches, pending observes | 32 each | `MAX_PENDING_LAUNCHES`, `MAX_PENDING_OBSERVES` |
+| Launch and reconnect token life | 600 s | `LAUNCH_TTL_SECS` |
+| Step grants | 64 per step, 512 step sessions | `MAX_GRANTS_PER_STEP`, `MAX_GRANT_SESSIONS` |
+| Step sessions with identity caches | 256 | `MAX_STEP_SESSIONS` |
+| Ledger runs | 500 | `LEDGER_MAX_RUNS` |
+| Reconnects | one per chat per 120 s, 3 tries | `RECONNECT_INTERVAL_SECS`, `RECONNECT_MAX_TRIES` |
+| Boot recovery | 2 chats at once, 16 per boot, 120 s per turn | `BOOT_RECOVERY_CONCURRENCY`, `BOOT_RECOVERY_MAX_CHATS`, `BOOT_RECOVERY_TURN_SECS` |
+| Recipe definition read | 512 KiB | `MAX_DEFINITION_BYTES` |
+| Step transcript | newest 8 MiB, 400 entries | `transcript.MAX_READ_BYTES`, `transcript.MAX_ENTRIES` |
+| Request timeout to KAS | 30 s | `KasWorkflowRouter` `request_timeout` |
+
+## Tests and capture
+
+The `test/test_kas_workflows_*.py` files pin this module, with
+`test/kas_workflow_helpers.py` as their shared harness;
+`test/test_acp_observe_turn.py` and `test/test_acp_session_provider_observe.py` pin
+the observed turn, and `test/test_kas_workflow_markers.py` the channel echo lines.
+`test/test_kas_workflows_live_capture.py` folds the recorded run
+`test/fixtures/acp_frames/kas/workflow-run-live.jsonl` through the mirror.
+`scripts/capture_kas_workflow.py` records a fresh capture from the engine the
+installed `kiro-cli acp --agent-engine v3` runs, and writes that engine's version into
+the capture's header.
