@@ -138,7 +138,8 @@ class StepTranscripts:
     """The kept conversation of every step session the router watches. Used on the loop only."""
 
     def __init__(self) -> None:
-        self._sessions: OrderedDict[str, _Transcript] = OrderedDict()
+        #: Each step session's transcript by session id, least recently changed first.
+        self._transcripts: OrderedDict[str, _Transcript] = OrderedDict()
         #: The ``session/load`` in flight for a session, so a replay runs once at a time.
         self.loads: dict[str, Any] = {}
 
@@ -148,20 +149,20 @@ class StepTranscripts:
         *complete* says the frames that follow are its whole history: the step's
         session was just created, or a ``session/load`` is about to replay it.
         """
-        self._sessions.pop(session_id, None)
-        self._sessions[session_id] = _Transcript(key=key, complete=complete)
-        while len(self._sessions) > MAX_SESSIONS:
-            self._sessions.popitem(last=False)
+        self._transcripts.pop(session_id, None)
+        self._transcripts[session_id] = _Transcript(key=key, complete=complete)
+        while len(self._transcripts) > MAX_SESSIONS:
+            self._transcripts.popitem(last=False)
 
     def finish_replay(self, session_id: str, *, replayed: bool) -> None:
         """Record how *session_id*'s ``session/load`` ended: whether its history is now held."""
-        held = self._sessions.get(session_id)
+        held = self._transcripts.get(session_id)
         if held is not None:
             held.complete = replayed
 
     def complete(self, session_id: str) -> bool:
         """Whether this gateway holds *session_id*'s history from its start."""
-        held = self._sessions.get(session_id)
+        held = self._transcripts.get(session_id)
         return held is not None and held.complete
 
     def observe(self, session_id: str, update: Any, step: StepKey | None) -> StepKey | None:
@@ -173,14 +174,14 @@ class StepTranscripts:
         """
         if not isinstance(update, Mapping):
             return None
-        held = self._sessions.get(session_id)
+        held = self._transcripts.get(session_id)
         if held is None:
             if step is None:
                 return None
             self.open(session_id, step, complete=False)
-            held = self._sessions[session_id]
+            held = self._transcripts[session_id]
         else:
-            self._sessions.move_to_end(session_id)
+            self._transcripts.move_to_end(session_id)
         if not _fold(held, update):
             return None
         _bound(held)
@@ -188,7 +189,7 @@ class StepTranscripts:
 
     def asked(self, session_id: str, tool_call_id: str | None) -> StepKey | None:
         """Mark the call a held permission request names as waiting for an answer."""
-        held = self._sessions.get(session_id)
+        held = self._transcripts.get(session_id)
         tool = held.tools.get(tool_call_id) if held is not None and tool_call_id else None
         if held is None or tool is None or tool["status"] not in _ASKABLE:
             return None
@@ -197,12 +198,14 @@ class StepTranscripts:
 
     def forget_run(self, workflow_id: str) -> None:
         """Drop the transcript of every step of *workflow_id*, a run that was deleted."""
-        for session_id in [s for s, held in self._sessions.items() if held.key[0] == workflow_id]:
-            del self._sessions[session_id]
+        for session_id in [
+            s for s, held in self._transcripts.items() if held.key[0] == workflow_id
+        ]:
+            del self._transcripts[session_id]
 
     def snapshot(self, session_id: str) -> dict[str, Any] | None:
         """A copy of *session_id*'s transcript as kept, for :func:`render`; None when none."""
-        held = self._sessions.get(session_id)
+        held = self._transcripts.get(session_id)
         if held is None:
             return None
         return {
