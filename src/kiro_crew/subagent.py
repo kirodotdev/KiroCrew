@@ -95,7 +95,7 @@ from kiro_crew.config import live
 from kiro_crew.config.loader import DEFAULT_MODEL, KIRO_CLI_BUILTIN_AGENTS, KiroCrewConfig
 from kiro_crew.config.paths import data_home, project_agents_dir
 from kiro_crew.config.sections import SESSION_START_TIMEOUT_MIN, AgentConfig
-from kiro_crew.constants import (  # noqa: F401 - DENY_CAUSE_* resolved by admission/pump.py via bind_component_globals
+from kiro_crew.constants import (  # noqa: F401 - DENY_CAUSE_* resolved by admission/pump_approval.py via bind_component_globals
     DEFAULT_SPAWN_MIN_MEMORY_GB,
     DEFAULT_SUBAGENT_COST_GB,
     DEFAULT_SUBAGENT_MAX_TURNS,
@@ -282,6 +282,7 @@ from kiro_crew.subagent_parts.agent_policy import (  # noqa: F401
     parent_template_allowlists,
     parent_template_spawn_policy,
     set_parent_project_resolver,
+    spawn_cwd_roots,
     validate_cwd,
     with_cron_dispatched_policy,
 )

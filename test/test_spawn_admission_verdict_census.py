@@ -52,7 +52,8 @@ _PARENT = "dashboard:census"
 #: whichever wait it lands in. It stays under the tests' ``timeout(60)``.
 _WAIT_SECS = STORE_OPEN_CEILING_SECS
 
-#: Every SEL outcome ``spawn_impl`` can write, by what it means. A new entry is a
+#: Every SEL outcome ``spawn_impl`` (with its capacity half, ``gate_capacity``) can
+#: write, by what it means. A new entry is a
 #: new verdict: say which kind it is, and if it is a capacity one it must queue.
 _POLICY_REFUSALS = frozenset(
     {
@@ -97,12 +98,19 @@ def _string_constants(node: ast.AST) -> set[str]:
     return found
 
 
-def _spawn_impl() -> ast.FunctionDef:
-    tree = ast.parse((_ADMISSION / "gate.py").read_text(encoding="utf-8"))
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef) and node.name == "spawn_impl":
-            return node
-    raise AssertionError("spawn_impl is gone from gate.py: re-point this census")
+def _spawn_gate() -> ast.Module:
+    """``spawn_impl`` and the capacity half it hands a start to, as one tree."""
+    found: list[ast.stmt] = []
+    for name, owner in (("spawn_impl", "gate.py"), ("_admit_by_capacity", "gate_capacity.py")):
+        tree = ast.parse((_ADMISSION / owner).read_text(encoding="utf-8"))
+        node = next(
+            (n for n in ast.walk(tree) if isinstance(n, ast.FunctionDef) and n.name == name),
+            None,
+        )
+        if node is None:
+            raise AssertionError(f"{name} is gone from {owner}: re-point this census")
+        found.append(node)
+    return ast.Module(body=found, type_ignores=[])
 
 
 # --- the static census ------------------------------------------------------
@@ -110,7 +118,7 @@ def _spawn_impl() -> ast.FunctionDef:
 
 def test_every_outcome_the_spawn_gate_can_write_is_accounted_for() -> None:
     outcomes: set[str] = set()
-    for node in ast.walk(_spawn_impl()):
+    for node in ast.walk(_spawn_gate()):
         if isinstance(node, ast.Call):
             for keyword in node.keywords:
                 if keyword.arg == "outcome":
@@ -189,7 +197,7 @@ def _text_shapes(node: ast.AST) -> set[str]:
 
 def test_every_refusal_the_spawn_gate_can_return_is_accounted_for() -> None:
     texts: set[str] = set()
-    for node in ast.walk(_spawn_impl()):
+    for node in ast.walk(_spawn_gate()):
         if isinstance(node, ast.Call):
             for keyword in node.keywords:
                 if keyword.arg == "error":
@@ -261,7 +269,7 @@ def test_the_spawn_gate_does_not_read_the_posture_tier() -> None:
     """Cron keeps its posture gate (``TestCronAdmissionDeferral``); spawns do not."""
     names = {
         n.id if isinstance(n, ast.Name) else n.attr
-        for n in ast.walk(_spawn_impl())
+        for n in ast.walk(_spawn_gate())
         if isinstance(n, (ast.Name, ast.Attribute))
     }
     assert not {"cached_admission_check", "admission_check"} & names

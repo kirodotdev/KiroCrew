@@ -18,6 +18,7 @@ if TYPE_CHECKING:
         UNADVERTISED_AGENTS,
         Callable,
         Iterable,
+        KiroCrewConfig,
         Path,
         _resolve_parent_spawn_allowlists,
         agent_matches_allowlist,
@@ -713,3 +714,28 @@ def validate_cwd(cwd: str, allowed_roots: list[str]) -> tuple[str, str]:
         if sandbox_plan.path_within(plain_resolved, strip_extended_length_prefix(root)):
             return (resolved, "")
     return ("", f"cwd is not under any allowed root: {allowed_roots}")
+
+
+def spawn_cwd_roots(sessions: Any, parent_session_key: str) -> list[str]:
+    """The roots a spawn's ``cwd`` may sit under: the configured ones plus the parent's scratch.
+
+    The configured roots are ``agent.subagent_cwd_allowed_roots``. The parent's
+    ``$KIROCREW_SCRATCH`` is the directory its child runs beside
+    (``subagent_manager/run_turn.py`` mounts it as ``shared_scratch``), and the
+    prompt sends worktrees there, so a reviewer pointed at one must not be refused.
+    Only THAT tree is added, never the managed scratch root, so a cwd under another
+    session's scratch stays refused. An empty configured list still disables cwd
+    overrides outright.
+    """
+    try:
+        configured = list(KiroCrewConfig.load().agent.subagent_cwd_allowed_roots)
+    except Exception:
+        # Fail closed: if config is unavailable, treat cwd override as disabled.
+        # Defaulting to the permissive default here would silently re-enable the
+        # feature for admins who set subagent_cwd_allowed_roots=[] to disable it.
+        return []
+    if not configured or not parent_session_key:
+        return list(configured)
+    resolve = getattr(sessions, "parent_work_scratch_dir", None)
+    scratch = resolve(parent_session_key) if callable(resolve) else None
+    return [*configured, str(scratch)] if isinstance(scratch, Path) else list(configured)

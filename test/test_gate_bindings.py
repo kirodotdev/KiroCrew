@@ -1,9 +1,9 @@
 """``_GateMixin`` keeps every member it had, each bound from the ``gate_*`` owner that holds it.
 
-The spawn gate's members other than ``spawn_impl`` live in three sibling owners of
-``kiro_crew.subagent_manager.admission``: ``gate_execution``, ``gate_pressure`` and
-``gate_reporting``. Each body is a module-level function whose first parameter is
-``self``, and the class in ``admission/gate.py`` binds it by name, so ``_hoist_impls``,
+The spawn gate's members other than ``spawn_impl`` live in four sibling owners of
+``kiro_crew.subagent_manager.admission``: ``gate_capacity``, ``gate_execution``,
+``gate_pressure`` and ``gate_reporting``. Each body is a module-level function whose
+first parameter is ``self``, and the class in ``admission/gate.py`` binds it by name, so ``_hoist_impls``,
 ``bind_component_globals`` and every test that reaches a member through the class see
 the object they always did. This file pins that contract:
 
@@ -60,7 +60,7 @@ SHARED_BINDINGS_CHECKS = (
 
 _PACKAGE = "kiro_crew.subagent_manager.admission"
 _GATE = f"{_PACKAGE}.gate"
-_OWNERS = ("gate_execution", "gate_pressure", "gate_reporting")
+_OWNERS = ("gate_capacity", "gate_execution", "gate_pressure", "gate_reporting")
 _TEST_ROOT = Path(__file__).resolve().parent
 _REPO_ROOT = _TEST_ROOT.parent
 
@@ -76,6 +76,28 @@ _MEMBERS: dict[str, tuple[str, str, str]] = {
         "gate_execution",
     ),
     "spawn_impl": ("function", "<kept>", "gate"),
+    "_admit_by_capacity": (
+        "function",
+        "(self, *, task: 'str', parent_session_key: 'str', agent: 'str', max_turns: 'int', "
+        "model: \"'str | None'\", reasoning_effort: 'str', allowed_tools: \"'list[str] | None'\", "
+        "bare: 'bool', approval_mode: \"'str | None'\", silent: 'bool', batch_id: 'str', "
+        "batch_total: 'int', keep: 'bool', conversation_key: 'str', app: 'str', "
+        "include_memory: 'bool', include_lessons: 'bool', include_project: 'bool', "
+        "memory_store: 'str', _agent_prevalidated: 'bool', _from_queue: 'bool', "
+        "_stop_before_claim: 'bool', _claimed: \"'tuple[int, bool, str] | None'\", _window_hint: "
+        "\"'bool | None'\", _child_registration: 'bool', _crew_log_asked: \"'tuple[str, int, int] "
+        "| None'\", _memory_mode: 'str', crew: 'str', delegation: \"'dict[str, str] | None'\", "
+        "memory_shadow: 'bool', backend: \"'str | None'\", failover_from: \"'str | None'\", label: "
+        "'str', isolate: 'str', _parent_held_spawn: \"'tuple[str, ...] | None'\", "
+        "_parent_live_agent: 'str', _stop_before_memory_read: 'bool', _memory_reading: "
+        "\"'tuple[float, str] | None'\", _depth: 'int', _root_session_key: 'str', "
+        "_defer_or_refuse: \"'Callable[..., SubagentInfo]'\", _dispatch_now: 'bool', _durable: "
+        "'bool', _is_child: 'bool', _persistent_diagnostics: 'bool', _redacted_task: 'str', "
+        "_task_audit: \"'dict[str, Any]'\", agent_id: 'str', execution: \"'ExecutionContext'\", "
+        "queue_params: \"'dict[str, Any]'\", resolved_cwd: 'str') -> \"'SubagentInfo | "
+        "PreparedSpawn | ClaimPoint | MemoryReadPoint | None'\"",
+        "gate_capacity",
+    ),
     "_memory_pressure_hold_impl": (
         "function",
         "(self, *, floor_gb: 'float | None' = None) -> 'int | None'",
