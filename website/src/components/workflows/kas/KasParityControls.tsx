@@ -181,7 +181,9 @@ export function KasRunRecoveryButtons({ row, compact = false }: { row: KasRunRow
   )
 }
 
-/** Mark a paused step done or failed, so the run moves on. Beside the reply box. */
+/** Mark a paused step done or failed, so the run moves on. Beside the reply box,
+ *  inside its form, so each button is `type="button"`: a submit would also send
+ *  the reply draft. */
 export function KasStepDecisionButtons({ row, node }: { row: KasRunRow; node: KasRunNode }) {
   const { step } = useKasParityActions()
   const canDone = nodeCan(node, 'complete')
@@ -194,12 +196,12 @@ export function KasStepDecisionButtons({ row, node }: { row: KasRunRow; node: Ka
     <div className="flex flex-col gap-1" data-testid="kas-step-decision">
       <div className="flex flex-wrap items-center gap-1.5">
         {canDone ? (
-          <Btn onClick={() => mark('completed')} disabled={busy} data-testid="kas-mark-done">
+          <Btn type="button" onClick={() => mark('completed')} disabled={busy} data-testid="kas-mark-done">
             <Check className="lucide-inline" /> {i18nT('apps.workflows.kas.mark_done')}
           </Btn>
         ) : null}
         {canFail ? (
-          <Btn danger onClick={() => mark('failed')} disabled={busy} data-testid="kas-mark-failed">
+          <Btn type="button" danger onClick={() => mark('failed')} disabled={busy} data-testid="kas-mark-failed">
             <X className="lucide-inline" /> {i18nT('apps.workflows.kas.mark_failed')}
           </Btn>
         ) : null}

@@ -17,6 +17,7 @@ import {
   kasPlanApproval,
   kasQuestion,
   kasRow,
+  kasTranscript,
 } from '../../../test/kasFixtures'
 import { KasApprovalCard } from './KasRunView'
 import { KasRunDetail } from './KasRunDetail'
@@ -300,6 +301,25 @@ describe('10. waiting for your reply', () => {
     const row = kasAwaitingRow()
     renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
     expect(screen.getByTestId('kas-step-waiting')).toHaveTextContent('Waiting for your reply')
+  })
+
+  it('marking a step done or failed leaves its reply draft unsent', async () => {
+    // Given: the run view of a step waiting for a reply, with a reply typed but not sent
+    const reply = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ nodeId: 'review', status: 'idle' }))
+    renderWithProviders(
+      <KasRunDetail row={kasAwaitingRow()} approvals={[]} slotKey="chat-abc" selectedNodeId="review" onSelectStep={() => {}} onBack={() => {}} />,
+    )
+    const box = (await screen.findByLabelText('Reply to this step')) as HTMLTextAreaElement
+    fireEvent.change(box, { target: { value: 'not ready to send' } })
+    // When: the person marks the step done, then failed
+    fireEvent.click(screen.getByRole('button', { name: /mark done/i }))
+    fireEvent.click(screen.getByRole('button', { name: /mark failed/i }))
+    // Then: both marks reach the step and the draft stays in the box, unsent
+    await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'completed' }))
+    await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'failed' }))
+    expect(reply).not.toHaveBeenCalled()
+    expect(box.value).toBe('not ready to send')
   })
 
   it('the run detail puts Mark done / Mark failed by the reply box of the paused step', () => {
