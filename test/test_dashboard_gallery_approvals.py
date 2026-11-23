@@ -18,13 +18,13 @@ import itertools
 import json
 import re
 import shutil
-import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
 from typing import Any
 
 import pytest
+from node_vm_child import NodeVmChild
 from skill_script_helpers import load_skill_script
 
 from kiro_crew import crew_log as lg
@@ -45,6 +45,19 @@ GALLERY = (
 #: The toolkit's own block extractor, the code that copies each block into its SKILL.md.
 BLOCK_COPIER = Path(__file__).resolve().parents[1] / "scripts" / "copy_living_ui_blocks.py"
 GATEWAY = "gateway"
+
+# One ``node`` serves every case in this module, so the module stays on one worker.
+pytestmark = pytest.mark.xdist_group(name="node_child_dashboard_gallery_approvals")
+_NODE = NodeVmChild()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _node_child():
+    """Always reap the module's one ``node``."""
+    try:
+        yield
+    finally:
+        _NODE.close()
 
 
 @pytest.fixture(autouse=True)
@@ -235,6 +248,7 @@ def _drive(page: dict[str, Any], fields: dict[str, Any], scenario: str, **data: 
     constants = {"REDUCED": False, **data}
     program = "\n".join(
         (
+            '"use strict";',
             f"const ISLAND = {json.dumps(json.dumps(island))};",
             f"const ELEMENTS = {json.dumps(_elements(html.split('<style>')[0]))};",
             f"const DATA_TYPE = {json.dumps(dashboard_frame.DATA_MESSAGE_TYPE)};",
@@ -247,18 +261,7 @@ def _drive(page: dict[str, Any], fields: dict[str, Any], scenario: str, **data: 
             "console.log(JSON.stringify(out));",
         )
     )
-    # On stdin, not `-e`: the program carries the whole bootstrap and page, and
-    # Windows caps a command line at 32767 characters.
-    done = subprocess.run(
-        [node, "--input-type=module"],
-        input=program,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=60,
-    )
-    assert done.returncode == 0, done.stderr
-    return list(json.loads(done.stdout.strip().splitlines()[-1]))
+    return list(_NODE.run(program))
 
 
 def _whole(seen: list[str]) -> list[int]:
