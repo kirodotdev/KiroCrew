@@ -183,16 +183,19 @@ export function KasTreeStepControls({ row, node, label }: { row: KasRunRow; node
     <>
       <span className="inline-flex items-center shrink-0" data-testid="kas-tree-step-controls">
         {canCancel ? (
-          <IconButton
-            variant="danger"
+          // In words, as the run's own Stop is: a bare red square does not say it ends the step.
+          <Btn
+            danger
+            type="button"
             aria-label={i18nT('apps.workflows.kas.stop_step_named', { step: name })}
             title={i18nT('apps.workflows.kas.stop_step')}
             onClick={() => void stop()}
             disabled={busy}
+            className="px-1.5 py-0.5 gap-1 text-[11.5px]"
             data-testid="kas-stop-step"
           >
-            <Square size={11} aria-hidden="true" />
-          </IconButton>
+            <Square className="lucide-inline" aria-hidden="true" /> {i18nT('apps.workflows.kas.stop')}
+          </Btn>
         ) : null}
         {canRetry ? (
           <IconButton

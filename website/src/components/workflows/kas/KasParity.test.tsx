@@ -123,6 +123,8 @@ describe('2. mark done / failed and stop one step', () => {
     fireEvent.click(screen.getByTestId('kas-include-group'))
     const stops = screen.getAllByRole('button', { name: /^stop test$/i })
     expect(stops).toHaveLength(1)
+    // A step's Stop says so in words, as the run's does.
+    expect(stops[0]).toHaveTextContent(/^\s*Stop$/)
     fireEvent.click(stops[0])
     const dialog = await screen.findByRole('dialog')
     expect(within(dialog).getByText('Stop this step?')).toBeInTheDocument()

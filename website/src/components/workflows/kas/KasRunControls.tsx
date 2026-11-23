@@ -23,7 +23,8 @@ import { useKasParityActions, useKasRunActions } from './useKasWorkflows'
 
 /** How a surface draws the group. */
 export interface KasRunControlsOptions {
-  /** `icon`: small icon buttons, for a list row or a card header; `labeled`: buttons with text. */
+  /** `icon`: small icon buttons, for a list row or a card header, with Stop
+   *  still in words; `labeled`: buttons with text. */
   look?: 'icon' | 'labeled'
   /** Opens the run's chat; given only where the surface is not that chat, and
    *  it turns on Respond in chat and Open chat. */
@@ -165,6 +166,15 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     }
     const spec = specs[id]
     if (!spec) return null
+    if (look === 'icon' && id === 'stop') {
+      // Stop carries its word even among icons: a bare red square read as
+      // "make bigger" to a first-time reader, and it ends the run.
+      return (
+        <Btn key={id} danger onClick={spec.run} disabled={disabledFor(id)} className="px-1.5 py-0.5 gap-1 text-[11.5px]" data-control={id}>
+          <spec.Icon className="lucide-inline" aria-hidden="true" /> {spec.label}
+        </Btn>
+      )
+    }
     if (look === 'icon') {
       return (
         <IconButton
@@ -176,7 +186,7 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
           disabled={disabledFor(id)}
           data-control={id}
         >
-          <spec.Icon size={id === 'stop' ? 12 : 13} aria-hidden="true" />
+          <spec.Icon size={13} aria-hidden="true" />
         </IconButton>
       )
     }

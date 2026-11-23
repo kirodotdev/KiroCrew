@@ -125,6 +125,15 @@ describe('KasRunCardCompact', () => {
     expect(screen.getByRole('button', { name: /^resume$/i })).toBeInTheDocument()
   })
 
+  it('Stop shows its word, not only a red square', () => {
+    // Given: a running run's card in the chat
+    renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
+    // When: the person reads its controls
+    const stop = screen.getByRole('button', { name: /^stop$/i })
+    // Then: the Stop button's own text says Stop
+    expect(stop).toHaveTextContent(/^\s*Stop$/)
+  })
+
   it('Stop is confirmed before anything is sent', async () => {
     const control = vi.spyOn(api, 'kasRunControl').mockResolvedValue({ workflowId: 'wf-1', row: null })
     renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
