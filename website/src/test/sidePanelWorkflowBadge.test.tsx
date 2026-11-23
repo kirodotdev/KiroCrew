@@ -4,7 +4,7 @@
  * of which previously carried no such signal.
  *
  * `useKasSidebarActivity` is mocked to return an attention summary, so the test
- * drives the badge decision directly without an engine probe / state poll.
+ * drives the badge decision directly without an engine probe / state read.
  */
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { render, screen, act } from '@testing-library/react'

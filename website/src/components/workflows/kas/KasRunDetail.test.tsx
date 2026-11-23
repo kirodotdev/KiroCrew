@@ -8,6 +8,7 @@ import { kasApproval, kasControls, kasLoopRow, kasRow, kasTranscript } from '../
 import { KasRunDetail, KasStepsTree } from './KasRunDetail'
 import { KasStepChat } from './KasStepChat'
 import { foldReplies } from './kasModel'
+import { kasStepTranscriptPrefix } from './useKasWorkflows'
 
 beforeEach(() => {
   vi.spyOn(api, 'kasRunControl').mockResolvedValue({ workflowId: 'wf-1', row: null })
@@ -277,15 +278,22 @@ describe('KasStepChat', () => {
     expect(await screen.findByTestId('kas-step-not-started')).toHaveTextContent('This step has not started.')
   })
 
-  it('polls every ~2s while the step runs', async () => {
+  it('reads a running step once and again only when its transcript is marked stale', async () => {
+    // Given: a running step's chat, read once at mount
     vi.useFakeTimers({ shouldAdvanceTime: true })
     const read = vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning chatTitle={null} agent={null} />)
+    const { queryClient } = renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning chatTitle={null} agent={null} />)
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
     expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent('In progress')
+    // When: 6.5 s pass, then the step's transcript frame marks it stale
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(2100)
+      await vi.advanceTimersByTimeAsync(6500)
     })
+    expect(read).toHaveBeenCalledTimes(1)
+    await act(async () => {
+      await queryClient.invalidateQueries({ queryKey: kasStepTranscriptPrefix('wf-1', 'review') })
+    })
+    // Then: no timer read it again, and the frame's invalidation did
     await waitFor(() => expect(read).toHaveBeenCalledTimes(2))
   })
 

@@ -62,7 +62,7 @@ nobody claimed.
 | `src/kiro_crew/acp/workflow_sink.py` | The seam a runtime hands the frames its session demux cannot place through. |
 | `src/kiro_crew/messaging/workflow_markers.py` | The human line a linked channel thread shows for a workflow marker row or event row. |
 | `src/kiro_crew/person_holds.py` | The requests only a person may answer, a plan handoff among them, for every approval path outside this package. |
-| `website/src/components/workflows/kas/` | The dashboard's client of the Kiro Workflows routes ("The dashboard client", below). |
+| `website/src/components/workflows/kas/` | The dashboard's client of the Kiro Workflows routes and the views drawn on it ("The dashboard client" and "The dashboard UI", below). |
 
 ## Wire and mirror
 
@@ -629,9 +629,9 @@ each resume, and its step tally (`runStepTally`) takes done and total from one
 source: Kiro Agent's counts, else the row's when it has both, else the plan's leaf
 steps, which is how a finished run, which carries no counts, is counted. It calls
 `/api/workflows/kas/*` and the chat routes, never the Workflows app's backend, so
-it is core and not part of the app ([workflows.md](workflows.md)). No component in
-this tree renders it. Its tests sit beside it, with shared fixtures in
-`website/src/test/kasFixtures.ts`.
+it is core and not part of the app ([workflows.md](workflows.md)). The views in
+"The dashboard UI" (below) are drawn on it. Its tests sit beside it, with shared
+fixtures in `website/src/test/kasFixtures.ts`.
 
 Its data queries are keyed under `KAS_QUERY_PREFIX` (`['kas-workflows']`), which
 each run control reads again whole, and the engine probe of `/api/workflows/engine`
@@ -705,6 +705,44 @@ refused one leaves the cache as it was and gives `errorMessage`
 (`agentSwitchFailureMessage`). `shownValue` is the pick on its way, else the chat's
 value. The labels and subtitles a surface draws for each value id are that
 surface's; the hook carries only the agent's value ids and names.
+
+## The dashboard UI
+
+The views sit beside the client in `website/src/components/workflows/kas/`, with
+the composer's two pieces in `website/src/components/chat-input/`. Each draws
+nothing, or the surface main draws, unless the engine probe answers `kas`
+(`useKasWorkflowsEnabled`, `KasEngineGate`); a run's inline card on a Kiro Agent
+backend with the switch off shows a run the router still holds read-only, with
+Stop only.
+
+- Settings > Developer > Feature previews carries the switch
+  (`FeaturePreviewsSection.tsx`, `useKasWorkflowsSetting`).
+- Customize > Workflows (`KasWorkflowsPanel.tsx`) and the Projects page's Task
+  Runner (`KasTaskRunnerSection.tsx`) list a project's recipes with a launch form
+  (`KasLaunchForm.tsx`) and the project's runs (`KasRunView.tsx`). Customize also
+  holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept per
+  device in localStorage under `mc-kas-workflow-dock`.
+- In a chat: a `run_workflow` call draws its run's card (`KasInlineRunCard.tsx`),
+  several live runs gather in the dock above the composer (`KasChatDock.tsx`), a
+  held step approval is answered above the composer (`KasComposerApprovals.tsx`),
+  the launch, reconnect and observe rows and KAS's other workflow tools draw as
+  short lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`), and an edit of an
+  earlier message is disabled while a run started at or after it is live (the
+  rewind guard).
+- The chat side panel's Workflows tab lists the chat's runs (`KasChatRuns.tsx`)
+  and opens one as the run view (`KasRunDetail.tsx`): the steps table
+  (`KasStepsTree.tsx`), the run and step controls, drawn only from the row's
+  `actions` (`KasParityControls.tsx`, `KasRunBits.tsx`), the step's questions
+  (`KasQuestionCard.tsx`) and approvals, and the selected step's chat with its
+  reply composer (`KasStepChat.tsx`). The tab's chip and the session row in the
+  sidebar say when a run needs the person (`useKasSessionRowStatus.ts`).
+- The composer handles `/workflow-run`, `/workflow-resume`, `/workflow-status`
+  and `/workflow-cancel` itself (`kasSlashCommands.ts`, `pages/chat/ChatInput.tsx`)
+  and offers them in its slash menu.
+
+Every view reads the client's hooks, so it is redrawn on the socket frames and
+never on a timer; the only timer is the one-second clock of a live run's elapsed
+time (`useNow`).
 
 ## Plan handoffs on every approval path
 

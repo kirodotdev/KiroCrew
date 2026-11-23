@@ -7,8 +7,9 @@
  * its own card. A composer styled like the main chat sits pinned at the bottom,
  * enabled while the step waits for a reply and otherwise disabled with a reason.
  *
- * Read from `GET /api/workflows/kas/runs/{id}/steps/{node}/transcript`; polled
- * every ~2s while the step runs, read once otherwise.
+ * Read from `GET /api/workflows/kas/runs/{id}/steps/{node}/transcript`, again
+ * each time the gateway reports the step's transcript changed
+ * (`useKasStepTranscript`).
  */
 import { useState, type ReactNode } from 'react'
 import {
@@ -428,7 +429,7 @@ export function KasStepChat({
   nodeId: string | null
   /** The step instance's runtime path; passed to the transcript fetch and reply. */
   path?: string | null
-  /** The step is running per the run's tree: keep polling. */
+  /** The step is running per the run's tree: the composer says so. */
   stepRunning: boolean
   /** The step is parked for the person's next message: enable the composer. */
   canReply?: boolean
@@ -447,7 +448,7 @@ export function KasStepChat({
   /** Controls on this step (Mark done / Mark failed); drawn beside Send. */
   stepActions?: ReactNode
 }) {
-  const query = useKasStepTranscript(workflowId, nodeId, stepRunning, path)
+  const query = useKasStepTranscript(workflowId, nodeId, path)
   const transcript = query.data
   const running = stepRunning || transcript?.status === 'running'
   const agentName = transcript?.agent ?? agent

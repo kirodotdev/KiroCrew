@@ -7,7 +7,7 @@
  * (2) a bare `ask_question` hold (no workflow) falls through to the generic
  *     "Needs your answer" line — the workflow branch does not shadow it.
  *
- * The run's "needs you" signal comes from the client `/state` poll
+ * The run's "needs you" signal comes from the client's `/state` read
  * (`useKasSidebarActivity`), which is why this is a render test and not a
  * backend one. Assertions key on a testid, not English.
  */
@@ -120,12 +120,12 @@ describe('chat sidebar — a workflow needs you (gap 8)', () => {
     const slots: ChatSlot[] = [{ key: 'k-wf', title: 'has-a-workflow', running: true, messages: 2 }]
     const { findByTestId } = renderSidebar(slots)
     expect(await findByTestId('row-workflow-needs-you')).toBeTruthy()
-    // Let the shared KAS polls settle so no update lands after the test ends.
+    // Let the shared KAS reads settle so no update lands after the test ends.
     await act(async () => { await new Promise(r => setTimeout(r, 0)) })
   })
 
   it('falls through to the generic ask line for a bare ask_question (no workflow)', async () => {
-    // `k-ask` has no KAS run (the poll only holds `k-wf`), so `wfNeedsYou` is
+    // `k-ask` has no KAS run (the state only holds `k-wf`), so `wfNeedsYou` is
     // false and the generic needs_input line wins.
     const slots: ChatSlot[] = [{ key: 'k-ask', title: 'asked', running: false, messages: 3, needs_input: true }]
     const { getByText, queryByTestId } = renderSidebar(slots)

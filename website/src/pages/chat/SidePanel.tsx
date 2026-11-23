@@ -325,7 +325,7 @@ export default function SidePanel({
   const placementRef = useRef(remoteEnvironment)
   placementRef.current = remoteEnvironment
   // Gap 8: this chat's Kiro Agent workflow activity, from the shared KAS state
-  // poll narrowed to this slot (inert unless the KAS preview is on and the
+  // read narrowed to this slot (inert unless the KAS preview is on and the
   // backend is KAS). Drives the Workflows tab chip's needs-you / live-run badge
   // and the pick-a-panel grid badge — the chat chrome never showed either.
   const kasWf = useKasSidebarActivity(slot)

@@ -283,7 +283,7 @@ export function KasRunCardCompact({
  * falls back to KAS's own pause line, so the card is never blank.
  */
 function InputWaitLine({ row, node, onReply }: { row: KasRunRow; node: KasRunNode; onReply: () => void }) {
-  const query = useKasStepTranscript(row.workflowId, node.id, false, node.path ?? null)
+  const query = useKasStepTranscript(row.workflowId, node.id, node.path ?? null)
   const note = query.data ? lastStepNote(query.data.entries) : null
   return (
     <div className="flex flex-col gap-1.5" data-testid="kas-inline-question">
@@ -315,10 +315,10 @@ function Inner({ workflowId, readOnly, fallback }: { workflowId: string; readOnl
   const dispatch = useAppDispatch()
   const slotId = useSlotId()
   const live = state.data?.runs.find(r => r.workflowId === workflowId)
-  // Not in the live poll (a run from before a gateway restart): read this
-  // chat's runs back from the ledger, once.
-  const ledger = useKasChatRuns(slotId, state.isSuccess && !live)
-  const row = live ?? ledger.data?.runs.find(r => r.workflowId === workflowId)
+  // Not in the live state (a run from before a gateway restart): read this
+  // chat's runs as Kiro Agent lists them, once.
+  const listed = useKasChatRuns(slotId, state.isSuccess && !live)
+  const row = live ?? listed.data?.runs.find(r => r.workflowId === workflowId)
   if (row) {
     return (
       <KasRunCardCompact
@@ -334,7 +334,7 @@ function Inner({ workflowId, readOnly, fallback }: { workflowId: string; readOnl
   // origin/main, the generic tool line.
   if (readOnly) return <>{fallback}</>
   // Enabled but not in the live list yet: still loading, or a run from before a
-  // restart that no surface has listed. The panel reads history from disk.
+  // restart that no surface has listed. The panel lists the chat's runs.
   return (
     <div
       className="max-w-[560px] border border-border rounded-lg bg-bg-elevated text-text px-3 py-2 flex items-center gap-2 text-[13px]"

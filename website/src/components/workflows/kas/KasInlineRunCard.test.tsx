@@ -168,7 +168,7 @@ describe('KasInlineRunCard', () => {
     expect(screen.queryByText('generic')).toBeNull()
   })
 
-  it('points at the panel for a run neither the live list nor the ledger holds', async () => {
+  it('points at the panel for a run neither the live state nor the chat\'s listed runs hold', async () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
     vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
@@ -182,7 +182,7 @@ describe('KasInlineRunCard', () => {
   it('draws a run from before a gateway restart once the chat reads it back', async () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
-    const ledger = vi.spyOn(api, 'kasChatRuns').mockResolvedValue({
+    const listed = vi.spyOn(api, 'kasChatRuns').mockResolvedValue({
       runs: [kasRow({ workflowId: STARTED.workflowId, slotKey: 'chat-6' })],
       approvals: [],
       revision: 1,
@@ -193,7 +193,7 @@ describe('KasInlineRunCard', () => {
       </SlotProvider>,
     )
     expect(await screen.findByTestId('kas-inline-card')).toHaveAttribute('data-workflow-id', STARTED.workflowId)
-    expect(ledger).toHaveBeenCalledWith('chat-6')
+    expect(listed).toHaveBeenCalledWith('chat-6')
   })
 
   it('falls back to the generic tool line off a KAS backend', async () => {

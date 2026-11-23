@@ -16,6 +16,7 @@ import { i18nT } from '../../../i18n/t'
 import { useKasLaunch, type KasLaunchResult } from './launchKasWorkflow'
 import { effortLabel, humanizeInputName } from './kasModel'
 import { useOpenChat } from './KasRunView'
+import { KAS_QUERY_PREFIX } from './useKasWorkflows'
 
 /**
  * The project directory a recipe list and a launch are scoped to. The same
@@ -105,7 +106,7 @@ export function KasLaunchForm({
   const mutation = useMutation({
     mutationFn: () => launch({ recipe, project, inputs, ...options }),
     onSuccess: result => {
-      void queryClient.invalidateQueries({ queryKey: ['workflows', 'kas'] })
+      void queryClient.invalidateQueries({ queryKey: KAS_QUERY_PREFIX })
       onLaunched?.(result)
     },
   })

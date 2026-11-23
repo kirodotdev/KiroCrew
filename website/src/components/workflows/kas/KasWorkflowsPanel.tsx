@@ -36,8 +36,8 @@ export function useRememberedProject(): [string, string, (v: string) => void, (v
   return [draft, project, setDraft, commit]
 }
 
-/** The project's runs: its disk history, each row replaced by its live copy
- *  from the state poll when the router holds one. */
+/** The project's runs as Kiro Agent lists them, each row replaced by its live
+ *  copy from the shared state read when the router holds one. */
 export function useProjectRunRows(project: string) {
   const state = useKasState(true)
   const knownIds = useMemo(

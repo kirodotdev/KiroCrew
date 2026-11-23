@@ -5,7 +5,7 @@
  * ranks it ABOVE needs_input so the workflow-specific label wins when a workflow
  * is the reason; a bare ask_question hold falls through to needs_input. Warn
  * ink, static glyph: nothing is running. `slot_projection` also folds this hold
- * into `s.needs_input` server-side; this fires from the client poll too. Kept
+ * into `s.needs_input` server-side; this fires from the client state read too. Kept
  * here, with the rest of KAS's code, so `SessionRow.tsx` stays under the line cap.
  */
 import { Workflow } from 'lucide-react'

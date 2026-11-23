@@ -225,9 +225,9 @@ export function KasChatDockView({
 
 function KasChatDockInner({ slotKey }: { slotKey: string }) {
   const state = useKasState(true)
-  const ledger = useKasChatRuns(slotKey, true)
+  const listed = useKasChatRuns(slotKey, true)
   const [mode] = useKasDockMode()
-  const runs = runsOfChat(mergeRuns(state.data?.runs ?? [], ledger.data?.runs), slotKey)
+  const runs = runsOfChat(mergeRuns(state.data?.runs ?? [], listed.data?.runs), slotKey)
   // Keyed by chat: switching chats starts collapsed again.
   return <KasChatDockView key={slotKey} runs={runs} slotKey={slotKey} mode={mode} />
 }

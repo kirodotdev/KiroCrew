@@ -1,6 +1,6 @@
 /**
  * The Kiro Workflows half of a sidebar session row's status (`SessionRow`): the
- * chat's KAS-native runs (agent.kas_workflows) from the shared state poll,
+ * chat's KAS-native runs (agent.kas_workflows) from the shared state read,
  * narrowed to this row, and whether one of them is parked on a person. Inert
  * unless Kiro Workflows is on and the backend is Kiro Agent. Kept here, not in
  * `SessionRow.tsx`, so that file stays under the line cap and the KAS rules sit
@@ -41,7 +41,7 @@ export function kasSessionRowStatus(
   }
 }
 
-/** {@link kasSessionRowStatus} for the row of *slotKey*, read from the KAS state poll. */
+/** {@link kasSessionRowStatus} for the row of *slotKey*, read from the shared KAS state. */
 export function useKasSessionRowStatus(slotKey: string, crew: SessionRowWorkflow | undefined): KasSessionRowStatus {
   const kas = useKasSidebarActivity(slotKey)
   return useMemo(() => kasSessionRowStatus(crew, kas), [crew, kas])

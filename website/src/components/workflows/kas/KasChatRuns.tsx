@@ -97,9 +97,9 @@ export function KasRunRowCompact({
 
 function KasChatRunsInner({ slotKey, children }: KasChatRunsProps) {
   const state = useKasState(true)
-  const ledger = useKasChatRuns(slotKey, true)
+  const listed = useKasChatRuns(slotKey, true)
   const [selection, setSelection] = useKasSelection(slotKey)
-  const runs = runsOfChat(mergeRuns(state.data?.runs ?? [], ledger.data?.runs), slotKey)
+  const runs = runsOfChat(mergeRuns(state.data?.runs ?? [], listed.data?.runs), slotKey)
   const approvals = state.data?.approvals ?? []
   const selected = selection ? runs.find(r => r.workflowId === selection.workflowId) : undefined
 

@@ -9,7 +9,7 @@ import { getKasSelection, resetKasSelections, setKasSelection } from './kasSelec
 
 beforeEach(() => {
   resetKasSelections()
-  // The ledger read-back is empty unless a test says otherwise.
+  // The chat's listed runs are none unless a test says otherwise.
   vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [], approvals: [], revision: 0 })
 })
 
@@ -61,13 +61,13 @@ describe('KasChatRuns — list', () => {
     fireEvent.click(screen.getByTestId('kas-tree-step'))
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'live', nodeId: 'investigate' })
   })
-  it('shows a run from before a gateway restart, read back from the ledger', async () => {
+  it('shows a run from before a gateway restart, from the chat\'s listed runs', async () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 3 })
-    const ledger = vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [finished(1)], approvals: [], revision: 3 })
+    const listed = vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [finished(1)], approvals: [], revision: 3 })
     renderWithProviders(<KasChatRuns slotKey="chat-1">{crew}</KasChatRuns>)
     expect(await screen.findByTestId('kas-panel-row')).toHaveTextContent('Done 1')
-    expect(ledger).toHaveBeenCalledWith('chat-1')
+    expect(listed).toHaveBeenCalledWith('chat-1')
   })
   it("shows the chat's KAS runs as compact rows above the Crew content", async () => {
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
