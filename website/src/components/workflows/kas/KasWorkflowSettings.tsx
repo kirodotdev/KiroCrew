@@ -2,9 +2,10 @@
  * The Kiro Agent setting shown in the Kiro Agent section of Customize >
  * Workflows (rendered there only while `agent.kas_workflows` is on and the
  * backend is Kiro Agent, i.e. behind `KasEngineGate`): several workflows in one
- * chat, stacked or combined. A device-local display preference, kept here
- * rather than under Display, since the surface it shapes exists only while the
- * switch is on.
+ * chat, stacked or combined. A display preference kept in localStorage, which
+ * the host settings backup carries (`DURABLE_PREF_KEYS`), placed here rather
+ * than under Display, since the surface it shapes exists only while the switch
+ * is on.
  */
 import { SettingsButtonGroup } from '../../../components/settings'
 import { i18nT } from '../../../i18n/t'

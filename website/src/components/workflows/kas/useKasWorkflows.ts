@@ -181,7 +181,7 @@ export function useKasParityActions() {
   return { retry, restart, step, question }
 }
 
-// ── Workflow dock layout: a device-local display preference ──
+// ── Workflow dock layout: a display preference the settings backup carries ──
 
 /** How several live workflows in one chat collapse: stacked cards, or one combined card. */
 export type KasDockMode = 'stack' | 'combined'
