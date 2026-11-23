@@ -10,6 +10,7 @@ import { KasWorkflowToolLine, kasWorkflowToolKind } from './KasWorkflowToolLine'
 import { KasStepsTree } from './KasStepsTree'
 import { KasRunCardCompact } from './KasInlineRunCard'
 import { isTerminalRun } from './kasModel'
+import { createTranscriptRenderers } from '../../../pages/chat/transcriptRenderers'
 
 const msg = (over: Partial<ChatMessage>): ChatMessage => ({ role: 'tool', content: '', cls: '', ...over }) as ChatMessage
 
@@ -93,6 +94,18 @@ describe('gap 26 — workflow tool line', () => {
     expect(kasWorkflowToolKind(msg({ content: '🔧 Run Workflow' }))).toBeNull()
     expect(kasWorkflowToolKind(msg({ content: '🔧 Execute Bash' }))).toBeNull()
     expect(kasWorkflowToolKind(msg({ content: '🔧 Validate Workflow', role: 'assistant' }))).toBeNull()
+  })
+
+  it('the chat page draws Tool:-led rows as the run card and the workflow tool line', () => {
+    // Given: the rows the gateway now writes for Kiro Agent's run_workflow and inspect_workflow calls
+    const started = msg({ content: 'Tool: Run Workflow', meta: { output: "Workflow 'wf_da58766a3e2f4f6d' started successfully. Status: running." } })
+    const inspect = msg({ content: 'Tool: Inspect Workflow', meta: { input: '{"workflowId": "wf_da58766a3e2f4f6d"}' } })
+    // When: the transcript's renderers pick each row's renderer
+    const renderers = createTranscriptRenderers({})
+    const claim = (m: ChatMessage) => renderers.find(r => r.roles.includes('tool') && (r.match ? r.match(m) : true))?.id
+    // Then: each is claimed by its Kiro Workflows renderer, not the generic tool line
+    expect(claim(started)).toBe('kas_run_workflow_tool')
+    expect(claim(inspect)).toBe('kas_workflow_tool_line')
   })
 
   it('shows an invalid verdict and an Open-run link from the output', () => {

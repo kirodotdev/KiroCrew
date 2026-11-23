@@ -44,6 +44,22 @@ describe('extractKasWorkflowId', () => {
     expect(extractKasWorkflowId({ ...launch(STARTED), role: 'assistant' } as ChatMessage)).toBeNull()
     expect(extractKasWorkflowId(launch('{not json'))).toBeNull()
   })
+
+  it("reads the pinned engine's started text on a row the gateway leads with Tool:", () => {
+    // Given: the row and output the gateway saved for a run_workflow call on Kiro Agent 0.66.117
+    const prose =
+      "Workflow 'wf_da58766a3e2f4f6d' started successfully. Status: running. Progress notifications will arrive via send_message. Use inspect_workflow to check status at any time.\n\nSteps:\nask: step, agent wf-design, model auto, effort auto"
+    const row = launch(prose, 'Tool: Run Workflow')
+    // When / Then: the run id is read, the old glyph lead reads the same, and the row draws as its card
+    expect(extractKasWorkflowId(row)).toBe('wf_da58766a3e2f4f6d')
+    expect(extractKasWorkflowId(launch(prose))).toBe('wf_da58766a3e2f4f6d')
+    expect(isKasRunWorkflowTool(row)).toBe(true)
+    expect(extractKasWorkflowId(launch(STARTED, 'Tool: Run Workflow'))).toBe('wf_4d59ddebfbc27732')
+    // The same text anywhere but at the start, under no tool lead, or from an MCP server is no launch.
+    expect(extractKasWorkflowId(launch(`Note: ${prose}`, 'Tool: Run Workflow'))).toBeNull()
+    expect(extractKasWorkflowId(launch(prose, 'Approved: Run Workflow'))).toBeNull()
+    expect(extractKasWorkflowId({ ...row, meta: { ...row.meta, mcp_server: 'github' } } as ChatMessage)).toBeNull()
+  })
 })
 
 const step = (id: string, label: string) => ({ ...kasRow().nodes[0], id, label, children: [] })

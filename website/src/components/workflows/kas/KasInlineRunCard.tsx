@@ -11,9 +11,10 @@
  * tab on this run. Step approvals stay visible under the card, since a
  * chat-started run has no other surface in the chat to answer them.
  *
- * Identified from the tool's persisted OUTPUT, not its title: KAS answers
- * `run_workflow` with `{"workflowId": "wf_…", "status": …, "message": …}`, which
- * also works for historical messages. Off a KAS backend, or with the KAS
+ * Identified from the tool's persisted OUTPUT, not its title: Kiro Agent
+ * answers `run_workflow` with text that opens "Workflow 'wf_…' started
+ * successfully." (older engines with `{"workflowId": "wf_…", "status": …}`),
+ * which also works for historical messages. Off a KAS backend, or with the KAS
  * workflows preview off, it draws `fallback` (the generic tool line) instead.
  */
 import type { ReactNode } from 'react'
@@ -28,6 +29,7 @@ import ErrorNotice from '../../../components/ErrorNotice'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
 import { useSlotId } from '../../../providers/SlotContext'
+import { isToolCallRow } from '../../../lib/toolRowContract'
 import { fmtElapsed } from '../../../i18n/format'
 import { fmtDateTime } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
@@ -61,15 +63,23 @@ import { setKasSelection } from './kasSelection'
 import { useKasChatRuns, useKasRunActions, useKasState, useKasStepTranscript, useKasWorkflowsEnabled, useKasWorkflowsSetting } from './useKasWorkflows'
 
 const KAS_WORKFLOW_ID_RE = /^wf_[0-9a-f]{8,64}$/
+/** The opening of Kiro Agent's `run_workflow` result (`startedSummary` in kiro-agent
+ *  `tools/run-workflow.ts`), which names the run it started. */
+const KAS_STARTED_RE = /^Workflow '(wf_[0-9a-f]{8,64})' started successfully\./
 
 /** The run id a KAS `run_workflow` tool message started, or null for any other message. */
 export function extractKasWorkflowId(message: ChatMessage): string | null {
-  if (message.role !== 'tool' || !message.content?.startsWith('🔧')) return null // emoji-ok: the gateway's tool row prefix
+  // Either tool row lead (`Tool:` or the old saved glyph; toolRowContract).
+  if (message.role !== 'tool' || !isToolCallRow(message.content)) return null
   // An MCP-served call (trusted `meta.mcp_server`) is never KAS's own launch,
   // whatever its output looks like.
   if (servedByMcp(message)) return null
   const output = message.meta?.output
-  if (typeof output !== 'string' || !output.trimStart().startsWith('{')) return null
+  if (typeof output !== 'string') return null
+  const text = output.trimStart()
+  const started = KAS_STARTED_RE.exec(text)
+  if (started) return started[1]
+  if (!text.startsWith('{')) return null
   try {
     const body = JSON.parse(output) as { workflowId?: unknown; status?: unknown }
     if (typeof body.workflowId !== 'string' || typeof body.status !== 'string') return null
