@@ -12,7 +12,7 @@
  * Shown under the run's in-chat card and in the run detail, so a step that
  * asks the person something is answered where the run is read.
  */
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { MessageCircleQuestionMark, Send } from 'lucide-react'
 
 import type { KasQuestion, KasQuestionAnswers, KasQuestionItem } from '../../../api/client'
@@ -68,19 +68,21 @@ export function answerOf(q: KasQuestionItem, draft: Draft | undefined): string |
 function QuestionField({
   q,
   qIndex,
-  cardKey,
+  formId,
   draft,
   onChange,
   disabled,
 }: {
   q: KasQuestionItem
   qIndex: number
-  cardKey: string
+  /** The mounted form's own id: the same question can be drawn twice at once
+   *  (the in-chat card and the run view), and each copy's ids must be its own. */
+  formId: string
   draft: Draft
   onChange: (draft: Draft) => void
   disabled: boolean
 }) {
-  const name = `kas-q-${cardKey}-${qIndex}`
+  const name = `${formId}-q${qIndex}`
   const options = optionsOf(q)
   const toggle = (label: string, on: boolean) => {
     if (q.multiSelect) {
@@ -217,6 +219,7 @@ export function KasQuestionForm({
   onDismiss: () => void
 }) {
   const [drafts, setDrafts] = useState<Record<string, Draft>>({})
+  const formId = useId()
   // A question nobody touched yet reads as its initial draft (the recommended
   // answer picked), so Send is ready the moment the card opens on one.
   const draftOf = (q: KasQuestionItem): Draft => drafts[q.id] ?? initialDraft(q)
@@ -246,7 +249,7 @@ export function KasQuestionForm({
           key={q.id}
           q={q}
           qIndex={i}
-          cardKey={question.key}
+          formId={formId}
           draft={draftOf(q)}
           disabled={pending}
           onChange={d => setDrafts(cur => ({ ...cur, [q.id]: d }))}

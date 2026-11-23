@@ -11,7 +11,7 @@
  * each time the gateway reports the step's transcript changed
  * (`useKasStepTranscript`).
  */
-import { useState, type ReactNode } from 'react'
+import { useId, useState, type ReactNode } from 'react'
 import {
   Brain,
   CheckCircle2,
@@ -330,6 +330,8 @@ function StepComposer({
   actions?: ReactNode
 }) {
   const [draft, setDraft] = useState('')
+  // Its own id per mounted composer, so a second copy's label never names this box.
+  const inputId = useId()
   const reply = useKasReplyToStep(workflowId, nodeId, path)
   const trimmed = draft.trim()
   const disabled = !canReply || reply.isPending || trimmed.length === 0
@@ -358,11 +360,11 @@ function StepComposer({
       }}
     >
       <div className="rounded-lg border border-border bg-bg focus-within:border-accent">
-        <label htmlFor="kas-step-reply-input" className="sr-only">
+        <label htmlFor={inputId} className="sr-only">
           {i18nT('apps.workflows.kas.reply_label')}
         </label>
         <textarea
-          id="kas-step-reply-input"
+          id={inputId}
           className="w-full min-h-[2.75rem] resize-y rounded-t-lg bg-transparent text-text text-[12.5px] px-2.5 py-2 border-none focus-visible:outline-none disabled:opacity-60"
           value={draft}
           onChange={e => setDraft(e.target.value)}

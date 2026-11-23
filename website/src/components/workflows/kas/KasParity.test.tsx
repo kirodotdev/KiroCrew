@@ -255,6 +255,22 @@ describe('7. pause reason line', () => {
 })
 
 describe('8. question card', () => {
+  it('two mounted copies of one question answer apart', () => {
+    // Given: the same question drawn twice, as the in-chat card and the run view draw it
+    renderWithProviders(
+      <>
+        <KasQuestionCard question={kasQuestion()} stepLabel="Review" />
+        <KasQuestionCard question={kasQuestion()} stepLabel="Review" />
+      </>,
+    )
+    const [first, second] = screen.getAllByTestId('kas-question-card')
+    // When: the person clicks an option's label in the second copy
+    fireEvent.click(within(second).getByText('Everything flagged'))
+    // Then: the second copy's option is picked and the first copy's is not
+    expect(within(second).getByRole('radio', { name: /everything flagged/i })).toBeChecked()
+    expect(within(first).getByRole('radio', { name: /everything flagged/i })).not.toBeChecked()
+  })
+
   it('sends one choice per question, several for multi-select', async () => {
     renderWithProviders(<KasQuestionCard question={kasQuestion()} stepLabel="Review" />)
     expect(screen.getByText('Question from Review')).toBeInTheDocument()
