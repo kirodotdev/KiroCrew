@@ -36,12 +36,15 @@ vi.mock('../hooks/useIsMobile', () => ({ useIsMobile: () => false }))
 vi.mock('../components/workflows/kas/useKasWorkflows', async (orig) => ({
   ...(await orig<typeof import('../components/workflows/kas/useKasWorkflows')>()),
   useKasSidebarActivity: vi.fn(() => ({ count: 1, name: 'My Run', phase: '', attention: true })),
+  useKasChatHasRuns: vi.fn(() => false),
 }))
 
 globalThis.ResizeObserver = class { observe() {} unobserve() {} disconnect() {} } as never
 
 import SidePanel from '../pages/chat/SidePanel'
 import { usePanelTabs, __resetPanelTabs } from '../hooks/usePanelTabs'
+import { api } from '../api/client'
+import { useKasChatHasRuns } from '../components/workflows/kas/useKasWorkflows'
 
 let panelController: ReturnType<typeof usePanelTabs>
 
@@ -79,6 +82,30 @@ describe('side panel — a workflow needs you (gap 8)', () => {
     act(() => { panelController.openView('workflows') })
     expect(screen.getByTestId('side-tab-workflow-needs-you')).toBeTruthy()
     await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+  })
+
+  it('offers Workflows for a chat whose only runs are Kiro Workflows runs', async () => {
+    // Given: a chat with no Crew-scripts run, read, and every view but Workflows withheld
+    const crewRuns = vi.spyOn(api, 'workflowRuns').mockResolvedValue({ runs: [] } as never)
+    vi.mocked(useKasChatHasRuns).mockReturnValue(false)
+    const allButWorkflows = new Set([
+      'command-center', 'changes', 'issues', 'links', 'pins', 'files', 'artifacts',
+      'subagents', 'logs', 'crewlog', 'context', 'side', 'browser', 'git', 'summary',
+      'terminal', 'app',
+    ])
+    const { unmount } = renderPanel(allButWorkflows)
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    expect(screen.queryByTestId('side-grid-workflow-badge')).toBeNull()
+    unmount()
+    // When: the shared Kiro Workflows state holds a run of this chat
+    vi.mocked(useKasChatHasRuns).mockReturnValue(true)
+    renderPanel(allButWorkflows)
+    await act(async () => { await new Promise(r => setTimeout(r, 0)) })
+    // Then: the panel offers its Workflows entry, with the run's needs-you badge
+    expect(screen.getByTestId('side-grid-workflow-badge')).toBeTruthy()
+    expect(vi.mocked(useKasChatHasRuns)).toHaveBeenCalledWith('slot-a')
+    crewRuns.mockRestore()
+    vi.mocked(useKasChatHasRuns).mockReturnValue(false)
   })
 
   it('badges the Workflows entry on the pick-a-panel grid', async () => {

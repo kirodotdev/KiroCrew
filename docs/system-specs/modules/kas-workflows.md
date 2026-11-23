@@ -730,8 +730,10 @@ Stop only.
   short lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`), and an edit of an
   earlier message is disabled while a run started at or after it is live (the
   rewind guard).
-- The chat side panel's Workflows tab lists the chat's runs (`KasChatRuns.tsx`)
-  and opens one as the run view (`KasRunDetail.tsx`): the steps table
+- The chat side panel's Workflows tab, which its + menu offers once the chat has a
+  run, a Kiro Workflows run in the shared state included (`useKasChatHasRuns`),
+  lists the chat's runs (`KasChatRuns.tsx`) and opens one as the run view
+  (`KasRunDetail.tsx`): the steps table
   (`KasStepsTree.tsx`), the run and step controls, drawn only from the row's
   `actions` (`KasRunControls.tsx`, `KasParityControls.tsx`), the step's
   questions (`KasQuestionCard.tsx`) and approvals, and the selected step's chat

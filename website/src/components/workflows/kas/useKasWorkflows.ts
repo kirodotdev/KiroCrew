@@ -405,6 +405,23 @@ export function useKasSidebarActivity(slotKey: string): KasSidebarActivity | und
 }
 
 /**
+ * Whether the shared live state holds a run of chat *slotKey*, finished ones
+ * included: the side panel offers its Workflows tab on it. False, with no
+ * request, until the preview is on and the gateway answers `kas`.
+ */
+export function useKasChatHasRuns(slotKey: string): boolean {
+  const { enabled } = useKasWorkflowsEnabled()
+  const { data } = useQuery({
+    queryKey: KAS_STATE_KEY,
+    queryFn: () => api.kasState(),
+    enabled: enabled && !!slotKey,
+    structuralSharing: keepSameRevision,
+    select: (snap: KasRunsSnapshot) => (snap.runs ?? []).some(r => r.slotKey === slotKey),
+  })
+  return enabled && data === true
+}
+
+/**
  * The held approvals (step tool approvals and plan approvals) of the runs that
  * report into ONE chat slot. An approval is tied to its run by `workflowId`;
  * the snapshot's runs carry the `slotKey`, so this joins the two. Pure, so the

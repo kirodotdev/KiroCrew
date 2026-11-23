@@ -57,7 +57,7 @@ import { lazyRetry } from '../../components/lazyRetry'
 import { fetchFileRead } from '../../utils/fileReadQuery'
 import { useAppSelector } from '../../store'
 import { selectSlotSubagents, selectSlotToolLog } from '../../store/chatSlice'
-import { useKasSidebarActivity } from '../../components/workflows/kas/useKasWorkflows'
+import { useKasChatHasRuns, useKasSidebarActivity } from '../../components/workflows/kas/useKasWorkflows'
 import type { ExtractedLink } from '../../utils/extractChatLinks'
 import type { PullRequestLink } from '../../utils/pullRequestLinks'
 import type { ChatPin } from '../../api/pins'
@@ -363,14 +363,16 @@ export default function SidePanel({
   })
   const summaryEnabled = summaryMeta?.enabled !== false
   // Whether to offer the Workflows row: once this chat has a run, listed (the
-  // command center's entry, which the socket refreshes) or live. Fails OPEN like
-  // Summary. No query-level options here: they would apply to that entry's reads.
+  // command center's entry, which the socket refreshes) or live, or a Kiro
+  // Workflows run in the shared state. Fails OPEN like Summary. No query-level
+  // options here: they would apply to that entry's reads.
   const { data: workflowRunList, isSuccess: workflowRunsRead } = useQuery({
     queryKey: ['command-center', 'workflows'], queryFn: api.workflowRuns, enabled: !!slot,
   })
   const hasLiveWorkflowRun = useAppSelector(st => slotHasWorkflowRun(
     Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot))
-  const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun
+  const hasKasRuns = useKasChatHasRuns(slot)
+  const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun || hasKasRuns
     || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot)
 
   // The + menu / empty-state launcher hide Terminal when the feature is
