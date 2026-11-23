@@ -561,9 +561,10 @@ request, not only in a dashboard chat's turn and a step's gate. `person_holds.py
 names the requests only a person may answer: an organisation's `ask` on a web call
 (`web_ask_rule`, [governance.md](governance.md)) and a plan handoff. The approval
 paths that read the web ask's hold read it through `person_holds`, so a plan rides
-the same hold: no auto-approve rung answers it, a Trust or YOLO sweep of pending
-approvals leaves it open (`person_only`), the approver is asked inside
-`mate_held_rules.held_call`, and a surface with no approver refuses it, with the
+the same hold on each, in the way that path holds a call: no auto-approve rung
+answers it; where the path keeps pending approvals, a Trust or YOLO sweep of them
+leaves it open (`person_only`); where it asks an approver, it asks inside
+`mate_held_rules.held_call`; and where nobody can be asked it is refused, with the
 audit code `kas_plan_handoff` and the reason `unattended_refusal` gives. These paths
 are the channel ladder (`channel.py`), the messaging driver, the Slack gateway's
 background approver and the native Slack ladder, the headless ladder
