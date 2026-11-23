@@ -909,6 +909,9 @@ dimension's row-pin exemption, so the other status chips narrow pinned rows too 
 no longer bring up the band caption; the tag exemption and the folder-pin exemption stay.
 The divider under the pinned band is one line; it is drawn doubled only in the root
 lanes while that caption shows, where it closes the band the caption labels.
+The Unread chip also passes the open local
+chat (`LocalRowIndex.openKey`), because opening it marks it read; no other chip does,
+and the search and the status hides still drop it.
 Three reads outside the model still take the raw key: the conductor lane's collapsed
 needs-you aggregate (unread, sub-agent approvals), the pinned-section divider
 (`startsAutomaticSection` in `pinnedOrder.ts`) and the tree root's fresh/dormant
