@@ -7,6 +7,7 @@ import {
   runKasWorkflowCommand,
 } from '../../components/chat-input/kasSlashCommands'
 import { kasLaunchSteps, launchKasWorkflow } from '../../components/workflows/kas/launchKasWorkflow'
+import { kasWorkflowsOnNow } from '../../components/workflows/kas/useKasWorkflows'
 import { i18nT } from '../../i18n/t'
 import { sendTurn, SEND_ABORT_MS } from '../../chat-core/transport/sendTurn'
 import { deliveryUnconfirmedCopy } from '../../chat-core/transport/receiptCopy'
@@ -115,7 +116,7 @@ export function isSideCommand(trimmed: string): boolean {
  *  ChatPage's steer() — so this stays in lockstep with the matches below. */
 export function isInterceptedSlashCommand(raw: string): boolean {
   const trimmed = raw.trim()
-  return trimmed === '/onboarding' || SIDE_RE.test(trimmed) || FORK_RE.test(trimmed) || agentSwitchTarget(trimmed) !== null || isKasWorkflowCommand(trimmed)
+  return trimmed === '/onboarding' || SIDE_RE.test(trimmed) || FORK_RE.test(trimmed) || agentSwitchTarget(trimmed) !== null || (isKasWorkflowCommand(trimmed) && kasWorkflowsOnNow())
 }
 
 /** Forks `slot` at its end and opens the fork, as the session menu's Fork
@@ -169,8 +170,10 @@ export async function interceptSlashCommand(
   // Gap 15: the Kiro Agent workflow commands are handled here, before anything
   // else, so a typed `/workflow-run|resume|status|cancel` never reaches the
   // model as prose. `/workflow` (Crew's own saved-workflow runner) is a
-  // different, hyphen-free token and is left untouched.
-  const kasCmd = parseKasWorkflowCommand(trimmed)
+  // different, hyphen-free token and is left untouched. With Kiro Workflows
+  // off none of them is intercepted, as the slash menu offers none: the text
+  // goes to the model as it does on a gateway without them.
+  const kasCmd = kasWorkflowsOnNow() ? parseKasWorkflowCommand(trimmed) : null
   if (kasCmd !== null) {
     // The chat's project is where its recipes live and where a launched run
     // runs; read it from the store (the slot carries it). No project ⇒

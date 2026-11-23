@@ -738,9 +738,12 @@ Stop only.
   row of their own under it; while the step waits for a reply that row says
   ending the step this way sends no reply. The tab's chip and the session row in the
   sidebar say when a run needs the person (`useKasSessionRowStatus.ts`).
-- The composer handles `/workflow-run`, `/workflow-resume`, `/workflow-status`
-  and `/workflow-cancel` itself (`kasSlashCommands.ts`, `pages/chat/ChatInput.tsx`)
-  and offers them in its slash menu.
+- While the switch is on, the composer handles `/workflow-run`,
+  `/workflow-resume`, `/workflow-status` and `/workflow-cancel` itself
+  (`kasSlashCommands.ts`, `pages/chat/ChatInput.tsx`) and offers them in its
+  slash menu. The intercept reads the engine probe's last answer
+  (`kasWorkflowsOnNow`); off, or before the probe has answered, a typed command
+  goes to the model as it does without the feature.
 
 A row draws at most two of a run's controls, or of an approval's answers, as
 buttons, in the order `runControlIds` and `approvalButtonOptions` give

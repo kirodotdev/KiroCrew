@@ -10,9 +10,10 @@
  * re-reads either on a timer.
  */
 import { useSyncExternalStore } from 'react'
-import { useMutation, useQueries, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, type QueryClient } from '@tanstack/react-query'
 
-import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot } from '../../../api/client'
+import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot, type WorkflowEngineInfo } from '../../../api/client'
+import { queryClient } from '../../../api/queryClient'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
 import { isTerminalRun, liveStatusLine, needsAttention, runTitle, stepStatusIn } from './kasModel'
 
@@ -50,6 +51,17 @@ export function useKasWorkflowsEnabled(): { enabled: boolean; loading: boolean }
     enabled: engine.data?.engine === 'kas',
     loading: engine.isLoading,
   }
+}
+
+/**
+ * The switch as the engine probe of {@link useKasWorkflowsEnabled} last
+ * answered it, for code that runs outside a component (the composer's
+ * `/workflow-*` intercept). Off until a probe has answered, so a command typed
+ * before then reaches the model, as it does with the switch off; the chat's
+ * transcript runs the probe, so it has answered by the time a chat takes input.
+ */
+export function kasWorkflowsOnNow(client: QueryClient = queryClient): boolean {
+  return client.getQueryData<WorkflowEngineInfo>(KAS_ENGINE_KEY)?.engine === 'kas'
 }
 
 /**
