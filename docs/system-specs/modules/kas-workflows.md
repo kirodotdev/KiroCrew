@@ -503,8 +503,10 @@ chat's turns to it.
   ("Step transcript", above): the router's kept copy of the step's conversation,
   `?path=` naming one iteration of a loop's step. The route reads no file; a step
   that has not started answers 404 `step_unknown`.
-- `GET .../slots/{slot}/runs` serves `chat_runs`, and `GET .../state` the mirror's
-  rows, the held approvals and questions and both revisions, starting no process.
+- `GET .../slots/{slot}/runs` serves `chat_runs`, which asks Kiro Agent on a live
+  process, spawning the query process when none is up ("Reads and controls",
+  above). `GET .../state` serves the mirror's rows, the held approvals and questions
+  and both revisions, starting no process.
   The dashboard's `changed` hook pushes each move of `revision` to the owner's
   sockets as a coalesced `kas_workflow_revision` frame on `/api/ws`, so a client
   reads the routes again on the frame (`dashboard/kas_workflow_triggers.py`,
