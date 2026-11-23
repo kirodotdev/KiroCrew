@@ -2,8 +2,8 @@
  * The KAS runs a chat parents, for that chat's side-panel Workflows tab,
  * shaped like the Kiro IDE's session overview card:
  *
- *   ◌ Implement feature   2m   [⏸] [■]
- *   ⚠ Review loop         5m   [▶] [■]
+ *   ◌ Implement feature   2m   [⏸] [Stop]
+ *   ⚠ Review loop         5m   [▶] [Stop]
  *   ✔ Docs pass           1h
  *
  * Every live run, then the 10 most recent finished ones. Clicking a row opens

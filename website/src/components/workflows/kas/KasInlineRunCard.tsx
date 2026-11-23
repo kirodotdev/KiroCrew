@@ -2,7 +2,7 @@
  * The inline card a KAS `run_workflow` tool call draws in its chat's transcript
  * (agent.kas_workflows), shaped like the Kiro IDE's in-chat run card:
  *
- *   Q3 Revenue Analysis                      (● Running)  [⏸] [■]
+ *   Revenue Analysis                         (● Running)  [⏸] [Stop]
  *   4-step workflow · Data → Analysis → Report → Export
  *   ◌ Analysis  wf-coder
  *   Step 2/5 · 1m 4s
