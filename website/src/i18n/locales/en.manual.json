@@ -1208,6 +1208,7 @@
         "loop_exhausted_group": "{{loop}}: out of passes",
         "mark_done": "Mark done",
         "mark_failed": "Mark failed",
+        "end_step_no_reply": "Ending the step this way sends no reply.",
         "marker_completed": "Workflow {{name}} completed",
         "marker_ended": "Workflow {{name}} ended",
         "marker_failed": "Workflow {{name}} failed",

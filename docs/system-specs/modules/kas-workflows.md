@@ -735,7 +735,8 @@ Stop only.
   `actions` (`KasRunControls.tsx`, `KasParityControls.tsx`), the step's
   questions (`KasQuestionCard.tsx`) and approvals, and the selected step's chat
   with its reply composer (`KasStepChat.tsx`), Mark done and Mark failed in a
-  row of their own under it. The tab's chip and the session row in the
+  row of their own under it; while the step waits for a reply that row says
+  ending the step this way sends no reply. The tab's chip and the session row in the
   sidebar say when a run needs the person (`useKasSessionRowStatus.ts`).
 - The composer handles `/workflow-run`, `/workflow-resume`, `/workflow-status`
   and `/workflow-cancel` itself (`kasSlashCommands.ts`, `pages/chat/ChatInput.tsx`)

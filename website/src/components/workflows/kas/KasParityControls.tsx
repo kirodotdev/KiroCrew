@@ -22,7 +22,7 @@ import { Btn, IconButton, Input } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { useConfirm } from '../../../components/ConfirmDialog'
 import { i18nT } from '../../../i18n/t'
-import { GRANT_DEFAULT, GRANT_MAX, exhaustedLoop, nodeCan, parseGrantCount, pauseLine, stepRetryable } from './kasModel'
+import { GRANT_DEFAULT, GRANT_MAX, exhaustedLoop, nodeCan, parseGrantCount, pauseLine, stepAwaitsReply, stepRetryable } from './kasModel'
 import { useKasParityActions } from './useKasWorkflows'
 import { useWithdrawStaleStop } from './KasRunBits'
 
@@ -123,9 +123,17 @@ export function KasStepDecisionButtons({ row, node }: { row: KasRunRow; node: Ka
   const busy = step.isPending && step.variables?.workflowId === row.workflowId && step.variables?.nodeId === node.id
   const mark = (status: 'completed' | 'failed') =>
     step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'complete', status })
+  // A step waiting for a reply: say that marking it sends none, so neither
+  // button reads as answering or as picking an option.
+  const awaitsReply = stepAwaitsReply(row, node)
   return (
     <div className="flex flex-col gap-1" data-testid="kas-step-decision">
-      <div className="flex flex-wrap items-center gap-1.5">
+      <div className="flex flex-wrap items-center justify-end gap-1.5">
+        {awaitsReply ? (
+          <span className="text-[12px] text-muted" data-testid="kas-step-decision-hint">
+            {i18nT('apps.workflows.kas.end_step_no_reply')}
+          </span>
+        ) : null}
         {canDone ? (
           <Btn type="button" onClick={() => mark('completed')} disabled={busy} data-testid="kas-mark-done">
             <Check className="lucide-inline" /> {i18nT('apps.workflows.kas.mark_done')}

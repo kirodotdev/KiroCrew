@@ -5693,6 +5693,7 @@
         "loop_exhausted_group": "{{loop}}: iterazioni esaurite",
         "mark_done": "Segna come completato",
         "mark_failed": "Segna come non riuscito",
+        "end_step_no_reply": "Terminare il passaggio in questo modo non invia alcuna risposta.",
         "marker_completed": "Workflow {{name}} completato",
         "marker_ended": "Workflow {{name}} concluso",
         "marker_failed": "Workflow {{name}} non riuscito",

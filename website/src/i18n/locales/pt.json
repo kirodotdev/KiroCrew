@@ -5693,6 +5693,7 @@
         "loop_exhausted_group": "{{loop}}: sem iterações restantes",
         "mark_done": "Marcar como concluída",
         "mark_failed": "Marcar como com falha",
+        "end_step_no_reply": "Encerrar a etapa assim não envia nenhuma resposta.",
         "marker_completed": "Fluxo de trabalho {{name}} concluído",
         "marker_ended": "Fluxo de trabalho {{name}} encerrado",
         "marker_failed": "Fluxo de trabalho {{name}} com falha",

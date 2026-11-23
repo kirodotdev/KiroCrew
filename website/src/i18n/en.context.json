@@ -1222,6 +1222,7 @@
     "apps.workflows.kas.delete_recipe": "Button that deletes the recipe's file.",
     "apps.workflows.kas.delete_recipe_title": "Title of the confirmation dialog before deleting a recipe.",
     "apps.workflows.kas.delete_recipe_body": "Confirmation detail before deleting a recipe. {{name}} is the recipe's name.",
+    "apps.workflows.kas.end_step_no_reply": "Line beside a paused step's Mark done and Mark failed buttons while the step waits for the person's reply: either button ends the step, and no reply is sent to it.",
     "apps.workflows.kas.delete_recipe_confirm": "Confirm button label in the delete-recipe dialog.",
     "pages.chatSidebar.workflow_needs_you": "Sidebar status line for a chat whose single Kiro Agent workflow run is waiting on the user (a step approval, a question, or a non-user pause). {{name}} is the run's display name. 'Kiro Agent' and 'Kiro Workflows' are product names — keep verbatim.",
     "pages.chatSidebar.workflows_need_you": "Sidebar status line when two or more Kiro Agent workflow runs in one chat are waiting on the user. {{count}} is the number of runs.",

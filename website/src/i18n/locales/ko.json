@@ -5457,6 +5457,7 @@
         "loop_exhausted_group": "{{loop}}: 반복 횟수 소진",
         "mark_done": "완료로 표시",
         "mark_failed": "실패로 표시",
+        "end_step_no_reply": "이렇게 단계를 끝내면 답장이 전송되지 않습니다.",
         "marker_completed": "워크플로 {{name}} 완료",
         "marker_ended": "워크플로 {{name}} 종료됨",
         "marker_failed": "워크플로 {{name}} 실패",

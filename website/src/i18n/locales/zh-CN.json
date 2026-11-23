@@ -5375,6 +5375,7 @@
         "loop_exhausted_group": "{{loop}}：轮数已用完",
         "mark_done": "标记为完成",
         "mark_failed": "标记为失败",
+        "end_step_no_reply": "以这种方式结束此步骤不会发送回复。",
         "marker_completed": "工作流 {{name}} 已完成",
         "marker_ended": "工作流 {{name}} 已结束",
         "marker_failed": "工作流 {{name}} 失败",

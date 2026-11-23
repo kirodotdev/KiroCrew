@@ -109,6 +109,19 @@ describe('2. mark done / failed and stop one step', () => {
     expect(await screen.findByTestId('kas-parity-error')).toHaveTextContent('This step is not paused.')
   })
 
+  it('on a step waiting for a reply, the buttons say marking sends no reply', () => {
+    // Given: a step waiting for a reply, and the same step once it waits for nothing
+    const row = kasAwaitingRow()
+    const review = findNode(row.nodes, 'review')!
+    const { unmount } = renderWithProviders(<KasStepDecisionButtons row={row} node={review} />)
+    // When / Then: waiting, the row says ending the step sends no reply
+    expect(screen.getByTestId('kas-step-decision-hint')).toHaveTextContent('Ending the step this way sends no reply.')
+    unmount()
+    const notWaiting = { ...review, actions: ['complete' as const, 'fail' as const] }
+    renderWithProviders(<KasStepDecisionButtons row={row} node={notWaiting} />)
+    expect(screen.queryByTestId('kas-step-decision-hint')).toBeNull()
+  })
+
   it('only the actions listed are drawn', () => {
     const row = kasAwaitingRow()
     const review = { ...findNode(row.nodes, 'review')!, actions: ['reply' as const, 'complete' as const] }

@@ -5617,6 +5617,7 @@
         "loop_exhausted_group": "{{loop}}: keine Durchgänge mehr",
         "mark_done": "Als erledigt markieren",
         "mark_failed": "Als fehlgeschlagen markieren",
+        "end_step_no_reply": "Wenn du den Schritt so beendest, wird keine Antwort gesendet.",
         "marker_completed": "Workflow {{name}} abgeschlossen",
         "marker_ended": "Workflow {{name}} beendet",
         "marker_failed": "Workflow {{name}} fehlgeschlagen",

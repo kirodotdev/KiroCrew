@@ -5534,6 +5534,7 @@
         "loop_exhausted_group": "{{loop}}: পুনরাবৃত্তি শেষ",
         "mark_done": "সম্পন্ন চিহ্নিত করো",
         "mark_failed": "ব্যর্থ চিহ্নিত করো",
+        "end_step_no_reply": "এভাবে ধাপটি শেষ করলে কোনো উত্তর পাঠানো হয় না।",
         "marker_completed": "ওয়ার্কফ্লো {{name}} সম্পন্ন হয়েছে",
         "marker_ended": "ওয়ার্কফ্লো {{name}} শেষ হয়েছে",
         "marker_failed": "ওয়ার্কফ্লো {{name}} ব্যর্থ হয়েছে",

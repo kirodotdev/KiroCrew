@@ -5457,6 +5457,7 @@
         "loop_exhausted_group": "{{loop}}: 反復回数の上限",
         "mark_done": "完了にする",
         "mark_failed": "失敗にする",
+        "end_step_no_reply": "この方法でステップを終了すると、返信は送信されません。",
         "marker_completed": "ワークフロー {{name}} が完了しました",
         "marker_ended": "ワークフロー {{name}} が終了しました",
         "marker_failed": "ワークフロー {{name}} が失敗しました",
