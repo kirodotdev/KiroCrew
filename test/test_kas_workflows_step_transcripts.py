@@ -394,6 +394,68 @@ async def test_a_reply_continuing_a_step_keeps_what_came_before():
     assert [e["text"] for e in out["entries"]] == ["go", "my reply"] and step.loads() == []
 
 
+def _parked_on_a_question(step: _Step) -> None:
+    """The step asked its question and waits for the person's reply."""
+    step.start()
+    step.frame(_user("Ask which colour."))
+    step.frame(_say("Which colour?"))
+    step.sink.on_notification(
+        wire.NOTIFY_NODE_PAUSED,
+        {
+            "workflowId": WID,
+            "nodeId": "investigate",
+            "reason": "Step requested user input via send_message.",
+            "attention": [{"kind": "question", "nodeId": "investigate", "sessionId": SID}],
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_the_persons_reply_shows_in_the_step_chat_before_the_steps_answer():
+    # Given: a step parked on its question, and a Kiro Agent that sends no
+    # user_message_chunk for the reply prompt and streams the step's answer
+    # before the prompt's response arrives
+    step = _Step()
+    _parked_on_a_question(step)
+
+    def prompt(params):
+        step.frame(_say("Writing blue."))
+        return {"stopReason": "end_turn"}
+
+    step.runtime.answers[wire.METHOD_SESSION_PROMPT] = prompt
+    step.moved.clear()
+
+    # When: the person replies from the step composer
+    await step.router.reply_to_step(WID, "investigate", None, "blue")
+
+    # Then: the step chat reads the reply where it was sent, and the dashboard was told
+    out = await step.router.step_transcript(WID, "investigate")
+    assert [(e["kind"], e["text"]) for e in out["entries"]] == [
+        ("user", "Ask which colour."),
+        ("assistant", "Which colour?"),
+        ("user", "blue"),
+        ("assistant", "Writing blue."),
+    ]
+    assert out["entries"][2]["ts"] is not None
+    assert STEP in step.moved and step.loads() == []
+
+
+@pytest.mark.asyncio
+async def test_a_reply_kiro_agent_refuses_is_not_kept_in_the_step_chat():
+    # Given: a step parked on its question, on a process that refuses every prompt
+    step = _Step()
+    _parked_on_a_question(step)
+    step.runtime.answers[wire.METHOD_SESSION_PROMPT] = RuntimeError("refused")
+
+    # When: the person's reply is sent and refused
+    with pytest.raises(KasWorkflowError):
+        await step.router.reply_to_step(WID, "investigate", None, "blue")
+
+    # Then: the step chat holds only what the step really has
+    out = await step.router.step_transcript(WID, "investigate")
+    assert [e["text"] for e in out["entries"]] == ["Ask which colour.", "Which colour?"]
+
+
 @pytest.mark.asyncio
 async def test_a_step_whose_start_was_not_seen_is_replayed_once_on_its_runs_process():
     step = _Step()

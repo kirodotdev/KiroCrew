@@ -287,7 +287,12 @@ transcript (below); that `session/load` takes over no run.
 folded from the `session/update` frames the step's Kiro Agent process already sends
 (`router_gate._observe_step_update`, which reads only the frames of the process that
 drives the step): prompts, replies and reasoning, each tool call with its input,
-status and result, whether a turn is running, and the credits its turns report. Kiro
+status and result, whether a turn is running, and the credits its turns report.
+Kiro Agent sends no `user_message_chunk` for a prompt it was sent, so
+`reply_to_step` adds the person's reply itself (`StepTranscripts.note_reply`): before
+the prompt goes out, so the step's answer reads after it, and taken out again when
+Kiro Agent refuses the prompt. A later replay of the step brings the same reply from
+Kiro Agent's own history. Kiro
 Agent's own `send_message` (title "Send Message", no MCP server) reads as
 `send_message`, the step's note to its parent; an MCP server's tool of that name
 stays an ordinary row. A held permission request marks its call `waiting_approval`

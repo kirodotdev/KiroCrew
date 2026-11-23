@@ -10,12 +10,14 @@ reads a file: a step whose start this gateway did not see is loaded once with
 ``session/load`` on the process that drives its run, and Kiro Agent replays the
 step's history as the same frames (``router_reads.step_transcript``).
 
-What is kept, per step session: the person's and the runtime's prompts
-(``user_message_chunk``), the step's replies and reasoning
-(``agent_message_chunk``, ``agent_thought_chunk``), each tool call with its
-input, status and result (``tool_call``, ``tool_call_update``), whether a turn
-is running, and the credits its turns report. The step's note to its parent is
-its ``send_message`` call, a tool call like any other.
+What is kept, per step session: the runtime's prompts (``user_message_chunk``),
+the person's reply to a parked step (:meth:`StepTranscripts.note_reply`, since
+Kiro Agent sends no ``user_message_chunk`` for a prompt it was sent), the step's
+replies and reasoning (``agent_message_chunk``, ``agent_thought_chunk``), each
+tool call with its input, status and result (``tool_call``,
+``tool_call_update``), whether a turn is running, and the credits its turns
+report. The step's note to its parent is its ``send_message`` call, a tool call
+like any other.
 
 Bounded, by construction:
 
@@ -186,6 +188,35 @@ class StepTranscripts:
             return None
         _bound(held)
         return held.key
+
+    def note_reply(self, session_id: str, text: str, ts: str) -> dict[str, Any] | None:
+        """Add the person's reply *text* to *session_id*'s transcript, sent at *ts*.
+
+        Kiro Agent sends no ``user_message_chunk`` for a ``session/prompt`` it was
+        sent, so a reply the router sends a parked step reaches the transcript
+        only this way. Returns the entry, for :meth:`withdraw` should Kiro Agent
+        refuse the reply; None when no transcript of the session is held (a
+        later replay brings the reply with the rest of its history).
+        """
+        held = self._transcripts.get(session_id)
+        if held is None:
+            return None
+        self._transcripts.move_to_end(session_id)
+        entry = _new_entry(held, "user", ts, _message=None)
+        _set_text(held, entry, "_text", text, MAX_TEXT_CHARS)
+        _bound(held)
+        return entry
+
+    def withdraw(self, session_id: str, entry: dict[str, Any]) -> None:
+        """Remove an entry :meth:`note_reply` added, for a reply Kiro Agent refused."""
+        held = self._transcripts.get(session_id)
+        if held is None:
+            return
+        for index, kept in enumerate(held.entries):
+            if kept is entry:
+                del held.entries[index]
+                held.chars -= len(entry.get("_text") or "")
+                return
 
     def asked(self, session_id: str, tool_call_id: str | None) -> StepKey | None:
         """Mark the call a held permission request names as waiting for an answer."""

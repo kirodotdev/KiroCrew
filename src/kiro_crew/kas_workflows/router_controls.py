@@ -14,6 +14,7 @@ from __future__ import annotations
 import weakref
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.kas_workflows import router_gate as _r_gate
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.router_base import (
     _VERBS,
@@ -21,6 +22,7 @@ from kiro_crew.kas_workflows.router_base import (
     KasWorkflowError,
     StepNotStarted,
     _alive,
+    _now_iso,
 )
 
 if TYPE_CHECKING:
@@ -264,7 +266,7 @@ async def _send_step_reply(
     prompt = {"sessionId": session_id, "prompt": [{"type": "text", "text": body}]}
     stops = self._stops_of_session(session_id)  # read before the reply is sent
     try:
-        await self._call(runtime, wire.METHOD_SESSION_PROMPT, prompt)
+        await _prompt_step(self, session_id, runtime, prompt, body)
     except KasWorkflowError:
         cwd = await self._run_project(workflow_id, runtime)
         if not cwd:
@@ -277,7 +279,29 @@ async def _send_step_reply(
             wire.METHOD_SESSION_LOAD,
             {"sessionId": session_id, "cwd": cwd, "mcpServers": []},
         )
-        await self._call(runtime, wire.METHOD_SESSION_PROMPT, prompt)
+        await _prompt_step(self, session_id, runtime, prompt, body)
     # Taken: only now does the Stop it was sent over end (a refused reply, or a
     # Stop marked while it awaited Kiro Agent, stays).
     self._end_stops(stops)
+
+
+async def _prompt_step(
+    self: KasWorkflowRouter, session_id: str, runtime: Any, prompt: dict[str, Any], body: str
+) -> None:
+    """Send the reply *prompt*; the step's transcript shows *body* from the send on.
+
+    Kiro Agent sends no ``user_message_chunk`` for a prompt it was sent, so the
+    reply is added here. It goes in before the prompt, because the step's answer
+    can come down the pipe before this call returns and must read after it; a
+    refused prompt takes it out again.
+    """
+    transcripts = self._step_transcripts
+    entry = transcripts.note_reply(session_id, body, _now_iso(self._clock()))
+    try:
+        await self._call(runtime, wire.METHOD_SESSION_PROMPT, prompt)
+    except Exception:
+        if entry is not None:
+            transcripts.withdraw(session_id, entry)
+        raise
+    if entry is not None:
+        _r_gate._transcript_moved(self, self.mirror.run_for_step_session(session_id))
