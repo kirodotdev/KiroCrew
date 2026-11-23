@@ -406,7 +406,7 @@ export const CodeBlock = memo(function CodeBlock(
     // `data-source-lines`: the fence's own source lines, opening to closing, which
     // a copy of a preview selection as Markdown reads (markdownPanelSourcePos.ts),
     // as it reads `data-sourcepos` on a fence without them.
-    <div ref={nearRef} data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
+    <div ref={nearRef} dir="ltr" data-source-lines={sourceStartLine != null && sourceEndLine != null ? `${sourceStartLine - 1}-${sourceEndLine}` : undefined} data-sourcepos={sourcepos} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-clip has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
       {/* Sticky, so the header stays in view while any part of a long block is
           on screen. In a chat transcript it stops under the title row and the
           pinned prompt (`--mc-transcript-top-inset`, set by usePinnedPrompt);
