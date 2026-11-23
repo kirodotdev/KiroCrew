@@ -100,6 +100,18 @@ describe('the Edit & resend guard (gap 3)', () => {
     expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
   })
 
+  it('on the row with Quote and More, the in-row pencil is disabled with the reason too', () => {
+    // Given: a message an edit would rewind past a live run, on the row that offers Quote
+    render(<UserMessage content="original" renderContent={renderContent} canEdit onEditResend={() => {}} onQuoteMessage={() => {}} editBlockedReason="Stop the workflow first." />)
+    // When: the person clicks the row's Edit & Resend pencil
+    const pencil = screen.getByTestId('edit-message')
+    fireEvent.click(pencil)
+    // Then: it is disabled, says why, and opens no editor
+    expect(pencil).toBeDisabled()
+    expect(pencil).toHaveAttribute('title', 'Stop the workflow first.')
+    expect(screen.queryByRole('textbox')).not.toBeInTheDocument()
+  })
+
   it('the note rides the editor when the runs have ended', () => {
     render(<UserMessage content="original" renderContent={renderContent} canEdit onEditResend={() => {}} editNote="Editing won't undo it." />)
     fireEvent.click(screen.getByTitle('Edit & Resend'))

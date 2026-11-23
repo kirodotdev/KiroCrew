@@ -1068,9 +1068,10 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             // `data-message-edit`: dropped while the row is the pinned
             // banner's stand-in, like the pencil on the row without More below.
             data-message-edit=""
-            className="text-muted hover:text-text p-0.5 rounded transition-colors"
+            className="text-muted hover:text-text p-0.5 rounded transition-colors disabled:opacity-50 disabled:cursor-not-allowed"
             data-testid="edit-message"
-            title={i18nT('pages.chat.userMessage.edit_resend')}
+            disabled={!!editBlockedReason}
+            title={editBlockedReason || i18nT('pages.chat.userMessage.edit_resend')}
             aria-label={i18nT('pages.chat.userMessage.edit_resend')}
           >
             <Pencil size={14} />
