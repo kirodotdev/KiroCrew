@@ -24,6 +24,9 @@ import {
   planSummary,
   primaryControl,
   runElapsedMs,
+  runStartedAt,
+  runStepTally,
+  runStepTotal,
   showReconnect,
   stepAwaitsReply,
   stepInstances,
@@ -192,12 +195,28 @@ describe('kasModel — IDE run card / rail helpers', () => {
     expect(liveStepProgress(kasRow({ status: 'completed' }))).toBeNull()
   })
 
-  it('runElapsedMs runs from start (or creation) to end (or now)', () => {
+  it('runElapsedMs runs from creation (or start) to end (or now)', () => {
+    // Given: a run created at 10:00:00 whose startedAt is a later resume at 10:00:01
     const now = Date.parse('2026-10-16T10:00:11Z')
-    expect(runElapsedMs(kasRow(), now)).toBe(10_000)
-    expect(runElapsedMs(kasRow({ startedAt: null }), now)).toBe(11_000)
-    expect(runElapsedMs(kasRow({ endedAt: '2026-10-16T10:00:03Z' }), now)).toBe(2_000)
+    // When / Then: the clock counts from its creation, never from the resume
+    expect(runElapsedMs(kasRow(), now)).toBe(11_000)
+    expect(runElapsedMs(kasRow({ createdAt: null }), now)).toBe(10_000)
+    expect(runElapsedMs(kasRow({ endedAt: '2026-10-16T10:00:03Z' }), now)).toBe(3_000)
     expect(runElapsedMs(kasRow({ startedAt: null, createdAt: null }), now)).toBeNull()
+    expect(runStartedAt(kasRow({ createdAt: 'not a time' }))).toBe('2026-10-16T10:00:01Z')
+  })
+
+  it('runStepTally counts a finished run from its plan, done and total from one source', () => {
+    // Given: the fixture's three leaf steps, the first completed, and no counts as a finished row has
+    const finished = kasRow({ status: 'completed', completedSteps: null, totalSteps: null })
+    // When / Then: both numbers come from the plan's leaves
+    expect(runStepTally(finished)).toEqual({ done: 1, total: 3 })
+    expect(runStepTotal(finished)).toBe(3)
+    // A row with both counts reads them, one with half of them reads the plan, one with no steps has no tally
+    expect(runStepTally(kasRow())).toEqual({ done: 1, total: 3 })
+    expect(runStepTally(kasRow({ stepsCompleted: 2, stepsTotal: 4 }))).toEqual({ done: 2, total: 4 })
+    expect(runStepTally(kasRow({ completedSteps: null }))).toEqual({ done: 1, total: 3 })
+    expect(runStepTally(kasRow({ completedSteps: null, totalSteps: null, nodes: [] }))).toBeNull()
   })
 
   it('needsAttention reads controls or blocking', () => {

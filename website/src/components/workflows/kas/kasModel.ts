@@ -357,12 +357,20 @@ function parseIso(value: string | null | undefined): number | null {
   return Number.isFinite(ms) ? ms : null
 }
 
-/** Elapsed run time: start (or creation) to end (or `now`); null when unknown. */
+/** When the run began: its creation, else its `startedAt`; null when neither
+ *  is known. Kiro Agent moves `startedAt` to each resume, so a resumed run's
+ *  `startedAt` is its latest resume, not its start. */
+export function runStartedAt(row: Pick<KasRunRow, 'startedAt' | 'createdAt'>): string | null {
+  if (parseIso(row.createdAt) != null) return row.createdAt ?? null
+  return parseIso(row.startedAt) != null ? row.startedAt ?? null : null
+}
+
+/** Elapsed run time: {@link runStartedAt} to end (or `now`); null when unknown. */
 export function runElapsedMs(
   row: Pick<KasRunRow, 'startedAt' | 'createdAt' | 'endedAt'>,
   now: number,
 ): number | null {
-  const start = parseIso(row.startedAt) ?? parseIso(row.createdAt)
+  const start = parseIso(runStartedAt(row))
   if (start == null) return null
   const end = parseIso(row.endedAt) ?? now
   return Math.max(0, end - start)
@@ -919,15 +927,25 @@ export function groupSummary(node: Pick<KasRunNode, 'children' | 'iterations' | 
  * "{n}-step workflow", the header's "{done}/{total} steps" and the "Step n/m"
  * line all read the same number (gap: card said "4-step workflow" beside
  * "Step 1/5"). Kiro Agent's own count when it reports one (it includes loop
- * passes), else the leaf nodes of the plan.
+ * passes), else the row's counts, else the leaf nodes of the plan, done being
+ * those completed or skipped: a finished run carries no counts. Done and total
+ * always come from the same source. Null when the run has no steps to count.
  */
+export function runStepTally(
+  row: Pick<KasRunRow, 'stepsCompleted' | 'stepsTotal' | 'completedSteps' | 'totalSteps' | 'nodes'>,
+): { done: number; total: number } | null {
+  const counted = effectiveSteps(row)
+  if (counted.done != null && counted.total != null && counted.total > 0) return { done: counted.done, total: counted.total }
+  const leaves = leafSteps(row.nodes)
+  if (leaves.length === 0) return null
+  return { done: leaves.filter(s => s.status === 'completed' || s.status === 'skipped').length, total: leaves.length }
+}
+
+/** The total of {@link runStepTally}, or null. */
 export function runStepTotal(
   row: Pick<KasRunRow, 'stepsCompleted' | 'stepsTotal' | 'completedSteps' | 'totalSteps' | 'nodes'>,
 ): number | null {
-  const { total } = effectiveSteps(row)
-  if (total != null && total > 0) return total
-  const leaves = leafSteps(row.nodes).length
-  return leaves > 0 ? leaves : null
+  return runStepTally(row)?.total ?? null
 }
 
 /** How many passes a repeat node has run, for its `↻ N` row; null when unknown.

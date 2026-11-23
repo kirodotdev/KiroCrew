@@ -569,7 +569,11 @@ maps a run row's server-decided controls, waits and steps onto what a surface dr
 folder, sets its project and starts the run in it (`launchKasWorkflow.ts`), the
 rewind guard that disables an edit past a live run before the gateway's 409
 (`kasRewindGuard.ts`), and the folder name and chat title prefix a launch uses,
-which are lookup keys and never translated (`wireNames.ts`). It calls
+which are lookup keys and never translated (`wireNames.ts`). A run's time counts
+from its creation (`runStartedAt`), because Kiro Agent moves a run's `startedAt` to
+each resume, and its step tally (`runStepTally`) takes done and total from one
+source: Kiro Agent's counts, else the row's when it has both, else the plan's leaf
+steps, which is how a finished run, which carries no counts, is counted. It calls
 `/api/workflows/kas/*` and the chat routes, never the Workflows app's backend, so
 it is core and not part of the app ([workflows.md](workflows.md)). No component in
 this tree renders it. Its tests sit beside it, with shared fixtures in
