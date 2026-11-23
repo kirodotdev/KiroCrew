@@ -197,6 +197,18 @@ describe('4. several workflows in one chat', () => {
     expect(screen.getByTestId('kas-dock')).toHaveAttribute('data-expanded', 'true')
   })
 
+  it('stack, expanded: the headline line has the cards\' opaque surface over the transcript', () => {
+    // Given: three live runs in the stacked dock
+    renderWithProviders(<KasChatDockView runs={runs()} slotKey="chat-abc" mode="stack" />)
+    // When: the stack is opened
+    fireEvent.click(screen.getByTestId('kas-dock-toggle'))
+    // Then: its headline line is drawn on the same elevated, bordered surface as each card
+    const head = screen.getByTestId('kas-dock-stack-head')
+    expect(head).toHaveTextContent('3 workflows · 1 needs you')
+    expect(head.className).toMatch(/\bbg-bg-elevated\b/)
+    expect(head.className).toMatch(/\bborder\b/)
+  })
+
   it('one live run draws no dock; the headline pluralises', () => {
     renderWithProviders(<KasChatDockView runs={[kasRow()]} slotKey="chat-abc" mode="combined" />)
     expect(screen.queryByTestId('kas-dock')).toBeNull()

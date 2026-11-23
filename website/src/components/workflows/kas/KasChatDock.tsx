@@ -176,7 +176,8 @@ export function KasChatDockView({
   if (expanded) {
     return (
       <section className="flex flex-col gap-1" aria-label={i18nT('apps.workflows.kas.dock_label')} data-testid="kas-dock" data-mode="stack" data-expanded="true">
-        <div className="flex items-center gap-2 px-1 min-w-0">
+        {/* Opaque like the cards: the dock floats over the transcript, which would show through. */}
+        <div className="flex items-center gap-2 px-2 min-w-0 rounded-lg border border-border bg-bg-elevated" data-testid="kas-dock-stack-head">
           <span className="text-[11.5px] font-medium text-muted truncate min-w-0">{headline}</span>
           <span className="ml-auto">{toggle}</span>
         </div>
