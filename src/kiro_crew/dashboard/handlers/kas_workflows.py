@@ -134,11 +134,21 @@ async def _body(request: web.Request) -> dict[str, Any] | None:
     return body if isinstance(body, dict) else None
 
 
-def _send_reconnect(state: Any, router: Any, slot_key: str) -> bool:
-    """Send *slot_key*'s chat a reconnect turn; False when the chat is gone."""
+async def _send_reconnect(state: Any, router: Any, slot_key: str) -> bool:
+    """Send *slot_key*'s chat a reconnect turn; False when the chat is gone.
+
+    A chat restored at gateway start has not read its transcript window yet, and
+    queuing a turn reads it; the window is loaded off the loop first
+    (``load_window_off_loop``), as every reader of a live chat does.
+    """
     from kiro_crew.dashboard.chat import _run_chat
+    from kiro_crew.dashboard.state import load_window_off_loop
 
     slot = state.get_slot(slot_key) if state is not None else None
+    if slot is None:
+        return False
+    await load_window_off_loop(slot)
+    slot = state.get_slot(slot_key)
     if slot is None:
         return False
     slot.enqueue_or_run_prompt(router.prepare_reconnect(slot_key), _run_chat, state)
@@ -194,7 +204,7 @@ async def recover_runs_on_boot(
         if getattr(slot, "running", False):
             # Its own turn reattaches it (KasWorkflowRouter.schedule_reattach).
             return False
-        if not _send_reconnect(state, router, slot_key):
+        if not await _send_reconnect(state, router, slot_key):
             return False
         task = getattr(slot, "task", None)
         if isinstance(task, asyncio.Future):
@@ -832,7 +842,7 @@ async def api_kas_slot_reconnect(request: web.Request) -> web.Response:
     router = get_router()
     slot_key = request.match_info["slot"]
     router.reset_reconnect_tries(slot_key)
-    if not _send_reconnect(request.app.get("state"), router, slot_key):
+    if not await _send_reconnect(request.app.get("state"), router, slot_key):
         return _error("slot must name an open chat", "invalid_slot", 400)
     _audit_authorization(request, "workflow.kas.reconnect", "allowed")
     return web.json_response({"slot": slot_key}, status=202)

@@ -7,6 +7,7 @@ chat's approval mode changes, and the reconnect a Kiro Agent process exit sends.
 from __future__ import annotations
 
 import asyncio
+import threading
 from types import SimpleNamespace
 
 import pytest
@@ -448,6 +449,48 @@ async def test_a_chat_still_busy_after_its_turn_is_left_to_its_next_turn(monkeyp
 
     assert await pass_ == []
     assert chat.sent == []
+
+
+class _ColdChat(_Chat):
+    """A chat restored at gateway start: its transcript window is not read yet."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.window_pending = True
+        self.events: list[str] = []
+        loop_thread = threading.get_ident()
+        chat = self
+
+        class _Window:
+            def read(self, _slot):
+                where = "off the loop" if threading.get_ident() != loop_thread else "on the loop"
+                chat.events.append(f"read {where}")
+                return ()
+
+        self._lazy_window = _Window()
+
+    def load_window(self, *_prefetched) -> None:
+        self.window_pending = False
+        self.events.append("loaded")
+
+    def enqueue_or_run_prompt(self, message, *args):
+        self.events.append("queued with the window pending" if self.window_pending else "queued")
+        return super().enqueue_or_run_prompt(message, *args)
+
+
+@pytest.mark.asyncio
+async def test_a_cold_chat_reads_its_window_off_the_loop_before_its_reconnect_turn(monkeypatch):
+    # Given: a chat restored at gateway start, whose run's process crashed
+    monkeypatch.setattr(router_mod, "_ROUTER", _undriven_router())
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
+    chat = _ColdChat()
+
+    # When: the crash pass sends it its reconnect turn
+    assert await triggers.reconnect_after_process_exit(_gateway(chat), CHAT_1) == ["chat-1"]
+
+    # Then: the window was read on a worker thread and loaded before the turn was queued
+    assert chat.events == ["read off the loop", "loaded", "queued"]
+    assert len(chat.sent) == 1 and _is_reconnect(chat.sent[0])
 
 
 @pytest.mark.asyncio

@@ -222,7 +222,7 @@ async def reconnect_after_process_exit(state: Any, chats: Collection[str]) -> li
             slot = state.get_slot(slot_key)
         if slot is None or getattr(slot, "running", False) or _gateway_stopping(state):
             return False
-        return _send_reconnect(state, router, slot_key)
+        return await _send_reconnect(state, router, slot_key)
 
     due = router.due_reconnects(only=chats)
     sent = await asyncio.gather(*(one(slot_key) for slot_key in due))
