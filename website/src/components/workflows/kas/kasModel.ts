@@ -120,6 +120,60 @@ export function showReconnect(row: Pick<KasRunRow, 'status' | 'driven' | 'slotKe
   return !isTerminalRun(row) && row.driven === false && !!row.slotKey
 }
 
+/** A run control a surface can draw (`runControlIds`). `pausing` is the inert
+ *  placeholder of a Pause just pressed; it takes the primary's place. */
+export type KasRunControlId =
+  | 'pause'
+  | 'resume'
+  | 'pausing'
+  | 'respond'
+  | 'reconnect'
+  | 'stop'
+  | 'retry'
+  | 'restart'
+  | 'open-chat'
+  | 'delete'
+
+/** The controls a surface offers beside the run's own pause, resume, reconnect and stop. */
+export interface KasRunControlOffer {
+  /** Respond in chat and Open chat: the surface is not the run's own chat. */
+  chatLinks: boolean
+  /** Retry failed steps and Run again. */
+  recovery: boolean
+  /** Delete, on a finished run. */
+  remove: boolean
+  /** Stop only: the switch is off and the router still holds the run. */
+  stopOnly: boolean
+}
+
+/** How many of a run's controls a row draws as buttons; the rest go under
+ *  "More actions" (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`). */
+export const ROW_BUTTONS = 2
+
+/**
+ * The controls `row` offers on a surface, in the order they take the row's
+ * button places: the primary (Pause, Resume, the inert Pausing, or Respond in
+ * chat), Reconnect, Stop, Retry failed steps, Run again, Open chat, Delete.
+ * Each follows the same rule its button always did (`primaryControl`,
+ * `canStop`, `canDelete`, `showReconnect`, `run.actions`).
+ */
+export function runControlIds(row: KasRunRow, offer: KasRunControlOffer): KasRunControlId[] {
+  if (offer.stopOnly) return canStop(row) ? ['stop'] : []
+  const primary = primaryControl(row)
+  const ids: KasRunControlId[] = []
+  if (primary?.kind === 'pause') ids.push('pause')
+  else if (primary?.kind === 'resume') ids.push('resume')
+  else if (primary?.kind === 'pausing') ids.push('pausing')
+  else if (primary?.kind === 'open' && offer.chatLinks) ids.push('respond')
+  if (showReconnect(row)) ids.push('reconnect')
+  if (canStop(row)) ids.push('stop')
+  if (offer.recovery && runCan(row, 'retry')) ids.push('retry')
+  if (offer.recovery && runCan(row, 'restart')) ids.push('restart')
+  if (offer.chatLinks && row.slotKey && primary?.kind !== 'open') ids.push('open-chat')
+  if (offer.remove && canDelete(row)) ids.push('delete')
+  return ids
+}
+
 /** Kiro Agent's OWN step counts (G1) when it reports them — "known" is
  *  `stepsTotal !== null` — else today's own `completedSteps` / `totalSteps`.
  *  The two counts differ: ours includes loop passes, KAS's is its own tally. */
@@ -147,6 +201,24 @@ export function approvalsFor(approvals: readonly KasApproval[], workflowId: stri
 /** Reject options render destructive; the first allow option is the primary. */
 export function isRejectOption(option: Pick<KasApprovalOption, 'kind'>): boolean {
   return option.kind === 'reject_once' || option.kind === 'reject_always'
+}
+
+/**
+ * An approval's options split into its two buttons and the rest, which go under
+ * a "More answers" menu (`ROW_BUTTONS`): the first allow and the first reject
+ * when it offers both, else its first two, each list in the offered order.
+ */
+export function approvalButtonOptions<T extends Pick<KasApprovalOption, 'kind'>>(options: readonly T[]): { shown: T[]; more: T[] } {
+  const picked = new Set<T>()
+  const firstAllow = options.find(o => !isRejectOption(o))
+  const firstReject = options.find(isRejectOption)
+  if (firstAllow) picked.add(firstAllow)
+  if (firstReject) picked.add(firstReject)
+  for (const option of options) {
+    if (picked.size >= ROW_BUTTONS) break
+    picked.add(option)
+  }
+  return { shown: options.filter(o => picked.has(o)), more: options.filter(o => !picked.has(o)) }
 }
 
 /** One line of a plan approval's step list. */

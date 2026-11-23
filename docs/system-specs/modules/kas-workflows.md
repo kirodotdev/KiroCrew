@@ -732,13 +732,18 @@ Stop only.
 - The chat side panel's Workflows tab lists the chat's runs (`KasChatRuns.tsx`)
   and opens one as the run view (`KasRunDetail.tsx`): the steps table
   (`KasStepsTree.tsx`), the run and step controls, drawn only from the row's
-  `actions` (`KasParityControls.tsx`, `KasRunBits.tsx`), the step's questions
-  (`KasQuestionCard.tsx`) and approvals, and the selected step's chat with its
-  reply composer (`KasStepChat.tsx`). The tab's chip and the session row in the
+  `actions` (`KasRunControls.tsx`, `KasParityControls.tsx`), the step's
+  questions (`KasQuestionCard.tsx`) and approvals, and the selected step's chat
+  with its reply composer (`KasStepChat.tsx`), Mark done and Mark failed in a
+  row of their own under it. The tab's chip and the session row in the
   sidebar say when a run needs the person (`useKasSessionRowStatus.ts`).
 - The composer handles `/workflow-run`, `/workflow-resume`, `/workflow-status`
   and `/workflow-cancel` itself (`kasSlashCommands.ts`, `pages/chat/ChatInput.tsx`)
   and offers them in its slash menu.
+
+A row draws at most two of a run's controls, or of an approval's answers, as
+buttons, in the order `runControlIds` and `approvalButtonOptions` give
+(`kasModel.ts`); the rest sit under one menu.
 
 Every view reads the client's hooks, so it is redrawn on the socket frames and
 never on a timer; the only timer is the one-second clock of a live run's elapsed

@@ -19,10 +19,10 @@ import {
   kasRow,
   kasTranscript,
 } from '../../../test/kasFixtures'
-import { KasApprovalCard } from './KasRunView'
+import { KasApprovalCard, KasRunCard } from './KasRunView'
 import { KasRunDetail } from './KasRunDetail'
 import { KasStepsTree } from './KasStepsTree'
-import { KasLoopExhaustedControls, KasPauseReasonLine, KasRunRecoveryButtons, KasStepDecisionButtons } from './KasParityControls'
+import { KasLoopExhaustedControls, KasPauseReasonLine, KasStepDecisionButtons } from './KasParityControls'
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasChatDockView, dockHeadline } from './KasChatDock'
 import { KasDockModeSetting } from './KasWorkflowSettings'
@@ -122,13 +122,13 @@ describe('2. mark done / failed and stop one step', () => {
 
 describe('3. retry and run again', () => {
   it('Retry failed steps retries the whole run', async () => {
-    renderWithProviders(<KasRunRecoveryButtons row={kasFailedRow()} />)
+    renderWithProviders(<KasRunCard row={kasFailedRow()} approvals={[]} />)
     fireEvent.click(screen.getByRole('button', { name: /retry failed steps/i }))
     await waitFor(() => expect(retryRun).toHaveBeenCalledWith('wf-failed', undefined))
   })
 
   it('Run again asks first, then restarts', async () => {
-    renderWithProviders(<KasRunRecoveryButtons row={kasFailedRow()} />)
+    renderWithProviders(<KasRunCard row={kasFailedRow()} approvals={[]} />)
     fireEvent.click(screen.getByRole('button', { name: /run again/i }))
     const dialog = await screen.findByRole('dialog')
     fireEvent.click(within(dialog).getByRole('button', { name: /run again/i }))
@@ -143,7 +143,7 @@ describe('3. retry and run again', () => {
   })
 
   it('no run.actions, no buttons', () => {
-    renderWithProviders(<KasRunRecoveryButtons row={kasFailedRow({ actions: ['delete'] })} />)
+    renderWithProviders(<KasRunCard row={kasFailedRow({ actions: ['delete'] })} approvals={[]} />)
     expect(screen.queryByRole('button', { name: /retry failed steps/i })).toBeNull()
     expect(screen.queryByRole('button', { name: /run again/i })).toBeNull()
   })

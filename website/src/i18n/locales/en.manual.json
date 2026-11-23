@@ -1164,6 +1164,8 @@
         "credits": "{{credits}} credits",
         "crew_scripts": "Crew scripts",
         "delete": "Delete",
+        "run_more_actions": "More actions for {{name}}",
+        "approval_more_answers": "More answers",
         "delete_body": "This removes the run from the run history. Its chat is not deleted.",
         "delete_run": "Delete run",
         "delete_title": "Delete this run?",

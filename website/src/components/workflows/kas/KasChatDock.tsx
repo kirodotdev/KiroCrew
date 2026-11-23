@@ -23,7 +23,8 @@ import { i18nT } from '../../../i18n/t'
 import { dockRuns, dockSummary, liveStatusLine, liveStepProgress, needsAttention, runBadge, runElapsedMs, runTitle } from './kasModel'
 import { runsOfChat } from './KasChatRuns'
 import { KasEngineGate } from './KasEngineGate'
-import { KasRunIconControls, KasRunStatusIcon, useNow } from './KasRunBits'
+import { KasControlFailure, KasRunStatusIcon, useNow } from './KasRunBits'
+import { useKasRunControls } from './KasRunControls'
 import { setKasSelection } from './kasSelection'
 import { mergeRuns, useKasChatRuns, useKasDockMode, useKasState, type KasDockMode } from './useKasWorkflows'
 
@@ -37,6 +38,7 @@ function DockRow({ row, slotKey, now }: { row: KasRunRow; slotKey: string; now: 
   const live = liveStatusLine(row)
   const progress = liveStepProgress(row)
   const elapsed = runElapsedMs(row, now)
+  const { controls, failure: controlFailure } = useKasRunControls(row)
   const open = () => {
     setKasSelection(slotKey, { workflowId: row.workflowId })
     dispatch(openActivityToTab('workflows'))
@@ -64,7 +66,8 @@ function DockRow({ row, slotKey, now }: { row: KasRunRow; slotKey: string; now: 
             .join(' · ')}
         </span>
       </button>
-      <KasRunIconControls row={row} />
+      {controls}
+      <KasControlFailure failure={controlFailure} />
     </div>
   )
 }

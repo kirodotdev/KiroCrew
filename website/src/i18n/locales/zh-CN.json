@@ -5334,6 +5334,8 @@
         "credits": "{{credits}} 积分",
         "crew_scripts": "Crew 脚本",
         "delete": "删除",
+        "run_more_actions": "{{name}} 的更多操作",
+        "approval_more_answers": "更多回答",
         "delete_body": "这会把该运行从运行历史中移除。它的对话不会被删除。",
         "delete_run": "删除运行",
         "delete_title": "删除这次运行？",

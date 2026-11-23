@@ -5490,6 +5490,8 @@
         "credits": "{{credits}} ক্রেডিট",
         "crew_scripts": "Crew স্ক্রিপ্ট",
         "delete": "মোছো",
+        "run_more_actions": "{{name}} এর জন্য আরও ক্রিয়া",
+        "approval_more_answers": "আরও উত্তর",
         "delete_body": "এটি রানটিকে রানের ইতিহাস থেকে সরিয়ে দেয়। এর চ্যাট মোছা হয় না।",
         "delete_run": "রান মোছো",
         "delete_title": "এই রানটি মুছবে?",

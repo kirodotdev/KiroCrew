@@ -5646,6 +5646,8 @@
         "credits": "{{credits}} créditos",
         "crew_scripts": "Scripts de Crew",
         "delete": "Eliminar",
+        "run_more_actions": "Más acciones para {{name}}",
+        "approval_more_answers": "Más respuestas",
         "delete_body": "Esto quita la ejecución del historial. Su chat no se elimina.",
         "delete_run": "Eliminar ejecución",
         "delete_title": "¿Eliminar esta ejecución?",

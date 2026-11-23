@@ -306,7 +306,8 @@ function Footer({ transcript, running, waiting }: { transcript: KasStepTranscrip
  * waits for the person's next message: Kiro Agent has no way to steer a step
  * that is not parked (a `session/prompt` on a running step would land as an
  * unrelated chat turn), so otherwise it is disabled with a one-line reason.
- * Mark done / Mark failed sit beside Send on the right.
+ * Mark done / Mark failed sit in their own row under it, so the composer's row
+ * holds one button, Send.
  */
 function StepComposer({
   workflowId,
@@ -387,7 +388,6 @@ function StepComposer({
             </span>
           ) : null}
           <span className="ml-auto flex items-center gap-2 shrink-0">
-            {actions}
             <button
               type="submit"
               className="inline-flex items-center gap-1.5 rounded bg-accent text-accent-fg text-[12px] px-2.5 py-1 border-none cursor-pointer hover:bg-accent-hover disabled:opacity-50 disabled:cursor-default"
@@ -400,6 +400,11 @@ function StepComposer({
           </span>
         </div>
       </div>
+      {actions ? (
+        <div className="mt-1.5 flex justify-end" data-testid="kas-step-decision-row">
+          {actions}
+        </div>
+      ) : null}
       {error ? (
         <p className="m-0 mt-1 text-[11.5px] text-danger" data-testid="kas-step-reply-error" role="alert">
           {error}
@@ -447,7 +452,7 @@ export function KasStepChat({
   /** The step's model / effort from the run tree, for the composer's read-only chip. */
   model?: string | null
   effort?: string | null
-  /** Controls on this step (Mark done / Mark failed); drawn beside Send. */
+  /** Controls on this step (Mark done / Mark failed); drawn in their own row under the composer. */
   stepActions?: ReactNode
 }) {
   const query = useKasStepTranscript(workflowId, nodeId, path)

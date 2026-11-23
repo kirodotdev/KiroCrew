@@ -21,8 +21,8 @@ import { i18nT } from '../../../i18n/t'
 import { timeAgo } from '../../../utils/timeAgo'
 import { approvalsFor, isTerminalRun, needsAttention, RECENT_FINISHED_RUNS, runTitle, splitRuns } from './kasModel'
 import { KasEngineGate } from './KasEngineGate'
-import { KasRunIconControls, KasRunStatusIcon } from './KasRunBits'
-import { KasRunRecoveryButtons } from './KasParityControls'
+import { KasControlFailure, KasRunStatusIcon } from './KasRunBits'
+import { useKasRunControls } from './KasRunControls'
 import { KasRunDetail, KasStepsTree } from './KasRunDetail'
 import { useKasSelection } from './kasSelection'
 import { mergeRuns, useKasChatRuns, useKasState } from './useKasWorkflows'
@@ -54,6 +54,7 @@ export function KasRunRowCompact({
   // Like the IDE's Workflows rail: only the sole unfinished run starts open.
   const [expanded, setExpanded] = useState(() => defaultExpanded ?? !isTerminalRun(row))
   const canExpand = !!onOpenStep && row.nodes.length > 0
+  const { controls, failure: controlFailure } = useKasRunControls(row)
   return (
     <li className="text-text" data-testid="kas-panel-row" data-workflow-id={row.workflowId}>
       <div className="group flex items-center gap-1 rounded hover:bg-bg-hover">
@@ -82,8 +83,8 @@ export function KasRunRowCompact({
           <span className="ml-auto text-[11px] text-muted tabular-nums shrink-0">{ageOf(row)}</span>
         </button>
         <span className="pr-1 inline-flex items-center">
-          <KasRunRecoveryButtons row={row} compact />
-          <KasRunIconControls row={row} />
+          {controls}
+          <KasControlFailure failure={controlFailure} />
         </span>
       </div>
       {canExpand && expanded ? (

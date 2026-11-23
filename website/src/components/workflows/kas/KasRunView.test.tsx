@@ -4,7 +4,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../../../api/client'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
 import { KasRunCard } from './KasRunView'
-import { kasApproval, kasControls, kasRow } from '../../../test/kasFixtures'
+import { kasApproval, kasControls, kasFailedRow, kasRow } from '../../../test/kasFixtures'
 
 const navigate = vi.fn()
 vi.mock('react-router-dom', async importOriginal => ({
@@ -49,6 +49,19 @@ describe('KasRunCard — controls', () => {
     expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
     const steps = screen.getAllByTestId('kas-tree-step').map(el => el.textContent)
     expect(steps.some(t => t?.includes('Review'))).toBe(true)
+  })
+
+  it('a failed run shows two buttons and puts Open chat and Delete under More actions', async () => {
+    // Given: a failed run that offers Retry, Run again, Open chat and Delete
+    renderWithProviders(<KasRunCard row={kasFailedRow()} approvals={[]} />)
+    // When: the person reads the header, then opens More actions
+    const group = screen.getByTestId('kas-run-controls')
+    const buttons = within(group).getAllByRole('button').map(b => b.getAttribute('aria-label') ?? b.textContent?.trim())
+    fireEvent.pointerDown(button(/more actions/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    // Then: Retry and Run again are the two buttons, and the menu holds the rest
+    expect(buttons).toEqual(['Retry failed steps', 'Run again', 'More actions for Nightly review'])
+    const items = (await screen.findAllByRole('menuitem')).map(i => i.textContent)
+    expect(items).toEqual(['Open chat', 'Delete'])
   })
 
   it('Pause sends pause for this run', async () => {
@@ -116,10 +129,21 @@ describe('KasRunCard — approvals', () => {
     const card = screen.getByTestId('kas-approval')
     expect(within(card).getByText('npm test -- --run').tagName).toBe('CODE')
     const options = within(card).getAllByRole('button')
-    expect(options.map(b => b.textContent)).toEqual(['Allow once', 'Always allow', 'Reject'])
-    expect(options[2]).toHaveAttribute('data-option-kind', 'reject_once')
-    fireEvent.click(options[2])
+    expect(options.map(b => b.textContent)).toEqual(['Allow once', 'Reject', ''])
+    expect(options[1]).toHaveAttribute('data-option-kind', 'reject_once')
+    fireEvent.click(options[1])
     await waitFor(() => expect(answer).toHaveBeenCalledWith('ap-1', 'o-reject'))
+  })
+
+  it('an approval with three options shows two buttons and answers the third from More answers', async () => {
+    // Given: an approval offering Allow once, Always allow and Reject
+    renderWithProviders(<KasRunCard row={kasRow()} approvals={[kasApproval()]} />)
+    const card = screen.getByTestId('kas-approval')
+    // When: the person opens More answers and picks Always allow
+    fireEvent.pointerDown(within(card).getByRole('button', { name: /more answers/i }), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /always allow/i }))
+    // Then: the approval is answered with that option
+    await waitFor(() => expect(answer).toHaveBeenCalledWith('ap-1', 'o-always'))
   })
 
   it('a plan approval lists its plan steps', () => {
@@ -177,11 +201,15 @@ describe('KasRunCard — reconnect and chat', () => {
     noButton(/reconnect/i)
   })
 
-  it('Open chat switches to the run chat and navigates to /chat', () => {
+  it('Open chat switches to the run chat and navigates to /chat', async () => {
+    // Given: a running run's card, whose two buttons are Pause and Stop
     const store = createTestStore()
     const dispatch = vi.spyOn(store, 'dispatch')
     renderWithProviders(<KasRunCard row={kasRow()} approvals={[]} />, { store })
-    fireEvent.click(button(/open chat/i))
+    // When: the person picks Open chat under More actions
+    fireEvent.pointerDown(button(/more actions/i), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /open chat/i }))
+    // Then: the run's chat opens
     expect(dispatch).toHaveBeenCalledWith({ type: 'test/switchSlot', payload: { key: 'chat-abc', announceOnMissing: true, gesture: true } })
     expect(navigate).toHaveBeenCalledWith('/chat')
   })

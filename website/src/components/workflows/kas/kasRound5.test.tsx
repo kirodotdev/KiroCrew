@@ -11,11 +11,11 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor } from '@testing-library/react'
 
-import { api } from '../../../api/client'
+import { api, type KasRunRow } from '../../../api/client'
 import { i18nT } from '../../../i18n/t'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
-import { KasRunIconControls } from './KasRunBits'
+import { useKasRunControls, type KasRunControlsOptions } from './KasRunControls'
 import { KasRunCard, KasRunList } from './KasRunView'
 import { KasTreeStepControls } from './KasParityControls'
 import { kasWorkflowToolKind } from './KasWorkflowToolLine'
@@ -45,31 +45,36 @@ const finished = () =>
 
 const confirmStop = () => screen.queryByRole('button', { name: i18nT('apps.workflows.kas.stop_run') })
 
+/** The icon controls as a list row or a card header draws them. */
+function IconControls({ row, ...options }: { row: KasRunRow } & KasRunControlsOptions) {
+  return <>{useKasRunControls(row, options).controls}</>
+}
+
 describe('gap 25 — Stop confirm withdraws when the run ends', () => {
   it('icon controls: the open Stop dialog closes and nothing is cancelled', async () => {
-    const { rerender } = renderWithProviders(<KasRunIconControls row={running()} />)
+    const { rerender } = renderWithProviders(<IconControls row={running()} />)
     fireEvent.click(screen.getByRole('button', { name: i18nT('apps.workflows.kas.stop') }))
     expect(confirmStop()).not.toBeNull()
-    rerender(<KasRunIconControls row={finished()} />)
+    rerender(<IconControls row={finished()} />)
     await waitFor(() => expect(confirmStop()).toBeNull())
     expect(control).not.toHaveBeenCalled()
   })
 
   it('icon controls: a Delete confirm on a finished run stays open', async () => {
     const row = finished()
-    const { rerender } = renderWithProviders(<KasRunIconControls row={row} withDelete />)
+    const { rerender } = renderWithProviders(<IconControls row={row} withDelete />)
     fireEvent.click(screen.getByRole('button', { name: i18nT('apps.workflows.kas.delete') }))
     const confirmDelete = () => screen.queryByRole('button', { name: i18nT('apps.workflows.kas.delete_run') })
     expect(confirmDelete()).not.toBeNull()
-    rerender(<KasRunIconControls row={{ ...row, updatedAt: '2026-10-16T10:10:00Z' }} withDelete />)
+    rerender(<IconControls row={{ ...row, updatedAt: '2026-10-16T10:10:00Z' }} withDelete />)
     await act(async () => {})
     expect(confirmDelete()).not.toBeNull()
   })
 
   it('icon controls: a run still running keeps the dialog, and a yes cancels it', async () => {
-    const { rerender } = renderWithProviders(<KasRunIconControls row={running()} />)
+    const { rerender } = renderWithProviders(<IconControls row={running()} />)
     fireEvent.click(screen.getByRole('button', { name: i18nT('apps.workflows.kas.stop') }))
-    rerender(<KasRunIconControls row={{ ...running(), completedSteps: 2 }} />)
+    rerender(<IconControls row={{ ...running(), completedSteps: 2 }} />)
     await act(async () => {})
     const yes = confirmStop()
     expect(yes).not.toBeNull()

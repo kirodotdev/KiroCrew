@@ -5573,6 +5573,8 @@
         "credits": "{{credits}} Credits",
         "crew_scripts": "Crew-Skripte",
         "delete": "Löschen",
+        "run_more_actions": "Weitere Aktionen für {{name}}",
+        "approval_more_answers": "Weitere Antworten",
         "delete_body": "Das entfernt den Lauf aus dem Laufverlauf. Sein Chat wird nicht gelöscht.",
         "delete_run": "Lauf löschen",
         "delete_title": "Diesen Lauf löschen?",

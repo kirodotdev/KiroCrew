@@ -5730,6 +5730,8 @@
         "credits": "{{credits}} crédits",
         "crew_scripts": "Scripts Crew",
         "delete": "Supprimer",
+        "run_more_actions": "Plus d'actions pour {{name}}",
+        "approval_more_answers": "Autres réponses",
         "delete_body": "Cela retire l'exécution de l'historique. Son chat n'est pas supprimé.",
         "delete_run": "Supprimer l'exécution",
         "delete_title": "Supprimer cette exécution ?",

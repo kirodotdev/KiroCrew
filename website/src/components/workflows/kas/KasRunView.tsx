@@ -5,53 +5,37 @@
  * Used by Customize > Workflows (Kiro Agent mode) and the Task Runner's
  * Workflows section. Every control follows `row.controls` exactly (see
  * `kasModel.ts`): one primary button, Stop separate and always confirmed,
- * Delete only on a finished run, nothing else on a finished run.
+ * Delete only on a finished run, nothing else on a finished run; the first two
+ * are buttons and the rest sit under More actions (`KasRunControls.tsx`).
  */
 import { useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
-import {
-  AlertTriangle,
-  Ban,
-  CheckCircle2,
-  Loader2,
-  MessageSquare,
-  Pause,
-  PauseCircle,
-  Play,
-  PlugZap,
-  ShieldQuestion,
-  Square,
-  Trash2,
-  XCircle,
-} from 'lucide-react'
+import { AlertTriangle, Ban, CheckCircle2, Loader2, MoreHorizontal, PauseCircle, ShieldQuestion, XCircle } from 'lucide-react'
 
 import type { KasApproval, KasRunRow } from '../../../api/client'
 import { Badge, Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
-import { useConfirm } from '../../../components/ConfirmDialog'
+import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab, switchSlot } from '../../../store/chatSlice'
 import { i18nT } from '../../../i18n/t'
 import {
+  approvalButtonOptions,
   approvalsFor,
-  canDelete,
-  canStop,
   isRejectOption,
   orderRuns,
   pauseLine,
   planStepLines,
   planTreeNodes,
-  primaryControl,
   runBadge,
   runTitle,
   showNeedsYouPill,
-  showReconnect,
   stepDisplayLabel,
   stepProgress,
 } from './kasModel'
-import { KasLoopExhaustedControls, KasPauseReasonLine, KasRunRecoveryButtons } from './KasParityControls'
+import { KasLoopExhaustedControls, KasPauseReasonLine } from './KasParityControls'
 import { KasStepsTree } from './KasStepsTree'
-import { useWithdrawStaleStop } from './KasRunBits'
+import { useKasRunControls } from './KasRunControls'
 import { setKasSelection } from './kasSelection'
 import { useKasRunActions } from './useKasWorkflows'
 
@@ -121,56 +105,19 @@ export function KasRunCard({
    *  button, since the reader is already there and the question is above. */
   inChat?: boolean
 }) {
-  const { control, answer, reconnect } = useKasRunActions()
-  const { confirm, confirmDialog, cancel: withdraw } = useConfirm()
-  const stopAsk = useWithdrawStaleStop(canStop(row), withdraw)
+  const { answer } = useKasRunActions()
   const dispatch = useAppDispatch()
   const openChat = useOpenChat()
+  const { controls, failure: controlFailure } = useKasRunControls(row, {
+    look: 'labeled',
+    onOpenChat: inChat ? undefined : openChat,
+    withDelete: true,
+  })
   const badge = runBadge(row)
   const progress = stepProgress(row)
-  const primary = primaryControl(row)
   const title = runTitle(row)
-  const busy = control.isPending && control.variables?.workflowId === row.workflowId
 
-  const act = (action: 'pause' | 'resume' | 'cancel' | 'delete') =>
-    control.mutate({ workflowId: row.workflowId, action })
-
-  const stop = async () => {
-    stopAsk.current = true
-    let ok = false
-    try {
-      ok = await confirm({
-        title: i18nT('apps.workflows.kas.stop_title'),
-        body: (
-          <>
-            <p className="m-0 mb-2 font-semibold text-text-strong">{title}</p>
-            <p className="m-0">{i18nT('apps.workflows.kas.stop_body_warn')}</p>
-          </>
-        ),
-        confirmLabel: i18nT('apps.workflows.kas.stop_run'),
-      })
-    } finally {
-      stopAsk.current = false
-    }
-    // Gap 25: a run that ended while the dialog was open withdrew it.
-    if (ok) act('cancel')
-  }
-
-  const remove = async () => {
-    const ok = await confirm({
-      title: i18nT('apps.workflows.kas.delete_title'),
-      body: (
-        <>
-          <p className="m-0 mb-2 font-semibold text-text-strong">{title}</p>
-          <p className="m-0">{i18nT('apps.workflows.kas.delete_body')}</p>
-        </>
-      ),
-      confirmLabel: i18nT('apps.workflows.kas.delete_run'),
-    })
-    if (ok) act('delete')
-  }
-
-  const failure = errorText(control.error ?? answer.error ?? reconnect.error)
+  const failure = controlFailure ?? errorText(answer.error)
 
   return (
     <article
@@ -191,50 +138,7 @@ export function KasRunCard({
             {i18nT('apps.workflows.kas.step_progress', { done: progress.done, total: progress.total })}
           </span>
         ) : null}
-        <div className="ml-auto flex flex-wrap items-center gap-1.5">
-          {primary?.kind === 'pause' ? (
-            <Btn onClick={() => act('pause')} disabled={busy}>
-              <Pause className="lucide-inline" /> {i18nT('apps.workflows.kas.pause')}
-            </Btn>
-          ) : primary?.kind === 'resume' ? (
-            <Btn primary onClick={() => act('resume')} disabled={busy}>
-              <Play className="lucide-inline" /> {i18nT('apps.workflows.kas.resume')}
-            </Btn>
-          ) : primary?.kind === 'open' && !inChat ? (
-            <Btn primary onClick={() => row.slotKey && openChat(row.slotKey)} disabled={!row.slotKey}>
-              <MessageSquare className="lucide-inline" /> {i18nT('apps.workflows.kas.respond_in_chat')}
-            </Btn>
-          ) : primary?.kind === 'pausing' ? (
-            <Btn disabled aria-busy="true">
-              <Loader2 className="lucide-inline animate-spin" /> {i18nT('apps.workflows.kas.pausing')}
-            </Btn>
-          ) : null}
-          {showReconnect(row) ? (
-            <Btn
-              onClick={() => row.slotKey && reconnect.mutate(row.slotKey)}
-              disabled={reconnect.isPending}
-              title={i18nT('apps.workflows.kas.reconnect_hint')}
-            >
-              <PlugZap className="lucide-inline" /> {i18nT('apps.workflows.kas.reconnect')}
-            </Btn>
-          ) : null}
-          {canStop(row) ? (
-            <Btn danger onClick={() => void stop()} disabled={busy}>
-              <Square className="lucide-inline" /> {i18nT('apps.workflows.kas.stop')}
-            </Btn>
-          ) : null}
-          <KasRunRecoveryButtons row={row} />
-          {canDelete(row) ? (
-            <Btn danger onClick={() => void remove()} disabled={busy}>
-              <Trash2 className="lucide-inline" /> {i18nT('apps.workflows.kas.delete')}
-            </Btn>
-          ) : null}
-          {row.slotKey && primary?.kind !== 'open' && !inChat ? (
-            <Btn onClick={() => openChat(row.slotKey!)}>
-              <MessageSquare className="lucide-inline" /> {i18nT('apps.workflows.kas.open_chat')}
-            </Btn>
-          ) : null}
-        </div>
+        <div className="ml-auto">{controls}</div>
       </header>
 
       {row.blocking ? (
@@ -279,7 +183,6 @@ export function KasRunCard({
       {/* No hand-off: this card sits beside the recipe launch form, whose
           unfilled inputs the hand-off would unmount. */}
       <ErrorNotice message={failure} variant="inline" />
-      {confirmDialog}
     </article>
   )
 }
@@ -319,6 +222,7 @@ export function KasApprovalCard({
   const planNodes = approval.isPlan ? planTreeNodes(approval.plan) : []
   const planText = approval.planText ?? (typeof approval.plan?.text === 'string' ? approval.plan.text : null)
   const firstAllow = approval.options.find(o => !isRejectOption(o))
+  const answers = approvalButtonOptions(approval.options)
   // A plan handoff titles itself and shows KAS's plain-text plan verbatim; the
   // offered buttons stay as KAS sent them (a plan is never auto-approved).
   const title = approval.isPlan ? i18nT('apps.workflows.kas.approve_plan_title') : approval.title
@@ -367,8 +271,8 @@ export function KasApprovalCard({
           </ol>
         </div>
       ) : null}
-      <div className="flex flex-wrap gap-1.5">
-        {approval.options.map(option => (
+      <div className="flex flex-wrap items-center gap-1.5">
+        {answers.shown.map(option => (
           <Btn
             key={option.optionId}
             primary={option === firstAllow}
@@ -380,6 +284,22 @@ export function KasApprovalCard({
             {option.name}
           </Btn>
         ))}
+        {answers.more.length > 0 ? (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Btn className="!px-1.5" disabled={pending} aria-label={i18nT('apps.workflows.kas.approval_more_answers')} title={i18nT('apps.workflows.kas.approval_more_answers')} data-testid="kas-approval-more">
+                <MoreHorizontal size={14} aria-hidden="true" />
+              </Btn>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start">
+              {answers.more.map(option => (
+                <DropdownMenuItem key={option.optionId} onSelect={() => onAnswer(option.optionId)} data-option-kind={option.kind}>
+                  <span className={isRejectOption(option) ? 'text-danger' : undefined}>{option.name}</span>
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        ) : null}
       </div>
     </section>
   )

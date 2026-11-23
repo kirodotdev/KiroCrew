@@ -5416,6 +5416,8 @@
         "credits": "{{credits}} 크레딧",
         "crew_scripts": "Crew 스크립트",
         "delete": "삭제",
+        "run_more_actions": "{{name}}에 대한 추가 작업",
+        "approval_more_answers": "다른 답변",
         "delete_body": "이 실행을 실행 기록에서 제거합니다. 채팅은 삭제되지 않습니다.",
         "delete_run": "실행 삭제",
         "delete_title": "이 실행을 삭제하시겠습니까?",

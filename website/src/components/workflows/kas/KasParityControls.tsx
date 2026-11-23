@@ -5,21 +5,23 @@
  *     up, waiting for a reply, waiting on plan approval);
  *   - an exhausted loop's two ways out: Grant more passes (with a count) and
  *     End the loop and continue;
- *   - Retry (every failed step) and Run again on a finished run;
  *   - per step: Mark done / Mark failed on a paused step, Stop on a running
  *     one, Retry on a failed one.
+ *
+ * Retry (every failed step) and Run again on a finished run are run controls,
+ * in `KasRunControls.tsx`.
  *
  * Every button is drawn only when the backend lists it in `run.actions` or
  * `node.actions` (see `kasModel.ts`); nothing here guesses from a status.
  */
 import { useId, useState } from 'react'
-import { AlertTriangle, Check, CirclePlay, RotateCcw, RotateCw, Square, X } from 'lucide-react'
+import { AlertTriangle, Check, CirclePlay, RotateCcw, Square, X } from 'lucide-react'
 
 import type { KasRunNode, KasRunRow } from '../../../api/client'
 import { Btn, IconButton, Input } from '../../../components/ui'
 import { useConfirm } from '../../../components/ConfirmDialog'
 import { i18nT } from '../../../i18n/t'
-import { GRANT_DEFAULT, GRANT_MAX, exhaustedLoop, nodeCan, parseGrantCount, pauseLine, runCan, runTitle, stepRetryable } from './kasModel'
+import { GRANT_DEFAULT, GRANT_MAX, exhaustedLoop, nodeCan, parseGrantCount, pauseLine, stepRetryable } from './kasModel'
 import { useKasParityActions } from './useKasWorkflows'
 import { useWithdrawStaleStop } from './KasRunBits'
 
@@ -114,70 +116,6 @@ export function KasLoopExhaustedControls({ row }: { row: KasRunRow }) {
       </div>
       <InlineError error={step.error} />
     </div>
-  )
-}
-
-/** Retry (every failed step) and Run again, from `run.actions`. */
-export function KasRunRecoveryButtons({ row, compact = false }: { row: KasRunRow; compact?: boolean }) {
-  const { retry, restart } = useKasParityActions()
-  const { confirm, confirmDialog } = useConfirm()
-  const canRetry = runCan(row, 'retry')
-  const canRestart = runCan(row, 'restart')
-  if (!canRetry && !canRestart) return confirmDialog
-  const busy =
-    (retry.isPending && retry.variables?.workflowId === row.workflowId) ||
-    (restart.isPending && restart.variables?.workflowId === row.workflowId)
-  const again = async () => {
-    const ok = await confirm({
-      title: i18nT('apps.workflows.kas.run_again_title'),
-      body: (
-        <>
-          <p className="m-0 mb-2 font-semibold text-text-strong">{runTitle(row)}</p>
-          <p className="m-0">{i18nT('apps.workflows.kas.run_again_body')}</p>
-        </>
-      ),
-      confirmLabel: i18nT('apps.workflows.kas.run_again'),
-    })
-    if (ok) restart.mutate({ workflowId: row.workflowId })
-  }
-  const failure = retry.error ?? restart.error
-  if (compact) {
-    return (
-      <span className="inline-flex items-center gap-0.5 shrink-0" data-testid="kas-run-recovery">
-        {canRetry ? (
-          <IconButton aria-label={i18nT('apps.workflows.kas.retry_failed')} title={i18nT('apps.workflows.kas.retry_failed')} onClick={() => retry.mutate({ workflowId: row.workflowId })} disabled={busy}>
-            <RotateCcw size={13} aria-hidden="true" />
-          </IconButton>
-        ) : null}
-        {canRestart ? (
-          <IconButton aria-label={i18nT('apps.workflows.kas.run_again')} title={i18nT('apps.workflows.kas.run_again')} onClick={() => void again()} disabled={busy}>
-            <RotateCw size={13} aria-hidden="true" />
-          </IconButton>
-        ) : null}
-        {errorText(failure) ? (
-          <span role="img" className="p-[4px] text-danger inline-flex" aria-label={errorText(failure) ?? ''} title={errorText(failure) ?? ''}>
-            <AlertTriangle size={13} aria-hidden="true" />
-          </span>
-        ) : null}
-        {confirmDialog}
-      </span>
-    )
-  }
-  return (
-    <span className="inline-flex flex-wrap items-center gap-1.5" data-testid="kas-run-recovery">
-      {canRetry ? (
-        <Btn onClick={() => retry.mutate({ workflowId: row.workflowId })} disabled={busy}>
-          <RotateCcw className="lucide-inline" /> {i18nT('apps.workflows.kas.retry_failed')}
-        </Btn>
-      ) : null}
-      {canRestart ? (
-        <Btn onClick={() => void again()} disabled={busy}>
-          <RotateCw className="lucide-inline" /> {i18nT('apps.workflows.kas.run_again')}
-        </Btn>
-      ) : null}
-      <InlineError error={failure} />
-      {confirmDialog}
-    </span>
   )
 }
 

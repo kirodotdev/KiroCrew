@@ -336,7 +336,7 @@ describe('KasStepChat — reply composer', () => {
     await waitFor(() => expect(box.value).toBe(''))
   })
 
-  it('pins the composer to the pane bottom; Mark done and Send sit on the right, Send last', async () => {
+  it('pins the composer to the pane bottom; Send is its row\'s one button and Mark done has a row of its own', async () => {
     renderWithProviders(
       <KasStepChat
         workflowId="wf-1"
@@ -353,8 +353,9 @@ describe('KasStepChat — reply composer', () => {
     expect(form.className).toMatch(/\bsticky\b/)
     expect(form.className).toMatch(/\bbottom-0\b/)
     const row = screen.getByTestId('kas-step-reply-actions')
-    const buttons = Array.from(row.querySelectorAll('button')).map(b => b.textContent?.trim())
-    expect(buttons).toEqual(['Mark done', 'Send'])
+    expect(Array.from(row.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['Send'])
+    const decision = screen.getByTestId('kas-step-decision-row')
+    expect(Array.from(decision.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['Mark done'])
   })
 
   it('Ctrl+Enter sends', async () => {

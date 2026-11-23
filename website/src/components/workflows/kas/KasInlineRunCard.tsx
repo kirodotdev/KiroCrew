@@ -50,9 +50,10 @@ import {
   servedByMcp,
   showNeedsYouPill,
 } from './kasModel'
-import { AgentTag, KasRunIconControls, KasRunStatusIcon, useNow } from './KasRunBits'
+import { AgentTag, KasControlFailure, KasRunStatusIcon, useNow } from './KasRunBits'
+import { useKasRunControls } from './KasRunControls'
 import { KasApprovalCard } from './KasRunView'
-import { KasLoopExhaustedControls, KasPauseReasonLine, KasRunRecoveryButtons } from './KasParityControls'
+import { KasLoopExhaustedControls, KasPauseReasonLine } from './KasParityControls'
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasStepsTree } from './KasStepsTree'
 import { setKasSelection } from './kasSelection'
@@ -123,6 +124,7 @@ export function KasRunCardCompact({
   const navigate = useNavigate()
   const slotId = useSlotId()
   const { answer } = useKasRunActions()
+  const { controls, failure: controlFailure } = useKasRunControls(row, { stopOnly: readOnly })
   const now = useNow(!isTerminalRun(row))
   const title = runTitle(row)
   const badge = runBadge(row)
@@ -197,8 +199,8 @@ export function KasRunCardCompact({
             </span>
           ) : null}
         </button>
-        {!readOnly ? <KasRunRecoveryButtons row={row} compact /> : null}
-        <KasRunIconControls row={row} stopOnly={readOnly} />
+        {controls}
+        <KasControlFailure failure={controlFailure} />
       </div>
       {readOnly ? (
         <div className="px-3 pb-2 text-[12px] text-muted" data-testid="kas-inline-off-note">

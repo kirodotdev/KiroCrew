@@ -5490,6 +5490,8 @@
         "credits": "{{credits}} क्रेडिट",
         "crew_scripts": "Crew स्क्रिप्ट",
         "delete": "हटाओ",
+        "run_more_actions": "{{name}} के लिए अधिक क्रियाएँ",
+        "approval_more_answers": "और जवाब",
         "delete_body": "यह रन को रन इतिहास से हटा देता है। उसकी चैट नहीं हटती।",
         "delete_run": "रन हटाओ",
         "delete_title": "यह रन हटाओ?",

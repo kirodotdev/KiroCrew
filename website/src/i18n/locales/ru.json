@@ -5802,6 +5802,8 @@
         "credits": "Кредиты: {{credits}}",
         "crew_scripts": "Скрипты Crew",
         "delete": "Удалить",
+        "run_more_actions": "Другие действия для {{name}}",
+        "approval_more_answers": "Другие ответы",
         "delete_body": "Запуск будет удалён из истории запусков. Его чат не удаляется.",
         "delete_run": "Удалить запуск",
         "delete_title": "Удалить этот запуск?",

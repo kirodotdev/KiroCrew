@@ -30,14 +30,10 @@ import {
   showNeedsYouPill,
   stepAwaitsReply,
 } from './kasModel'
-import {
-  KasLoopExhaustedControls,
-  KasPauseReasonLine,
-  KasRunRecoveryButtons,
-  KasStepDecisionButtons,
-} from './KasParityControls'
+import { KasLoopExhaustedControls, KasPauseReasonLine, KasStepDecisionButtons } from './KasParityControls'
 import { KasQuestionCard } from './KasQuestionCard'
-import { KasRunIconControls, KasRunStatusIcon, useNow } from './KasRunBits'
+import { KasControlFailure, KasRunStatusIcon, useNow } from './KasRunBits'
+import { useKasRunControls } from './KasRunControls'
 import { KasApprovalCard } from './KasRunView'
 import { KasStepChat } from './KasStepChat'
 import { KasStepsTree } from './KasStepsTree'
@@ -72,6 +68,7 @@ export function KasRunDetail({
 }) {
   const dispatch = useAppDispatch()
   const { answer } = useKasRunActions()
+  const { controls, failure: controlFailure } = useKasRunControls(row, { withDelete: true })
   const parentSlot = row.slotKey || slotKey
   const chatTitle = useAppSelector(s => {
     const slot = s.dashboard.slots.find(x => x.key === parentSlot)
@@ -142,8 +139,8 @@ export function KasRunDetail({
             </span>
           ) : null}
           <span className="inline-flex items-center">
-            <KasRunRecoveryButtons row={row} compact />
-            <KasRunIconControls row={row} withDelete />
+            {controls}
+            <KasControlFailure failure={controlFailure} />
           </span>
         </span>
       </header>

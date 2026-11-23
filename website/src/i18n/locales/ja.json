@@ -5416,6 +5416,8 @@
         "credits": "{{credits}} クレジット",
         "crew_scripts": "Crew スクリプト",
         "delete": "削除",
+        "run_more_actions": "{{name}} のその他の操作",
+        "approval_more_answers": "他の回答",
         "delete_body": "この実行を実行履歴から削除します。チャットは削除されません。",
         "delete_run": "実行を削除",
         "delete_title": "この実行を削除しますか？",
