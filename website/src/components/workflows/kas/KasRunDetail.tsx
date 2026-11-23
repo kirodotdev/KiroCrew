@@ -100,7 +100,8 @@ export function KasRunDetail({
 
   return (
     <div className="flex flex-col gap-2 min-w-0" data-testid="kas-run-detail" data-workflow-id={row.workflowId}>
-      <header className="flex items-center gap-1.5 min-w-0">
+      {/* Wraps: in a narrow panel the meta and controls move under the name, never past the pane. */}
+      <header className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0" data-testid="kas-run-header">
         <IconButton aria-label={i18nT('apps.workflows.kas.back_to_runs')} onClick={onBack} data-testid="kas-detail-back">
           <ArrowLeft size={14} aria-hidden="true" />
         </IconButton>
@@ -111,9 +112,9 @@ export function KasRunDetail({
             {i18nT('apps.workflows.kas.state_needs_you')}
           </span>
         ) : null}
-        <span className="ml-auto flex items-center gap-2 shrink-0">
+        <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1 min-w-0 max-w-full" data-testid="kas-run-meta">
           {chatTitle ? (
-            <span className="text-[11.5px] text-muted truncate max-w-[14rem] hidden sm:inline" data-testid="kas-created-by">
+            <span className="text-[11.5px] text-muted truncate min-w-0 max-w-[14rem] hidden sm:inline" data-testid="kas-created-by">
               {i18nT('apps.workflows.kas.created_by_session_prefix')}{' '}
               {parentSlot ? (
                 <button

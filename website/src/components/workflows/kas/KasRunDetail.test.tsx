@@ -182,6 +182,25 @@ describe('KasRunDetail', () => {
     expect(screen.getByTestId('kas-run-detail')).not.toHaveAttribute('data-layout')
   })
 
+  it('on a narrow pane the header wraps: the meta and controls move under the name and nothing holds its width', () => {
+    // Given: a run whose header names its parent chat, steps, elapsed time and controls
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    const store = createTestStore()
+    const base = store.getState().dashboard
+    const seeded = createTestStore({ dashboard: { ...base, slots: [{ key: 'chat-abc', title: 'Workflow launch' } as never] } })
+    // When: the header draws
+    renderDetail(kasRow(), {}, seeded)
+    // Then: the header and its meta group wrap, and neither the group nor the parent chat is fixed-width
+    const header = screen.getByTestId('kas-run-header')
+    const meta = screen.getByTestId('kas-run-meta')
+    expect(header.className).toMatch(/\bflex-wrap\b/)
+    expect(meta.className).toMatch(/\bflex-wrap\b/)
+    expect(meta.className).toMatch(/\bmin-w-0\b/)
+    expect(meta.className).not.toMatch(/\bshrink-0\b/)
+    expect(screen.getByTestId('kas-created-by').className).toMatch(/\bmin-w-0\b/)
+    expect(within(meta).getByRole('button', { name: /^stop$/i })).toBeInTheDocument()
+  })
+
   it('names the parent chat on the right and links it', async () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     const store = createTestStore()
