@@ -275,9 +275,10 @@ export function useKasReplyToStep(workflowId: string, nodeId: string | null, pat
 }
 
 /**
- * One chat's runs as the gateway's run ledger knows them: the live state only
- * holds runs that have spoken since the last gateway restart, so a chat reads
- * its own back once (read-only on the server) and merges them under the live rows.
+ * One chat's runs as Kiro Agent lists them for the chat's sessions, earlier
+ * ones included: the live state holds only the runs this gateway has seen since
+ * it started, so a chat reads its own once (read-only on the server) and merges
+ * them under the live rows.
  */
 export function useKasChatRuns(slotKey: string | null | undefined, enabled: boolean) {
   return useQuery({
@@ -289,11 +290,11 @@ export function useKasChatRuns(slotKey: string | null | undefined, enabled: bool
   })
 }
 
-/** The live state's rows, plus any ledger rows it does not hold (the live row wins). */
-export function mergeRuns(live: readonly KasRunRow[], ledger: readonly KasRunRow[] | undefined): KasRunRow[] {
-  if (!ledger || ledger.length === 0) return [...live]
+/** The live state's rows, plus any listed rows it does not hold (the live row wins). */
+export function mergeRuns(live: readonly KasRunRow[], listed: readonly KasRunRow[] | undefined): KasRunRow[] {
+  if (!listed || listed.length === 0) return [...live]
   const known = new Set(live.map(r => r.workflowId))
-  return [...live, ...ledger.filter(r => !known.has(r.workflowId))]
+  return [...live, ...listed.filter(r => !known.has(r.workflowId))]
 }
 
 /** What a session-sidebar row shows for its chat's live KAS runs. */

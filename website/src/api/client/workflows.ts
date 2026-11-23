@@ -502,7 +502,7 @@ export function createWorkflowsEndpoints({ get, post, patch, del, j, jAccepted }
     /** Re-attach a chat's unfinished runs after a Kiro Agent restart. */
     kasReconnectSlot: (slot: string) =>
       post('/api/workflows/kas/slots/' + encodeURIComponent(slot) + '/reconnect', {}).then(jAccepted) as Promise<unknown>,
-    /** One chat's runs, read back (read-only) from the run ledger after a gateway restart. */
+    /** One chat's runs as Kiro Agent lists them for the chat's sessions, earlier ones included. Read-only. */
     kasChatRuns: (slot: string) =>
       get('/api/workflows/kas/slots/' + encodeURIComponent(slot) + '/runs').then(j) as Promise<KasRunsSnapshot>,
     kasAnswerApproval: (key: string, optionId: string) =>
