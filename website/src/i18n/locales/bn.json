@@ -5609,6 +5609,8 @@
         "state_unknown": "অজানা",
         "step_chat": "ধাপের চ্যাট",
         "step_chat_failed": "এই ধাপের চ্যাট লোড করা যায়নি: {{error}}",
+        "runs_read_failed": "ওয়ার্কফ্লো রান লোড করা যায়নি",
+        "recipe_detail_failed": "এই ওয়ার্কফ্লোর ধাপগুলো লোড করা যায়নি",
         "step_not_started": "এই ধাপ এখনও শুরু হয়নি।",
         "step_pending": "বাকি",
         "step_progress": "ধাপ {{done}}/{{total}}",

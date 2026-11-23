@@ -405,7 +405,7 @@ function TreeNode({
     selected ? 'bg-accent-subtle border-l-accent text-text-strong' : 'border-l-transparent text-text'
   }`
   return (
-    <li className="flex items-stretch gap-0.5 min-w-0">
+    <li className="flex flex-wrap items-stretch gap-0.5 min-w-0">
       <TreeGuides depth={depth} prefix={prefix} isLast={isLast} />
       {shown.sessionId ? (
         <button

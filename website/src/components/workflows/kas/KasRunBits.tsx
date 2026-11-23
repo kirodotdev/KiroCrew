@@ -1,8 +1,7 @@
 /**
  * Small shared pieces of the IDE-style KAS run surfaces (in-chat card, side
  * panel list and run detail): status icons, step glyphs, a 1 Hz clock for
- * live elapsed times, and the glyph a failed control leaves. The run controls
- * themselves are `KasRunControls.tsx`.
+ * live elapsed times. The run controls themselves are `KasRunControls.tsx`.
  */
 import { useEffect, useRef, useState, type MutableRefObject } from 'react'
 import { AlertTriangle, Ban, CheckCircle2, Circle, Loader2, PauseCircle, SkipForward, XCircle } from 'lucide-react'
@@ -96,18 +95,6 @@ export function useNow(live: boolean): number {
     return () => window.clearInterval(timer)
   }, [live])
   return now
-}
-
-/** A failed control's message as a warning glyph beside a group of icon
- *  controls, the message its name and tooltip: a control that silently does
- *  nothing reads as broken. */
-export function KasControlFailure({ failure }: { failure: string | null }) {
-  if (!failure) return null
-  return (
-    <span role="img" className="p-[4px] text-danger inline-flex shrink-0" aria-label={failure} title={failure} data-testid="kas-control-error">
-      <AlertTriangle size={13} aria-hidden="true" />
-    </span>
-  )
 }
 
 /** A step's agent, as a small chip. */

@@ -17,6 +17,7 @@ import { MessageCircleQuestionMark, Send } from 'lucide-react'
 
 import type { KasQuestion, KasQuestionAnswers, KasQuestionItem } from '../../../api/client'
 import { Btn } from '../../../components/ui'
+import ErrorNotice from '../../../components/ErrorNotice'
 import { i18nT } from '../../../i18n/t'
 import { questionAnswered } from './kasModel'
 import { useKasParityActions } from './useKasWorkflows'
@@ -255,11 +256,8 @@ export function KasQuestionForm({
           onChange={d => setDrafts(cur => ({ ...cur, [q.id]: d }))}
         />
       ))}
-      {error ? (
-        <p className="m-0 text-[11.5px] text-danger" role="alert">
-          {error instanceof Error ? error.message : String(error)}
-        </p>
-      ) : null}
+      {/* No hand-off: the picked answers and the typed text above are a draft not yet sent. */}
+      <ErrorNotice message={error ? (error instanceof Error ? error.message : String(error)) : null} variant="inline" />
       <div className="flex flex-wrap items-center justify-end gap-1.5">
         <Btn type="button" onClick={onDismiss} disabled={pending} data-testid="kas-question-dismiss">
           {i18nT('apps.workflows.kas.question_dismiss')}

@@ -1283,6 +1283,8 @@
         "state_unknown": "Unknown",
         "step_chat": "Step chat",
         "step_chat_failed": "Could not load this step's chat: {{error}}",
+        "runs_read_failed": "Couldn't load the workflow runs",
+        "recipe_detail_failed": "Couldn't load this workflow's steps",
         "step_not_started": "This step has not started.",
         "step_pending": "Pending",
         "step_progress": "Step {{done}}/{{total}}",

@@ -5927,6 +5927,8 @@
         "state_unknown": "Неизвестно",
         "step_chat": "Чат шага",
         "step_chat_failed": "Не удалось загрузить чат этого шага: {{error}}",
+        "runs_read_failed": "Не удалось загрузить запуски рабочих процессов",
+        "recipe_detail_failed": "Не удалось загрузить шаги этого рабочего процесса",
         "step_not_started": "Этот шаг ещё не начался.",
         "step_pending": "Ожидает",
         "step_progress": "Шаг {{done}}/{{total}}",

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
+import { ApiError } from '../../../api/apiError'
 import type { ChatMessage } from '../../../types'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
 import { kasApproval, kasControls, kasRow } from '../../../test/kasFixtures'
@@ -143,6 +144,19 @@ describe('KasRunCardCompact', () => {
     expect(store.getState().chat.activityTab).toBe('workflows')
   })
 
+  it('a failed control and a failed approval answer each say so in words on the card', async () => {
+    // Given: a card whose Pause and approval answer both come back refused
+    vi.spyOn(api, 'kasRunControl').mockRejectedValue(new ApiError(409, 'The run is not running.', JSON.stringify({ code: 'kas_workflow_error' })))
+    vi.spyOn(api, 'kasAnswerApproval').mockRejectedValue(new ApiError(409, 'That approval was already answered.', JSON.stringify({ code: 'kas_workflow_error' })))
+    renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[kasApproval()]} />)
+    // When: the person presses Pause and answers the approval
+    fireEvent.click(screen.getByRole('button', { name: /^pause$/i }))
+    fireEvent.click(within(screen.getByTestId('kas-approval')).getByRole('button', { name: /allow once/i }))
+    // Then: each failure is a visible notice, the approval's under that approval
+    expect(await screen.findByTestId('kas-control-error')).toHaveTextContent('The run is not running.')
+    expect(await within(screen.getByTestId('kas-approval')).findByText('That approval was already answered.')).toBeInTheDocument()
+  })
+
   it('the controls do not open the panel', async () => {
     vi.spyOn(api, 'kasRunControl').mockResolvedValue({ workflowId: 'wf-1', row: null })
     const store = createTestStore()
@@ -194,6 +208,19 @@ describe('KasInlineRunCard', () => {
     )
     expect(await screen.findByTestId('kas-inline-card')).toHaveAttribute('data-workflow-id', STARTED.workflowId)
     expect(listed).toHaveBeenCalledWith('chat-6')
+  })
+
+  it('says the runs could not be read instead of "Starting workflow" when the state read fails', async () => {
+    // Given: Kiro Workflows on, and the state read refused
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockRejectedValue(new ApiError(500, 'Kiro Workflows request failed', JSON.stringify({ code: 'kas_workflow_failed' })))
+    // When: a run_workflow call draws its card
+    renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
+    // Then: the card is a notice naming the failure, not the placeholder
+    const notice = await screen.findByTestId('kas-inline-run-error')
+    expect(notice).toHaveTextContent("Couldn't load the workflow runs")
+    expect(notice).toHaveTextContent('Kiro Workflows request failed')
+    expect(screen.queryByTestId('kas-inline-run-placeholder')).toBeNull()
   })
 
   it('falls back to the generic tool line off a KAS backend', async () => {

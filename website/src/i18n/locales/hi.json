@@ -5609,6 +5609,8 @@
         "state_unknown": "अज्ञात",
         "step_chat": "चरण की चैट",
         "step_chat_failed": "इस चरण की चैट लोड नहीं हो सकी: {{error}}",
+        "runs_read_failed": "वर्कफ़्लो रन लोड नहीं हो सके",
+        "recipe_detail_failed": "इस वर्कफ़्लो के चरण लोड नहीं हो सके",
         "step_not_started": "यह चरण अभी शुरू नहीं हुआ है।",
         "step_pending": "बाकी",
         "step_progress": "चरण {{done}}/{{total}}",

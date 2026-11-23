@@ -117,7 +117,7 @@ export function KasRunCard({
   const progress = stepProgress(row)
   const title = runTitle(row)
 
-  const failure = controlFailure ?? errorText(answer.error)
+  const failure = controlFailure
 
   return (
     <article
@@ -161,6 +161,7 @@ export function KasRunCard({
           key={approval.key}
           approval={approval}
           pending={answer.isPending && answer.variables?.key === approval.key}
+          error={approvalAnswerFailure(answer, approval.key)}
           onAnswer={optionId => answer.mutate({ key: approval.key, optionId })}
         />
       ))}
@@ -207,13 +208,21 @@ function StateIcon({ display }: { display: string }) {
 const noSelect = () => {}
 
 /** One step permission request: what is asked, then one button per offered option. */
+/** The error of `answer`'s last call when that call answered the approval `key`, else null. */
+export function approvalAnswerFailure(answer: { error: unknown; variables?: { key: string } }, key: string): unknown {
+  return answer.error && answer.variables?.key === key ? answer.error : null
+}
+
 export function KasApprovalCard({
   approval,
   pending,
+  error = null,
   onAnswer,
 }: {
   approval: KasApproval
   pending: boolean
+  /** The last answer to this approval failed (`approvalAnswerFailure`). */
+  error?: unknown
   onAnswer: (optionId: string) => void
 }) {
   const steps = planStepLines(approval.plan)
@@ -301,6 +310,11 @@ export function KasApprovalCard({
           </DropdownMenu>
         ) : null}
       </div>
+      {/* No hand-off: every surface that draws an approval holds a draft beside
+          it: the launch form's inputs (Customize, Task Runner), a question
+          card's picked answers (the run view, the in-chat card), or the chat's
+          own composer, which this card sits above. */}
+      <ErrorNotice message={errorText(error)} variant="inline" />
     </section>
   )
 }

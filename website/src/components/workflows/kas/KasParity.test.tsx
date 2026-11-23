@@ -98,6 +98,17 @@ describe('2. mark done / failed and stop one step', () => {
     await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-await', 'review', 'complete', { path: 'loop/review', status: 'completed' }))
   })
 
+  it('a refused mark says why in a notice under the buttons', async () => {
+    // Given: marking the step is refused
+    stepAction.mockRejectedValue(new Error('This step is not paused.'))
+    const row = kasAwaitingRow()
+    renderWithProviders(<KasStepDecisionButtons row={row} node={findNode(row.nodes, 'review')!} />)
+    // When: the person marks it done
+    fireEvent.click(screen.getByRole('button', { name: /mark done/i }))
+    // Then: the refusal is a visible notice with its message
+    expect(await screen.findByTestId('kas-parity-error')).toHaveTextContent('This step is not paused.')
+  })
+
   it('only the actions listed are drawn', () => {
     const row = kasAwaitingRow()
     const review = { ...findNode(row.nodes, 'review')!, actions: ['reply' as const, 'complete' as const] }
@@ -255,6 +266,18 @@ describe('7. pause reason line', () => {
 })
 
 describe('8. question card', () => {
+  it('a refused answer says why in a notice and keeps the picked answers', async () => {
+    // Given: answering the question is refused
+    answerQuestion.mockRejectedValue(new Error('The step no longer asks this.'))
+    renderWithProviders(<KasQuestionCard question={kasQuestion({ questions: [kasQuestion().questions[0]] })} />)
+    fireEvent.click(screen.getByRole('radio', { name: /everything flagged/i }))
+    // When: the person sends it
+    fireEvent.click(screen.getByTestId('kas-question-send'))
+    // Then: the refusal is a notice and the picked answer stays picked
+    expect(await screen.findByText('The step no longer asks this.')).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: /everything flagged/i })).toBeChecked()
+  })
+
   it('two mounted copies of one question answer apart', () => {
     // Given: the same question drawn twice, as the in-chat card and the run view draw it
     renderWithProviders(

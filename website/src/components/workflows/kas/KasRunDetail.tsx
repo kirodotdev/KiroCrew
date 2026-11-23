@@ -8,6 +8,7 @@ import { AlertTriangle, ArrowLeft } from 'lucide-react'
 
 import type { KasApproval, KasQuestion, KasRunRow } from '../../../api/client'
 import { IconButton } from '../../../components/ui'
+import ErrorNotice from '../../../components/ErrorNotice'
 import { useAppDispatch, useAppSelector } from '../../../store'
 import { requestSlotReveal, setActiveSlot } from '../../../store/chatSlice'
 import { fmtElapsed } from '../../../i18n/format'
@@ -32,9 +33,9 @@ import {
 } from './kasModel'
 import { KasLoopExhaustedControls, KasPauseReasonLine, KasStepDecisionButtons } from './KasParityControls'
 import { KasQuestionCard } from './KasQuestionCard'
-import { KasControlFailure, KasRunStatusIcon, useNow } from './KasRunBits'
+import { KasRunStatusIcon, useNow } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
-import { KasApprovalCard } from './KasRunView'
+import { KasApprovalCard, approvalAnswerFailure } from './KasRunView'
 import { KasStepChat } from './KasStepChat'
 import { KasStepsTree } from './KasStepsTree'
 import { useKasRunActions } from './useKasWorkflows'
@@ -138,12 +139,11 @@ export function KasRunDetail({
               {fmtElapsed(elapsedMs, { wholeSeconds: true })}
             </span>
           ) : null}
-          <span className="inline-flex items-center">
-            {controls}
-            <KasControlFailure failure={controlFailure} />
-          </span>
+          {controls}
         </span>
       </header>
+      {/* No hand-off: this view holds the step's reply draft and any question card's picked answers. */}
+      <ErrorNotice message={controlFailure} variant="inline" testId="kas-control-error" />
 
       {live?.kind === 'blocking' ? (
         <p className="m-0 text-[12px] text-warn flex items-center gap-1.5" data-testid="kas-detail-blocking">
@@ -176,6 +176,7 @@ export function KasRunDetail({
           key={approval.key}
           approval={approval}
           pending={answer.isPending && answer.variables?.key === approval.key}
+          error={approvalAnswerFailure(answer, approval.key)}
           onAnswer={optionId => answer.mutate({ key: approval.key, optionId })}
         />
       ))}

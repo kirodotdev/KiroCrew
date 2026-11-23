@@ -377,8 +377,16 @@ function KasRecipeDetail({
       {recipe.description ? <p className="m-0 text-[13px] text-text">{recipe.description}</p> : null}
       {recipe.validationError ? (
         // A recipe KAS cannot parse: its own error, verbatim, and no Launch.
+        // No hand-off: the project field above may hold an uncommitted draft.
         <ErrorNotice title={i18nT('apps.workflows.kas.invalid')} message={recipe.validationError} variant="inline" />
       ) : null}
+      {/* No hand-off: the launch form below holds the recipe's unsubmitted inputs. */}
+      <ErrorNotice
+        title={i18nT('apps.workflows.kas.recipe_detail_failed')}
+        message={errorText(detail.error)}
+        variant="inline"
+        impact="partial"
+      />
 
       {/* Per-step prompt text when the file is readable (gap 27); otherwise the
           plan's structure alone, with a note that step descriptions are
@@ -450,7 +458,7 @@ function KasRecipeFileActions({
         {i18nT('apps.workflows.kas.delete_recipe')}
       </Btn>
       {confirmDialog}
-      {/* No hand-off: a reveal/delete failure is an action result, not an unsaved draft. */}
+      {/* No hand-off: the launch form below holds the recipe's unsubmitted inputs. */}
       <ErrorNotice message={revealError ?? removeError} variant="inline" onDismiss={clear} />
     </>
   )

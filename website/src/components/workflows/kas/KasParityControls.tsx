@@ -19,6 +19,7 @@ import { AlertTriangle, Check, CirclePlay, RotateCcw, Square, X } from 'lucide-r
 
 import type { KasRunNode, KasRunRow } from '../../../api/client'
 import { Btn, IconButton, Input } from '../../../components/ui'
+import ErrorNotice from '../../../components/ErrorNotice'
 import { useConfirm } from '../../../components/ConfirmDialog'
 import { i18nT } from '../../../i18n/t'
 import { GRANT_DEFAULT, GRANT_MAX, exhaustedLoop, nodeCan, parseGrantCount, pauseLine, stepRetryable } from './kasModel'
@@ -30,15 +31,6 @@ function errorText(error: unknown): string | null {
   return error instanceof Error ? error.message : String(error)
 }
 
-function InlineError({ error }: { error: unknown }) {
-  const text = errorText(error)
-  if (!text) return null
-  return (
-    <p className="m-0 text-[11.5px] text-danger" role="alert" data-testid="kas-parity-error">
-      {text}
-    </p>
-  )
-}
 
 /** Why the run is parked, with KAS's own detail muted after it. */
 export function KasPauseReasonLine({ row }: { row: KasRunRow }) {
@@ -114,7 +106,8 @@ export function KasLoopExhaustedControls({ row }: { row: KasRunRow }) {
           </Btn>
         ) : null}
       </div>
-      <InlineError error={step.error} />
+      {/* No hand-off: the grant count field above is a value not yet sent. */}
+      <ErrorNotice message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
     </div>
   )
 }
@@ -144,12 +137,15 @@ export function KasStepDecisionButtons({ row, node }: { row: KasRunRow; node: Ka
           </Btn>
         ) : null}
       </div>
-      <InlineError error={step.error} />
+      {/* No hand-off: these sit under the step's reply composer, whose draft is not sent. */}
+      <ErrorNotice message={errorText(step.error)} variant="inline" testId="kas-parity-error" />
     </div>
   )
 }
 
-/** The small per-step controls in the STEPS tree: Stop (running) and Retry (failed). */
+/** The small per-step controls in the STEPS tree: Stop (running) and Retry (failed).
+ *  A failed control's message takes the row's full width under it, so the row
+ *  that holds these wraps (`flex-wrap`). */
 export function KasTreeStepControls({ row, node, label }: { row: KasRunRow; node: KasRunNode; label?: string }) {
   const name = label ?? node.label
   const { step, retry } = useKasParityActions()
@@ -184,36 +180,38 @@ export function KasTreeStepControls({ row, node, label }: { row: KasRunRow; node
   }
   const failure = errorText(step.error ?? retry.error)
   return (
-    <span className="inline-flex items-center shrink-0" data-testid="kas-tree-step-controls">
-      {canCancel ? (
-        <IconButton
-          variant="danger"
-          aria-label={i18nT('apps.workflows.kas.stop_step_named', { step: name })}
-          title={i18nT('apps.workflows.kas.stop_step')}
-          onClick={() => void stop()}
-          disabled={busy}
-          data-testid="kas-stop-step"
-        >
-          <Square size={11} aria-hidden="true" />
-        </IconButton>
-      ) : null}
-      {canRetry ? (
-        <IconButton
-          aria-label={i18nT('apps.workflows.kas.retry_step_named', { step: name })}
-          title={i18nT('apps.workflows.kas.retry_step')}
-          onClick={() => retry.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path })}
-          disabled={busy}
-          data-testid="kas-retry-step"
-        >
-          <RotateCcw size={12} aria-hidden="true" />
-        </IconButton>
-      ) : null}
-      {failure ? (
-        <span role="img" className="p-[4px] text-danger inline-flex" aria-label={failure} title={failure}>
-          <AlertTriangle size={12} aria-hidden="true" />
-        </span>
-      ) : null}
-      {confirmDialog}
-    </span>
+    <>
+      <span className="inline-flex items-center shrink-0" data-testid="kas-tree-step-controls">
+        {canCancel ? (
+          <IconButton
+            variant="danger"
+            aria-label={i18nT('apps.workflows.kas.stop_step_named', { step: name })}
+            title={i18nT('apps.workflows.kas.stop_step')}
+            onClick={() => void stop()}
+            disabled={busy}
+            data-testid="kas-stop-step"
+          >
+            <Square size={11} aria-hidden="true" />
+          </IconButton>
+        ) : null}
+        {canRetry ? (
+          <IconButton
+            aria-label={i18nT('apps.workflows.kas.retry_step_named', { step: name })}
+            title={i18nT('apps.workflows.kas.retry_step')}
+            onClick={() => retry.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path })}
+            disabled={busy}
+            data-testid="kas-retry-step"
+          >
+            <RotateCcw size={12} aria-hidden="true" />
+          </IconButton>
+        ) : null}
+        {confirmDialog}
+      </span>
+      {/* No hand-off: every surface that draws this tree holds a draft beside
+          it: the launch form's inputs (Customize, Task Runner), a question
+          card's picked answers (the run view, the in-chat card) or the step's
+          reply (the run view). */}
+      <ErrorNotice message={failure} variant="inline" className="basis-full pl-5" testId="kas-step-control-error" />
+    </>
   )
 }

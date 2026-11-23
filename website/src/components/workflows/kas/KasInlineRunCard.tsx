@@ -24,6 +24,7 @@ import { ChevronDown, ChevronRight, MessageSquareReply, Workflow } from 'lucide-
 import type { KasApproval, KasQuestion, KasRunNode, KasRunRow } from '../../../api/client'
 import type { ChatMessage } from '../../../types'
 import { Badge, Btn } from '../../../components/ui'
+import ErrorNotice from '../../../components/ErrorNotice'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
 import { useSlotId } from '../../../providers/SlotContext'
@@ -50,9 +51,9 @@ import {
   servedByMcp,
   showNeedsYouPill,
 } from './kasModel'
-import { AgentTag, KasControlFailure, KasRunStatusIcon, useNow } from './KasRunBits'
+import { AgentTag, KasRunStatusIcon, useNow } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
-import { KasApprovalCard } from './KasRunView'
+import { KasApprovalCard, approvalAnswerFailure } from './KasRunView'
 import { KasLoopExhaustedControls, KasPauseReasonLine } from './KasParityControls'
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasStepsTree } from './KasStepsTree'
@@ -200,8 +201,13 @@ export function KasRunCardCompact({
           ) : null}
         </button>
         {controls}
-        <KasControlFailure failure={controlFailure} />
       </div>
+      {controlFailure ? (
+        <div className="px-3 pb-2">
+          {/* No hand-off: the card's question forms below may hold picked answers. */}
+          <ErrorNotice message={controlFailure} variant="inline" testId="kas-control-error" />
+        </div>
+      ) : null}
       {readOnly ? (
         <div className="px-3 pb-2 text-[12px] text-muted" data-testid="kas-inline-off-note">
           {i18nT('apps.workflows.kas.workflows_off_note')}{' '}
@@ -269,6 +275,7 @@ export function KasRunCardCompact({
               key={approval.key}
               approval={approval}
               pending={answer.isPending && answer.variables?.key === approval.key}
+              error={approvalAnswerFailure(answer, approval.key)}
               onAnswer={optionId => answer.mutate({ key: approval.key, optionId })}
             />
           ))}
@@ -335,6 +342,20 @@ function Inner({ workflowId, readOnly, fallback }: { workflowId: string; readOnl
   // holds no run, so a run no longer in flight shows nothing — exactly
   // origin/main, the generic tool line.
   if (readOnly) return <>{fallback}</>
+  if (state.isError) {
+    return (
+      <div className="max-w-[560px]" data-testid="kas-inline-run-error">
+        {/* Hand-off on: this card holds no draft, and the composer beneath
+            persists its own per chat. */}
+        <ErrorNotice
+          title={i18nT('apps.workflows.kas.runs_read_failed')}
+          message={state.error instanceof Error ? state.error.message : String(state.error)}
+          variant="inline"
+          askAgent
+        />
+      </div>
+    )
+  }
   // Enabled but not in the live list yet: still loading, or a run from before a
   // restart that no surface has listed. The panel lists the chat's runs.
   return (

@@ -5450,6 +5450,8 @@
         "state_unknown": "未知",
         "step_chat": "步骤聊天",
         "step_chat_failed": "无法加载此步骤的聊天：{{error}}",
+        "runs_read_failed": "无法加载工作流运行",
+        "recipe_detail_failed": "无法加载此工作流的步骤",
         "step_not_started": "此步骤尚未开始。",
         "step_pending": "待处理",
         "step_progress": "第 {{done}}/{{total}} 步",

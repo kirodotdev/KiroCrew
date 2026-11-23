@@ -578,7 +578,7 @@ export function FeaturePreviewsSection() {
             configKey={KAS_WORKFLOWS_CONFIG_KEY}
             onChange={v => kasWorkflows.save.mutate(v)}
           />
-          {kasWorkflows.save.isError && <ErrorNotice message={i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed')} />}
+          {kasWorkflows.save.isError && <ErrorNotice message={i18nT('pages.developer.featurePreviewsTab.kas_workflows_failed')} askAgent />}
         </div>
       </PreviewGroup>
 

@@ -5532,6 +5532,8 @@
         "state_unknown": "不明",
         "step_chat": "ステップのチャット",
         "step_chat_failed": "このステップのチャットを読み込めませんでした: {{error}}",
+        "runs_read_failed": "ワークフロー実行を読み込めませんでした",
+        "recipe_detail_failed": "このワークフローのステップを読み込めませんでした",
         "step_not_started": "このステップはまだ開始されていません。",
         "step_pending": "保留中",
         "step_progress": "ステップ {{done}}/{{total}}",

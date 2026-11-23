@@ -743,7 +743,11 @@ Stop only.
 
 A row draws at most two of a run's controls, or of an approval's answers, as
 buttons, in the order `runControlIds` and `approvalButtonOptions` give
-(`kasModel.ts`); the rest sit under one menu.
+(`kasModel.ts`); the rest sit under one menu. A failed control, approval answer,
+question answer, reply or read shows as an `ErrorNotice` under the row, card or
+form it belongs to; the hand-off to the agent is offered only where the surface
+holds no unsent draft (a launch form's inputs, a question's picked answers, a
+step's reply).
 
 Every view reads the client's hooks, so it is redrawn on the socket frames and
 never on a timer; the only timer is the one-second clock of a live run's elapsed

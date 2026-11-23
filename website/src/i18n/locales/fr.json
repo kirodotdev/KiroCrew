@@ -5852,6 +5852,8 @@
         "state_unknown": "Inconnu",
         "step_chat": "Chat de l’étape",
         "step_chat_failed": "Impossible de charger le chat de cette étape : {{error}}",
+        "runs_read_failed": "Impossible de charger les exécutions de workflow",
+        "recipe_detail_failed": "Impossible de charger les étapes de ce workflow",
         "step_not_started": "Cette étape n’a pas commencé.",
         "step_pending": "En attente",
         "step_progress": "Étape {{done}}/{{total}}",

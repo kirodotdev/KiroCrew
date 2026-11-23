@@ -406,9 +406,8 @@ function StepComposer({
         </div>
       ) : null}
       {error ? (
-        <p className="m-0 mt-1 text-[11.5px] text-danger" data-testid="kas-step-reply-error" role="alert">
-          {error}
-        </p>
+        // No hand-off: the reply draft in the box above is kept for another try.
+        <ErrorNotice message={error} variant="inline" className="mt-1" testId="kas-step-reply-error" />
       ) : !canReply ? (
         <p className="m-0 mt-1 text-[11px] text-muted" data-testid="kas-step-reply-hint">
           {stepRunning ? i18nT('apps.workflows.kas.composer_running_hint') : i18nT('apps.workflows.kas.composer_idle_hint')}
@@ -473,6 +472,7 @@ export function KasStepChat({
     )
   } else if (query.isError) {
     body = (
+      // No hand-off: the run view above may hold a question card's picked answers.
       <ErrorNotice
         message={i18nT('apps.workflows.kas.step_chat_failed', {
           error: query.error instanceof Error ? query.error.message : String(query.error),

@@ -16,6 +16,7 @@ import { useState } from 'react'
 import { ChevronDown, ChevronUp } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
+import ErrorNotice from '../../../components/ErrorNotice'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
 import { fmtElapsed } from '../../../i18n/format'
@@ -23,7 +24,7 @@ import { i18nT } from '../../../i18n/t'
 import { dockRuns, dockSummary, liveStatusLine, liveStepProgress, needsAttention, runBadge, runElapsedMs, runTitle } from './kasModel'
 import { runsOfChat } from './KasChatRuns'
 import { KasEngineGate } from './KasEngineGate'
-import { KasControlFailure, KasRunStatusIcon, useNow } from './KasRunBits'
+import { KasRunStatusIcon, useNow } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
 import { setKasSelection } from './kasSelection'
 import { mergeRuns, useKasChatRuns, useKasDockMode, useKasState, type KasDockMode } from './useKasWorkflows'
@@ -44,7 +45,7 @@ function DockRow({ row, slotKey, now }: { row: KasRunRow; slotKey: string; now: 
     dispatch(openActivityToTab('workflows'))
   }
   return (
-    <div className="flex items-center gap-2 px-3 py-1.5 min-w-0" data-testid="kas-dock-row" data-workflow-id={row.workflowId}>
+    <div className="flex flex-wrap items-center gap-2 px-3 py-1.5 min-w-0" data-testid="kas-dock-row" data-workflow-id={row.workflowId}>
       <button
         type="button"
         className="flex-1 min-w-0 flex items-center gap-2 bg-transparent border-none p-0 text-left cursor-pointer text-text rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
@@ -67,7 +68,9 @@ function DockRow({ row, slotKey, now }: { row: KasRunRow; slotKey: string; now: 
         </span>
       </button>
       {controls}
-      <KasControlFailure failure={controlFailure} />
+      {/* Hand-off on: the composer beneath persists its draft per chat, and
+          the dock holds none. */}
+      <ErrorNotice message={controlFailure} variant="inline" askAgent className="basis-full" testId="kas-control-error" />
     </div>
   )
 }

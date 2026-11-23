@@ -88,6 +88,7 @@ function KasTaskRunnerSectionBody() {
         <>
           {recipe.description ? <p className="m-0 text-[13px] text-text">{recipe.description}</p> : null}
           {recipe.validationError ? (
+            // No hand-off: the Task Runner's compose drafts sit above this section.
             <ErrorNotice title={i18nT('apps.workflows.kas.invalid')} message={recipe.validationError} variant="inline" />
           ) : null}
           <KasLaunchForm key={recipe.source} recipe={recipe} project={project} idPrefix="kas-task-runner" />

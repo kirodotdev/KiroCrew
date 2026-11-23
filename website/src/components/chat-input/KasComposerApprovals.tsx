@@ -8,7 +8,7 @@
  * of truth for how an approval renders and answers); this only sources the
  * approvals for the slot and places them in the composer stack.
  */
-import { KasApprovalCard } from '../workflows/kas/KasRunView'
+import { KasApprovalCard, approvalAnswerFailure } from '../workflows/kas/KasRunView'
 import { useKasComposerApprovals } from '../workflows/kas/useKasWorkflows'
 
 export function KasComposerApprovals({ slotId }: { slotId: string | null }) {
@@ -21,6 +21,7 @@ export function KasComposerApprovals({ slotId }: { slotId: string | null }) {
           key={approval.key}
           approval={approval}
           pending={answer.isPending && answer.variables?.key === approval.key}
+          error={approvalAnswerFailure(answer, approval.key)}
           onAnswer={optionId => answer.mutate({ key: approval.key, optionId })}
         />
       ))}

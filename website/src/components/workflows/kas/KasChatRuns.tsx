@@ -17,11 +17,12 @@ import { useState, type ReactNode } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
+import ErrorNotice from '../../../components/ErrorNotice'
 import { i18nT } from '../../../i18n/t'
 import { timeAgo } from '../../../utils/timeAgo'
 import { approvalsFor, isTerminalRun, needsAttention, RECENT_FINISHED_RUNS, runTitle, splitRuns } from './kasModel'
 import { KasEngineGate } from './KasEngineGate'
-import { KasControlFailure, KasRunStatusIcon } from './KasRunBits'
+import { KasRunStatusIcon } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
 import { KasRunDetail, KasStepsTree } from './KasRunDetail'
 import { useKasSelection } from './kasSelection'
@@ -82,11 +83,13 @@ export function KasRunRowCompact({
           <span className="truncate min-w-0">{title}</span>
           <span className="ml-auto text-[11px] text-muted tabular-nums shrink-0">{ageOf(row)}</span>
         </button>
-        <span className="pr-1 inline-flex items-center">
-          {controls}
-          <KasControlFailure failure={controlFailure} />
-        </span>
+        <span className="pr-1 inline-flex items-center">{controls}</span>
       </div>
+      {controlFailure ? (
+        <div className="pl-5 pr-1 pb-1">
+          <ErrorNotice message={controlFailure} variant="inline" askAgent testId="kas-control-error" />
+        </div>
+      ) : null}
       {canExpand && expanded ? (
         <div className="pl-5 pb-1">
           <KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={(nodeId, path) => onOpenStep?.(nodeId, path)} row={row} />
@@ -119,9 +122,20 @@ function KasChatRunsInner({ slotKey, children }: KasChatRunsProps) {
     )
   }
 
-  if (runs.length === 0) return <>{children(false)}</>
+  const readFailure = state.isError ? (
+    <ErrorNotice
+      title={i18nT('apps.workflows.kas.runs_read_failed')}
+      message={state.error instanceof Error ? state.error.message : String(state.error)}
+      variant="inline"
+      impact="partial"
+      askAgent
+      className="mb-2"
+    />
+  ) : null
+  if (runs.length === 0) return <>{readFailure}{children(false)}</>
   return (
     <>
+      {readFailure}
       <KasRunSections
         runs={runs}
         onOpen={workflowId => setSelection({ workflowId })}

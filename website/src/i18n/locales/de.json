@@ -5692,6 +5692,8 @@
         "state_unknown": "Unbekannt",
         "step_chat": "Chat des Schritts",
         "step_chat_failed": "Der Chat dieses Schritts konnte nicht geladen werden: {{error}}",
+        "runs_read_failed": "Workflow-Ausführungen konnten nicht geladen werden",
+        "recipe_detail_failed": "Die Schritte dieses Workflows konnten nicht geladen werden",
         "step_not_started": "Dieser Schritt hat noch nicht begonnen.",
         "step_pending": "Ausstehend",
         "step_progress": "Schritt {{done}}/{{total}}",

@@ -5768,6 +5768,8 @@
         "state_unknown": "Desconhecido",
         "step_chat": "Chat da etapa",
         "step_chat_failed": "Não foi possível carregar o chat desta etapa: {{error}}",
+        "runs_read_failed": "Não foi possível carregar as execuções de fluxo de trabalho",
+        "recipe_detail_failed": "Não foi possível carregar as etapas deste fluxo de trabalho",
         "step_not_started": "Esta etapa ainda não começou.",
         "step_pending": "Pendente",
         "step_progress": "Etapa {{done}}/{{total}}",
