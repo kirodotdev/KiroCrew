@@ -16,6 +16,7 @@ import { i18nT } from '../../../i18n/t'
 import { useKasLaunch, type KasLaunchResult } from './launchKasWorkflow'
 import { effortLabel, humanizeInputName } from './kasModel'
 import { useOpenChat } from './KasRunView'
+import { useImeGuard } from '../../../hooks/useImeGuard'
 import { KAS_QUERY_PREFIX } from './useKasWorkflows'
 
 /**
@@ -42,6 +43,7 @@ export function KasProjectDirInput({
 }) {
   const browseRef = useRef<HTMLButtonElement>(null)
   const [pickerOpen, setPickerOpen] = useState(false)
+  const ime = useImeGuard()
   return (
     <div className="flex flex-wrap items-center gap-2">
       <label htmlFor={id} className="text-[13px] text-muted font-medium">
@@ -52,12 +54,9 @@ export function KasProjectDirInput({
         type="text"
         value={value}
         onChange={e => onChange(e.target.value)}
-        onBlur={() => onCommit(value.trim())}
+        {...ime.bindComposition({ onBlur: () => onCommit(value.trim()) })}
         onKeyDown={e => {
-          if (e.key === 'Enter' && !e.nativeEvent.isComposing) {
-            e.preventDefault()
-            onCommit(value.trim())
-          }
+          if (e.key === 'Enter' && ime.claimEnter(e)) onCommit(value.trim())
         }}
         placeholder={placeholder || i18nT('apps.workflows.kas.project_placeholder')}
         className="min-w-[200px] flex-1 px-2.5 py-1.5 text-[13px] font-mono"

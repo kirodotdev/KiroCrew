@@ -619,7 +619,7 @@ export function createTranscriptRenderers(
       // generic tool pill (gap 26). run_workflow is handled above and wins.
       id: 'kas_workflow_tool_line',
       roles: ['tool'],
-      match: m => !!m.content?.startsWith('🔧') && kasWorkflowToolKind(m) !== null,
+      match: m => !!m.content?.startsWith('🔧') && kasWorkflowToolKind(m) !== null, // emoji-ok: the gateway's tool row prefix
       render: (m, ctx) => {
         const kind = kasWorkflowToolKind(m)
         if (!kind) return toolLine(m, ctx)

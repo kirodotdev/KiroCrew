@@ -64,7 +64,7 @@ const KAS_WORKFLOW_ID_RE = /^wf_[0-9a-f]{8,64}$/
 
 /** The run id a KAS `run_workflow` tool message started, or null for any other message. */
 export function extractKasWorkflowId(message: ChatMessage): string | null {
-  if (message.role !== 'tool' || !message.content?.startsWith('🔧')) return null
+  if (message.role !== 'tool' || !message.content?.startsWith('🔧')) return null // emoji-ok: the gateway's tool row prefix
   // An MCP-served call (trusted `meta.mcp_server`) is never KAS's own launch,
   // whatever its output looks like.
   if (servedByMcp(message)) return null
@@ -298,7 +298,7 @@ function InputWaitLine({ row, node, onReply }: { row: KasRunRow; node: KasRunNod
     <div className="flex flex-col gap-1.5" data-testid="kas-inline-question">
       {/* The step's real question, in a warn-bordered quote labelled "<step> asks". */}
       <div className="rounded-md border border-warn/50 bg-warn-subtle px-2.5 py-1.5 flex flex-col gap-0.5">
-        <p className="m-0 text-[11px] font-medium text-warn">{i18nT('apps.workflows.kas.step_asks', { step: node.label })}</p>
+        <p className="m-0 text-[11px] font-medium text-warn-text">{i18nT('apps.workflows.kas.step_asks', { step: node.label })}</p>
         {note ? (
           <p className="m-0 text-[12px] text-text break-words line-clamp-3">{note.text}</p>
         ) : (

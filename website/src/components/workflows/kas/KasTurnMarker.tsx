@@ -172,7 +172,7 @@ function noteText(marker: KasEventNote): string {
 export function KasNeedsYouPill() {
   return (
     <span
-      className="shrink-0 rounded-full px-1.5 py-px text-[10.5px] font-semibold normal-case tracking-normal bg-warn/15 text-warn"
+      className="shrink-0 rounded-full px-1.5 py-px text-[10.5px] font-semibold normal-case tracking-normal bg-warn/15 text-warn-text"
       data-testid="kas-note-needs-you"
     >
       {i18nT('apps.workflows.kas.state_needs_you')}

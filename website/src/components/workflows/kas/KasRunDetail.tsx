@@ -107,7 +107,7 @@ export function KasRunDetail({
         <KasRunStatusIcon display={row.controls.display} attention={row.controls.needsAttention || !!row.blocking} />
         <h3 className="m-0 text-[13px] font-mono font-semibold text-text-strong truncate min-w-0 shrink">{title}</h3>
         {showNeedsYouPill(row) ? (
-          <span className="text-[11px] px-1.5 py-0 rounded bg-warn-subtle text-warn shrink-0" data-testid="kas-needs-you">
+          <span className="text-[11px] px-1.5 py-0 rounded bg-warn-subtle text-warn-text shrink-0" data-testid="kas-needs-you">
             {i18nT('apps.workflows.kas.state_needs_you')}
           </span>
         ) : null}

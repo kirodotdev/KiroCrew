@@ -17011,6 +17011,7 @@
         "folder_conductor_desc": "Porta in cima alla cartella la chat che ha avviato le altre chat di quella cartella: una barra colorata sul bordo sinistro e una piccola etichetta conductor accanto al nome dell'agente. Questo cambia l'ordine dell'elenco delle sessioni, quindi l'elenco resta com'è finché non la attivi. La voce di chat nel menu della cartella c'è sempre.",
         "kas_workflows": "Usa Kiro Workflows quando Kiro Agent Server è configurato",
         "kas_workflows_desc": "Attiva Kiro Workflows ovunque venga eseguito Kiro Agent: la scheda Workflow, il Task Runner, i workflow avviati da una chat e il recupero delle esecuzioni interrotte all'avvio. Salvato su questo gateway, non per dispositivo; ogni chat lo applica all'avvio della sua prossima sessione.",
+        "kas_workflows_desc_summary": "Esegue i workflow propri di Kiro Agent nelle chat della dashboard.",
         "kas_workflows_off_backend": "Nessun effetto finché il backend degli agenti non è Kiro Agent.",
         "kas_workflows_failed": "Impossibile salvare questa impostazione.",
         "kas_dock_mode": "Più workflow in una chat",

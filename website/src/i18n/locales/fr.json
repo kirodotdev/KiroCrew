@@ -17011,6 +17011,7 @@
         "folder_conductor_desc": "Remonte en haut du dossier le chat qui a lancé les autres chats de ce dossier : une barre de couleur sur son bord gauche et une petite étiquette conductor à côté du nom de l'agent. Cela change l'ordre de la liste des sessions, donc la liste reste telle quelle jusqu'à ce que tu l'actives. L'entrée de chat du menu du dossier est toujours là.",
         "kas_workflows": "Utiliser Kiro Workflows quand Kiro Agent Server est configuré",
         "kas_workflows_desc": "Active Kiro Workflows partout où Kiro Agent s'exécute — l'onglet Workflows, le Task Runner, les workflows lancés depuis un chat et la reprise des exécutions interrompues au démarrage. Enregistré sur cette passerelle et non par appareil. Chaque chat l'applique au démarrage de sa prochaine session.",
+        "kas_workflows_desc_summary": "Exécute les workflows propres à Kiro Agent dans les chats du tableau de bord.",
         "kas_workflows_off_backend": "Sans effet tant que le backend d'agents n'est pas Kiro Agent.",
         "kas_workflows_failed": "Impossible d'enregistrer ce réglage.",
         "kas_dock_mode": "Plusieurs workflows dans un chat",

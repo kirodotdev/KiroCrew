@@ -11439,6 +11439,7 @@
         "folder_conductor_desc": "Lifts the chat that started a folder's other chats to the top of that folder: an accent bar down its left edge and a small conductor tag beside the agent name. This changes the order of the Sessions list, so the list stays as it is until you turn it on. The folder menu's chat item is always there.",
         "kas_workflows": "Use Kiro Workflows when Kiro Agent Server is configured",
         "kas_workflows_desc": "Turns on Kiro Workflows wherever Kiro Agent runs — the Workflows tab, the Task Runner, workflows started from a chat, and recovery of interrupted runs on boot. Saved on this gateway, not per device; each chat picks it up when its next session starts.",
+        "kas_workflows_desc_summary": "Runs Kiro Agent's own workflows in dashboard chats.",
         "kas_workflows_off_backend": "It has no effect until the agent backend is Kiro Agent.",
         "kas_workflows_failed": "Couldn't save this setting.",
         "kas_dock_mode": "Several workflows in one chat",
