@@ -54,6 +54,21 @@ describe('KasStepsTree', () => {
     expect(within(screen.getByTestId('kas-step-group')).getByTestId('kas-loop-passes')).toBeInTheDocument()
   })
 
+  it('a step row\'s meta shrinks on a narrow tree: the agent truncates and model · effort waits for 24rem', () => {
+    // Given: a step that names its agent, model and effort
+    const withModel = nodes.map(n => (n.id === 'plan' ? { ...n, model: 'claude-sonnet', effort: 'high' } : n))
+    // When: the tree draws it
+    renderWithProviders(<KasStepsTree nodes={withModel} selectedPath={null} onSelect={() => {}} />)
+    // Then: the tree is the container the model column queries, and no meta column is fixed-width
+    expect(screen.getByTestId('kas-steps-tree').className).toMatch(/@container\/kassteps/)
+    const model = screen.getByTestId('kas-step-model')
+    expect(model).toHaveTextContent('claude-sonnet · high')
+    expect(model.className).toMatch(/\bhidden\b/)
+    expect(model.className).toMatch(/@\[24rem\]\/kassteps:inline/)
+    expect(screen.getAllByTestId('kas-step-meta')[0].className).not.toMatch(/\bshrink-0\b/)
+    expect(screen.getAllByTestId('kas-step-agent')[0].className).toMatch(/\btruncate\b/)
+  })
+
   it('a group collapses and expands', () => {
     renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} />)
     const group = screen.getByTestId('kas-step-group')
@@ -356,6 +371,23 @@ describe('KasStepChat — reply composer', () => {
     expect(Array.from(row.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['Send'])
     const decision = screen.getByTestId('kas-step-decision-row')
     expect(Array.from(decision.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['Mark done'])
+  })
+
+  it('on a narrow pane the composer\'s chips wrap and truncate while Send keeps its width', async () => {
+    // Given: a step chat whose composer names a long agent and a model
+    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="a-reviewer-agent-with-a-long-name" />)
+    // When: the composer draws
+    const chips = await screen.findByTestId('kas-composer-chips')
+    // Then: the chips share one shrinking, wrapping column and Send sits outside it
+    expect(chips.className).toMatch(/\bflex-wrap\b/)
+    expect(chips.className).toMatch(/\bmin-w-0\b/)
+    for (const chip of [screen.getByTestId('kas-composer-agent'), screen.getByTestId('kas-composer-model')]) {
+      expect(chip.className).toMatch(/\btruncate\b/)
+      expect(chip.className).not.toMatch(/\bshrink-0\b/)
+    }
+    const send = screen.getByRole('button', { name: /send/i })
+    expect(chips.contains(send)).toBe(false)
+    expect(send.parentElement?.className).toMatch(/\bshrink-0\b/)
   })
 
   it('Ctrl+Enter sends', async () => {

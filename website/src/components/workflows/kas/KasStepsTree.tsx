@@ -42,16 +42,19 @@ function stepDuration(node: KasRunNode): string | null {
 }
 
 /** The row's trailing columns: the agent (accent) or a watch marker, then
- *  `model · effort`, then the step's duration — the IDE's step-row meta. */
+ *  `model · effort`, then the step's duration — the IDE's step-row meta. They
+ *  shrink before the row overflows: the agent truncates, and `model · effort`
+ *  shows only while the tree is 24rem wide or more (the step's chat names its
+ *  model too). */
 function StepMeta({ node, isWatch }: { node: KasRunNode; isWatch: boolean }) {
   const model = [node.model, node.effort].filter(Boolean).join(' · ')
   const duration = stepDuration(node)
   if (!node.agent && !model && !duration && !isWatch) return null
   return (
-    <span className="ml-auto pl-2 flex items-center gap-3 shrink-0 text-[11.5px]" data-testid="kas-step-meta">
+    <span className="ml-auto pl-2 flex items-center gap-3 min-w-0 text-[11.5px]" data-testid="kas-step-meta">
       {isWatch ? (
         <span
-          className="flex items-center gap-1 text-muted"
+          className="flex items-center gap-1 text-muted shrink-0"
           data-testid="kas-watch-marker"
           title={i18nT('apps.workflows.kas.watch_marker')}
         >
@@ -59,13 +62,17 @@ function StepMeta({ node, isWatch }: { node: KasRunNode; isWatch: boolean }) {
           {i18nT('apps.workflows.kas.watch_marker')}
         </span>
       ) : node.agent ? (
-        <span className="truncate max-w-[10rem] font-mono italic text-accent" data-testid="kas-step-agent">
+        <span className="min-w-0 truncate max-w-[10rem] font-mono italic text-accent" data-testid="kas-step-agent">
           {node.agent}
         </span>
       ) : null}
-      {model ? <span className="truncate max-w-[14rem] tabular-nums text-muted">{model}</span> : null}
+      {model ? (
+        <span className="hidden @[24rem]/kassteps:inline min-w-0 truncate max-w-[14rem] tabular-nums text-muted" data-testid="kas-step-model">
+          {model}
+        </span>
+      ) : null}
       {duration ? (
-        <span className="tabular-nums text-muted" data-testid="kas-step-duration">
+        <span className="shrink-0 tabular-nums text-muted" data-testid="kas-step-duration">
           {duration}
         </span>
       ) : null}
@@ -122,7 +129,7 @@ export function KasStepsTree({
   }
   return (
     <TreeRunContext.Provider value={row}>
-      <ul className="m-0 p-0 list-none flex flex-col" aria-label={label ?? i18nT('apps.workflows.kas.steps')} data-testid="kas-steps-tree">
+      <ul className="@container/kassteps m-0 p-0 list-none flex flex-col" aria-label={label ?? i18nT('apps.workflows.kas.steps')} data-testid="kas-steps-tree">
         {nodes.map((node, i) => (
           <TreeNode
             key={node.path}

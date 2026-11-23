@@ -377,16 +377,20 @@ function StepComposer({
           aria-label={i18nT('apps.workflows.kas.reply_label')}
         />
         <div className="flex items-center gap-2 px-2 py-1.5 border-t border-border" data-testid="kas-step-reply-actions">
-          {agent ? (
-            <span className="shrink-0 rounded px-1.5 py-px text-[10.5px] font-mono bg-bg-hover text-muted border border-border" data-testid="kas-composer-agent">
-              {agent}
-            </span>
-          ) : null}
-          {modelLine ? (
-            <span className="shrink-0 rounded px-1.5 py-px text-[10.5px] text-muted tabular-nums bg-bg-hover border border-border truncate max-w-[12rem]" data-testid="kas-composer-model">
-              {modelLine}
-            </span>
-          ) : null}
+          {/* The chips take what Send leaves: on a narrow pane they wrap onto
+              a second line and truncate, and Send keeps its width. */}
+          <span className="min-w-0 flex-1 flex flex-wrap items-center gap-1" data-testid="kas-composer-chips">
+            {agent ? (
+              <span className="min-w-0 max-w-full truncate rounded px-1.5 py-px text-[10.5px] font-mono bg-bg-hover text-muted border border-border" data-testid="kas-composer-agent">
+                {agent}
+              </span>
+            ) : null}
+            {modelLine ? (
+              <span className="min-w-0 max-w-full truncate rounded px-1.5 py-px text-[10.5px] text-muted tabular-nums bg-bg-hover border border-border" data-testid="kas-composer-model">
+                {modelLine}
+              </span>
+            ) : null}
+          </span>
           <span className="ml-auto flex items-center gap-2 shrink-0">
             <button
               type="submit"
