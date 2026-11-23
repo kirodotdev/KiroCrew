@@ -33,7 +33,6 @@ import { fmtDateTime } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import {
   approvalsFor,
-  effectiveSteps,
   findNode,
   inputWaitNode,
   isTerminalRun,
@@ -46,7 +45,8 @@ import {
   questionsFor,
   runBadge,
   runElapsedMs,
-  runStepTotal,
+  runStartedAt,
+  runStepTally,
   runTitle,
   servedByMcp,
   showNeedsYouPill,
@@ -99,10 +99,10 @@ export function planMetaLine(row: Pick<KasRunRow, 'nodes'>): string | null {
 export function runFooterLine(row: KasRunRow, now: number): string | null {
   const parts: string[] = []
   // The IDE shows when the run started; Crew only ever showed elapsed (gap 24).
-  if (row.startedAt) parts.push(i18nT('apps.workflows.kas.started_at', { when: fmtDateTime(row.startedAt) }))
-  const total = runStepTotal(row)
-  const done = effectiveSteps(row).done
-  if (done != null && total != null) parts.push(i18nT('apps.workflows.kas.dock_steps', { done, total }))
+  const started = runStartedAt(row)
+  if (started) parts.push(i18nT('apps.workflows.kas.started_at', { when: fmtDateTime(started) }))
+  const tally = runStepTally(row)
+  if (tally) parts.push(i18nT('apps.workflows.kas.dock_steps', tally))
   const elapsed = runElapsedMs(row, now)
   if (elapsed != null) parts.push(fmtElapsed(elapsed, { wholeSeconds: true }))
   return parts.length > 0 ? parts.join(' · ') : null

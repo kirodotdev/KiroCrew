@@ -57,20 +57,24 @@ describe('planMetaLine / runFooterLine', () => {
     expect(planMetaLine(kasRow({ nodes: [] }))).toBeNull()
   })
 
-  it('prepends the start stamp, shows {done}/{total} steps (leaf count) and elapsed; drops the steps when done is unknown', () => {
+  it('prepends the start stamp, shows {done}/{total} steps (leaf count) and elapsed from the run\'s creation', () => {
+    // Given: the fixture run, created at 10:00:00 with a startedAt of 10:00:01 (a resume)
     const now = Date.parse('2026-10-16T10:01:05Z')
+    // When: its footer line is read
     const live = runFooterLine(kasRow(), now)
-    // Gap 24: a start stamp is prepended; one consistent leaf count follows.
-    expect(live?.endsWith('1/3 steps · 1m 4s')).toBe(true)
-    expect(live).not.toBe('1/3 steps · 1m 4s')
-    // 0/0 from the engine still resolves to the plan's leaf count (3).
+    // Then: a start stamp is prepended (gap 24), then one leaf count and the time since creation
+    expect(live?.endsWith('1/3 steps · 1m 5s')).toBe(true)
+    expect(live).not.toBe('1/3 steps · 1m 5s')
+    // 0/0 from the engine still resolves to the plan's leaves: 1 of 3 completed.
     const noSteps = runFooterLine(kasRow({ completedSteps: 0, totalSteps: 0 }), now)
-    expect(noSteps?.endsWith('1m 4s')).toBe(true)
-    expect(noSteps).toContain('0/3 steps')
+    expect(noSteps?.endsWith('1m 5s')).toBe(true)
+    expect(noSteps).toContain('1/3 steps')
     const done = kasRow({ status: 'completed', endedAt: '2026-10-16T10:00:31Z', controls: kasControls({ display: 'completed', primary: null, canStop: false }) })
-    expect(runFooterLine(done, now)?.endsWith('30s')).toBe(true)
-    // No start, no created, no completed count → nothing to show.
-    expect(runFooterLine(kasRow({ startedAt: null, createdAt: null, completedSteps: null }), now)).toBeNull()
+    expect(runFooterLine(done, now)?.endsWith('31s')).toBe(true)
+    // No start and no creation: the steps alone, counted from the plan.
+    expect(runFooterLine(kasRow({ startedAt: null, createdAt: null, completedSteps: null }), now)).toBe('1/3 steps')
+    // Nothing to count and no time: nothing to show.
+    expect(runFooterLine(kasRow({ startedAt: null, createdAt: null, completedSteps: null, totalSteps: null, nodes: [] }), now)).toBeNull()
   })
 })
 

@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
+import type { KasRunNode } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
 import { kasApproval, kasControls, kasLoopRow, kasRow, kasTranscript } from '../../../test/kasFixtures'
@@ -154,6 +155,30 @@ describe('KasRunDetail', () => {
     expect(screen.getByTestId('kas-run-progress')).toHaveTextContent('3/3 steps')
     expect(screen.getByRole('button', { name: /^delete$/i })).toBeInTheDocument()
     await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalledWith('wf-1', 'plan', 'plan'))
+  })
+
+  it('a finished run with no counts reads its tally from the plan and its time from its creation', async () => {
+    // Given: a completed run as the pinned engine lists it: no counts, every step done, startedAt at a resume
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ nodeId: 'plan', status: 'idle' }))
+    const finish = (n: KasRunNode): KasRunNode => ({ ...n, status: 'completed', children: n.children.map(finish) })
+    const row = kasRow()
+    // When: the run view draws it
+    renderDetail(
+      kasRow({
+        status: 'completed',
+        activeSteps: [],
+        completedSteps: null,
+        totalSteps: null,
+        startedAt: '2026-10-16T10:01:40Z',
+        endedAt: '2026-10-16T10:01:46Z',
+        nodes: row.nodes.map(finish),
+        controls: kasControls({ display: 'completed', primary: null, canStop: false, canDelete: true }),
+      }),
+    )
+    // Then: 3/3 steps, and 1m 46s since its creation at 10:00:00, not the 6s since the resume
+    expect(screen.getByTestId('kas-run-progress')).toHaveTextContent('3/3 steps')
+    expect(screen.getByTestId('kas-run-elapsed')).toHaveTextContent('1m 46s')
+    await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalled())
   })
 
   it('the reader’s choice wins over the default step', async () => {

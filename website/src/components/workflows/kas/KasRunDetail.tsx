@@ -15,7 +15,6 @@ import { fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import {
   defaultStep,
-  effectiveSteps,
   findNode,
   findNodeByPath,
   isTerminalRun,
@@ -26,7 +25,7 @@ import {
   planUpdateLine,
   questionsFor,
   runElapsedMs,
-  runStepTotal,
+  runStepTally,
   runTitle,
   showNeedsYouPill,
   stepAwaitsReply,
@@ -79,8 +78,7 @@ export function KasRunDetail({
 
   const title = runTitle(row)
   const live = liveStatusLine(row)
-  const total = runStepTotal(row)
-  const done = effectiveSteps(row).done ?? 0
+  const tally = runStepTally(row)
   const elapsedMs = runElapsedMs(row, now)
   // The selected instance, keyed by runtime path: the reader's own choice (by
   // path, else by node id resolved to its path), else the default step.
@@ -130,9 +128,9 @@ export function KasRunDetail({
               )}
             </span>
           ) : null}
-          {total != null ? (
+          {tally ? (
             <span className="text-[11.5px] text-muted tabular-nums" data-testid="kas-run-progress">
-              {i18nT('apps.workflows.kas.dock_steps', { done, total })}
+              {i18nT('apps.workflows.kas.dock_steps', tally)}
             </span>
           ) : null}
           {elapsedMs != null ? (

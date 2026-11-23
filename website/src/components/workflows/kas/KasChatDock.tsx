@@ -21,7 +21,7 @@ import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
 import { fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
-import { dockRuns, dockSummary, liveStatusLine, liveStepProgress, needsAttention, runBadge, runElapsedMs, runTitle } from './kasModel'
+import { dockRuns, dockSummary, liveStatusLine, liveStepProgress, needsAttention, runBadge, runElapsedMs, runStartedAt, runTitle } from './kasModel'
 import { runsOfChat } from './KasChatRuns'
 import { KasEngineGate } from './KasEngineGate'
 import { KasRunStatusIcon, useNow } from './KasRunBits'
@@ -100,7 +100,7 @@ export function KasChatDockView({
   const summary = dockSummary(live)
   const headline = dockHeadline(summary.count, summary.needsYou)
   const start = live.reduce<number | null>((min, r) => {
-    const ms = Date.parse(r.startedAt ?? r.createdAt ?? '')
+    const ms = Date.parse(runStartedAt(r) ?? '')
     return Number.isFinite(ms) && (min == null || ms < min) ? ms : min
   }, null)
   const toggleLabel = expanded ? i18nT('apps.workflows.kas.dock_collapse') : i18nT('apps.workflows.kas.dock_expand')
