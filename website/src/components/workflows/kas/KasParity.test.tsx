@@ -27,6 +27,7 @@ import { KasQuestionCard } from './KasQuestionCard'
 import { KasChatDockView, dockHeadline } from './KasChatDock'
 import { KasDockModeSetting } from './KasWorkflowSettings'
 import { KAS_DOCK_MODE_KEY, readKasDockMode } from './useKasWorkflows'
+import { DURABLE_PREF_KEYS } from '../../../lib/uiPrefsKeys'
 import {
   dockSummary,
   findNode,
@@ -210,6 +211,16 @@ describe('4. several workflows in one chat', () => {
     fireEvent.click(screen.getByRole('radio', { name: 'One card' }))
     expect(localStorage.getItem(KAS_DOCK_MODE_KEY)).toBe('combined')
     expect(readKasDockMode()).toBe('combined')
+  })
+
+  it('the settings backup carries the dock layout, marked as the person\'s own choice', () => {
+    // Given: the dock layout key and the Customize setting
+    renderWithProviders(<KasDockModeSetting />)
+    // When: the person picks One card
+    fireEvent.click(screen.getByRole('radio', { name: 'One card' }))
+    // Then: the key is one the backup holds, and this save is marked for the next upload
+    expect(DURABLE_PREF_KEYS).toContain(KAS_DOCK_MODE_KEY)
+    expect(JSON.parse(localStorage.getItem('mc-ui-prefs-plain-dirty') ?? '[]')).toContain(KAS_DOCK_MODE_KEY)
   })
 })
 

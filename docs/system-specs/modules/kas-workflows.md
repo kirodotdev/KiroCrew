@@ -720,8 +720,9 @@ Stop only.
 - Customize > Workflows (`KasWorkflowsPanel.tsx`) and the Projects page's Task
   Runner (`KasTaskRunnerSection.tsx`) list a project's recipes with a launch form
   (`KasLaunchForm.tsx`) and the project's runs (`KasRunView.tsx`). Customize also
-  holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept per
-  device in localStorage under `mc-kas-workflow-dock`.
+  holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept in
+  localStorage under `mc-kas-workflow-dock`, which the host settings backup
+  carries (`DURABLE_PREF_KEYS`).
 - In a chat: a `run_workflow` call draws its run's card (`KasInlineRunCard.tsx`),
   several live runs gather in the dock above the composer (`KasChatDock.tsx`), a
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),

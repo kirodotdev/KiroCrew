@@ -14,7 +14,8 @@ import { useMutation, useQueries, useQuery, useQueryClient, keepPreviousData, ty
 
 import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot, type WorkflowEngineInfo } from '../../../api/client'
 import { queryClient } from '../../../api/queryClient'
-import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
+import { safeGetItem } from '../../../utils/safeStorage'
+import { savePrefExplicitly } from '../../../lib/uiPrefs'
 import { isTerminalRun, liveStatusLine, needsAttention, runTitle, stepStatusIn } from './kasModel'
 
 /**
@@ -192,7 +193,9 @@ export function readKasDockMode(): KasDockMode {
 }
 
 export function writeKasDockMode(mode: KasDockMode): void {
-  safeSetItem(KAS_DOCK_MODE_KEY, mode)
+  // The settings backup carries this key (DURABLE_PREF_KEYS); the explicit
+  // seam marks the choice so a failed restore does not put an older one over it.
+  savePrefExplicitly(KAS_DOCK_MODE_KEY, mode)
   window.dispatchEvent(new Event(KAS_DOCK_MODE_EVENT))
 }
 
