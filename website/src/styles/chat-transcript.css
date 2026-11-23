@@ -473,7 +473,7 @@ file-tree-container{
    bubble's max-width. No JS measurement, no hardcoded width. The textarea and
    the mirror must share identical font + wrapping so their line breaks agree. */
 .edit-grow{display:grid}
-.edit-grow::after{content:attr(data-replicated-value) " ";visibility:hidden}
+.edit-grow::after{content:attr(data-replicated-value) " ";visibility:hidden;unicode-bidi:plaintext;text-align:start}
 .edit-grow>textarea,.edit-grow::after{grid-area:1/1;font:inherit;line-height:inherit;letter-spacing:inherit;white-space:pre-wrap;overflow-wrap:anywhere;word-break:break-word}
 .edit-grow>textarea{width:100%;min-width:0}
 /* An Edit & resend draft that holds code (`data-message-editing="code"`) fills
