@@ -614,6 +614,26 @@ async def test_a_plan_handoff_always_asks_even_in_trust(tmp_path, perm):
 
 
 @pytest.mark.asyncio
+async def test_a_held_plan_makes_its_run_need_a_person_until_answered(tmp_path):
+    # Given: a running run whose plan handoff the router holds for a person,
+    # with no attention entry from Kiro Agent for it
+    router, chat_rt, sink, _ = await _started(tmp_path)
+    sink.on_step_request(52, "step-1", PERM, _plan_perm())
+    await async_wait_until(lambda: router.approvals())
+
+    # When: the run's row is read
+    [row] = router.rows()
+
+    # Then: the row needs a person for an approval, as a held step approval does
+    assert row["status"] == "running" and row["attention"] == []
+    assert row["controls"]["needsAttention"] is True
+    assert row["controls"]["attentionKind"] == "approval"
+    [approval] = router.approvals()
+    await router.answer(approval["key"], "yes")
+    assert router.rows()[0]["controls"]["needsAttention"] is False
+
+
+@pytest.mark.asyncio
 async def test_an_ordinary_step_request_is_not_a_plan(tmp_path):
     router, _ = _router()
     router, chat_rt, sink, _ = await _started(tmp_path, router)

@@ -351,8 +351,8 @@ class RunMirror:
     def row(self, workflow_id: str, *, plan_waiting: bool = False) -> dict[str, Any] | None:
         """The full row payload every surface renders, or None for an unknown run.
 
-        *plan_waiting*: the router holds a plan approval for this run, so a
-        paused run reads as waiting for that approval.
+        *plan_waiting*: the router holds a plan approval for this run, so the
+        run needs a person and a paused run reads as waiting for that approval.
         """
         run = self._runs.get(workflow_id)
         return _row_payload(run, plan_waiting=plan_waiting) if run else None
@@ -1467,6 +1467,7 @@ def _row_payload(run: _Run, *, plan_waiting: bool = False) -> dict[str, Any]:
         pause_pending=run.pause_pending,
         attention=run.attention,
         pause_reason=pause["reason"] if pause else None,
+        plan_waiting=plan_waiting,
     )
     progress = None if run.status in wire.TERMINAL_RUN_STATUSES else _progress(run)
     active = _active_steps(run)

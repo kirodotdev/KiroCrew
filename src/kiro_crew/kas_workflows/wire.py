@@ -1000,20 +1000,26 @@ class RunControls:
 
 
 def attention_kind(
-    status: str, attention: tuple[Attention, ...], pause_reason: str | None
+    status: str,
+    attention: tuple[Attention, ...],
+    pause_reason: str | None,
+    *,
+    plan_waiting: bool = False,
 ) -> str | None:
     """Why a live run needs a person, or None when it does not (the IDE's rule).
 
-    A step waiting on an approval or on an answer always does. So does a run
-    paused for any reason other than the person's own pause or stop: an
-    exhausted loop, a transient error, spent retries, a restart, an unknown
-    park. *pause_reason* is :func:`classify_pause`'s ``reason``.
+    A step waiting on an approval or on an answer always does, and so does a
+    plan handoff the router holds for a person (*plan_waiting*), which Kiro
+    Agent lists no attention for. So does a run paused for any reason other
+    than the person's own pause or stop: an exhausted loop, a transient error,
+    spent retries, a restart, an unknown park. *pause_reason* is
+    :func:`classify_pause`'s ``reason``.
     """
     if status in TERMINAL_RUN_STATUSES:
         return None
     if any(item.kind == ATTENTION_QUESTION for item in attention):
         return ATTENTION_KIND_INPUT
-    if attention:
+    if attention or plan_waiting:
         return ATTENTION_KIND_APPROVAL
     if status == STATUS_PAUSED and pause_reason != PAUSE_USER:
         if pause_reason == PAUSE_PLAN_APPROVAL:
@@ -1030,6 +1036,7 @@ def run_controls(
     pause_pending: bool,
     attention: tuple[Attention, ...],
     pause_reason: str | None = None,
+    plan_waiting: bool = False,
 ) -> RunControls:
     """The controls a run in *status* offers.
 
@@ -1045,6 +1052,7 @@ def run_controls(
 
     *pause_reason* (:func:`classify_pause`'s ``reason``) decides whether a
     paused run with no wait still needs someone: everything but ``user`` does.
+    *plan_waiting*: the router holds the run's plan handoff for a person.
     """
     if status in TERMINAL_RUN_STATUSES:
         return RunControls(
@@ -1055,7 +1063,7 @@ def run_controls(
             can_delete=True,
             needs_attention=False,
         )
-    kind = attention_kind(status, attention, pause_reason)
+    kind = attention_kind(status, attention, pause_reason, plan_waiting=plan_waiting)
     questions = [item for item in attention if item.kind == ATTENTION_QUESTION]
     openable = any(
         item.session_id for item in (attention if status == STATUS_PAUSED else questions)

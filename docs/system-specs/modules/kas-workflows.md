@@ -68,7 +68,10 @@ malformed optional field is dropped and the rest kept, and unknown extra fields 
 ignored. So an additive KAS change cannot break Kiro Crew, and a row Kiro Crew
 cannot identify is never shown. `run_controls` gives each row one primary action
 (open to resolve, then pause, then resume), Stop in its own slot, "Pausing" while a
-pause is pending, and nothing on a terminal run.
+pause is pending, and nothing on a terminal run. A live row needs a person
+(`needsAttention`) while a step waits on an approval or an answer, while the router
+holds the run's plan handoff for a person (Kiro Agent lists no attention for it), and
+while the run is paused for anything but the person's own pause or stop.
 
 The mirror is memory only; KAS is the only durable store of runs. Each input moves
 only what it carries, so inputs may arrive in any order. Its bounds: 500 live runs
