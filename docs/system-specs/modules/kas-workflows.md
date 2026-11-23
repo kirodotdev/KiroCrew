@@ -351,10 +351,13 @@ whose session that parent is, or was:
   names the session first, so the copy is never read again.
 
 A run whose parent no chat of this gateway ever held, such as one the IDE started,
-has no chat: it is never reconnected or recovered, its step transcript is refused,
-and its row's `slotKey` is null. A launched run's mirror row carries the session it
-was launched from as its parent, whatever KAS's `initialState` says. A chat's named
-workspace, a memory scope KAS never sees, plays no part.
+has no chat: it is never reconnected or recovered, and its row's `slotKey` is null.
+Its step transcript is served only once the mirror holds the run, which a list of
+its project (`runs(cwd)`) does for every run there; the parent check is the gate
+for a run the mirror does not hold ("Step transcript", above). A launched run's
+mirror row carries the session it was launched from as its parent, whatever KAS's
+`initialState` says. A chat's named workspace, a memory scope KAS never sees, plays
+no part.
 
 ## Reconnect and boot recovery
 
