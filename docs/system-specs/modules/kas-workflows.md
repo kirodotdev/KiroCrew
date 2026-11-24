@@ -313,7 +313,8 @@ Kiro Agent refuses the prompt. A later replay of the step brings the same reply 
 Kiro Agent's own history. When the reply's first prompt is refused because the
 driving process no longer holds the step session, the router loads the session and
 sends the reply again; that load replays the step's history, so the kept transcript
-starts over before it and is complete once it answers. Kiro
+starts over before it and is complete once it answers. A step has one load at a
+time, so a step chat read during that load waits for it instead of loading again. Kiro
 Agent's own `send_message` (title "Send Message", no MCP server) reads as
 `send_message`, the step's note to its parent; an MCP server's tool of that name
 stays an ordinary row. A held permission request marks its call `waiting_approval`

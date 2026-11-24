@@ -503,6 +503,62 @@ async def test_a_reply_that_first_loads_the_step_session_shows_its_history_once(
 
 
 @pytest.mark.asyncio
+async def test_a_step_chat_read_during_a_replys_load_shares_that_load():
+    # Given: a step parked on its question on a process that does not hold its
+    # session, whose load replays the history in two parts with a pause between
+    step = _Step()
+    _parked_on_a_question(step)
+    step.runtime.answers[wire.METHOD_INSPECT] = {"state": {"workspacePath": "/work/run-project"}}
+    prompts: list[dict] = []
+
+    def prompt(params):
+        prompts.append(params)
+        if len(prompts) == 1:
+            raise RuntimeError("Session not found")
+        return {"stopReason": "end_turn"}
+
+    step.runtime.answers[wire.METHOD_SESSION_PROMPT] = prompt
+    halfway = asyncio.Event()
+    finish = asyncio.Event()
+    answer = step.runtime.extension_request
+
+    async def request(method, params, *, timeout=30.0):
+        if method != wire.METHOD_SESSION_LOAD:
+            return await answer(method, params, timeout=timeout)
+        step.runtime.calls.append((method, params))
+        step.frame(_user("Ask which colour."))
+        halfway.set()
+        await asyncio.wait_for(finish.wait(), 5)
+        step.frame(_say("Which colour?"))
+        return {}
+
+    step.runtime.extension_request = request
+    kept = step.router._step_transcripts
+    complete = kept.complete
+    reading = asyncio.Event()
+
+    def complete_read(session_id):
+        reading.set()
+        return complete(session_id)
+
+    kept.complete = complete_read
+
+    # When: the person replies, and the step chat is read while the reply's load runs
+    reply = asyncio.ensure_future(step.router.reply_to_step(WID, "investigate", None, "blue"))
+    await asyncio.wait_for(halfway.wait(), 5)
+    read = asyncio.ensure_future(step.router.step_transcript(WID, "investigate"))
+    await asyncio.wait_for(reading.wait(), 5)
+    finish.set()
+    await asyncio.wait_for(reply, 5)
+    await asyncio.wait_for(read, 5)
+
+    # Then: the step was loaded once, and the step chat holds its history once
+    out = await step.router.step_transcript(WID, "investigate")
+    assert [e["text"] for e in out["entries"]] == ["Ask which colour.", "Which colour?", "blue"]
+    assert len(step.loads()) == 1 and len(prompts) == 2
+
+
+@pytest.mark.asyncio
 async def test_a_step_whose_start_was_not_seen_is_replayed_once_on_its_runs_process():
     step = _Step()
     _known_from_a_restart(step)

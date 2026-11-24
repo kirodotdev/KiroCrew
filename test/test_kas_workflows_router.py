@@ -1380,14 +1380,19 @@ async def test_a_step_session_the_process_lost_is_loaded_then_prompted(tmp_path)
 
     chat_rt.extension_request = flaky
     await router.reply_to_step("w1", "a", None, "go on")
-    # The step session loads in the run's project, as its driver's inspect names it.
-    assert [m for m, _ in chat_rt.calls[-4:]] == [
+    # The refused prompt, the run's project read, the load, the prompt again. The
+    # load runs on a task of its own, so the router's own read of the run may come
+    # before it too.
+    methods = [m for m, _ in chat_rt.calls]
+    after = methods[methods.index(wire.METHOD_SESSION_PROMPT) :]
+    assert [m for m in after if m != wire.METHOD_INSPECT] == [
         wire.METHOD_SESSION_PROMPT,
-        wire.METHOD_INSPECT,
         wire.METHOD_SESSION_LOAD,
         wire.METHOD_SESSION_PROMPT,
     ]
-    load = chat_rt.calls[-2][1]
+    assert after.index(wire.METHOD_INSPECT) < after.index(wire.METHOD_SESSION_LOAD)
+    # The step session loads in the run's project, as its driver's inspect names it.
+    load = next(p for m, p in chat_rt.calls if m == wire.METHOD_SESSION_LOAD)
     assert load["sessionId"] == "step-1" and load["cwd"] == str(tmp_path)
 
 

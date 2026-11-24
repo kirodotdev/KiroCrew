@@ -13,7 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import weakref
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew.kas_workflows import wire
 from kiro_crew.kas_workflows.router_base import (
@@ -296,12 +296,6 @@ async def _replay_step(
     """
     from kiro_crew.kas_workflows import chat as kas_chat
 
-    loads = self._step_transcripts.loads
-    running = loads.get(session_id)
-    if running is not None:
-        await asyncio.shield(running)
-        return
-
     async def _go() -> None:
         # A load replays the step's open permission requests, which the router
         # then decides under the chat's mode; with the switch off the route reads.
@@ -331,18 +325,39 @@ async def _replay_step(
             return
         self._step_transcripts.finish_replay(session_id, replayed=True)
 
-    task = asyncio.ensure_future(_go())
-    loads[session_id] = task
+    try:
+        await _load_once(self, workflow_id, session_id, _go)
+    except KasWorkflowError:
+        return  # a reply's load that was refused: the transcript reads as truncated
 
-    def _settled(done: asyncio.Future[None]) -> None:
-        if loads.get(session_id) is done:
-            loads.pop(session_id, None)
-        if not done.cancelled() and done.exception() is not None:
-            logger.info("workflow step replay failed for %s", workflow_id)
 
-    task.add_done_callback(_settled)
-    # Shielded: a request that goes away leaves the replay to finish for the next one.
-    await asyncio.shield(task)
+async def _load_once(
+    self: KasWorkflowRouter,
+    workflow_id: str,
+    session_id: str,
+    load: Callable[[], Awaitable[None]],
+) -> None:
+    """Run *load*, which loads step session *session_id*, unless a load of it is in flight.
+
+    Each load replays the step's whole history into its transcript, so a second
+    one at the same time would add every frame again: a load in flight, a
+    step chat's replay or a reply's, is awaited instead, and its error raised.
+    Shielded: a caller that goes away leaves the load to finish for the next one.
+    """
+    loads = self._step_transcripts.loads
+    running = loads.get(session_id)
+    if running is None:
+        running = asyncio.ensure_future(load())
+        loads[session_id] = running
+
+        def _settled(done: asyncio.Future[None]) -> None:
+            if loads.get(session_id) is done:
+                loads.pop(session_id, None)
+            if not done.cancelled() and done.exception() is not None:
+                logger.info("workflow step session load failed for %s", workflow_id)
+
+        running.add_done_callback(_settled)
+    await asyncio.shield(running)
 
 
 async def chat_runs(
