@@ -15,6 +15,7 @@ import { kasRow } from '../../../test/kasFixtures'
 import {
   KAS_STATE_KEY,
   kasStepTranscriptPrefix,
+  useKasChatHasRuns,
   useKasComposerApprovals,
   useKasSidebarActivity,
   useKasState,
@@ -70,6 +71,38 @@ describe('KAS state hooks and the revision frame', () => {
     expect(kasState).toHaveBeenCalledTimes(2)
     expect(result.current.state.data?.revision).toBe(2)
     expect(result.current.row).toBeUndefined()
+  })
+
+  it("says whether the shared state holds a run of the chat, finished ones included, from the one state read", async () => {
+    // Given: the shared state holds a finished run of chat-1 and none of chat-2
+    kasState.mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1', status: 'completed' })], approvals: [], questions: [], revision: 1 })
+    // When: the side panel asks for both chats
+    const { result } = renderHook(() => ({ one: useKasChatHasRuns('chat-1'), two: useKasChatHasRuns('chat-2') }), { wrapper })
+    // The engine probe answers first, then the state read it enables.
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    // Then: only chat-1 has runs, both answers from one read
+    expect(result.current).toEqual({ one: true, two: false })
+    expect(kasState).toHaveBeenCalledTimes(1)
+    // And: once the state holds no run of chat-1, it has none
+    kasState.mockResolvedValue({ runs: [], approvals: [], questions: [], revision: 2 })
+    await act(async () => {
+      void qc.invalidateQueries({ queryKey: KAS_STATE_KEY })
+      await vi.advanceTimersByTimeAsync(10)
+    })
+    expect(result.current.one).toBe(false)
+  })
+
+  it('says a chat has no runs, with no state read, while Kiro Workflows is off', async () => {
+    // Given: the gateway answers that workflows run on Crew's own engine, not Kiro Agent's
+    workflowEngine.mockResolvedValue({ engine: 'crew', backend: 'kas', kas_workflows: false, kas_backend: true })
+    // When: the side panel asks for a chat
+    const { result } = renderHook(() => useKasChatHasRuns('chat-1'), { wrapper })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    // Then: no runs, and the state was never read
+    expect(result.current).toBe(false)
+    expect(kasState).not.toHaveBeenCalled()
   })
 
   it('reads a running step\'s transcript when it changed, never on a clock', async () => {
