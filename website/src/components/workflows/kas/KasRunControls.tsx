@@ -57,6 +57,11 @@ function errorText(error: unknown): string | null {
   return error instanceof Error ? error.message : String(error)
 }
 
+/** Stop on every surface: a plain button in the widget's text colour at rest,
+ *  red only under the pointer, so a live run does not pull the eye to the
+ *  control that ends it. Laid over `Btn`'s plain look. */
+const QUIET_STOP = 'hover:text-danger-text hover:border-danger hover:bg-danger-subtle'
+
 export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions = {}): KasRunControls {
   const { look = 'icon', onOpenChat, recovery = true, withDelete = false, stopOnly = false } = options
   const { control, reconnect } = useKasRunActions()
@@ -136,7 +141,7 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
       run: () => slotKey && reconnect.mutate(slotKey),
       title: i18nT('apps.workflows.kas.reconnect_hint'),
     },
-    stop: { label: i18nT('apps.workflows.kas.stop'), Icon: Square, run: () => void stop(), danger: true },
+    stop: { label: i18nT('apps.workflows.kas.stop'), Icon: Square, run: () => void stop() },
     retry: { label: i18nT('apps.workflows.kas.retry_failed'), Icon: RotateCcw, run: () => retry.mutate({ workflowId }) },
     restart: { label: i18nT('apps.workflows.kas.run_again'), Icon: RotateCw, run: () => void again() },
     'open-chat': {
@@ -167,10 +172,10 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     const spec = specs[id]
     if (!spec) return null
     if (look === 'icon' && id === 'stop') {
-      // Stop carries its word even among icons: a bare red square read as
-      // "make bigger" to a first-time reader, and it ends the run.
+      // Stop carries its word even among icons: a bare square read as "make
+      // bigger" to a first-time reader, and it ends the run.
       return (
-        <Btn key={id} danger onClick={spec.run} disabled={disabledFor(id)} className="px-1.5 py-0.5 gap-1 text-[11.5px]" data-control={id}>
+        <Btn key={id} onClick={spec.run} disabled={disabledFor(id)} className={`px-1.5 py-0.5 gap-1 text-[11.5px] ${QUIET_STOP}`} data-control={id}>
           <spec.Icon className="lucide-inline" aria-hidden="true" /> {spec.label}
         </Btn>
       )
@@ -191,7 +196,7 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
       )
     }
     return (
-      <Btn key={id} primary={spec.primary} danger={spec.danger} title={spec.title} onClick={spec.run} disabled={disabledFor(id)} data-control={id}>
+      <Btn key={id} primary={spec.primary} danger={spec.danger} title={spec.title} onClick={spec.run} disabled={disabledFor(id)} className={id === 'stop' ? QUIET_STOP : undefined} data-control={id}>
         <spec.Icon className="lucide-inline" aria-hidden="true" /> {spec.label}
       </Btn>
     )

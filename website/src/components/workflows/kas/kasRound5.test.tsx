@@ -89,6 +89,21 @@ describe('gap 25 — Stop confirm withdraws when the run ends', () => {
   })
 })
 
+describe("Stop's look", () => {
+  it.each(['icon', 'labeled'] as const)('%s controls: Stop is plain at rest, red only under the pointer, and never animates', look => {
+    // Given: a running run's controls as a card header or the dock (icon) or a run list row (labeled) draws them
+    renderWithProviders(<IconControls row={running()} look={look} />)
+    // When: the person looks at Stop without pointing at it
+    const stop = screen.getByRole('button', { name: i18nT('apps.workflows.kas.stop') })
+    const classes = stop.className.split(/\s+/)
+    // Then: it reads in the widget's text colour with a grey outline, turns red only on hover, and nothing animates
+    expect(classes).toEqual(expect.arrayContaining(['text-text', 'border-border', 'hover:text-danger-text', 'hover:border-danger', 'hover:bg-danger-subtle']))
+    expect(classes.filter(c => c.includes('danger') && !c.startsWith('hover:'))).toEqual([])
+    expect(stop.querySelector('svg')?.getAttribute('class') ?? '').not.toMatch(/danger/)
+    expect(classes.filter(c => /animate|pulse/.test(c))).toEqual([])
+  })
+})
+
 describe('gap 22 — the run list keeps the chat panel order', () => {
   it('a live run stays above a finished one that saw a later event, and an event does not move it', () => {
     const live = kasRow({ workflowId: 'live', name: 'Live run', createdAt: '2026-10-16T08:00:00Z', updatedAt: '2026-10-16T08:01:00Z' })

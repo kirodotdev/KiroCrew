@@ -757,7 +757,9 @@ buttons, in the order `runControlIds` and `approvalButtonOptions` give
 (`kasModel.ts`); the rest sit under one menu. A run has one Stop, at the top
 right of its inline card and of its run view, and the dock draws one per run
 row; no row of the steps tree has a Stop, whatever a step's `actions` list. Stop
-shows the word Stop even where the other controls are icons. A failed control, approval answer,
+shows the word Stop even where the other controls are icons, as a plain button
+in the widget's text colour with a grey outline that turns red only on hover,
+and it never animates. A failed control, approval answer,
 question answer, reply or read shows as an `ErrorNotice` under the row, card or
 form it belongs to; the hand-off to the agent is offered only where the surface
 holds no unsent draft (a launch form's inputs, a question's picked answers, a

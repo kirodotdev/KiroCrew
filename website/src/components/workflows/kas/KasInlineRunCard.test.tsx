@@ -168,7 +168,7 @@ describe('KasRunCardCompact', () => {
     expect(within(screen.getByTestId('kas-inline-tree')).queryByRole('button', { name: /stop/i })).toBeNull()
   })
 
-  it('Stop shows its word, not only a red square', () => {
+  it('Stop shows its word, not only a square', () => {
     // Given: a running run's card in the chat
     renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
     // When: the person reads its controls
