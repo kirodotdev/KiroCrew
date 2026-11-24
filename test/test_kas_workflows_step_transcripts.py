@@ -410,6 +410,18 @@ def _parked_on_a_question(step: _Step) -> None:
     )
 
 
+def _load_replays_the_question(step: _Step) -> None:
+    """A ``session/load`` of the step replays its history up to the question, as Kiro Agent's does."""
+    step.runtime.answers[wire.METHOD_INSPECT] = {"state": {"workspacePath": "/work/run-project"}}
+
+    def load(params):
+        step.frame(_user("Ask which colour."), params["sessionId"])
+        step.frame(_say("Which colour?"), params["sessionId"])
+        return {}
+
+    step.runtime.answers[wire.METHOD_SESSION_LOAD] = load
+
+
 @pytest.mark.asyncio
 async def test_the_persons_reply_shows_in_the_step_chat_before_the_steps_answer():
     # Given: a step parked on its question, and a Kiro Agent that sends no
@@ -442,9 +454,11 @@ async def test_the_persons_reply_shows_in_the_step_chat_before_the_steps_answer(
 
 @pytest.mark.asyncio
 async def test_a_reply_kiro_agent_refuses_is_not_kept_in_the_step_chat():
-    # Given: a step parked on its question, on a process that refuses every prompt
+    # Given: a step parked on its question, on a process that refuses every
+    # prompt and whose load of the step session replays its history
     step = _Step()
     _parked_on_a_question(step)
+    _load_replays_the_question(step)
     step.runtime.answers[wire.METHOD_SESSION_PROMPT] = RuntimeError("refused")
 
     # When: the person's reply is sent and refused
@@ -454,6 +468,38 @@ async def test_a_reply_kiro_agent_refuses_is_not_kept_in_the_step_chat():
     # Then: the step chat holds only what the step really has
     out = await step.router.step_transcript(WID, "investigate")
     assert [e["text"] for e in out["entries"]] == ["Ask which colour.", "Which colour?"]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_that_first_loads_the_step_session_shows_its_history_once():
+    # Given: a step parked on its question on a process that does not hold its
+    # session: the first prompt is refused, and the load replays the history
+    step = _Step()
+    _parked_on_a_question(step)
+    _load_replays_the_question(step)
+    prompts: list[dict] = []
+
+    def prompt(params):
+        prompts.append(params)
+        if len(prompts) == 1:
+            raise RuntimeError("Session not found")
+        step.frame(_say("Writing blue."))
+        return {"stopReason": "end_turn"}
+
+    step.runtime.answers[wire.METHOD_SESSION_PROMPT] = prompt
+
+    # When: the person replies, which loads the step session and sends again
+    await step.router.reply_to_step(WID, "investigate", None, "blue")
+
+    # Then: the step chat holds the history once, then the reply and the answer
+    out = await step.router.step_transcript(WID, "investigate")
+    assert [(e["kind"], e["text"]) for e in out["entries"]] == [
+        ("user", "Ask which colour."),
+        ("assistant", "Which colour?"),
+        ("user", "blue"),
+        ("assistant", "Writing blue."),
+    ]
+    assert len(prompts) == 2 and len(step.loads()) == 1 and out["truncated"] is False
 
 
 @pytest.mark.asyncio

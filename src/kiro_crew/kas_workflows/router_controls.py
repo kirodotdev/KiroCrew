@@ -274,11 +274,17 @@ async def _send_step_reply(
         # A load replays the step's open requests (a plan approval is asked
         # again); they must reach this router, not the runtime's auto-reject.
         self._route_step(session_id, weakref.ref(runtime))
+        # It also replays the step's whole history, so the kept transcript
+        # starts over and is whole again once the load answers.
+        step = self.mirror.run_for_step_session(session_id)
+        if step is not None:
+            self._step_transcripts.open(session_id, step, complete=False)
         await self._call(
             runtime,
             wire.METHOD_SESSION_LOAD,
             {"sessionId": session_id, "cwd": cwd, "mcpServers": []},
         )
+        self._step_transcripts.finish_replay(session_id, replayed=True)
         await _prompt_step(self, session_id, runtime, prompt, body)
     # Taken: only now does the Stop it was sent over end (a refused reply, or a
     # Stop marked while it awaited Kiro Agent, stays).

@@ -297,7 +297,10 @@ Kiro Agent sends no `user_message_chunk` for a prompt it was sent, so
 `reply_to_step` adds the person's reply itself (`StepTranscripts.note_reply`): before
 the prompt goes out, so the step's answer reads after it, and taken out again when
 Kiro Agent refuses the prompt. A later replay of the step brings the same reply from
-Kiro Agent's own history. Kiro
+Kiro Agent's own history. When the reply's first prompt is refused because the
+driving process no longer holds the step session, the router loads the session and
+sends the reply again; that load replays the step's history, so the kept transcript
+starts over before it and is complete once it answers. Kiro
 Agent's own `send_message` (title "Send Message", no MCP server) reads as
 `send_message`, the step's note to its parent; an MCP server's tool of that name
 stays an ordinary row. A held permission request marks its call `waiting_approval`
