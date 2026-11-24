@@ -13,6 +13,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import weakref
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, Awaitable, Callable
 
 from kiro_crew.kas_workflows import wire
@@ -61,26 +62,40 @@ async def _reader(self: KasWorkflowRouter) -> Any:
         return runtime
 
 
-def _held_asks(router: KasWorkflowRouter) -> dict[str, str]:
-    """Per run id, the attention kind of the asks the router holds for a person on it.
+@dataclass(frozen=True)
+class _HeldAsks:
+    """The asks the router holds for a person, by run id, read once per list of rows."""
+
+    #: The attention kind of each run's held asks (:func:`_held_asks`).
+    kinds: dict[str, str]
+    #: The runs with a plan handoff held for a person.
+    plans: frozenset[str]
+
+
+def _held_asks(router: KasWorkflowRouter) -> _HeldAsks:
+    """Each run's attention kind for the asks the router holds, and the runs with a held plan.
 
     Kiro Agent's row does not list every one of them: not a running run's plan
     handoff, and not a step's permission request that follows the person's
     reply to that step. So a row's controls take the router's word: ``input``
     for a held question, else ``approval`` for a held plan or step approval.
     """
-    held = {a.workflow_id: wire.ATTENTION_KIND_APPROVAL for a in router._pending.values()}
-    held.update((q.workflow_id, wire.ATTENTION_KIND_INPUT) for q in router._questions.values())
-    return held
+    kinds = {a.workflow_id: wire.ATTENTION_KIND_APPROVAL for a in router._pending.values()}
+    kinds.update((q.workflow_id, wire.ATTENTION_KIND_INPUT) for q in router._questions.values())
+    plans = frozenset(a.workflow_id for a in router._pending.values() if a.is_plan)
+    return _HeldAsks(kinds, plans)
 
 
 def _row(
-    self: KasWorkflowRouter, workflow_id: str, held_asks: dict[str, str] | None = None
+    self: KasWorkflowRouter, workflow_id: str, held_asks: _HeldAsks | None = None
 ) -> dict[str, Any] | None:
     """One run's row; *held_asks* is :func:`_held_asks`, read once by a caller of many rows."""
     held = _held_asks(self) if held_asks is None else held_asks
-    plan_waiting = any(a.is_plan and a.workflow_id == workflow_id for a in self._pending.values())
-    row = self.mirror.row(workflow_id, plan_waiting=plan_waiting, held_ask=held.get(workflow_id))
+    row = self.mirror.row(
+        workflow_id,
+        plan_waiting=workflow_id in held.plans,
+        held_ask=held.kinds.get(workflow_id),
+    )
     if row is None:
         return None
     driven = _alive(self._run_runtime.get(workflow_id)) is not None
@@ -117,7 +132,7 @@ def run_row(self: KasWorkflowRouter, workflow_id: str) -> dict[str, Any] | None:
 def rows(self: KasWorkflowRouter) -> list[dict[str, Any]]:
     out = []
     held = _held_asks(self)
-    for row in self.mirror.rows(held_asks=held):
+    for row in self.mirror.rows(held_asks=held.kinds):
         wid = row.get("workflowId")
         if isinstance(wid, str):
             out.append(self._row(wid, held) or row)
