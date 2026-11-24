@@ -5280,7 +5280,8 @@ destination against `NO_PROXY` through `kiro_crew.http_proxy.proxy_for_url`
 there. WeCom's media download (`wecom.media.download_media`, handed
 `WeComClient.proxy` by the attachment ingest) checks the media URL the same way and
 fetches a `NO_PROXY` host on its address-pinned session. The dashboard's Discord and
-Webex credential checks keep the single resolved proxy. The
+Webex credential checks and the Discord intent probe apply the same rule to the one
+request each makes. The
 same suffix rule is applied to the catalog's own `serviceLinks.wdm` as defence in
 depth. Otherwise:
 the pin is held separately from the host in use and skips discovery entirely,
