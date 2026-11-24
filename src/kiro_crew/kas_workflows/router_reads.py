@@ -74,11 +74,13 @@ def _held_asks(router: KasWorkflowRouter) -> dict[str, str]:
     return held
 
 
-def _row(self: KasWorkflowRouter, workflow_id: str) -> dict[str, Any] | None:
+def _row(
+    self: KasWorkflowRouter, workflow_id: str, held_asks: dict[str, str] | None = None
+) -> dict[str, Any] | None:
+    """One run's row; *held_asks* is :func:`_held_asks`, read once by a caller of many rows."""
+    held = _held_asks(self) if held_asks is None else held_asks
     plan_waiting = any(a.is_plan and a.workflow_id == workflow_id for a in self._pending.values())
-    row = self.mirror.row(
-        workflow_id, plan_waiting=plan_waiting, held_ask=_held_asks(self).get(workflow_id)
-    )
+    row = self.mirror.row(workflow_id, plan_waiting=plan_waiting, held_ask=held.get(workflow_id))
     if row is None:
         return None
     driven = _alive(self._run_runtime.get(workflow_id)) is not None
@@ -114,10 +116,11 @@ def run_row(self: KasWorkflowRouter, workflow_id: str) -> dict[str, Any] | None:
 
 def rows(self: KasWorkflowRouter) -> list[dict[str, Any]]:
     out = []
-    for row in self.mirror.rows(held_asks=_held_asks(self)):
+    held = _held_asks(self)
+    for row in self.mirror.rows(held_asks=held):
         wid = row.get("workflowId")
         if isinstance(wid, str):
-            out.append(self._row(wid) or row)
+            out.append(self._row(wid, held) or row)
     return out
 
 
@@ -419,7 +422,8 @@ async def chat_runs(
                 continue
             if self.mirror.apply_load(response) is not None:
                 self.revision += 1
-    return [row for row in (self._row(w) for w in mine) if row is not None]
+    held = _held_asks(self)
+    return [row for row in (self._row(w, held) for w in mine) if row is not None]
 
 
 def run(self: KasWorkflowRouter, workflow_id: str) -> dict[str, Any]:
