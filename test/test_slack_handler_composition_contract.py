@@ -247,13 +247,17 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: its ``channel_trust`` (a code channel's card adds "Trust this channel"),
 #: ``requester`` on ``_request_approval`` (the one shared Slack user who may answer),
 #: ``line_start`` on ``_filter_options_brackets`` (whether the text already sent
-#: ends a line, so a marker line is held from its start), and the keyword-only
+#: ends a line, so a marker line is held from its start), the keyword-only
 #: ``requester`` on ``post_linked_approval`` (the shared user whose message opened
-#: the linked slot's turn may answer its card), and the keyword-only
+#: the linked slot's turn may answer its card), the keyword-only
 #: ``thread_trust`` on ``post_linked_approval`` and ``_build_approval_blocks`` (a
-#: Conductor thread's conductor's card reads "Trust this thread"), and ``bot`` on
-#: ``_persist_channel_config`` (``!channel bot`` saves a channel's Bot).
-_BASE_SHAPE_DIGEST = "e2ecdfe2a66ef54328c857e4d83b699250b0cd285da4c1b07060d99374284828"
+#: Conductor thread's conductor's card reads "Trust this thread"), ``bot`` on
+#: ``_persist_channel_config`` (``!channel bot`` saves a channel's Bot), the
+#: ``git_confirm`` on ``post_linked_approval``, ``_build_approval_blocks``'s
+#: ``trust_button`` (a git-confirm card keeps the code channel's escaping without
+#: the Trust button), and ``_resolve_linked_click`` returning ``None`` (a Trust
+#: click on a git-confirm card settles nothing).
+_BASE_SHAPE_DIGEST = "67a3a0aa7b29bd3ba436a77a31347dfcd14ad6c219c1ecfb05057f0966263ea9"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in
