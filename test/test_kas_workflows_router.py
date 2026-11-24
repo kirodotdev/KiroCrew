@@ -8,7 +8,7 @@ from typing import Any
 import pytest
 from kas_workflow_helpers import framed_identity
 
-from kiro_crew.kas_workflows import wire
+from kiro_crew.kas_workflows import policy, wire
 from kiro_crew.kas_workflows.chat_sessions import ChatSessions
 from kiro_crew.kas_workflows.router import (
     KasWorkflowError,
@@ -692,17 +692,44 @@ async def test_a_held_step_approval_ends_with_its_run(tmp_path, status):
 
 
 @pytest.mark.asyncio
-async def test_a_paused_run_keeps_its_held_step_approval(tmp_path):
+async def test_a_run_complete_frame_that_reads_paused_keeps_the_held_step_approval(tmp_path):
     # Given: a running run whose step's permission request the router holds
     router, chat_rt, sink, _ = await _moded_start(tmp_path, "normal")
     sink.on_step_request(55, "step-1", PERM, _perm_for_call("call-1"))
     await async_wait_until(lambda: router.approvals())
 
-    # When: the run parks paused rather than ending
+    # When: a run_complete frame reports the run paused, and no frame reports the call ended
     sink.on_notification(wire.NOTIFY_RUN_COMPLETE, {"workflowId": "w1", "status": "paused"})
 
     # Then: the approval still waits for the person
     assert len(router.approvals()) == 1 and chat_rt.responses == []
+
+
+@pytest.mark.asyncio
+async def test_a_step_request_still_being_admitted_ends_with_its_run(tmp_path):
+    # Given: a step's permission request still in the tool gate when its run ends
+    entered, release = asyncio.Event(), asyncio.Event()
+
+    async def slow_gate(*_args, **_kwargs):
+        entered.set()
+        await release.wait()
+        return policy.StepGate()
+
+    router, chat_rt, sink, audited = await _moded_start(tmp_path, "normal", gate=slow_gate)
+    sink.on_step_request(59, "step-1", PERM, _perm_for_call("call-1"))
+    await asyncio.wait_for(entered.wait(), 30)
+
+    # When: Kiro Agent ends the run, then the gate lets the request through
+    sink.on_notification(wire.NOTIFY_RUN_COMPLETE, {"workflowId": "w1", "status": "aborted"})
+    release.set()
+    await async_wait_until(lambda: not router._tasks and chat_rt.responses)
+
+    # Then: it is answered cancelled once and never held
+    assert chat_rt.responses == [(59, CANCELLED)]
+    assert router.approvals() == []
+    assert [(e["outcome"], e["metadata"]["reason"]) for e in audited] == [
+        ("rejected_on_cancel", "run_ended")
+    ]
 
 
 @pytest.mark.parametrize("status", ["failed", "completed"])
