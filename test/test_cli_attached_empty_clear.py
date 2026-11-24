@@ -23,6 +23,7 @@ _CLEARS = [
     ("register_learn_parser", ["learn", "remove"], ["rule"], "--repo-scope"),
     ("register_agent_parser", ["agent", "update"], ["oncall"], "--display-name"),
     ("register_agent_parser", ["agent", "update"], ["oncall"], "--model"),
+    ("register_agent_parser", ["agent", "update"], ["oncall"], "--backend"),
 ]
 
 
