@@ -51,14 +51,12 @@ async def _validate_discord_token(token: str) -> str | None:
     import aiohttp  # noqa: F811
 
     # The bot's own proxy rule, so a host that reaches Discord only through a
-    # proxy verifies the token the way the running bot will use it. Imported
-    # here: the client module is heavy and only this call needs it.
-    from kiro_crew.discord.client import _resolve_proxy
-    from kiro_crew.http_proxy import proxy_for_url
+    # proxy verifies the token the way the running bot will use it.
+    from kiro_crew.http_proxy import env_or_system_proxy_off_loop, proxy_for_url
 
     url = "https://discord.com/api/v10/users/@me"
     # Reading the OS proxy settings blocks, so it runs off the loop.
-    proxy = proxy_for_url(await asyncio.to_thread(_resolve_proxy), url)
+    proxy = proxy_for_url(await env_or_system_proxy_off_loop(), url)
     timeout = aiohttp.ClientTimeout(total=_TOKEN_VERIFY_TIMEOUT)
     async with aiohttp.ClientSession(timeout=timeout) as session:
         async with session.get(

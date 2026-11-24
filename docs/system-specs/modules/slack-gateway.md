@@ -2468,8 +2468,8 @@ would publish the first time anyone asked for a dashboard link.
 
 **Slack connect is non-fatal** (`GatewayOrchestrator._connect_slack`): the
 initial socket-mode `connect()` is wrapped so a network/proxy/timeout failure
-(e.g. a stale `HTTPS_PROXY` in the launching shell — slack_sdk's web client
-reads the proxy env vars itself) logs a warning and the gateway
+(e.g. a stale `HTTPS_PROXY` in the launching shell, which the proxy resolver
+hands to the Slack clients) logs a warning and the gateway
 continues in **dashboard-only mode** instead of crashing the whole process.
 Only ordinary `Exception`s are swallowed; `CancelledError` (BaseException)
 still propagates so real task cancellation is not masked. There is no
@@ -2478,33 +2478,68 @@ Reconnect (`POST /api/slack/reconnect`) or the next gateway restart. The "connec
 confirmed connect. An exception carrying a `status_reason` (the SOCKS proxy
 error below) shows that text on the settings badge instead of its class name.
 
-**Socket Mode proxy choice** (`slack/socket_mode_proxy.py`). websockets 15
-detects a proxy itself and, for `wss://`, prefers a SOCKS entry over HTTPS. On
-macOS `urllib.request.getproxies()` reads the system proxy settings, which
-local proxy tools fill with HTTP, HTTPS and SOCKS together, and speaking SOCKS
-needs `python-socks`, which is not a dependency. slack_sdk passes no `proxy`
-to `websockets.connect`, so `ProxySelectingSocketModeClient.connect` (the
-parent's body with one added argument; the SDK's reconnects call it too)
-passes `select_socket_mode_proxy(url)`:
+**Socket Mode proxy choice** (`slack/socket_mode_proxy.py`). `setup.cfg`
+requires `websockets>=15,<16`: 15 is the first release whose `connect` takes
+`proxy=`. Left to itself, websockets detects a proxy through
+`urllib.request.getproxies()` and, for `wss://`, prefers a SOCKS entry over
+HTTPS. Speaking SOCKS needs `python-socks`, which is not a dependency. slack_sdk
+passes no `proxy` to `websockets.connect`, so
+`ProxySelectingSocketModeClient.connect` (the parent's body, with the proxy
+choice below added and passed as `proxy`, and the parent's two DEBUG log lines
+on task recreation left out; the SDK's reconnects call it too) passes the proxy
+it chooses. When none of
+`WSS_PROXY`, `SOCKS_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` is set on Windows
+or macOS (`http_proxy.SOCKET_MODE_PROXY_KEYS`), the OS settings are
+read in a worker thread (`select_socket_mode_proxy_from_os`); otherwise
+`select_socket_mode_proxy(url)` runs on the loop.
 
 | Configured | Socket Mode connects |
 |---|---|
 | host on the bypass list (matched as bare host and as `host:port`) | directly |
 | no proxy | directly |
-| SOCKS, `python-socks` importable | through SOCKS |
-| SOCKS without `python-socks`, plus an HTTPS or HTTP proxy | through that proxy (HTTPS first), the same entries `http_proxy.resolve_proxy` gives every other client |
-| SOCKS only, without `python-socks` | not at all: `SocksProxyUnavailable` names the fix; it never routes around a configured proxy |
-| any other proxy | through it |
+| OS settings (none of `WSS_PROXY`, `SOCKS_PROXY`, `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY`; `NO_PROXY` or another scheme's variable such as `FTP_PROXY` may be set) with a usable HTTPS or HTTP entry | through that entry (HTTPS first), the one the Web API takes (`http_proxy.usable_entry`), even when a SOCKS entry is also set |
+| OS settings with only a SOCKS entry, `python-socks` importable | through SOCKS; a bare `socks://` (any case) as `socks5h://`, other SOCKS schemes as given |
+| OS settings with only a SOCKS entry, without `python-socks` | not at all: `SocksProxyUnavailable` names the fix |
+| environment proxy, websockets picks SOCKS, `python-socks` importable | through SOCKS; a bare `socks://` (any case) as `socks5h://`, other SOCKS schemes as given |
+| environment proxy, websockets picks SOCKS, without `python-socks` | through the HTTPS, then HTTP, environment proxy with an `http`/`https` scheme; with neither, `SocksProxyUnavailable` |
+| environment proxy websockets makes no pick from for `wss://` (only `HTTP_PROXY` or `ALL_PROXY`, say) | directly, as websockets chooses (an HTTP-only entry in the OS settings is carried, as the OS settings row says) |
+| any other environment proxy websockets picks | through it; websockets rejects a scheme it cannot speak (`ftp://`, say) with `InvalidProxy` |
 
-With websockets older than 15 nothing is passed and the connect is direct, as
-those releases never used a proxy.
+A SOCKS proxy websockets picks, or a SOCKS-only OS map, is never routed around
+directly when it cannot be spoken: it is replaced by the first https, then http,
+entry whose scheme is `http` or `https`, and otherwise raises
+`SocksProxyUnavailable`. An
+`ALL_PROXY=socks5://...` environment is not picked for `wss://` and connects
+directly, as the next sentence says. Apart from a bypassed host, it connects directly from
+the OS settings only when the map holds no usable HTTPS or HTTP entry and no
+SOCKS entry (empty, or only other schemes such as `ftp://`), and from the
+environment only when websockets makes no pick (for `wss://`, a map with only
+`HTTP_PROXY` or `ALL_PROXY`, say).
 
-**Requests outside slack_sdk.** slack_sdk's web client reads `HTTPS_PROXY` itself,
-but a plain aiohttp session reads no proxy variable. So every `response_url` reply
-(button and slash-command answers) and `download_file` pass
-`proxy=http_proxy.resolve_proxy(url)`, the HTTPS-then-HTTP entry with the bypass
-list applied. Without it they dial Slack directly, which fails on a host whose
-only way out is the proxy while the channel itself stays connected.
+**Requests outside slack_sdk.** Slack Web API clients are built two ways, both
+slack_sdk's `AsyncWebClient`. `RealSlackClient._web` is a
+`slack/client.py::_SystemProxyWebClient`, which resolves the proxy through
+`resolve_proxy_off_loop` on its first `api_call`, so building `RealSlackClient` at boot and in the
+reconnect reads neither the OS proxy settings nor the bypass list
+(no-new-work-on-gateway-boot-path). slack_sdk's constructor still reads the
+proxy environment; the first call's `apply_proxy` replaces what it found. The
+other clients are built by `http_proxy.slack_web_client` with a proxy their
+caller resolved: async callers through `resolve_proxy_off_loop`, the `cli_setup`
+token checks through `resolve_proxy`, and the enterprise gate through
+`slack_gate_proxy()`. Both assign
+the proxy after construction, `None` included, because slack_sdk would
+otherwise reload `HTTPS_PROXY` and undo a `NO_PROXY` bypass; the sync callers
+go through `http_proxy.slack_call_sync`, which drives the same client. A plain
+aiohttp session reads no proxy variable, so the `response_url` replies (button
+and slash-command answers) and `download_file` pass the proxy too. Async callers
+resolve it with `http_proxy.resolve_proxy_off_loop`, the
+`http_proxy.env_or_system_proxy` pick with the bypass list applied (an
+environment or OS entry whose scheme the HTTP clients cannot speak, SOCKS
+included, is passed over for a later usable key; with none usable the request
+goes direct with one warning; Socket Mode keeps its own SOCKS path): the environment is read on the loop, and on
+Windows and macOS with no `HTTPS_PROXY`, `HTTP_PROXY` or `ALL_PROXY` the OS lookup runs in a worker thread. Without a proxy these
+requests dial Slack directly, which fails on a host whose only way out is the
+proxy while the channel itself stays connected.
 
 Config example (remote access via URL):
 ```json

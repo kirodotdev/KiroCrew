@@ -17,6 +17,10 @@ from named_cases_helpers import named_cases
 
 from kiro_crew.dashboard.handlers import feedback
 
+# Patch the OS reader, not getproxies(): getproxies() returns the environment
+# mapping whenever one is set, and the resolver reads the OS map through
+# kiro_crew.http_proxy._system_proxies.
+
 _TEST_IDENTITY = "install-abc123"
 
 
@@ -687,7 +691,7 @@ class TestApertureCallsUseTheProxy:
         from urllib import request as urllib_request
 
         proxy = "http://proxy.invalid:3128"
-        monkeypatch.setattr(urllib_request, "getproxies", lambda: {"https": proxy})
+        monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", lambda: {"https": proxy})
         monkeypatch.setattr(urllib_request, "proxy_bypass", lambda _host: False)
         seen: list[tuple[str, object]] = []
 

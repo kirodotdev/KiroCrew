@@ -647,13 +647,14 @@ async def _download(release: FeedRelease, dest: Path) -> None:
     """Stream the installer to *dest*, bounded by the feed's size."""
     import aiohttp
 
-    from kiro_crew.http_proxy import resolve_proxy
+    from kiro_crew.http_proxy import resolve_proxy_off_loop
 
+    proxy = await resolve_proxy_off_loop(release.url)
     timeout = aiohttp.ClientTimeout(total=DOWNLOAD_TIMEOUT_SECS)
     written = 0
     try:
         async with aiohttp.ClientSession(timeout=timeout) as session:
-            async with session.get(release.url, proxy=resolve_proxy(release.url)) as resp:
+            async with session.get(release.url, proxy=proxy) as resp:
                 if resp.status != 200:
                     raise DesktopUpdateError(
                         ERR_DOWNLOAD, f"The installer download answered HTTP {resp.status}."
