@@ -1048,9 +1048,9 @@ class ClaudeHarness(MembershipHarness):
     def teardown(self) -> TeardownPolicy:
         """``session/close``, awaited: it ends one session and keeps its record.
 
-        Recorded on claude-agent-acp 0.94.0
+        Recorded on claude-agent-acp 0.107.0
         (``test/fixtures/acp_frames/claude/new-conversation-live.jsonl``): after
-        close the session answers ``Session not found``, and a later ``session/load``
+        close the session answers ``Resource not found``, and a later ``session/load``
         restores it. ``session/delete`` would remove the record, so it is not used.
         """
         return TeardownPolicy(method=METHOD_SESSION_CLOSE, notification=False)
