@@ -870,10 +870,13 @@ def _on_steps_queued(run: _Run, body: Mapping[str, Any], now: str) -> None:
         reason = wire.as_str(resolution.get("reason"))
         run.last_plan_update = (outcome, reason[:MAX_REASON_CHARS] if reason else None, now)
     if outcome == wire.PLAN_UPDATE_APPLIED:
-        if pending:
+        # ``pendingSteps`` is the queue as it stands, so Kiro Agent's applied frame
+        # lists none: the steps it applied are the ones the queue frame carried.
+        applied = pending or run.queued_steps
+        if applied:
             # replace_remaining rewrites only the not-yet-run tail of the top level.
             started = tuple(node for node in run.plan if _subtree_started(run, node))
-            run.plan = started + pending
+            run.plan = started + applied
         run.queued_steps = ()
         run.plan_revision += 1
     elif outcome in wire.PLAN_UPDATE_OUTCOMES:

@@ -82,6 +82,12 @@ only what it carries, so inputs may arrive in any order. Its bounds: 500 live ru
 remembered project scopes, 1,000 characters per kept string, 20,000 values per
 payload. What a cap cuts is counted on `RunMirror.dropped`.
 
+The steps a plan update queues (`steps_queued`, a plan handoff included) show as the
+run's queued steps until Kiro Agent resolves the update; once it is applied they
+replace the plan's steps that have not started. The applied frame's `pendingSteps`
+is the queue as it then stands, empty, so the steps applied are the ones the queue
+frame carried.
+
 ## The runtime seam
 
 Every runtime whose backend is in `ACP_BACKENDS_NATIVE_WORKFLOWS` gets a sink at

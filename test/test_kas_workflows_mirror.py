@@ -328,6 +328,62 @@ def test_replace_remaining_keeps_started_nodes_and_swaps_the_tail() -> None:
     assert row["queuedSteps"] == []
 
 
+def test_an_applied_plan_whose_frame_lists_no_steps_adds_the_queued_ones() -> None:
+    # Given: a prompt-built run whose creator step queued three steps, as Kiro
+    # Agent sends it: the queue frame lists them and carries no resolution
+    mirror = RunMirror(clock=_clock)
+    mirror.apply_notification(
+        wire.NOTIFY_RUN_START,
+        {
+            "workflowId": "wf_p",
+            "workflowName": "workflow-from-prompt",
+            "nodeTree": [{"type": "step", "id": "create-workflow", "agent": "wf-workflow-creator"}],
+        },
+    )
+    for method, node in (
+        (wire.NOTIFY_NODE_START, {}),
+        (wire.NOTIFY_NODE_COMPLETE, {"status": "completed"}),
+    ):
+        mirror.apply_notification(
+            method, {"workflowId": "wf_p", "nodeId": "create-workflow", **node}
+        )
+    queued = [
+        {"agentName": "wf-coder", "nodeId": step, "type": "step"}
+        for step in ("write-plan", "run-commands", "write-summary")
+    ]
+    mirror.apply_notification(
+        wire.NOTIFY_STEPS_QUEUED, {"workflowId": "wf_p", "pendingSteps": queued}
+    )
+
+    # When: the plan is applied, the applied frame listing no steps, and the first
+    # added step starts
+    mirror.apply_notification(
+        wire.NOTIFY_STEPS_QUEUED,
+        {"workflowId": "wf_p", "pendingSteps": [], "resolution": {"outcome": "applied"}},
+    )
+    mirror.apply_notification(
+        wire.NOTIFY_NODE_START,
+        {
+            "workflowId": "wf_p",
+            "nodeId": "write-plan",
+            "nodePath": ["wf_p", "write-plan"],
+            "sessionId": "s-write-plan",
+        },
+    )
+
+    # Then: the run lists the added steps, the running one with its chat
+    row = mirror.row("wf_p")
+    assert row is not None and row["queuedSteps"] == []
+    assert [(n["id"], n["status"]) for n in row["nodes"]] == [
+        ("create-workflow", "completed"),
+        ("write-plan", "running"),
+        ("run-commands", "pending"),
+        ("write-summary", "pending"),
+    ]
+    assert [s["nodeId"] for s in row["activeSteps"]] == ["write-plan"]
+    assert mirror.run_for_step_session("s-write-plan") == ("wf_p", "write-plan")
+
+
 def test_rows_put_waiting_runs_first_and_filter_by_chat() -> None:
     mirror = RunMirror(clock=_clock)
     mirror.apply_summaries(
