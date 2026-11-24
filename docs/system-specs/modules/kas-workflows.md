@@ -723,7 +723,8 @@ Stop only.
   holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept in
   localStorage under `mc-kas-workflow-dock`, which the host settings backup
   carries (`DURABLE_PREF_KEYS`).
-- In a chat: a `run_workflow` call draws its run's card (`KasInlineRunCard.tsx`;
+- In a chat: a `run_workflow` call draws its run's card across the chat column,
+  as the chat's other cards are drawn (`KasInlineRunCard.tsx`;
   the run id is read from Kiro Agent's "Workflow 'wf_…' started successfully." or
   an older engine's JSON answer, on a tool row with either lead titled "Run
   Workflow", Kiro Agent's title for the tool, and served by no MCP server), several live

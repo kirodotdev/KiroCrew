@@ -7,8 +7,8 @@
  *   ◌ Analysis  wf-coder
  *   Step 2/5 · 1m 4s
  *
- * Clicking the card (or Enter/Space on it) opens the side panel's Workflows
- * tab on this run. Step approvals stay visible under the card, since a
+ * The card spans the chat column, as the chat's other cards do. Clicking it
+ * (or Enter/Space on it) opens the side panel's Workflows tab on this run. Step approvals stay visible under the card, since a
  * chat-started run has no other surface in the chat to answer them.
  *
  * Identified from the tool's persisted OUTPUT, not its title: Kiro Agent
@@ -174,7 +174,7 @@ export function KasRunCardCompact({
 
   return (
     <article
-      className="max-w-[560px] rounded-lg border border-border bg-bg-elevated text-text transition-colors hover:border-accent/50"
+      className="w-full rounded-lg border border-border bg-bg-elevated text-text transition-colors hover:border-accent/50"
       data-testid="kas-inline-card"
       data-workflow-id={row.workflowId}
       aria-label={title}
@@ -361,7 +361,7 @@ function Inner({ workflowId, readOnly, fallback }: { workflowId: string; readOnl
   if (readOnly) return <>{fallback}</>
   if (state.isError) {
     return (
-      <div className="max-w-[560px]" data-testid="kas-inline-run-error">
+      <div className="w-full" data-testid="kas-inline-run-error">
         {/* Hand-off on: this card holds no draft, and the composer beneath
             persists its own per chat. */}
         <ErrorNotice
@@ -377,7 +377,7 @@ function Inner({ workflowId, readOnly, fallback }: { workflowId: string; readOnl
   // restart that no surface has listed. The panel lists the chat's runs.
   return (
     <div
-      className="max-w-[560px] border border-border rounded-lg bg-bg-elevated text-text px-3 py-2 flex items-center gap-2 text-[13px]"
+      className="w-full border border-border rounded-lg bg-bg-elevated text-text px-3 py-2 flex items-center gap-2 text-[13px]"
       data-testid="kas-inline-run-placeholder"
     >
       <Workflow size={14} className="text-muted shrink-0" aria-hidden="true" />

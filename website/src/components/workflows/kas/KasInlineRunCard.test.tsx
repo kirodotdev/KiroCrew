@@ -262,6 +262,24 @@ describe('KasInlineRunCard', () => {
     expect(listed).toHaveBeenCalledWith('chat-6')
   })
 
+  it("spans the chat column, as the chat's other cards do, before and after its run is read", async () => {
+    // Given: Kiro Workflows on, and a run neither the live state nor the chat's listed runs hold yet
+    vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
+    vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
+    const { unmount } = renderWithProviders(<KasInlineRunCard workflowId={STARTED.workflowId} fallback={<p>generic</p>} />)
+    // When: its placeholder draws, then the card of a run that was read
+    const placeholder = await screen.findByTestId('kas-inline-run-placeholder')
+    unmount()
+    renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
+    const card = screen.getByTestId('kas-inline-card')
+    // Then: each takes the column's full width, and no cap narrows it
+    for (const el of [placeholder, card]) {
+      expect(el).toHaveClass('w-full')
+      expect(el.className).not.toMatch(/\bmax-w-/)
+    }
+  })
+
   it('says the runs could not be read instead of "Starting workflow" when the state read fails', async () => {
     // Given: Kiro Workflows on, and the state read refused
     vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas' })
