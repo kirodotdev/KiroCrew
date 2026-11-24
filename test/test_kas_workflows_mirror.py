@@ -367,6 +367,33 @@ def test_rows_put_waiting_runs_first_and_filter_by_chat() -> None:
     assert [r["workflowId"] for r in mirror.rows(parent_session_id="a")] == ["ask", "live", "old"]
 
 
+def test_a_run_with_an_ask_the_router_holds_sorts_with_the_runs_needing_a_person() -> None:
+    # Given: two running runs, neither with an attention entry from Kiro Agent,
+    # the newer one first by recency
+    mirror = RunMirror(clock=_clock)
+    mirror.apply_summaries(
+        wire.parse_run_list(
+            {
+                "runs": [
+                    {"workflowId": "new", "status": "running", "createdAt": "2026-10-03T00:00:00Z"},
+                    {"workflowId": "old", "status": "running", "createdAt": "2026-10-01T00:00:00Z"},
+                ]
+            }
+        )
+    )
+    assert [r["workflowId"] for r in mirror.rows()] == ["new", "old"]
+
+    # When: the router holds an approval for the older run
+    rows = mirror.rows(held_asks={"old": wire.ATTENTION_KIND_APPROVAL})
+
+    # Then: it sorts first, and its row needs a person, as its own row read says
+    assert [r["workflowId"] for r in rows] == ["old", "new"]
+    assert rows[0]["controls"]["needsAttention"] is True
+    assert rows[1]["controls"]["needsAttention"] is False
+    alone = mirror.row("old", held_ask=wire.ATTENTION_KIND_APPROVAL)
+    assert alone is not None and alone["controls"] == rows[0]["controls"]
+
+
 def test_terminal_runs_are_capped_and_live_runs_are_never_evicted() -> None:
     mirror = RunMirror(clock=_clock)
     runs = [

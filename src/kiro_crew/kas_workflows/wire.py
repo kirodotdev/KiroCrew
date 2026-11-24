@@ -1004,22 +1004,26 @@ def attention_kind(
     attention: tuple[Attention, ...],
     pause_reason: str | None,
     *,
-    plan_waiting: bool = False,
+    held_ask: str | None = None,
 ) -> str | None:
     """Why a live run needs a person, or None when it does not (the IDE's rule).
 
-    A step waiting on an approval or on an answer always does, and so does a
-    plan handoff the router holds for a person (*plan_waiting*), which Kiro
-    Agent lists no attention for. So does a run paused for any reason other
-    than the person's own pause or stop: an exhausted loop, a transient error,
-    spent retries, a restart, an unknown park. *pause_reason* is
-    :func:`classify_pause`'s ``reason``.
+    A step waiting on an approval or on an answer always does, and so does an
+    ask the router holds for a person on the run (*held_ask*: ``input`` for a
+    step's question, ``approval`` for a plan handoff or a step's permission
+    request), which Kiro Agent's row does not always list. So does a run
+    paused for any reason other than the person's own pause or stop: an
+    exhausted loop, a transient error, spent retries, a restart, an unknown
+    park. A wait for an answer reads as ``input`` even beside an approval.
+    *pause_reason* is :func:`classify_pause`'s ``reason``.
     """
     if status in TERMINAL_RUN_STATUSES:
         return None
-    if any(item.kind == ATTENTION_QUESTION for item in attention):
+    if held_ask == ATTENTION_KIND_INPUT or any(
+        item.kind == ATTENTION_QUESTION for item in attention
+    ):
         return ATTENTION_KIND_INPUT
-    if attention or plan_waiting:
+    if attention or held_ask == ATTENTION_KIND_APPROVAL:
         return ATTENTION_KIND_APPROVAL
     if status == STATUS_PAUSED and pause_reason != PAUSE_USER:
         if pause_reason == PAUSE_PLAN_APPROVAL:
@@ -1036,7 +1040,7 @@ def run_controls(
     pause_pending: bool,
     attention: tuple[Attention, ...],
     pause_reason: str | None = None,
-    plan_waiting: bool = False,
+    held_ask: str | None = None,
 ) -> RunControls:
     """The controls a run in *status* offers.
 
@@ -1052,7 +1056,8 @@ def run_controls(
 
     *pause_reason* (:func:`classify_pause`'s ``reason``) decides whether a
     paused run with no wait still needs someone: everything but ``user`` does.
-    *plan_waiting*: the router holds the run's plan handoff for a person.
+    *held_ask*: an ask the router holds for a person on the run
+    (:func:`attention_kind`).
     """
     if status in TERMINAL_RUN_STATUSES:
         return RunControls(
@@ -1063,7 +1068,7 @@ def run_controls(
             can_delete=True,
             needs_attention=False,
         )
-    kind = attention_kind(status, attention, pause_reason, plan_waiting=plan_waiting)
+    kind = attention_kind(status, attention, pause_reason, held_ask=held_ask)
     questions = [item for item in attention if item.kind == ATTENTION_QUESTION]
     openable = any(
         item.session_id for item in (attention if status == STATUS_PAUSED else questions)

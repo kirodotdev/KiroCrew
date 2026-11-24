@@ -54,6 +54,28 @@ async def test_a_user_input_step_question_is_held_with_its_rich_options():
 
 
 @pytest.mark.asyncio
+async def test_a_held_question_makes_its_run_need_the_persons_answer_until_answered():
+    # Given: a running run whose step's question the router holds for a person,
+    # with no attention entry from Kiro Agent for it
+    router = make_router(audit=lambda **_k: None)
+    rt = await _held(router)
+
+    # When: the run's row is read
+    row = router.run_row("w1")
+
+    # Then: it needs the person's answer until the question is answered
+    assert row is not None and row["attention"] == []
+    assert (row["controls"]["needsAttention"], row["controls"]["attentionKind"]) == (
+        True,
+        "input",
+    )
+    await router.answer_question(router.questions()[0]["key"], {"tc-9": ["MySQL"]})
+    assert rt.responses, "the answer went back on the question's request"
+    after = router.run_row("w1")
+    assert after is not None and after["controls"]["needsAttention"] is False
+
+
+@pytest.mark.asyncio
 async def test_answering_it_sends_kas_answer_text():
     router = make_router(audit=lambda **_k: None)
     rt = await _held(router)

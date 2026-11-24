@@ -61,9 +61,24 @@ async def _reader(self: KasWorkflowRouter) -> Any:
         return runtime
 
 
+def _held_asks(router: KasWorkflowRouter) -> dict[str, str]:
+    """Per run id, the attention kind of the asks the router holds for a person on it.
+
+    Kiro Agent's row does not list every one of them: not a running run's plan
+    handoff, and not a step's permission request that follows the person's
+    reply to that step. So a row's controls take the router's word: ``input``
+    for a held question, else ``approval`` for a held plan or step approval.
+    """
+    held = {a.workflow_id: wire.ATTENTION_KIND_APPROVAL for a in router._pending.values()}
+    held.update((q.workflow_id, wire.ATTENTION_KIND_INPUT) for q in router._questions.values())
+    return held
+
+
 def _row(self: KasWorkflowRouter, workflow_id: str) -> dict[str, Any] | None:
     plan_waiting = any(a.is_plan and a.workflow_id == workflow_id for a in self._pending.values())
-    row = self.mirror.row(workflow_id, plan_waiting=plan_waiting)
+    row = self.mirror.row(
+        workflow_id, plan_waiting=plan_waiting, held_ask=_held_asks(self).get(workflow_id)
+    )
     if row is None:
         return None
     driven = _alive(self._run_runtime.get(workflow_id)) is not None
@@ -99,7 +114,7 @@ def run_row(self: KasWorkflowRouter, workflow_id: str) -> dict[str, Any] | None:
 
 def rows(self: KasWorkflowRouter) -> list[dict[str, Any]]:
     out = []
-    for row in self.mirror.rows():
+    for row in self.mirror.rows(held_asks=_held_asks(self)):
         wid = row.get("workflowId")
         if isinstance(wid, str):
             out.append(self._row(wid) or row)

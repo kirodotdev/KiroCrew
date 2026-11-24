@@ -634,6 +634,29 @@ async def test_a_held_plan_makes_its_run_need_a_person_until_answered(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_a_held_step_approval_makes_its_run_need_a_person_until_answered(tmp_path):
+    # Given: a running run whose step's permission request the router holds for a
+    # person, with no attention entry from Kiro Agent for it (as after a reply)
+    router, chat_rt, sink, _ = await _started(tmp_path)
+    sink.on_step_request(53, "step-1", PERM, _perm("npm test"))
+    await async_wait_until(lambda: router.approvals())
+
+    # When: the run's row is read, alone and in the list
+    row = router.run_row("w1")
+
+    # Then: both need a person for an approval until the person answers
+    assert row is not None and row["status"] == "running" and row["attention"] == []
+    assert (row["controls"]["needsAttention"], row["controls"]["attentionKind"]) == (
+        True,
+        "approval",
+    )
+    assert router.rows()[0]["controls"]["needsAttention"] is True
+    [approval] = router.approvals()
+    await router.answer(approval["key"], "yes")
+    assert router.rows()[0]["controls"]["needsAttention"] is False
+
+
+@pytest.mark.asyncio
 async def test_an_ordinary_step_request_is_not_a_plan(tmp_path):
     router, _ = _router()
     router, chat_rt, sink, _ = await _started(tmp_path, router)

@@ -70,8 +70,10 @@ cannot identify is never shown. `run_controls` gives each row one primary action
 (open to resolve, then pause, then resume), Stop in its own slot, "Pausing" while a
 pause is pending, and nothing on a terminal run. A live row needs a person
 (`needsAttention`) while a step waits on an approval or an answer, while the router
-holds the run's plan handoff for a person (Kiro Agent lists no attention for it), and
-while the run is paused for anything but the person's own pause or stop.
+holds an ask of the run for a person (a plan handoff, a step's permission request or
+a step's question; Kiro Agent's row does not list a running run's plan, nor a step's
+permission request that follows the person's reply), and while the run is paused for
+anything but the person's own pause or stop. The rows that need a person sort first.
 
 The mirror is memory only; KAS is the only durable store of runs. Each input moves
 only what it carries, so inputs may arrive in any order. Its bounds: 500 live runs

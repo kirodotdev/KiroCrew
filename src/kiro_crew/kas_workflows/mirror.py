@@ -348,29 +348,41 @@ class RunMirror:
                     return run.workflow_id, node_id
         return None
 
-    def row(self, workflow_id: str, *, plan_waiting: bool = False) -> dict[str, Any] | None:
+    def row(
+        self, workflow_id: str, *, plan_waiting: bool = False, held_ask: str | None = None
+    ) -> dict[str, Any] | None:
         """The full row payload every surface renders, or None for an unknown run.
 
-        *plan_waiting*: the router holds a plan approval for this run, so the
-        run needs a person and a paused run reads as waiting for that approval.
+        *plan_waiting*: the router holds a plan approval for this run, so a
+        paused run reads as waiting for that approval. *held_ask*: the attention
+        kind of an ask the router holds for a person on this run
+        (:func:`wire.attention_kind`), so the run needs a person even when Kiro
+        Agent lists no attention for it.
         """
         run = self._runs.get(workflow_id)
-        return _row_payload(run, plan_waiting=plan_waiting) if run else None
+        return _row_payload(run, plan_waiting=plan_waiting, held_ask=held_ask) if run else None
 
-    def rows(self, *, parent_session_id: str | None = None) -> list[dict[str, Any]]:
+    def rows(
+        self,
+        *,
+        parent_session_id: str | None = None,
+        held_asks: Mapping[str, str] | None = None,
+    ) -> list[dict[str, Any]]:
         """Every row, in display order, optionally only one chat's runs.
 
         Order: runs needing attention, then other live runs, newest first, then
-        terminal runs by when they ended.
+        terminal runs by when they ended. *held_asks*: per run id, the
+        *held_ask* of :meth:`row`.
         """
+        held = held_asks or {}
         runs = [
             run
             for run in self._runs.values()
             if parent_session_id is None or run.parent_session_id == parent_session_id
         ]
         runs.sort(key=_recency, reverse=True)
-        runs.sort(key=_group)
-        return [_row_payload(run) for run in runs]
+        runs.sort(key=lambda run: _group(run, held.get(run.workflow_id)))
+        return [_row_payload(run, held_ask=held.get(run.workflow_id)) for run in runs]
 
     # ── Writing ──
 
@@ -1133,12 +1145,14 @@ def _fingerprint(run: _Run) -> tuple:
     )
 
 
-def _group(run: _Run) -> int:
+def _group(run: _Run, held_ask: str | None) -> int:
     """0 = needs someone (the row's ``needsAttention``), 1 = other live runs, 2 = terminal."""
     if run.status in wire.TERMINAL_RUN_STATUSES:
         return 2
     pause = _pause_payload(run, False)
-    kind = wire.attention_kind(run.status, run.attention, pause["reason"] if pause else None)
+    kind = wire.attention_kind(
+        run.status, run.attention, pause["reason"] if pause else None, held_ask=held_ask
+    )
     return 0 if kind is not None else 1
 
 
@@ -1460,14 +1474,16 @@ def _pause_payload(run: _Run, plan_waiting: bool) -> dict[str, Any] | None:
     )
 
 
-def _row_payload(run: _Run, *, plan_waiting: bool = False) -> dict[str, Any]:
+def _row_payload(
+    run: _Run, *, plan_waiting: bool = False, held_ask: str | None = None
+) -> dict[str, Any]:
     pause = _pause_payload(run, plan_waiting)
     controls = wire.run_controls(
         run.status,
         pause_pending=run.pause_pending,
         attention=run.attention,
         pause_reason=pause["reason"] if pause else None,
-        plan_waiting=plan_waiting,
+        held_ask=held_ask,
     )
     progress = None if run.status in wire.TERMINAL_RUN_STATUSES else _progress(run)
     active = _active_steps(run)
