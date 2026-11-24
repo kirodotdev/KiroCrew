@@ -836,11 +836,11 @@ def test_wide_lists_and_plans_are_capped_as_a_whole() -> None:
     assert mirror.dropped > 0
 
 
-def test_live_runs_past_the_cap_are_not_recorded_and_each_lossy_input_logs_once(
+def test_live_runs_past_the_cap_are_not_recorded_and_each_lossy_input_logs_once_at_debug(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     mirror = RunMirror(clock=_clock)
-    with caplog.at_level(logging.WARNING, logger="kiro_crew.kas_workflows.mirror"):
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.kas_workflows.mirror"):
         for i in range(MAX_LIVE_RUNS + 5):
             mirror.apply_notification(
                 wire.NOTIFY_NODE_START, {"workflowId": f"live{i}", "nodeId": "a"}
@@ -861,8 +861,9 @@ def test_live_runs_past_the_cap_are_not_recorded_and_each_lossy_input_logs_once(
     assert len(mirror) == MAX_LIVE_RUNS
     assert f"live{MAX_LIVE_RUNS}" not in mirror
     assert mirror.dropped == 8
-    lines = [r.getMessage() for r in caplog.records if "lost" in r.getMessage()]
+    lines = [r for r in caplog.records if "lost" in r.getMessage()]
     assert len(lines) == 7
+    assert {r.levelno for r in lines} == {logging.DEBUG}
 
 
 def _loaded_terminal(mirror: RunMirror, workflow_id: str, ended: str) -> None:

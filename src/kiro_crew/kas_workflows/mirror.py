@@ -451,11 +451,16 @@ class RunMirror:
     # ── Internals ──
 
     def _report_dropped(self, budget: _Budget, what: str) -> None:
-        """Count what one input lost to a cap, and log it: one line per input that lost any."""
+        """Count what one input lost to a cap, and log it: one line per input that lost any.
+
+        At debug level: on most loads the value cut is an entry of the run's
+        ``originalUserMessages`` (the chat's earlier prompts, often over the
+        string cap), which no view shows.
+        """
         if budget.dropped <= 0:
             return
         self.dropped += budget.dropped
-        logger.warning(
+        logger.debug(
             "KAS workflow mirror: a %s input lost %d value(s) to its caps (%d in all)",
             what,
             budget.dropped,

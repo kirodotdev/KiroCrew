@@ -80,7 +80,9 @@ only what it carries, so inputs may arrive in any order. Its bounds: 500 live ru
 (`MAX_LIVE_RUNS`, a new live run past it is not recorded), 200 terminal runs
 (`MAX_TERMINAL_RUNS`, oldest dropped first), 2,000 node instances per run, 64
 remembered project scopes, 1,000 characters per kept string, 20,000 values per
-payload. What a cap cuts is counted on `RunMirror.dropped`.
+payload. What a cap cuts is counted on `RunMirror.dropped` and logged at debug
+level, one line per input that lost any: on most loads the value cut is an entry of
+the run's `originalUserMessages`, which no view shows.
 
 The steps a plan update queues (`steps_queued`, a plan handoff included) show as the
 run's queued steps until Kiro Agent resolves the update; once it is applied they
