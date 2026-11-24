@@ -725,7 +725,8 @@ Stop only.
   carries (`DURABLE_PREF_KEYS`).
 - In a chat: a `run_workflow` call draws its run's card (`KasInlineRunCard.tsx`;
   the run id is read from Kiro Agent's "Workflow 'wf_…' started successfully." or
-  an older engine's JSON answer, on a tool row with either lead), several live
+  an older engine's JSON answer, on a tool row with either lead titled "Run
+  Workflow", Kiro Agent's title for the tool, and served by no MCP server), several live
   runs gather in the dock above the composer (`KasChatDock.tsx`), a
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
   the launch, reconnect and observe rows and KAS's other workflow tools draw as

@@ -29,7 +29,7 @@ import ErrorNotice from '../../../components/ErrorNotice'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
 import { useSlotId } from '../../../providers/SlotContext'
-import { isToolCallRow } from '../../../lib/toolRowContract'
+import { isToolCallRow, stripToolCallLead } from '../../../lib/toolRowContract'
 import { fmtElapsed } from '../../../i18n/format'
 import { fmtDateTime } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
@@ -66,11 +66,18 @@ const KAS_WORKFLOW_ID_RE = /^wf_[0-9a-f]{8,64}$/
 /** The opening of Kiro Agent's `run_workflow` result (`startedSummary` in kiro-agent
  *  `tools/run-workflow.ts`), which names the run it started. */
 const KAS_STARTED_RE = /^Workflow '(wf_[0-9a-f]{8,64})' started successfully\./
+/** The title Kiro Agent gives its `run_workflow` tool (`RunWorkflowTool.title` in
+ *  kiro-agent `tools/run-workflow.ts`), which the row reads after its lead. Held as
+ *  a regex: a wire value matched exactly, not copy, so it stays out of the i18n
+ *  catalog (as `toolRowContract` keeps its leads). */
+const KAS_RUN_WORKFLOW_TITLE_RE = /^Run Workflow$/
 
 /** The run id a KAS `run_workflow` tool message started, or null for any other message. */
 export function extractKasWorkflowId(message: ChatMessage): string | null {
-  // Either tool row lead (`Tool:` or the old saved glyph; toolRowContract).
+  // Either tool row lead (`Tool:` or the old saved glyph; toolRowContract), then
+  // Kiro Agent's own title: another tool printing the same text is not a launch.
   if (message.role !== 'tool' || !isToolCallRow(message.content)) return null
+  if (!KAS_RUN_WORKFLOW_TITLE_RE.test(stripToolCallLead(message.content).trim())) return null
   // An MCP-served call (trusted `meta.mcp_server`) is never KAS's own launch,
   // whatever its output looks like.
   if (servedByMcp(message)) return null

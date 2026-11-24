@@ -60,6 +60,17 @@ describe('extractKasWorkflowId', () => {
     expect(extractKasWorkflowId(launch(prose, 'Approved: Run Workflow'))).toBeNull()
     expect(extractKasWorkflowId({ ...row, meta: { ...row.meta, mcp_server: 'github' } } as ChatMessage)).toBeNull()
   })
+
+  it("reads a launch only from Kiro Agent's Run Workflow tool, not from another tool printing the same text", () => {
+    // Given: Kiro Agent's started text as the output of a shell command and of another tool
+    const prose = "Workflow 'wf_da58766a3e2f4f6d' started successfully. Status: running."
+    // When / Then: only a row titled Run Workflow, under either lead, names the run
+    expect(extractKasWorkflowId(launch(prose, 'Tool: Run Workflow'))).toBe('wf_da58766a3e2f4f6d')
+    expect(extractKasWorkflowId(launch(prose, 'Tool: Shell'))).toBeNull()
+    expect(extractKasWorkflowId(launch(prose, 'Tool: Run Workflow Again'))).toBeNull()
+    expect(extractKasWorkflowId(launch(STARTED, '🔧 Execute Bash'))).toBeNull()
+    expect(isKasRunWorkflowTool(launch(prose, 'Tool: Shell'))).toBe(false)
+  })
 })
 
 const step = (id: string, label: string) => ({ ...kasRow().nodes[0], id, label, children: [] })
