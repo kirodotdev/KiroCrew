@@ -28,8 +28,19 @@ describe('summarizeSidebarActivity', () => {
       blocking: { nodeId: 'n', label: 'Review', kind: 'permission', sessionId: 's', toolCallId: null },
     })
     const out = summarizeSidebarActivity([a, b], 'chat-1')
-    expect(out).toMatchObject({ count: 2, name: 'B', attention: true })
+    expect(out).toMatchObject({ count: 2, name: 'B', attention: true, attentionCount: 1 })
     expect(out?.phase).toContain('Review')
+  })
+
+  it('counts the live runs that need a person apart from the live runs', () => {
+    const blocking = { nodeId: 'n', label: 'Review', kind: 'permission' as const, sessionId: 's', toolCallId: null }
+    const runs = [
+      kasRow({ workflowId: 'a', slotKey: 'chat-1', blocking: null }),
+      kasRow({ workflowId: 'b', slotKey: 'chat-1', blocking }),
+      kasRow({ workflowId: 'c', slotKey: 'chat-1', blocking }),
+    ]
+    expect(summarizeSidebarActivity(runs, 'chat-1')).toMatchObject({ count: 3, attentionCount: 2 })
+    expect(summarizeSidebarActivity(runs.slice(0, 1), 'chat-1')).toMatchObject({ count: 1, attentionCount: 0 })
   })
 
   it('says nothing for a chat whose runs have all finished', () => {

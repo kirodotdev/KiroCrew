@@ -299,10 +299,13 @@ export function mergeRuns(live: readonly KasRunRow[], listed: readonly KasRunRow
 
 /** What a session-sidebar row shows for its chat's live KAS runs. */
 export interface KasSidebarActivity {
+  /** How many of the chat's runs are live. */
   count: number
   name: string
   phase: string
   attention: boolean
+  /** How many of those live runs need the person; the row's "needs you" line names it. */
+  attentionCount: number
 }
 
 /** The chat's unfinished runs, summarized for one sidebar row; undefined when none. */
@@ -311,11 +314,13 @@ export function summarizeSidebarActivity(runs: readonly KasRunRow[], slotKey: st
   if (live.length === 0) return undefined
   const first = live.find(needsAttention) ?? live[0]
   const line = liveStatusLine(first)
+  const attentionCount = live.filter(needsAttention).length
   return {
     count: live.length,
     name: runTitle(first),
     phase: line?.text ?? '',
-    attention: live.some(needsAttention),
+    attention: attentionCount > 0,
+    attentionCount,
   }
 }
 
