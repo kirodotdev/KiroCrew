@@ -778,7 +778,7 @@ class KasWorkflowRouter:
         ):
             return
         if not claim.owed():
-            return  # its step was stopped meanwhile: answered cancelled, no card
+            return  # its step was stopped or its run ended meanwhile: answered cancelled, no card
         if len(self._pending) >= self._max_pending:
             await self._reject_unheld(claim, params, owner, "too many asks waiting", command)
             return
