@@ -667,8 +667,11 @@ leaves skill-only hooks alone; the dashboard import
 calls it too and lists the names in `disabled_hooks`. The restore prints the paused,
 disabled and dropped names, and where to switch each back on (Schedules, Hooks). A merge
 into a home that already has a `hooks.json` keeps that file, so no bundle hook is named.
-Message-only crons are restored as they are. So is `mcp.json`, the MCP Servers page's
-store in the `config` component, like the other settings documents: its servers start
+Message-only crons are restored enabled, but never with a carried approval: the import drops
+each job's `owner_approval_mode`, `person_owner_key` and `approval_mode`, and keeps
+`owner_member_id`. A same-install `kirocrew restore` drops them too, so a Bot's job asks
+again after a restore. `mcp.json`, the MCP Servers page's store in the `config` component,
+is restored as it is, like the other settings documents: its servers start
 with the next agent session, as they did on the machine that made the bundle. The
 launch approvals that let a stubbed server run outside the session sandbox
 (`mcp-launch-approvals/`) ride in no component, so such a server runs inside the
