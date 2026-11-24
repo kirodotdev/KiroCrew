@@ -585,12 +585,19 @@ under `KAS_ENGINE_KEY` (`['workflow-engine']`), outside it, so a control does no
 probe again. Neither sits under the Workflows app's `['workflows']` prefix, whose
 cache retention the app's page would apply to them (`appPrefixOwnership.test.ts`).
 
-The three state hooks share one read of `GET /api/workflows/kas/state`, which the
+The state hooks share one read of `GET /api/workflows/kas/state`, which the
 dashboard reads again on each `kas_workflow_revision` frame and on every socket
 open, and an open step chat reads its transcript again on that step's
 `kas_step_transcript_changed` frame and on every socket open; nothing in the
 client reads on a timer ([learn-cron-dashboard.md](learn-cron-dashboard.md), the
 `kas_workflow_triggers.py` entry).
+
+A step's note in its chat is drawn on one line: `noteFirstLine` gives the note's
+first line with text as plain text, and the status it shows is the step's own
+(`useKasStepStatus`: the shared state's row while the router holds the run, else
+the chat's run listing), or, for a step neither lists, the one the note's severity
+implies (`noteStepStatus`). `stepReplies` lists the person's replies to a step
+after its prompt, for the step composer's history recall.
 
 ## Plan handoffs on every approval path
 

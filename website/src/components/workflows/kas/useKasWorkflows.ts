@@ -14,7 +14,7 @@ import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tansta
 
 import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot } from '../../../api/client'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
-import { isTerminalRun, liveStatusLine, needsAttention, runTitle } from './kasModel'
+import { isTerminalRun, liveStatusLine, needsAttention, runTitle, stepStatusIn } from './kasModel'
 
 /**
  * The prefix of every Kiro Workflows query but the engine probe. No app owns
@@ -376,4 +376,32 @@ export function useKasComposerApprovals(slotKey: string | null | undefined): {
     select: (snap: KasRunsSnapshot) => approvalsForSlot(snap, slotKey as string),
   })
   return { approvals: enabled ? (data ?? []) : [], answer }
+}
+
+/**
+ * The status of one step of one of a chat's runs, for that step's note rows in
+ * the chat: from the shared live state while it holds the run, else from the
+ * chat's own run listing (`useKasChatRuns`, read once), so a finished run's
+ * notes still show how the step ended. `select` narrows the state to this one
+ * string, so a re-read that leaves the step as it was re-renders no row. Null,
+ * with no request, until the gateway answers `kas`, and when neither read lists
+ * the step.
+ */
+export function useKasStepStatus(
+  slotKey: string | null | undefined,
+  workflowId: string | null | undefined,
+  nodeId: string | null | undefined,
+): string | null {
+  const { enabled } = useKasWorkflowsEnabled()
+  const on = enabled && !!workflowId && !!nodeId
+  const { data: live } = useQuery({
+    queryKey: KAS_STATE_KEY,
+    queryFn: () => api.kasState(),
+    enabled: on,
+    structuralSharing: keepSameRevision,
+    select: (snap: KasRunsSnapshot) => stepStatusIn(snap.runs ?? [], workflowId as string, nodeId as string),
+  })
+  const listed = useKasChatRuns(slotKey, on)
+  if (!on) return null
+  return live ?? stepStatusIn(listed.data?.runs ?? [], workflowId as string, nodeId as string)
 }

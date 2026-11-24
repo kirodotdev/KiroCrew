@@ -1115,3 +1115,51 @@ export function foldReplies(entries: readonly KasStepEntry[]): StepReplyBlock[] 
   flush()
   return out
 }
+
+/** The person's replies to a step, oldest first: its user entries after the
+ *  first one, which is the step's prompt. */
+export function stepReplies(entries: readonly KasStepEntry[]): string[] {
+  return entries.filter(e => e.kind === 'user').slice(1).map(e => e.text)
+}
+
+/** A list or quote marker, or a heading's hashes, at the start of a line. */
+const LINE_MARKER_RE = /^\s*(?:#{1,6}\s+|[-*+]\s+|\d+[.)]\s+|>\s*)/
+/** Bold, underline-bold and code marks, which a one-line row draws as text. */
+const INLINE_MARK_RE = /\*\*|__|`/g
+
+/**
+ * The first line of a step's note with text in it, as plain text for a
+ * one-line row: its leading list, quote or heading marker and its bold and code
+ * marks taken out. Empty for a note with no text. The row cuts it to its width.
+ */
+export function noteFirstLine(message: string): string {
+  for (const raw of message.split('\n')) {
+    const line = raw.replace(LINE_MARKER_RE, '').replace(INLINE_MARK_RE, '').trim()
+    if (line) return line
+  }
+  return ''
+}
+
+/** The status of step `nodeId` in run `workflowId`, as listed in `runs`; null
+ *  when the run, or the step in it, is not there. */
+export function stepStatusIn(runs: readonly KasRunRow[], workflowId: string, nodeId: string): string | null {
+  const row = runs.find(r => r.workflowId === workflowId)
+  return row ? (findNode(row.nodes, nodeId)?.status ?? null) : null
+}
+
+/**
+ * The step status a step note's row draws: the step's own, when its run is
+ * listed; else the one the note's severity implies (a `success` note is a
+ * step's last word, a `warning` one parks it on the person, an `error` one
+ * ends it failed); else null, for an `info` note whose run is not listed.
+ */
+export function noteStepStatus(
+  stepStatus: string | null,
+  severity: 'info' | 'success' | 'warning' | 'error',
+): string | null {
+  if (stepStatus) return stepStatus
+  if (severity === 'success') return 'completed'
+  if (severity === 'warning') return 'paused'
+  if (severity === 'error') return 'failed'
+  return null
+}

@@ -27,11 +27,15 @@ import {
   runStartedAt,
   runStepTally,
   runStepTotal,
+  noteFirstLine,
+  noteStepStatus,
   showReconnect,
   stepAwaitsReply,
   stepInstances,
   stepProgress,
+  stepReplies,
   stepRetryable,
+  stepStatusIn,
   windowRuns,
 } from './kasModel'
 import type { KasRunCapability, KasStepEntry } from '../../../api/client'
@@ -430,5 +434,72 @@ describe('kasModel — a step note is Kiro Agent\'s own send_message only', () =
   it('names the parked step\'s question from its own note, not a later Crew notification', () => {
     const entries = [tool('send_message', note), tool('@kirocrew-core/send_message', '{"text":"Build finished"}')]
     expect(lastStepNote(entries)?.text).toBe('Pick a colour: Red or Blue?')
+  })
+})
+
+describe('kasModel — a step note in one line', () => {
+  it('takes the first line with text, without its list, quote or heading marker or its bold and code marks', () => {
+    // Given: notes that open with a blank line, a heading, a list item, a quote and inline marks
+    const notes = [
+      '\n\n  Tests pass (8/8).\nReport at run-7/test-report.md.',
+      '## **Review** done\nAll good.',
+      '- wrote `tools/list.sh`',
+      '1. merged both reviews',
+      '> Pick red or blue?',
+    ]
+    // When: each is cut to its first line
+    const lines = notes.map(noteFirstLine)
+    // Then: one plain line each
+    expect(lines).toEqual(['Tests pass (8/8).', 'Review done', 'wrote tools/list.sh', 'merged both reviews', 'Pick red or blue?'])
+  })
+
+  it('is empty for a note with no text, and a plain one-line note comes back as it is', () => {
+    // Given: a blank note and a plain one-line note
+    // When: each is cut to its first line, and the plain one's line is cut again
+    const once = noteFirstLine('Validation done: 7/7 criteria met')
+    // Then: the blank one is empty, and the second cut changes nothing
+    expect(noteFirstLine('  \n \n')).toBe('')
+    expect(once).toBe('Validation done: 7/7 criteria met')
+    expect(noteFirstLine(once)).toBe(once)
+  })
+
+  it("reads a step's status from the listed runs, null when the run or the step is not listed", () => {
+    // Given: one listed run with a completed plan and a running review
+    const runs = [kasRow()]
+    // When: each step, a missing step and a missing run are looked up
+    // Then: the listed steps read their own status, the rest null
+    expect(stepStatusIn(runs, 'wf-1', 'plan')).toBe('completed')
+    expect(stepStatusIn(runs, 'wf-1', 'review')).toBe('running')
+    expect(stepStatusIn(runs, 'wf-1', 'gone')).toBeNull()
+    expect(stepStatusIn(runs, 'wf-other', 'plan')).toBeNull()
+  })
+
+  it("draws the step's own status when known, else the one the note's severity implies", () => {
+    // Given: a step whose status is known, and one whose run is not listed
+    // When: the row's status is read with each severity
+    // Then: a known status wins over every severity
+    expect(noteStepStatus('running', 'success')).toBe('running')
+    expect(noteStepStatus('completed', 'info')).toBe('completed')
+    // and an unlisted step reads from the note: done, parked on the person, failed, or nothing to say
+    expect(noteStepStatus(null, 'success')).toBe('completed')
+    expect(noteStepStatus(null, 'warning')).toBe('paused')
+    expect(noteStepStatus(null, 'error')).toBe('failed')
+    expect(noteStepStatus(null, 'info')).toBeNull()
+  })
+
+  it("lists the person's replies to a step after its prompt, oldest first", () => {
+    // Given: a step's prompt, its question, and two replies with a tool call between them
+    const say = (id: string, text: string): KasStepEntry => ({ kind: 'user', id, ts: null, text })
+    const entries: KasStepEntry[] = [
+      say('p', 'Ask the user one question.'),
+      { kind: 'assistant', id: 'a', ts: null, text: 'Red or blue?', reasoning: false },
+      say('r1', 'red'),
+      { kind: 'tool', id: 't', ts: null, toolCallId: 't', name: 'fs_write', title: 'Write File', toolKind: 'edit', status: 'completed', input: 'colour.txt', output: null },
+      say('r2', 'no, blue'),
+    ]
+    // When: the replies are read, from the whole chat and from the prompt and question alone
+    // Then: the two replies in order without the prompt, and none before the first reply
+    expect(stepReplies(entries)).toEqual(['red', 'no, blue'])
+    expect(stepReplies(entries.slice(0, 2))).toEqual([])
   })
 })
