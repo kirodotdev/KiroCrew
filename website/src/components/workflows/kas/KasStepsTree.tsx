@@ -8,8 +8,9 @@
  * shows. An included workflow is one collapsible row ("included workflow · N
  * steps"); a watch step shows a watch marker where an agent would sit.
  *
- * Given the live run (`row`) rows also offer the per-step controls KAS allows
- * (Stop, Retry) and say which step waits for a reply.
+ * Given the live run (`row`) a failed step's row offers Retry when KAS allows
+ * it, and rows say which step waits for a reply. No row offers Stop: the run's
+ * one Stop sits at the top right of its card or view.
  */
 import { createContext, useContext, useState } from 'react'
 import { ChevronDown, ChevronLeft, ChevronRight, Eye, RotateCw, Workflow } from 'lucide-react'
@@ -105,8 +106,8 @@ function TreeGuides({ depth, prefix, isLast }: { depth: number; prefix: readonly
 
 // ── STEPS tree ──
 
-/** The run a tree belongs to, so its rows can offer per-step controls
- *  (Stop, Retry) and say which step waits for a reply. Null for a plan preview. */
+/** The run a tree belongs to, so its rows can offer Retry and say which step
+ *  waits for a reply. Null for a plan preview. */
 const TreeRunContext = createContext<KasRunRow | null>(null)
 
 export function KasStepsTree({

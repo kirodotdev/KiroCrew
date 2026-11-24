@@ -1,9 +1,9 @@
 /**
  * Stop and Delete confirms on the run surfaces.
  *
- * Gap 25: a Stop confirm withdraws itself when the run (or step) it would stop
- * ends while the dialog is open, and a Delete confirm on the same surface is
- * never withdrawn by that.
+ * Gap 25: a Stop confirm withdraws itself when the run it would stop ends
+ * while the dialog is open, and a Delete confirm on the same surface is never
+ * withdrawn by that.
  *
  * Gap 22 on the run list: Customize › Workflows orders runs like the chat panel
  * (live first, by creation), not by the last event.
@@ -17,17 +17,14 @@ import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
 import { useKasRunControls, type KasRunControlsOptions } from './KasRunControls'
 import { KasRunCard, KasRunList } from './KasRunView'
-import { KasTreeStepControls } from './KasParityControls'
 import { kasWorkflowToolKind } from './KasWorkflowToolLine'
 import { extractKasWorkflowId } from './KasInlineRunCard'
 import type { ChatMessage } from '../../../types'
 
 let control: ReturnType<typeof vi.spyOn>
-let step: ReturnType<typeof vi.spyOn>
 
 beforeEach(() => {
   control = vi.spyOn(api, 'kasRunControl').mockResolvedValue({ workflowId: 'wf-1', row: null })
-  step = vi.spyOn(api, 'kasStepAction').mockResolvedValue({} as never)
 })
 
 afterEach(() => {
@@ -89,19 +86,6 @@ describe('gap 25 — Stop confirm withdraws when the run ends', () => {
     rerender(<KasRunCard row={finished()} approvals={[]} />)
     await waitFor(() => expect(confirmStop()).toBeNull())
     expect(control).not.toHaveBeenCalled()
-  })
-
-  it('step controls: the open Stop-step dialog closes when the step ends', async () => {
-    const row = running()
-    const live = { ...row.nodes[1], status: 'running', actions: ['cancel'] } as (typeof row.nodes)[number]
-    const done = { ...live, status: 'completed', actions: [] } as (typeof row.nodes)[number]
-    const { rerender } = renderWithProviders(<KasTreeStepControls row={row} node={live} />)
-    fireEvent.click(screen.getByTestId('kas-stop-step'))
-    const confirmStep = () => screen.queryByRole('button', { name: i18nT('apps.workflows.kas.stop_step') })
-    expect(confirmStep()).not.toBeNull()
-    rerender(<KasTreeStepControls row={row} node={done} />)
-    await waitFor(() => expect(confirmStep()).toBeNull())
-    expect(step).not.toHaveBeenCalled()
   })
 })
 

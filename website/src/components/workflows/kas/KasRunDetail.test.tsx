@@ -5,7 +5,7 @@ import { api } from '../../../api/client'
 import type { KasRunNode } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
-import { kasApproval, kasControls, kasLoopRow, kasRow, kasTranscript } from '../../../test/kasFixtures'
+import { kasApproval, kasControls, kasIncludeRow, kasLoopRow, kasRow, kasTranscript } from '../../../test/kasFixtures'
 import { KasRunDetail, KasStepsTree } from './KasRunDetail'
 import { KasStepChat } from './KasStepChat'
 import { foldReplies } from './kasModel'
@@ -224,6 +224,19 @@ describe('KasRunDetail', () => {
     expect(meta.className).not.toMatch(/\bshrink-0\b/)
     expect(screen.getByTestId('kas-created-by').className).toMatch(/\bmin-w-0\b/)
     expect(within(meta).getByRole('button', { name: /^stop$/i })).toBeInTheDocument()
+  })
+
+  it("has one Stop, at the header's right, and none on the running step's row", () => {
+    // Given: a running run whose running step Kiro Agent lets the person cancel
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    renderDetail(kasIncludeRow())
+    // When: the person opens the included workflow that holds that step in the tree
+    fireEvent.click(screen.getByTestId('kas-include-group'))
+    // Then: the view's only Stop is the run's, in the header's meta and controls group
+    const stops = screen.getAllByRole('button', { name: /stop/i })
+    expect(stops).toHaveLength(1)
+    expect(within(screen.getByTestId('kas-run-meta')).getByRole('button', { name: /^stop$/i })).toBe(stops[0])
+    expect(within(screen.getByTestId('kas-steps-tree')).queryByRole('button', { name: /stop/i })).toBeNull()
   })
 
   it('keeps a long run name beside the back arrow: the arrow, status icon and name are one header item that never wraps', () => {

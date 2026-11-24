@@ -5,26 +5,24 @@
  *     up, waiting for a reply, waiting on plan approval);
  *   - an exhausted loop's two ways out: Grant more passes (with a count) and
  *     End the loop and continue;
- *   - per step: Mark done / Mark failed on a paused step, Stop on a running
- *     one, Retry on a failed one.
+ *   - per step: Mark done / Mark failed on a paused step, Retry on a failed one.
  *
- * Retry (every failed step) and Run again on a finished run are run controls,
- * in `KasRunControls.tsx`.
+ * Stop is the run's alone, once per run in its card or view header
+ * (`KasRunControls.tsx`): a running step's row offers none. Retry (every
+ * failed step) and Run again on a finished run are run controls there too.
  *
  * Every button is drawn only when the backend lists it in `run.actions` or
  * `node.actions` (see `kasModel.ts`); nothing here guesses from a status.
  */
 import { useId, useState } from 'react'
-import { AlertTriangle, Check, CirclePlay, RotateCcw, Square, X } from 'lucide-react'
+import { AlertTriangle, Check, CirclePlay, RotateCcw, X } from 'lucide-react'
 
 import type { KasRunNode, KasRunRow } from '../../../api/client'
 import { Btn, IconButton, Input } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
-import { useConfirm } from '../../../components/ConfirmDialog'
 import { i18nT } from '../../../i18n/t'
 import { GRANT_DEFAULT, GRANT_MAX, exhaustedLoop, nodeCan, parseGrantCount, pauseLine, stepAwaitsReply, stepRetryable } from './kasModel'
 import { useKasParityActions } from './useKasWorkflows'
-import { useWithdrawStaleStop } from './KasRunBits'
 
 function errorText(error: unknown): string | null {
   if (!error) return null
@@ -151,78 +149,32 @@ export function KasStepDecisionButtons({ row, node }: { row: KasRunRow; node: Ka
   )
 }
 
-/** The small per-step controls in the STEPS tree: Stop (running) and Retry (failed).
- *  A failed control's message takes the row's full width under it, so the row
- *  that holds these wraps (`flex-wrap`). */
+/** The small per-step control in the STEPS tree: Retry on a failed step. A
+ *  failed retry's message takes the row's full width under it, so the row that
+ *  holds this wraps (`flex-wrap`). */
 export function KasTreeStepControls({ row, node, label }: { row: KasRunRow; node: KasRunNode; label?: string }) {
   const name = label ?? node.label
-  const { step, retry } = useKasParityActions()
-  const { confirm, confirmDialog, cancel: withdraw } = useConfirm()
-  const canCancel = nodeCan(node, 'cancel')
-  const canRetry = stepRetryable(row, node)
-  // Gap 25, step form: a step that ended while its Stop confirm was open
-  // withdraws the dialog. Called before the early return (rules of hooks).
-  const stopAsk = useWithdrawStaleStop(canCancel, withdraw)
-  if (!canCancel && !canRetry) return confirmDialog
-  const busy =
-    (step.isPending && step.variables?.nodeId === node.id && step.variables?.workflowId === row.workflowId) ||
-    (retry.isPending && retry.variables?.nodeId === node.id && retry.variables?.workflowId === row.workflowId)
-  const stop = async () => {
-    stopAsk.current = true
-    let ok = false
-    try {
-      ok = await confirm({
-        title: i18nT('apps.workflows.kas.stop_step_title'),
-        body: (
-          <>
-            <p className="m-0 mb-2 font-semibold text-text-strong">{name}</p>
-            <p className="m-0">{i18nT('apps.workflows.kas.stop_step_body')}</p>
-          </>
-        ),
-        confirmLabel: i18nT('apps.workflows.kas.stop_step'),
-      })
-    } finally {
-      stopAsk.current = false
-    }
-    if (ok) step.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path, verb: 'cancel' })
-  }
-  const failure = errorText(step.error ?? retry.error)
+  const { retry } = useKasParityActions()
+  if (!stepRetryable(row, node)) return null
+  const busy = retry.isPending && retry.variables?.nodeId === node.id && retry.variables?.workflowId === row.workflowId
   return (
     <>
       <span className="inline-flex items-center shrink-0" data-testid="kas-tree-step-controls">
-        {canCancel ? (
-          // In words, as the run's own Stop is: a bare red square does not say it ends the step.
-          <Btn
-            danger
-            type="button"
-            aria-label={i18nT('apps.workflows.kas.stop_step_named', { step: name })}
-            title={i18nT('apps.workflows.kas.stop_step')}
-            onClick={() => void stop()}
-            disabled={busy}
-            className="px-1.5 py-0.5 gap-1 text-[11.5px]"
-            data-testid="kas-stop-step"
-          >
-            <Square className="lucide-inline" aria-hidden="true" /> {i18nT('apps.workflows.kas.stop')}
-          </Btn>
-        ) : null}
-        {canRetry ? (
-          <IconButton
-            aria-label={i18nT('apps.workflows.kas.retry_step_named', { step: name })}
-            title={i18nT('apps.workflows.kas.retry_step')}
-            onClick={() => retry.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path })}
-            disabled={busy}
-            data-testid="kas-retry-step"
-          >
-            <RotateCcw size={12} aria-hidden="true" />
-          </IconButton>
-        ) : null}
-        {confirmDialog}
+        <IconButton
+          aria-label={i18nT('apps.workflows.kas.retry_step_named', { step: name })}
+          title={i18nT('apps.workflows.kas.retry_step')}
+          onClick={() => retry.mutate({ workflowId: row.workflowId, nodeId: node.id, path: node.path })}
+          disabled={busy}
+          data-testid="kas-retry-step"
+        >
+          <RotateCcw size={12} aria-hidden="true" />
+        </IconButton>
       </span>
       {/* No hand-off: every surface that draws this tree holds a draft beside
           it: the launch form's inputs (Customize, Task Runner), a question
           card's picked answers (the run view, the in-chat card) or the step's
           reply (the run view). */}
-      <ErrorNotice message={failure} variant="inline" className="basis-full pl-5" testId="kas-step-control-error" />
+      <ErrorNotice message={errorText(retry.error)} variant="inline" className="basis-full pl-5" testId="kas-step-control-error" />
     </>
   )
 }

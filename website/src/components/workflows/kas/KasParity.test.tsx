@@ -1,8 +1,9 @@
 /**
- * The Kiro Agent parity controls: loop exhausted, mark done / failed, stop one
- * step, retry / run again, the chat dock, include groups, the plan tree, pause
- * reasons, the question card and "Waiting for your reply". Every button is
- * asserted to follow `run.actions` / `node.actions`, never the status alone.
+ * The Kiro Agent parity controls: loop exhausted, mark done / failed (and no
+ * Stop on a step), retry / run again, the chat dock, include groups, the plan
+ * tree, pause reasons, the question card and "Waiting for your reply". Every
+ * button is asserted to follow `run.actions` / `node.actions`, never the
+ * status alone.
  */
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { fireEvent, screen, waitFor, within } from '@testing-library/react'
@@ -88,7 +89,7 @@ describe('1. loop exhausted', () => {
   })
 })
 
-describe('2. mark done / failed and stop one step', () => {
+describe('2. mark done / failed, and no Stop on a step', () => {
   it('Mark done / Mark failed follow node.actions and send complete', async () => {
     const row = kasAwaitingRow()
     const review = findNode(row.nodes, 'review')!
@@ -131,19 +132,17 @@ describe('2. mark done / failed and stop one step', () => {
     expect(screen.queryByRole('button', { name: /mark failed/i })).toBeNull()
   })
 
-  it('Stop on a running step is confirmed, then cancels that step by path', async () => {
-    renderWithProviders(<KasStepsTree nodes={kasIncludeRow().nodes} selectedPath={null} onSelect={() => {}} row={kasIncludeRow()} />)
-    // The included workflow is a collapsed row; expand it to reach its steps.
+  it("a running step's row offers no Stop, even where Kiro Agent lets that step be cancelled", () => {
+    // Given: a run whose running step lists `cancel` in its actions
+    const row = kasIncludeRow()
+    renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
+    // When: the person opens the included workflow that holds that step
     fireEvent.click(screen.getByTestId('kas-include-group'))
-    const stops = screen.getAllByRole('button', { name: /^stop test$/i })
-    expect(stops).toHaveLength(1)
-    // A step's Stop says so in words, as the run's does.
-    expect(stops[0]).toHaveTextContent(/^\s*Stop$/)
-    fireEvent.click(stops[0])
-    const dialog = await screen.findByRole('dialog')
-    expect(within(dialog).getByText('Stop this step?')).toBeInTheDocument()
-    fireEvent.click(within(dialog).getByRole('button', { name: /^stop step$/i }))
-    await waitFor(() => expect(stepAction).toHaveBeenCalledWith('wf-include', 'review/test', 'cancel', { path: 'review/test' }))
+    // Then: the step's row is listed, and nothing in the tree is a Stop
+    const running = screen.getAllByTestId('kas-tree-step').find(r => r.getAttribute('data-status') === 'running')
+    expect(running && within(running).getByText('Test')).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: /stop/i })).toBeNull()
+    expect(stepAction).not.toHaveBeenCalled()
   })
 })
 

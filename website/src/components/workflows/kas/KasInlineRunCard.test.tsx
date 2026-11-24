@@ -5,7 +5,7 @@ import { api } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
 import type { ChatMessage } from '../../../types'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
-import { kasApproval, kasControls, kasRow } from '../../../test/kasFixtures'
+import { kasApproval, kasControls, kasIncludeRow, kasRow } from '../../../test/kasFixtures'
 import { SlotProvider } from '../../../providers/SlotContext'
 import { i18nT } from '../../../i18n/t'
 import { KasInlineRunCard, KasRunCardCompact, extractKasWorkflowId, isKasRunWorkflowTool, planMetaLine, runFooterLine } from './KasInlineRunCard'
@@ -154,6 +154,18 @@ describe('KasRunCardCompact', () => {
     )
     expect(screen.getByTestId('kas-inline-status')).toHaveTextContent('Paused by you')
     expect(screen.getByRole('button', { name: /^resume$/i })).toBeInTheDocument()
+  })
+
+  it("a running run's card has one Stop, in its header, and none on the running step's row", () => {
+    // Given: a running run whose running step Kiro Agent lets the person cancel
+    renderWithProviders(<KasRunCardCompact row={kasIncludeRow()} approvals={[]} />)
+    // When: the person opens the included workflow that holds that step in the card's tree
+    fireEvent.click(screen.getByTestId('kas-include-group'))
+    // Then: the card's only Stop is the run's, among the header's controls
+    const stops = screen.getAllByRole('button', { name: /stop/i })
+    expect(stops).toHaveLength(1)
+    expect(within(screen.getByTestId('kas-run-controls')).getByRole('button', { name: /^stop$/i })).toBe(stops[0])
+    expect(within(screen.getByTestId('kas-inline-tree')).queryByRole('button', { name: /stop/i })).toBeNull()
   })
 
   it('Stop shows its word, not only a red square', () => {

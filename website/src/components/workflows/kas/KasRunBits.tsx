@@ -11,9 +11,9 @@ import { i18nT } from '../../../i18n/t'
 const SPIN = 'motion-safe:animate-spin'
 
 /**
- * Gap 25: withdraws an open Stop confirm the moment the thing it would stop
- * can no longer be stopped (the run or step ended while the dialog was up), so
- * the person is never left confirming an act that would only earn a 409.
+ * Gap 25: withdraws an open Stop confirm the moment the run it would stop can
+ * no longer be stopped (it ended while the dialog was up), so the person is
+ * never left confirming an act that would only earn a 409.
  *
  * Returns the ref the caller sets to true for the duration of ITS stop ask; a
  * Delete or Run-again confirm from the same `useConfirm` is never withdrawn,
