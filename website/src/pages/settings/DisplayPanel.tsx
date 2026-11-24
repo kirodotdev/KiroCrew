@@ -65,6 +65,7 @@ import { BUILTIN_SURFACE_NAV } from '../../surfaces/surfaceData'
 import { REVERSE_TRACKPAD_SWIPE_KEY, shellNaturalScrolling } from '../../lib/scrollTouch'
 import { TranslucentPanelsPreview } from './TranslucentPanelsPreview'
 import { TouchLayoutSetting } from './TouchLayoutSetting'
+import { CustomThemeRow } from './CustomThemeRow'
 import { canOpenExternalTerminal, detectExternalTerminals } from '../../lib/externalTerminal'
 import { RadioChipGroup, radioChip } from '../../components/RadioChipGroup'
 import { canPickFolderNatively, hasNativeFolderPicker, pickFolderNatively } from '../../lib/electron'
@@ -1431,15 +1432,8 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             <div className="flex flex-col gap-1.5 pt-2">
               <span className="text-[12px] text-muted font-medium uppercase tracking-[.04em]">{i18nT('pages.settings.displayPanel.custom_installed_themes')}</span>
               {allThemes.filter(t => t.custom).map(t => (
-                <div key={t.value} className="flex items-center justify-between px-3 py-2 rounded-md bg-bg-elevated border border-border">
-                  <span className="text-[13px] text-text font-medium">{t.label}</span>
-                  <div className="flex items-center gap-2">
-                    {!t.installed && (
-                      <button className="text-[13px] text-muted hover:text-text cursor-pointer bg-transparent border-none transition-colors" onClick={() => editor.openEditTheme(t.value.replace('custom-', ''))}>{i18nT('pages.settings.displayPanel.edit')}</button>
-                    )}
-                    <button className="text-[13px] text-muted hover:text-danger cursor-pointer bg-transparent border-none transition-colors" onClick={() => editor.handleDelete(t.value.replace('custom-', ''))}>{i18nT('pages.settings.displayPanel.delete')}</button>
-                  </div>
-                </div>
+                <CustomThemeRow key={t.value} theme={t}
+                  onEdit={editor.openEditTheme} onDelete={editor.handleDelete} onRefreshed={loadCustomThemes} />
               ))}
             </div>
           )}

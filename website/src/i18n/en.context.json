@@ -1335,6 +1335,7 @@
     "sharedCrew.first_share_laptop_no_keep_awake": "Laptop warning when this computer cannot be kept awake.",
     "sharedCrew.direct_link_note": "Direct-link access follows Tailscale access rules; Tailscale alone decides who opens the link.",
     "pages.settings.displayPanel.interface_chat": "One of two options (Chat / CLI) in Settings > Display > Interface: messages render as chat bubbles. A noun naming a layout style, not the verb \"to chat\"; CLI stays as written.",
+    "pages.settings.displayPanel.refresh_theme": "Button on an installed theme pack's row in Settings > Display > Theme: fetch the pack again from the GitHub repository or folder it was installed from and install it over the current copy. A verb (re-fetch and update), not reloading the page.",
     "pages.settings.displayPanel.theme_mode_auto": "One of four options (Auto / Light / Dark / Scheduled) in Settings > Display > Mode: the dashboard follows the operating system's light or dark setting.",
     "pages.settings.displayPanel.theme_mode_light": "One of four options (Auto / Light / Dark / Scheduled) in Settings > Display > Mode: a light color scheme. An adjective about the appearance, not about weight.",
     "pages.settings.displayPanel.theme_mode_dark": "One of four options (Auto / Light / Dark / Scheduled) in Settings > Display > Mode: a dark color scheme.",

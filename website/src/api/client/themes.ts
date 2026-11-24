@@ -7,6 +7,20 @@
 import type { ClientTransport } from './transport'
 import type { TranslucentPanelsStored } from '../../utils/liquidGlass'
 
+/** `POST /api/themes/{slug}/refresh`: the install response plus what changed. */
+export interface ThemeRefreshResult {
+  ok: true
+  slug: string
+  refresh: {
+    type: 'github' | 'local'
+    url?: string
+    path?: string
+    previous_commit: string | null
+    commit: string | null
+    changed: boolean
+  }
+}
+
 export function createThemesEndpoints({ post, put, del, j, jfetch: fetch, sessionKeyHeader: _sk }: ClientTransport) {
   const branding = {
     branding: () => fetch('/api/dashboard/branding').then(j) as Promise<{
@@ -41,6 +55,11 @@ export function createThemesEndpoints({ post, put, del, j, jfetch: fetch, sessio
         headers: { 'Content-Type': 'application/zip', ..._sk },
         body: file,
       }).then(j),
+    /** Re-install an installed pack from the GitHub repo or folder its install
+     *  recorded. The server reads the source from that record; nothing in the
+     *  request can name one. */
+    refreshTheme: (slug: string) =>
+      post('/api/themes/' + encodeURIComponent(slug) + '/refresh', {}).then(j) as Promise<ThemeRefreshResult>,
     updateTheme: (slug: string, body: object) => put('/api/themes/' + encodeURIComponent(slug), body).then(j),
     deleteTheme: (slug: string) => del('/api/themes/' + encodeURIComponent(slug)).then(j),
     themeDetail: (slug: string) => fetch('/api/themes/' + encodeURIComponent(slug)).then(j),

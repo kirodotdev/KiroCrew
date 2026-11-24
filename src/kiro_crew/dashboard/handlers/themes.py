@@ -9,6 +9,7 @@ Endpoints
 - ``GET    /api/themes``                       list custom + installed themes
 - ``POST   /api/themes``                       create an editor custom theme
 - ``POST   /api/themes/install``               install a pack (local / GitHub)
+- ``POST   /api/themes/{slug}/refresh``        re-install a pack from its recorded source
 - ``GET    /api/themes/{slug}``                installed-pack detail (+ level)
 - ``PUT    /api/themes/{slug}``                update an editor custom theme
 - ``DELETE /api/themes/{slug}``                remove an installed pack
@@ -38,6 +39,7 @@ from typing import Any
 from aiohttp import web
 
 from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
+from kiro_crew.dashboard import theme_sources
 from kiro_crew.dashboard.conditional_get import conditional_response, weak_content_etag
 from kiro_crew.dashboard.theme_validate import (
     _THEME_ASSET_CSP,
@@ -96,6 +98,18 @@ from kiro_crew.user_json import loads_user_json
 logger = logging.getLogger(__name__)
 
 _THEME_GIT_SANDBOX_UNAVAILABLE = "theme install sandbox is unavailable on this server"
+_THEME_REFRESH_SLUG_CHANGED = (
+    "the source now holds a differently named theme; install it as a new theme instead"
+)
+_THEME_REFRESH_CONFLICT = "the theme was changed or removed while it was refreshing"
+# An install/refresh error message -> its machine-readable code.
+_THEME_INSTALL_ERROR_CODES = {
+    _THEME_GIT_SANDBOX_UNAVAILABLE: "theme_install_sandbox_unavailable",
+    _THEME_REFRESH_SLUG_CHANGED: "theme_refresh_slug_changed",
+    _THEME_REFRESH_CONFLICT: "theme_refresh_conflict",
+}
+# Full SHA-1 or SHA-256 object name, lower-case hex, as `git rev-parse` prints it.
+_GIT_OBJECT_NAME_RE = re.compile(r"[0-9a-f]{40}(?:[0-9a-f]{24})?")
 
 
 def _read_listed_theme(path: Path, slug: str) -> Any:
@@ -160,6 +174,9 @@ def _list_themes_sync() -> list[dict[str, Any]]:
             m = _read_listed_theme(mpath, d.name)
             if not isinstance(m, dict):
                 continue
+            # Where it was installed from (None for a pack installed before
+            # sources were recorded): drives the Refresh button.
+            record = theme_sources.read_record(d.name)
             result.append(
                 {
                     "slug": d.name,
@@ -168,6 +185,8 @@ def _list_themes_sync() -> list[dict[str, Any]]:
                     "created_at": m.get("created_at", ""),
                     "source": "installed",
                     "level": m.get("level", 0),
+                    "refreshable": theme_sources.is_refreshable(record),
+                    "install_source": theme_sources.public_source(record),
                 }
             )
     # Sort by created_at (oldest first), falling back to name
@@ -370,6 +389,39 @@ def _clone_github(url: str, dest: Path) -> str | None:
         _red = redact_and_truncate(proc.stderr.strip(), 200)
         return f"git clone failed: {_red}"
     return None
+
+
+def _resolve_clone_commit(clone: Path) -> str | None:
+    """The commit a fresh clone checked out, or ``None`` when it cannot be read.
+
+    Asks git (``rev-parse HEAD``) through the same sandbox chokepoint and
+    resource ceiling as the clone, rather than parsing ``.git/`` files, which a
+    reftable repository does not have. Never fails the install: the commit only
+    lets a later refresh report what changed.
+    """
+    try:
+        argv, env, cleanup = sandboxed_spawn_argv(
+            ["git", "-C", str(clone), "rev-parse", "HEAD"]
+        )
+    except SandboxUnavailableError:
+        return None
+    try:
+        proc = run_limited(
+            argv,
+            capture_output=True,
+            timeout=_THEME_CLONE_TIMEOUT_SEC,
+            env=env,
+            **UTF8_TEXT,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    finally:
+        if cleanup:
+            Path(cleanup).unlink(missing_ok=True)
+    if proc.returncode != 0:
+        return None
+    sha = (proc.stdout or "").strip()
+    return sha if _GIT_OBJECT_NAME_RE.fullmatch(sha) else None
 
 
 def _copy_installed_theme(src: Path, dst: Path) -> None:
@@ -578,9 +630,16 @@ def _tree_contains_directory(root: Path, expected_stat: os.stat_result) -> bool:
     return False
 
 
-def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | None, str | None, int]:
+def _do_install(
+    stype: Any,
+    source: dict[str, Any],
+    *,
+    record_type: str | None = None,
+    expected_slug: str | None = None,
+    expected_record: dict[str, Any] | None = None,
+) -> tuple[dict[str, Any] | None, str | None, int]:
     """Blocking theme-install worker — fetch → staged copy → validate the
-    snapshot → promote. Runs OFF the
+    snapshot → promote → record the source. Runs OFF the
     event loop (discovery pool): ``_clone_github`` (subprocess), ``_validate_theme_dir``
     (os.walk + read_bytes) and ``_copy_installed_theme`` (copytree) are all
     synchronous filesystem/process work.
@@ -588,16 +647,32 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
     Returns ``(theme, error, status)``: on success ``theme`` is the descriptor
     dict and ``error`` is ``None``; on failure ``error`` is the message and
     ``status`` the HTTP code. Manages its own temp dir lifecycle.
+
+    Every successful promotion writes ``themes/.sources/<slug>.json`` under the
+    same per-slug lock (``theme_sources``). ``record_type="zip"`` records an
+    upload without its locator, which is a temporary directory. On success the
+    descriptor carries two private keys the response layer strips:
+    ``_source_record`` (what was recorded) and ``_source_recorded`` (whether the
+    write succeeded).
+
+    A refresh passes ``expected_slug`` and ``expected_record`` (the record it
+    read). Both are checked inside the lock, immediately before the swap: a
+    pack whose upstream now derives another slug is refused rather than forked
+    into a twin, and a pack deleted or re-installed since the record was read is
+    refused rather than resurrected.
     """
     source_fd = -1
     source_stat: os.stat_result | None = None
     tmp_root = Path(tempfile.mkdtemp(prefix="theme-install-"))
     try:
+        commit: str | None = None
         if stype == "local":
             src, err = _resolve_local_source(source.get("path", ""))
         elif stype == "github":
             src = tmp_root / "clone"
             err = _clone_github(source.get("url", ""), src)
+            if not err:
+                commit = _resolve_clone_commit(src)
         else:
             return None, "source.type must be 'local' or 'github'", 400
         if err or src is None:
@@ -654,6 +729,9 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
             # the UI font, so a pack installed before that rule keeps loading on
             # the read path (see _validate_overrides_css).
             summary, err = _validate_theme_dir(stage, installing=True)
+            content_sha = (
+                theme_sources.snapshot_digest(stage) if summary is not None and not err else ""
+            )
         except ValueError as ve:
             shutil.rmtree(stage, ignore_errors=True)
             return None, str(ve), 400
@@ -709,6 +787,40 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
             "source directory moved into the install destination during the install"
         )
 
+        def _refresh_refusal(target_slug: str) -> str | None:
+            """Why a refresh must not promote onto *target_slug*, or ``None``.
+
+            The caller MUST hold ``_theme_install_lock(target_slug)``: the
+            directory and its record are read in the same critical section that
+            the swap and the record write run in.
+            """
+            if expected_slug is not None and target_slug != expected_slug:
+                return _THEME_REFRESH_SLUG_CHANGED
+            if expected_record is not None and (
+                not _installed_theme_dir(target_slug).is_dir()
+                or theme_sources.read_record(target_slug) != expected_record
+            ):
+                return _THEME_REFRESH_CONFLICT
+            return None
+
+        recorded_type = record_type or stype
+        source_record: dict[str, Any] = {}
+
+        def _record_source(target_slug: str) -> bool:
+            """Record where *target_slug* now comes from (lock held, swap done)."""
+            source_record.update(
+                theme_sources.build_record(
+                    target_slug,
+                    recorded_type,
+                    url=source.get("url", "") if recorded_type == "github" else None,
+                    path=str(src) if recorded_type == "local" else None,
+                    commit=commit,
+                    content_sha256=content_sha,
+                    installed_at=datetime.now(timezone.utc).isoformat(timespec="seconds"),
+                )
+            )
+            return theme_sources.write_record(target_slug, source_record)
+
         # ── Legacy-pack continuity ──
         # An installed pack whose name filters to nothing sits at the CONSTANT
         # slug `custom` rather than at a hashed one. A reinstall of it derives
@@ -735,6 +847,7 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
         # without continuity, so a blocked legacy target costs a forked twin
         # rather than a failed install.
         promoted = False
+        recorded = False
         if slug != _THEME_LEGACY_SLUG and not _theme_slug_ascii_part(identity):
             legacy_dest = _installed_theme_dir(_THEME_LEGACY_SLUG)
             with _theme_install_lock(_THEME_LEGACY_SLUG):
@@ -749,10 +862,15 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
                     # deleted along with any sibling content. Fork instead.
                     and not _path_is_at_or_under(src, legacy_dest)
                 ):
+                    refusal = _refresh_refusal(_THEME_LEGACY_SLUG)
+                    if refusal is not None:
+                        shutil.rmtree(stage, ignore_errors=True)
+                        return None, refusal, 409
                     if not _swap_onto(_THEME_LEGACY_SLUG):
                         return None, _source_displaced, 400
                     slug = _THEME_LEGACY_SLUG
                     promoted = True
+                    recorded = _record_source(slug)
 
         if not promoted:
             dest = _installed_theme_dir(slug)
@@ -790,8 +908,13 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
                 if (_themes_dir() / f"{slug}.json").exists():
                     shutil.rmtree(stage, ignore_errors=True)
                     return None, f"a custom theme named '{slug}' already exists", 409
+                refusal = _refresh_refusal(slug)
+                if refusal is not None:
+                    shutil.rmtree(stage, ignore_errors=True)
+                    return None, refusal, 409
                 if not _swap_onto(slug):
                     return None, _source_displaced, 400
+                recorded = _record_source(slug)
         return (
             {
                 "slug": slug,
@@ -799,6 +922,8 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
                 "emoji": summary["emoji"],
                 "level": summary["level"],
                 "source": stype,
+                "_source_record": dict(source_record),
+                "_source_recorded": recorded,
             },
             None,
             200,
@@ -810,7 +935,10 @@ def _do_install(stype: Any, source: dict[str, Any]) -> tuple[dict[str, Any] | No
 
 
 def _audit_theme_install_governance(
-    outcome: str, decision: object, reason: str = ""
+    outcome: str,
+    decision: object,
+    reason: str = "",
+    tool_name: str = "api_themes_install",
 ) -> None:
     """Best-effort SEL audit of the theme-install admission decision.
 
@@ -822,13 +950,15 @@ def _audit_theme_install_governance(
     governance-unavailable fail-closed). Mirrors mcp_core._audit_governance_deny,
     extended to also record the permitted admission (an install is a rare,
     high-consequence mutation, unlike a routine per-call tool gate).
+    ``tool_name`` tells a fresh install (``api_themes_install``) from a refresh
+    (``api_themes_refresh``); both are decided under the same scope.
     """
     try:
         from kiro_crew.sel import sel
 
         sel().log_governance_decision(
             session_key="",
-            tool_name="api_themes_install",
+            tool_name=tool_name,
             scope="capabilities.theme_install",
             outcome=outcome,
             rule=getattr(decision, "rule", ""),
@@ -840,8 +970,13 @@ def _audit_theme_install_governance(
         pass
 
 
-def _theme_install_admission() -> web.Response | None:
-    """The governance refusal for a theme install, or ``None`` when permitted."""
+def _theme_install_admission(tool_name: str = "api_themes_install") -> web.Response | None:
+    """The governance refusal for a theme install, or ``None`` when permitted.
+
+    A refresh fetches third-party content exactly as an install does, so it is
+    admitted here too, under the same scope; only the audit row's ``tool_name``
+    differs.
+    """
     # Governance admission gate: installing a pack ingests third-party content
     # (local move or server-side git clone) and serves sandboxed JS into the
     # dashboard, so an enterprise POLICY must be able to ban it wholesale
@@ -856,7 +991,9 @@ def _theme_install_admission() -> web.Response | None:
             "capabilities.theme_install", "", log_warning=False, fail_closed=True
         )
         _permitted = getattr(_gd, "permitted", False)
-        _audit_theme_install_governance("allowed" if _permitted else "denied", _gd)
+        _audit_theme_install_governance(
+            "allowed" if _permitted else "denied", _gd, tool_name=tool_name
+        )
         if not _permitted:
             return web.json_response(
                 {"error": getattr(_gd, "reason", "theme installation disabled by policy")},
@@ -864,7 +1001,7 @@ def _theme_install_admission() -> web.Response | None:
             )
     except Exception:
         _audit_theme_install_governance(
-            "denied", None, reason="governance unavailable (fail-closed)"
+            "denied", None, reason="governance unavailable (fail-closed)", tool_name=tool_name
         )
         return web.json_response(
             {"error": "theme installation blocked (governance unavailable)"}, status=403
@@ -872,17 +1009,29 @@ def _theme_install_admission() -> web.Response | None:
     return None
 
 
+def _install_payload(theme: dict[str, Any]) -> dict[str, Any]:
+    """The success body: the public descriptor, plus a flag when no record landed."""
+    public = {k: v for k, v in theme.items() if not k.startswith("_")}
+    payload: dict[str, Any] = {"ok": True, "slug": public["slug"], "theme": public}
+    if theme.get("_source_recorded") is False:
+        # The pack is installed; only Refresh will not offer it until the next
+        # install writes the record.
+        payload["source_recorded"] = False
+    return payload
+
+
 def _install_response(
     theme: dict[str, Any] | None, err: str | None, status: int, code: str | None = None
 ) -> web.Response:
     if err or theme is None:
         payload = {"error": err or "install failed"}
-        if err == _THEME_GIT_SANDBOX_UNAVAILABLE:
-            payload["code"] = "theme_install_sandbox_unavailable"
+        mapped = _THEME_INSTALL_ERROR_CODES.get(err or "")
+        if mapped:
+            payload["code"] = mapped
         elif code:
             payload["code"] = code
         return web.json_response(payload, status=status)
-    return web.json_response({"ok": True, "slug": theme["slug"], "theme": theme})
+    return web.json_response(_install_payload(theme))
 
 
 async def api_themes_install(request: web.Request) -> web.Response:
@@ -934,7 +1083,9 @@ def _do_install_zip(
             root = extract_theme_zip(data, unpacked)
         except ValueError as exc:
             return None, str(exc), 400, "theme_zip_invalid"
-        theme, err, status = _do_install("local", {"path": str(root)})
+        # The unpacked folder is deleted below, so the record names no locator:
+        # a zip upload has nothing a refresh could fetch again.
+        theme, err, status = _do_install("local", {"path": str(root)}, record_type="zip")
         return theme, err, status, None
     finally:
         rmtree_force(tmp_root)
@@ -978,6 +1129,102 @@ async def api_themes_install_zip(request: web.Request) -> web.Response:
         discovery_executor(), _do_install_zip, b"".join(chunks)
     )
     return _install_response(theme, err, status, code)
+
+
+def _do_refresh(slug: str) -> tuple[dict[str, Any] | None, str | None, int, str | None]:
+    """Re-run the install of ``themes/<slug>/`` from its recorded source.
+
+    Returns ``(payload, error, status, code)``. The locator comes ONLY from the
+    server-side record, which only a successful install writes, and goes back
+    through ``_do_install`` unchanged: the URL re-enters ``_clone_github`` and
+    the path ``_resolve_local_source``, so every source check an install applies
+    applies here, and a failure before the swap leaves the old pack and its old
+    record in place.
+    """
+    if not _installed_theme_dir(slug).is_dir():
+        return None, "no installed theme has this name", 404, "theme_not_found"
+    previous = theme_sources.read_record(slug)
+    if previous is None:
+        return (
+            None,
+            "this theme was installed before its source was recorded; "
+            "install it once more from its source to enable refresh",
+            409,
+            "theme_source_not_recorded",
+        )
+    if not theme_sources.is_refreshable(previous):
+        return (
+            None,
+            "this theme was installed from an uploaded archive, which cannot be fetched again",
+            409,
+            "theme_source_not_refreshable",
+        )
+    stype = previous["type"]
+    locator = {"url": previous["url"]} if stype == "github" else {"path": previous["path"]}
+    theme, err, status = _do_install(
+        stype, locator, expected_slug=slug, expected_record=previous
+    )
+    if err or theme is None:
+        # An install refusal keeps its own code where it has one; the message
+        # names the cause either way.
+        code = _THEME_INSTALL_ERROR_CODES.get(err or "", "theme_refresh_failed")
+        return None, err or "refresh failed", status, code
+    current = theme.get("_source_record") or {}
+    before, after = previous.get("commit"), current.get("commit")
+    if before and after:
+        changed = before != after
+    else:
+        changed = previous.get("content_sha256") != current.get("content_sha256")
+    payload = _install_payload(theme)
+    payload["refresh"] = {
+        **locator,
+        "type": stype,
+        "previous_commit": before,
+        "commit": after,
+        "changed": changed,
+    }
+    return payload, None, 200, None
+
+
+async def api_themes_refresh(request: web.Request) -> web.Response:
+    """POST /api/themes/{slug}/refresh — re-install a pack from its recorded source.
+
+    Takes no body: a refresh fetches only what the pack's own install recorded,
+    so it can never be used as a second install route with a caller-chosen
+    source. Admitted, audited and validated exactly as an install is.
+    """
+    refused = _theme_install_admission(tool_name="api_themes_refresh")
+    if refused is not None:
+        return refused
+    slug = request.match_info.get("slug", "")
+    safe_slug = _safe_theme_slug(slug)
+    if safe_slug is None:
+        return web.json_response(
+            {"error": "invalid theme slug", "code": "invalid_theme_slug"}, status=400
+        )
+    if request.body_exists:
+        try:
+            body = await request.json()
+        except Exception:
+            return web.json_response({"error": "invalid JSON", "code": "invalid_json"}, status=400)
+        if body not in ({}, None):
+            return web.json_response(
+                {
+                    "error": "refresh takes no body; it fetches the source the theme "
+                    "was installed from",
+                    "code": "theme_refresh_body_not_accepted",
+                },
+                status=400,
+            )
+    payload, err, status, code = await asyncio.get_running_loop().run_in_executor(
+        discovery_executor(), _do_refresh, safe_slug
+    )
+    if err or payload is None:
+        return web.json_response(
+            {"error": err or "refresh failed", "code": code or "theme_refresh_failed"},
+            status=status,
+        )
+    return web.json_response(payload)
 
 
 async def api_theme_detail(request: web.Request) -> web.Response:
@@ -1028,11 +1275,14 @@ async def api_theme_detail(request: web.Request) -> web.Response:
             # process holds open (a Windows lock) can survive it, and a partly
             # removed pack reports an error instead of a false success that
             # later lists as an invalid installed theme.
+            # The pack's source record goes in the same critical section, so a
+            # refresh cannot read a record whose pack is already gone.
             def _locked_remove() -> bool:
                 with _theme_install_lock(safe_slug):
-                    if not dir_target.is_dir():
-                        return True
-                    return rmtree_force(dir_target)
+                    if dir_target.is_dir() and not rmtree_force(dir_target):
+                        return False
+                    theme_sources.remove_record(safe_slug)
+                    return True
 
             removed = await loop.run_in_executor(discovery_executor(), _locked_remove)
             if not removed:
