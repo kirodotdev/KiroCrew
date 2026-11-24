@@ -779,6 +779,10 @@ class SessionAllocationService:
             return False
         if session.retire_on_identity_change:
             return False
+        registering = session.registering_task
+        if registering is not None and not registering.done():
+            # Registered, not yet claimed: the session is the starting turn's.
+            return False
         # Idle Semaphore(1).acquire completes without suspending, keeping the
         # locked check and decrement atomic on the event loop.
         await session.semaphore.acquire()
@@ -1081,6 +1085,7 @@ class SessionAllocationService:
                     )
                     session.capability_member = prepared.member
                     self._install_work_dir_claim_probe(key, provider)
+                    session.registering_task = asyncio.current_task()
                     self._sessions[key] = session
                     self.advance_ownership_generation(key)
                     won_race_session = session
@@ -1136,6 +1141,7 @@ class SessionAllocationService:
         assert won_race_session is session
         await session.semaphore.acquire()
         session.turn_owner = asyncio.current_task()
+        session.registering_task = None
         try:
             # On KAS an unpinned step starts on kiro-cli's chat.defaultModel. Under
             # the turn semaphore, so no other claimant runs a turn before it lands.
