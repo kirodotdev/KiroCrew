@@ -239,12 +239,19 @@ step stopped before its `session/cancel` is queued: every open claim of that ste
 answered `cancelled` (one security log row each) and no allow is written for it
 later, including a request read after the Stop.
 
-An ask Kiro Agent ends itself is withdrawn the same way, at the frame that ends it:
-every ask of a run, held or still being admitted, at its terminal `run_complete`
-(the run stopped, a step failed, the last step marked done or failed), and a held
-approval when a `tool_call_update` reports its call `completed` or `failed`, which
-Kiro Agent sends when it pauses or stops the step's turn. Its card leaves every
-surface at once; its `cancelled` answer follows with its security log row.
+An ask Kiro Agent ends itself is withdrawn the same way, at one frame: the
+`turn_end` (a `session_info_update` whose `_meta.kiro.kind` is `turn_end`) that
+Kiro Agent sends on a step session whenever the step's turn stops, at the step's
+end and when a pause, a Stop or a failure cuts the turn. A step asks only from
+inside its turn, so every ask of that session from that process goes then, a tool
+approval, a plan handoff or a question, held or still being admitted
+(`router_answers._end_turn_asks`); a `turn_end` that a `session/load` replays
+(`_meta.kiro.replay`) ends nothing. Its card leaves every surface at once; its
+`cancelled` answer follows with its security log row. The one ask Kiro Agent makes
+outside a turn is a plan approval it asks again after an agent restart
+(`router_recovery._reask_plans`): when the person stops that run instead of
+answering, its card stays until the person answers it, and Kiro Agent ignores that
+answer.
 
 What the screen reaches: KAS already evaluates every step call against the policy
 of the chat that launched the run as well as the step's own, which carries the

@@ -75,9 +75,18 @@ async def test_a_held_question_makes_its_run_need_the_persons_answer_until_answe
     assert after is not None and after["controls"]["needsAttention"] is False
 
 
+#: The ``session_info_update`` Kiro Agent sends step session ``sa`` when its turn stops.
+_TURN_END = {
+    "sessionId": "sa",
+    "update": {
+        "sessionUpdate": "session_info_update",
+        "_meta": {"kiro": {"kind": "turn_end", "stopReason": "cancelled"}},
+    },
+}
+
+
 @pytest.mark.asyncio
-async def test_a_held_question_ends_with_its_stopped_run():
-    from kiro_crew.kas_workflows import wire
+async def test_a_held_question_ends_with_its_steps_turn():
     from kiro_crew.testing.wait import async_wait_until
 
     # Given: a step's question the router holds for a person
@@ -85,10 +94,8 @@ async def test_a_held_question_ends_with_its_stopped_run():
     rt = await _held(router)
     key = router.questions()[0]["key"]
 
-    # When: the run is stopped and Kiro Agent reports it ended
-    router.sink_for(rt).on_notification(
-        wire.NOTIFY_RUN_COMPLETE, {"workflowId": "w1", "status": "aborted"}
-    )
+    # When: a pause or a Stop cuts the step's turn and Kiro Agent reports it over
+    router.sink_for(rt).on_watched_notification("session/update", _TURN_END)
 
     # Then: the question goes at once and is answered as no person could answer, once
     assert router.questions() == []
@@ -99,8 +106,7 @@ async def test_a_held_question_ends_with_its_stopped_run():
 
 
 @pytest.mark.asyncio
-async def test_a_question_read_as_its_run_ends_is_answered_once_and_never_held():
-    from kiro_crew.kas_workflows import wire
+async def test_a_question_read_as_its_steps_turn_ends_is_answered_once_and_never_held():
     from kiro_crew.testing.wait import async_wait_until
 
     # Given: a running run whose step may ask the person a question
@@ -111,16 +117,16 @@ async def test_a_question_read_as_its_run_ends_is_answered_once_and_never_held()
     router._step_runtime["sa"] = router._run_runtime["w1"]
     sink = router.sink_for(rt)
 
-    # When: the step's question is read and Kiro Agent ends the run before it is admitted
+    # When: the step's question is read and Kiro Agent ends the step's turn before it is admitted
     sink.on_step_request(12, "sa", UI, _RICH)
-    sink.on_notification(wire.NOTIFY_RUN_COMPLETE, {"workflowId": "w1", "status": "aborted"})
+    sink.on_watched_notification("session/update", _TURN_END)
     await async_wait_until(lambda: not router._tasks and rt.responses)
 
     # Then: it is answered once as no person could answer, with one log row, and never held
     assert router.questions() == []
     assert rt.responses == [(12, _NO_PERSON)]
     assert [(e["outcome"], e["metadata"]["reason"]) for e in audited] == [
-        ("rejected_on_cancel", "run_ended")
+        ("rejected_on_cancel", "turn_ended")
     ]
 
 

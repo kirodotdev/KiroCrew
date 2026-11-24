@@ -256,9 +256,6 @@ class PendingApproval:
     #: The tool gate held it (a moved Bot's held rule): no approval mode or grant
     #: answers it, only a person.
     gate_held: bool = False
-    #: The ``toolCallId`` of the call it asks about, so Kiro Agent's report that the
-    #: call completed or failed ends the ask (``router_answers._end_call_asks``).
-    tool_call_id: str | None = None
     #: Its ``router_answers.AnswerClaim``: the only authority for answering it.
     claim: Any = field(default=None, compare=False, repr=False)
 

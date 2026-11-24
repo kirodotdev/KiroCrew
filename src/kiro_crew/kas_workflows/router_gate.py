@@ -37,8 +37,8 @@ def _observe_step_update(
 ) -> None:
     """Feed a step session's ``session/update`` to its transcript and identity caches.
 
-    A call it reports ended also ends the approval held for it. On the reader
-    loop. Only a frame from the runtime that drives that step (the one its
+    A live ``turn_end`` also ends every ask the session made. On the reader loop.
+    Only a frame from the runtime that drives that step (the one its
     ``node_start`` came on, as ``_claims_step`` requires of its requests) is
     read. The transcript also takes the frames of a step session the router is
     replaying (``router_reads.step_transcript``), which may be an earlier loop
@@ -57,7 +57,7 @@ def _observe_step_update(
     step = self.mirror.run_for_step_session(session_id)
     update = params.get("update")
     _transcript_moved(self, self._step_transcripts.observe(session_id, update, step))
-    _r_answers._end_call_asks(self, session_id, update)
+    _r_answers._end_turn_asks(self, session_id, update, runtime)
     if step is None:
         return
     # A turn_start here never clears a Stop: it may be the stopped turn's,

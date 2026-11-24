@@ -45,9 +45,7 @@ import re
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any, Iterable, Mapping
-
-from kiro_crew.kas_workflows import wire
+from typing import TYPE_CHECKING, Any, Iterable
 
 if TYPE_CHECKING:
     from kiro_crew.kas_workflows.router import KasWorkflowRouter
@@ -399,44 +397,36 @@ def _end_asks(self: KasWorkflowRouter, owed: dict[int, AnswerClaim], cause: str)
     self._spawn(_send_cancels(self, list(owed.values()), results, cause))
 
 
-def _end_run_asks(self: KasWorkflowRouter, workflow_id: str, params: Mapping[str, Any]) -> None:
-    """A terminal ``run_complete`` ends every ask of the run, held or still being admitted.
+def _end_turn_asks(self: KasWorkflowRouter, session_id: str, update: Any, runtime: Any) -> None:
+    """Every ask a step session made ends when Kiro Agent reports that session's turn over.
 
-    Kiro Agent sends it when the run is stopped, a step fails, or the last step is
-    marked done or failed, and no step of the run asks anything after it.
+    Kiro Agent sends the step session a ``turn_end`` whenever the step's turn stops:
+    at the step's end, and when a pause, a Stop or a failure cuts it, after it has
+    ended the turn's own waits. A step asks only from inside its turn, so at that
+    frame none of its approvals, plans or questions can be answered any more, held
+    or still being admitted. A ``turn_end`` that a ``session/load`` replays is an
+    earlier turn's and ends nothing.
+
+    Kiro Agent asks one thing outside a turn: a plan approval it asks again after an
+    agent restart (``router_recovery._reask_plans``). No ``turn_end`` follows it, so
+    when the person stops that run instead of answering, its card stays until the
+    person answers it, and Kiro Agent, which closed the request at the Stop, ignores
+    that answer. Rare (a restart while a plan waits, then a Stop), and the answer
+    runs nothing.
     """
-    if wire.as_str(params.get("status")) not in wire.TERMINAL_RUN_STATUSES:
-        return
-    held: list[AnswerClaim | None] = [
-        a.claim
-        for a in (*self._pending.values(), *self._sweeping.values())
-        if a.workflow_id == workflow_id
-    ]
-    held += [q.claim for q in self._questions.values() if q.workflow_id == workflow_id]
-    for claim in self._claims.values():
-        run = self.mirror.run_for_step_session(claim.session_id)
-        if run is not None and run[0] == workflow_id:
-            held.append(claim)
-    _end_asks(self, _unanswered(held), "run_ended")
+    # Deferred: kiro_crew.acp's reader loop imports this module.
+    from kiro_crew.acp import kas_wire
 
-
-def _end_call_asks(self: KasWorkflowRouter, session_id: str, update: Any) -> None:
-    """A held approval ends when Kiro Agent reports its call ``completed`` or ``failed``.
-
-    Kiro Agent fails a step's call it was asking about when it pauses or stops the
-    step's turn (its text: "The tool call was cancelled before it was approved.").
-    """
-    if not isinstance(update, Mapping) or update.get("sessionUpdate") != "tool_call_update":
+    boundary = kas_wire.turn_boundary(update)
+    if boundary is None or boundary[0] != kas_wire.KIND_TURN_END:
         return
-    call_id = update.get("toolCallId")
-    if update.get("status") not in ("completed", "failed") or not isinstance(call_id, str):
+    if (kas_wire.kiro_meta(update) or {}).get("replay") is True:
         return
-    held = [
-        a.claim
-        for a in (*self._pending.values(), *self._sweeping.values())
-        if a.session_id == session_id and a.tool_call_id == call_id
-    ]
-    _end_asks(self, _unanswered(held), "call_ended")
+    live = runtime() if runtime is not None else None
+    owed = _unanswered(
+        c for c in self._claims.values() if c.session_id == session_id and c.runtime() is live
+    )
+    _end_asks(self, owed, "turn_ended")
 
 
 def new_stopped() -> OrderedDict[str, int]:
