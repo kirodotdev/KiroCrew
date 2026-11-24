@@ -9,7 +9,7 @@ import type { ChatMessage } from '../../../types'
 import { KasEventMarkerRow, parseKasEventMarker } from './KasTurnMarker'
 import { KasStepChat } from './KasStepChat'
 import { getKasSelection, resetKasSelections } from './kasSelection'
-import { kasSessionRowStatus } from './useKasSessionRowStatus'
+import { KasRowNeedsYou, kasSessionRowStatus } from './useKasSessionRowStatus'
 
 afterEach(() => {
   vi.restoreAllMocks()
@@ -94,15 +94,23 @@ describe('parent chat — a step note row', () => {
 // ── 3. The sidebar row's KAS status, out of SessionRow.tsx. ──
 describe('sidebar row — the KAS status', () => {
   const crew = { count: 1, name: 'crew run', phase: 'running' }
-  const kas = { count: 2, name: 'triage', phase: 'Review', attention: true }
+  const kas = { count: 2, name: 'triage', phase: 'Review', attention: true, attentionCount: 1 }
 
-  it('fills the workflow line from KAS runs and flags a run parked on the person', () => {
-    expect(kasSessionRowStatus(undefined, kas)).toEqual({ wf: { count: 2, name: 'triage', phase: 'Review' }, needsYou: true })
-    expect(kasSessionRowStatus(undefined, { ...kas, attention: false }).needsYou).toBe(false)
-    expect(kasSessionRowStatus(undefined, undefined)).toEqual({ wf: undefined, needsYou: false })
+  it('fills the workflow line from KAS runs and counts the runs parked on the person', () => {
+    expect(kasSessionRowStatus(undefined, kas)).toEqual({ wf: { count: 2, name: 'triage', phase: 'Review' }, needsYou: 1 })
+    expect(kasSessionRowStatus(undefined, { ...kas, attention: false, attentionCount: 0 }).needsYou).toBe(0)
+    expect(kasSessionRowStatus(undefined, undefined)).toEqual({ wf: undefined, needsYou: 0 })
   })
 
   it('lets a Crew run outrank the KAS runs, needs-you included', () => {
-    expect(kasSessionRowStatus(crew, kas)).toEqual({ wf: crew, needsYou: false })
+    expect(kasSessionRowStatus(crew, kas)).toEqual({ wf: crew, needsYou: 0 })
+  })
+
+  it('names the waiting run, or how many wait, in the needs-you line', () => {
+    const { unmount } = renderWithProviders(<KasRowNeedsYou count={1} name="triage" className="" iconPx={12} />)
+    expect(screen.getByTestId('row-workflow-needs-you')).toHaveTextContent('triage needs you')
+    unmount()
+    renderWithProviders(<KasRowNeedsYou count={2} name="triage" className="" iconPx={12} />)
+    expect(screen.getByTestId('row-workflow-needs-you')).toHaveTextContent('2 workflows need you')
   })
 })

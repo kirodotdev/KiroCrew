@@ -23,11 +23,12 @@ export interface SessionRowWorkflow {
 export interface KasSessionRowStatus {
   /** The row's workflow line: the Crew run's when there is one, else the KAS runs'. */
   wf: SessionRowWorkflow | undefined
-  /** Gap 8: a Kiro Agent workflow in this chat is parked on a person (a step
-   *  approval / question, or a non-user park). A Crew dynamic-workflow run never
-   *  sets it; it drives the row's dedicated "needs you" status line, ranked with
-   *  the owed-decision cluster rather than the "working" signals. */
-  needsYou: boolean
+  /** Gap 8: how many of this chat's Kiro Agent workflows are parked on a person
+   *  (a step approval / question, or a non-user park); 0 when none. A Crew
+   *  dynamic-workflow run keeps it 0; above 0 it drives the row's dedicated
+   *  "needs you" status line, ranked with the owed-decision cluster rather than
+   *  the "working" signals, which names this number when it is above one. */
+  needsYou: number
 }
 
 /** The rule, pure: a Crew run outranks the KAS runs (both cannot normally coexist). */
@@ -37,7 +38,7 @@ export function kasSessionRowStatus(
 ): KasSessionRowStatus {
   return {
     wf: crew ?? (kas ? { count: kas.count, name: kas.name, phase: kas.phase } : undefined),
-    needsYou: !crew && !!kas?.attention,
+    needsYou: crew ? 0 : kas?.attentionCount ?? 0,
   }
 }
 

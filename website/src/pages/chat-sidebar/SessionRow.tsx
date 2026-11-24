@@ -828,8 +828,8 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         // A Kiro Agent workflow here is parked on a person (KasRowNeedsYou says
         // why it ranks above needs_input and every "working" signal).
         key: 'workflow_needs_you',
-        when: wfNeedsYou,
-        build: () => <KasRowNeedsYou count={wfActive?.count ?? 0} name={wfName} className={ROW_STATUS_LINE_CLS} iconPx={ROW_ICON_PX} />,
+        when: wfNeedsYou > 0,
+        build: () => <KasRowNeedsYou count={wfNeedsYou} name={wfName} className={ROW_STATUS_LINE_CLS} iconPx={ROW_ICON_PX} />,
       },
       {
         // An unanswered question card. Above every "working" signal for the

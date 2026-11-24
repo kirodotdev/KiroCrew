@@ -13,7 +13,7 @@ import { Workflow } from 'lucide-react'
 import { i18nT } from '../../../i18n/t'
 
 export function KasRowNeedsYou({ count, name, className, iconPx }: {
-  /** How many of the chat's workflows are live; more than one names the count. */
+  /** How many of the chat's workflows need the person; more than one names the count. */
   count: number
   name: string
   /** The row's status-line class and icon size, so the line matches its siblings. */
