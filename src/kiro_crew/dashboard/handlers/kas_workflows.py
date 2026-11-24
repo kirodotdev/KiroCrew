@@ -139,7 +139,10 @@ async def _send_reconnect(state: Any, router: Any, slot_key: str) -> bool:
 
     A chat restored at gateway start has not read its transcript window yet, and
     queuing a turn reads it; the window is loaded off the loop first
-    (``load_window_off_loop``), as every reader of a live chat does.
+    (``load_window_off_loop``), as every reader of a live chat does. A caller
+    that decides on the chat's state first (busy, the gateway stopping) loads
+    the window before that check, so this load returns without suspending and
+    nothing runs between the check and the queued turn.
     """
     from kiro_crew.dashboard.chat import _run_chat
     from kiro_crew.dashboard.state import load_window_off_loop
@@ -198,7 +201,13 @@ async def recover_runs_on_boot(
         return state is not None and state.get_slot(slot_key) is not None
 
     async def reconnect(slot_key: str) -> bool:
+        from kiro_crew.dashboard.state import load_window_off_loop
+
         slot = state.get_slot(slot_key) if state is not None else None
+        if slot is None:
+            return False
+        await load_window_off_loop(slot)  # before the busy check (_send_reconnect)
+        slot = state.get_slot(slot_key)
         if slot is None:
             return False
         if getattr(slot, "running", False):

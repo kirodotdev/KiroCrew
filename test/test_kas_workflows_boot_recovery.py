@@ -273,3 +273,36 @@ async def test_a_busy_chat_is_left_to_its_own_turn(monkeypatch):
         state, sleep=sleep, load_config=lambda: _config("kas", True)
     )
     assert result == [("w1", "chat-1", "False")]
+
+
+async def test_a_turn_started_while_a_cold_chat_reads_its_window_is_left_to_itself(monkeypatch):
+    from kiro_crew.dashboard.handlers import kas_workflows as handlers
+
+    # Given: a chat restored at gateway start, in which the person starts a turn
+    # while the boot pass reads its transcript window
+    class _Router:
+        async def recover_on_boot(self, chat_exists, reconnect, *, folders):
+            return [("w1", "chat-1", str(await reconnect("chat-1")))]
+
+    async def sleep(_secs: float) -> None:
+        return None
+
+    slot = SimpleNamespace(key="chat-1", project="/work/app", running=False, window_pending=True)
+
+    def read(_slot):
+        slot.running = True
+        return ()
+
+    slot._lazy_window = SimpleNamespace(read=read)
+    slot.load_window = lambda *_p: setattr(slot, "window_pending", False)
+    slot.enqueue_or_run_prompt = lambda *_a: pytest.fail("a busy chat gets no extra turn")
+    state = SimpleNamespace(get_slot=lambda _k: slot, push_slots_update=lambda: None)
+    monkeypatch.setattr(router_mod, "get_router", lambda: _Router())
+
+    # When: the boot pass reaches the chat
+    result = await handlers.recover_runs_on_boot(
+        state, sleep=sleep, load_config=lambda: _config("kas", True)
+    )
+
+    # Then: the window was loaded, the busy check saw the turn and sent nothing
+    assert result == [("w1", "chat-1", "False")] and slot.window_pending is False

@@ -494,6 +494,31 @@ async def test_a_cold_chat_reads_its_window_off_the_loop_before_its_reconnect_tu
 
 
 @pytest.mark.asyncio
+async def test_a_turn_started_while_a_cold_chat_reads_its_window_gets_no_reconnect_behind_it(
+    monkeypatch,
+):
+    # Given: a cold chat whose run's process crashed, and a person who starts a
+    # turn in it while its window is read
+    monkeypatch.setattr(router_mod, "_ROUTER", _undriven_router())
+    monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)
+    chat = _ColdChat()
+    read = chat._lazy_window.read
+
+    def read_while_a_turn_starts(slot):
+        chat.running = True
+        return read(slot)
+
+    chat._lazy_window.read = read_while_a_turn_starts
+
+    # When: the crash pass reaches the chat
+    sent = await triggers.reconnect_after_process_exit(_gateway(chat), CHAT_1)
+
+    # Then: the busy check saw the turn, and no reconnect turn is queued behind it
+    assert sent == [] and chat.sent == []
+    assert chat.events == ["read off the loop", "loaded"]
+
+
+@pytest.mark.asyncio
 async def test_a_stopping_gateway_sends_nothing(monkeypatch):
     monkeypatch.setattr(router_mod, "_ROUTER", _undriven_router())
     monkeypatch.setattr(kas_chat, "chat_workflows_enabled", lambda: True)

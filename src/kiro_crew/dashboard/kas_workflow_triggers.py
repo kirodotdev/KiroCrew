@@ -203,6 +203,7 @@ async def reconnect_after_process_exit(state: Any, chats: Collection[str]) -> li
     if not await asyncio.to_thread(kas_chat.chat_workflows_enabled):
         return []
     from kiro_crew.dashboard.handlers.kas_workflows import _send_reconnect
+    from kiro_crew.dashboard.state import load_window_off_loop
 
     async def one(slot_key: str) -> bool:
         slot = state.get_slot(slot_key)
@@ -219,6 +220,9 @@ async def reconnect_after_process_exit(state: Any, chats: Collection[str]) -> li
                     raise  # this pass was cancelled, not the chat's turn
             except Exception:  # noqa: BLE001 -- a timeout or a failed turn reports itself
                 logger.debug("chat %s turn did not settle before its reconnect", slot_key)
+            slot = state.get_slot(slot_key)
+        if slot is not None:
+            await load_window_off_loop(slot)  # before the checks below (_send_reconnect)
             slot = state.get_slot(slot_key)
         if slot is None or getattr(slot, "running", False) or _gateway_stopping(state):
             return False

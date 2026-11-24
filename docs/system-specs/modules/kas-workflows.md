@@ -516,6 +516,9 @@ chat's turns to it.
   reconnect turn (this route, the crash pass, boot recovery) goes through
   `_send_reconnect`, which loads a chat's transcript window off the loop first
   (`load_window_off_loop`), since a chat restored at gateway start has not read it.
+  The crash pass and boot recovery load it before they check whether the chat is
+  busy or the gateway is stopping, so a turn the person starts during the read is
+  seen and gets no reconnect turn queued behind it.
 - When a Kiro Agent process crashes (`runtime_death.subscribe`, a death whose
   `expected` is False), the dashboard waits `EXIT_RECONNECT_WAIT_SECS` (45 s: KAS's
   30 s claim on the dead process's runs plus 15 s) and sends a reconnect turn to
