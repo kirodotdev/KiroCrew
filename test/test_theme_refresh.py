@@ -1,0 +1,673 @@
+"""Refresh an installed theme pack from the source its install recorded.
+
+Covers the source record (``dashboard/theme_sources.py``: where it lives, what
+it holds, who writes and removes it), the list's ``refreshable`` /
+``install_source`` fields, and ``POST /api/themes/{slug}/refresh``: the happy
+paths for a local folder and a GitHub repo (stubbed and against a real local
+git repository), the refusals, and that a refusal leaves the installed pack and
+its record exactly as they were. ``KIROCREW_HOME`` points at ``tmp_path``.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import stat
+import subprocess
+import sys
+from collections.abc import Iterator
+from pathlib import Path
+from typing import Any
+
+import pytest
+from aiohttp import web
+from aiohttp.test_utils import TestClient, TestServer
+from theme_install_helpers import _VALID_VARS, _write
+
+import kiro_crew.platform.governance_profiles as gov_mod
+from kiro_crew.dashboard import theme_sources
+from kiro_crew.dashboard.handlers import themes as th
+from kiro_crew.dashboard.server import _MIXED_INTERNAL_API_PATHS, _STRICT_INTERNAL_API_PATHS
+from kiro_crew.dashboard.token_auth import internal_path_matches
+
+_SHA_A = "a" * 40
+_SHA_B = "b" * 40
+
+
+def _pack(root: Path, *, slug: str = "lcars", name: str = "LCARS", accent: str = "#3366ff") -> Path:
+    """A valid Level-0 pack at ``root`` whose dark accent is ``accent``."""
+    root.mkdir(parents=True, exist_ok=True)
+    _write(
+        root / "theme.json",
+        {"slug": slug, "name": name, "emoji": "🖖", "level": 0, "formatVersion": 1},
+    )
+    variables = json.loads(json.dumps(_VALID_VARS))
+    variables["dark"]["--accent"] = accent
+    _write(root / "variables.json", variables)
+    return root
+
+
+def _accent(themes_dir: Path, slug: str = "lcars") -> str:
+    data = json.loads((themes_dir / slug / "variables.json").read_text("utf-8"))
+    return str(data["dark"]["--accent"])
+
+
+def _record_file(themes_dir: Path, slug: str = "lcars") -> Path:
+    return themes_dir / ".sources" / f"{slug}.json"
+
+
+def _record(themes_dir: Path, slug: str = "lcars") -> dict[str, Any]:
+    return json.loads(_record_file(themes_dir, slug).read_text("utf-8"))
+
+
+@pytest.fixture
+def themes_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+    home = tmp_path / "crew-home"
+    home.mkdir()
+    monkeypatch.setenv("KIROCREW_HOME", str(home))
+    d = home / "themes"
+    d.mkdir()
+    assert os.path.realpath(str(th._themes_dir())) == os.path.realpath(str(d))
+    return d
+
+
+class _Allowed:
+    permitted = True
+    rule = "capabilities.theme_install"
+    layer = "standalone"
+    reason = ""
+
+
+@pytest.fixture
+def allow_install(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(gov_mod, "governance_permits", lambda *a, **k: _Allowed())
+
+
+@pytest.fixture
+def github_stub(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> dict[str, Any]:
+    """``_clone_github`` copies ``state["repo"]``; the commit resolver answers ``state["commit"]``."""
+    state: dict[str, Any] = {"repo": tmp_path / "upstream", "commit": _SHA_A, "fail": None}
+
+    def _clone(url: str, dest: Path) -> str | None:
+        state.setdefault("urls", []).append(url)
+        if state["fail"]:
+            return str(state["fail"])
+        shutil.copytree(state["repo"], dest)
+        return None
+
+    monkeypatch.setattr(th, "_clone_github", _clone)
+    monkeypatch.setattr(th, "_resolve_clone_commit", lambda clone: state["commit"])
+    return state
+
+
+async def _call(
+    method: str, path: str, *, body: Any = None, raw: bytes | None = None
+) -> tuple[int, dict]:
+    app = web.Application()
+    app.router.add_get("/api/themes", th.api_themes)
+    app.router.add_post("/api/themes/install", th.api_themes_install)
+    app.router.add_get("/api/themes/{slug}", th.api_theme_detail)
+    app.router.add_delete("/api/themes/{slug}", th.api_theme_detail)
+    app.router.add_post("/api/themes/{slug}/refresh", th.api_themes_refresh)
+    async with TestClient(TestServer(app, host="127.0.0.1", port=0)) as client:
+        kwargs: dict[str, Any] = {}
+        if raw is not None:
+            kwargs["data"] = raw
+            kwargs["headers"] = {"Content-Type": "application/json"}
+        elif body is not None:
+            kwargs["json"] = body
+        resp = await client.request(method, path, **kwargs)
+        return resp.status, await resp.json()
+
+
+async def _install(source: dict[str, str]) -> dict:
+    status, body = await _call("POST", "/api/themes/install", body={"source": source})
+    assert status == 200, body
+    return body
+
+
+async def _refresh(slug: str = "lcars", **kw: Any) -> tuple[int, dict]:
+    return await _call("POST", f"/api/themes/{slug}/refresh", **kw)
+
+
+def _installed_row(rows: list[dict], slug: str = "lcars") -> dict:
+    (row,) = [r for r in rows if r["slug"] == slug]
+    return row
+
+
+# ── The record ─────────────────────────────────────────────────────────────
+
+
+class TestSourceRecord:
+    @pytest.mark.asyncio
+    async def test_local_install_records_the_resolved_folder(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        src = _pack(tmp_path / "pack")
+        body = await _install({"type": "local", "path": str(src)})
+
+        assert "source_recorded" not in body
+        assert set(body["theme"]) == {"slug", "name", "emoji", "level", "source"}
+        rec = _record(themes_dir)
+        assert rec["schema"] == 1 and rec["slug"] == "lcars" and rec["type"] == "local"
+        assert os.path.samefile(rec["path"], src)
+        assert "url" not in rec and rec["ref"] is None and rec["commit"] is None
+        assert len(rec["content_sha256"]) == 64 and rec["installed_at"].endswith("+00:00")
+        # Beside the pack, never inside it: the pack still validates and serves.
+        assert not any(p.name.startswith(".") for p in (themes_dir / "lcars").iterdir())
+        status, detail = await _call("GET", "/api/themes/lcars")
+        assert status == 200 and detail["slug"] == "lcars"
+
+    @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+    @pytest.mark.asyncio
+    async def test_record_and_its_directory_are_owner_only(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        await _install({"type": "local", "path": str(_pack(tmp_path / "pack"))})
+        assert stat.S_IMODE(os.stat(themes_dir / ".sources").st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(_record_file(themes_dir)).st_mode) == 0o600
+
+    @pytest.mark.asyncio
+    async def test_github_install_records_url_and_commit(
+        self, themes_dir: Path, allow_install: None, github_stub: dict[str, Any]
+    ) -> None:
+        _pack(github_stub["repo"])
+        await _install({"type": "github", "url": "https://github.com/o/r"})
+
+        rec = _record(themes_dir)
+        assert (rec["type"], rec["url"], rec["commit"]) == (
+            "github",
+            "https://github.com/o/r",
+            _SHA_A,
+        )
+        assert "path" not in rec
+
+    @pytest.mark.asyncio
+    async def test_unresolvable_commit_records_null_and_still_installs(
+        self, themes_dir: Path, allow_install: None, github_stub: dict[str, Any]
+    ) -> None:
+        _pack(github_stub["repo"])
+        github_stub["commit"] = None
+        await _install({"type": "github", "url": "https://github.com/o/r"})
+        assert _record(themes_dir)["commit"] is None
+
+    def test_zip_install_records_no_locator(self, themes_dir: Path, tmp_path: Path) -> None:
+        import io
+        import zipfile
+
+        buf = io.BytesIO()
+        pack = _pack(tmp_path / "zipsrc")
+        with zipfile.ZipFile(buf, "w") as zf:
+            for f in pack.iterdir():
+                zf.write(f, f.name)
+        theme, err, _status, _code = th._do_install_zip(buf.getvalue())
+
+        assert err is None and theme is not None
+        rec = _record(themes_dir)
+        assert rec["type"] == "zip"
+        assert "path" not in rec and "url" not in rec
+        # The unpacked temp folder appears nowhere in the record.
+        assert "theme-zip-" not in _record_file(themes_dir).read_text("utf-8")
+
+    @pytest.mark.asyncio
+    async def test_failed_record_write_still_installs_and_says_so(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr(theme_sources, "write_record", lambda slug, record: False)
+        body = await _install({"type": "local", "path": str(_pack(tmp_path / "pack"))})
+        assert body["source_recorded"] is False
+        assert (themes_dir / "lcars" / "theme.json").is_file()
+
+    def test_a_link_in_place_of_the_records_directory_is_not_written_through(
+        self, themes_dir: Path, tmp_path: Path
+    ) -> None:
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        try:
+            os.symlink(elsewhere, themes_dir / ".sources", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        assert theme_sources.write_record("lcars", {"schema": 1}) is False
+        assert list(elsewhere.iterdir()) == []
+
+    @pytest.mark.parametrize(
+        "content",
+        [
+            "not json",
+            json.dumps({"schema": 2, "slug": "lcars", "type": "local", "path": "/x"}),
+            json.dumps({"schema": 1, "slug": "other", "type": "local", "path": "/x"}),
+            json.dumps({"schema": 1, "slug": "lcars", "type": "ftp"}),
+            json.dumps({"schema": 1, "slug": "lcars", "type": "github"}),
+            json.dumps({"schema": 1, "slug": "lcars", "type": "local", "path": ""}),
+            json.dumps({"schema": 1, "slug": "lcars", "type": "zip", "commit": 7}),
+        ],
+    )
+    def test_malformed_record_reads_as_none(self, themes_dir: Path, content: str) -> None:
+        _record_file(themes_dir).parent.mkdir()
+        _record_file(themes_dir).write_text(content, encoding="utf-8")
+        assert theme_sources.read_record("lcars") is None
+
+    @pytest.mark.asyncio
+    async def test_delete_removes_the_record(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        await _install({"type": "local", "path": str(_pack(tmp_path / "pack"))})
+        status, _ = await _call("DELETE", "/api/themes/lcars")
+        assert status == 200
+        assert not (themes_dir / "lcars").exists()
+        assert not _record_file(themes_dir).exists()
+
+
+# ── The list ───────────────────────────────────────────────────────────────
+
+
+class TestListedSource:
+    @pytest.mark.asyncio
+    async def test_rows_say_whether_and_from_where_a_pack_refreshes(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        src = _pack(tmp_path / "pack")
+        await _install({"type": "local", "path": str(src)})
+        # Installed before sources were recorded: a pack dir with no record.
+        shutil.copytree(_pack(tmp_path / "legacy", slug="old", name="Old"), themes_dir / "old")
+        _pack(tmp_path / "zipped", slug="zipped", name="Zipped")
+        th._do_install("local", {"path": str(tmp_path / "zipped")}, record_type="zip")
+
+        status, body = await _call("GET", "/api/themes")
+        assert status == 200
+        rows = body["themes"]
+        local = _installed_row(rows)
+        assert local["refreshable"] is True and local["source"] == "installed"
+        assert local["install_source"]["type"] == "local"
+        assert os.path.samefile(local["install_source"]["path"], src)
+        assert _installed_row(rows, "old")["refreshable"] is False
+        assert _installed_row(rows, "old")["install_source"] is None
+        assert _installed_row(rows, "zipped")["refreshable"] is False
+        assert _installed_row(rows, "zipped")["install_source"] == {"type": "zip"}
+        assert not any(r["slug"].startswith(".") for r in rows)
+
+
+# ── Refresh: happy paths ───────────────────────────────────────────────────
+
+
+class TestRefresh:
+    @pytest.mark.asyncio
+    async def test_local_refresh_picks_up_an_edit_then_reports_up_to_date(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        src = _pack(tmp_path / "pack", accent="#111111")
+        await _install({"type": "local", "path": str(src)})
+        _pack(src, accent="#222222")
+
+        status, body = await _refresh()
+        assert status == 200, body
+        assert _accent(themes_dir) == "#222222"
+        assert body["refresh"]["changed"] is True and body["refresh"]["type"] == "local"
+        assert os.path.samefile(body["refresh"]["path"], src)
+
+        status, body = await _refresh()
+        assert status == 200 and body["refresh"]["changed"] is False
+
+    @pytest.mark.asyncio
+    async def test_github_refresh_moves_the_recorded_commit(
+        self, themes_dir: Path, allow_install: None, github_stub: dict[str, Any]
+    ) -> None:
+        _pack(github_stub["repo"], accent="#111111")
+        await _install({"type": "github", "url": "https://github.com/o/r"})
+        _pack(github_stub["repo"], accent="#222222")
+        github_stub["commit"] = _SHA_B
+
+        status, body = await _refresh()
+        assert status == 200, body
+        assert body["refresh"] == {
+            "type": "github",
+            "url": "https://github.com/o/r",
+            "previous_commit": _SHA_A,
+            "commit": _SHA_B,
+            "changed": True,
+        }
+        assert _accent(themes_dir) == "#222222"
+        assert _record(themes_dir)["commit"] == _SHA_B
+        # The clone used the recorded URL, never anything from the request.
+        assert github_stub["urls"] == ["https://github.com/o/r"] * 2
+
+    @pytest.mark.asyncio
+    async def test_same_commit_is_up_to_date(
+        self, themes_dir: Path, allow_install: None, github_stub: dict[str, Any]
+    ) -> None:
+        _pack(github_stub["repo"])
+        await _install({"type": "github", "url": "https://github.com/o/r"})
+        status, body = await _refresh()
+        assert status == 200 and body["refresh"]["changed"] is False
+
+    @pytest.mark.asyncio
+    async def test_empty_object_body_is_accepted(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        await _install({"type": "local", "path": str(_pack(tmp_path / "pack"))})
+        status, _ = await _refresh(body={})
+        assert status == 200
+
+
+# ── Refresh against a real git repository ─────────────────────────────────
+
+
+def _git(*args: str, cwd: Path) -> str:
+    env = {
+        **os.environ,
+        "GIT_CONFIG_GLOBAL": os.devnull,
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_AUTHOR_NAME": "t",
+        "GIT_AUTHOR_EMAIL": "t@example.invalid",
+        "GIT_COMMITTER_NAME": "t",
+        "GIT_COMMITTER_EMAIL": "t@example.invalid",
+    }
+    out = subprocess.run(
+        ["git", *args],
+        cwd=cwd,
+        env=env,
+        check=True,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+    )
+    return out.stdout.strip()
+
+
+@pytest.fixture
+def bare_repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[dict[str, Any]]:
+    """A local bare repository the clone is pointed at, and a work tree to commit to.
+
+    ``_clone_github`` only accepts https github.com URLs, so the spawn argv is
+    rewritten to the bare repository's ``file://`` URL; everything else (the
+    real ``git clone --depth 1``, the real ``rev-parse HEAD``) runs unchanged.
+    """
+    if shutil.which("git") is None:
+        pytest.skip("git is not installed")
+    bare = tmp_path / "upstream.git"
+    work = tmp_path / "work"
+    bare.mkdir()
+    _git("init", "--bare", "--quiet", str(bare), cwd=tmp_path)
+    _git("init", "--quiet", str(work), cwd=tmp_path)
+    url = bare.as_uri()
+
+    def _spawn(argv: list[str], *a: object, **k: object) -> tuple[list[str], dict[str, str], None]:
+        rewritten = [url if arg.startswith("https://github.com/") else arg for arg in argv]
+        env = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
+        return rewritten, env, None
+
+    monkeypatch.setattr(th, "sandboxed_spawn_argv", _spawn)
+
+    def _commit(accent: str) -> str:
+        _pack(work, accent=accent)
+        _git("add", "-A", cwd=work)
+        _git("commit", "--quiet", "-m", accent, cwd=work)
+        _git("push", "--quiet", "--force", str(bare), "HEAD:refs/heads/main", cwd=work)
+        _git("symbolic-ref", "HEAD", "refs/heads/main", cwd=bare)
+        return _git("rev-parse", "HEAD", cwd=work)
+
+    yield {"commit": _commit}
+
+
+class TestRefreshRealGit:
+    @pytest.mark.asyncio
+    async def test_a_new_upstream_commit_is_fetched_and_recorded(
+        self, themes_dir: Path, allow_install: None, bare_repo: dict[str, Any]
+    ) -> None:
+        commit_a = bare_repo["commit"]("#111111")
+        await _install({"type": "github", "url": "https://github.com/o/r"})
+        assert _record(themes_dir)["commit"] == commit_a
+
+        commit_b = bare_repo["commit"]("#222222")
+        status, body = await _refresh()
+
+        assert status == 200, body
+        assert body["refresh"]["previous_commit"] == commit_a
+        assert body["refresh"]["commit"] == commit_b != commit_a
+        assert body["refresh"]["changed"] is True
+        assert _accent(themes_dir) == "#222222"
+        assert _record(themes_dir)["commit"] == commit_b
+
+
+# ── Refresh: refusals leave the pack and its record as they were ──────────
+
+
+class TestRefreshRefusals:
+    @pytest.mark.asyncio
+    async def test_unknown_slug_is_404(self, themes_dir: Path, allow_install: None) -> None:
+        status, body = await _refresh("nope")
+        assert status == 404 and body["code"] == "theme_not_found"
+
+    @pytest.mark.asyncio
+    async def test_invalid_slug_is_400(self, themes_dir: Path, allow_install: None) -> None:
+        status, body = await _refresh("Bad_Slug")
+        assert status == 400 and body["code"] == "invalid_theme_slug"
+
+    @pytest.mark.asyncio
+    async def test_pack_without_a_record_is_409(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        shutil.copytree(_pack(tmp_path / "pack"), themes_dir / "lcars")
+        status, body = await _refresh()
+        assert status == 409 and body["code"] == "theme_source_not_recorded"
+
+    @pytest.mark.asyncio
+    async def test_zip_install_is_409(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        th._do_install("local", {"path": str(_pack(tmp_path / "pack"))}, record_type="zip")
+        status, body = await _refresh()
+        assert status == 409 and body["code"] == "theme_source_not_refreshable"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "body",
+        [
+            {"source": {"type": "github", "url": "https://github.com/evil/r"}},
+            {"source": {"type": "local", "path": "/"}},
+            {"anything": 1},
+            ["not", "an", "object"],
+        ],
+    )
+    async def test_a_body_is_refused_before_anything_is_fetched(
+        self, themes_dir: Path, allow_install: None, github_stub: dict[str, Any], body: Any
+    ) -> None:
+        _pack(github_stub["repo"])
+        await _install({"type": "github", "url": "https://github.com/o/r"})
+        before = _record(themes_dir)
+        status, out = await _refresh(body=body)
+        assert status == 400 and out["code"] == "theme_refresh_body_not_accepted"
+        assert github_stub["urls"] == ["https://github.com/o/r"]
+        assert _record(themes_dir) == before
+
+    @pytest.mark.asyncio
+    async def test_malformed_json_body_is_400(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        await _install({"type": "local", "path": str(_pack(tmp_path / "pack"))})
+        status, out = await _refresh(raw=b"{nope")
+        assert status == 400 and out["code"] == "invalid_json"
+
+    @pytest.mark.asyncio
+    async def test_failed_clone_leaves_the_old_pack_and_record(
+        self, themes_dir: Path, allow_install: None, github_stub: dict[str, Any]
+    ) -> None:
+        _pack(github_stub["repo"], accent="#111111")
+        await _install({"type": "github", "url": "https://github.com/o/r"})
+        before = _record(themes_dir)
+        github_stub["fail"] = "git clone failed: repository not found"
+
+        status, body = await _refresh()
+        assert status == 400 and "repository not found" in body["error"]
+        assert body["code"] == "theme_refresh_failed"
+        assert _accent(themes_dir) == "#111111"
+        assert _record(themes_dir) == before
+
+    @pytest.mark.asyncio
+    async def test_an_upstream_that_is_no_longer_a_valid_pack_changes_nothing(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        src = _pack(tmp_path / "pack", accent="#111111")
+        await _install({"type": "local", "path": str(src)})
+        before = _record(themes_dir)
+        (src / "variables.json").write_text("{}", encoding="utf-8")
+
+        status, _ = await _refresh()
+        assert status == 400
+        assert _accent(themes_dir) == "#111111"
+        assert _record(themes_dir) == before
+        assert not list(themes_dir.glob(".install-staging-*"))
+
+    @pytest.mark.asyncio
+    async def test_an_upstream_rename_is_refused_not_forked(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        src = _pack(tmp_path / "pack", accent="#111111")
+        await _install({"type": "local", "path": str(src)})
+        before = _record(themes_dir)
+        _pack(src, slug="renamed", name="Renamed", accent="#222222")
+
+        status, body = await _refresh()
+        assert status == 409 and body["code"] == "theme_refresh_slug_changed"
+        assert not (themes_dir / "renamed").exists()
+        assert _accent(themes_dir) == "#111111"
+        assert _record(themes_dir) == before
+        assert not list(themes_dir.glob(".install-staging-*"))
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("tampered", "expected"),
+        [
+            ({"type": "github", "url": "http://github.com/o/r"}, "only https"),
+            ({"type": "github", "url": "https://evil.example.com/o/r"}, "only https"),
+            ({"type": "github", "url": "https://user:pw@github.com/o/r"}, "credentials"),
+            ({"type": "local", "path": "~/.ssh"}, "not an allowed location"),
+        ],
+    )
+    async def test_a_tampered_record_meets_the_install_checks(
+        self,
+        themes_dir: Path,
+        allow_install: None,
+        tmp_path: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        tampered: dict[str, str],
+        expected: str,
+    ) -> None:
+        monkeypatch.setenv("HOME", str(tmp_path / "home"))
+        (tmp_path / "home" / ".ssh").mkdir(parents=True)
+        await _install({"type": "local", "path": str(_pack(tmp_path / "pack", accent="#111111"))})
+        rec = _record(themes_dir)
+        rec.pop("path")
+        rec.update(tampered)
+        _record_file(themes_dir).write_text(json.dumps(rec), encoding="utf-8")
+
+        status, body = await _refresh()
+        assert status == 400
+        assert expected in body["error"]
+        assert _accent(themes_dir) == "#111111"
+
+    def test_refresh_racing_a_delete_does_not_resurrect_the_pack(
+        self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        src = _pack(tmp_path / "pack")
+        assert th._do_install("local", {"path": str(src)})[2] == 200
+        previous = theme_sources.read_record("lcars")
+        assert previous is not None
+        real_copy = th._copy_installed_theme
+
+        def _copy_then_delete(s: Path, d: Path) -> None:
+            # A DELETE lands while the refresh is staging.
+            real_copy(s, d)
+            shutil.rmtree(themes_dir / "lcars")
+            theme_sources.remove_record("lcars")
+
+        monkeypatch.setattr(th, "_copy_installed_theme", _copy_then_delete)
+        theme, err, status = th._do_install(
+            "local", {"path": previous["path"]}, expected_slug="lcars", expected_record=previous
+        )
+        assert (theme, err, status) == (None, th._THEME_REFRESH_CONFLICT, 409)
+        assert not (themes_dir / "lcars").exists()
+        assert not _record_file(themes_dir).exists()
+        assert not list(themes_dir.glob(".install-staging-*"))
+
+    def test_a_reinstall_from_elsewhere_during_refresh_is_not_overwritten(
+        self, themes_dir: Path, tmp_path: Path
+    ) -> None:
+        src = _pack(tmp_path / "pack")
+        assert th._do_install("local", {"path": str(src)})[2] == 200
+        previous = theme_sources.read_record("lcars")
+        assert previous is not None
+        other = _pack(tmp_path / "other", accent="#999999")
+        assert th._do_install("local", {"path": str(other)})[2] == 200
+
+        theme, err, status = th._do_install(
+            "local", {"path": previous["path"]}, expected_slug="lcars", expected_record=previous
+        )
+        assert (err, status) == (th._THEME_REFRESH_CONFLICT, 409)
+        assert _accent(themes_dir) == "#999999"
+
+
+# ── Admission and access ───────────────────────────────────────────────────
+
+
+class TestRefreshAdmission:
+    @pytest.mark.asyncio
+    async def test_policy_denial_is_403_and_audited_as_a_refresh(
+        self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        import kiro_crew.sel as sel_mod
+
+        class _Denied:
+            permitted = False
+            rule = "capabilities.theme_install"
+            layer = "policy"
+            reason = "theme installs are disabled here"
+
+        calls: list[dict] = []
+
+        class _Recorder:
+            def log_governance_decision(self, **kw: object) -> None:
+                calls.append(kw)
+
+        monkeypatch.setattr(sel_mod, "sel", lambda: _Recorder())
+        monkeypatch.setattr(gov_mod, "governance_permits", lambda *a, **k: _Denied())
+
+        status, body = await _refresh()
+        assert status == 403 and body["error"] == "theme installs are disabled here"
+        assert [(c["tool_name"], c["scope"], c["outcome"]) for c in calls] == [
+            ("api_themes_refresh", "capabilities.theme_install", "denied")
+        ]
+
+    @pytest.mark.asyncio
+    async def test_governance_failure_fails_closed(
+        self, themes_dir: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def _boom(*a: object, **k: object) -> object:
+            raise RuntimeError("governance backend down")
+
+        audits: list[tuple[str, str]] = []
+        monkeypatch.setattr(gov_mod, "governance_permits", _boom)
+        monkeypatch.setattr(
+            th,
+            "_audit_theme_install_governance",
+            lambda outcome, decision, reason="", tool_name="": audits.append((outcome, tool_name)),
+        )
+        status, _ = await _refresh()
+        assert status == 403
+        assert audits == [("denied", "api_themes_refresh")]
+
+    def test_the_route_is_not_reachable_with_the_internal_secret(self) -> None:
+        path = "/api/themes/lcars/refresh"
+        assert not internal_path_matches(path, _STRICT_INTERNAL_API_PATHS)
+        assert not internal_path_matches(path, _MIXED_INTERNAL_API_PATHS)
+
+    def test_the_route_is_registered(self) -> None:
+        from kiro_crew.dashboard.routes import themes as theme_routes
+
+        app = web.Application()
+        theme_routes.register(app)
+        routes = {
+            (r.method, r.resource.canonical) for r in app.router.routes() if r.resource is not None
+        }
+        assert ("POST", "/api/themes/{slug}/refresh") in routes

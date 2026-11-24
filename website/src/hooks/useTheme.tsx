@@ -30,6 +30,7 @@ import { useThemeSchedule } from './useThemeSchedule'
 import { useThemeModeOverride } from './themeModeOverride'
 import { HIGH_CONTRAST_THEME, contrastActive } from '../utils/contrastPreference'
 import { useContrastPreference } from './useContrastPreference'
+import { themeEntryFromRow, type ThemeListRow } from './themeCatalogRow'
 import {
   adoptServerLiquidGlass,
   readLiquidGlass,
@@ -81,6 +82,12 @@ export interface ThemeEntry {
    * treats it as copy.
    */
   translated?: boolean
+  /** An installed pack whose install recorded a GitHub repo or folder it can be fetched from again. */
+  refreshable?: boolean
+  /** That repo URL or folder path, shown on the Refresh button. */
+  sourceLabel?: string
+  /** False for an installed pack that predates source records (no Refresh until it is reinstalled). */
+  sourceRecorded?: boolean
 }
 
 export interface ThemeFontFace {
@@ -883,7 +890,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
         })
         .catch(() => null)
     : Promise.resolve(null)
-  let res: { themes?: Array<{ slug: string; name: string; emoji: string; source?: string; official?: boolean }> }
+  let res: { themes?: ThemeListRow[] }
   try {
     res = await api.themes()
   } catch (e) {
@@ -899,13 +906,7 @@ async function fetchCatalog(hooks: CatalogFetchHooks, replayed = false): Promise
   }
   if (hooks.superseded()) throw supersededError()
   const entries = res.themes || []
-  const themes: ThemeEntry[] = entries.map((t) => ({
-    value: `custom-${t.slug}`,
-    label: `${t.emoji} ${t.name}`,
-    custom: true,
-    installed: t.source === 'installed',
-    official: t.official === true,
-  }))
+  const themes: ThemeEntry[] = entries.map(themeEntryFromRow)
   const catalogSlugs = new Set<string>(entries.map((t) => t.slug))
   const early = await earlyDetail
   if (hooks.superseded()) throw supersededError()

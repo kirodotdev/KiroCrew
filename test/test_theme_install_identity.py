@@ -131,8 +131,11 @@ class TestLegacyCustomPackContinuity:
 
         assert (status, err) == (200, None)
         assert theme is not None and theme["slug"] == "custom"
-        # No hashed twin: the legacy directory is the only record.
-        assert sorted(p.name for p in themes.iterdir() if p.is_dir()) == ["custom"]
+        # No hashed twin: the legacy directory is the only pack (`.sources/`
+        # holds source records, not packs, and is never listed).
+        assert sorted(
+            p.name for p in themes.iterdir() if p.is_dir() and not p.name.startswith(".")
+        ) == ["custom"]
 
     def test_a_different_pack_at_the_legacy_slug_is_not_adopted(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -147,7 +150,7 @@ class TestLegacyCustomPackContinuity:
         assert theme is not None and theme["slug"] == _slugify_theme_name(_LEGACY_A)
         # The unrelated pack is untouched, not overwritten.
         assert json.loads((legacy / "theme.json").read_text("utf-8"))["name"] == _LEGACY_B
-        assert len([p for p in themes.iterdir() if p.is_dir()]) == 2
+        assert len([p for p in themes.iterdir() if p.is_dir() and not p.name.startswith(".")]) == 2
 
     def test_no_legacy_directory_derives_the_hashed_slug(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
