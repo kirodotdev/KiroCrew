@@ -762,10 +762,11 @@ step's reply).
 
 Every view reads the client's hooks, so it is redrawn on the socket frames and
 never on a timer; the only timer is the one-second clock of a live run's elapsed
-time (`useNow`). The run view's header, the inline card and the dock show a run's
-steps as `runStepTally` counts them and its start and elapsed time from
-`runStartedAt`, so a finished run, which carries no counts, and a resumed one read
-the same on each.
+time (`useNow`). The run view's header and the inline card show a run's steps as
+`runStepTally` counts them; the dock, which lists only live runs, shows each row's
+`liveStepProgress` and, on its combined card, the sum of `effectiveSteps`. All three
+take a run's start and elapsed time from `runStartedAt`, so a finished run, which
+carries no counts, and a resumed one read the same on each.
 
 ## Plan handoffs on every approval path
 
