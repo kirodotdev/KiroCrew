@@ -76,6 +76,29 @@ async def test_a_held_question_makes_its_run_need_the_persons_answer_until_answe
 
 
 @pytest.mark.asyncio
+async def test_a_held_question_ends_with_its_stopped_run():
+    from kiro_crew.kas_workflows import wire
+    from kiro_crew.testing.wait import async_wait_until
+
+    # Given: a step's question the router holds for a person
+    router = make_router(audit=lambda **_k: None)
+    rt = await _held(router)
+    key = router.questions()[0]["key"]
+
+    # When: the run is stopped and Kiro Agent reports it ended
+    router.sink_for(rt).on_notification(
+        wire.NOTIFY_RUN_COMPLETE, {"workflowId": "w1", "status": "aborted"}
+    )
+
+    # Then: the question goes at once and is answered as no person could answer, once
+    assert router.questions() == []
+    with pytest.raises(KasWorkflowError, match="no longer waiting"):
+        await router.answer_question(key, {"tc-9": ["MySQL"]})
+    await async_wait_until(lambda: rt.responses)
+    assert rt.responses == [(11, _NO_PERSON)]
+
+
+@pytest.mark.asyncio
 async def test_answering_it_sends_kas_answer_text():
     router = make_router(audit=lambda **_k: None)
     rt = await _held(router)

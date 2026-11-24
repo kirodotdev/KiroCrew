@@ -233,6 +233,13 @@ step stopped before its `session/cancel` is queued: every open claim of that ste
 answered `cancelled` (one security log row each) and no allow is written for it
 later, including a request read after the Stop.
 
+An ask Kiro Agent ends itself is withdrawn the same way, at the frame that ends it:
+every ask of a run, held or still being admitted, at its terminal `run_complete`
+(the run stopped, a step failed, the last step marked done or failed), and a held
+approval when a `tool_call_update` reports its call `completed` or `failed`, which
+Kiro Agent sends when it pauses or stops the step's turn. Its card leaves every
+surface at once; its `cancelled` answer follows with its security log row.
+
 What the screen reaches: KAS already evaluates every step call against the policy
 of the chat that launched the run as well as the step's own, which carries the
 `permissions` block Kiro Crew projects into the chat's agent. The router's screen is

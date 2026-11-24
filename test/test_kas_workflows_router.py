@@ -656,6 +656,109 @@ async def test_a_held_step_approval_makes_its_run_need_a_person_until_answered(t
     assert router.rows()[0]["controls"]["needsAttention"] is False
 
 
+CANCELLED = {"outcome": {"outcome": "cancelled"}}
+
+
+def _perm_for_call(call_id: str) -> dict:
+    perm = _perm("npm test")
+    perm["toolCall"]["toolCallId"] = call_id
+    return perm
+
+
+@pytest.mark.parametrize(
+    "status", ["aborted", "failed", "completed"], ids=["stopped", "step-failed", "marked-done"]
+)
+@pytest.mark.asyncio
+async def test_a_held_step_approval_ends_with_its_run(tmp_path, status):
+    # Given: a running run whose step's permission request the router holds
+    router, chat_rt, sink, audited = await _moded_start(tmp_path, "normal")
+    sink.on_step_request(54, "step-1", PERM, _perm_for_call("call-1"))
+    await async_wait_until(lambda: router.approvals())
+    [approval] = router.approvals()
+
+    # When: Kiro Agent ends the run (Stop, a failed step, the last step marked done)
+    sink.on_notification(wire.NOTIFY_RUN_COMPLETE, {"workflowId": "w1", "status": status})
+
+    # Then: the approval leaves every surface at once and is answered cancelled once
+    assert router.approvals() == []
+    assert router.rows()[0]["controls"]["needsAttention"] is False
+    with pytest.raises(KasWorkflowError, match="no longer waiting"):
+        await router.answer(approval["key"], "yes")
+    await async_wait_until(lambda: chat_rt.responses)
+    assert chat_rt.responses == [(54, CANCELLED)]
+    assert [(e["outcome"], e["metadata"]["reason"]) for e in audited] == [
+        ("rejected_on_cancel", "run_ended")
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_paused_run_keeps_its_held_step_approval(tmp_path):
+    # Given: a running run whose step's permission request the router holds
+    router, chat_rt, sink, _ = await _moded_start(tmp_path, "normal")
+    sink.on_step_request(55, "step-1", PERM, _perm_for_call("call-1"))
+    await async_wait_until(lambda: router.approvals())
+
+    # When: the run parks paused rather than ending
+    sink.on_notification(wire.NOTIFY_RUN_COMPLETE, {"workflowId": "w1", "status": "paused"})
+
+    # Then: the approval still waits for the person
+    assert len(router.approvals()) == 1 and chat_rt.responses == []
+
+
+@pytest.mark.parametrize("status", ["failed", "completed"])
+@pytest.mark.asyncio
+async def test_a_held_step_approval_ends_when_kiro_agent_reports_its_call_ended(tmp_path, status):
+    # Given: two held permission requests of one step, for two calls
+    router, chat_rt, sink, audited = await _moded_start(tmp_path, "normal")
+    sink.on_step_request(56, "step-1", PERM, _perm_for_call("call-1"))
+    sink.on_step_request(57, "step-1", PERM, _perm_for_call("call-2"))
+    await async_wait_until(lambda: len(router.approvals()) == 2)
+
+    # When: Kiro Agent reports the first call ended (it pauses or stops the step's turn)
+    sink.on_watched_notification(
+        "session/update",
+        {
+            "sessionId": "step-1",
+            "update": {
+                "sessionUpdate": "tool_call_update",
+                "toolCallId": "call-1",
+                "status": status,
+            },
+        },
+    )
+
+    # Then: only that call's approval goes, answered cancelled once
+    assert [a["command"] for a in router.approvals()] == ["npm test"]
+    await async_wait_until(lambda: chat_rt.responses)
+    assert chat_rt.responses == [(56, CANCELLED)]
+    assert [e["metadata"]["reason"] for e in audited] == ["call_ended"]
+
+
+@pytest.mark.asyncio
+async def test_a_call_still_running_keeps_its_held_step_approval(tmp_path):
+    # Given: a held permission request for one call
+    router, chat_rt, sink, _ = await _moded_start(tmp_path, "normal")
+    sink.on_step_request(58, "step-1", PERM, _perm_for_call("call-1"))
+    await async_wait_until(lambda: router.approvals())
+
+    # When: Kiro Agent reports that call in progress, and another step's call failed
+    for session, status in (("step-1", "in_progress"), ("step-2", "failed")):
+        sink.on_watched_notification(
+            "session/update",
+            {
+                "sessionId": session,
+                "update": {
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "call-1",
+                    "status": status,
+                },
+            },
+        )
+
+    # Then: the approval still waits for the person
+    assert len(router.approvals()) == 1 and chat_rt.responses == []
+
+
 @pytest.mark.asyncio
 async def test_an_ordinary_step_request_is_not_a_plan(tmp_path):
     router, _ = _router()

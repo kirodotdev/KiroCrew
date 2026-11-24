@@ -380,6 +380,7 @@ class KasWorkflowRouter:
             # Running again (resume, retry, restart): its next end is a new one.
             self._marked_ends.pop(workflow_id, None)
         if workflow_id and method == wire.NOTIFY_RUN_COMPLETE:
+            _r_answers._end_run_asks(self, workflow_id, params)
             self._mark_outcome(workflow_id, params)
             self._schedule_observe(workflow_id, params)
         if (
@@ -803,6 +804,7 @@ class KasWorkflowRouter:
             raw_params=None if is_plan else policy.screen_snapshot(params),
             gate_event=_r_gate._retained_event(gate_event),
             gate_held=gate_held,
+            tool_call_id=wire.as_str(tool_call.get("toolCallId")),
             claim=claim,
         )
         self._pending[approval.key] = approval
@@ -1059,6 +1061,8 @@ class KasWorkflowRouter:
         """
         runtime, request_id = claim.runtime, claim.request_id
         session_id, method = claim.session_id, claim.method
+        if not claim.owed():
+            return  # its step was stopped or its run ended meanwhile: answered cancelled
         if len(self._pending) + len(self._questions) >= self._max_pending:
             await self._audit_question(claim, "decline", "too many asks waiting", owner)
             await self._send(claim, asks.dismiss_result_for(method))

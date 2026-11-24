@@ -45,7 +45,9 @@ import re
 import weakref
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Iterable, Mapping
+
+from kiro_crew.kas_workflows import wire
 
 if TYPE_CHECKING:
     from kiro_crew.kas_workflows.router import KasWorkflowRouter
@@ -326,13 +328,30 @@ async def _withdraw_session_asks(self: KasWorkflowRouter, session_id: str) -> No
     so a request already answered (an allow written before the Stop) is skipped.
     Each answer writes its security-log row first.
     """
+    owed = _unanswered(
+        c for c in self._claims.values() if c.session_id == session_id and c.withdrawn
+    )
+    results = _take_held(self, owed)
+    claims = list(owed.values())
+    await _send_cancels(self, claims, results, "step_stopped")
+    if claims:
+        self.revision += 1
+
+
+def _unanswered(claims: Iterable[AnswerClaim | None]) -> dict[int, AnswerClaim]:
+    """The claims of *claims* still owed an answer and not being cancelled, by identity."""
+    return {id(c): c for c in claims if c is not None and not (c.answered or c.cancelling)}
+
+
+def _take_held(self: KasWorkflowRouter, owed: dict[int, AnswerClaim]) -> dict[int, dict[str, Any]]:
+    """Drop the held cards of the *owed* claims; give each claim's ``cancelled`` answer.
+
+    Synchronous: every card goes at once (its bell note is marked read), the sweep
+    puts none back, and each claim is marked cancelling, so a late answer for it
+    logs nothing and only this ``cancelled`` answer is written for it.
+    """
     from kiro_crew.kas_workflows import asks
 
-    owed = {
-        id(c): c
-        for c in self._claims.values()
-        if c.session_id == session_id and c.withdrawn and not (c.answered or c.cancelling)
-    }
     results: dict[int, dict[str, Any]] = {
         key: asks.dismiss_result_for(claim.method) for key, claim in owed.items()
     }
@@ -347,14 +366,77 @@ async def _withdraw_session_asks(self: KasWorkflowRouter, session_id: str) -> No
         question = self._questions.pop(key)
         self._retire(key)
         results[id(question.claim)] = question.dismiss_result()
-    claims = list(owed.values())
-    for claim in claims:
-        claim.cancelling = True  # synchronous: a late answer for it now logs nothing
-    await _audit_cancels(self, claims, "step_stopped")
+    for claim in owed.values():
+        claim.cancelling = True
+    return results
+
+
+async def _send_cancels(
+    self: KasWorkflowRouter,
+    claims: list[AnswerClaim],
+    results: dict[int, dict[str, Any]],
+    cause: str,
+) -> None:
+    """Log, then write, each claim's ``cancelled`` answer from *results*."""
+    await _audit_cancels(self, claims, cause)
     for claim in claims:
         await _send(self, claim, results[id(claim)], cancel=True)
-    if claims:
-        self.revision += 1
+
+
+def _end_asks(self: KasWorkflowRouter, owed: dict[int, AnswerClaim], cause: str) -> None:
+    """Withdraw the *owed* asks, which Kiro Agent ended itself, and answer each ``cancelled``.
+
+    Synchronous, on the reader loop in frame order: each claim is latched withdrawn
+    and its card dropped before the next frame is read, so no allow is written for
+    one afterwards. The answers, each after its security-log row, go out on a task.
+    """
+    if not owed:
+        return
+    for claim in owed.values():
+        claim.withdrawn = True
+    results = _take_held(self, owed)
+    self.revision += 1
+    self._spawn(_send_cancels(self, list(owed.values()), results, cause))
+
+
+def _end_run_asks(self: KasWorkflowRouter, workflow_id: str, params: Mapping[str, Any]) -> None:
+    """A terminal ``run_complete`` ends every ask of the run, held or still being admitted.
+
+    Kiro Agent sends it when the run is stopped, a step fails, or the last step is
+    marked done or failed, and no step of the run asks anything after it.
+    """
+    if wire.as_str(params.get("status")) not in wire.TERMINAL_RUN_STATUSES:
+        return
+    held: list[AnswerClaim | None] = [
+        a.claim
+        for a in (*self._pending.values(), *self._sweeping.values())
+        if a.workflow_id == workflow_id
+    ]
+    held += [q.claim for q in self._questions.values() if q.workflow_id == workflow_id]
+    for claim in self._claims.values():
+        run = self.mirror.run_for_step_session(claim.session_id)
+        if run is not None and run[0] == workflow_id:
+            held.append(claim)
+    _end_asks(self, _unanswered(held), "run_ended")
+
+
+def _end_call_asks(self: KasWorkflowRouter, session_id: str, update: Any) -> None:
+    """A held approval ends when Kiro Agent reports its call ``completed`` or ``failed``.
+
+    Kiro Agent fails a step's call it was asking about when it pauses or stops the
+    step's turn (its text: "The tool call was cancelled before it was approved.").
+    """
+    if not isinstance(update, Mapping) or update.get("sessionUpdate") != "tool_call_update":
+        return
+    call_id = update.get("toolCallId")
+    if update.get("status") not in ("completed", "failed") or not isinstance(call_id, str):
+        return
+    held = [
+        a.claim
+        for a in (*self._pending.values(), *self._sweeping.values())
+        if a.session_id == session_id and a.tool_call_id == call_id
+    ]
+    _end_asks(self, _unanswered(held), "call_ended")
 
 
 def new_stopped() -> OrderedDict[str, int]:
