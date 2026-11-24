@@ -226,6 +226,22 @@ describe('KasRunDetail', () => {
     expect(within(meta).getByRole('button', { name: /^stop$/i })).toBeInTheDocument()
   })
 
+  it('keeps a long run name beside the back arrow: the arrow, status icon and name are one header item that never wraps', () => {
+    // Given: a run whose display name is far wider than a side panel
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    const name = 'walk-ask with a long display name to check how the run view header wraps in a narrow side panel'
+    // When: the header draws
+    renderDetail(kasRow({ name }))
+    // Then: the name sits in the back arrow's item, which does not wrap and may shrink, apart from the meta group
+    const titleLine = screen.getByTestId('kas-run-title-line')
+    expect(titleLine.parentElement).toBe(screen.getByTestId('kas-run-header'))
+    expect(within(titleLine).getByTestId('kas-detail-back')).toBeInTheDocument()
+    expect(within(titleLine).getByRole('heading', { name })).toHaveClass('truncate', 'min-w-0')
+    expect(titleLine.className).not.toMatch(/\bflex-wrap\b/)
+    expect(titleLine.className).toMatch(/\bmin-w-0\b/)
+    expect(titleLine).not.toContainElement(screen.getByTestId('kas-run-meta'))
+  })
+
   it('names the parent chat on the right and links it', async () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     const store = createTestStore()

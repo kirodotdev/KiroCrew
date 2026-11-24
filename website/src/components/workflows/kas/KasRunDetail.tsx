@@ -100,16 +100,19 @@ export function KasRunDetail({
     <div className="flex flex-col gap-2 min-w-0" data-testid="kas-run-detail" data-workflow-id={row.workflowId}>
       {/* Wraps: in a narrow panel the meta and controls move under the name, never past the pane. */}
       <header className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0" data-testid="kas-run-header">
-        <IconButton aria-label={i18nT('apps.workflows.kas.back_to_runs')} onClick={onBack} data-testid="kas-detail-back">
-          <ArrowLeft size={14} aria-hidden="true" />
-        </IconButton>
-        <KasRunStatusIcon display={row.controls.display} attention={row.controls.needsAttention || !!row.blocking} />
-        <h3 className="m-0 text-[13px] font-mono font-semibold text-text-strong truncate min-w-0 shrink">{title}</h3>
-        {showNeedsYouPill(row) ? (
-          <span className="text-[11px] px-1.5 py-0 rounded bg-warn-subtle text-warn-text shrink-0" data-testid="kas-needs-you">
-            {i18nT('apps.workflows.kas.state_needs_you')}
-          </span>
-        ) : null}
+        {/* One item that never wraps: a long name truncates beside the back arrow, not on a line of its own. */}
+        <div className="flex items-center gap-1.5 min-w-0" data-testid="kas-run-title-line">
+          <IconButton aria-label={i18nT('apps.workflows.kas.back_to_runs')} onClick={onBack} data-testid="kas-detail-back">
+            <ArrowLeft size={14} aria-hidden="true" />
+          </IconButton>
+          <KasRunStatusIcon display={row.controls.display} attention={row.controls.needsAttention || !!row.blocking} />
+          <h3 className="m-0 text-[13px] font-mono font-semibold text-text-strong truncate min-w-0 shrink">{title}</h3>
+          {showNeedsYouPill(row) ? (
+            <span className="text-[11px] px-1.5 py-0 rounded bg-warn-subtle text-warn-text shrink-0" data-testid="kas-needs-you">
+              {i18nT('apps.workflows.kas.state_needs_you')}
+            </span>
+          ) : null}
+        </div>
         <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1 min-w-0 max-w-full" data-testid="kas-run-meta">
           {chatTitle ? (
             <span className="text-[11.5px] text-muted truncate min-w-0 max-w-[14rem] hidden sm:inline" data-testid="kas-created-by">
