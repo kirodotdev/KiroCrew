@@ -17551,6 +17551,10 @@
         "agent_model_pin_overrides_default": "<agent/> 代理置顶了它自己的模型 <model/>。只有以该代理身份运行且没有自己模型选择的聊天才会使用这个置顶模型。“新建对话”按钮不会。之后你可以在聊天模型选择器中再次置顶一个模型。",
         "agent_template_pin_overrides_default": "<agent/> 代理上的新聊天使用 <model/>，它来自该代理的模板或后端默认值，而不是此设置。该代理自身没有置顶模型，因此这里没有可清除的内容。要选择模型，请打开聊天模型选择器并将一个模型置顶到该代理。",
         "discovery": "发现",
+        "default_approval_mode": "新聊天的审批模式",
+        "default_approval_mode_reads": "“读取”：智能体无需询问即可查看文件和搜索，但在更改任何内容之前仍会询问。“常规”：每次操作前都会询问。",
+        "default_approval_mode_reads_denied": "你所在组织的安全策略禁用了“读取”，因此新聊天以“常规”开始（每次操作前都会询问）。",
+        "default_approval_mode_hint": "适用于你从仪表板开始的聊天。Crewmate、频道、计划任务和代理保留各自的设置。",
         "new_chat_crew_mode": "新聊天默认开启 Conductor mode",
         "new_chat_crew_mode_description": "Conductor mode 让每个任务在单独的聊天中运行，并在新聊天的看板上汇报结果。发送第一条消息前，你可以在任何新聊天里把它关掉。",
         "new_chat_crew_mode_hint": "不适用于隐身聊天、临时聊天，或使用其他代理的聊天。",
@@ -21895,7 +21899,8 @@
       "truncated_chars": "…（已截断 {{count}} 个字符 —— 重新打开会话可查看完整输出）",
       "truncated": "…（已截断）",
       "session_folder_unavailable": "此聊天无法获得专属文件夹，因此已在默认项目文件夹中打开。请检查设置中的“新会话文件夹”。",
-      "previous_project_unavailable": "此聊天无法使用上一个聊天的工作目录（它可能已被移动或删除），因此已在新聊天默认开始的位置打开。"
+      "previous_project_unavailable": "此聊天无法使用上一个聊天的工作目录（它可能已被移动或删除），因此已在新聊天默认开始的位置打开。",
+      "default_mode_refused": "你所在组织的策略将新聊天保持为“常规”（每次操作前都会询问），因此此聊天以“常规”而非“读取”开始。"
     }
   },
   "utils": {
