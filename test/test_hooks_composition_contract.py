@@ -214,6 +214,7 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
     "script_hooks": ("_script_hook_enabled_from",),
     "tool_identity": ("ToolCall",),
     "hook_dispatch": ("hook_tool_input",),
+    "search_targets": ("_search_deny_targets",),
 }
 
 #: SHA-256 of the sorted ``"<name> <kind> <signature>"`` lines of every moved name,
@@ -258,7 +259,10 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
 #: ``_governance_denial`` takes a keyword ``mcp_identity_trusted=False`` (whether
 #: ``mcp_ref`` came from a provenance-verified source, so a title restating it is
 #: judged deny-only), so every existing caller still fits.
-_BASE_SHAPE_DIGEST = "1071bafebdf255626fa7b33704b6a4e4b63c80f0b83b6c6232c3df4e248acf56"
+#: ``_normalize_search_path`` and ``_search_deny_target`` take a keyword-only
+#: ``loopback=True`` (``loopback=False`` leaves a loopback admin share as written,
+#: which ``_search_deny_targets`` also matches), so their callers fit too.
+_BASE_SHAPE_DIGEST = "f3b0aa95a4ac4c09bd9c17dcade02650c5a81b1d154c150200ec7b51a100b127"
 
 #: Definitions that stay in the facade file, each because a guard, a contract or the
 #: ``compose`` ordering reads it there. The reason per entry is in

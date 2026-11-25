@@ -135,7 +135,9 @@ def _spelling_forms(raw: str, base_dir: str | None, *, pre_resolved: bool) -> se
     # re-anchor against the process CWD (the very thing the parameter exists to
     # avoid), giving zero protection when CWD is unrelated to the workspace.
     if base_dir and not os.path.isabs(expanded):
-        expanded = os.path.join(os.path.abspath(base_dir), expanded)
+        # A loopback-share base_dir is folded first: Win32 ``abspath`` reads a leading
+        # ``\??\`` as root-relative (``C:\??\UNC\localhost\...``), which names no real file.
+        expanded = os.path.join(os.path.abspath(_fold_windows_alias(base_dir)), expanded)
 
     # Build the candidate forms.  Symlink-resolved forms defeat a link bypass;
     # the lexical forms are the fail-safe fallback when resolution FAILS
@@ -150,6 +152,9 @@ def _spelling_forms(raw: str, base_dir: str | None, *, pre_resolved: bool) -> se
     candidates.add(expanded)
     if raw != expanded:
         candidates.update((os.path.normpath(raw), raw))
+    # A relative input anchored or resolved under a loopback-share CWD or base_dir
+    # only becomes a share path here, so fold each form again; this only adds forms.
+    candidates.update([_fold_windows_alias(form) for form in candidates])
     # Win32 drops a final name's trailing dots and spaces on open, so judge each form trimmed too.
     candidates.update([_trim_windows_name_ends(form) for form in candidates])
     return candidates
