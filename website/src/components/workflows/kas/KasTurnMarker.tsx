@@ -14,14 +14,15 @@
 import { Workflow, XCircle } from 'lucide-react'
 
 import type { ChatMessage } from '../../../types'
-import MarkdownRenderer from '../../../components/MarkdownRenderer'
 import { fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
-import SenderAvatar from '../../../pages/chat/SenderAvatar'
 import { useSlotId } from '../../../providers/SlotContext'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
+import { noteFirstLine, noteStepStatus } from './kasModel'
+import { KasStepGlyph, stepStatusLabel } from './KasRunBits'
 import { setKasSelection } from './kasSelection'
+import { useKasStepStatus } from './useKasWorkflows'
 
 const LAUNCH_RE = /^Start workflow `([^`\n]*)` in `[^`\n]*` \(launch [0-9a-f]{32}\)\s*$/
 const RECONNECT_RE = /^Reconnect workflow runs \(reconnect [0-9a-f]{32}\)\s*$/
@@ -180,48 +181,80 @@ export function KasNeedsYouPill() {
   )
 }
 
-/** A step's non-error note to this chat: from the step (avatar + link), then the note. */
+/**
+ * A step's non-error note to this chat, on one line: the step's status as the
+ * steps tree draws it (a green check once the step completed), the step's
+ * name, which opens the step in the run view, its agent, the note's first line
+ * cut to the row's width, and "Needs you" while a waiting note's step is still
+ * parked on the person. The whole note is the row's tooltip.
+ */
 function KasStepNoteRow({ marker }: { marker: KasEventNote }) {
   const dispatch = useAppDispatch()
   const slotId = useSlotId()
   const step = marker.step || marker.name
   const { workflowId, nodeId } = marker
+  const status = noteStepStatus(useKasStepStatus(slotId, workflowId, nodeId), marker.severity)
   const openStep = workflowId && nodeId
     ? () => {
         setKasSelection(slotId, { workflowId, nodeId })
         dispatch(openActivityToTab('workflows'))
       }
     : null
-  const meta = [marker.agent, marker.name].filter((part): part is string => !!part && part !== step)
-  return (
-    <div className="my-1 text-[12px] text-muted min-w-0" data-testid="kas-event-marker" data-kind="note" data-severity={marker.severity}>
-      <p className="m-0 flex items-center gap-1 flex-wrap min-w-0" data-testid="kas-note-from">
-        <SenderAvatar senderKey={nodeId ?? step} title={step} />
-        {openStep ? (
-          <button
-            type="button"
-            className="inline max-w-full break-all text-left bg-transparent border-none p-0 font-semibold text-accent cursor-pointer underline underline-offset-2 hover:decoration-2 focus-visible:decoration-2"
-            onClick={openStep}
-            title={i18nT('apps.workflows.kas.open_run', { name: step })}
-            aria-label={i18nT('apps.workflows.kas.open_run', { name: step })}
-            data-testid="kas-note-step-link"
-          >
-            {step}
-          </button>
-        ) : (
-          <span className="font-semibold text-text-strong break-all" data-testid="kas-note-step">{step}</span>
-        )}
-        {meta.length ? (
-          <span className="truncate min-w-0" data-testid="kas-note-meta">
-            <span aria-hidden="true">· </span>
-            {meta.join(' · ')}
-          </span>
-        ) : null}
-        {marker.severity === 'warning' ? <KasNeedsYouPill /> : null}
-      </p>
-      <div className="mt-0.5 text-[12.5px] text-text break-words [&_p]:m-0" data-testid="kas-note-body">
-        <MarkdownRenderer content={marker.message} />
-      </div>
+  const agent = marker.agent && marker.agent !== step ? marker.agent : null
+  const line = noteFirstLine(marker.message)
+  const parts = (
+    <>
+      {status ? (
+        <>
+          <KasStepGlyph status={status} />
+          <span className="sr-only">{stepStatusLabel(status)}</span>
+        </>
+      ) : (
+        <Workflow size={13} className="shrink-0" aria-hidden="true" />
+      )}
+      <span className="shrink-0 max-w-[45%] truncate font-medium text-text" data-testid="kas-note-step">{step}</span>
+      {agent ? (
+        <span className="shrink-0 max-w-[30%] truncate" data-testid="kas-note-meta">
+          <span aria-hidden="true">· </span>
+          {agent}
+        </span>
+      ) : null}
+      {line ? (
+        <span className="flex-1 min-w-0 truncate" data-testid="kas-note-body">
+          <span aria-hidden="true">· </span>
+          {line}
+        </span>
+      ) : null}
+      {/* Only while the step is still parked: a note whose step moved on reads done, not waiting. */}
+      {marker.severity === 'warning' && status === 'paused' ? <KasNeedsYouPill /> : null}
+    </>
+  )
+  const rowClass = 'my-1 w-full flex items-center gap-1.5 min-w-0 text-[12px] text-muted text-left'
+  return openStep ? (
+    <button
+      type="button"
+      className={`${rowClass} bg-transparent border-none px-0 py-0.5 rounded cursor-pointer hover:text-text hover:bg-bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}
+      onClick={openStep}
+      // The row's own text is its name, so a screen reader hears what a sighted
+      // reader sees; the tooltip holds the whole note.
+      title={marker.message}
+      data-testid="kas-event-marker"
+      data-kind="note"
+      data-severity={marker.severity}
+      data-status={status ?? undefined}
+    >
+      {parts}
+    </button>
+  ) : (
+    <div
+      className={rowClass}
+      title={marker.message}
+      data-testid="kas-event-marker"
+      data-kind="note"
+      data-severity={marker.severity}
+      data-status={status ?? undefined}
+    >
+      {parts}
     </div>
   )
 }
@@ -245,13 +278,10 @@ export function KasEventMarkerRow({ marker }: { marker: KasEventMarker }) {
       </div>
     )
   }
-  // A step's note to the parent chat stays a KAS row. Its "from" line names the
-  // step the way a delivered session message names its sender (the seed label in
-  // `UserMessage`): the sessionColors avatar and the title as a link, which here
-  // opens that step in the run view. The agent and run follow as meta, and a
-  // "Needs you" pill shows when the step is parked on the person (severity
-  // `warning`). An ERROR-severity note keeps the one-line red row so its failure
-  // cue is not lost; the run-end outcome lines above are untouched.
+  // A step's note to the parent chat is one quiet line that opens the step, with
+  // a "Needs you" pill when the step is parked on the person (severity
+  // `warning`). An ERROR-severity note keeps its red line, so its failure cue is
+  // not lost; the run-end outcome lines above are untouched.
   if (marker.severity !== 'error') return <KasStepNoteRow marker={marker} />
   return (
     <div

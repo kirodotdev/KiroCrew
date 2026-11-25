@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, within } from '@testing-library/react'
+import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
 import { SlotProvider } from '../../../providers/SlotContext'
 import { createTestStore, renderWithProviders } from '../../../test/helpers'
-import { kasTranscript } from '../../../test/kasFixtures'
+import { kasRow, kasTranscript, mapKasNodes } from '../../../test/kasFixtures'
 import type { ChatMessage } from '../../../types'
 import { KasEventMarkerRow, parseKasEventMarker } from './KasTurnMarker'
 import { KasStepChat } from './KasStepChat'
@@ -44,8 +44,8 @@ describe('step chat — the note to the parent', () => {
   })
 })
 
-// ── 2. A step note in the parent chat: a KAS row naming the step the way the
-//       seed label names a sender (avatar + title link that opens the step). ──
+// ── 2. A step note in the parent chat: one line that names the step, its
+//       agent and the note's first line, with the step's status, and opens it. ──
 const note = (over: Record<string, unknown> = {}) =>
   ({
     role: 'notice',
@@ -54,13 +54,19 @@ const note = (over: Record<string, unknown> = {}) =>
     meta: { kas_event: { type: 'note', name: 'triage', severity: 'warning', message: 'need input', step: 'Review', agent: 'rev', workflowId: 'wf-9', nodeId: 'review', ...over } },
   }) as unknown as ChatMessage
 
+const kasOn = () => vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas', kas_workflows: true, kas_backend: true })
+
 describe('parent chat — a step note row', () => {
-  it('keeps the run and step ids, so the title can open that step', () => {
+  it('keeps the run and step ids, so the row can open that step', () => {
     expect(parseKasEventMarker(note())).toMatchObject({ type: 'note', workflowId: 'wf-9', nodeId: 'review' })
   })
 
-  it('names the step with the sessionColors avatar and a link that opens it in the run view', () => {
-    const marker = parseKasEventMarker(note())
+  it('is one line with no avatar: the step, its agent, the first line of the note, and it opens the step', () => {
+    // Given: a waiting step's two-line note, in chat-1
+    kasOn()
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], questions: [], revision: 1 })
+    vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [] })
+    const marker = parseKasEventMarker(note({ message: '**Pick** red or blue?\nThe file stays empty until you answer.' }))
     if (!marker) throw new Error('no marker')
     const store = createTestStore()
     renderWithProviders(
@@ -69,16 +75,75 @@ describe('parent chat — a step note row', () => {
       </SlotProvider>,
       { store },
     )
+    // When: the row draws, and the person clicks it
     const row = screen.getByTestId('kas-event-marker')
+    // Then: one row naming the step and agent with the note's first line only, the pill, no avatar or card
+    expect(within(row).queryByTestId('session-seed-sender-avatar')).toBeNull()
     expect(within(row).queryByTestId('session-message-card')).toBeNull()
-    expect(within(row).getByTestId('session-seed-sender-avatar')).toHaveTextContent('R')
-    expect(within(row).getByTestId('kas-note-meta')).toHaveTextContent('rev · triage')
+    expect(within(row).getByTestId('kas-note-step')).toHaveTextContent('Review')
+    expect(within(row).getByTestId('kas-note-meta')).toHaveTextContent('rev')
+    expect(within(row).getByTestId('kas-note-body')).toHaveTextContent('Pick red or blue?')
+    expect(within(row).getByTestId('kas-note-body')).not.toHaveTextContent('stays empty')
+    expect(within(row).getByTestId('kas-note-body').className).toMatch(/\btruncate\b/)
     expect(within(row).getByTestId('kas-note-needs-you')).toBeInTheDocument()
-    expect(within(row).getByTestId('kas-note-body')).toHaveTextContent('need input')
-    fireEvent.click(within(row).getByTestId('kas-note-step-link'))
+    expect(row).toHaveAttribute('title', '**Pick** red or blue?\nThe file stays empty until you answer.')
+    fireEvent.click(row)
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'wf-9', nodeId: 'review' })
     expect(store.getState().chat.activityTab).toBe('workflows')
     expect(store.getState().chat.activityOpen).toBe(true)
+  })
+
+  it("shows a green check once the step completed, from the run's live state", async () => {
+    // Given: an info note from a step the live state lists as completed
+    kasOn()
+    vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [] })
+    const done = kasRow({ workflowId: 'wf-9', slotKey: 'chat-1' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({
+      runs: [{ ...done, nodes: mapKasNodes(done.nodes, n => ({ ...n, status: 'completed' })) }],
+      approvals: [],
+      questions: [],
+      revision: 1,
+    })
+    const marker = parseKasEventMarker(note({ severity: 'info', message: 'Found one issue' }))
+    if (!marker) throw new Error('no marker')
+    // When: its row draws in chat-1
+    renderWithProviders(
+      <SlotProvider slotId="chat-1">
+        <KasEventMarkerRow marker={marker} />
+      </SlotProvider>,
+    )
+    // Then: the row's icon is the steps tree's completed glyph, the green check
+    const row = screen.getByTestId('kas-event-marker')
+    await waitFor(() => expect(row).toHaveAttribute('data-status', 'completed'))
+    const glyph = row.querySelector('[data-glyph]')
+    expect(glyph).toHaveAttribute('data-glyph', 'completed')
+    expect(glyph?.getAttribute('class')).toMatch(/\btext-ok\b/)
+  })
+
+  it('drops the Needs you pill once the step the note waited on has completed', async () => {
+    // Given: a waiting note whose step the live state now lists as completed
+    kasOn()
+    vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [] })
+    const done = kasRow({ workflowId: 'wf-9', slotKey: 'chat-1' })
+    vi.spyOn(api, 'kasState').mockResolvedValue({
+      runs: [{ ...done, nodes: mapKasNodes(done.nodes, n => ({ ...n, status: 'completed' })) }],
+      approvals: [],
+      questions: [],
+      revision: 1,
+    })
+    const marker = parseKasEventMarker(note())
+    if (!marker) throw new Error('no marker')
+    // When: its row draws in chat-1 and the state read lands
+    renderWithProviders(
+      <SlotProvider slotId="chat-1">
+        <KasEventMarkerRow marker={marker} />
+      </SlotProvider>,
+    )
+    const row = screen.getByTestId('kas-event-marker')
+    expect(within(row).getByTestId('kas-note-needs-you')).toBeInTheDocument()
+    // Then: the row reads completed and no longer asks for the person
+    await waitFor(() => expect(row).toHaveAttribute('data-status', 'completed'))
+    expect(within(row).queryByTestId('kas-note-needs-you')).toBeNull()
   })
 
   it('an info note has no pill, and a note without ids names the step as plain text', () => {
@@ -86,7 +151,7 @@ describe('parent chat — a step note row', () => {
     if (!marker) throw new Error('no marker')
     renderWithProviders(<KasEventMarkerRow marker={marker} />)
     expect(screen.queryByTestId('kas-note-needs-you')).toBeNull()
-    expect(screen.queryByTestId('kas-note-step-link')).toBeNull()
+    expect(screen.queryByRole('button')).toBeNull()
     expect(screen.getByTestId('kas-note-step')).toHaveTextContent('Review')
   })
 })

@@ -731,9 +731,13 @@ Stop only.
   runs gather in the dock above the composer (`KasChatDock.tsx`), a
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
   the launch, reconnect and observe rows and KAS's other workflow tools draw as
-  short lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`), and an edit of an
-  earlier message is disabled while a run started at or after it is live (the
-  rewind guard).
+  short lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`), a step's note to
+  the chat draws as one line that opens the step (its status as the steps tree
+  draws it, a green check once the step completed, then the step, its agent and
+  the note's first line cut to fit, and Needs you while a waiting note's step is
+  still parked; an error note keeps its red line), and an edit of an earlier
+  message is disabled while a run started at or after it is live (the rewind
+  guard).
 - The chat side panel's Workflows tab, which its + menu offers once the chat has a
   run, a Kiro Workflows run in the shared state included (`useKasChatHasRuns`),
   lists the chat's runs (`KasChatRuns.tsx`) and opens one as the run view

@@ -64,22 +64,24 @@ describe('gap 10 — kas_event marker rows', () => {
     expect(note).toHaveAttribute('data-severity', 'warning')
   })
 
-  it('a warning step-note is a KAS row from the step with a Needs you pill', () => {
+  it('a warning step-note is one row naming the step and its agent, with a Needs you pill', () => {
     renderWithProviders(<KasEventMarkerRow marker={{ type: 'note', name: 'triage', severity: 'warning', message: 'need input', step: 'Review', agent: 'rev' }} />)
-    // Avatar + title name the step; the agent and run show as meta.
+    // The step, then its agent, then the note; the step parked on the person reads paused.
     expect(screen.getByTestId('kas-note-step').textContent).toBe('Review')
-    expect(screen.getByTestId('kas-note-meta').textContent).toBe('· rev · triage')
+    expect(screen.getByTestId('kas-note-meta').textContent).toBe('· rev')
+    expect(screen.getByTestId('kas-note-body').textContent).toBe('· need input')
     expect(screen.getByTestId('kas-note-needs-you')).toBeInTheDocument()
+    expect(screen.getByTestId('kas-event-marker')).toHaveAttribute('data-status', 'paused')
   })
 
-  it('a plain (info) step-note is the row without the pill; an error note keeps the one-line row', () => {
+  it('a plain (info) step-note is the row without the pill; an error note keeps its red line', () => {
     const { unmount } = renderWithProviders(<KasEventMarkerRow marker={{ type: 'note', name: 'triage', severity: 'info', message: 'done scanning', step: 'Scan', agent: 'rev' }} />)
-    expect(screen.getByTestId('kas-note-from')).toBeInTheDocument()
+    expect(screen.getByTestId('kas-note-step')).toBeInTheDocument()
     expect(screen.queryByTestId('kas-note-needs-you')).not.toBeInTheDocument()
     unmount()
     renderWithProviders(<KasEventMarkerRow marker={{ type: 'note', name: 'triage', severity: 'error', message: 'it broke', step: 'Fix', agent: 'rev' }} />)
     // Error keeps the red one-line row, so its failure cue survives.
-    expect(screen.queryByTestId('kas-note-from')).not.toBeInTheDocument()
+    expect(screen.queryByTestId('kas-note-step')).not.toBeInTheDocument()
     const row = screen.getByTestId('kas-event-marker')
     expect(row).toHaveAttribute('data-severity', 'error')
   })
