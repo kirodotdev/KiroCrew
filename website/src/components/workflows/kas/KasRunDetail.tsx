@@ -20,6 +20,7 @@ import {
   findNode,
   findNodeByPath,
   isTerminalRun,
+  latestStepPath,
   liveStatusLine,
   nodeCan,
   pauseLine,
@@ -83,10 +84,11 @@ export function KasRunDetail({
   const tally = runStepTally(row)
   const elapsedMs = runElapsedMs(row, now)
   // The selected instance, keyed by runtime path: the reader's own choice (by
-  // path, else by node id resolved to its path), else the default step.
+  // path, else by node id resolved to the latest instance that ran it), else
+  // the default step.
   const chosenPath =
     (selectedPath && findNodeByPath(row.nodes, selectedPath) ? selectedPath : null) ??
-    (selectedNodeId ? findNode(row.nodes, selectedNodeId)?.path ?? null : null)
+    (selectedNodeId ? latestStepPath(row.nodes, selectedNodeId) : null)
   const stepPath = chosenPath ?? defaultStep(row)?.path ?? null
   const step = stepPath ? findNodeByPath(row.nodes, stepPath) : null
   const stepId = step?.id ?? null
