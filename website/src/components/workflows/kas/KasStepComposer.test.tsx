@@ -1,12 +1,13 @@
 import { describe, expect, it, vi } from 'vitest'
-import { isValidElement } from 'react'
+import { isValidElement, type ReactElement } from 'react'
 
 import { renderWithProviders } from '../../../test/helpers'
 
 /* The step composer is the main chat's ChatInput with the controls a step
  * session takes. ChatInput is stubbed to record what reaches it: the text, the
- * send, the reply history and the two shelf labels arrive, and every control
- * that acts on a chat session does not. */
+ * send, the reply history, the agent label and the model chip (or, for a step
+ * that cannot change model, its label) arrive, and every control that acts on
+ * a chat session does not. */
 
 const seen = vi.hoisted(() => ({ props: null as Record<string, unknown> | null, slot: undefined as string | null | undefined }))
 vi.mock('../../ChatInput', async () => {
@@ -23,7 +24,7 @@ import { KasStepComposer, kasStepComposerSlot } from './KasStepComposer'
 
 /** What the main chat's composer passes for its session controls; none reaches a step's. */
 const CHAT_SESSION_CONTROLS = [
-  'onAgentClick', 'onModelClick', 'onProjectClick', 'approvalMode', 'onAutomationClick', 'afterApprovalMode',
+  'onAgentClick', 'onProjectClick', 'approvalMode', 'onAutomationClick', 'afterApprovalMode',
   'environmentSlot', 'sessionControls', 'onUploadFiles', 'onScreenshot', 'onFileSelect', 'onStop', 'onSteer',
   'canSteer', 'isRunning', 'onContinue', 'onEditLastRequest', 'followUpOptions', 'knowledgeChip', 'contextPct',
   'terminalCommands', 'collapsible',
@@ -101,6 +102,42 @@ describe('KasStepComposer', () => {
     expect(running.lockedPlaceholder).toBe('You can reply once this step asks for your input.')
     expect(idle.disabled).toBe(true)
     expect(idle.lockedPlaceholder).toBe("This step isn't waiting for a reply.")
+  })
+
+  /** A step session's model reading: Claude Opus at its default level, offered Auto and Opus. */
+  const OPUS = {
+    model: 'claude-opus-5.5',
+    effort: 'medium',
+    defaultEffort: 'medium',
+    modelOptions: [
+      { id: 'auto', name: 'Auto', description: null },
+      { id: 'claude-opus-5.5', name: 'Claude Opus 5.5', description: null },
+    ],
+    effortOptions: ['low', 'medium', 'high'],
+  }
+
+  it.each([
+    ['a parked step', { canReply: true, stepRunning: false }],
+    ['a running step', { canReply: false, stepRunning: true }],
+  ])("gives %s the main chat's model chip in place of the label", (_case, state) => {
+    // Given: a step whose session reported its models
+    // When: its composer renders
+    renderComposer({ ...state, modelFields: OPUS })
+    // Then: the chip props reach the shared composer, and no label does
+    const got = seen.props!
+    expect(got).toMatchObject({ modelName: 'claude-opus-5.5', reasoningEffort: 'medium', hasEffort: true, effortIsDefault: true })
+    expect(typeof got.onModelClick).toBe('function')
+    expect(got.modelBadge).toBeUndefined()
+  })
+
+  it("shows a finished step's model as a label, the session's reading before the run tree's", () => {
+    // Given: a step that no longer runs, whose run tree names another model
+    // When: its composer renders
+    renderComposer({ canReply: false, stepRunning: false, model: 'claude-sonnet', effort: 'high', modelFields: OPUS })
+    // Then: there is no picker, and the label names what the session ran on
+    const got = seen.props!
+    expect(got).not.toHaveProperty('onModelClick')
+    expect((got.modelBadge as ReactElement<{ model: string; effort: string | null }>).props).toEqual({ model: 'claude-opus-5.5', effort: 'medium' })
   })
 
   it('draws no shelf label for a step that names no agent or model', () => {

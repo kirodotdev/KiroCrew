@@ -332,7 +332,7 @@ export function KasStepChat({
   stepLabel?: string | null
   /** The run's display name, for the parent-note card's KAS meta line. */
   runName?: string | null
-  /** The step's model / effort from the run tree, for the composer's read-only chip. */
+  /** The step's model / effort from the run tree, for a step whose session reported none yet. */
   model?: string | null
   effort?: string | null
   /** Controls on this step (Mark done / Mark failed); drawn in their own row under the composer. */
@@ -427,8 +427,9 @@ export function KasStepChat({
           canReply={canReply}
           stepRunning={!!running}
           agent={agentName}
-          model={transcript.model ?? model}
+          model={model}
           effort={effort}
+          modelFields={transcript}
           replies={replies}
           actions={stepActions}
           // The credits · elapsed · state line sits under the composer, where

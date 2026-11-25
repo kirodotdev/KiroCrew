@@ -755,13 +755,19 @@ Stop only.
   this way sends no reply. The composer is the main chat's `ChatInput`
   (`KasStepComposer.tsx`, under a `kas-step:` slot key no chat carries): the
   same box and send key, dictation, the prompt optimizer and stash, ↑ recall of
-  the person's earlier replies to the step, and the step's agent and its model
-  and effort as labels on the shelf (`agentBadge`, `modelBadge`). It locks with
+  the person's earlier replies to the step, the step's agent as a label on the
+  shelf (`agentBadge`), and the main chat's model chip and model and effort
+  picker (`kasStepModelPicker.tsx`). The picker lists the step session's own
+  models and levels (the transcript's `modelOptions` and `effortOptions`), posts a
+  pick with `useKasSetStepModel`, and shows a refusal under the box; a pick
+  applies from the step's next turn. A finished step, or one whose models Kiro
+  Agent has not reported, shows its model and effort as a label (`modelBadge`),
+  the session's reading before the run tree's. The composer locks its box with
   the reason while the step is not parked for a reply, and leaves out what acts
-  on a chat session: the agent, model and project pickers, the approval-mode
-  picker (a step's requests follow the parent chat's mode), attachments,
-  screenshots and `@` files (the reply route takes text, and `ChatInput` renders
-  its hidden file input only for a host with an upload handler), the `/` and `$` menus
+  on a chat session: the agent and project pickers, the approval-mode picker (a
+  step's requests follow the parent chat's mode), attachments, screenshots and
+  `@` files (the reply route takes text, and `ChatInput` renders its hidden file
+  input only for a host with an upload handler), the `/` and `$` menus
   and `!` commands (the chat's own send path runs them), Stop, steer and queue
   (Kiro Agent takes a reply only from a parked step, and the run has one Stop),
   the automation, Crew Mode, environment, app session controls and memory

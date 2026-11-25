@@ -3,9 +3,12 @@
  * `Composer` root), so a reply to a step is written in the same box, with the
  * same send key, voice dictation, prompt optimizer, prompt stash and ↑ recall
  * of the person's earlier replies to this step. Its context shelf names the
- * step's agent and its model and effort as labels: a step runs the agent its
- * recipe names, on the model its run gave it. The chat's other controls act on
- * a chat session and are left out (kas-workflows.md, "The dashboard UI").
+ * step's agent as a label (a step runs the agent its recipe names) and carries
+ * the main chat's model chip and picker, which change the model and effort of
+ * the step's next turn (`useKasStepModelPicker`); a finished step, or one whose
+ * models Kiro Agent has not reported, shows its model as a label. The chat's
+ * other controls act on a chat session and are left out (kas-workflows.md,
+ * "The dashboard UI").
  *
  * It mounts under a slot key no chat carries (`kasStepComposerSlot`), so the
  * composer's store reads (the slot's approvals, queue and draft stash) find
@@ -21,6 +24,8 @@ import { effortLabel } from '../../../lib/effort'
 import { useConnected } from '../../../hooks/useConnected'
 import { i18nT } from '../../../i18n/t'
 import { SlotProvider } from '../../../providers/SlotContext'
+import type { KasStepTranscript } from '../../../api/client'
+import { useKasStepModelPicker } from './kasStepModelPicker'
 import { useKasReplyToStep } from './useKasWorkflows'
 
 /** The composer's slot key for one step instance. A chat's key never starts
@@ -40,7 +45,7 @@ function AgentLabel({ agent }: { agent: string }) {
   )
 }
 
-/** The step's model and effort, where the chat's model chip sits: a label, not a picker. */
+/** The model and effort of a step that cannot change them, where the chat's model chip sits. */
 function ModelLabel({ model, effort }: { model: string; effort: string | null }) {
   const name = effort
     ? `${i18nT('components.chatInput.model_2', { name: model })} · ${i18nT('components.reasoningEffortDropdown.reasoning_effort')}: ${effortLabel(effort)}`
@@ -74,6 +79,7 @@ export function KasStepComposer({
   agent,
   model,
   effort,
+  modelFields,
   replies,
   actions,
   footer,
@@ -86,8 +92,11 @@ export function KasStepComposer({
   canReply: boolean
   stepRunning: boolean
   agent: string | null
+  /** The step's model and effort from the run tree, for a step Kiro Agent has not reported on. */
   model: string | null
   effort: string | null
+  /** The step session's model reading from its transcript: what it runs on and what it offers. */
+  modelFields?: Pick<KasStepTranscript, 'model' | 'effort' | 'defaultEffort' | 'modelOptions' | 'effortOptions'>
   /** The person's earlier replies to this step, oldest first, for ↑ recall. */
   replies: readonly string[]
   /** Mark done / Mark failed, in their own row under the composer. */
@@ -104,6 +113,11 @@ export function KasStepComposer({
   // composer focuses on a change of this key, and a step that parks while the
   // person types elsewhere must not take the focus from them.
   const [focusKey] = useState(() => (canReply ? slotKey : null))
+  // A running step takes a new model for its next turn; a parked one for the
+  // turn the person's reply starts.
+  const picker = useKasStepModelPicker({ workflowId, nodeId, path, slotKey, fields: modelFields, enabled: canReply || stepRunning })
+  const shownModel = modelFields?.model ?? model
+  const shownEffort = modelFields?.model ? (modelFields.effort ?? null) : effort
 
   const send = async (): Promise<boolean> => {
     const text = draft.trim()
@@ -120,7 +134,7 @@ export function KasStepComposer({
   const lockedReason = !canReply
     ? i18nT(stepRunning ? 'apps.workflows.kas.composer_running_hint' : 'apps.workflows.kas.composer_idle_hint')
     : ''
-  const error = reply.isError ? (reply.error instanceof Error ? reply.error.message : String(reply.error)) : null
+  const error = reply.isError ? (reply.error instanceof Error ? reply.error.message : String(reply.error)) : picker.error
 
   return (
     // The last item of the step's chat column: the chat scrolls above it, so it
@@ -154,17 +168,20 @@ export function KasStepComposer({
               // A step's approvals are answered in the run view, not on a slot.
               slotApprovalChrome={false}
               agentBadge={agent ? <AgentLabel agent={agent} /> : undefined}
-              modelBadge={model ? <ModelLabel model={model} effort={effort} /> : undefined}
+              {...picker.chipProps}
+              modelBadge={!picker.chipProps && shownModel ? <ModelLabel model={shownModel} effort={shownEffort} /> : undefined}
             />
           </Composer>
         </SlotProvider>
       </div>
+      {picker.portal}
       {actions ? (
         <div className="mt-1.5 flex justify-end" data-testid="kas-step-decision-row">
           {actions}
         </div>
       ) : null}
-      {/* No hand-off: the reply draft in the box above is kept for another try. */}
+      {/* No hand-off: the reply draft in the box above is kept for another try,
+          and a refused model pick leaves the chip on the model in force. */}
       <ErrorNotice message={error} variant="inline" className="mt-1" testId="kas-step-reply-error" />
       {footer}
     </div>
