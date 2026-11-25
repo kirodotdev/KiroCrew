@@ -1409,8 +1409,7 @@ async def _run_inner_impl(
             if settled.rung == "stopped":
                 # The ladder bailed this request for a stop that landed
                 # while it was being settled: the run ends here, as at the
-                # bail above. A person's no (a stop's cancel the approval
-                # wait turned into a denial) reads on: a stream the stop tore
+                # bail above. A person's no reads on: a stream the stop tore
                 # down raises at the next read, a live one meets the bail.
                 break
         elif event.kind == EVENT_MODEL_FALLBACK:

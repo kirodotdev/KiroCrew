@@ -152,7 +152,7 @@ class _ApprovalPrompt:
         )
         return approval_id, origin, trace
 
-    def closed(self, token: object, decision: str, by: str) -> None:
+    def closed(self, token: object, decision: str, by: str, cause: str) -> None:
         from kiro_crew.tracing import steps as trace_steps
 
         approval_id, origin, trace = cast("tuple[str, tuple[str, int], Approval | None]", token)
@@ -160,10 +160,11 @@ class _ApprovalPrompt:
         self._info.last_activity = _time.time()
         self._info._last_activity_mono = _time.monotonic()
         self._run._record_crew_log_approval_decided(
-            origin, approval_id=approval_id, decision=decision, by=by
+            origin, approval_id=approval_id, decision=decision, by=by, cause=cause
         )
-        # "" is an answer this site cannot attribute (a person, or an approver's own
-        # host shortcut), so the span names nobody, as the crew-log entry does.
+        # "" is an answer this site cannot attribute (a person, or a host shortcut
+        # the approver did not report), so the span names nobody, as the crew-log
+        # entry does.
         trace_steps.approval_closed(
             trace,
             approved=decision == "approved",
@@ -217,9 +218,8 @@ def _stop_in_progress(info: SubagentInfo) -> bool:
     """Whether *info* is being stopped: a Stop, a parent end or a reap has begun.
 
     Read live by the run loop and by its permission ladder (``Policy.stopping``).
-    The stop cancels the run task only after its session teardown, and the
-    approval wait turns that cancel into a denial, so a run can still be reading
-    its stream while this holds.
+    The stop cancels the run task only after its session teardown, so a run can
+    still be reading its stream while this holds.
     """
     return bool(info._reap_started or info.user_stopped or info.reaped)
 

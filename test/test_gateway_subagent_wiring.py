@@ -482,8 +482,8 @@ async def test_yolo_is_read_from_the_safety_override_at_call_time(
 
 @pytest.mark.asyncio
 async def test_a_spawn_request_resolves_the_slot_its_parent_answers_to(done: _Done) -> None:
-    (resolver_kwargs, _tool_gate), (spawn_kwargs, _spawn_gate) = done.approvals
-    resolve = resolver_kwargs["slot_resolver"]
+    ((spawn_kwargs, _spawn_gate),) = done.approvals
+    resolve = spawn_kwargs["slot_resolver"]
     assert spawn_kwargs == {
         "slot_resolver": resolve,
         "raise_when_unreachable": True,
@@ -496,7 +496,30 @@ async def test_a_spawn_request_resolves_the_slot_its_parent_answers_to(done: _Do
     assert resolve("spawn:a9") == "evt:dashboard:main"
     assert resolve("spawn:gone") == ""
     assert [c.args for c in done.mgr.get.call_args_list] == [("a9",), ("gone",)]
-    assert done.manager_kwargs["on_tool_approval"] is _tool_gate
+
+
+@pytest.mark.asyncio
+async def test_a_child_tool_prompt_the_gate_answered_with_nobody_asked_returns_a_host_decision(
+    done: _Done, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    approve = done.manager_kwargs["on_tool_approval"]
+    event = MagicMock(request_id=1)
+    assert await approve(event, "dashboard:main") is True, "a person answered"
+    (spawn_kwargs, _spawn_gate), (tool_kwargs, tool_gate) = done.approvals
+    assert tool_kwargs == {"slot_resolver": spawn_kwargs["slot_resolver"], "on_host_decision": ANY}
+    tool_gate.assert_awaited_once_with(event, "dashboard:main")
+
+    def _alone(_orch: Any, _source: str, **kwargs: Any) -> Callable[..., Any]:
+        async def _expired(event: Any, _parent: str = "") -> bool:
+            kwargs["on_host_decision"](event.request_id, "approval_timeout")
+            return False
+
+        return _expired
+
+    monkeypatch.setattr(gw_mod.GatewayOrchestrator, "_interactive_approval", _alone)
+    answer = await approve(event, "dashboard:main")
+    assert isinstance(answer, HostSpawnDecision)
+    assert answer == (False, "approval_timeout")
 
 
 @pytest.mark.asyncio
@@ -505,7 +528,7 @@ async def test_a_spawn_the_gate_answered_with_nobody_asked_returns_a_host_decisi
 ) -> None:
     monkeypatch.setattr(gw_mod, "deliver_spawn_approval", AsyncMock(return_value=None))
     approve = done.manager_kwargs["on_spawn_approval"]
-    spawn_kwargs, spawn_gate = done.approvals[1]
+    spawn_kwargs, spawn_gate = done.approvals[0]
 
     async def _expired(event: Any, _parent: str = "") -> bool:
         spawn_kwargs["on_host_decision"](event.request_id, "approval_timeout")
@@ -532,7 +555,7 @@ async def test_a_spawn_approval_asks_the_channel_seam_before_the_gate(
 
     monkeypatch.setattr(gw_mod, "deliver_spawn_approval", _seam)
     approve = done.manager_kwargs["on_spawn_approval"]
-    _kwargs, spawn_gate = done.approvals[1]
+    _kwargs, spawn_gate = done.approvals[0]
 
     assert await approve("spawn:a1", "run it", "telegram:9") is False
     spawn_gate.assert_not_awaited()

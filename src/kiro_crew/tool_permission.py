@@ -82,6 +82,7 @@ from kiro_crew.executors import run_in_tool_gate_pool
 from kiro_crew.hooks import TOOL_AUTO_APPROVE, TOOL_DENY, identity_grant_covers_child
 from kiro_crew.llm_helpers import _steer_host_deny, approval_expiry_watch
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR, ApprovalWithdrawn
+from kiro_crew.subagent_host_decision import HostSpawnDecision
 from kiro_crew.tool_gate_busy import TOOL_GATE_BUSY_REASON
 
 #: An empty, read-only mapping: the default for every ``meta``.
@@ -769,12 +770,14 @@ class ApprovalWatch(Protocol):
 
     *by* is ``""`` when a person answered and ``"host"`` when the wait ended with
     no answer (the approver raised, the wait was cancelled, or its prompt's
-    window closed unanswered).
+    window closed unanswered) or the approver answered alone (it returned a
+    :class:`HostSpawnDecision`). *cause* is the host's reason code
+    (``approval_timeout`` for a closed window), ``""`` when it has none.
     """
 
     def opened(self, ask: Ask) -> object: ...
 
-    def closed(self, token: object, decision: str, by: str) -> None: ...
+    def closed(self, token: object, decision: str, by: str, cause: str) -> None: ...
 
 
 class CallbackResponder:
@@ -782,7 +785,8 @@ class CallbackResponder:
 
     *approver* is looked up once per request, before the watch opens, and gives
     the callable to await with the event; the truthiness of what it returns is
-    the decision. *attended* says whether anyone is attached. When the callable
+    the decision, and a :class:`HostSpawnDecision` is one the host made with
+    nobody asked. *attended* says whether anyone is attached. When the callable
     raises, *on_error* (when given) is called and the request is the person's
     rejection; without it the exception propagates, as a cancellation does, and
     the request is left to the caller's teardown.
@@ -810,23 +814,29 @@ class CallbackResponder:
     async def ask(self, ask: Ask) -> Answer:
         approve = self._approver()
         token = self._watch.opened(ask) if self._watch is not None else None
-        decision, by = "rejected", "host"
+        decision, by, cause = "rejected", "host", ""
         try:
             try:
                 with approval_expiry_watch() as expired:
-                    approved = bool(await approve(ask.event))
+                    answer = await approve(ask.event)
             except Exception:
                 if self._on_error is None:
                     raise
                 self._on_error()
                 return Answer(approved=False)
+            approved = bool(answer)
             if not approved and expired:
+                cause = DENY_CAUSE_APPROVAL_TIMEOUT
                 return Answer(approved=False, expired=True)
-            decision, by = ("approved" if approved else "rejected"), ""
+            decision = "approved" if approved else "rejected"
+            if isinstance(answer, HostSpawnDecision):
+                cause = answer.cause
+            else:
+                by = ""
             return Answer(approved=approved)
         finally:
             if self._watch is not None:
-                self._watch.closed(token, decision, by)
+                self._watch.closed(token, decision, by, cause)
 
 
 class RowCodec(Protocol):
