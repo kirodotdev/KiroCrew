@@ -736,10 +736,12 @@ Stop only.
   every observe turn is that turn's one line), a run's end draws as one line
   that opens the run in the side panel, led by its end status as the steps tree
   draws it (a green check once it completed), a step's note to
-  the chat draws as one line that opens the step (its status as the steps tree
-  draws it, a green check once the step completed, then the step, its agent and
-  the note's first line cut to fit, and Needs you while a waiting note's step is
-  still parked; an error note keeps its red line), and an edit of an earlier
+  the chat draws as one line (its status as the steps tree draws it, a green
+  check once the step completed, then the step, its agent and the note's first
+  line cut to fit, Needs you while a waiting note's step is still parked, and a
+  chevron) that a click unfolds to show the whole note under it, with a button
+  after it that opens the step in the side panel's run view (an error note keeps
+  its red line), and an edit of an earlier
   message is disabled while a run started at or after it is live (the rewind
   guard).
 - The chat side panel's Workflows tab, which is on the strip of a chat that has

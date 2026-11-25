@@ -6038,7 +6038,8 @@
         "composer_placeholder": "Отправить сообщение…",
         "composer_running_hint": "Ты сможешь ответить, когда этот шаг запросит твой ввод.",
         "composer_idle_hint": "Этот шаг не ждёт ответа.",
-        "reply_open": "Ответить"
+        "reply_open": "Ответить",
+        "open_step_in_panel": "Открыть {{step}} на панели рабочих процессов"
       }
     },
     "commandBar": {

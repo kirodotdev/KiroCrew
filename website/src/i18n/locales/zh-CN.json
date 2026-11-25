@@ -5549,7 +5549,8 @@
         "composer_placeholder": "发送消息…",
         "composer_running_hint": "当此步骤请求你输入时即可回复。",
         "composer_idle_hint": "此步骤未在等待回复。",
-        "reply_open": "回复"
+        "reply_open": "回复",
+        "open_step_in_panel": "在工作流面板中打开 {{step}}"
       }
     },
     "commandBar": {

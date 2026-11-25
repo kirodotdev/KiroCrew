@@ -61,7 +61,7 @@ describe('parent chat — a step note row', () => {
     expect(parseKasEventMarker(note())).toMatchObject({ type: 'note', workflowId: 'wf-9', nodeId: 'review' })
   })
 
-  it('is one line with no avatar: the step, its agent, the first line of the note, and it opens the step', () => {
+  it('is one line with no avatar: the step, its agent, the first line of the note, and its button opens the step', () => {
     // Given: a waiting step's two-line note, in chat-1
     kasOn()
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], questions: [], revision: 1 })
@@ -86,11 +86,33 @@ describe('parent chat — a step note row', () => {
     expect(within(row).getByTestId('kas-note-body')).not.toHaveTextContent('stays empty')
     expect(within(row).getByTestId('kas-note-body').className).toMatch(/\btruncate\b/)
     expect(within(row).getByTestId('kas-note-needs-you')).toBeInTheDocument()
-    expect(row).toHaveAttribute('title', '**Pick** red or blue?\nThe file stays empty until you answer.')
-    fireEvent.click(row)
+    fireEvent.click(within(row).getByRole('button', { name: 'Open Review in the Workflows panel' }))
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'wf-9', nodeId: 'review' })
     expect(store.getState().chat.activityTab).toBe('workflows')
     expect(store.getState().chat.activityOpen).toBe(true)
+  })
+
+  it('unfolds the whole note under its line on a click, and folds it again', () => {
+    // Given: a two-line note from a step, in chat-1
+    const marker = parseKasEventMarker(note({ severity: 'info', message: '**Pick** red or blue?\nThe file stays empty until you answer.' }))
+    if (!marker) throw new Error('no marker')
+    renderWithProviders(
+      <SlotProvider slotId="chat-1">
+        <KasEventMarkerRow marker={marker} />
+      </SlotProvider>,
+    )
+    const toggle = screen.getByTestId('kas-note-toggle')
+    expect(toggle).toHaveAttribute('aria-expanded', 'false')
+    expect(screen.queryByTestId('kas-note-full')).toBeNull()
+    // When: the person clicks the line
+    fireEvent.click(toggle)
+    // Then: the whole note shows under it, without opening the step
+    expect(toggle).toHaveAttribute('aria-expanded', 'true')
+    expect(screen.getByTestId('kas-note-full')).toHaveTextContent('The file stays empty until you answer.')
+    expect(getKasSelection('chat-1')).toBeNull()
+    // and a second click folds it
+    fireEvent.click(toggle)
+    expect(screen.queryByTestId('kas-note-full')).toBeNull()
   })
 
   it("shows a green check once the step completed, from the run's live state", async () => {
@@ -146,12 +168,12 @@ describe('parent chat — a step note row', () => {
     expect(within(row).queryByTestId('kas-note-needs-you')).toBeNull()
   })
 
-  it('an info note has no pill, and a note without ids names the step as plain text', () => {
+  it('an info note has no pill, and a note without ids has no button that opens a step', () => {
     const marker = parseKasEventMarker(note({ severity: 'info', workflowId: undefined, nodeId: undefined }))
     if (!marker) throw new Error('no marker')
     renderWithProviders(<KasEventMarkerRow marker={marker} />)
     expect(screen.queryByTestId('kas-note-needs-you')).toBeNull()
-    expect(screen.queryByRole('button')).toBeNull()
+    expect(screen.queryByTestId('kas-note-open')).toBeNull()
     expect(screen.getByTestId('kas-note-step')).toHaveTextContent('Review')
   })
 })

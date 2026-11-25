@@ -5795,7 +5795,8 @@
         "composer_placeholder": "Nachricht senden…",
         "composer_running_hint": "Du kannst antworten, sobald dieser Schritt deine Eingabe anfordert.",
         "composer_idle_hint": "Dieser Schritt wartet nicht auf eine Antwort.",
-        "reply_open": "Antworten"
+        "reply_open": "Antworten",
+        "open_step_in_panel": "{{step}} im Workflows-Bereich öffnen"
       }
     },
     "awsControl": {

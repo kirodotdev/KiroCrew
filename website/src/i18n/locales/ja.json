@@ -5631,7 +5631,8 @@
         "composer_placeholder": "メッセージを送信…",
         "composer_running_hint": "このステップが入力を求めたら返信できます。",
         "composer_idle_hint": "このステップは返信を待っていません。",
-        "reply_open": "返信"
+        "reply_open": "返信",
+        "open_step_in_panel": "{{step}} をワークフローパネルで開く"
       }
     },
     "awsControl": {
