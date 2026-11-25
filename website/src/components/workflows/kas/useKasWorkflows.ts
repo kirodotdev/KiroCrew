@@ -117,7 +117,11 @@ export function useKasRunActions() {
   return { control, answer, reconnect }
 }
 
-/** Retry / Run again, and the per-step writes (grant, mark done/failed, stop one step). */
+/**
+ * Retry / Run again, the per-step writes (grant a loop more passes, mark a step
+ * done or failed) and a step question's answer. The step route also takes
+ * `cancel`, which no view sends: a run has one Stop, through `useKasRunActions`.
+ */
 export function useKasParityActions() {
   const queryClient = useQueryClient()
   const refresh = () => queryClient.invalidateQueries({ queryKey: KAS_QUERY_PREFIX })
