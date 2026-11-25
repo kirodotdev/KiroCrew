@@ -1284,9 +1284,13 @@ function ChatInput({
         </div>
       )}
 
-      <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple accept={FILE_ACCEPT} className="sr-only" onFiles={onUploadFiles} />
+      {/* Only for a host that takes files: with no handler a picked file would go
+          nowhere, and the hidden input would still be a keyboard tab stop. */}
       {onUploadFiles && (
-        <SketchDialog open={sketchOpen} onOpenChange={setSketchOpen} onInsert={onUploadFiles} returnFocusRef={composerAnchorRef} />
+        <>
+          <ComposerAttach id={fileInputId} ref={fileInputRef} aria-label={i18nT('components.chatInput.attach_files')} multiple accept={FILE_ACCEPT} className="sr-only" onFiles={onUploadFiles} />
+          <SketchDialog open={sketchOpen} onOpenChange={setSketchOpen} onInsert={onUploadFiles} returnFocusRef={composerAnchorRef} />
+        </>
       )}
       {appActions.popover}
 

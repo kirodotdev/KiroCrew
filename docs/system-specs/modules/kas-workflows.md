@@ -760,7 +760,8 @@ Stop only.
   the reason while the step is not parked for a reply, and leaves out what acts
   on a chat session: the agent, model and project pickers, the approval-mode
   picker (a step's requests follow the parent chat's mode), attachments,
-  screenshots and `@` files (the reply route takes text), the `/` and `$` menus
+  screenshots and `@` files (the reply route takes text, and `ChatInput` renders
+  its hidden file input only for a host with an upload handler), the `/` and `$` menus
   and `!` commands (the chat's own send path runs them), Stop, steer and queue
   (Kiro Agent takes a reply only from a parked step, and the run has one Stop),
   the automation, Crew Mode, environment, app session controls and memory
