@@ -985,6 +985,29 @@ export function loopBodyChildren(node: KasRunNode): readonly KasRunNode[] {
   return node.children
 }
 
+/**
+ * The status a steps tree draws for `node`: `waiting` for a running watch, and
+ * for a running group in which watches run and no step runs or waits on the
+ * person, since nothing there works but a poll; else the node's own status. A
+ * repeat is read through the latest iteration it reached.
+ */
+export function nodeDisplayStatus(node: KasRunNode): string {
+  if (node.status !== 'running' || node.type === 'step') return node.status
+  if (node.type === 'watch') return 'waiting'
+  let watches = 0
+  let steps = 0
+  const walk = (list: readonly KasRunNode[], depth: number) => {
+    if (depth > MAX_PLAN_DEPTH) return
+    for (const child of list) {
+      if (child.type === 'watch' && child.status === 'running') watches++
+      else if (child.type === 'step' && (child.status === 'running' || child.status === 'paused')) steps++
+      walk(loopBodyChildren(child), depth + 1)
+    }
+  }
+  walk(loopBodyChildren(node), 0)
+  return watches > 0 && steps === 0 ? 'waiting' : node.status
+}
+
 /** Every realised instance of a loop-body step (by node id), in iteration order,
  *  for the selected row's `‹ n/m ›` pager. Empty when the step has no instances. */
 export function stepIterationInstances(repeat: KasRunNode, nodeId: string): KasRunNode[] {

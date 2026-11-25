@@ -20,6 +20,7 @@ import {
   liveStatusLine,
   liveStepProgress,
   needsAttention,
+  nodeDisplayStatus,
   parseGrantCount,
   planStepLines,
   planSummary,
@@ -39,7 +40,7 @@ import {
   stepStatusIn,
   windowRuns,
 } from './kasModel'
-import type { KasRunCapability, KasStepEntry } from '../../../api/client'
+import type { KasRunCapability, KasRunNode, KasStepEntry } from '../../../api/client'
 import { getKasSelection, resetKasSelections, setKasSelection } from './kasSelection'
 
 describe('kasModel — controls follow row.controls', () => {
@@ -514,6 +515,23 @@ describe('kasModel — a step note in one line', () => {
     expect(latestStepPath(nodes, 'plan')).toBe('plan')
     // and an id the run does not have opens nothing
     expect(latestStepPath(nodes, 'gone')).toBeNull()
+  })
+
+  it('reads a running watch, and a group only watches keep running, as waiting', () => {
+    // Given: a watch and a step, each running, inside a parallel group
+    const node = (id: string, type: string, status: string, children: KasRunNode[] = []): KasRunNode => ({
+      id, path: id, type, agent: null, label: id, maxIterations: null, status, sessionId: null, iteration: null, reason: null, children,
+    })
+    const watch = node('ci', 'watch', 'running')
+    const step = node('fix', 'step', 'running')
+    // When: the drawn status is read
+    // Then: the watch and a group of only it wait, a group with a running step does not
+    expect(nodeDisplayStatus(watch)).toBe('waiting')
+    expect(nodeDisplayStatus(node('checks', 'parallel', 'running', [watch, node('done', 'step', 'completed')]))).toBe('waiting')
+    expect(nodeDisplayStatus(node('checks', 'parallel', 'running', [watch, step]))).toBe('running')
+    // and a step, or a node that is not running, keeps its own status
+    expect(nodeDisplayStatus(step)).toBe('running')
+    expect(nodeDisplayStatus(node('ci', 'watch', 'completed'))).toBe('completed')
   })
 
 })

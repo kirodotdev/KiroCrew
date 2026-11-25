@@ -604,6 +604,11 @@ card do, opens the latest instance of that step that has its own session, else
 its latest instance (`latestStepPath`): inside a loop the definition row never
 runs, so its path would open a chat that never started.
 
+`nodeDisplayStatus` is the status a steps tree draws for a node: a running
+watch reads `waiting`, and so does a running group in which watches run and no
+step runs or waits on the person, since nothing there works but a poll; every
+other node draws its own status.
+
 `useKasSetStepModel` posts a step's model or effort change
 (`api.kasSetStepModel`, `POST .../steps/{node_id}/model` with the instance's `path`)
 and reads that step's transcript again whether the change landed or was refused,
