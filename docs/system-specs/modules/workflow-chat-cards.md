@@ -12,7 +12,7 @@ The card reads the live entry from `chat.workflowRuns`. `website/src/hooks/useWe
 
 The card sanitizes display text, switches to its own slot before opening the Workflows panel when rendered from a background pane, and dispatches `openActivityToTab('workflows')`. A finished run exposes the save-workflow flow; `WorkflowRunCard` requires a snapshot source before the library-promotion action is enabled.
 
-That link does not go through the side panel's `+` menu or its empty-state launcher, which offer the Workflows row only once the chat has a run: one that `GET /api/workflows/runs` lists for the slot, or a live row in `chat.workflowRuns` (`hasWorkflowRuns` in `SidePanel.tsx`, applied by `newMenuSections`). The gate fails open while that list is unread or unreadable, and a Workflows tab already on the strip stays.
+That link does not go through the side panel's `+` menu or its empty-state launcher, which offer the Workflows row only once the chat has a run: one that `GET /api/workflows/runs` lists for the slot, or a live row in `chat.workflowRuns` (`hasWorkflowRuns` in `SidePanel.tsx`, applied by `newMenuSections`). The gate fails open while that list is unread or unreadable, and a Workflows tab already on the strip stays. A chat known to have run a workflow, live or finished (that list, a live row, or a Kiro Workflows run in the shared state or the chat's own listing, `useKasChatHasRuns`), also gets the Workflows tab on its strip without the menu, behind the tab in front (`addPanelView` in `hooks/usePanelTabs.ts`), when the chat is shown or its first run appears; this does not fail open, and a tab the person closes stays closed until the chat is shown again.
 
 ### Completion card
 

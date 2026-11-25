@@ -25,12 +25,14 @@ import {
 vi.mock('../../../api/client', () => ({
   api: {
     kasState: vi.fn(),
+    kasChatRuns: vi.fn(),
     kasStepTranscript: vi.fn(),
     workflowEngine: vi.fn(),
   },
 }))
 
 const kasState = vi.mocked(api.kasState)
+const kasChatRuns = vi.mocked(api.kasChatRuns)
 const kasStepTranscript = vi.mocked(api.kasStepTranscript)
 const workflowEngine = vi.mocked(api.workflowEngine)
 
@@ -42,6 +44,8 @@ describe('KAS state hooks and the revision frame', () => {
     kasState.mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1' })], approvals: [], questions: [], revision: 1 })
     workflowEngine.mockReset()
     workflowEngine.mockResolvedValue({ engine: 'kas', backend: 'kas', kas_workflows: true, kas_backend: true })
+    kasChatRuns.mockReset()
+    kasChatRuns.mockResolvedValue({ runs: [] })
     qc = new QueryClient({ defaultOptions: { queries: { retry: false, staleTime: Infinity } } })
   })
   afterEach(() => {
@@ -93,6 +97,19 @@ describe('KAS state hooks and the revision frame', () => {
     expect(result.current.one).toBe(false)
   })
 
+  it("counts a finished run of an earlier gateway life from the chat's own run listing", async () => {
+    // Given: a live state with no run of chat-1, after a restart, and the chat's listing with a finished one
+    kasState.mockResolvedValue({ runs: [], approvals: [], questions: [], revision: 1 })
+    kasChatRuns.mockResolvedValue({ runs: [kasRow({ slotKey: 'chat-1', status: 'completed' })] })
+    // When: the side panel asks for chat-1
+    const { result } = renderHook(() => useKasChatHasRuns('chat-1'), { wrapper })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    await act(async () => { await vi.advanceTimersByTimeAsync(10) })
+    // Then: the chat has runs, read from its listing
+    expect(result.current).toBe(true)
+    expect(kasChatRuns).toHaveBeenCalledWith('chat-1')
+  })
+
   it('says a chat has no runs, with no state read, while Kiro Workflows is off', async () => {
     // Given: the gateway answers that workflows run on Crew's own engine, not Kiro Agent's
     workflowEngine.mockResolvedValue({ engine: 'crew', backend: 'kas', kas_workflows: false, kas_backend: true })
@@ -100,9 +117,10 @@ describe('KAS state hooks and the revision frame', () => {
     const { result } = renderHook(() => useKasChatHasRuns('chat-1'), { wrapper })
     await act(async () => { await vi.advanceTimersByTimeAsync(10) })
     await act(async () => { await vi.advanceTimersByTimeAsync(10) })
-    // Then: no runs, and the state was never read
+    // Then: no runs, and neither the state nor the chat's listing was read
     expect(result.current).toBe(false)
     expect(kasState).not.toHaveBeenCalled()
+    expect(kasChatRuns).not.toHaveBeenCalled()
   })
 
   it('reads a running step\'s transcript when it changed, never on a clock', async () => {

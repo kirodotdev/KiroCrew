@@ -38,7 +38,7 @@ import { useIsFetching, useQuery, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
 import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import type { usePanelTabs, ViewKind, PanelTab, TabKind } from '../../hooks/usePanelTabs'
-import { MAX_TERMINALS_PER_CHAT, offerPanelView, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
+import { MAX_TERMINALS_PER_CHAT, addPanelView, offerPanelView, useAllAppTabs, usePanelTerminalsPending } from '../../hooks/usePanelTabs'
 import { usePinnedViews } from './usePinnedViews'
 import { usePanelTabDescriptors, isPanelTabKind, type PanelTabDescriptor } from '../../hooks/panelTabRegistry'
 import { appIcon } from '../../apps/appIcons'
@@ -372,8 +372,17 @@ export default function SidePanel({
   const hasLiveWorkflowRun = useAppSelector(st => slotHasWorkflowRun(
     Object.values(st.chat.workflowRuns ?? {}).map(r => r.sessionKey), slot))
   const hasKasRuns = useKasChatHasRuns(slot)
-  const hasWorkflowRuns = !slot || !workflowRunsRead || hasLiveWorkflowRun || hasKasRuns
-    || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot)
+  // A run this chat is known to have had, live or finished; unlike the offer
+  // below it does not fail open, since it puts the tab on the strip.
+  const ranWorkflow = !!slot && (hasLiveWorkflowRun || hasKasRuns
+    || slotHasWorkflowRun((workflowRunList?.runs ?? []).map(r => r.session_key), slot))
+  const hasWorkflowRuns = !slot || !workflowRunsRead || ranWorkflow
+  // A chat that has run a workflow shows its Workflows tab without a trip to
+  // the + menu, behind whatever tab is in front. Put there when the chat is
+  // shown or its first run appears; one the person closes stays closed until
+  // the chat is shown again, as Workers does.
+  const workflowsWithheld = !!hiddenViews?.has('workflows')
+  useEffect(() => { if (ranWorkflow && !workflowsWithheld) addPanelView(slot, 'workflows') }, [ranWorkflow, workflowsWithheld, slot])
 
   // The + menu / empty-state launcher hide Terminal when the feature is
   // disabled server-side, and never list the pinned views (Changes / Files /

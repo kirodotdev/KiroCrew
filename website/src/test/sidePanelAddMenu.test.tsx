@@ -141,6 +141,27 @@ describe('side panel + menu (shadcn dropdown)', () => {
     expect(screen.getByRole('menuitem', { name: 'Workflows' })).toBeTruthy()
   })
 
+  it("puts Workflows on the strip of a chat that has run a workflow, behind the tab in front, and nowhere else", async () => {
+    // Given: the run list holds a finished run of another chat only
+    __resetPanelTabs()
+    const read = vi.spyOn(api, 'workflowRuns').mockReturnValue(new Promise(() => {}))
+    onTestFinished(() => { read.mockRestore() })
+    const queryClient = newClient()
+    const listRun = (session_key: string) => queryClient.setQueryData(
+      ['command-center', 'workflows'], { runs: [{ run_id: 'r1', status: 'finished', session_key }] })
+    listRun('dashboard:slot-b')
+    renderPanel(queryClient)
+    const front = panelController.activeId
+    // Then: this chat, with no run, has no Workflows tab
+    expect(screen.queryByRole('tab', { name: /Workflows/ })).toBeNull()
+    // When: a finished run of this chat is listed
+    act(() => { listRun('dashboard:slot-a') })
+    // Then: the strip gains Workflows without a trip to the + menu, and the tab in front stays in front
+    expect(await screen.findByRole('tab', { name: /Workflows/ })).toBeTruthy()
+    expect(panelController.tabs.filter(t => t.id === 'workflows')).toHaveLength(1)
+    expect(panelController.activeId).toBe(front)
+  })
+
   it('dismisses on Escape', () => {
     renderPanel()
     openMenu()

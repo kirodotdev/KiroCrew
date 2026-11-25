@@ -405,9 +405,11 @@ export function useKasSidebarActivity(slotKey: string): KasSidebarActivity | und
 }
 
 /**
- * Whether the shared live state holds a run of chat *slotKey*, finished ones
- * included: the side panel offers its Workflows tab on it. False, with no
- * request, until the preview is on and the gateway answers `kas`.
+ * Whether chat *slotKey* has a Kiro Workflows run, finished ones included: in
+ * the shared live state, or in the chat's own run listing (`useKasChatRuns`,
+ * read once), which also holds the runs of earlier gateway lives. The side
+ * panel puts its Workflows tab on the strip on it. False, with no request,
+ * until the preview is on and the gateway answers `kas`.
  */
 export function useKasChatHasRuns(slotKey: string): boolean {
   const { enabled } = useKasWorkflowsEnabled()
@@ -418,7 +420,8 @@ export function useKasChatHasRuns(slotKey: string): boolean {
     structuralSharing: keepSameRevision,
     select: (snap: KasRunsSnapshot) => (snap.runs ?? []).some(r => r.slotKey === slotKey),
   })
-  return enabled && data === true
+  const listed = useKasChatRuns(slotKey, enabled)
+  return enabled && (data === true || (listed.data?.runs ?? []).length > 0)
 }
 
 /**
