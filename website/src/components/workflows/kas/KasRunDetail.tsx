@@ -4,8 +4,9 @@
  * total elapsed, controls), the blocking line and any approvals, then the
  * STEPS tree as a compact full-width table ABOVE the selected step's own chat.
  * The header and tree stay put; the chat scrolls in the rest of the panel, its
- * composer at the bottom.
+ * composer at the bottom. A divider between the tree and the chat resizes them.
  */
+import { useRef, useState } from 'react'
 import { AlertTriangle, ArrowLeft } from 'lucide-react'
 
 import type { KasApproval, KasQuestion, KasRunRow } from '../../../api/client'
@@ -34,6 +35,7 @@ import {
   stepAwaitsReply,
 } from './kasModel'
 import { KasLoopExhaustedControls, KasPauseReasonLine, KasStepDecisionButtons } from './KasParityControls'
+import { KasPanelDivider } from './KasPanelDivider'
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasRunStatusIcon, useNow } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
@@ -78,6 +80,10 @@ export function KasRunDetail({
     return slot?.title && slot.title !== slot.key ? slot.title : null
   })
   const now = useNow(!isTerminalRun(row))
+  const panelRef = useRef<HTMLDivElement>(null)
+  const cardRef = useRef<HTMLDivElement>(null)
+  // The top block's dragged height; null keeps its default cap of half the panel.
+  const [cardHeight, setCardHeight] = useState<number | null>(null)
 
   const title = runTitle(row)
   const live = liveStatusLine(row)
@@ -105,7 +111,7 @@ export function KasRunDetail({
     // the step's chat scrolls in the space under them, and its composer stays at
     // the bottom (`KasStepChat`). Nothing in the panel scrolls but the chat, and
     // the tree's own block when a long run's tree takes over half the panel.
-    <div className="flex-1 min-h-0 flex flex-col gap-2 min-w-0" data-testid="kas-run-detail" data-workflow-id={row.workflowId}>
+    <div ref={panelRef} className="flex-1 min-h-0 flex flex-col gap-2 min-w-0" data-testid="kas-run-detail" data-workflow-id={row.workflowId}>
       {/* Wraps: in a narrow panel the meta and controls move under the name, never past the pane. */}
       <header className="shrink-0 flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0" data-testid="kas-run-header">
         {/* One item that never wraps: a long name truncates beside the back arrow, not on a line of its own. */}
@@ -153,9 +159,15 @@ export function KasRunDetail({
         </span>
       </header>
       {/* The run's card under its header: what holds the run, its asks, and the
-          steps tree. At most half the panel, so a long tree scrolls in its own
-          block and the step's chat keeps the rest. */}
-      <div className="shrink-0 max-h-[50%] overflow-y-auto flex flex-col gap-2 min-w-0" data-testid="kas-run-card-top">
+          steps tree. At most half the panel until the divider under it is
+          dragged, so a long tree scrolls in its own block and the step's chat
+          keeps the rest. */}
+      <div
+        ref={cardRef}
+        className={`shrink-0 ${cardHeight == null ? 'max-h-[50%]' : ''} overflow-y-auto flex flex-col gap-2 min-w-0`}
+        style={cardHeight == null ? undefined : { height: cardHeight }}
+        data-testid="kas-run-card-top"
+      >
         {/* No hand-off: this view holds the step's reply draft and any question card's picked answers. */}
         <ErrorNotice message={controlFailure} variant="inline" testId="kas-control-error" />
 
@@ -200,7 +212,8 @@ export function KasRunDetail({
           <KasStepsTree nodes={row.nodes} selectedPath={stepPath} onSelect={onSelectStep} row={row} />
         </section>
       </div>
-      <div className="flex-1 min-h-0 flex flex-col min-w-0 border-t border-border pt-3" data-testid="kas-step-pane">
+      <KasPanelDivider panelRef={panelRef} cardRef={cardRef} height={cardHeight} onHeight={setCardHeight} />
+      <div className="flex-1 min-h-0 flex flex-col min-w-0" data-testid="kas-step-pane">
         <KasStepChat
           key={stepPath ?? ''}
           workflowId={row.workflowId}

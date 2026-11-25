@@ -248,6 +248,34 @@ describe('KasRunDetail', () => {
     expect(pane).toContainElement(screen.getByTestId('kas-step-scroll'))
   })
 
+  it('resizes the steps block from the divider under it, and gives it back its default on a double-click', async () => {
+    // Given: a run view 800 px tall from the steps block's top, with that block 200 px tall
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    renderDetail()
+    await waitFor(() => expect(api.kasStepTranscript).toHaveBeenCalled())
+    const rect = (el: Element, r: Partial<DOMRect>) =>
+      Object.defineProperty(el, 'getBoundingClientRect', { value: () => ({ top: 0, bottom: 0, height: 0, ...r }), configurable: true })
+    const card = screen.getByTestId('kas-run-card-top')
+    rect(screen.getByTestId('kas-run-detail'), { bottom: 900 })
+    rect(card, { top: 100, bottom: 300, height: 200 })
+    const divider = screen.getByRole('separator', { name: 'Resize the steps and the step chat' })
+    rect(divider, { height: 12 })
+    expect(card.className).toMatch(/max-h-\[50%\]/)
+    // When: the person moves the divider down a step with the keyboard, then drags it
+    fireEvent.keyDown(divider, { key: 'ArrowDown' })
+    // Then: the block takes the new height, past its default cap
+    expect(card.style.height).toBe('224px')
+    expect(card.className).not.toMatch(/max-h-\[50%\]/)
+    fireEvent.pointerDown(divider, { pointerId: 1, button: 0, pointerType: 'mouse', clientY: 300 })
+    fireEvent.pointerMove(divider, { pointerId: 1, clientY: 9000 })
+    fireEvent.pointerUp(divider, { pointerId: 1 })
+    expect(card.style.height).toBe('568px')
+    // and a double-click hands the height back to the default
+    fireEvent.doubleClick(divider)
+    expect(card.style.height).toBe('')
+    expect(card.className).toMatch(/max-h-\[50%\]/)
+  })
+
   it('lays the steps tree as a full-width table above the step chat', async () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     renderDetail()

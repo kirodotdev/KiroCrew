@@ -5794,7 +5794,8 @@
         "tree_parallel": "parallel",
         "tree_branch": "Zweig",
         "tree_watch": "Überwachung",
-        "step_waiting": "Wartet"
+        "step_waiting": "Wartet",
+        "resize_tree": "Größe von Schritten und Chat des Schritts ändern"
       }
     },
     "awsControl": {

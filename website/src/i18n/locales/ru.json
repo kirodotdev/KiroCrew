@@ -6031,7 +6031,8 @@
         "tree_parallel": "параллельно",
         "tree_branch": "ветка",
         "tree_watch": "отслеживание",
-        "step_waiting": "Ожидает"
+        "step_waiting": "Ожидает",
+        "resize_tree": "Изменить размер шагов и чата шага"
       }
     },
     "commandBar": {

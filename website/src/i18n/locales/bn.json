@@ -5711,7 +5711,8 @@
         "tree_parallel": "সমান্তরাল",
         "tree_branch": "শাখা",
         "tree_watch": "নজরদারি",
-        "step_waiting": "অপেক্ষায়"
+        "step_waiting": "অপেক্ষায়",
+        "resize_tree": "ধাপ আর ধাপের চ্যাটের আকার বদলাও"
       }
     },
     "commandBar": {

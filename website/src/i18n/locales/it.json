@@ -5871,7 +5871,8 @@
         "tree_parallel": "in parallelo",
         "tree_branch": "ramo",
         "tree_watch": "controllo",
-        "step_waiting": "In attesa"
+        "step_waiting": "In attesa",
+        "resize_tree": "Ridimensiona i passaggi e la chat del passaggio"
       }
     },
     "commandBar": {

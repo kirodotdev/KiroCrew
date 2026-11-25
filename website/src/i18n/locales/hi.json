@@ -5711,7 +5711,8 @@
         "tree_parallel": "समानांतर",
         "tree_branch": "शाखा",
         "tree_watch": "निगरानी",
-        "step_waiting": "प्रतीक्षा में"
+        "step_waiting": "प्रतीक्षा में",
+        "resize_tree": "चरणों और चरण की चैट का आकार बदलो"
       }
     },
     "commandBar": {

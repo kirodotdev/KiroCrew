@@ -5633,7 +5633,8 @@
         "tree_parallel": "병렬",
         "tree_branch": "분기",
         "tree_watch": "감시",
-        "step_waiting": "대기 중"
+        "step_waiting": "대기 중",
+        "resize_tree": "단계와 단계 채팅 크기 조정"
       }
     },
     "awsControl": {

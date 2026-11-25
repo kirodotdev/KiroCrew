@@ -772,7 +772,10 @@ Stop only.
   questions (`KasQuestionCard.tsx`) and approvals, and the selected step's chat
   (`KasStepChat.tsx`). The run's header and its steps table stay at the top of
   the panel (the table's block takes at most half the panel and scrolls itself
-  for a long run), the step's chat scrolls in the space under them, and its
+  for a long run), the divider under that block resizes it (a drag, or the
+  arrow keys, Home and End, from 120 px to what leaves the step chat 220 px; a
+  double-click gives the default back; `KasPanelDivider.tsx`,
+  `kasPanelResize.ts`), the step's chat scrolls in the space under them, and its
   composer sits at the panel's bottom, Mark done and Mark failed in a row of
   their own under it; while the step waits for a reply that row says ending the step
   this way sends no reply. The composer is the main chat's `ChatInput`

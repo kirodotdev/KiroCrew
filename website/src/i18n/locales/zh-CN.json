@@ -5551,7 +5551,8 @@
         "tree_parallel": "并行",
         "tree_branch": "分支",
         "tree_watch": "监视",
-        "step_waiting": "等待中"
+        "step_waiting": "等待中",
+        "resize_tree": "调整步骤和步骤聊天的大小"
       }
     },
     "commandBar": {

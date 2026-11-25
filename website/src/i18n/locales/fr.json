@@ -5955,7 +5955,8 @@
         "tree_parallel": "en parallèle",
         "tree_branch": "branche",
         "tree_watch": "surveillance",
-        "step_waiting": "En attente"
+        "step_waiting": "En attente",
+        "resize_tree": "Redimensionner les étapes et le chat de l’étape"
       }
     },
     "awsControl": {

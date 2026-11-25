@@ -1385,7 +1385,8 @@
         "tree_parallel": "parallel",
         "tree_branch": "branch",
         "tree_watch": "watch",
-        "step_waiting": "Waiting"
+        "step_waiting": "Waiting",
+        "resize_tree": "Resize the steps and the step chat"
       }
     },
     "crewCompanion": {
