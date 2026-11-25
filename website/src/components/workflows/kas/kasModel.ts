@@ -416,6 +416,37 @@ export function windowRuns(rows: readonly KasRunRow[], limit = RECENT_FINISHED_R
   return [...live, ...done.slice(0, limit)]
 }
 
+/** How many finished runs a list grouped by status shows before its "Show more". */
+export const COMPLETED_PREVIEW_RUNS = 5
+
+/** The sections a list grouped by status draws, in this order. */
+export type KasRunSectionKey = 'needs-you' | 'in-progress' | 'paused' | 'waiting' | 'completed'
+
+export const RUN_SECTION_ORDER: readonly KasRunSectionKey[] = ['needs-you', 'in-progress', 'paused', 'waiting', 'completed']
+
+/**
+ * The section `row` is listed under: a finished run under Completed, a live run
+ * that needs the person under Needs you, a paused one under Paused, a running
+ * one whose running nodes are all watches under Waiting, every other live run
+ * under In progress.
+ */
+export function runSection(
+  row: Pick<KasRunRow, 'status' | 'controls' | 'blocking' | 'waitingOnWatch'>,
+): KasRunSectionKey {
+  if (isTerminalRun(row)) return 'completed'
+  if (needsAttention(row)) return 'needs-you'
+  if (row.status === 'paused') return 'paused'
+  if (row.waitingOnWatch) return 'waiting'
+  return 'in-progress'
+}
+
+/** Every section of {@link RUN_SECTION_ORDER} with its runs, in {@link orderRuns}
+ *  order (live ones by creation, finished ones newest first), empty ones kept. */
+export function groupRunsByStatus(rows: readonly KasRunRow[]): { key: KasRunSectionKey; runs: KasRunRow[] }[] {
+  const ordered = orderRuns(rows)
+  return RUN_SECTION_ORDER.map(key => ({ key, runs: ordered.filter(r => runSection(r) === key) }))
+}
+
 const FINISHED_STEP = new Set(['completed', 'failed', 'aborted'])
 
 /** A selectable step instance and where it lives in the run. */

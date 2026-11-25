@@ -609,6 +609,15 @@ watch reads `waiting`, and so does a running group in which watches run and no
 step runs or waits on the person, since nothing there works but a poll; every
 other node draws its own status.
 
+`groupRunsByStatus` files a list of runs under Needs you, In progress, Paused,
+Waiting and Completed, every section kept, empty ones included (`runSection`): a
+finished run is Completed whatever else it says, a live run that needs the
+person is Needs you before its own status, a paused one Paused, and a running
+one whose running nodes are all watches (`waitingOnWatch`) Waiting. Live
+sections keep `orderRuns`' creation order, so a step event never moves a row,
+and Completed lists the newest ending first; `COMPLETED_PREVIEW_RUNS` (5) is how
+many finished runs a grouped list shows before its Show more.
+
 `useKasSetStepModel` posts a step's model or effort change
 (`api.kasSetStepModel`, `POST .../steps/{node_id}/model` with the instance's `path`)
 and reads that step's transcript again whether the change landed or was refused,

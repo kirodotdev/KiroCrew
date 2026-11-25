@@ -11,6 +11,7 @@ import {
   findNodeByPath,
   foldReplies,
   GRANT_MAX,
+  groupRunsByStatus,
   humanizeInputName,
   isParentMessageTool,
   isRejectOption,
@@ -26,6 +27,7 @@ import {
   planSummary,
   primaryControl,
   runElapsedMs,
+  runSection,
   runStartedAt,
   runStepTally,
   runStepTotal,
@@ -534,4 +536,29 @@ describe('kasModel — a step note in one line', () => {
     expect(nodeDisplayStatus(node('ci', 'watch', 'completed'))).toBe('completed')
   })
 
+  it('files each run under one status section, needs you before its own status', () => {
+    // Given: a running run, a paused one, one waiting on a watch, one that needs the person, and a finished one
+    const running = kasRow({ workflowId: 'run' })
+    const paused = kasRow({ workflowId: 'paused', status: 'paused', controls: kasControls({ display: 'paused', primary: 'resume' }) })
+    const waiting = kasRow({ workflowId: 'waiting', waitingOnWatch: true })
+    const needs = kasRow({ workflowId: 'needs', status: 'paused', controls: kasControls({ display: 'paused', needsAttention: true }) })
+    const done = kasRow({ workflowId: 'done', status: 'completed', controls: kasControls({ display: 'completed' }) })
+    // When: each is filed
+    // Then: each lands in its own section
+    expect([running, paused, waiting, needs, done].map(runSection)).toEqual(['in-progress', 'paused', 'waiting', 'needs-you', 'completed'])
+    // and grouping keeps every section in order, empty ones included
+    const grouped = groupRunsByStatus([done, running])
+    expect(grouped.map(g => g.key)).toEqual(['needs-you', 'in-progress', 'paused', 'waiting', 'completed'])
+    expect(grouped.map(g => g.runs.map(r => r.workflowId))).toEqual([[], ['run'], [], [], ['done']])
+  })
+
+  it('lists finished runs newest first within their section', () => {
+    // Given: three finished runs that ended at different times
+    const ended = (id: string, at: string) => kasRow({ workflowId: id, status: 'completed', endedAt: at, controls: kasControls({ display: 'completed' }) })
+    const runs = [ended('old', '2026-10-16T10:00:00Z'), ended('new', '2026-10-16T12:00:00Z'), ended('mid', '2026-10-16T11:00:00Z')]
+    // When: they are grouped
+    const completed = groupRunsByStatus(runs).find(g => g.key === 'completed')
+    // Then: the newest ending comes first
+    expect(completed?.runs.map(r => r.workflowId)).toEqual(['new', 'mid', 'old'])
+  })
 })
