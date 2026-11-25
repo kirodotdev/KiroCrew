@@ -403,10 +403,11 @@ export function KasStepChat({
   }
 
   return (
-    // Fills what the run view leaves under the steps tree, so the composer
-    // sits at the pane's bottom even when the step's chat is short.
-    <section className="flex-1 flex flex-col gap-2 min-w-0" aria-label={i18nT('apps.workflows.kas.step_chat')} data-testid="kas-step-chat">
-      <p className="m-0 text-[11.5px] text-muted truncate" data-testid="kas-step-breadcrumb">
+    // Fills what the run view leaves under the steps tree: the breadcrumb on
+    // top, the chat scrolling under it, and the composer at the pane's bottom
+    // even when the chat is short.
+    <section className="flex-1 min-h-0 flex flex-col gap-2 min-w-0" aria-label={i18nT('apps.workflows.kas.step_chat')} data-testid="kas-step-chat">
+      <p className="shrink-0 m-0 text-[11.5px] text-muted truncate" data-testid="kas-step-breadcrumb">
         {i18nT('apps.workflows.kas.from_chat', { chat: chatTitle || i18nT('apps.workflows.kas.this_chat') })}
         {agentName ? (
           <>
@@ -415,7 +416,9 @@ export function KasStepChat({
           </>
         ) : null}
       </p>
-      {body}
+      <div className="flex-1 min-h-0 overflow-y-auto flex flex-col gap-2 min-w-0" data-testid="kas-step-scroll">
+        {body}
+      </div>
       {nodeId && transcript ? (
         <KasStepComposer
           workflowId={workflowId}
@@ -433,7 +436,7 @@ export function KasStepChat({
           footer={<Footer transcript={transcript} running={running && !canReply} waiting={canReply} />}
         />
       ) : stepActions ? (
-        <div className="sticky bottom-0 z-[1] mt-auto bg-card flex justify-end pt-2 pb-1 border-t border-border">{stepActions}</div>
+        <div className="shrink-0 flex justify-end pt-2 pb-1 border-t border-border">{stepActions}</div>
       ) : null}
     </section>
   )

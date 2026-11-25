@@ -2,8 +2,9 @@
  * A KAS run's detail inside the chat side panel, shaped like the Kiro IDE's
  * run view: a header (back, name, "Created by session …", done/total steps,
  * total elapsed, controls), the blocking line and any approvals, then the
- * STEPS tree as a compact full-width table ABOVE the selected step's own chat,
- * which fills the rest of the panel down to its composer.
+ * STEPS tree as a compact full-width table ABOVE the selected step's own chat.
+ * The header and tree stay put; the chat scrolls in the rest of the panel, its
+ * composer at the bottom.
  */
 import { AlertTriangle, ArrowLeft } from 'lucide-react'
 
@@ -98,11 +99,13 @@ export function KasRunDetail({
   }
 
   return (
-    // At least the panel's height: the steps tree sits at the top and the step's
-    // chat takes the rest, with its composer at the bottom (`KasStepChat`).
-    <div className="flex-1 flex flex-col gap-2 min-w-0" data-testid="kas-run-detail" data-workflow-id={row.workflowId}>
+    // Exactly the panel's height: the header and the steps tree stay at the top,
+    // the step's chat scrolls in the space under them, and its composer stays at
+    // the bottom (`KasStepChat`). Nothing in the panel scrolls but the chat, and
+    // the tree's own block when a long run's tree takes over half the panel.
+    <div className="flex-1 min-h-0 flex flex-col gap-2 min-w-0" data-testid="kas-run-detail" data-workflow-id={row.workflowId}>
       {/* Wraps: in a narrow panel the meta and controls move under the name, never past the pane. */}
-      <header className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0" data-testid="kas-run-header">
+      <header className="shrink-0 flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0" data-testid="kas-run-header">
         {/* One item that never wraps: a long name truncates beside the back arrow, not on a line of its own. */}
         <div className="flex items-center gap-1.5 min-w-0" data-testid="kas-run-title-line">
           <IconButton aria-label={i18nT('apps.workflows.kas.back_to_runs')} onClick={onBack} data-testid="kas-detail-back">
@@ -147,50 +150,55 @@ export function KasRunDetail({
           {controls}
         </span>
       </header>
-      {/* No hand-off: this view holds the step's reply draft and any question card's picked answers. */}
-      <ErrorNotice message={controlFailure} variant="inline" testId="kas-control-error" />
+      {/* The run's card under its header: what holds the run, its asks, and the
+          steps tree. At most half the panel, so a long tree scrolls in its own
+          block and the step's chat keeps the rest. */}
+      <div className="shrink-0 max-h-[50%] overflow-y-auto flex flex-col gap-2 min-w-0" data-testid="kas-run-card-top">
+        {/* No hand-off: this view holds the step's reply draft and any question card's picked answers. */}
+        <ErrorNotice message={controlFailure} variant="inline" testId="kas-control-error" />
 
-      {live?.kind === 'blocking' ? (
-        <p className="m-0 text-[12px] text-warn flex items-center gap-1.5" data-testid="kas-detail-blocking">
-          <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
-          <span className="min-w-0">{live.text}</span>
-        </p>
-      ) : pauseLine(row) ? (
-        <KasPauseReasonLine row={row} />
-      ) : live?.kind === 'reason' ? (
-        <p className="m-0 text-[12px] text-muted">{live.text}</p>
-      ) : null}
+        {live?.kind === 'blocking' ? (
+          <p className="m-0 text-[12px] text-warn flex items-center gap-1.5" data-testid="kas-detail-blocking">
+            <AlertTriangle size={12} className="shrink-0" aria-hidden="true" />
+            <span className="min-w-0">{live.text}</span>
+          </p>
+        ) : pauseLine(row) ? (
+          <KasPauseReasonLine row={row} />
+        ) : live?.kind === 'reason' ? (
+          <p className="m-0 text-[12px] text-muted">{live.text}</p>
+        ) : null}
 
-      {planUpdateLine(row) ? (
-        <p
-          className={`m-0 text-[12px] ${planUpdateIsWarning(row) ? 'text-warn' : 'text-muted'}`}
-          data-testid="kas-detail-plan-update"
-        >
-          {planUpdateLine(row)}
-        </p>
-      ) : null}
+        {planUpdateLine(row) ? (
+          <p
+            className={`m-0 text-[12px] ${planUpdateIsWarning(row) ? 'text-warn' : 'text-muted'}`}
+            data-testid="kas-detail-plan-update"
+          >
+            {planUpdateLine(row)}
+          </p>
+        ) : null}
 
-      <KasLoopExhaustedControls row={row} />
+        <KasLoopExhaustedControls row={row} />
 
-      {questionsFor(questions, row.workflowId).map(q => (
-        <KasQuestionCard key={q.key} question={q} stepLabel={findNode(row.nodes, q.nodeId)?.label ?? null} />
-      ))}
+        {questionsFor(questions, row.workflowId).map(q => (
+          <KasQuestionCard key={q.key} question={q} stepLabel={findNode(row.nodes, q.nodeId)?.label ?? null} />
+        ))}
 
-      {approvals.map(approval => (
-        <KasApprovalCard
-          key={approval.key}
-          approval={approval}
-          pending={answer.isPending && answer.variables?.key === approval.key}
-          error={approvalAnswerFailure(answer, approval.key)}
-          onAnswer={optionId => answer.mutate({ key: approval.key, optionId })}
-        />
-      ))}
+        {approvals.map(approval => (
+          <KasApprovalCard
+            key={approval.key}
+            approval={approval}
+            pending={answer.isPending && answer.variables?.key === approval.key}
+            error={approvalAnswerFailure(answer, approval.key)}
+            onAnswer={optionId => answer.mutate({ key: approval.key, optionId })}
+          />
+        ))}
 
-      {/* Tree table on top, full width; the selected step's chat below it. */}
-      <section className="flex flex-col gap-1 min-w-0" aria-label={i18nT('apps.workflows.kas.steps')}>
-        <KasStepsTree nodes={row.nodes} selectedPath={stepPath} onSelect={onSelectStep} row={row} />
-      </section>
-      <div className="flex-1 flex flex-col min-w-0 border-t border-border pt-3" data-testid="kas-step-pane">
+        {/* Tree table on top, full width; the selected step's chat below it. */}
+        <section className="flex flex-col gap-1 min-w-0" aria-label={i18nT('apps.workflows.kas.steps')}>
+          <KasStepsTree nodes={row.nodes} selectedPath={stepPath} onSelect={onSelectStep} row={row} />
+        </section>
+      </div>
+      <div className="flex-1 min-h-0 flex flex-col min-w-0 border-t border-border pt-3" data-testid="kas-step-pane">
         <KasStepChat
           key={stepPath ?? ''}
           workflowId={row.workflowId}

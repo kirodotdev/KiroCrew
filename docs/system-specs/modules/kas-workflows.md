@@ -745,9 +745,11 @@ Stop only.
   (`KasStepsTree.tsx`), the run and step controls, drawn only from the row's
   `actions` (`KasRunControls.tsx`, `KasParityControls.tsx`), the step's
   questions (`KasQuestionCard.tsx`) and approvals, and the selected step's chat
-  (`KasStepChat.tsx`), which fills the panel under the steps table with its
-  composer at the panel's bottom, Mark done and Mark failed in a row of their
-  own under it; while the step waits for a reply that row says ending the step
+  (`KasStepChat.tsx`). The run's header and its steps table stay at the top of
+  the panel (the table's block takes at most half the panel and scrolls itself
+  for a long run), the step's chat scrolls in the space under them, and its
+  composer sits at the panel's bottom, Mark done and Mark failed in a row of
+  their own under it; while the step waits for a reply that row says ending the step
   this way sends no reply. The composer is the main chat's `ChatInput`
   (`KasStepComposer.tsx`, under a `kas-step:` slot key no chat carries): the
   same box and send key, dictation, the prompt optimizer and stash, ↑ recall of

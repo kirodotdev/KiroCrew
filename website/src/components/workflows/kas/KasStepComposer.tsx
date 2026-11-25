@@ -59,7 +59,7 @@ function ModelLabel({ model, effort }: { model: string; effort: string | null })
 }
 
 /**
- * The composer pinned to the bottom of the step's chat. It takes a reply only
+ * The composer at the bottom of the step's chat. It takes a reply only
  * while the step waits for one: Kiro Agent has no way to steer a step that is
  * not parked (a `session/prompt` on a running step would land as an unrelated
  * chat turn), so otherwise the box is locked and says why. Mark done and Mark
@@ -123,11 +123,10 @@ export function KasStepComposer({
   const error = reply.isError ? (reply.error instanceof Error ? reply.error.message : String(reply.error)) : null
 
   return (
-    // Sticks to the pane's very bottom, over the panel's 8 px bottom padding
-    // (`-bottom-2`, with `pb-2 -mb-2` keeping its own height in the layout), so
-    // the chat scrolling under it never shows below it.
+    // The last item of the step's chat column: the chat scrolls above it, so it
+    // stays at the pane's bottom.
     <div
-      className="sticky -bottom-2 z-[1] mt-auto -mb-2 bg-card pt-2 pb-2"
+      className="shrink-0 pt-1"
       data-testid="kas-step-reply"
       data-can-reply={canReply ? 'true' : 'false'}
     >

@@ -197,6 +197,29 @@ describe('KasRunDetail', () => {
     expect(await screen.findByTestId('kas-step-breadcrumb')).toHaveTextContent('From Workflow launch › reviewer')
   })
 
+  it('keeps the header and the steps tree out of the scroll: only the step chat scrolls under them', async () => {
+    // Given: a run view in the side panel
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    renderDetail()
+    // When: it draws
+    const detail = screen.getByTestId('kas-run-detail')
+    const top = screen.getByTestId('kas-run-card-top')
+    await screen.findByTestId('kas-step-scroll')
+    // Then: the view is the panel's height, the header and the tree's card do not shrink, and the step pane takes the rest
+    expect(detail.className).toMatch(/\bflex-1\b/)
+    expect(detail.className).toMatch(/\bmin-h-0\b/)
+    expect(screen.getByTestId('kas-run-header').className).toMatch(/\bshrink-0\b/)
+    expect(top.className).toMatch(/\bshrink-0\b/)
+    expect(top).toContainElement(screen.getByTestId('kas-steps-tree'))
+    // A long tree scrolls in its own block, at most half the view, so the chat keeps the rest
+    expect(top.className).toMatch(/max-h-\[50%\]/)
+    expect(top.className).toMatch(/\boverflow-y-auto\b/)
+    const pane = screen.getByTestId('kas-step-pane')
+    expect(pane.className).toMatch(/\bflex-1\b/)
+    expect(pane.className).toMatch(/\bmin-h-0\b/)
+    expect(pane).toContainElement(screen.getByTestId('kas-step-scroll'))
+  })
+
   it('lays the steps tree as a full-width table above the step chat', async () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     renderDetail()
@@ -485,7 +508,7 @@ describe('KasStepChat — reply composer', () => {
     expect(screen.queryByTestId('composer-model-chip')).toBeNull()
   })
 
-  it('pins the composer to the pane bottom, with Mark done in a row of its own and the step line under it', async () => {
+  it('puts the composer last in the step chat, under the scrolling chat, with Mark done in a row of its own and the step line under it', async () => {
     // Given: a step that offers Mark done
     renderChat(
       <KasStepChat
@@ -501,11 +524,16 @@ describe('KasStepChat — reply composer', () => {
     )
     // When: its chat draws
     const form = await screen.findByTestId('kas-step-reply')
-    // Then: the composer block sticks to the bottom and is pushed there when the chat is short
-    expect(form.className).toMatch(/\bsticky\b/)
-    expect(form.className).toMatch(/(^|\s)-bottom-2(\s|$)/)
-    expect(form.className).toMatch(/\bmt-auto\b/)
-    expect(screen.getByTestId('kas-step-chat').className).toMatch(/\bflex-1\b/)
+    // Then: the chat scrolls in its own box, and the composer block is the column's last item, which does not shrink
+    const chat = screen.getByTestId('kas-step-chat')
+    const scroll = screen.getByTestId('kas-step-scroll')
+    expect(chat.className).toMatch(/\bflex-1\b/)
+    expect(chat.className).toMatch(/\bmin-h-0\b/)
+    expect(scroll.className).toMatch(/\boverflow-y-auto\b/)
+    expect(scroll.className).toMatch(/\bmin-h-0\b/)
+    expect(scroll).toContainElement(screen.getByTestId('kas-step-assistant'))
+    expect(chat.lastElementChild).toBe(form)
+    expect(form.className).toMatch(/\bshrink-0\b/)
     const decision = within(form).getByTestId('kas-step-decision-row')
     expect(Array.from(decision.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['Mark done'])
     expect(within(form).getByTestId('kas-step-footer')).toBeInTheDocument()
