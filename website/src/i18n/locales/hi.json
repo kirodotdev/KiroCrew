@@ -5640,7 +5640,6 @@
         "watch_idle": "अभी कुछ नया नहीं",
         "needs_approval": "अनुमति चाहिए",
         "waiting_for_you": "तुम्हारा इंतज़ार",
-        "group_summary_completed": "पूरा हुआ",
         "started_at": "{{when}} को शुरू हुआ",
         "starting_workflow": "वर्कफ़्लो शुरू हो रहा है",
         "event_completed": "वर्कफ़्लो {{name}} {{duration}} में पूरा हुआ।",
@@ -5690,12 +5689,6 @@
         "delete_recipe_title": "यह वर्कफ़्लो हटाओ?",
         "delete_recipe_body": "इससे वर्कफ़्लो फ़ाइल {{name}} हट जाएगी। इससे पहले शुरू किए गए रन पर कोई असर नहीं पड़ेगा।",
         "delete_recipe_confirm": "वर्कफ़्लो हटाओ",
-        "group_summary_input_one": "{{count}} चरण को इनपुट चाहिए",
-        "group_summary_input_other": "{{count}} चरणों को इनपुट चाहिए",
-        "group_summary_failed_one": "{{count}} चरण विफल रहा",
-        "group_summary_failed_other": "{{count}} चरण विफल रहे",
-        "group_summary_steps_one": "{{count}} चरण",
-        "group_summary_steps_other": "{{count}} चरण",
         "load_more_one": "{{count}} और लोड करो",
         "load_more_other": "{{count}} और लोड करो",
         "watch_marker": "गतिविधि पर नज़र रखता है",
@@ -5714,7 +5707,10 @@
         "composer_idle_hint": "यह चरण उत्तर की प्रतीक्षा नहीं कर रहा है।",
         "reply_open": "उत्तर दो",
         "open_step_in_panel": "{{step}} को वर्कफ़्लो पैनल में खोलो",
-        "couldnt_copy_run_id": "कॉपी नहीं हो सकी: रन आईडी {{id}}"
+        "couldnt_copy_run_id": "कॉपी नहीं हो सकी: रन आईडी {{id}}",
+        "tree_parallel": "समानांतर",
+        "tree_branch": "शाखा",
+        "tree_watch": "निगरानी"
       }
     },
     "commandBar": {

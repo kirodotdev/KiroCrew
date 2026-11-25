@@ -5563,7 +5563,6 @@
         "watch_idle": "아직 새로운 것 없음",
         "needs_approval": "승인 필요",
         "waiting_for_you": "응답 대기 중",
-        "group_summary_completed": "완료",
         "started_at": "{{when}}에 시작",
         "starting_workflow": "워크플로 시작 중",
         "event_completed": "워크플로 {{name}}이(가) {{duration}} 만에 완료되었습니다.",
@@ -5613,9 +5612,6 @@
         "delete_recipe_title": "이 워크플로를 삭제하시겠습니까?",
         "delete_recipe_body": "워크플로 파일 {{name}}을(를) 제거합니다. 이미 여기서 시작한 실행에는 영향을 주지 않습니다.",
         "delete_recipe_confirm": "워크플로 삭제",
-        "group_summary_input_other": "{{count}}개 단계에 입력이 필요합니다",
-        "group_summary_failed_other": "{{count}}개 단계가 실패했습니다",
-        "group_summary_steps_other": "{{count}}개 단계",
         "load_more_other": "{{count}}개 더 불러오기",
         "watch_marker": "활동 감시",
         "included_workflow_steps": "포함된 워크플로 · {{n}}단계",
@@ -5633,7 +5629,10 @@
         "composer_idle_hint": "이 단계는 답장을 기다리고 있지 않습니다.",
         "reply_open": "답장",
         "open_step_in_panel": "워크플로 패널에서 {{step}} 열기",
-        "couldnt_copy_run_id": "복사하지 못했습니다: 실행 ID {{id}}"
+        "couldnt_copy_run_id": "복사하지 못했습니다: 실행 ID {{id}}",
+        "tree_parallel": "병렬",
+        "tree_branch": "분기",
+        "tree_watch": "감시"
       }
     },
     "awsControl": {

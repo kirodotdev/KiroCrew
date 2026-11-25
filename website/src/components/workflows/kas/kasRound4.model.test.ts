@@ -5,7 +5,6 @@ import type { KasRunNode } from '../../../api/client'
 import { i18nT } from '../../../i18n/t'
 import {
   dockSummary,
-  groupSummary,
   needsAttention,
   nodeWaitLabel,
   orderRuns,
@@ -122,13 +121,5 @@ describe('gap 1 / 23 — step-row lines', () => {
     const start = '2026-10-16T10:00:00Z'
     expect(stepDurationMs({ startedAt: start, endedAt: '2026-10-16T10:02:10Z', status: 'completed' }, 0)).toBe(130_000)
     expect(stepDurationMs({ startedAt: null, endedAt: null, status: 'running' }, 0)).toBeNull()
-  })
-
-  it('groupSummary flags input first, then failures, then a count', () => {
-    const grp = (kids: KasRunNode[]): Pick<KasRunNode, 'children' | 'iterations' | 'type'> => ({ type: 'sequence', children: kids, iterations: undefined })
-    expect(groupSummary(grp([leaf({ id: 'a', waitingFor: 'input' }), leaf({ id: 'b' })]))).toBe(i18nT('apps.workflows.kas.group_summary_input', { count: 1 }))
-    expect(groupSummary(grp([leaf({ id: 'a', status: 'failed' }), leaf({ id: 'b', status: 'completed' })]))).toBe(i18nT('apps.workflows.kas.group_summary_failed', { count: 1 }))
-    expect(groupSummary(grp([leaf({ id: 'a', status: 'completed' }), leaf({ id: 'b', status: 'completed' })]))).toBe(i18nT('apps.workflows.kas.group_summary_completed'))
-    expect(groupSummary(grp([leaf({ id: 'a' }), leaf({ id: 'b' })]))).toBe(i18nT('apps.workflows.kas.group_summary_steps', { count: 2 }))
   })
 })

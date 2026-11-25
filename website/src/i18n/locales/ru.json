@@ -5958,7 +5958,6 @@
         "watch_idle": "Пока ничего нового",
         "needs_approval": "Нужно одобрение",
         "waiting_for_you": "Ждёт тебя",
-        "group_summary_completed": "завершено",
         "started_at": "Запущено {{when}}",
         "starting_workflow": "Запуск рабочего процесса",
         "event_completed": "Рабочий процесс {{name}} завершён за {{duration}}.",
@@ -6008,18 +6007,6 @@
         "delete_recipe_title": "Удалить этот рабочий процесс?",
         "delete_recipe_body": "Это удалит файл рабочего процесса {{name}}. Уже запущенные из него запуски не затрагиваются.",
         "delete_recipe_confirm": "Удалить рабочий процесс",
-        "group_summary_input_one": "{{count}} шаг требует ввода",
-        "group_summary_input_few": "{{count}} шага требуют ввода",
-        "group_summary_input_many": "{{count}} шагов требуют ввода",
-        "group_summary_input_other": "{{count}} шага требуют ввода",
-        "group_summary_failed_one": "{{count}} шаг не выполнен",
-        "group_summary_failed_few": "{{count}} шага не выполнено",
-        "group_summary_failed_many": "{{count}} шагов не выполнено",
-        "group_summary_failed_other": "{{count}} шага не выполнено",
-        "group_summary_steps_one": "{{count}} шаг",
-        "group_summary_steps_few": "{{count}} шага",
-        "group_summary_steps_many": "{{count}} шагов",
-        "group_summary_steps_other": "{{count}} шага",
         "load_more_one": "Загрузить ещё {{count}}",
         "load_more_few": "Загрузить ещё {{count}}",
         "load_more_many": "Загрузить ещё {{count}}",
@@ -6040,7 +6027,10 @@
         "composer_idle_hint": "Этот шаг не ждёт ответа.",
         "reply_open": "Ответить",
         "open_step_in_panel": "Открыть {{step}} на панели рабочих процессов",
-        "couldnt_copy_run_id": "Не удалось скопировать ID запуска {{id}}."
+        "couldnt_copy_run_id": "Не удалось скопировать ID запуска {{id}}.",
+        "tree_parallel": "параллельно",
+        "tree_branch": "ветка",
+        "tree_watch": "отслеживание"
       }
     },
     "commandBar": {

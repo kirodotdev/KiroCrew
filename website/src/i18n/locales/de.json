@@ -5723,7 +5723,6 @@
         "watch_idle": "Noch nichts Neues",
         "needs_approval": "Freigabe nötig",
         "waiting_for_you": "Wartet auf dich",
-        "group_summary_completed": "abgeschlossen",
         "started_at": "Gestartet {{when}}",
         "starting_workflow": "Workflow wird gestartet",
         "event_completed": "Workflow {{name}} in {{duration}} abgeschlossen.",
@@ -5773,12 +5772,6 @@
         "delete_recipe_title": "Diesen Workflow löschen?",
         "delete_recipe_body": "Dies entfernt die Workflow-Datei {{name}}. Bereits daraus gestartete Läufe sind nicht betroffen.",
         "delete_recipe_confirm": "Workflow löschen",
-        "group_summary_input_one": "{{count}} Schritt erfordert eine Eingabe",
-        "group_summary_input_other": "{{count}} Schritte erfordern eine Eingabe",
-        "group_summary_failed_one": "{{count}} Schritt fehlgeschlagen",
-        "group_summary_failed_other": "{{count}} Schritte fehlgeschlagen",
-        "group_summary_steps_one": "{{count}} Schritt",
-        "group_summary_steps_other": "{{count}} Schritte",
         "load_more_one": "{{count}} weiteren laden",
         "load_more_other": "{{count}} weitere laden",
         "watch_marker": "Überwacht auf Aktivität",
@@ -5797,7 +5790,10 @@
         "composer_idle_hint": "Dieser Schritt wartet nicht auf eine Antwort.",
         "reply_open": "Antworten",
         "open_step_in_panel": "{{step}} im Workflows-Bereich öffnen",
-        "couldnt_copy_run_id": "Konnte nicht kopiert werden: die Lauf-ID {{id}}."
+        "couldnt_copy_run_id": "Konnte nicht kopiert werden: die Lauf-ID {{id}}.",
+        "tree_parallel": "parallel",
+        "tree_branch": "Zweig",
+        "tree_watch": "Überwachung"
       }
     },
     "awsControl": {

@@ -55,29 +55,47 @@ describe('KasStepsTree', () => {
     expect(within(screen.getByTestId('kas-step-group')).getByTestId('kas-loop-passes')).toBeInTheDocument()
   })
 
-  it('a step row\'s meta shrinks on a narrow tree: the agent truncates and model · effort waits for 24rem', () => {
-    // Given: a step that names its agent, model and effort
-    const withModel = nodes.map(n => (n.id === 'plan' ? { ...n, model: 'claude-sonnet', effort: 'high' } : n))
+  it("puts the agent in its own column, model · effort in grey beside it, and only the duration at the right", () => {
+    // Given: a step that names its agent, model and effort, and that took a minute
+    const withModel = nodes.map(n =>
+      n.id === 'plan' ? { ...n, model: 'claude-sonnet', effort: 'high', startedAt: '2026-10-16T10:00:00Z', endedAt: '2026-10-16T10:01:00Z' } : n,
+    )
     // When: the tree draws it
     renderWithProviders(<KasStepsTree nodes={withModel} selectedPath={null} onSelect={() => {}} />)
-    // Then: the tree is the container the model column queries, and no meta column is fixed-width
-    expect(screen.getByTestId('kas-steps-tree').className).toMatch(/@container\/kassteps/)
-    const model = screen.getByTestId('kas-step-model')
+    // Then: the tree is one grid whose rows share its columns
+    expect(screen.getByTestId('kas-steps-tree').className).toMatch(/\bgrid\b/)
+    const plan = screen.getByText('Plan').closest('[data-testid="kas-tree-step"]') as HTMLElement
+    expect(plan.className).toMatch(/grid-cols-subgrid/)
+    // and the agent is accented, the model grey and always shown, the duration in a column of its own
+    expect(within(plan).getByTestId('kas-step-agent').className).toMatch(/\btext-accent\b/)
+    const model = within(plan).getByTestId('kas-step-model')
     expect(model).toHaveTextContent('claude-sonnet · high')
-    expect(model.className).toMatch(/\bhidden\b/)
-    expect(model.className).toMatch(/@\[24rem\]\/kassteps:inline/)
-    expect(screen.getAllByTestId('kas-step-meta')[0].className).not.toMatch(/\bshrink-0\b/)
-    expect(screen.getAllByTestId('kas-step-agent')[0].className).toMatch(/\btruncate\b/)
+    expect(model.className).not.toMatch(/\bhidden\b/)
+    expect(within(plan).getByTestId('kas-step-duration')).toHaveTextContent('1m')
+    expect(within(plan).getByTestId('kas-step-meta')).not.toContainElement(within(plan).getByTestId('kas-step-duration'))
   })
 
-  it('a group collapses and expands', () => {
+  it("draws every status glyph in the first column, whatever the row's depth", () => {
+    // Given: a loop whose steps sit one level below the top-level steps
     renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} />)
+    // When: the rows are read
+    // Then: each row's first cell holds its glyph and no tree line; the lines sit with the name
+    for (const row of screen.getAllByTestId('kas-tree-step')) {
+      expect(row.firstElementChild?.querySelector('[data-glyph]')).not.toBeNull()
+      expect(row.firstElementChild?.querySelector('[data-lane]')).toBeNull()
+    }
+    const review = screen.getByText('Review').closest('[data-testid="kas-tree-step"]') as HTMLElement
+    expect(review.querySelectorAll('[data-lane]')).toHaveLength(1)
+  })
+
+  it('a loop has no fold of its own: its steps are always listed', () => {
+    // Given: the tree with its loop
+    renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} />)
+    // When: the loop row is read
     const group = screen.getByTestId('kas-step-group')
-    expect(group).toHaveAttribute('aria-expanded', 'true')
-    fireEvent.click(group)
-    expect(group).toHaveAttribute('aria-expanded', 'false')
-    expect(screen.queryByText('Review')).toBeNull()
-    fireEvent.click(group)
+    // Then: it is no button and its steps show
+    expect(group.tagName).not.toBe('BUTTON')
+    expect(group).not.toHaveAttribute('aria-expanded')
     expect(screen.getByText('Review')).toBeInTheDocument()
   })
 

@@ -5799,7 +5799,6 @@
         "watch_idle": "Nada novo ainda",
         "needs_approval": "Precisa de aprovação",
         "waiting_for_you": "Aguardando você",
-        "group_summary_completed": "concluído",
         "started_at": "Iniciado {{when}}",
         "starting_workflow": "Iniciando fluxo de trabalho",
         "event_completed": "Fluxo de trabalho {{name}} concluído em {{duration}}.",
@@ -5849,15 +5848,6 @@
         "delete_recipe_title": "Excluir este fluxo de trabalho?",
         "delete_recipe_body": "Isso remove o arquivo de fluxo de trabalho {{name}}. As execuções já iniciadas a partir dele não são afetadas.",
         "delete_recipe_confirm": "Excluir fluxo de trabalho",
-        "group_summary_input_one": "{{count}} etapa requer entrada",
-        "group_summary_input_many": "{{count}} etapas requerem entrada",
-        "group_summary_input_other": "{{count}} etapas requerem entrada",
-        "group_summary_failed_one": "{{count}} etapa falhou",
-        "group_summary_failed_many": "{{count}} etapas falharam",
-        "group_summary_failed_other": "{{count}} etapas falharam",
-        "group_summary_steps_one": "{{count}} etapa",
-        "group_summary_steps_many": "{{count}} etapas",
-        "group_summary_steps_other": "{{count}} etapas",
         "load_more_one": "Carregar mais {{count}}",
         "load_more_many": "Carregar mais {{count}}",
         "load_more_other": "Carregar mais {{count}}",
@@ -5877,7 +5867,10 @@
         "composer_idle_hint": "Esta etapa não está aguardando uma resposta.",
         "reply_open": "Responder",
         "open_step_in_panel": "Abrir {{step}} no painel de fluxos de trabalho",
-        "couldnt_copy_run_id": "Não foi possível copiar o ID de execução {{id}}."
+        "couldnt_copy_run_id": "Não foi possível copiar o ID de execução {{id}}.",
+        "tree_parallel": "em paralelo",
+        "tree_branch": "ramo",
+        "tree_watch": "monitoramento"
       }
     },
     "commandBar": {

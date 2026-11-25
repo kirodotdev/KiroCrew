@@ -1314,7 +1314,6 @@
         "watch_idle": "Nothing new yet",
         "needs_approval": "Needs approval",
         "waiting_for_you": "Waiting for you",
-        "group_summary_completed": "completed",
         "started_at": "Started {{when}}",
         "starting_workflow": "Starting workflow",
         "event_completed": "Workflow {{name}} completed in {{duration}}.",
@@ -1364,12 +1363,6 @@
         "delete_recipe_title": "Delete this workflow?",
         "delete_recipe_body": "This removes the workflow file {{name}}. Runs already launched from it are not affected.",
         "delete_recipe_confirm": "Delete workflow",
-        "group_summary_input_one": "{{count}} step requires input",
-        "group_summary_input_other": "{{count}} steps require input",
-        "group_summary_failed_one": "{{count}} step failed",
-        "group_summary_failed_other": "{{count}} steps failed",
-        "group_summary_steps_one": "{{count}} step",
-        "group_summary_steps_other": "{{count}} steps",
         "load_more_one": "Load {{count}} more",
         "load_more_other": "Load {{count}} more",
         "watch_marker": "Watches for activity",
@@ -1388,7 +1381,10 @@
         "composer_idle_hint": "This step isn't waiting for a reply.",
         "reply_open": "Reply",
         "open_step_in_panel": "Open {{step}} in the Workflows panel",
-        "couldnt_copy_run_id": "Couldn’t copy the run ID {{id}}."
+        "couldnt_copy_run_id": "Couldn’t copy the run ID {{id}}.",
+        "tree_parallel": "parallel",
+        "tree_branch": "branch",
+        "tree_watch": "watch"
       }
     },
     "crewCompanion": {

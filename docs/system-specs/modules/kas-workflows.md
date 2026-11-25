@@ -757,8 +757,16 @@ Stop only.
   Workflows run in the shared state or the chat's own run listing included
   (`useKasChatHasRuns`; [workflow-chat-cards.md](workflow-chat-cards.md)),
   lists the chat's runs (`KasChatRuns.tsx`) and opens one as the run view
-  (`KasRunDetail.tsx`): the steps table
-  (`KasStepsTree.tsx`), the run and step controls, drawn only from the row's
+  (`KasRunDetail.tsx`): the steps tree
+  (`KasStepsTree.tsx`, its rows planned by `kasTreeRows.ts`), drawn in aligned
+  columns: every row's status glyph in the first, the name after its tree lines,
+  then what the row is (the agent in the accent colour with `model · effort` in
+  grey, a watch, a loop's passes, a parallel, a branch, an included workflow),
+  and the duration at the right. A plain sequence dissolves into its steps; a
+  loop and a parallel have no fold of their own; a parallel's branches leave its
+  line on forks, a branch of several steps hangs them off its own thicker spine,
+  and an included workflow is one row that opens to its steps. Then the run and
+  step controls, drawn only from the row's
   `actions` (`KasRunControls.tsx`, `KasParityControls.tsx`), the step's
   questions (`KasQuestionCard.tsx`) and approvals, and the selected step's chat
   (`KasStepChat.tsx`). The run's header and its steps table stay at the top of

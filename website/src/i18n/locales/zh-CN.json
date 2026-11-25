@@ -5481,7 +5481,6 @@
         "watch_idle": "暂无新内容",
         "needs_approval": "需要批准",
         "waiting_for_you": "正在等待你",
-        "group_summary_completed": "已完成",
         "started_at": "{{when}} 开始",
         "starting_workflow": "正在启动工作流",
         "event_completed": "工作流 {{name}} 在 {{duration}} 内完成。",
@@ -5531,9 +5530,6 @@
         "delete_recipe_title": "删除此工作流？",
         "delete_recipe_body": "这会删除工作流文件 {{name}}。已从它启动的运行不受影响。",
         "delete_recipe_confirm": "删除工作流",
-        "group_summary_input_other": "{{count}} 个步骤需要输入",
-        "group_summary_failed_other": "{{count}} 个步骤失败",
-        "group_summary_steps_other": "{{count}} 个步骤",
         "load_more_other": "再加载 {{count}} 个",
         "watch_marker": "监视活动",
         "included_workflow_steps": "包含的工作流 · {{n}} 个步骤",
@@ -5551,7 +5547,10 @@
         "composer_idle_hint": "此步骤未在等待回复。",
         "reply_open": "回复",
         "open_step_in_panel": "在工作流面板中打开 {{step}}",
-        "couldnt_copy_run_id": "无法复制运行 ID {{id}}。"
+        "couldnt_copy_run_id": "无法复制运行 ID {{id}}。",
+        "tree_parallel": "并行",
+        "tree_branch": "分支",
+        "tree_watch": "监视"
       }
     },
     "commandBar": {

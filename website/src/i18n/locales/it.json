@@ -5799,7 +5799,6 @@
         "watch_idle": "Ancora niente di nuovo",
         "needs_approval": "Richiede approvazione",
         "waiting_for_you": "In attesa di te",
-        "group_summary_completed": "completati",
         "started_at": "Avviato {{when}}",
         "starting_workflow": "Avvio del workflow",
         "event_completed": "Workflow {{name}} completato in {{duration}}.",
@@ -5849,15 +5848,6 @@
         "delete_recipe_title": "Eliminare questo workflow?",
         "delete_recipe_body": "Questo rimuove il file del workflow {{name}}. Le esecuzioni già avviate da esso non sono interessate.",
         "delete_recipe_confirm": "Elimina workflow",
-        "group_summary_input_one": "{{count}} passaggio richiede un input",
-        "group_summary_input_many": "{{count}} passaggi richiedono un input",
-        "group_summary_input_other": "{{count}} passaggi richiedono un input",
-        "group_summary_failed_one": "{{count}} passaggio non riuscito",
-        "group_summary_failed_many": "{{count}} passaggi non riusciti",
-        "group_summary_failed_other": "{{count}} passaggi non riusciti",
-        "group_summary_steps_one": "{{count}} passaggio",
-        "group_summary_steps_many": "{{count}} passaggi",
-        "group_summary_steps_other": "{{count}} passaggi",
         "load_more_one": "Carica altro {{count}}",
         "load_more_many": "Carica altri {{count}}",
         "load_more_other": "Carica altri {{count}}",
@@ -5877,7 +5867,10 @@
         "composer_idle_hint": "Questo passaggio non è in attesa di una risposta.",
         "reply_open": "Rispondi",
         "open_step_in_panel": "Apri {{step}} nel pannello Workflow",
-        "couldnt_copy_run_id": "Impossibile copiare l’ID di esecuzione {{id}}."
+        "couldnt_copy_run_id": "Impossibile copiare l’ID di esecuzione {{id}}.",
+        "tree_parallel": "in parallelo",
+        "tree_branch": "ramo",
+        "tree_watch": "controllo"
       }
     },
     "commandBar": {

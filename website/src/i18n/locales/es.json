@@ -5799,7 +5799,6 @@
         "watch_idle": "Nada nuevo todavía",
         "needs_approval": "Necesita aprobación",
         "waiting_for_you": "Esperándote",
-        "group_summary_completed": "completado",
         "started_at": "Iniciado {{when}}",
         "starting_workflow": "Iniciando flujo de trabajo",
         "event_completed": "Flujo de trabajo {{name}} completado en {{duration}}.",
@@ -5849,15 +5848,6 @@
         "delete_recipe_title": "¿Eliminar este flujo de trabajo?",
         "delete_recipe_body": "Esto elimina el archivo de flujo de trabajo {{name}}. Las ejecuciones ya iniciadas a partir de él no se ven afectadas.",
         "delete_recipe_confirm": "Eliminar flujo de trabajo",
-        "group_summary_input_one": "{{count}} paso requiere entrada",
-        "group_summary_input_many": "{{count}} pasos requieren entrada",
-        "group_summary_input_other": "{{count}} pasos requieren entrada",
-        "group_summary_failed_one": "{{count}} paso falló",
-        "group_summary_failed_many": "{{count}} pasos fallaron",
-        "group_summary_failed_other": "{{count}} pasos fallaron",
-        "group_summary_steps_one": "{{count}} paso",
-        "group_summary_steps_many": "{{count}} pasos",
-        "group_summary_steps_other": "{{count}} pasos",
         "load_more_one": "Cargar {{count}} más",
         "load_more_many": "Cargar {{count}} más",
         "load_more_other": "Cargar {{count}} más",
@@ -5877,7 +5867,10 @@
         "composer_idle_hint": "Este paso no está esperando una respuesta.",
         "reply_open": "Responder",
         "open_step_in_panel": "Abrir {{step}} en el panel de flujos de trabajo",
-        "couldnt_copy_run_id": "No se pudo copiar el ID de ejecución {{id}}."
+        "couldnt_copy_run_id": "No se pudo copiar el ID de ejecución {{id}}.",
+        "tree_parallel": "en paralelo",
+        "tree_branch": "rama",
+        "tree_watch": "vigilancia"
       }
     },
     "commandBar": {

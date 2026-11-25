@@ -5640,7 +5640,6 @@
         "watch_idle": "এখনও নতুন কিছু নেই",
         "needs_approval": "অনুমোদন দরকার",
         "waiting_for_you": "তোমার অপেক্ষায়",
-        "group_summary_completed": "সম্পন্ন",
         "started_at": "{{when}} শুরু হয়েছে",
         "starting_workflow": "ওয়ার্কফ্লো শুরু হচ্ছে",
         "event_completed": "ওয়ার্কফ্লো {{name}} {{duration}}-এ সম্পন্ন হয়েছে।",
@@ -5690,12 +5689,6 @@
         "delete_recipe_title": "এই ওয়ার্কফ্লো মুছবে?",
         "delete_recipe_body": "এটি ওয়ার্কফ্লো ফাইল {{name}} সরিয়ে দেবে। এটি থেকে আগে চালু করা রানগুলোতে কোনো প্রভাব পড়বে না।",
         "delete_recipe_confirm": "ওয়ার্কফ্লো মুছো",
-        "group_summary_input_one": "{{count}}টি ধাপে ইনপুট দরকার",
-        "group_summary_input_other": "{{count}}টি ধাপে ইনপুট দরকার",
-        "group_summary_failed_one": "{{count}}টি ধাপ ব্যর্থ হয়েছে",
-        "group_summary_failed_other": "{{count}}টি ধাপ ব্যর্থ হয়েছে",
-        "group_summary_steps_one": "{{count}}টি ধাপ",
-        "group_summary_steps_other": "{{count}}টি ধাপ",
         "load_more_one": "আরও {{count}}টি লোড করো",
         "load_more_other": "আরও {{count}}টি লোড করো",
         "watch_marker": "কার্যকলাপের উপর নজর রাখে",
@@ -5714,7 +5707,10 @@
         "composer_idle_hint": "এই ধাপটি কোনো উত্তরের জন্য অপেক্ষা করছে না।",
         "reply_open": "উত্তর দিন",
         "open_step_in_panel": "{{step}} ওয়ার্কফ্লো প্যানেলে খোলো",
-        "couldnt_copy_run_id": "কপি করা যায়নি: রান আইডি {{id}}"
+        "couldnt_copy_run_id": "কপি করা যায়নি: রান আইডি {{id}}",
+        "tree_parallel": "সমান্তরাল",
+        "tree_branch": "শাখা",
+        "tree_watch": "নজরদারি"
       }
     },
     "commandBar": {

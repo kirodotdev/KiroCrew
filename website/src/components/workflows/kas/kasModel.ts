@@ -1049,22 +1049,6 @@ export function nodeWaitLabel(node: Pick<KasRunNode, 'waitingFor'>): string | nu
   return null
 }
 
-/** A collapsed group's one-line summary of what it contains (gap 23). */
-export function groupSummary(node: Pick<KasRunNode, 'children' | 'iterations' | 'type'>): string | null {
-  const kids =
-    node.type === 'repeat' && node.iterations && node.iterations.length > 0
-      ? node.iterations.flatMap(it => it.children)
-      : node.children
-  const steps = kids.filter(k => k.type === 'step')
-  if (steps.length === 0) return null
-  const needInput = steps.filter(s => s.waitingFor === 'input' || s.waitingFor === 'approval').length
-  if (needInput > 0) return i18nT('apps.workflows.kas.group_summary_input', { count: needInput })
-  const failed = steps.filter(s => s.status === 'failed').length
-  if (failed > 0) return i18nT('apps.workflows.kas.group_summary_failed', { count: failed })
-  if (steps.every(s => s.status === 'completed')) return i18nT('apps.workflows.kas.group_summary_completed')
-  return i18nT('apps.workflows.kas.group_summary_steps', { count: steps.length })
-}
-
 
 // ── One step tally, loop body + iteration pager, parent notes, reply folds ──
 

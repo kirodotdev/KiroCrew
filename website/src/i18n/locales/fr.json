@@ -5883,7 +5883,6 @@
         "watch_idle": "Rien de nouveau pour l'instant",
         "needs_approval": "Approbation requise",
         "waiting_for_you": "En attente de toi",
-        "group_summary_completed": "terminé",
         "started_at": "Démarré {{when}}",
         "starting_workflow": "Démarrage du workflow",
         "event_completed": "Workflow {{name}} terminé en {{duration}}.",
@@ -5933,15 +5932,6 @@
         "delete_recipe_title": "Supprimer ce workflow ?",
         "delete_recipe_body": "Cela supprime le fichier de workflow {{name}}. Les exécutions déjà lancées à partir de lui ne sont pas affectées.",
         "delete_recipe_confirm": "Supprimer le workflow",
-        "group_summary_input_one": "{{count}} étape requiert une saisie",
-        "group_summary_input_many": "{{count}} étapes requièrent une saisie",
-        "group_summary_input_other": "{{count}} étapes requièrent une saisie",
-        "group_summary_failed_one": "{{count}} étape a échoué",
-        "group_summary_failed_many": "{{count}} étapes ont échoué",
-        "group_summary_failed_other": "{{count}} étapes ont échoué",
-        "group_summary_steps_one": "{{count}} étape",
-        "group_summary_steps_many": "{{count}} étapes",
-        "group_summary_steps_other": "{{count}} étapes",
         "load_more_one": "Charger {{count}} de plus",
         "load_more_many": "Charger {{count}} de plus",
         "load_more_other": "Charger {{count}} de plus",
@@ -5961,7 +5951,10 @@
         "composer_idle_hint": "Cette étape n'attend pas de réponse.",
         "reply_open": "Répondre",
         "open_step_in_panel": "Ouvrir {{step}} dans le panneau Workflows",
-        "couldnt_copy_run_id": "Impossible de copier l’ID d’exécution {{id}}."
+        "couldnt_copy_run_id": "Impossible de copier l’ID d’exécution {{id}}.",
+        "tree_parallel": "en parallèle",
+        "tree_branch": "branche",
+        "tree_watch": "surveillance"
       }
     },
     "awsControl": {

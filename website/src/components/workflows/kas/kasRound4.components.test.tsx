@@ -155,14 +155,31 @@ describe('gaps 1/11/23 — step tree', () => {
     expect(screen.getByTestId('kas-queued-step')).toHaveTextContent('Queued A')
   })
 
-  it('labels the watch marker "Watches for activity" with a matching tooltip (CX r8)', () => {
+  it('names a watch "watch" beside its name, with "Watches for activity" as its tooltip', () => {
     renderWithProviders(<KasStepsTree nodes={treeRow().nodes} selectedPath={null} onSelect={() => {}} row={treeRow()} />)
     const marker = screen.getByTestId('kas-watch-marker')
-    expect(marker).toHaveTextContent('Watches for activity')
+    expect(marker).toHaveTextContent(/^watch$/)
     expect(marker).toHaveAttribute('title', 'Watches for activity')
   })
 
-  it('a collapsed group summarises what it holds', () => {
+  it('names a parallel and a longer branch beside their names', () => {
+    // Given: a parallel whose second branch runs two steps
+    const fan = kasRow({
+      nodes: [
+        {
+          ...node({ id: 'checks', type: 'parallel', status: 'running' }),
+          children: [node({ id: 'test' }), { ...node({ id: 'review', type: 'sequence' }), children: [node({ id: 'a' }), node({ id: 'b' })] }],
+        },
+      ],
+    })
+    // When: the tree draws it
+    renderWithProviders(<KasStepsTree nodes={fan.nodes} selectedPath={null} onSelect={() => {}} row={fan} />)
+    // Then: the parallel and the branch each say what they are
+    const kinds = screen.getAllByTestId('kas-tree-kind').map(el => [el.getAttribute('data-kind'), el.textContent])
+    expect(kinds).toEqual([['parallel', 'parallel'], ['branch', 'branch']])
+  })
+
+  it('draws the steps of a plain sequence at its own level, with no row for the sequence', () => {
     const row = kasRow({
       nodes: [
         {
@@ -172,9 +189,8 @@ describe('gaps 1/11/23 — step tree', () => {
       ],
     })
     renderWithProviders(<KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={() => {}} row={row} />)
-    // Groups start open; collapse it to reveal the summary.
-    fireEvent.click(screen.getByTestId('kas-step-group'))
-    expect(screen.getByTestId('kas-group-summary')).toBeInTheDocument()
+    expect(screen.queryByText('Checks')).toBeNull()
+    expect(screen.getAllByTestId('kas-tree-step').map(el => el.textContent)).toEqual([expect.stringContaining('Lint'), expect.stringContaining('Test')])
   })
 })
 
