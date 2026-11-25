@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { emptyCanvas, type Canvas, type Connector, type Shape } from '../canvasModel'
 import {
-  MS, applyStep, cameraMove, planSteps, typedAt, viewToShow, type SafeArea, type Step,
+  applyStep, cameraMove, groupSteps, planSteps, sweepMs, sweepWindow, typedAt, viewToShow, within, type SafeArea, type Step,
 } from './playbackPlan'
 
 const shape = (id: string, x: number, y: number, extra: Partial<Shape> = {}): Shape =>
@@ -64,12 +64,31 @@ describe('typing', () => {
   })
 })
 
-describe('timing', () => {
-  it('gives every element one fixed time, whatever the size of the change', () => {
-    const add = MS.fly + MS.outline + MS.drop + MS.toText + MS.type
-    expect(add).toBeLessThanOrEqual(600)
-    expect(MS.fly + MS.move).toBeLessThanOrEqual(600)
-    expect(MS.fly + MS.connect).toBeLessThanOrEqual(600)
+describe('sweeps', () => {
+  const add = (id: string, kind: Shape['kind'] = 'sticky'): Step => ({ op: 'add', shape: shape(id, 0, 0, { kind }) })
+
+  it('groups a change into at most five sweeps, in drawing order, leaving out empty ones', () => {
+    const steps: Step[] = [
+      add('c1'), { op: 'connect', connector: { id: 'l', from: 'c1', to: 'c2' } }, add('s1', 'section'),
+      { op: 'delete', id: 'old' }, { op: 'text', id: 'c0', from: 'a', to: 'b' }, add('c2'),
+    ]
+    const groups = groupSteps(steps).map(g => g.map(s => s.op === 'add' ? s.shape.id : s.op))
+    expect(groups).toEqual([['delete'], ['s1'], ['c1', 'c2'], ['text'], ['connect']])
+    expect(groupSteps([add('a'), add('b')])).toHaveLength(1)
+  })
+
+  it('draws a sweep of any size in at most 1.6 s, with its items overlapping in order', () => {
+    expect(sweepMs(1)).toBeLessThan(sweepMs(10))
+    expect(sweepMs(40)).toBe(1600)
+    const ws = Array.from({ length: 8 }, (_, i) => sweepWindow(i, 8))
+    expect(ws[0][0]).toBe(0)
+    expect(ws[7][1]).toBeCloseTo(1)
+    for (let i = 1; i < ws.length; i++) {
+      expect(ws[i][0]).toBeGreaterThan(ws[i - 1][0])
+      expect(ws[i][0]).toBeLessThan(ws[i - 1][1])
+    }
+    expect(within(ws[3][0] - 0.01, ws[3])).toBe(0)
+    expect(within(ws[3][1] + 0.01, ws[3])).toBe(1)
   })
 })
 

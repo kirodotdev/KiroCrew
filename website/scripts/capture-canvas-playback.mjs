@@ -67,7 +67,7 @@ async function run(from, label, frames) {
   await page.close()
 }
 
-const build = await run('empty', 'build', [1500, 5000, 9000])
+const build = await run('empty', 'build', [1200, 2500])
 if (build > 15.3) { console.log('build ran past the 15 s budget'); failures++ }
 const short = await run('board', 'short', [900])
 if (short > 4) { console.log('the two-move change was stretched'); failures++ }

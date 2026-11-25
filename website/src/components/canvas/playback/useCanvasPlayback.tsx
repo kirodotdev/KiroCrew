@@ -1,14 +1,15 @@
 /**
- * Plays a canvas change on the board one step at a time (see `playbackPlan`).
+ * Plays a canvas change on the board in at most five sweeps (see `groupSteps` in
+ * `playbackPlan`): removals, new sections, new cards, edits, then lines.
  *
- * While it plays, the editor shows `display`, a copy the steps build up, and the
+ * While it plays, the editor shows `display`, a copy the sweeps build up, and the
  * board is locked: a shield takes every press and wheel, and a chip at the top
- * says what is happening with a Skip button. A Kiro cursor flies to each step;
- * a new shape is drawn as a dashed outline first, text types out, a moved shape
- * travels along a curve, a line draws itself. Every element plays at one fixed
- * speed (`MS` in `playbackPlan`), so a change takes as long as its elements add up
- * to. The camera eases to any step that would land out of view. When the last step lands `display` goes back to null
- * and the editor shows the saved canvas, which the steps have arrived at.
+ * says what is happening with a Skip button. In each sweep the Kiro cursor glides
+ * across its items in order and they draw in overlapping windows, so several
+ * outlines drag out, several texts type and several lines draw at once. A sweep
+ * takes at most 1.6 s however many items it holds (`sweepMs`). The camera eases to
+ * a sweep that would land out of view. When the last sweep lands `display` goes
+ * back to null and the editor shows the saved canvas, which the sweeps arrived at.
  *
  * `thinking` shows the cursor in the middle of the board while the agent's turn
  * runs, still, with a "thinking" tag and moving dots; a change that then arrives
@@ -20,7 +21,8 @@ import { FLOAT_SHADOW } from '../canvasPaint'
 import { connectorRoute } from '../connectorGeometry'
 import type { Canvas, Pt } from '../canvasModel'
 import {
-  MAX_STEPS, MS, applyStep, cameraMove, easeInOut, openingView, planSteps, stepBox, typedAt, viewToShow,
+  MAX_STEPS, MS, applyStep, cameraMove, easeInOut, groupSteps, openingView, planSteps, stepBox, sweepMs, sweepWindow,
+  typedAt, union, viewToShow, within,
   type Box, type SafeArea, type Step, type View,
 } from './playbackPlan'
 
@@ -39,8 +41,22 @@ const linear = (t: number) => t
 interface Marks {
   cursor: Pt | null
   pressed: boolean
-  ghost: (Box & { opacity: number }) | null
-  ring: Box | null
+  /** Outlines being dragged out for new shapes, several at once in a sweep. */
+  ghosts: (Box & { opacity: number })[]
+  /** Shapes being worked on. */
+  rings: Box[]
+  /** Lines drawing themselves: a path in canvas units and how much of it shows. */
+  trails: { d: string; t: number }[]
+}
+
+const noMarks = (): Marks => ({ cursor: null, pressed: false, ghosts: [], rings: [], trails: [] })
+
+/** Keeps *layer* holding exactly *n* children made by *make*, reusing those it has. */
+function pool<T extends Element>(layer: Element | null, n: number, make: () => T): T[] {
+  if (!layer) return []
+  while (layer.children.length < n) layer.appendChild(make())
+  while (layer.children.length > n) layer.lastChild?.remove()
+  return Array.from(layer.children) as T[]
 }
 
 
@@ -55,12 +71,11 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
   useEffect(() => () => { alive.current = false; if (run.current) run.current.skip = true }, [])
 
   // What the layer draws, read by its own frame loop rather than through renders.
-  const marks = useRef<Marks>({ cursor: null, pressed: false, ghost: null, ring: null })
+  const marks = useRef<Marks>(noMarks())
   const view = useRef<View>({ x: 0, y: 0, zoom: 1 })
   const cursorEl = useRef<HTMLDivElement>(null)
-  const ghostEl = useRef<HTMLDivElement>(null)
-  const ringEl = useRef<HTMLDivElement>(null)
-  const trailEl = useRef<SVGPathElement>(null)
+  const ghostLayer = useRef<HTMLDivElement>(null)
+  const ringLayer = useRef<HTMLDivElement>(null)
   const trailSvg = useRef<SVGSVGElement>(null)
 
   const playing = display !== null
@@ -72,18 +87,46 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
     const draw = () => {
       const v = playing ? view.current : camera.current?.get() ?? view.current
       const m = marks.current
-      const box = (el: HTMLElement | null, b: Box | null, opacity = 1) => {
-        if (!el) return
-        if (!b) { el.style.display = 'none'; return }
-        el.style.display = 'block'
+      const place = (el: HTMLElement, b: Box, opacity = 1) => {
         el.style.transform = `translate(${b.x * v.zoom + v.x}px, ${b.y * v.zoom + v.y}px)`
         el.style.width = `${b.w * v.zoom}px`
         el.style.height = `${b.h * v.zoom}px`
         el.style.opacity = String(opacity)
       }
-      box(ghostEl.current, m.ghost, m.ghost?.opacity)
-      box(ringEl.current, m.ring)
-      if (trailSvg.current) trailSvg.current.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.zoom})`
+      const ghostEls = pool(ghostLayer.current, m.ghosts.length, () => {
+        const el = document.createElement('div')
+        el.className = 'absolute left-0 top-0 rounded-lg border-2 border-dashed border-accent'
+        el.style.background = 'color-mix(in srgb, var(--accent) 9%, transparent)'
+        return el
+      })
+      m.ghosts.forEach((g, i) => place(ghostEls[i], g, g.opacity))
+      const ringEls = pool(ringLayer.current, m.rings.length, () => {
+        const el = document.createElement('div')
+        el.className = 'absolute left-0 top-0 rounded-xl'
+        el.style.outline = '3px solid var(--accent)'
+        el.style.outlineOffset = '5px'
+        return el
+      })
+      m.rings.forEach((r, i) => place(ringEls[i], r))
+      const svg = trailSvg.current
+      if (svg) {
+        svg.style.transform = `translate(${v.x}px, ${v.y}px) scale(${v.zoom})`
+        const paths = pool(svg, m.trails.length, () => {
+          const el = document.createElementNS('http://www.w3.org/2000/svg', 'path')
+          el.setAttribute('fill', 'none')
+          el.setAttribute('stroke', 'var(--accent)')
+          el.setAttribute('stroke-width', '4')
+          el.setAttribute('stroke-linecap', 'round')
+          el.setAttribute('vector-effect', 'non-scaling-stroke')
+          el.setAttribute('pathLength', '1')
+          el.setAttribute('stroke-dasharray', '1')
+          return el
+        })
+        m.trails.forEach((tr, i) => {
+          if (paths[i].getAttribute('d') !== tr.d) paths[i].setAttribute('d', tr.d)
+          paths[i].setAttribute('stroke-dashoffset', String(1 - tr.t))
+        })
+      }
       if (cursorEl.current) {
         const p = m.cursor
         cursorEl.current.style.opacity = p ? '1' : '0'
@@ -133,8 +176,7 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
     const me: { skip: boolean; queued: Canvas | null } = { skip: false, queued: null }
     run.current = me
     view.current = cam.get()
-    let disp = before
-    const show = (c: Canvas) => { disp = c; if (alive.current) setDisplay(c) }
+    const show = (c: Canvas) => { if (alive.current) setDisplay(c) }
     const setView = (v: View) => { view.current = v; cam.set(v) }
 
     const animate = (d: number, fn: (e: number) => void, ease: (t: number) => number = easeInOut) => {
@@ -150,7 +192,6 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
         requestAnimationFrame(tick)
       })
     }
-    const pause = (ms: number) => animate(ms, () => {}, linear)
     const m = marks.current
 
     const bringIntoView = async (b: Box | null) => {
@@ -176,132 +217,142 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
         m.cursor = { x: a * from.x + b * q.x + c * p.x, y: a * from.y + b * q.y + c * p.y }
       })
     }
-    /** Where the cursor waits while text types: clear of the text, at the lower right. */
-    const typingSpot = (s: Box & { kind?: string }): Pt =>
-      s.kind === 'section' ? { x: s.x + Math.min(s.w - 20, 150), y: s.y - 12 } : { x: s.x + s.w - 30, y: s.y + s.h - 26 }
-    const shapeIn = (id: string) => disp.shapes.find(s => s.id === id)
 
-    const type = async (step: Step & ({ op: 'add' } | { op: 'text' }), from: string, to: string, box: Box) => {
-      m.ring = box
-      await animate(MS.type, e => show(applyStep(disp, step, typedAt(from, to, e))), linear)
-      show(applyStep(disp, step, to))
-      m.ring = null
+    /** Where the cursor is while an item draws: inside a new shape, at a line's start, else the middle. */
+    const anchorOf = (step: Step, c: Canvas): Pt => {
+      if (step.op === 'add') return { x: step.shape.x + step.shape.w * 0.6, y: step.shape.y + step.shape.h * 0.6 }
+      if (step.op === 'connect') {
+        const a = c.shapes.find(s => s.id === step.connector.from)
+        if (a) return { x: a.x + a.w / 2, y: a.y + a.h / 2 }
+      }
+      const b = stepBox(step, c)
+      return b ? { x: b.x + b.w / 2, y: b.y + b.h / 2 } : m.cursor ?? { x: 0, y: 0 }
     }
 
-    const play = async (step: Step) => {
-      switch (step.op) {
-        case 'unlink': show(applyStep(disp, step)); await pause(MS.unlink); return
-        case 'delete': {
-          const s = shapeIn(step.id)
-          if (s) { await bringIntoView(s); await fly({ x: s.x + s.w / 2, y: s.y + s.h / 2 }); m.ring = s; await pause(MS.delete); m.ring = null }
-          show(applyStep(disp, step)); return
-        }
-        case 'add': {
-          const s = step.shape
-          await bringIntoView(s)
-          await fly({ x: s.x, y: s.y })
-          m.pressed = true
-          await animate(MS.outline, e => {
-            m.ghost = { x: s.x, y: s.y, w: s.w * e, h: s.h * e, opacity: 1 }
-            m.cursor = { x: s.x + s.w * e, y: s.y + s.h * e }
-          })
-          m.pressed = false
-          show(applyStep(disp, step, ''))
-          await animate(MS.drop, e => { m.ghost = { ...s, opacity: 1 - e } })
-          m.ghost = null
-          if (s.text) {
-            await fly(typingSpot(s), MS.toText)
-            await type(step, '', s.text, s)
-          }
-          return
-        }
-        case 'text': {
-          const s = shapeIn(step.id)
-          if (!s) { show(applyStep(disp, step)); return }
-          await bringIntoView(s)
-          await fly(typingSpot(s), MS.toEdit)
-          await type(step, step.from, step.to, s)
-          return
-        }
-        case 'move': {
-          const s = shapeIn(step.id)
-          if (!s) { show(applyStep(disp, step)); return }
-          await bringIntoView(stepBox(step, disp))
-          const gx = s.w / 2, gy = Math.min(22, s.h / 2)
-          await fly({ x: s.x + gx, y: s.y + gy })
-          m.pressed = true
-          const a = { x: s.x, y: s.y, w: s.w, h: s.h }, b = { x: step.x, y: step.y, w: step.w, h: step.h }
-          const dx = b.x - a.x, dy = b.y - a.y, d = Math.hypot(dx, dy) || 1
-          const k = Math.min(70, d * 0.15)
-          const q = { x: (a.x + b.x) / 2 - (dy / d) * k, y: (a.y + b.y) / 2 + (dx / d) * k - 30 }
-          await animate(MS.move, e => {
-            const u = (1 - e) * (1 - e), v = 2 * (1 - e) * e, w = e * e
-            const x = u * a.x + v * q.x + w * b.x, y = u * a.y + v * q.y + w * b.y
-            const box = { x, y, w: a.w + (b.w - a.w) * e, h: a.h + (b.h - a.h) * e }
-            show(applyStep(disp, { ...step, ...box }))
-            m.ring = box
-            m.cursor = { x: x + gx, y: y + gy }
-          })
-          show(applyStep(disp, step))
-          m.ring = null; m.pressed = false
-          return
-        }
-        case 'style': {
-          const s = shapeIn(step.id)
-          if (s) { await bringIntoView(s); await fly({ x: s.x + s.w - 18, y: s.y + 18 }) }
-          m.pressed = true
-          show(applyStep(disp, step))
-          await pause(MS.style)
-          m.pressed = false
-          return
-        }
-        case 'connect': {
-          const c = step.connector
-          const a = shapeIn(c.from), b = shapeIn(c.to)
-          if (!a || !b) { show(applyStep(disp, step)); return }
-          await bringIntoView(stepBox(step, disp))
-          const route = connectorRoute(a, b, c)
-          await fly(route.a)
-          m.pressed = true
-          const path = trailEl.current
-          if (path) path.setAttribute('d', route.d)
-          const len = path && typeof path.getTotalLength === 'function' ? path.getTotalLength() : 0
-          await animate(MS.connect, e => {
-            if (path && len) {
-              path.style.strokeDasharray = String(len)
-              path.style.strokeDashoffset = String(len * (1 - e))
-              const p = path.getPointAtLength(len * e)
-              m.cursor = { x: p.x, y: p.y }
+    let counted = 0
+
+    /**
+     * One stroke: every item of the sweep draws in its own overlapping window, so
+     * several outlines drag out and several texts type at once while the cursor
+     * glides across them in order.
+     */
+    const sweep = async (items: Step[], base: Canvas): Promise<Canvas> => {
+      const n = items.length
+      const windows = items.map((_, i) => sweepWindow(i, n))
+      const anchors = items.map(s => anchorOf(s, base))
+      const boxes = items.map(s => stepBox(s, base)).filter((b): b is Box => !!b)
+      if (boxes.length) await bringIntoView(boxes.reduce(union))
+      await fly(anchors[0])
+      // Lines are routed between the shapes as they stand when the sweep starts.
+      const routes = items.map(s => {
+        if (s.op !== 'connect') return null
+        const a = base.shapes.find(x => x.id === s.connector.from), b = base.shapes.find(x => x.id === s.connector.to)
+        return a && b ? connectorRoute(a, b, s.connector).d : null
+      })
+      const frame = (t: number): Canvas => {
+        let c = base
+        const ghosts: Marks['ghosts'] = [], rings: Box[] = [], trails: Marks['trails'] = []
+        items.forEach((step, i) => {
+          const p = within(t, windows[i])
+          if (p <= 0) return
+          switch (step.op) {
+            case 'add': {
+              const s = step.shape
+              if (p < 0.4) {
+                const g = easeInOut(p / 0.4)
+                ghosts.push({ x: s.x, y: s.y, w: s.w * g, h: s.h * g, opacity: 1 })
+                return
+              }
+              c = applyStep(c, step, s.text ? typedAt('', s.text, Math.min(1, (p - 0.4) / 0.6)) : '')
+              if (p < 1) {
+                ghosts.push({ x: s.x, y: s.y, w: s.w, h: s.h, opacity: Math.max(0, 1 - (p - 0.4) / 0.2) })
+                if (s.text) rings.push(s)
+              }
+              return
             }
-          })
-          show(applyStep(disp, step))
-          m.pressed = false
-          if (path) path.removeAttribute('d')
-        }
+            case 'text': {
+              c = applyStep(c, step, typedAt(step.from, step.to, p))
+              const b = stepBox(step, c)
+              if (p < 1 && b) rings.push(b)
+              return
+            }
+            case 'move': {
+              const a = c.shapes.find(x => x.id === step.id)
+              if (!a) { c = applyStep(c, step); return }
+              const e = easeInOut(p)
+              const box = { x: a.x + (step.x - a.x) * e, y: a.y + (step.y - a.y) * e, w: a.w + (step.w - a.w) * e, h: a.h + (step.h - a.h) * e }
+              c = applyStep(c, { ...step, ...box })
+              if (p < 1) rings.push(box)
+              return
+            }
+            case 'style': {
+              if (p >= 0.5) c = applyStep(c, step)
+              const b = stepBox(step, c)
+              if (p < 1 && b) rings.push(b)
+              return
+            }
+            case 'delete': {
+              const b = stepBox(step, c)
+              if (p >= 1) c = applyStep(c, step)
+              else if (b) rings.push(b)
+              return
+            }
+            case 'unlink':
+              if (p >= 1) c = applyStep(c, step)
+              return
+            case 'connect': {
+              const d = routes[i]
+              if (p >= 1) c = applyStep(c, step)
+              else if (d) trails.push({ d, t: easeInOut(p) })
+            }
+          }
+        })
+        m.ghosts = ghosts
+        m.rings = rings
+        m.trails = trails
+        return c
       }
+      m.pressed = true
+      await animate(sweepMs(n), t => {
+        show(frame(t))
+        // The cursor glides from item to item as each one starts.
+        const u = Math.min(n - 1, Math.max(0, t * (n - 1)))
+        const k = Math.floor(u), f = easeInOut(u - k)
+        const a = anchors[k], b = anchors[Math.min(n - 1, k + 1)]
+        m.cursor = { x: a.x + (b.x - a.x) * f, y: a.y + (b.y - a.y) * f }
+        const doneNow = counted + windows.filter(w => t >= w[1]).length
+        if (alive.current) setProgress(cur => (cur && cur.done !== doneNow ? { ...cur, done: doneNow } : cur))
+      }, linear)
+      m.pressed = false
+      const end = items.reduce((c, s) => applyStep(c, s), base)
+      show(end)
+      m.ghosts = []
+      m.rings = []
+      m.trails = []
+      return end
     }
 
     void (async () => {
-      const counted = steps.filter(s => s.op !== 'unlink').length
-      let done = 0
       show(before)
-      if (alive.current) setProgress({ done: 0, total: counted })
+      if (alive.current) setProgress({ done: 0, total: steps.length })
       const area = safeArea(cam.size())
       const opening = openingView(steps, before, after, view.current, area)
       if (opening) {
         const move = cameraMove(view.current, opening, area)
         await animate(MS.camera, e => setView(move.at(e)))
       }
-      for (let i = 0; i < steps.length; i++) {
-        await play(steps[i])
-        if (steps[i].op !== 'unlink') { done++; if (alive.current) setProgress({ done, total: counted }) }
-        await pause(MS.gap)
+      let c = before
+      for (const items of groupSteps(steps)) {
+        c = await sweep(items, c)
+        counted += items.length
+        if (alive.current) setProgress({ done: counted, total: steps.length })
+        await animate(MS.gap, () => {}, linear)
       }
       run.current = null
       const next = me.skip ? null : me.queued
       // The next batch plays on from this one's last frame, cursor and all.
       if (next && alive.current && startRef.current(after, next)) return
-      marks.current = { cursor: null, pressed: false, ghost: null, ring: null }
+      marks.current = noMarks()
       if (alive.current) { setDisplay(null); setProgress(null) }
     })()
     return true
@@ -338,12 +389,9 @@ export function useCanvasPlayback({ camera, thinking }: { camera: MutableRefObje
           onPointerDown={e => e.stopPropagation()} onWheel={e => e.stopPropagation()} />
       )}
       <div className="pointer-events-none absolute inset-0 overflow-hidden" style={{ zIndex: 12 }}>
-        <div ref={ghostEl} className="absolute left-0 top-0 rounded-lg border-2 border-dashed border-accent"
-          style={{ display: 'none', background: 'color-mix(in srgb, var(--accent) 9%, transparent)' }} />
-        <div ref={ringEl} className="absolute left-0 top-0 rounded-xl" style={{ display: 'none', outline: '3px solid var(--accent)', outlineOffset: 5 }} />
-        <svg ref={trailSvg} className="absolute left-0 top-0 overflow-visible" width={1} height={1} style={{ transformOrigin: '0 0' }} aria-hidden>
-          <path ref={trailEl} fill="none" stroke="var(--accent)" strokeWidth={4} strokeLinecap="round" vectorEffect="non-scaling-stroke" />
-        </svg>
+        <div ref={ghostLayer} className="absolute inset-0" />
+        <div ref={ringLayer} className="absolute inset-0" />
+        <svg ref={trailSvg} className="absolute left-0 top-0 overflow-visible" width={1} height={1} style={{ transformOrigin: '0 0' }} aria-hidden />
       </div>
       {cursor}
       {playing && progress && (

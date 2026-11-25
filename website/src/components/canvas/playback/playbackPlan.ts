@@ -133,32 +133,16 @@ export function typedAt(from: string, to: string, t: number): string {
 }
 
 /**
- * How long each part of a step takes, in ms. Every element plays at this one fixed
- * speed whatever the size of the change: a change takes as long as its elements add
- * up to, and nothing is stretched or squeezed to fit a budget. Tune the feel here.
+ * The fixed times around the sweeps, in ms. A sweep's own length is `sweepMs`.
+ * Tune the feel here.
  */
 export const MS = {
-  /** The cursor's flight to a step. */
+  /** The cursor's flight to where a sweep starts. */
   fly: 140,
-  /** Dragging out a new shape's outline. */
-  outline: 110,
-  /** The shape dropping in as the outline fades. */
-  drop: 50,
-  /** The cursor's hop from a new shape's corner to where its text types. */
-  toText: 60,
-  /** The cursor's flight to text that changes. */
-  toEdit: 120,
-  /** Typing a text out, however long it is. */
-  type: 140,
-  move: 300,
-  style: 120,
-  connect: 220,
-  delete: 120,
-  unlink: 40,
-  /** A camera move to bring a step into view. */
+  /** A camera move to bring a sweep into view. */
   camera: 500,
-  /** Between two steps. */
-  gap: 40,
+  /** Between two sweeps. */
+  gap: 80,
 } as const
 
 // ---- the camera ---------------------------------------------------------------
@@ -217,6 +201,42 @@ export function cameraMove(a: View, b: View, area: SafeArea): { at: (e: number) 
       return { zoom, x: cx - p.x * zoom, y: cy - p.y * zoom }
     },
   }
+}
+
+// ---- sweeps: a change drawn in at most five strokes ----------------------------
+
+/**
+ * The steps in at most five sweeps, each drawn as one stroke of the cursor:
+ * removals, then new sections, then new cards, then edits (moves, text, colour),
+ * then lines. Empty sweeps are left out; each keeps the order `planSteps` gave.
+ */
+export function groupSteps(steps: Step[]): Step[][] {
+  const kind = (s: Step) =>
+    s.op === 'delete' || s.op === 'unlink' ? 0
+      : s.op === 'add' ? (s.shape.kind === 'section' ? 1 : 2)
+        : s.op === 'connect' ? 4 : 3
+  const buckets: Step[][] = [[], [], [], [], []]
+  for (const s of steps) buckets[kind(s)].push(s)
+  return buckets.filter(b => b.length)
+}
+
+/** How long one sweep of *n* items takes: half a second and a little per item, at most 1.6 s. */
+export const sweepMs = (n: number) => Math.min(1600, 500 + 70 * n)
+
+/**
+ * Item *i* of *n*'s share of its sweep, as `[start, end]` in 0..1: each starts a
+ * little after the one before, and they overlap, so several draw at once.
+ */
+export function sweepWindow(i: number, n: number): [number, number] {
+  if (n <= 1) return [0, 1]
+  const span = Math.min(0.6, 2.4 / n + 0.25)
+  const start = (i / (n - 1)) * (1 - span)
+  return [start, start + span]
+}
+
+/** Progress of an item at sweep time *t* (0..1) within its window: 0 before, 1 after. */
+export function within(t: number, w: [number, number]): number {
+  return Math.max(0, Math.min(1, (t - w[0]) / (w[1] - w[0])))
 }
 
 /**
