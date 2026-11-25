@@ -502,7 +502,16 @@ chat's turns to it.
 - `GET .../runs/{workflow_id}/steps/{node_id}/transcript` serves `step_transcript`
   ("Step transcript", above): the router's kept copy of the step's conversation,
   `?path=` naming one iteration of a loop's step. The route reads no file; a step
-  that has not started answers 404 `step_unknown`.
+  that has not started answers 404 `step_unknown`. Its answer carries the step's
+  model reading (`model`, `effort`, `defaultEffort`, `modelOptions`,
+  `effortOptions`), which the step composer's model picker shows and offers.
+- `POST .../runs/{workflow_id}/steps/{node_id}/model` (`{model?, effort?, path?}`)
+  serves `set_step_model` ("Reads and controls", above) and answers the model and
+  effort now in force. A body with neither field, or with a field that is not a
+  string of at most 200 characters (a blank model included), answers 400
+  `invalid_model`; an empty effort picks the model's default level. A step that has
+  not started answers 404 `step_unknown`, a refusal 409 `kas_workflow_error`. It is
+  a control, so with the switch off it is refused even while a run is held.
 - `GET .../slots/{slot}/runs` serves `chat_runs`, which asks Kiro Agent on a live
   process, spawning the query process when none is up ("Reads and controls",
   above). `GET .../state` serves the mirror's rows, the held approvals and questions

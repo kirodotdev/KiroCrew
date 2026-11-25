@@ -316,6 +316,7 @@ GET /api/workflows/kas/runs/{workflow_id} api_kas_run_get
 HEAD /api/workflows/kas/runs/{workflow_id}/steps/{node_id}/transcript api_kas_step_transcript
 GET /api/workflows/kas/runs/{workflow_id}/steps/{node_id}/transcript api_kas_step_transcript
 POST /api/workflows/kas/runs/{workflow_id}/steps/{node_id}/reply api_kas_step_reply
+POST /api/workflows/kas/runs/{workflow_id}/steps/{node_id}/model api_kas_step_model
 POST /api/workflows/kas/runs/{workflow_id}/steps/{node_id}/grant api_kas_step_grant
 POST /api/workflows/kas/runs/{workflow_id}/steps/{node_id}/complete api_kas_step_complete
 POST /api/workflows/kas/runs/{workflow_id}/steps/{node_id}/cancel api_kas_step_cancel

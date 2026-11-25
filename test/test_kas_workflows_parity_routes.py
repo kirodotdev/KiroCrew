@@ -255,3 +255,104 @@ async def test_a_driverless_finished_run_offers_only_delete(kas):
         row = await (await client.get("/api/workflows/kas/runs/w1")).json()
     assert row["actions"] == ["delete"]
     assert row["questions"] == []
+
+
+def _model_options(model: str) -> list[dict]:
+    """A step session's ``configOptions`` as Kiro Agent sends them: auto, and Opus with levels."""
+    options = [
+        {
+            "type": "select",
+            "id": "model",
+            "currentValue": model,
+            "options": [
+                {"value": "auto", "name": "Auto"},
+                {
+                    "value": "claude-opus-5.5",
+                    "name": "Claude Opus 5.5",
+                    "description": "Claude Opus 5.5 model",
+                    "_meta": {
+                        "kiro": {"effortLevels": ["low", "high"], "defaultEffortLevel": "high"}
+                    },
+                },
+            ],
+        }
+    ]
+    if model == "claude-opus-5.5":
+        options.append(
+            {
+                "type": "select",
+                "id": "effortLevel",
+                "currentValue": "high",
+                "options": [{"value": "low"}, {"value": "high"}],
+            }
+        )
+    return options
+
+
+def _step_on_auto(kas) -> object:
+    """Run ``w1``'s step ``b`` running on auto, its session's options reported."""
+    rt = driven(kas.router, parallel_state())
+    kas.router._step_transcripts.open("sb", ("w1", "b"), complete=True)
+    kas.router._step_transcripts.note_models("sb", _model_options("auto"))
+    rt.answers[wire.METHOD_SESSION_SET_CONFIG_OPTION] = lambda p: {
+        "configOptions": _model_options(p["value"])
+    }
+    return rt
+
+
+async def test_model_route_sets_a_steps_model_on_its_runs_process(kas):
+    # Given: a running step on auto
+    rt = _step_on_auto(kas)
+
+    # When: the dashboard posts a new model for it
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post(
+            "/api/workflows/kas/runs/w1/steps/b/model",
+            json={"model": "claude-opus-5.5", "path": "b"},
+        )
+        assert resp.status == 200, await resp.text()
+        answer = await resp.json()
+        shown = await (await client.get("/api/workflows/kas/runs/w1/steps/b/transcript")).json()
+
+    # Then: Kiro Agent got the set on the step's session, and the step chat names it
+    assert rt.calls[-1] == (
+        wire.METHOD_SESSION_SET_CONFIG_OPTION,
+        {"sessionId": "sb", "configId": "model", "value": "claude-opus-5.5"},
+    )
+    assert answer == {"model": "claude-opus-5.5", "effort": "high"}
+    assert (shown["model"], shown["effort"], shown["defaultEffort"]) == (
+        "claude-opus-5.5",
+        "high",
+        "high",
+    )
+    assert [o["id"] for o in shown["modelOptions"]] == ["auto", "claude-opus-5.5"]
+    assert shown["effortOptions"] == ["low", "high"]
+    assert ("workflow.kas.step_model", "allowed") in kas.audits
+    assert "workflow.kas.step_model" in kas.refusals
+
+
+@pytest.mark.parametrize(
+    "body",
+    [{}, {"model": 3}, {"model": "  "}, {"effort": 5}, {"model": "m" * 201}, {"effort": "e" * 201}],
+)
+async def test_model_route_refuses_a_malformed_body_unsent(kas, body):
+    rt = _step_on_auto(kas)
+    async with TestClient(TestServer(_app())) as client:
+        resp = await client.post("/api/workflows/kas/runs/w1/steps/b/model", json=body)
+        assert resp.status == 400 and (await resp.json())["code"] == "invalid_model"
+    assert not any(m == wire.METHOD_SESSION_SET_CONFIG_OPTION for m, _ in rt.calls)
+
+
+async def test_model_route_maps_an_unknown_step_and_a_refusal(kas):
+    rt = _step_on_auto(kas)
+    async with TestClient(TestServer(_app())) as client:
+        missing = await client.post(
+            "/api/workflows/kas/runs/w1/steps/nope/model", json={"model": "auto"}
+        )
+        refused = await client.post(
+            "/api/workflows/kas/runs/w1/steps/b/model", json={"model": "gpt-9"}
+        )
+        assert missing.status == 404 and (await missing.json())["code"] == "step_unknown"
+        assert refused.status == 409
+        assert "does not offer that model" in (await refused.json())["error"]
+    assert not any(m == wire.METHOD_SESSION_SET_CONFIG_OPTION for m, _ in rt.calls)

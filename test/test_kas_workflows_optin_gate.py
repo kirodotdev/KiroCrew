@@ -171,6 +171,7 @@ _REFUSED_CONTROLS = [
     "workflow.kas.approve",
     "workflow.kas.question",
     "workflow.kas.step_reply",
+    "workflow.kas.step_model",
     "workflow.kas.recipes",
     "workflow.kas.reconnect",
 ]

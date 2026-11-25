@@ -817,6 +817,52 @@ async def api_kas_step_reply(request: web.Request) -> web.Response:
     return web.json_response({"sent": True})
 
 
+#: The longest model id or effort level the model route takes; Kiro Agent's are short.
+_MAX_MODEL_FIELD_CHARS = 200
+
+
+async def api_kas_step_model(request: web.Request) -> web.Response:
+    """POST /api/workflows/kas/runs/{workflow_id}/steps/{node_id}/model — {model?, effort?, path?}.
+
+    Changes the model or the effort level a running or parked step's next turn
+    runs on (:meth:`KasWorkflowRouter.set_step_model`); an empty ``effort`` picks
+    the model's own default level. Answers the values now in force.
+    """
+    refusal = await _refusal(request, "workflow.kas.step_model")
+    if refusal is not None:
+        return refusal
+    body = await _body(request) or {}
+    model = body.get("model")
+    effort = body.get("effort")
+    if model is not None and (not isinstance(model, str) or not model.strip()):
+        return _error("model must be a model id", "invalid_model", 400)
+    if effort is not None and not isinstance(effort, str):
+        return _error("effort must be an effort level", "invalid_model", 400)
+    if model is None and effort is None:
+        return _error("model or effort is required", "invalid_model", 400)
+    if len(model or "") > _MAX_MODEL_FIELD_CHARS or len(effort or "") > _MAX_MODEL_FIELD_CHARS:
+        return _error("model or effort is too long", "invalid_model", 400)
+    raw_path = body.get("path")
+    path = raw_path[:2000] if isinstance(raw_path, str) and raw_path else None
+    from kiro_crew.kas_workflows.router import StepNotStarted, get_router
+
+    workflow_id = request.match_info["workflow_id"]
+    try:
+        answer = await get_router().set_step_model(
+            workflow_id,
+            request.match_info["node_id"],
+            path,
+            model=model.strip() if model is not None else None,
+            effort=effort.strip() if effort is not None else None,
+        )
+    except StepNotStarted as exc:
+        return _error(str(_redact_obj(str(exc))), "step_unknown", 404)
+    except Exception as exc:  # noqa: BLE001
+        return _router_error(exc)
+    _audit_authorization(request, "workflow.kas.step_model", "allowed")
+    return web.json_response(_redact_obj(answer))
+
+
 async def api_kas_approval_answer(request: web.Request) -> web.Response:
     """POST /api/workflows/kas/approvals/{key} — {optionId}: answer a step's prompt."""
     refusal = await _refusal(request, "workflow.kas.approve")

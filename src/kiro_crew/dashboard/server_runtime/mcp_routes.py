@@ -860,6 +860,7 @@ def _register_mcp_routes(app: web.Application) -> None:
         api_kas_step_cancel,
         api_kas_step_complete,
         api_kas_step_grant,
+        api_kas_step_model,
         api_kas_step_reply,
         api_kas_step_transcript,
     )
@@ -881,6 +882,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     )
     app.router.add_post(
         "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/reply", api_kas_step_reply
+    )
+    app.router.add_post(
+        "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/model", api_kas_step_model
     )
     app.router.add_post(
         "/api/workflows/kas/runs/{workflow_id}/steps/{node_id}/grant", api_kas_step_grant
