@@ -733,7 +733,9 @@ Stop only.
   the launch and reconnect rows and KAS's other workflow tools draw as short
   lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`), an observe turn's own
   row draws nothing (the run's end or the step's note the router writes before
-  every observe turn is that turn's one line), a step's note to
+  every observe turn is that turn's one line), a run's end draws as one line
+  that opens the run in the side panel, led by its end status as the steps tree
+  draws it (a green check once it completed), a step's note to
   the chat draws as one line that opens the step (its status as the steps tree
   draws it, a green check once the step completed, then the step, its agent and
   the note's first line cut to fit, and Needs you while a waiting note's step is

@@ -156,7 +156,54 @@ describe('parent chat — a step note row', () => {
   })
 })
 
-// ── 3. The sidebar row's KAS status, out of SessionRow.tsx. ──
+// ── 3. A run's end in the parent chat: one line with the run's end status, and it opens the run. ──
+describe("parent chat — a run's end row", () => {
+  const outcome = (status: string, workflowId: string | null = 'wf-9') =>
+    ({ role: 'notice', content: '', cls: '', meta: { kas_event: { type: 'outcome', name: 'build-run-13', status, durationSecs: 277, workflowId } } }) as unknown as ChatMessage
+
+  it('draws a green check for a completed run and opens the run on a click', () => {
+    // Given: a completed run's end row in chat-1
+    const marker = parseKasEventMarker(outcome('completed'))
+    if (!marker) throw new Error('no marker')
+    const store = createTestStore()
+    renderWithProviders(
+      <SlotProvider slotId="chat-1">
+        <KasEventMarkerRow marker={marker} />
+      </SlotProvider>,
+      { store },
+    )
+    // When: the person clicks the row
+    const row = screen.getByTestId('kas-event-marker')
+    expect(row).toHaveTextContent('Workflow build-run-13 completed in 4m 37s.')
+    expect(row.querySelector('[data-glyph]')).toHaveAttribute('data-glyph', 'completed')
+    fireEvent.click(row)
+    // Then: the side panel opens on the Workflows tab with that run selected
+    expect(getKasSelection('chat-1')).toEqual({ workflowId: 'wf-9' })
+    expect(store.getState().chat.activityTab).toBe('workflows')
+  })
+
+  it("draws a failed run's red cross, and no button for a row that names no run", () => {
+    // Given: a failed run's row, and a stopped run's row with no run id
+    const failed = parseKasEventMarker(outcome('failed'))
+    const stopped = parseKasEventMarker(outcome('aborted', null))
+    if (!failed || !stopped) throw new Error('no marker')
+    // When: both draw
+    renderWithProviders(
+      <>
+        <KasEventMarkerRow marker={failed} />
+        <KasEventMarkerRow marker={stopped} />
+      </>,
+    )
+    // Then: the failed row has the failed glyph and opens its run, the stopped one has the stopped glyph and is text
+    const [failedRow, stoppedRow] = screen.getAllByTestId('kas-event-marker')
+    expect(failedRow.querySelector('[data-glyph]')).toHaveAttribute('data-glyph', 'failed')
+    expect(failedRow.tagName).toBe('BUTTON')
+    expect(stoppedRow.querySelector('[data-glyph]')).toHaveAttribute('data-glyph', 'stopped')
+    expect(stoppedRow.tagName).not.toBe('BUTTON')
+  })
+})
+
+// ── 4. The sidebar row's KAS status, out of SessionRow.tsx. ──
 describe('sidebar row — the KAS status', () => {
   const crew = { count: 1, name: 'crew run', phase: 'running' }
   const kas = { count: 2, name: 'triage', phase: 'Review', attention: true, attentionCount: 1 }

@@ -80,6 +80,8 @@ export interface KasEventOutcome {
   name: string
   status: 'completed' | 'failed' | 'aborted' | string
   durationSecs: number | null
+  /** The run that ended, so the row can open it. */
+  workflowId: string | null
 }
 
 export interface KasEventNote {
@@ -112,6 +114,7 @@ export function parseKasEventMarker(message: Pick<ChatMessage, 'meta'>): KasEven
       name,
       status: readStr(e.status) ?? 'completed',
       durationSecs: typeof e.durationSecs === 'number' && Number.isFinite(e.durationSecs) ? e.durationSecs : null,
+      workflowId: readStr(e.workflowId),
     }
   }
   if (e.type === 'note') {
@@ -253,25 +256,52 @@ function KasStepNoteRow({ marker }: { marker: KasEventNote }) {
   )
 }
 
-export function KasEventMarkerRow({ marker }: { marker: KasEventMarker }) {
-  if (marker.type === 'outcome') {
-    const failed = marker.status === 'failed'
+/**
+ * A run's end in its chat, on one line: the run's end status as the steps tree
+ * draws it (a green check once it completed, a red cross once it failed, the
+ * stopped glyph once stopped), then the outcome sentence. The row opens the run
+ * in the side panel, on its last step.
+ */
+function KasOutcomeRow({ marker }: { marker: KasEventOutcome }) {
+  const dispatch = useAppDispatch()
+  const slotId = useSlotId()
+  const { workflowId } = marker
+  const status = marker.status === 'completed' || marker.status === 'failed' ? marker.status : 'aborted'
+  const parts = (
+    <>
+      <KasStepGlyph status={status} />
+      <span className="min-w-0 truncate">{outcomeText(marker)}</span>
+    </>
+  )
+  const rowClass = `my-1 w-full flex items-center gap-1.5 min-w-0 text-[12px] text-left ${marker.status === 'failed' ? 'text-warn' : 'text-muted'}`
+  if (!workflowId) {
     return (
-      <div
-        className={`flex items-start gap-2 my-1 text-[12px] ${failed ? 'text-warn' : 'text-muted'}`}
-        data-testid="kas-event-marker"
-        data-kind="outcome"
-        data-status={marker.status}
-      >
-        {failed ? (
-          <XCircle size={13} className="shrink-0 mt-px text-danger" aria-hidden="true" />
-        ) : (
-          <Workflow size={13} className="shrink-0 mt-px" aria-hidden="true" />
-        )}
-        <span className="min-w-0">{outcomeText(marker)}</span>
+      <div className={rowClass} data-testid="kas-event-marker" data-kind="outcome" data-status={marker.status}>
+        {parts}
       </div>
     )
   }
+  const open = () => {
+    setKasSelection(slotId, { workflowId })
+    dispatch(openActivityToTab('workflows'))
+  }
+  return (
+    <button
+      type="button"
+      className={`${rowClass} bg-transparent border-none px-0 py-0.5 rounded cursor-pointer hover:text-text hover:bg-bg-hover focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}
+      onClick={open}
+      title={i18nT('apps.workflows.kas.open_run_in_panel', { name: marker.name })}
+      data-testid="kas-event-marker"
+      data-kind="outcome"
+      data-status={marker.status}
+    >
+      {parts}
+    </button>
+  )
+}
+
+export function KasEventMarkerRow({ marker }: { marker: KasEventMarker }) {
+  if (marker.type === 'outcome') return <KasOutcomeRow marker={marker} />
   // A step's note to the parent chat is one quiet line that opens the step, with
   // a "Needs you" pill when the step is parked on the person (severity
   // `warning`). An ERROR-severity note keeps its red line, so its failure cue is

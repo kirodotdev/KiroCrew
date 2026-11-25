@@ -36,6 +36,7 @@ describe('gap 10 — kas_event marker rows', () => {
       name: 'triage',
       status: 'failed',
       durationSecs: 76,
+      workflowId: null,
     })
     expect(parseKasEventMarker(msg({ meta: { kas_event: { type: 'note', name: 'triage', severity: 'warning', message: 'need input', step: 'Review', agent: 'rev' } } }))).toEqual({
       type: 'note',
@@ -53,7 +54,7 @@ describe('gap 10 — kas_event marker rows', () => {
 
   it('renders a failed outcome and a warning note on the right branch', () => {
     // Assert the deterministic branch (data attributes), not the interpolated English.
-    const { unmount } = renderWithProviders(<KasEventMarkerRow marker={{ type: 'outcome', name: 'triage', status: 'failed', durationSecs: 76 }} />)
+    const { unmount } = renderWithProviders(<KasEventMarkerRow marker={{ type: 'outcome', name: 'triage', status: 'failed', durationSecs: 76, workflowId: null }} />)
     const row = screen.getByTestId('kas-event-marker')
     expect(row).toHaveAttribute('data-kind', 'outcome')
     expect(row).toHaveAttribute('data-status', 'failed')
