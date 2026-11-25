@@ -15,6 +15,7 @@ import {
   isParentMessageTool,
   isRejectOption,
   lastStepNote,
+  latestStepPath,
   leafSteps,
   liveStatusLine,
   liveStepProgress,
@@ -502,4 +503,17 @@ describe('kasModel — a step note in one line', () => {
     expect(stepReplies(entries)).toEqual(['red', 'no, blue'])
     expect(stepReplies(entries.slice(0, 2))).toEqual([])
   })
+
+  it('opens a step named only by id at the latest instance that ran it', () => {
+    // Given: a loop whose Review ran in both passes and whose Fix ran only in the first
+    const nodes = kasLoopRow().nodes
+    // When: each step is looked up by its id alone
+    // Then: Review opens its second pass, Fix its first, and a step outside the loop its own path
+    expect(latestStepPath(nodes, 'review')).toBe('loop/iter-1/review')
+    expect(latestStepPath(nodes, 'fix')).toBe('loop/iter-0/fix')
+    expect(latestStepPath(nodes, 'plan')).toBe('plan')
+    // and an id the run does not have opens nothing
+    expect(latestStepPath(nodes, 'gone')).toBeNull()
+  })
+
 })

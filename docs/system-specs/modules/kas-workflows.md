@@ -599,6 +599,11 @@ the chat's run listing), or, for a step neither lists, the one the note's severi
 implies (`noteStepStatus`). `stepReplies` lists the person's replies to a step
 after its prompt, for the step composer's history recall.
 
+A selection that names a step by its id alone, as a step's note and a question
+card do, opens the latest instance of that step that has its own session, else
+its latest instance (`latestStepPath`): inside a loop the definition row never
+runs, so its path would open a chat that never started.
+
 `useKasSetStepModel` posts a step's model or effort change
 (`api.kasSetStepModel`, `POST .../steps/{node_id}/model` with the instance's `path`)
 and reads that step's transcript again whether the change landed or was refused,

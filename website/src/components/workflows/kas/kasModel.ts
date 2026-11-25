@@ -485,6 +485,24 @@ export function defaultStep(
 }
 
 /**
+ * The path a selection that names only step `nodeId` opens (a step's note in
+ * the chat, a question card): the latest instance of the step that has its own
+ * session, else its latest instance, else the node's own path; null when the
+ * run has no such node. Inside a loop the definition row never runs, so its
+ * path would open a chat that never started.
+ */
+export function latestStepPath(nodes: readonly KasRunNode[], nodeId: string): string | null {
+  let started: KasStepInstance | null = null
+  let latest: KasStepInstance | null = null
+  for (const inst of stepInstances(nodes)) {
+    if (inst.nodeId !== nodeId) continue
+    latest = inst
+    if (inst.sessionId) started = inst
+  }
+  return (started ?? latest)?.path ?? findNode(nodes, nodeId)?.path ?? null
+}
+
+/**
  * Whether the selected step instance is parked for the person's next message,
  * so the step chat should offer a reply composer. KAS lists such a wait as a
  * `question` attention entry with NO `toolCallId` whose session is the step's,
