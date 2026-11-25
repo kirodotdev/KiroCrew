@@ -745,9 +745,23 @@ Stop only.
   (`KasStepsTree.tsx`), the run and step controls, drawn only from the row's
   `actions` (`KasRunControls.tsx`, `KasParityControls.tsx`), the step's
   questions (`KasQuestionCard.tsx`) and approvals, and the selected step's chat
-  with its reply composer (`KasStepChat.tsx`), Mark done and Mark failed in a
-  row of their own under it; while the step waits for a reply that row says
-  ending the step this way sends no reply. The tab's chip and the session row in the
+  (`KasStepChat.tsx`), which fills the panel under the steps table with its
+  composer at the panel's bottom, Mark done and Mark failed in a row of their
+  own under it; while the step waits for a reply that row says ending the step
+  this way sends no reply. The composer is the main chat's `ChatInput`
+  (`KasStepComposer.tsx`, under a `kas-step:` slot key no chat carries): the
+  same box and send key, dictation, the prompt optimizer and stash, ↑ recall of
+  the person's earlier replies to the step, and the step's agent and its model
+  and effort as labels on the shelf (`agentBadge`, `modelBadge`). It locks with
+  the reason while the step is not parked for a reply, and leaves out what acts
+  on a chat session: the agent, model and project pickers, the approval-mode
+  picker (a step's requests follow the parent chat's mode), attachments,
+  screenshots and `@` files (the reply route takes text), the `/` and `$` menus
+  and `!` commands (the chat's own send path runs them), Stop, steer and queue
+  (Kiro Agent takes a reply only from a parked step, and the run has one Stop),
+  the automation, Crew Mode, environment, app session controls and memory
+  chips, follow-ups, and the context meter (the gateway keeps no context
+  reading for a step session). The tab's chip and the session row in the
   sidebar say when a run needs the person (`useKasSessionRowStatus.ts`); the row names
   the run, or how many of the chat's runs need the person when more than one does.
 - While the switch is on, the composer handles `/workflow-run`,

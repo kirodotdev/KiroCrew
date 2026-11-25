@@ -2,7 +2,8 @@
  * A KAS run's detail inside the chat side panel, shaped like the Kiro IDE's
  * run view: a header (back, name, "Created by session …", done/total steps,
  * total elapsed, controls), the blocking line and any approvals, then the
- * STEPS tree as a compact full-width table ABOVE the selected step's own chat.
+ * STEPS tree as a compact full-width table ABOVE the selected step's own chat,
+ * which fills the rest of the panel down to its composer.
  */
 import { AlertTriangle, ArrowLeft } from 'lucide-react'
 
@@ -97,7 +98,9 @@ export function KasRunDetail({
   }
 
   return (
-    <div className="flex flex-col gap-2 min-w-0" data-testid="kas-run-detail" data-workflow-id={row.workflowId}>
+    // At least the panel's height: the steps tree sits at the top and the step's
+    // chat takes the rest, with its composer at the bottom (`KasStepChat`).
+    <div className="flex-1 flex flex-col gap-2 min-w-0" data-testid="kas-run-detail" data-workflow-id={row.workflowId}>
       {/* Wraps: in a narrow panel the meta and controls move under the name, never past the pane. */}
       <header className="flex flex-wrap items-center gap-x-1.5 gap-y-1 min-w-0" data-testid="kas-run-header">
         {/* One item that never wraps: a long name truncates beside the back arrow, not on a line of its own. */}
@@ -187,7 +190,7 @@ export function KasRunDetail({
       <section className="flex flex-col gap-1 min-w-0" aria-label={i18nT('apps.workflows.kas.steps')}>
         <KasStepsTree nodes={row.nodes} selectedPath={stepPath} onSelect={onSelectStep} row={row} />
       </section>
-      <div className="min-w-0 border-t border-border pt-3">
+      <div className="flex-1 flex flex-col min-w-0 border-t border-border pt-3" data-testid="kas-step-pane">
         <KasStepChat
           key={stepPath ?? ''}
           workflowId={row.workflowId}

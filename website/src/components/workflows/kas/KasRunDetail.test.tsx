@@ -4,7 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../../../api/client'
 import type { KasRunNode } from '../../../api/client'
 import { ApiError } from '../../../api/apiError'
-import { createTestStore, renderWithProviders } from '../../../test/helpers'
+import { createConnectedTestStore, createTestStore, renderWithProviders } from '../../../test/helpers'
 import { kasApproval, kasControls, kasIncludeRow, kasLoopRow, kasRow, kasTranscript } from '../../../test/kasFixtures'
 import { KasRunDetail, KasStepsTree } from './KasRunDetail'
 import { KasStepChat } from './KasStepChat'
@@ -401,31 +401,93 @@ describe('KasStepChat — reply composer', () => {
   beforeEach(() => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
   })
+  // The composer is the main chat's, which sends only while the gateway's socket is open.
+  const renderChat = (ui: Parameters<typeof renderWithProviders>[0]) => renderWithProviders(ui, { store: createConnectedTestStore() })
 
-  it('is present but disabled, with a one-line reason, until the step awaits a reply', async () => {
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path="loop/iter-1/review" stepRunning={false} chatTitle={null} agent="reviewer" />)
+  it('is the main chat composer, locked with its reason in the box until the step awaits a reply', async () => {
+    // Given: a step that is not waiting for a reply
+    renderChat(<KasStepChat workflowId="wf-1" nodeId="review" path="loop/iter-1/review" stepRunning={false} chatTitle={null} agent="reviewer" />)
+    // When: its composer draws
     const form = await screen.findByTestId('kas-step-reply')
+    // Then: the chat's own input box, read-only, saying why, with Send off
     expect(form).toHaveAttribute('data-can-reply', 'false')
-    expect(screen.getByLabelText('Reply to this step')).toBeDisabled()
-    expect(screen.getByRole('button', { name: /send/i })).toBeDisabled()
-    expect(screen.getByTestId('kas-step-reply-hint')).toBeInTheDocument()
+    expect(within(form).getByTestId('input-wrapper')).toBeInTheDocument()
+    const box = screen.getByLabelText('Reply to this step')
+    expect(box).toHaveAttribute('aria-disabled', 'true')
+    expect(box).toHaveAttribute('placeholder', "This step isn't waiting for a reply.")
+    expect(within(form).getByRole('button', { name: 'Send' })).toBeDisabled()
+  })
+
+  it("holds a parked step's reply while the gateway's socket is down, as the main chat does", async () => {
+    // Given: a step parked for a reply, on a dashboard whose socket has not opened
+    const send = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
+    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
+    const box = await screen.findByLabelText('Reply to this step')
+    // When: the person types a reply and presses Enter
+    fireEvent.change(box, { target: { value: 'go on' } })
+    fireEvent.keyDown(box, { key: 'Enter' })
+    // Then: Send stays off, named as held by the offline gateway, and nothing is sent
+    const sendButton = within(screen.getByTestId('kas-step-reply')).getByRole('button', { name: /^Send\b.*offline/i })
+    expect(sendButton).toBeDisabled()
+    expect(send).not.toHaveBeenCalled()
+  })
+
+  it('says a running step takes a reply once it asks for one', async () => {
+    // Given: a running step
+    // When: its composer draws
+    renderChat(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning chatTitle={null} agent="reviewer" />)
+    // Then: the locked box says when it opens
+    const box = await screen.findByLabelText('Reply to this step')
+    expect(box).toHaveAttribute('placeholder', 'You can reply once this step asks for your input.')
   })
 
   it('sends the reply with the step path, clears on success, and refetches', async () => {
+    // Given: a step parked for the person's reply
     const send = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path="loop/iter-1/review" stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
+    renderChat(<KasStepChat workflowId="wf-1" nodeId="review" path="loop/iter-1/review" stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
     const box = (await screen.findByLabelText('Reply to this step')) as HTMLTextAreaElement
-    const button = screen.getByRole('button', { name: /send/i })
+    const button = within(screen.getByTestId('kas-step-reply')).getByRole('button', { name: 'Send' })
     expect(button).toBeDisabled()
+    // When: the person types a reply and presses Send
     fireEvent.change(box, { target: { value: '  retry the failing test  ' } })
     expect(button).toBeEnabled()
     fireEvent.click(button)
+    // Then: the trimmed reply goes to that step instance and the box empties
     await waitFor(() => expect(send).toHaveBeenCalledWith('wf-1', 'review', 'retry the failing test', 'loop/iter-1/review'))
     await waitFor(() => expect(box.value).toBe(''))
   })
 
-  it('pins the composer to the pane bottom; Send is its row\'s one button and Mark done has a row of its own', async () => {
-    renderWithProviders(
+  it('Enter sends, as in the main chat', async () => {
+    // Given: a step parked for a reply, with a reply typed
+    const send = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
+    renderChat(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
+    const box = await screen.findByLabelText('Reply to this step')
+    fireEvent.change(box, { target: { value: 'go on' } })
+    // When: the person presses Enter
+    fireEvent.keyDown(box, { key: 'Enter' })
+    // Then: the reply is sent
+    await waitFor(() => expect(send).toHaveBeenCalledWith('wf-1', 'review', 'go on', null))
+  })
+
+  it("names the step's agent, model and effort on the shelf as labels, with no picker", async () => {
+    // Given: a step whose run gave it a model and an effort (the transcript names no model)
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle', model: null }))
+    renderChat(
+      <KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" model="claude-sonnet" effort="high" />,
+    )
+    // When: its composer draws
+    const shelf = await screen.findByTestId('composer-context-shelf')
+    // Then: the agent and model read as text where the chat's chips sit, and nothing on the shelf opens a picker
+    expect(within(shelf).getByTestId('kas-composer-agent')).toHaveTextContent('reviewer')
+    expect(within(shelf).getByTestId('kas-composer-model')).toHaveTextContent('claude-sonnet')
+    expect(within(shelf).getByTestId('kas-composer-model')).toHaveTextContent('High')
+    expect(within(shelf).queryByRole('button')).toBeNull()
+    expect(screen.queryByTestId('composer-model-chip')).toBeNull()
+  })
+
+  it('pins the composer to the pane bottom, with Mark done in a row of its own and the step line under it', async () => {
+    // Given: a step that offers Mark done
+    renderChat(
       <KasStepChat
         workflowId="wf-1"
         nodeId="plan"
@@ -437,49 +499,29 @@ describe('KasStepChat — reply composer', () => {
         stepActions={<button type="button">Mark done</button>}
       />,
     )
+    // When: its chat draws
     const form = await screen.findByTestId('kas-step-reply')
+    // Then: the composer block sticks to the bottom and is pushed there when the chat is short
     expect(form.className).toMatch(/\bsticky\b/)
-    expect(form.className).toMatch(/\bbottom-0\b/)
-    const row = screen.getByTestId('kas-step-reply-actions')
-    expect(Array.from(row.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['Send'])
-    const decision = screen.getByTestId('kas-step-decision-row')
+    expect(form.className).toMatch(/(^|\s)-bottom-2(\s|$)/)
+    expect(form.className).toMatch(/\bmt-auto\b/)
+    expect(screen.getByTestId('kas-step-chat').className).toMatch(/\bflex-1\b/)
+    const decision = within(form).getByTestId('kas-step-decision-row')
     expect(Array.from(decision.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['Mark done'])
-  })
-
-  it('on a narrow pane the composer\'s chips wrap and truncate while Send keeps its width', async () => {
-    // Given: a step chat whose composer names a long agent and a model
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="a-reviewer-agent-with-a-long-name" />)
-    // When: the composer draws
-    const chips = await screen.findByTestId('kas-composer-chips')
-    // Then: the chips share one shrinking, wrapping column and Send sits outside it
-    expect(chips.className).toMatch(/\bflex-wrap\b/)
-    expect(chips.className).toMatch(/\bmin-w-0\b/)
-    for (const chip of [screen.getByTestId('kas-composer-agent'), screen.getByTestId('kas-composer-model')]) {
-      expect(chip.className).toMatch(/\btruncate\b/)
-      expect(chip.className).not.toMatch(/\bshrink-0\b/)
-    }
-    const send = screen.getByRole('button', { name: /send/i })
-    expect(chips.contains(send)).toBe(false)
-    expect(send.parentElement?.className).toMatch(/\bshrink-0\b/)
-  })
-
-  it('Ctrl+Enter sends', async () => {
-    const send = vi.spyOn(api, 'kasReplyToStep').mockResolvedValue({ sent: true })
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
-    const box = await screen.findByLabelText('Reply to this step')
-    fireEvent.change(box, { target: { value: 'go on' } })
-    fireEvent.keyDown(box, { key: 'Enter', ctrlKey: true })
-    await waitFor(() => expect(send).toHaveBeenCalledWith('wf-1', 'review', 'go on', null))
+    expect(within(form).getByTestId('kas-step-footer')).toBeInTheDocument()
   })
 
   it('shows the server error inline and keeps the draft', async () => {
+    // Given: a reply the gateway refuses
     vi.spyOn(api, 'kasReplyToStep').mockRejectedValue(
       new ApiError(409, 'This step is not waiting for a reply.', JSON.stringify({ code: 'kas_workflow_error' })),
     )
-    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
+    renderChat(<KasStepChat workflowId="wf-1" nodeId="review" path={null} stepRunning={false} canReply chatTitle={null} agent="reviewer" />)
     const box = (await screen.findByLabelText('Reply to this step')) as HTMLTextAreaElement
+    // When: the person sends it
     fireEvent.change(box, { target: { value: 'hello' } })
-    fireEvent.click(screen.getByRole('button', { name: /send/i }))
+    fireEvent.click(within(screen.getByTestId('kas-step-reply')).getByRole('button', { name: 'Send' }))
+    // Then: the refusal shows under the box and the draft stays
     expect(await screen.findByTestId('kas-step-reply-error')).toHaveTextContent('This step is not waiting for a reply.')
     expect(box.value).toBe('hello')
   })

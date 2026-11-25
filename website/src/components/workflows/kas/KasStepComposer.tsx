@@ -1,0 +1,173 @@
+/**
+ * A step chat's composer: the main chat's own composer (`ChatInput` under a
+ * `Composer` root), so a reply to a step is written in the same box, with the
+ * same send key, voice dictation, prompt optimizer, prompt stash and ↑ recall
+ * of the person's earlier replies to this step. Its context shelf names the
+ * step's agent and its model and effort as labels: a step runs the agent its
+ * recipe names, on the model its run gave it. The chat's other controls act on
+ * a chat session and are left out (kas-workflows.md, "The dashboard UI").
+ *
+ * It mounts under a slot key no chat carries (`kasStepComposerSlot`), so the
+ * composer's store reads (the slot's approvals, queue and draft stash) find
+ * nothing of the parent chat's, as the crew window does for a peer's session.
+ */
+import { useMemo, useState, type ReactNode } from 'react'
+import { Bot } from 'lucide-react'
+
+import ChatInput from '../../ChatInput'
+import ErrorNotice from '../../ErrorNotice'
+import { Composer } from '../../../chat-core/composer/Composer'
+import { effortLabel } from '../../../lib/effort'
+import { useConnected } from '../../../hooks/useConnected'
+import { i18nT } from '../../../i18n/t'
+import { SlotProvider } from '../../../providers/SlotContext'
+import { useKasReplyToStep } from './useKasWorkflows'
+
+/** The composer's slot key for one step instance. A chat's key never starts
+ *  `kas-step:`, so the composer's per-slot reads come back empty. */
+export function kasStepComposerSlot(workflowId: string, path: string): string {
+  return 'kas-step:' + JSON.stringify([workflowId, path])
+}
+
+/** The step's agent, where the chat's agent chip sits: a label, not a picker. */
+function AgentLabel({ agent }: { agent: string }) {
+  const name = i18nT('components.chatInput.agent', { name: agent })
+  return (
+    <span className="inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] text-muted px-2.5" title={name} aria-label={name} data-testid="kas-composer-agent">
+      <Bot size={13} className="shrink-0 opacity-70" aria-hidden="true" />
+      <span className="truncate max-w-[160px]">{agent}</span>
+    </span>
+  )
+}
+
+/** The step's model and effort, where the chat's model chip sits: a label, not a picker. */
+function ModelLabel({ model, effort }: { model: string; effort: string | null }) {
+  const name = effort
+    ? `${i18nT('components.chatInput.model_2', { name: model })} · ${i18nT('components.reasoningEffortDropdown.reasoning_effort')}: ${effortLabel(effort)}`
+    : i18nT('components.chatInput.model_2', { name: model })
+  return (
+    <span className="inline-flex items-center gap-1.5 h-7 min-w-0 text-[12px] text-muted px-2" title={name} aria-label={name} data-testid="kas-composer-model">
+      <span className="truncate max-w-[180px]">{model}</span>
+      {effort ? (
+        <>
+          <span className="opacity-30 select-none shrink-0" aria-hidden="true">·</span>
+          <span className="opacity-60 shrink-0">{effortLabel(effort)}</span>
+        </>
+      ) : null}
+    </span>
+  )
+}
+
+/**
+ * The composer pinned to the bottom of the step's chat. It takes a reply only
+ * while the step waits for one: Kiro Agent has no way to steer a step that is
+ * not parked (a `session/prompt` on a running step would land as an unrelated
+ * chat turn), so otherwise the box is locked and says why. Mark done and Mark
+ * failed (`actions`) sit in a row of their own under it.
+ */
+export function KasStepComposer({
+  workflowId,
+  nodeId,
+  path,
+  canReply,
+  stepRunning,
+  agent,
+  model,
+  effort,
+  replies,
+  actions,
+  footer,
+}: {
+  workflowId: string
+  nodeId: string
+  /** The step instance's runtime path; the reply goes to that instance. */
+  path: string | null
+  /** The step is parked for the person's next message. */
+  canReply: boolean
+  stepRunning: boolean
+  agent: string | null
+  model: string | null
+  effort: string | null
+  /** The person's earlier replies to this step, oldest first, for ↑ recall. */
+  replies: readonly string[]
+  /** Mark done / Mark failed, in their own row under the composer. */
+  actions?: ReactNode
+  /** The step's credits · elapsed · state line, under everything else. */
+  footer?: ReactNode
+}) {
+  const [draft, setDraft] = useState('')
+  const reply = useKasReplyToStep(workflowId, nodeId, path)
+  const slotKey = kasStepComposerSlot(workflowId, path ?? nodeId)
+  const sentMessages = useMemo(() => replies.map(text => ({ text })), [replies])
+  const connected = useConnected()
+  // A reader who opened a waiting step lands in the box. Read once: the
+  // composer focuses on a change of this key, and a step that parks while the
+  // person types elsewhere must not take the focus from them.
+  const [focusKey] = useState(() => (canReply ? slotKey : null))
+
+  const send = async (): Promise<boolean> => {
+    const text = draft.trim()
+    if (!canReply || reply.isPending || !text) return false
+    try {
+      await reply.mutateAsync(text)
+    } catch {
+      // Shown under the box through `reply.error`; the draft stays for another try.
+      return false
+    }
+    setDraft('')
+    return true
+  }
+  const lockedReason = !canReply
+    ? i18nT(stepRunning ? 'apps.workflows.kas.composer_running_hint' : 'apps.workflows.kas.composer_idle_hint')
+    : ''
+  const error = reply.isError ? (reply.error instanceof Error ? reply.error.message : String(reply.error)) : null
+
+  return (
+    // Sticks to the pane's very bottom, over the panel's 8 px bottom padding
+    // (`-bottom-2`, with `pb-2 -mb-2` keeping its own height in the layout), so
+    // the chat scrolling under it never shows below it.
+    <div
+      className="sticky -bottom-2 z-[1] mt-auto -mb-2 bg-card pt-2 pb-2"
+      data-testid="kas-step-reply"
+      data-can-reply={canReply ? 'true' : 'false'}
+    >
+      {/* `relative`: the shelf's glass fade is drawn against this box. The
+          negative margin takes back the pane's gutter, which the composer's
+          own side padding would otherwise add to, so the box is nearly as wide
+          as the step's chat above it. */}
+      <div className="relative -mx-3">
+        <SlotProvider slotId={slotKey}>
+          <Composer slotKey={slotKey} value={draft} onChange={setDraft}>
+            <ChatInput
+              value={draft}
+              onChange={setDraft}
+              onSend={send}
+              disabled={!canReply || reply.isPending}
+              lockedPlaceholder={lockedReason}
+              placeholder={agent ? i18nT('apps.workflows.kas.composer_placeholder_agent', { agent }) : i18nT('apps.workflows.kas.composer_placeholder')}
+              inputAriaLabel={i18nT('apps.workflows.kas.reply_label')}
+              autoFocusKey={focusKey}
+              connected={connected}
+              sentMessages={sentMessages}
+              // The chat's `/` commands and `$` skills run on the chat's own
+              // send path; a step reply reaches Kiro Agent as written.
+              typedCommandMenus={false}
+              // A step's approvals are answered in the run view, not on a slot.
+              slotApprovalChrome={false}
+              agentBadge={agent ? <AgentLabel agent={agent} /> : undefined}
+              modelBadge={model ? <ModelLabel model={model} effort={effort} /> : undefined}
+            />
+          </Composer>
+        </SlotProvider>
+      </div>
+      {actions ? (
+        <div className="mt-1.5 flex justify-end" data-testid="kas-step-decision-row">
+          {actions}
+        </div>
+      ) : null}
+      {/* No hand-off: the reply draft in the box above is kept for another try. */}
+      <ErrorNotice message={error} variant="inline" className="mt-1" testId="kas-step-reply-error" />
+      {footer}
+    </div>
+  )
+}
