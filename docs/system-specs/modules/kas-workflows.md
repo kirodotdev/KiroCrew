@@ -599,6 +599,13 @@ the chat's run listing), or, for a step neither lists, the one the note's severi
 implies (`noteStepStatus`). `stepReplies` lists the person's replies to a step
 after its prompt, for the step composer's history recall.
 
+`useKasSetStepModel` posts a step's model or effort change
+(`api.kasSetStepModel`, `POST .../steps/{node_id}/model` with the instance's `path`)
+and reads that step's transcript again whether the change landed or was refused,
+so the step composer's chip names what the step runs on. The transcript's
+`modelOptions` and `effortOptions` are what the composer's picker offers, since the
+model route takes only a value the step session lists.
+
 ## Plan handoffs on every approval path
 
 A plan handoff (`chat.needs_a_person`: `_meta.kiro.toolId` `update_workflow`) waits

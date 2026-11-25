@@ -271,6 +271,7 @@ export type {
   KasApproval,
   KasRunsSnapshot,
   KasStepEntry,
+  KasStepModelOption,
   KasStepTranscript,
   KasRunAction,
   KasLaunchBody,

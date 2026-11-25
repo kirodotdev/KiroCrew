@@ -348,6 +348,15 @@ export type KasStepEntry =
       output: string | null
     }
 
+/** One model a step session offers: the model id and Kiro Agent's own name and description. */
+export interface KasStepModelOption {
+  id: string
+  name: string | null
+  description: string | null
+  /** Its credit rate against Auto's; null when Kiro Agent sent none. */
+  rateMultiplier?: number | null
+}
+
 /** A workflow step's own chat session (`GET …/steps/{nodeId}/transcript`).
  *  404 `step_unknown` means the step has no session yet. */
 export interface KasStepTranscript {
@@ -356,7 +365,16 @@ export interface KasStepTranscript {
   sessionId: string
   title: string | null
   agent: string | null
+  /** The model the step session runs on, as Kiro Agent last reported it; null until it does. */
   model: string | null
+  /** Its effort level; null for a model that takes none. */
+  effort?: string | null
+  /** The level the current model uses when none is picked. */
+  defaultEffort?: string | null
+  /** The models the step session offers: the only ids the model route takes. */
+  modelOptions?: KasStepModelOption[]
+  /** The effort levels the current model takes. */
+  effortOptions?: string[]
   /** 'running' | 'idle' | … */
   status: string
   credits: number | null
@@ -519,6 +537,21 @@ export function createWorkflowsEndpoints({ get, post, patch, del, j, jAccepted }
           '/reply',
         path ? { text, path } : { text },
       ).then(j) as Promise<{ sent: boolean }>,
+    /** Change the model or the effort level a running or parked step's next turn
+     *  runs on; an empty `effort` picks the model's own default level. Answers the
+     *  values in force. 409 `kas_workflow_error` for a value the step does not
+     *  offer or a finished step; 404 `step_unknown`. */
+    kasSetStepModel: (
+      workflowId: string,
+      nodeId: string,
+      body: { model?: string; effort?: string; path?: string | null },
+    ) => {
+      const { path, ...rest } = body
+      return post(
+        '/api/workflows/kas/runs/' + encodeURIComponent(workflowId) + '/steps/' + encodeURIComponent(nodeId) + '/model',
+        path ? { ...rest, path } : rest,
+      ).then(j) as Promise<{ model: string | null; effort: string | null }>
+    },
     /** Retry every failed step, or one (`nodeId`, plus `path` inside a loop or include). */
     kasRetryRun: (workflowId: string, target?: { nodeId: string; path?: string | null }) =>
       post(

@@ -275,6 +275,20 @@ export function useKasReplyToStep(workflowId: string, nodeId: string | null, pat
 }
 
 /**
+ * Change the model or the effort level of a running or parked step's next turn.
+ * Settled either way, the step's transcript is read again, so the composer's
+ * chip names what the step runs on now.
+ */
+export function useKasSetStepModel(workflowId: string, nodeId: string | null, path?: string | null) {
+  const queryClient = useQueryClient()
+  return useMutation({
+    mutationFn: (change: { model?: string; effort?: string }) =>
+      api.kasSetStepModel(workflowId, nodeId as string, { ...change, path }),
+    onSettled: () => queryClient.invalidateQueries({ queryKey: kasStepTranscriptKey(workflowId, nodeId ?? '', path) }),
+  })
+}
+
+/**
  * One chat's runs as Kiro Agent lists them for the chat's sessions, earlier
  * ones included: the live state holds only the runs this gateway has seen since
  * it started, so a chat reads its own once (read-only on the server) and merges
