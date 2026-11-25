@@ -24,7 +24,7 @@ import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigge
 import { useIsMobile } from '../../hooks/useIsMobile'
 import { InstantTip, useInstantTip } from '../InstantTip'
 import {
-  CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, labelScale, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
+  CONN_INK, DEFAULT_SIZE, alignOf, defaultAlign, defaultFontSize, fontSizeOf, DEFAULT_TEXT_SIZE, MAX_TEXT_SIZE, MIN_TEXT_SIZE, SECTION_TITLE_H, SWATCH_STYLE, boundsOf, labelScale, nestedSections, newId, pointBounds, sectionMembers, shapeAt, wheelPanStep, wheelZoomFactor, zOrdered,
   type Canvas, type Connector, type Pt, type Shape, type ShapeKind, type Swatch, type TextAlign,
   type EmphasisStyle, emphasisChord, isPlaceholder,
 } from './canvasModel'
@@ -172,6 +172,8 @@ export function noteTilt(id: string): number {
   return Math.round(((((h % 61) + 61) % 61) / 10 - 3) * 10) / 10
 }
 const RECT_RADIUS = 16
+/** A section's corner radius, in canvas units. */
+const SECTION_RADIUS = 14
 
 /**
  * What Copy last took, and the canvas it came from. Kept for the tab rather than
@@ -391,6 +393,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   }, [])
 
   const byId = useMemo(() => new Map(canvas.shapes.map(s => [s.id, s])), [canvas.shapes])
+  const nested = useMemo(() => nestedSections(canvas.shapes), [canvas.shapes])
   const selShapes = canvas.shapes.filter(s => selected.has(s.id))
   const selBox = boundsOf(selShapes)
   // The selection toolbar acts on shapes of one kind: a single shape, or several
@@ -1349,7 +1352,7 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       <div style={{ position: 'absolute', left: 0, top: 0, transform: `translate(${view.x}px, ${view.y}px) scale(${view.zoom})`, transformOrigin: '0 0' }}>
         {zOrdered(canvas.shapes).map(s => (s.kind === 'image'
           ? <CanvasImage key={s.id} shape={s} src={s.file ? imageSrc?.(s.file) : undefined} />
-          : <ShapeView key={s.id} shape={s} editing={editing === s.id} zoom={view.zoom} onText={text => setText(s.id, text)} onEndEdit={endEdit} onEmphasis={style => toggleEmphasis(new Set([s.id]), style)} />
+          : <ShapeView key={s.id} shape={s} editing={editing === s.id} zoom={view.zoom} nested={nested.has(s.id)} onText={text => setText(s.id, text)} onEndEdit={endEdit} onEmphasis={style => toggleEmphasis(new Set([s.id]), style)} />
         ))}
         <svg style={{ position: 'absolute', left: 0, top: 0, width: 1, height: 1, overflow: 'visible' }} aria-hidden>
           <defs>
@@ -1388,9 +1391,12 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
       {/* Selection outline and resize handles. */}
       {showFrame && selShapes.map(s => {
         const r = screenBox(s)
+        // Concentric with the shape's own corners at every zoom: its radius as drawn
+        // on screen, plus the gap the ring sits out by.
+        const corner = s.kind === 'section' ? SECTION_RADIUS : s.kind === 'rect' ? RECT_RADIUS : s.kind === 'sticky' ? STICKY_RADIUS : 0
         return (
           // A ring just outside the sticker's white edge, so the edge stays visible.
-          <div key={`sel-${s.id}`} className="pointer-events-none absolute" style={{ left: r.x - SEL_GAP, top: r.y - SEL_GAP, width: r.w + SEL_GAP * 2, height: r.h + SEL_GAP * 2, border: '3px solid var(--accent)', borderRadius: s.kind === 'ellipse' ? '50%' : s.kind === 'section' ? 18 : s.kind === 'rect' ? 22 : 15 }} />
+          <div key={`sel-${s.id}`} className="pointer-events-none absolute" style={{ left: r.x - SEL_GAP, top: r.y - SEL_GAP, width: r.w + SEL_GAP * 2, height: r.h + SEL_GAP * 2, border: '3px solid var(--accent)', borderRadius: s.kind === 'ellipse' ? '50%' : corner * view.zoom + SEL_GAP }} />
         )
       })}
       {/* Edges of the selected shape: hover one and drag to move just that side.
@@ -1735,13 +1741,13 @@ function DockTool({ tool, icon, label, shortcut, active, onPick }: {
   )
 }
 
-function SectionView({ shape: s, editing, zoom, onText, onEndEdit }: { shape: Shape; editing: boolean; zoom: number; onText: (text: string) => void; onEndEdit: () => void }) {
+function SectionView({ shape: s, editing, zoom, nested, onText, onEndEdit }: { shape: Shape; editing: boolean; zoom: number; nested: boolean; onText: (text: string) => void; onEndEdit: () => void }) {
   const { t } = useTranslation()
   const ime = useImeGuard()
   const sw = swatchStyle(s.color, s.hex)
   const look = shapeLook(s)
   // The label is drawn larger as the canvas shrinks, from its bottom-left corner, so it stays the same size on screen.
-  const k = labelScale(zoom)
+  const k = labelScale(zoom, nested)
   const labelW = Math.min(s.w / k, 260)
   const title: CSSProperties = {
     position: 'absolute', left: 2, bottom: '100%', marginBottom: 6 * k, height: SECTION_TITLE_H - 8, maxWidth: labelW,
@@ -1756,7 +1762,7 @@ function SectionView({ shape: s, editing, zoom, onText, onEndEdit }: { shape: Sh
     <div
       data-shape-id={s.id} data-testid="canvas-shape" data-kind="section"
       style={{
-        position: 'absolute', left: s.x, top: s.y, width: s.w, height: s.h, borderRadius: 14,
+        position: 'absolute', left: s.x, top: s.y, width: s.w, height: s.h, borderRadius: SECTION_RADIUS,
         background: s.fill === 'none' ? 'transparent' : `color-mix(in srgb, ${sw.fill} 85%, transparent)`,
         border: custom ? solidBorder(look.width, look.dashed ? 'transparent' : look.border) : undefined,
         boxShadow: custom ? undefined : SECTION_RIM,
@@ -1790,7 +1796,7 @@ function SectionView({ shape: s, editing, zoom, onText, onEndEdit }: { shape: Sh
 }
 
 /** One shape in world space, with its text editor while it is being edited. */
-function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: { shape: Shape; editing: boolean; zoom: number; onText: (text: string) => void; onEndEdit: () => void; onEmphasis: (style: EmphasisStyle) => void }) {
+function ShapeView({ shape: s, editing, zoom, nested, onText, onEndEdit, onEmphasis }: { shape: Shape; editing: boolean; zoom: number; nested: boolean; onText: (text: string) => void; onEndEdit: () => void; onEmphasis: (style: EmphasisStyle) => void }) {
   const { t } = useTranslation()
   // A shape's text is centred both ways while it is typed, as in FigJam: the field
   // is as tall as its lines and the box centres it, rather than filling the box
@@ -1803,13 +1809,13 @@ function ShapeView({ shape: s, editing, zoom, onText, onEndEdit, onEmphasis }: {
     el.style.height = '0px'
     el.style.height = `${el.scrollHeight}px`
   }, [centred, editing, s.text, s.w, s.h, s.fontSize, s.bold, s.italic])
-  if (s.kind === 'section') return <SectionView shape={s} editing={editing} zoom={zoom} onText={onText} onEndEdit={onEndEdit} />
+  if (s.kind === 'section') return <SectionView shape={s} editing={editing} zoom={zoom} nested={nested} onText={onText} onEndEdit={onEndEdit} />
   const sw = swatchStyle(s.color, s.hex)
   const look = shapeLook(s)
   // A dashed outline is an SVG stroke over a transparent border of the same width.
   const outline = solidBorder(look.width, look.dashed ? 'transparent' : look.border)
   const text: CSSProperties = s.kind === 'sticky'
-    ? { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: 16 }
+    ? { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: 16, fontWeight: s.bold ? 700 : undefined }
     : s.kind === 'text'
       ? { ...textBoxType(s), color: textInk(s), textAlign: s.align ?? defaultAlign(s.kind) }
       : { fontSize: s.fontSize ?? defaultFontSize(s.kind), lineHeight: 1.35, color: look.ink, textAlign: s.align ?? defaultAlign(s.kind), padding: s.kind === 'diamond' ? '18% 22%' : 14 }

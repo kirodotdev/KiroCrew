@@ -96,22 +96,31 @@ def schemas() -> list[dict[str, Any]]:
                         "type": "array",
                         "maxItems": 60,
                         "description": (
-                            'A container: {"op":"container","id":"retro","arrange":"grid",'
-                            '"title":"Retro","place":"right-of center","children":['
-                            '{"title":"Went well","color":"mint","children":["Shipped search"]},'
-                            '{"title":"To improve","color":"rose","children":["Late reviews"]}]}. '
+                            'A board: {"op":"container","id":"page","arrange":"sequence",'
+                            '"direction":"down","arrows":false,"children":['
+                            '{"role":"title","text":"Q4 plan"},{"role":"subtitle","text":"Agreed Nov 25"},'
+                            '{"role":"rule"},{"id":"areas","arrange":"grid","children":['
+                            '{"heading":"Growth","badge":"1","note":"Ideas for Oct-Dec","children":['
+                            '{"text":"Referral program","stamp":"👍"},"Black Friday deal"]},'
+                            '{"heading":"Retention","badge":"2","children":["Save flow"]}]}]}. '
                             "arrange: grid (columns, column_titles, row_titles), sequence "
                             "(direction right|down, arrows), tree (direction down|right|radial; "
                             "one child, the root card, whose children are the branches), cluster. "
-                            "A title draws it as a section; children are cards (a string, or "
-                            '{"id","text","color","kind"}) or containers, nested. card_color '
-                            "sets its cards' default colour. place: right-of|left-of|below|above|near "
+                            "A heading draws a header row (badge, note, pill: true or a colour); a "
+                            "title draws a box (a section) instead. Children are cards (a string, or "
+                            '{"id","text","color","kind","role","stamp"}; role title|subtitle|rule|'
+                            "heading|note|badge|pill|callout|stamp) or containers, nested. Leave "
+                            "colours out: cards are pale by default. place: right-of|left-of|below|above|near "
                             "<id of a shape or container>, or free (the default). Child ids "
                             "default to the container id plus an index (retro-1). "
                             'Small edits: {"op":"add","id":"c1","text":"Idea","place":"near retro"} '
-                            "(or x/y; kinds sticky, rect, ellipse, diamond, text, section); "
+                            "(or x/y; kinds sticky, rect, ellipse, diamond, text, section; "
+                            "role, size small|medium|large|xlarge|huge, bold; "
+                            '"on":"<card id>" puts it on that card\'s corner, for a stamp); '
                             '{"op":"move","id":"c1","x":348,"y":48,"w":?,"h":?}; '
-                            '{"op":"text","id":"c1","text":"New"}; {"op":"style","id":"c1","color":"red"}; '
+                            '{"op":"text","id":"c1","text":"New"}; '
+                            '{"op":"style","id":"c1","color":"red","kind":"rect","size":"large","bold":true} '
+                            "(any of them); "
                             '{"op":"delete","id":"c1"}; {"op":"connect","from":"c1","to":"c2"}; '
                             '{"op":"unlink","id":"l1"}. Colours: black, dark, red, orange, yellow, '
                             "green, teal, blue, violet, magenta, white, silver, smoke, rose, peach, "

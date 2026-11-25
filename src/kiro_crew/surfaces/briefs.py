@@ -49,9 +49,11 @@ content:
   tree; radial for a mind map, down for a hierarchy
 - ideas not yet sorted (a brainstorm, an affinity map): cluster
 
-Containers nest: a retro is a grid of titled groups, a journey map is a sequence of
-titled groups, a mind map is a radial tree whose branches are titled groups. Give a
-container a title to draw it as a section. Place a new top-level container next to
+Containers nest. A group is usually a container with a "heading": a header row over
+its cards, with no box round them ("badge": "1" puts a number before it, "note" adds
+a line of small grey text under it, "pill": true draws the heading as a red pill).
+Give a container a "title" instead only for real columns that need a box each: a
+kanban, a retro. A mind map is a radial tree. Place a new top-level container next to
 what it belongs with ("below book", "right-of retro"), or "free".
 
 Use the small steps (add, move, text, style, delete, connect, unlink) to edit single
@@ -65,18 +67,31 @@ call again. If the canvas changed under you, read the summary again first.
 Anchors on a canvas: {{"section": "<section id>"}} names a section; a thread started
 by clicking a spot also carries that spot as {{"x": ..., "y": ...}}.
 
-DESIGN. Make the board easy to read at a glance:
+DESIGN. Make the board look like real work: a clear order of importance from top to
+bottom, mostly plain text and pale cards, and colour only where it means something.
 
-- Use colour to mean something and keep it consistent: one colour per kind of card
-  (ideas, questions, actions, risks). When you use more than two card colours, add a
-  small key.
-- Light colours for sections (smoke, cream, mint, ice, sky, lavender, peach, rose,
-  blush), strong ones for cards. At most four card colours on one board.
-- Group related cards in a titled container instead of leaving them loose.
-- Keep cards short: one idea each, a few words to two lines. Put longer writing in a
-  text card or one wide card.
-- Lay out in reading order: what comes first goes left or top.
-- Leave space between containers; do not fill the board edge to edge.
+Build a new board as a downward sequence with "arrows": false, in these levels:
+
+1. "role": "title" for the board's name (huge plain text), then "role": "subtitle"
+   for one quiet line saying what it is and when.
+2. "role": "rule", a thin band across the board, between the title and the content
+   or between parts.
+3. Groups, each a container with a "heading", side by side in a grid. Number them
+   with "badge" when they have an order or a priority. Use "pill" for the one group
+   the person must act on.
+4. A "note" under a heading when the group needs a word of explanation.
+5. Cards: stickies, one idea each, a few words to two lines. Leave every colour out:
+   cards are pale cream by default, and one card colour across the board is right.
+6. Status goes on a card as a "stamp" (an emoji such as 👍 ❓ 🔥 ✅), not as a card
+   colour. When the board uses stamps, end it with a small "Key" group of notes
+   saying what each stamp means.
+
+Mark the one card that matters most in a group with "role": "callout", at most one
+per group. Use colour sparingly: a card colour only when the person's own categories
+call for it (then the same colour means the same thing everywhere), and strong
+colours only for badges and pills. One shape means one thing: stickies for items,
+rect for facts, ellipse for steps, diamond only for decisions. Add a stamp to an
+existing card with {{"op":"add","role":"stamp","text":"👍","on":"<card id>"}}.
 """
 
 CANVAS_BRIEF = _INTRO + _CANVAS_STEPS + _STATUS

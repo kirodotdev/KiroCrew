@@ -11,10 +11,11 @@ touch, including ones this module has no word for.
 
 Steps, each a JSON object with an ``op``:
 
-* ``add``     ``{kind, x, y, w?, h?, text?, color?, id?}`` a new shape
+* ``add``     ``{kind, x, y, w?, h?, text?, color?, size?, bold?, role?, id?}`` a new
+  shape; ``role`` (heading, callout, note) picks its kind, size and weight
 * ``move``    ``{id, x?, y?, w?, h?}``                    place or size
 * ``text``    ``{id, text}``                               a shape's text, a section's title
-* ``style``   ``{id, color}``                              a shape's colour
+* ``style``   ``{id, color?, kind?, size?, bold?}``        a shape's colour, kind or text
 * ``delete``  ``{id}``                                     a shape and its lines
 * ``connect`` ``{from, to, id?, line?}``                   a line between two shapes
 * ``unlink``  ``{id}``                                     a line
@@ -196,6 +197,12 @@ def _inside(
     )
 
 
+def _stamped(stamp: dict[str, Any], card: dict[str, Any]) -> bool:
+    """Whether *stamp* is a layout's stamp, which sits on the corner of *card*."""
+    lay = stamp.get("layout")
+    return isinstance(lay, dict) and lay.get("label") == "stamp" and lay.get("on") == card.get("id")
+
+
 def _check_layout(
     index: int, before: list[dict[str, Any]], nodes: list[dict[str, Any]], new_ids: set[str]
 ) -> None:
@@ -221,6 +228,8 @@ def _check_layout(
                 continue
             if (_is_section(a) and _inside(bb, ba)) or (_is_section(b) and _inside(ba, bb)):
                 continue
+            if _stamped(a, b) or _stamped(b, a):
+                continue
             raise CanvasOpError(
                 index,
                 f"layout put {a.get('id')!r} over {b.get('id')!r}; nothing was applied",
@@ -228,6 +237,9 @@ def _check_layout(
 
 
 MAX_TEXT = 4000
+
+#: The smallest edge a shape may have: a rule drawn as a divider is this thin.
+MIN_SIZE = 8
 
 _ID_RE = re.compile(r"^[A-Za-z0-9_-]{1,40}$")
 
@@ -340,8 +352,8 @@ def _coord(index: int, step: dict[str, Any], key: str, *, size: bool = False) ->
     v = step[key]
     if not isinstance(v, (int, float)) or isinstance(v, bool) or abs(v) > _COORD_LIMIT:
         raise CanvasOpError(index, f"{key} must be a number")
-    if size and v < 24:
-        raise CanvasOpError(index, f"{key} must be at least 24")
+    if size and v < MIN_SIZE:
+        raise CanvasOpError(index, f"{key} must be at least {MIN_SIZE}")
     return float(v)
 
 
@@ -361,6 +373,81 @@ def _color(index: int, step: dict[str, Any]) -> str | None:
     if v not in COLORS:
         raise CanvasOpError(index, f"color must be one of {', '.join(sorted(COLORS))}")
     return str(v)
+
+
+def _ink(kind: str, color: str | None) -> dict[str, str]:
+    """A text box's colour is its ink, which the editor reads apart from the swatch.
+    Black is left to the theme's own ink, so plain text stays readable in dark mode."""
+    if kind != "text" or color is None or color == "black":
+        return {}
+    return {"ink": color}
+
+
+def _text_look(index: int, step: dict[str, Any]) -> dict[str, Any]:
+    """The ``fontSize`` and ``bold`` fields a step's ``size`` and ``bold`` ask for."""
+    out: dict[str, Any] = {}
+    if "size" in step:
+        size = step["size"]
+        if size not in canvas_layout.TEXT_SIZES:
+            raise CanvasOpError(index, f"size must be one of {', '.join(canvas_layout.TEXT_SIZES)}")
+        out["fontSize"] = canvas_layout.TEXT_SIZES[size]
+    if "bold" in step:
+        if not isinstance(step["bold"], bool):
+            raise CanvasOpError(index, "bold must be true or false")
+        out["bold"] = step["bold"]
+    return out
+
+
+def _role(index: int, step: dict[str, Any]) -> dict[str, Any]:
+    """*step* with its ``role`` turned into the kind, size and weight it stands for."""
+    role = step.get("role")
+    if role is None:
+        return step
+    if role not in canvas_layout.ROLES:
+        raise CanvasOpError(index, f"role must be one of {', '.join(canvas_layout.ROLES)}")
+    kind, px, bold, color = canvas_layout.ROLES[role]
+    w, h = canvas_layout.role_size(role, step.get("text") or "")
+    out: dict[str, Any] = {"kind": kind, "w": w, "h": h, "bold": bold, **step}
+    if px is not None:
+        out.setdefault("size", _size_name(px))
+    if color:
+        out.setdefault("color", color)
+    out.pop("role")
+    return out
+
+
+def _size_name(px: int) -> str:
+    return next(k for k, v in canvas_layout.TEXT_SIZES.items() if v == px)
+
+
+#: The fields each small step reads; any other is refused, so a field the step does
+#: not know (``kind`` on ``move``, say) fails loudly instead of being dropped.
+STEP_FIELDS: dict[str, frozenset[str]] = {
+    "add": frozenset(
+        {
+            "op",
+            "id",
+            "kind",
+            "x",
+            "y",
+            "w",
+            "h",
+            "text",
+            "color",
+            "place",
+            "size",
+            "bold",
+            "role",
+            "on",
+        }
+    ),
+    "move": frozenset({"op", "id", "x", "y", "w", "h"}),
+    "text": frozenset({"op", "id", "text"}),
+    "style": frozenset({"op", "id", "color", "kind", "size", "bold"}),
+    "delete": frozenset({"op", "id"}),
+    "connect": frozenset({"op", "id", "from", "to", "line", "from_side", "to_side", "aim"}),
+    "unlink": frozenset({"op", "id"}),
+}
 
 
 def _new_id(index: int, step: dict[str, Any], taken: set[str], prefix: str) -> str:
@@ -427,6 +514,19 @@ def apply(
 
     def do(index: int, step: dict[str, Any]) -> None:
         op = step.get("op")
+        if op == "add":
+            step = _role(index, step)
+        if op == "add" and "on" in step:
+            # On a card's lower right corner, as a stamp sits on a sticky.
+            tx, ty, tw, th = _box(node(index, {"id": step["on"]}))
+            kind = step.get("kind", "sticky")
+            w = _coord(index, step, "w", size=True) or DEFAULT_SIZE.get(kind, (200, 200))[0]
+            h = _coord(index, step, "h", size=True) or DEFAULT_SIZE.get(kind, (200, 200))[1]
+            step = {
+                **{k: v for k, v in step.items() if k != "on"},
+                "x": tx + tw - w,
+                "y": ty + th - h,
+            }
         if op == "add" and "place" in step:
             step = {**step, **_placed(index, step)}
         if op == "add":
@@ -456,6 +556,12 @@ def apply(
                 **({"label": text} if section else {"text": text}),
                 "shape": kind,
                 "swatch": _color(index, step) or DEFAULT_COLOR.get(kind, "white"),
+                **_ink(kind, _color(index, step)),
+                **(
+                    {}
+                    if section
+                    else {k: v for k, v in _text_look(index, step).items() if v is not False}
+                ),
                 **({"layout": step["_layout"]} if "_layout" in step else {}),
             }
             if section:
@@ -493,12 +599,34 @@ def apply(
             n = node(index, step)
             guard(index, n)
             color = _color(index, step)
-            if color is None:
-                raise CanvasOpError(index, "style needs color")
-            n["swatch"] = color
-            # A written colour or custom hex would win over the swatch when read.
-            n.pop("color", None)
-            n.pop("hex", None)
+            look = _text_look(index, step)
+            kind = step.get("kind")
+            if color is None and not look and kind is None:
+                raise CanvasOpError(index, "style needs color, kind, size or bold")
+            if kind is not None:
+                shapes = [k for k in KINDS if k != "section"]
+                if kind not in shapes or _is_section(n):
+                    raise CanvasOpError(
+                        index,
+                        f"style changes a card's kind to one of {', '.join(shapes)}; "
+                        "a section stays a section",
+                    )
+                n["shape"] = kind
+            if look and _is_section(n):
+                raise CanvasOpError(index, "a section's title has one size")
+            for key, v in look.items():
+                if v is False:
+                    n.pop(key, None)
+                else:
+                    n[key] = v
+            if color is not None:
+                n["swatch"] = color
+                # A written colour or custom hex would win over the swatch when read.
+                n.pop("color", None)
+                n.pop("hex", None)
+                n.pop("ink", None)
+                n.pop("inkHex", None)
+                n.update(_ink(str(n.get("shape")), color))
         elif op == "delete":
             n = node(index, step)
             guard(index, n)
@@ -608,6 +736,16 @@ def apply(
                     "h": it.h,
                     "text": it.text,
                     "color": it.color,
+                    **(
+                        {
+                            "size": next(
+                                k for k, v in canvas_layout.TEXT_SIZES.items() if v == it.size
+                            ),
+                            "bold": it.bold,
+                        }
+                        if it.size
+                        else {}
+                    ),
                     "_layout": it.layout,
                 },
             )
@@ -645,6 +783,14 @@ def apply(
         if step.get("op") == "container":
             container(index, step)
         else:
+            known = STEP_FIELDS.get(str(step.get("op")))
+            unknown = sorted(set(step) - known) if known is not None else []
+            if known is not None and unknown:
+                raise CanvasOpError(
+                    index,
+                    f"{step['op']} does not take {', '.join(unknown)}; "
+                    f"it takes {', '.join(sorted(known - {'op'}))}",
+                )
             do(index, step)
         if len(nodes) - len(doc["nodes"]) > MAX_NEW_SHAPES:
             raise CanvasOpError(index, f"one call may add at most {MAX_NEW_SHAPES} shapes")

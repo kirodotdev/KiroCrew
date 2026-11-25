@@ -32,12 +32,13 @@ from dataclasses import dataclass, field
 from typing import Any
 
 GRID = 24
+#: Cards in a group sit close and groups sit far apart, so the eye sees groups first.
 CARD_GAP = 24
-GROUP_GAP_X = 48
+GROUP_GAP_X = 72
 #: Groups stacked in a grid leave room for the title tab drawn above a section.
-GROUP_GAP_Y = 72
+GROUP_GAP_Y = 96
 PAD = 24
-CONTAINER_GAP = 72
+CONTAINER_GAP = 144
 TREE_GAP = 96
 SEQUENCE_GAP = 96
 TITLE_BAND = 48
@@ -45,6 +46,48 @@ ROW_TITLE_W = 168
 
 ARRANGEMENTS = ("grid", "sequence", "tree", "cluster")
 DIRECTIONS = {"sequence": ("right", "down"), "tree": ("down", "right", "radial")}
+
+#: The editor's named text sizes, in canvas units (``TEXT_SIZES`` in canvasModel.ts).
+TEXT_SIZES = {"small": 16, "medium": 20, "large": 28, "xlarge": 40, "huge": 64}
+
+#: What a card is for, and how it looks: ``(kind, text size, bold, default colour)``.
+#: A board reads top down through them: a ``title`` (huge plain text) and a quiet
+#: ``subtitle`` under it, a ``rule`` (a thin band across, as a divider), group headers
+#: (``heading`` text, a numbered ``badge``, or a coloured ``pill``), a ``note`` (a line
+#: of small grey text), then the cards, with a ``stamp`` (an emoji) on a card's corner.
+#: A ``callout`` is the one card that matters most in its group.
+ROLES: dict[str, tuple[str, int | None, bool, str]] = {
+    "title": ("text", TEXT_SIZES["huge"], False, "black"),
+    "subtitle": ("text", TEXT_SIZES["medium"], False, "dark"),
+    "heading": ("text", TEXT_SIZES["large"], True, "black"),
+    "note": ("text", TEXT_SIZES["small"], False, "dark"),
+    "rule": ("rect", None, False, "lavender"),
+    "badge": ("rect", TEXT_SIZES["medium"], True, "yellow"),
+    "pill": ("rect", TEXT_SIZES["medium"], True, "red"),
+    "callout": ("rect", TEXT_SIZES["large"], True, ""),
+    "stamp": ("text", TEXT_SIZES["xlarge"], False, "black"),
+}
+
+#: How far a header row sits above its group's cards, and a stamp's size.
+HEADER_H = 48
+NOTE_H = 28
+STAMP = 48
+
+#: Cards are pale unless the step or a group hue says otherwise, as on a real board.
+DEFAULT_CARD = "cream"
+
+#: Section tint and card colour pairs, handed out in turn to sibling sections that set
+#: no colour, so each group on the board has a hue of its own.
+PALETTE: tuple[tuple[str, str], ...] = (
+    ("sky", "blue"),
+    ("mint", "green"),
+    ("cream", "yellow"),
+    ("lavender", "violet"),
+    ("peach", "orange"),
+    ("blush", "magenta"),
+    ("ice", "teal"),
+    ("rose", "red"),
+)
 
 #: Shapes one container step may expand into.
 MAX_SHAPES = 300
@@ -79,6 +122,34 @@ def card_size(kind: str, text: str) -> tuple[int, int]:
     return (216, 120) if n < 60 else (264, 168)
 
 
+def role_size(role: str, text: str) -> tuple[int, int]:
+    """The size a card of *role* takes for its text, at that role's text size."""
+    _kind, px, _bold, _color = ROLES[role]
+    if role == "rule":
+        # Stretched across its container when laid out; this is its width alone.
+        return 960, 8
+    if role == "stamp":
+        return STAMP, STAMP
+    assert px is not None
+    # A glyph is about 0.56 of the text size wide; a line is 1.25 of it tall.
+    glyph = px * 0.56
+    n = max(len(text), 1)
+    if role == "badge":
+        return max(HEADER_H, snap(n * glyph + 24)), HEADER_H
+    if role == "pill":
+        return max(144, snap(n * glyph + 48)), HEADER_H
+    widest = {"title": 1440, "subtitle": 1200, "heading": 960, "note": 720}.get(role)
+    if widest is not None:
+        w = snap(min(widest, max(144, n * glyph + 24)))
+        pad = 6
+    else:
+        w, pad = 456, 24
+    per_line = max(1, int((w - 2 * pad) // glyph))
+    lines = sum(max(1, math.ceil(len(part) / per_line)) for part in text.split("\n"))
+    h = snap(lines * px * 1.25 + 2 * pad)
+    return w, max(h, 144 if role == "callout" else GRID)
+
+
 @dataclass
 class Item:
     """One shape of a laid-out container, at an offset from the container's corner."""
@@ -92,6 +163,10 @@ class Item:
     text: str
     color: str
     layout: dict[str, Any]
+    #: Text size in canvas units, when it differs from the kind's own.
+    size: int | None = None
+    bold: bool = False
+    role: str | None = None
 
 
 @dataclass
@@ -117,7 +192,10 @@ class Laid:
 
 def _is_container(spec: Any) -> bool:
     return isinstance(spec, dict) and (
-        "title" in spec or "arrange" in spec or ("children" in spec and "text" not in spec)
+        "title" in spec
+        or "heading" in spec
+        or "arrange" in spec
+        or ("children" in spec and "text" not in spec)
     )
 
 
@@ -153,15 +231,27 @@ def arrange_grid(
     return offs, (xs[-1] + col_w[-1] if cols else 0), (ys[-1] + row_h[-1] if rows else 0)
 
 
+def sequence_gap(a: str | None, b: str | None) -> int:
+    """The gap between two parts of a sequence with no arrows, by their roles."""
+    if a in ("title", "heading") and b == "subtitle":
+        return 0
+    if "rule" in (a, b):
+        return GRID
+    return CONTAINER_GAP // 2
+
+
 def arrange_sequence(
-    sizes: list[tuple[float, float]], direction: str
+    sizes: list[tuple[float, float]], direction: str, gaps: list[int] | None = None
 ) -> tuple[list[tuple[float, float]], float, float]:
     offs: list[tuple[float, float]] = []
     at = 0.0
-    for w, h in sizes:
+    for i, (w, h) in enumerate(sizes):
         offs.append((at, 0.0) if direction == "right" else (0.0, at))
-        at += (w if direction == "right" else h) + SEQUENCE_GAP
-    span = max(at - SEQUENCE_GAP, 0)
+        gap = gaps[i] if gaps is not None and i < len(gaps) else SEQUENCE_GAP
+        end = at + (w if direction == "right" else h)
+        # Up to the grid, so a part thinner than a grid step (a rule) keeps the next on it.
+        at = math.ceil((end + gap) / GRID) * GRID
+    span = max(end, 0) if sizes else 0
     if direction == "right":
         return offs, span, max((h for _, h in sizes), default=0)
     return offs, max((w for w, _ in sizes), default=0), span
@@ -358,12 +448,18 @@ class _Builder:
         text = spec.get("text", "")
         if not isinstance(text, str) or len(text) > 4000:
             raise LayoutError("a card's text must be a string of at most 4000 characters")
-        kind = spec.get("kind", "sticky")
+        role = spec.get("role")
+        if role is not None and role not in ROLES:
+            raise LayoutError(f"a card's role must be one of {', '.join(ROLES)}")
+        kind = ROLES[role][0] if role else spec.get("kind", "sticky")
         if kind not in self.kinds or kind == "section":
             raise LayoutError(
                 f"a card's kind must be one of {', '.join(k for k in self.kinds if k != 'section')}"
             )
-        w, h = card_size(kind, text)
+        w, h = role_size(role, text) if role else card_size(kind, text)
+        default = (ROLES[role][3] if role else "") or card_color
+        if not role and kind == "text":
+            default = "black"
         return Item(
             id=self.new_id(spec.get("id"), f"{cid}-{at + 1}"),
             kind=kind,
@@ -372,15 +468,55 @@ class _Builder:
             w=w,
             h=h,
             text=text,
-            color=self.color(spec.get("color"), card_color),
+            color=self.color(spec.get("color"), default),
             layout={"in": cid, "at": at},
+            size=ROLES[role][1] if role else None,
+            bold=ROLES[role][2] if role else False,
+            role=role,
         )
 
+    def card_laid(self, spec: Any, cid: str, at: int, card_color: str) -> Laid:
+        """A card as a laid-out part, with the stamp its step asks for on its corner."""
+        it = self.card(spec, cid, at, card_color)
+        part = Laid(it.w, it.h, [it], [], it.id)
+        stamp = spec.get("stamp") if isinstance(spec, dict) else None
+        if stamp is not None:
+            if not isinstance(stamp, str) or not stamp or len(stamp) > 8:
+                raise LayoutError("a stamp is an emoji or a few characters, such as '👍' or '?'")
+            self.count += 1
+            part.items.append(
+                Item(
+                    self.new_id(None, f"{it.id}-stamp"),
+                    "text",
+                    it.w - STAMP,
+                    it.h - STAMP,
+                    STAMP,
+                    STAMP,
+                    stamp,
+                    "black",
+                    {"in": cid, "label": "stamp", "on": it.id},
+                    size=ROLES["stamp"][1],
+                    role="stamp",
+                )
+            )
+        return part
+
     def container(
-        self, spec: dict[str, Any], cid: str, card_color: str, depth: int, stack: bool = False
+        self,
+        spec: dict[str, Any],
+        cid: str,
+        card_color: str,
+        depth: int,
+        stack: bool = False,
+        tint: str = "smoke",
+        hued: bool = False,
     ) -> Laid:
         """*stack*: the parent sets this container beside its siblings in a row, so a grid
-        of cards defaults to one column (a kanban or retro column), not one row."""
+        of cards defaults to one column (a kanban or retro column), not one row.
+
+        *tint* is the section colour when the step sets none, and *hued* says this
+        container already sits in a group with a hue of its own, so the sections in it
+        stay white rather than each taking another."""
         if depth > MAX_DEPTH:
             raise LayoutError(f"containers nest at most {MAX_DEPTH} deep")
         arrange = spec.get("arrange", "grid")
@@ -403,11 +539,26 @@ class _Builder:
                     f"a {arrange}'s direction must be one of {', '.join(DIRECTIONS[arrange])}"
                 )
             meta["direction"] = direction
+        sec_color = self.color(spec.get("color"), tint)
+        # Inside a titled section, nested sections are white so the outer tint shows.
+        inner = (hued or sec_color not in ("smoke", "white")) if title is not None else hued
+        in_frame = title is not None or hued
         if arrange == "tree":
-            laid = self._tree(children, cid, card_color, depth, str(direction))
+            laid = self._tree(children, cid, card_color, depth, str(direction), inner, in_frame)
         else:
-            laid = self._flat(spec, arrange, children, cid, card_color, depth, meta, stack)
+            laid = self._flat(
+                spec, arrange, children, cid, card_color, depth, meta, stack, inner, in_frame
+            )
         laid.anchor = next((it.id for it in laid.items if "label" not in it.layout), cid)
+        if spec.get("heading") is not None:
+            if title is not None:
+                raise LayoutError(
+                    "a container has a title (a box) or a heading (a header row), not both"
+                )
+            head, hw, hh = self._header(spec, cid)
+            laid.shift(0, hh)
+            laid.items[:0] = head
+            laid.w, laid.h = max(laid.w, hw), laid.h + hh
         if title is not None:
             top = frame_top(any(it.layout.get("frame") for it in laid.items))
             sec = Item(
@@ -418,7 +569,7 @@ class _Builder:
                 w=laid.w + 2 * PAD,
                 h=laid.h + PAD + top,
                 text=title,
-                color=self.color(spec.get("color"), "smoke"),
+                color=sec_color,
                 layout={"in": cid, "frame": True, **meta},
             )
             laid.shift(PAD, top)
@@ -439,9 +590,12 @@ class _Builder:
         depth: int,
         meta: dict[str, Any],
         stack: bool = False,
+        hued: bool = False,
+        in_frame: bool = False,
     ) -> Laid:
         parts: list[Laid] = []
         is_box = [_is_container(c) for c in children]
+        looks = hues(children, card_color, hued, in_frame)
         # Whether this container sets its children side by side in one row.
         in_row = (arrange == "sequence" and meta.get("direction") == "right") or (
             arrange == "grid"
@@ -450,12 +604,14 @@ class _Builder:
         for i, c in enumerate(children):
             if is_box[i]:
                 sub_id = self.new_id(c.get("id"), f"{cid}-{i + 1}")
-                sub = self.container(c, sub_id, card_color, depth + 1, stack=in_row)
+                tint, cc, sub_hued = looks[i]
+                sub = self.container(
+                    c, sub_id, cc, depth + 1, stack=in_row, tint=tint, hued=sub_hued
+                )
                 self._link(sub, sub_id, cid, i)
                 parts.append(sub)
             else:
-                it = self.card(c, cid, i, card_color)
-                parts.append(Laid(it.w, it.h, [it], [], it.id))
+                parts.append(self.card_laid(c, cid, i, card_color))
         # Sections side by side in a row share one height (lanes), and stacked ones in a
         # downward sequence share one width, so the row reads evenly and arrows run straight.
         down = arrange == "sequence" and meta.get("direction") == "down"
@@ -474,7 +630,11 @@ class _Builder:
                     else:
                         sec.h = p.h = span
                     sec.layout["fill"] = "width" if down else "height"
-        sizes = [(p.w, p.h) for p in parts]
+        roles = [
+            p.items[0].role if len(p.items) and not is_box[i] else None for i, p in enumerate(parts)
+        ]
+        # A rule takes no width of its own: it is stretched across the container below.
+        sizes = [(GRID if r == "rule" else p.w, p.h) for p, r in zip(parts, roles)]
         containers = any(is_box)
         labels: list[Item] = []
         if arrange == "grid":
@@ -485,6 +645,18 @@ class _Builder:
             )
             meta["columns"] = cols
             offs, w, h = arrange_grid(sizes, cols, containers)
+            if not containers:
+                # Cards in one row share its height, so a row reads as a tidy band.
+                tallest: dict[float, float] = {}
+                for (_x, y), (_w, ch) in zip(offs, sizes):
+                    tallest[y] = max(tallest.get(y, 0.0), ch)
+                for p, (_x, y) in zip(parts, offs):
+                    if p.items[0].kind == "sticky":
+                        grow = tallest[y] - p.items[0].h
+                        p.items[0].h = p.h = tallest[y]
+                        for st in p.items[1:]:
+                            st.y += grow
+                sizes = [(p.w, p.h) for p in parts]
             dx, dy = 0.0, 0.0
             col_titles = spec.get("column_titles") or []
             row_titles = spec.get("row_titles") or []
@@ -516,9 +688,18 @@ class _Builder:
             offs = [(x + dx, y + dy) for x, y in offs]
             w, h = w + dx, h + dy
         elif arrange == "sequence":
-            offs, w, h = arrange_sequence(sizes, meta["direction"])
+            gaps = None
+            if spec.get("arrows", True) is False:
+                # A page of parts with no arrows: a subtitle hugs the title above it, a
+                # rule sits close, and groups keep the wide gap between them.
+                gaps = [sequence_gap(a, b) for a, b in zip(roles, roles[1:])]
+                meta["gaps"] = gaps
+            offs, w, h = arrange_sequence(sizes, meta["direction"], gaps)
         else:
             offs, w, h = arrange_cluster(sizes, containers)
+        for p, r in zip(parts, roles):
+            if r == "rule" and arrange == "sequence" and meta.get("direction") == "down":
+                p.items[0].w = p.w = w
         out = Laid(w, h, list(labels))
         for p, (ox, oy) in zip(parts, offs):
             p.shift(ox, oy)
@@ -531,7 +712,14 @@ class _Builder:
         return out
 
     def _tree(
-        self, children: list[Any], cid: str, card_color: str, depth: int, direction: str
+        self,
+        children: list[Any],
+        cid: str,
+        card_color: str,
+        depth: int,
+        direction: str,
+        hued: bool = False,
+        in_frame: bool = False,
     ) -> Laid:
         if len(children) != 1:
             raise LayoutError(
@@ -540,32 +728,43 @@ class _Builder:
         nodes: list[Laid] = []
         under: list[int] = []
         node_ids: list[str] = []
+        root_kids = children[0].get("children", []) if isinstance(children[0], dict) else []
+        branch_looks = (
+            hues(root_kids, card_color, hued, in_frame, cards=True)
+            if isinstance(root_kids, list)
+            else []
+        )
 
-        def visit(spec: Any, parent: int) -> None:
+        def visit(spec: Any, parent: int, look: tuple[str, str, bool]) -> None:
             at = len(nodes)
+            tint, cc, sub_hued = look
             if _is_container(spec):
                 if parent < 0:
                     raise LayoutError("a tree's root is a card, not a container")
                 sub_id = self.new_id(spec.get("id"), f"{cid}-{at + 1}")
-                sub = self.container(spec, sub_id, card_color, depth + 1)
+                sub = self.container(spec, sub_id, cc, depth + 1, tint=tint, hued=sub_hued)
                 self._link(sub, sub_id, cid, at, under=node_ids[parent])
                 nodes.append(sub)
                 under.append(parent)
                 node_ids.append(sub.anchor)
                 return
-            it = self.card(spec, cid, at, card_color)
+            part = self.card_laid(spec, cid, at, cc)
+            it = part.items[0]
             if parent >= 0:
                 it.layout["under"] = node_ids[parent]
-            nodes.append(Laid(it.w, it.h, [it], [], it.id))
+            nodes.append(part)
             under.append(parent)
             node_ids.append(it.id)
             kids = spec.get("children", []) if isinstance(spec, dict) else []
             if not isinstance(kids, list):
                 raise LayoutError("a tree node's children must be a list")
-            for k in kids:
-                visit(k, at)
+            for j, k in enumerate(kids):
+                # The root's branches each take a look of their own; deeper nodes keep
+                # their branch's, so a branch reads as one colour.
+                below = branch_looks[j] if parent < 0 else ("white", cc, True)
+                visit(k, at, below)
 
-        visit(children[0], -1)
+        visit(children[0], -1, ("smoke", card_color, hued))
         offs, w, h = arrange_tree([(n.w, n.h) for n in nodes], under, direction)
         out = Laid(w, h)
         for i, (n, (ox, oy)) in enumerate(zip(nodes, offs)):
@@ -583,6 +782,55 @@ class _Builder:
                     )
                 )
         return out
+
+    def _header(self, spec: dict[str, Any], cid: str) -> tuple[list[Item], float, float]:
+        """A group's header row, with no box round the group: a badge and heading text,
+        or the heading in a pill, then an optional note under it. Returns the shapes,
+        the row's width and how far the group's cards sit below its top."""
+        heading, badge, note, pill = (spec.get(k) for k in ("heading", "badge", "note", "pill"))
+        if not isinstance(heading, str) or not heading or len(heading) > 200:
+            raise LayoutError("a heading must be a string of 1-200 characters")
+        if badge is not None and (not isinstance(badge, str) or not badge or len(badge) > 8):
+            raise LayoutError("a badge is a short string, such as '1' or '#2'")
+        if note is not None and (not isinstance(note, str) or len(note) > 300):
+            raise LayoutError("a note must be a string of at most 300 characters")
+        if pill is not None and pill is not True and pill not in self.colors:
+            raise LayoutError("pill is true or a colour")
+
+        def item(role: str, which: str, x: float, y: float, text: str, color: str) -> Item:
+            self.count += 1
+            w, h = role_size(role, text)
+            return Item(
+                self.new_id(None, f"{cid}-{which}"),
+                ROLES[role][0],
+                x,
+                y,
+                w,
+                h,
+                text,
+                color,
+                {"in": cid, "label": which},
+                size=ROLES[role][1],
+                bold=ROLES[role][2],
+                role=role,
+            )
+
+        out: list[Item] = []
+        x = 0.0
+        if pill is not None:
+            out.append(item("pill", "head", 0, 0, heading, "red" if pill is True else str(pill)))
+        else:
+            if badge is not None:
+                b = item("badge", "badge", 0, 0, badge, ROLES["badge"][3])
+                out.append(b)
+                x = b.w + GRID
+            out.append(item("heading", "head", x, 0, heading, ROLES["heading"][3]))
+        top = HEADER_H
+        if note:
+            out.append(item("note", "note", 0, top, note, ROLES["note"][3]))
+            top += NOTE_H
+        width = max(it.x + it.w for it in out)
+        return out, width, snap(top + CARD_GAP)
 
     def _label(
         self, text: Any, cid: str, which: str, at: int, x: float, y: float, w: float, h: float
@@ -612,6 +860,36 @@ class _Builder:
             rec["under"] = under
 
 
+def hues(
+    children: list[Any], card_color: str, hued: bool, framed: bool, cards: bool = False
+) -> list[tuple[str, str, bool]]:
+    """``(section tint, card colour, hued)`` for each child, when its step sets none.
+
+    Two or more sibling groups that set no colour each take the next pair of
+    :data:`PALETTE`, so every group has a hue of its own: titled containers always,
+    and with *cards* (a tree's branches) single cards too. A group already inside a
+    hued one does not take another; its sections stay white, and a section inside
+    any titled one is white rather than the same grey.
+    """
+
+    def free(c: Any) -> bool:
+        if _is_container(c):
+            return c.get("title") is not None and "color" not in c and "card_color" not in c
+        return cards and (isinstance(c, str) or (isinstance(c, dict) and "color" not in c))
+
+    takers = [i for i, c in enumerate(children) if free(c)]
+    looks: list[tuple[str, str, bool]] = []
+    plain = ("white" if framed else "smoke", card_color, hued)
+    turn = {i: k for k, i in enumerate(takers)} if len(takers) >= 2 and not hued else {}
+    for i in range(len(children)):
+        if i in turn:
+            tint, strong = PALETTE[turn[i] % len(PALETTE)]
+            looks.append((tint, strong, True))
+        else:
+            looks.append(plain)
+    return looks
+
+
 def head_record(laid: Laid, cid: str) -> dict[str, Any]:
     """Where container *cid* keeps its layout: its section's field, or its registry entry."""
     if cid in laid.registry:
@@ -625,7 +903,7 @@ def build(
     """Lay out a top-level container step, at its own corner; *taken* gains its ids."""
     b = _Builder(taken, colors, kinds)
     cid = b.new_id(spec.get("id"), "c")
-    laid = b.container(spec, cid, "yellow", 0)
+    laid = b.container(spec, cid, DEFAULT_CARD, 0)
     head_record(laid, cid)["parent"] = None
     return cid, laid
 

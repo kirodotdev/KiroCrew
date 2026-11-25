@@ -7,7 +7,7 @@ import { act, fireEvent, render, screen, within } from '@testing-library/react'
 import { useState } from 'react'
 import CanvasEditor, { noteTilt } from '../components/canvas/CanvasEditor'
 import {
-  boundsOf, emptyCanvas, labelScale, LIGHT_SWATCHES, newId, parseCanvas, pointBounds, sectionMembers, serializeCanvas, shapeAt, STRONG_SWATCHES, wheelPanStep, wheelZoomFactor,
+  boundsOf, emptyCanvas, labelScale, LIGHT_SWATCHES, nestedSections, newId, parseCanvas, pointBounds, sectionMembers, serializeCanvas, shapeAt, STRONG_SWATCHES, wheelPanStep, wheelZoomFactor,
   type Canvas, type Shape,
 } from '../components/canvas/canvasModel'
 import { fitDash, ovalDash } from '../components/canvas/dashFit'
@@ -1164,6 +1164,22 @@ describe('the canvas', () => {
     // 1 / 1.2^3 = 0.579 of the board's size: the label is drawn 1.728 times larger from its bottom-left corner.
     expect(label().style.transform).toBe('scale(1.728)')
     expect(label().style.transformOrigin).toBe('left bottom')
+  })
+
+  it('a section inside another zooms its label with the board, so zoomed out it never covers the group beside it', () => {
+    const outer: Shape = { id: 'out', kind: 'section', x: 0, y: 0, w: 900, h: 600, text: 'Board', color: 'smoke' }
+    const inner: Shape = { id: 'in', kind: 'section', x: 24, y: 72, w: 300, h: 200, text: 'Windows', color: 'sky' }
+    expect(nestedSections([outer, inner])).toEqual(new Set(['in']))
+    expect(labelScale(0.25, true)).toBe(1)
+    // Zoomed out to 25%, the inner tab stays 30 high in board units; the outer one grows to 120.
+    expect(shapeAt([outer, inner], { x: 100, y: 72 - 40 }, { zoom: 0.25 })).toBeNull()
+    expect(shapeAt([outer, inner], { x: 100, y: 72 - 20 }, { zoom: 0.25 })?.id).toBe('in')
+    expect(shapeAt([outer, inner], { x: 100, y: -100 }, { zoom: 0.25 })?.id).toBe('out')
+    render(<Harness initial={{ ...emptyCanvas(), shapes: [outer, inner] }} />)
+    zoomStep('Zoom out')
+    zoomStep('Zoom out')
+    expect((screen.getByText('Windows') as HTMLElement).style.transform).toBe('')
+    expect((screen.getByText('Board') as HTMLElement).style.transform).not.toBe('')
   })
 
   it('zooming out thins the dots by halves instead of packing them tighter', () => {

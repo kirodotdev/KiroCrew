@@ -343,7 +343,22 @@ export const SECTION_TITLE_H = 30
  * on-screen size as you zoom out (as FigJam's do) and stays easy to grab. At 100%
  * and above it is the canvas's own size and zooms with it.
  */
-export const labelScale = (zoom: number) => Math.max(1, 1 / zoom)
+export const labelScale = (zoom: number, nested = false) => (nested ? 1 : Math.max(1, 1 / zoom))
+
+/**
+ * Sections drawn wholly inside another section. Their labels zoom with the canvas
+ * instead of keeping their on-screen size: zoomed out, a nested label held at full
+ * size would grow past the gap above it and cover the group next to it, while the
+ * outer section's label still names the whole group.
+ */
+export function nestedSections(shapes: Shape[]): Set<string> {
+  const secs = shapes.filter(s => s.kind === 'section')
+  const out = new Set<string>()
+  for (const s of secs) {
+    if (secs.some(o => o !== s && s.x >= o.x && s.y >= o.y && s.x + s.w <= o.x + o.w && s.y + s.h <= o.y + o.h)) out.add(s.id)
+  }
+  return out
+}
 
 /** Sections draw first, under everything they hold. */
 export const zOrdered = (shapes: Shape[]) => [...shapes.filter(s => s.kind === 'section'), ...shapes.filter(s => s.kind !== 'section')]
@@ -356,7 +371,7 @@ export const zOrdered = (shapes: Shape[]) => [...shapes.filter(s => s.kind === '
  * *opts.zoom* sizes the label's grab area to match its on-screen size.
  */
 export function shapeAt(shapes: Shape[], p: Pt, opts: { locked?: boolean; zoom?: number } = {}): Shape | null {
-  const k = labelScale(opts.zoom ?? 1)
+  const nested = nestedSections(shapes)
   for (let i = shapes.length - 1; i >= 0; i--) {
     const s = shapes[i]
     if (s.locked && !opts.locked) continue
@@ -367,6 +382,7 @@ export function shapeAt(shapes: Shape[], p: Pt, opts: { locked?: boolean; zoom?:
     const s = shapes[i]
     if (s.locked && !opts.locked) continue
     if (s.kind !== 'section') continue
+    const k = labelScale(opts.zoom ?? 1, nested.has(s.id))
     if (p.x >= s.x && p.x <= s.x + Math.min(s.w, 260 * k) && p.y >= s.y - SECTION_TITLE_H * k && p.y <= s.y) return s
   }
   return null

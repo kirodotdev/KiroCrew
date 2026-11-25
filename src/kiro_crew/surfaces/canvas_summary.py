@@ -191,7 +191,9 @@ class _Board:
             offs = [(x + dx, y + dy) for x, y in offs]
             w, h = w + dx, h + dy
         elif arrange == "sequence":
-            offs, w, h = L.arrange_sequence(sizes, c.meta.get("direction", "right"))
+            offs, w, h = L.arrange_sequence(
+                sizes, c.meta.get("direction", "right"), c.meta.get("gaps")
+            )
         elif arrange == "cluster":
             offs, w, h = L.arrange_cluster(sizes, boxes_kids)
         elif arrange == "tree":
@@ -274,10 +276,18 @@ def summarize(
     for c in board.containers.values():
         tracked |= board.members(c)
 
+    stamps: dict[str, list[str]] = {}
+    for n in board.nodes:
+        lay = n.get("layout")
+        if isinstance(lay, dict) and lay.get("label") == "stamp":
+            stamps.setdefault(str(lay.get("on")), []).append(_text(n))
+
     def card_line(n: dict[str, Any]) -> str:
         kind = _kind(n)
         label = "" if kind == "sticky" else f"{kind} "
-        return f"{n.get('id')} {label}\"{_cut(_text(n))}\" ({n.get('swatch', 'white')})"
+        marks = stamps.get(str(n.get("id")))
+        stamp = f" stamped {' '.join(marks)}" if marks else ""
+        return f"{n.get('id')} {label}\"{_cut(_text(n))}\" ({n.get('swatch', 'white')}){stamp}"
 
     lines: list[str] = []
 
@@ -290,10 +300,15 @@ def summarize(
         if "direction" in c.meta:
             opts.append(str(c.meta["direction"]))
         state = "fits layout" if c.fits else "edited"
+        header = next((n for n in c.labels if n["layout"].get("label") == "head"), None)
         head = (
             f"group {c.id} \"{_cut(_text(c.frame))}\" ({c.frame.get('swatch', 'smoke')})"
             if c.frame is not None
-            else f"container {c.id}"
+            else (
+                f'group {c.id} heading "{_cut(_text(header))}"'
+                if header is not None
+                else f"container {c.id}"
+            )
         )
         prot = " (protected)" if c.id in protected else ""
         shape = " ".join([str(arr), *opts])
