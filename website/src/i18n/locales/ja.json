@@ -5578,8 +5578,6 @@
         "event_note_error_prefix": "エラー: {{note}}",
         "section_in_progress": "実行中",
         "section_completed": "完了",
-        "nothing_running": "実行中のものはありません。",
-        "nothing_finished": "まだ完了したものはありません。",
         "stop_body_warn": "実行はすぐに終了し、再開できません。ターンの途中のステップは中断され、変更が中途半端に残る場合があります。完了済みのステップの結果は残ります。",
         "tool_validate": "ワークフローを検証しました",
         "tool_inspect": "ワークフローを確認しました",
@@ -5612,7 +5610,6 @@
         "delete_recipe_title": "このワークフローを削除しますか？",
         "delete_recipe_body": "ワークフローファイル {{name}} を削除します。そこから既に開始された実行には影響しません。",
         "delete_recipe_confirm": "ワークフローを削除",
-        "load_more_other": "さらに {{count}} 件を読み込む",
         "watch_marker": "アクティビティを監視",
         "included_workflow_steps": "含まれるワークフロー · {{n}} ステップ",
         "iteration_prev": "このステップの前回の実行",
@@ -5634,7 +5631,10 @@
         "tree_branch": "分岐",
         "tree_watch": "監視",
         "step_waiting": "待機中",
-        "resize_tree": "ステップとステップのチャットのサイズを変更"
+        "resize_tree": "ステップとステップのチャットのサイズを変更",
+        "section_needs_you": "対応が必要",
+        "section_paused": "一時停止",
+        "section_waiting": "待機中"
       }
     },
     "awsControl": {

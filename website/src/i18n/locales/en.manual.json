@@ -1329,8 +1329,6 @@
         "event_note_error_prefix": "Error: {{note}}",
         "section_in_progress": "In progress",
         "section_completed": "Completed",
-        "nothing_running": "Nothing running.",
-        "nothing_finished": "Nothing finished yet.",
         "stop_body_warn": "The run ends now and cannot be resumed. A step that is mid-turn is interrupted and may leave partial changes behind. Steps that already finished keep their results.",
         "tool_validate": "Validated workflow",
         "tool_inspect": "Checked workflow",
@@ -1363,8 +1361,6 @@
         "delete_recipe_title": "Delete this workflow?",
         "delete_recipe_body": "This removes the workflow file {{name}}. Runs already launched from it are not affected.",
         "delete_recipe_confirm": "Delete workflow",
-        "load_more_one": "Load {{count}} more",
-        "load_more_other": "Load {{count}} more",
         "watch_marker": "Watches for activity",
         "included_workflow_steps": "included workflow · {{n}} steps",
         "iteration_prev": "Previous run of this step",
@@ -1386,7 +1382,10 @@
         "tree_branch": "branch",
         "tree_watch": "watch",
         "step_waiting": "Waiting",
-        "resize_tree": "Resize the steps and the step chat"
+        "resize_tree": "Resize the steps and the step chat",
+        "section_needs_you": "Needs you",
+        "section_paused": "Paused",
+        "section_waiting": "Waiting"
       }
     },
     "crewCompanion": {

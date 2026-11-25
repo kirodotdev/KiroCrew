@@ -432,7 +432,6 @@
   "apps.workflows.kas.dock_workflows",
   "apps.workflows.kas.dock_needs_you",
   "apps.workflows.kas.dock_more",
-  "apps.workflows.kas.load_more",
   "components.crewMode.conductor_mode_row_sessions",
   "components.crewMode.conductor_mode_row_count_working",
   "components.crewMode.conductor_mode_row_count_waiting",

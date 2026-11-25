@@ -283,14 +283,6 @@ export function orderRuns(rows: readonly KasRunRow[]): KasRunRow[] {
   return [...live, ...done]
 }
 
-/** The live and finished runs of a list, each in {@link orderRuns} order. */
-export function splitRuns(rows: readonly KasRunRow[]): { live: KasRunRow[]; done: KasRunRow[] } {
-  return {
-    live: orderRuns(rows).filter(r => !isTerminalRun(r)),
-    done: orderRuns(rows).filter(r => isTerminalRun(r)),
-  }
-}
-
 /** A run's heading: its own name, else its workflow's, else its id. */
 export function runTitle(row: Pick<KasRunRow, 'name' | 'workflowName' | 'workflowId'>): string {
   return row.name || row.workflowName || row.workflowId
@@ -477,15 +469,6 @@ export function runBadge(row: Pick<KasRunRow, 'controls' | 'blocking' | 'status'
     return { variant: 'warn', label: i18nT('apps.workflows.kas.state_needs_you'), active: false }
   }
   return displayBadge(row.controls.display)
-}
-
-/** How many finished runs the side panel lists beneath the live ones. */
-export const RECENT_FINISHED_RUNS = 10
-
-/** The panel's run list: every live run, then the newest `limit` finished ones. */
-export function windowRuns(rows: readonly KasRunRow[], limit = RECENT_FINISHED_RUNS): KasRunRow[] {
-  const { live, done } = splitRuns(rows)
-  return [...live, ...done.slice(0, limit)]
 }
 
 /** How many finished runs a list grouped by status shows before its "Show more". */

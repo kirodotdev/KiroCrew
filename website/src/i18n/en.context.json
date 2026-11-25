@@ -1585,6 +1585,9 @@
     "apps.workflows.kas.tree_branch": "Short lowercase label beside a node in a workflow's steps tree: this node is one branch of a parallel node, a sequence of steps that runs beside the other branches. A noun.",
     "apps.workflows.kas.tree_watch": "Short lowercase label beside a node in a workflow's steps tree: this node is a watch, which waits for activity outside the run (a pull request check, a command) instead of running an agent. A noun, not the verb or a wristwatch.",
     "apps.workflows.kas.step_waiting": "Screen-reader status of a node in a workflow's steps tree that waits on a watch: it polls for activity outside the run (a check, a command) and no agent is working. An adjective-like state, as 'Running' and 'Paused' beside it.",
-    "apps.workflows.kas.resize_tree": "Accessible name of the draggable divider between a workflow run's steps tree (above) and the selected step's chat (below) in the side panel. Dragging it or pressing the arrow keys gives one more room and the other less."
+    "apps.workflows.kas.resize_tree": "Accessible name of the draggable divider between a workflow run's steps tree (above) and the selected step's chat (below) in the side panel. Dragging it or pressing the arrow keys gives one more room and the other less.",
+    "apps.workflows.kas.section_needs_you": "Heading of the section of a chat's workflow runs list that holds the runs waiting on the person (an approval, a question, a reply). Shown in capitals.",
+    "apps.workflows.kas.section_paused": "Heading of the section of a chat's workflow runs list that holds the paused runs. Shown in capitals.",
+    "apps.workflows.kas.section_waiting": "Heading of the section of a chat's workflow runs list that holds the running runs in which only watches run: they poll for outside activity and no agent works. Shown in capitals."
   }
 }

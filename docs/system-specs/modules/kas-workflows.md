@@ -756,7 +756,12 @@ Stop only.
   run a workflow and which its + menu offers once the chat has a run, a Kiro
   Workflows run in the shared state or the chat's own run listing included
   (`useKasChatHasRuns`; [workflow-chat-cards.md](workflow-chat-cards.md)),
-  lists the chat's runs (`KasChatRuns.tsx`) and opens one as the run view
+  lists the chat's runs grouped by status (`KasChatRuns.tsx`,
+  `groupRunsByStatus`: Needs you, In progress, Paused, Waiting and Completed,
+  each with its count and drawn only when it holds a run; Completed shows its
+  five newest, then Show more with how many it holds besides, which lists the
+  rest and turns into a Show less pinned at the bottom of the panel while the
+  list scrolls above it) and opens one as the run view
   (`KasRunDetail.tsx`): the steps tree
   (`KasStepsTree.tsx`, its rows planned by `kasTreeRows.ts`), drawn in aligned
   columns: every row's status glyph in the first, the name after its tree lines,

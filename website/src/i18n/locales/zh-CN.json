@@ -5496,8 +5496,6 @@
         "event_note_error_prefix": "错误：{{note}}",
         "section_in_progress": "进行中",
         "section_completed": "已完成",
-        "nothing_running": "没有正在运行的内容。",
-        "nothing_finished": "还没有完成的内容。",
         "stop_body_warn": "运行会立即结束，且无法继续。正处于轮次中途的步骤会被中断，可能留下部分更改。已经完成的步骤会保留结果。",
         "tool_validate": "已验证工作流",
         "tool_inspect": "已检查工作流",
@@ -5530,7 +5528,6 @@
         "delete_recipe_title": "删除此工作流？",
         "delete_recipe_body": "这会删除工作流文件 {{name}}。已从它启动的运行不受影响。",
         "delete_recipe_confirm": "删除工作流",
-        "load_more_other": "再加载 {{count}} 个",
         "watch_marker": "监视活动",
         "included_workflow_steps": "包含的工作流 · {{n}} 个步骤",
         "iteration_prev": "此步骤的上一次运行",
@@ -5552,7 +5549,10 @@
         "tree_branch": "分支",
         "tree_watch": "监视",
         "step_waiting": "等待中",
-        "resize_tree": "调整步骤和步骤聊天的大小"
+        "resize_tree": "调整步骤和步骤聊天的大小",
+        "section_needs_you": "需要你处理",
+        "section_paused": "已暂停",
+        "section_waiting": "等待中"
       }
     },
     "commandBar": {

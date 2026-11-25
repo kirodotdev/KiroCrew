@@ -6,21 +6,26 @@
  *   ⚠ Review loop         5m   [▶] [Stop]
  *   ✔ Docs pass           1h
  *
- * Every live run, then the 10 most recent finished ones. Clicking a row opens
- * the run's detail (STEPS tree + the selected step's own chat) in the panel;
- * the in-chat run card opens the same detail through `kasSelection`.
+ * Grouped by status: Needs you, In progress, Paused, Waiting and Completed,
+ * each with its count and only when it holds a run. Completed shows its newest
+ * five, then "Show more" with how many it holds besides; open, the button reads
+ * "Show less" and stays pinned at the bottom of the panel while the list
+ * scrolls above it. Clicking a row opens the run's detail (STEPS tree + the
+ * selected step's own chat) in the panel; the in-chat run card opens the same
+ * detail through `kasSelection`.
  *
  * With no KAS runs it renders only the Crew content it wraps, so a chat
  * without them reads exactly as before.
  */
-import { useState, type ReactNode } from 'react'
+import { useRef, useState, type ReactNode, type Ref } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { i18nT } from '../../../i18n/t'
 import { timeAgo } from '../../../utils/timeAgo'
-import { approvalsFor, isTerminalRun, needsAttention, RECENT_FINISHED_RUNS, runTitle, splitRuns } from './kasModel'
+import { fmtNumber } from '../../../i18n/format'
+import { approvalsFor, COMPLETED_PREVIEW_RUNS, groupRunsByStatus, isTerminalRun, needsAttention, runTitle, type KasRunSectionKey } from './kasModel'
 import { KasEngineGate } from './KasEngineGate'
 import { KasRunStatusIcon } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
@@ -146,8 +151,24 @@ function KasChatRunsInner({ slotKey, children }: KasChatRunsProps) {
   )
 }
 
-/** In progress / Completed sections, each with a count, an empty sentence, and
- *  a "Load more" for finished runs past the window (gap 22). */
+/** Each status section's heading. */
+function sectionLabel(key: KasRunSectionKey): string {
+  switch (key) {
+    case 'needs-you':
+      return i18nT('apps.workflows.kas.section_needs_you')
+    case 'in-progress':
+      return i18nT('apps.workflows.kas.section_in_progress')
+    case 'paused':
+      return i18nT('apps.workflows.kas.section_paused')
+    case 'waiting':
+      return i18nT('apps.workflows.kas.section_waiting')
+    case 'completed':
+      return i18nT('apps.workflows.kas.section_completed')
+  }
+}
+
+/** The chat's runs in their status sections (`groupRunsByStatus`), each drawn
+ *  only when it holds a run; Completed shows its newest few before Show more. */
 function KasRunSections({
   runs,
   onOpen,
@@ -157,60 +178,82 @@ function KasRunSections({
   onOpen: (workflowId: string) => void
   onOpenStep: (workflowId: string, nodeId: string, path: string) => void
 }) {
-  const { live, done } = splitRuns(runs)
-  const [limit, setLimit] = useState(RECENT_FINISHED_RUNS)
-  const doneShown = done.slice(0, limit)
-  const remaining = done.length - doneShown.length
-  const renderRow = (row: KasRunRow, soleLive: boolean) => (
+  const [showAll, setShowAll] = useState(false)
+  const completedHeading = useRef<HTMLParagraphElement>(null)
+  const soleLive = runs.filter(r => !isTerminalRun(r)).length === 1
+  const renderRow = (row: KasRunRow) => (
     <KasRunRowCompact
       key={row.workflowId}
       row={row}
-      defaultExpanded={soleLive}
+      // Like the IDE's Workflows rail: only the sole unfinished run starts open.
+      defaultExpanded={soleLive && !isTerminalRun(row)}
       onOpen={() => onOpen(row.workflowId)}
       onOpenStep={(nodeId, path) => onOpenStep(row.workflowId, nodeId, path)}
     />
   )
   return (
     <section className="flex flex-col gap-2" data-testid="kas-chat-runs">
-      <div data-testid="kas-section-live">
-        <SectionHeading label={i18nT('apps.workflows.kas.section_in_progress')} count={live.length} />
-        {live.length === 0 ? (
-          <p className="m-0 px-1.5 py-1 text-[11.5px] text-muted">{i18nT('apps.workflows.kas.nothing_running')}</p>
-        ) : (
-          <ul className="m-0 p-0 list-none flex flex-col" aria-label={i18nT('apps.workflows.kas.section_in_progress')}>
-            {live.map(row => renderRow(row, live.length === 1))}
-          </ul>
-        )}
-      </div>
-      <div data-testid="kas-section-done">
-        <SectionHeading label={i18nT('apps.workflows.kas.section_completed')} count={done.length} />
-        {done.length === 0 ? (
-          <p className="m-0 px-1.5 py-1 text-[11.5px] text-muted">{i18nT('apps.workflows.kas.nothing_finished')}</p>
-        ) : (
-          <>
-            <ul className="m-0 p-0 list-none flex flex-col" aria-label={i18nT('apps.workflows.kas.section_completed')}>
-              {doneShown.map(row => renderRow(row, false))}
-            </ul>
-            {remaining > 0 ? (
-              <button
-                type="button"
-                className="mt-1 ml-1.5 bg-transparent border-none p-0 text-[11.5px] text-accent cursor-pointer hover:underline focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-                onClick={() => setLimit(l => l + RECENT_FINISHED_RUNS)}
-                data-testid="kas-load-more"
-              >
-                {i18nT('apps.workflows.kas.load_more', { count: remaining })}
-              </button>
-            ) : null}
-          </>
-        )}
-      </div>
+      {groupRunsByStatus(runs)
+        .filter(section => section.runs.length > 0)
+        .map(({ key, runs: list }) => {
+          const label = sectionLabel(key)
+          const completed = key === 'completed'
+          const shown = completed && !showAll ? list.slice(0, COMPLETED_PREVIEW_RUNS) : list
+          const more = completed ? list.length - COMPLETED_PREVIEW_RUNS : 0
+          return (
+            <div key={key} data-testid="kas-run-section" data-section={key}>
+              <SectionHeading label={label} count={list.length} headingRef={completed ? completedHeading : undefined} />
+              <ul className="m-0 p-0 list-none flex flex-col" aria-label={label}>
+                {shown.map(renderRow)}
+              </ul>
+              {more > 0 ? (
+                <ShowMoreRow
+                  expanded={showAll}
+                  count={more}
+                  onToggle={() => {
+                    // Folding back lands the reader on the section, not far below it.
+                    if (showAll) completedHeading.current?.scrollIntoView?.({ block: 'nearest' })
+                    setShowAll(v => !v)
+                  }}
+                />
+              ) : null}
+            </div>
+          )
+        })}
     </section>
   )
 }
 
-function SectionHeading({ label, count }: { label: string; count: number }) {
+/**
+ * The Completed section's "Show more <count>" button, or, once open, its "Show
+ * less", pinned at the bottom of the panel's scroll while the list scrolls
+ * above it, so folding back never needs a scroll through the whole history.
+ */
+function ShowMoreRow({ expanded, count, onToggle }: { expanded: boolean; count: number; onToggle: () => void }) {
   return (
-    <p className="m-0 px-1.5 py-1 text-[10.5px] font-semibold uppercase tracking-wide text-muted" data-testid="kas-section-heading">
+    <div className={expanded ? 'sticky -bottom-2 z-[1] bg-bg pt-2 pb-2' : 'pt-1'} data-testid="kas-show-more-row" data-pinned={expanded ? 'true' : undefined}>
+      <button
+        type="button"
+        className="w-full flex items-center justify-center gap-1.5 rounded-md border border-border bg-bg text-[12px] text-muted py-1 cursor-pointer hover:text-text hover:border-accent focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+        aria-expanded={expanded}
+        onClick={onToggle}
+        data-testid="kas-show-more"
+      >
+        <ChevronDown size={12} className={`shrink-0 transition-transform ${expanded ? 'rotate-180' : ''}`} aria-hidden="true" />
+        <span>{i18nT(expanded ? 'apps.workflows.kas.show_less' : 'apps.workflows.kas.show_more')}</span>
+        {expanded ? null : (
+          <span className="rounded-full bg-bg-hover px-1.5 text-[11px] tabular-nums" data-testid="kas-show-more-count">
+            {fmtNumber(count)}
+          </span>
+        )}
+      </button>
+    </div>
+  )
+}
+
+function SectionHeading({ label, count, headingRef }: { label: string; count: number; headingRef?: Ref<HTMLParagraphElement> }) {
+  return (
+    <p ref={headingRef} className="m-0 px-1.5 py-1 text-[10.5px] font-semibold uppercase tracking-wide text-muted" data-testid="kas-section-heading">
       {label} ({count})
     </p>
   )

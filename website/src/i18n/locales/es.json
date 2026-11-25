@@ -5814,8 +5814,6 @@
         "event_note_error_prefix": "Error: {{note}}",
         "section_in_progress": "En curso",
         "section_completed": "Completado",
-        "nothing_running": "No hay nada en ejecución.",
-        "nothing_finished": "Todavía no ha terminado nada.",
         "stop_body_warn": "La ejecución termina ahora y no se puede reanudar. Un paso que está a mitad de turno se interrumpe y puede dejar cambios parciales. Los pasos ya terminados conservan sus resultados.",
         "tool_validate": "Flujo de trabajo validado",
         "tool_inspect": "Flujo de trabajo revisado",
@@ -5848,9 +5846,6 @@
         "delete_recipe_title": "¿Eliminar este flujo de trabajo?",
         "delete_recipe_body": "Esto elimina el archivo de flujo de trabajo {{name}}. Las ejecuciones ya iniciadas a partir de él no se ven afectadas.",
         "delete_recipe_confirm": "Eliminar flujo de trabajo",
-        "load_more_one": "Cargar {{count}} más",
-        "load_more_many": "Cargar {{count}} más",
-        "load_more_other": "Cargar {{count}} más",
         "watch_marker": "Vigila la actividad",
         "included_workflow_steps": "flujo incluido · {{n}} pasos",
         "iteration_prev": "Ejecución anterior de este paso",
@@ -5872,7 +5867,10 @@
         "tree_branch": "rama",
         "tree_watch": "vigilancia",
         "step_waiting": "En espera",
-        "resize_tree": "Cambiar el tamaño de los pasos y del chat del paso"
+        "resize_tree": "Cambiar el tamaño de los pasos y del chat del paso",
+        "section_needs_you": "Necesita tu atención",
+        "section_paused": "En pausa",
+        "section_waiting": "En espera"
       }
     },
     "commandBar": {

@@ -5578,8 +5578,6 @@
         "event_note_error_prefix": "오류: {{note}}",
         "section_in_progress": "진행 중",
         "section_completed": "완료됨",
-        "nothing_running": "실행 중인 것이 없습니다.",
-        "nothing_finished": "아직 완료된 것이 없습니다.",
         "stop_body_warn": "실행이 지금 끝나며 재개할 수 없습니다. 턴 도중인 단계는 중단되어 변경 사항이 일부만 남을 수 있습니다. 이미 끝난 단계의 결과는 유지됩니다.",
         "tool_validate": "워크플로 검증함",
         "tool_inspect": "워크플로 확인함",
@@ -5612,7 +5610,6 @@
         "delete_recipe_title": "이 워크플로를 삭제하시겠습니까?",
         "delete_recipe_body": "워크플로 파일 {{name}}을(를) 제거합니다. 이미 여기서 시작한 실행에는 영향을 주지 않습니다.",
         "delete_recipe_confirm": "워크플로 삭제",
-        "load_more_other": "{{count}}개 더 불러오기",
         "watch_marker": "활동 감시",
         "included_workflow_steps": "포함된 워크플로 · {{n}}단계",
         "iteration_prev": "이 단계의 이전 실행",
@@ -5634,7 +5631,10 @@
         "tree_branch": "분기",
         "tree_watch": "감시",
         "step_waiting": "대기 중",
-        "resize_tree": "단계와 단계 채팅 크기 조정"
+        "resize_tree": "단계와 단계 채팅 크기 조정",
+        "section_needs_you": "확인 필요",
+        "section_paused": "일시 중지됨",
+        "section_waiting": "대기 중"
       }
     },
     "awsControl": {

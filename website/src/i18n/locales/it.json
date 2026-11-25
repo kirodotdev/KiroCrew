@@ -5814,8 +5814,6 @@
         "event_note_error_prefix": "Errore: {{note}}",
         "section_in_progress": "In corso",
         "section_completed": "Completato",
-        "nothing_running": "Niente in corso.",
-        "nothing_finished": "Ancora niente di completato.",
         "stop_body_warn": "L'esecuzione termina subito e non può essere ripresa. Un passaggio a metà turno viene interrotto e può lasciare modifiche parziali. I passaggi già completati conservano i loro risultati.",
         "tool_validate": "Workflow convalidato",
         "tool_inspect": "Workflow controllato",
@@ -5848,9 +5846,6 @@
         "delete_recipe_title": "Eliminare questo workflow?",
         "delete_recipe_body": "Questo rimuove il file del workflow {{name}}. Le esecuzioni già avviate da esso non sono interessate.",
         "delete_recipe_confirm": "Elimina workflow",
-        "load_more_one": "Carica altro {{count}}",
-        "load_more_many": "Carica altri {{count}}",
-        "load_more_other": "Carica altri {{count}}",
         "watch_marker": "Controlla l'attività",
         "included_workflow_steps": "flusso incluso · {{n}} passaggi",
         "iteration_prev": "Esecuzione precedente di questo passaggio",
@@ -5872,7 +5867,10 @@
         "tree_branch": "ramo",
         "tree_watch": "controllo",
         "step_waiting": "In attesa",
-        "resize_tree": "Ridimensiona i passaggi e la chat del passaggio"
+        "resize_tree": "Ridimensiona i passaggi e la chat del passaggio",
+        "section_needs_you": "Richiede attenzione",
+        "section_paused": "In pausa",
+        "section_waiting": "In attesa"
       }
     },
     "commandBar": {

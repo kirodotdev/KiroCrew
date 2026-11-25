@@ -5738,8 +5738,6 @@
         "event_note_error_prefix": "Fehler: {{note}}",
         "section_in_progress": "Läuft",
         "section_completed": "Abgeschlossen",
-        "nothing_running": "Nichts läuft.",
-        "nothing_finished": "Noch nichts abgeschlossen.",
         "stop_body_warn": "Der Lauf endet sofort und kann nicht fortgesetzt werden. Ein Schritt, der mitten in einer Runde ist, wird unterbrochen und kann unvollständige Änderungen hinterlassen. Bereits fertige Schritte behalten ihre Ergebnisse.",
         "tool_validate": "Workflow validiert",
         "tool_inspect": "Workflow geprüft",
@@ -5772,8 +5770,6 @@
         "delete_recipe_title": "Diesen Workflow löschen?",
         "delete_recipe_body": "Dies entfernt die Workflow-Datei {{name}}. Bereits daraus gestartete Läufe sind nicht betroffen.",
         "delete_recipe_confirm": "Workflow löschen",
-        "load_more_one": "{{count}} weiteren laden",
-        "load_more_other": "{{count}} weitere laden",
         "watch_marker": "Überwacht auf Aktivität",
         "included_workflow_steps": "eingebundener Workflow · {{n}} Schritte",
         "iteration_prev": "Vorheriger Durchlauf dieses Schritts",
@@ -5795,7 +5791,10 @@
         "tree_branch": "Zweig",
         "tree_watch": "Überwachung",
         "step_waiting": "Wartet",
-        "resize_tree": "Größe von Schritten und Chat des Schritts ändern"
+        "resize_tree": "Größe von Schritten und Chat des Schritts ändern",
+        "section_needs_you": "Aktion nötig",
+        "section_paused": "Pausiert",
+        "section_waiting": "Wartend"
       }
     },
     "awsControl": {

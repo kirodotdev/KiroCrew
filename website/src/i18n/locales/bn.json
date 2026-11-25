@@ -5655,8 +5655,6 @@
         "event_note_error_prefix": "ত্রুটি: {{note}}",
         "section_in_progress": "চলছে",
         "section_completed": "সম্পন্ন",
-        "nothing_running": "কিছু চলছে না।",
-        "nothing_finished": "এখনও কিছু শেষ হয়নি।",
         "stop_body_warn": "রানটি এখনই শেষ হবে এবং আর আবার চালু করা যাবে না। মাঝ-টার্নে থাকা কোনো ধাপ থেমে যায় এবং অসম্পূর্ণ পরিবর্তন রেখে যেতে পারে। যে ধাপগুলো শেষ হয়েছে, সেগুলোর ফল থেকে যায়।",
         "tool_validate": "ওয়ার্কফ্লো যাচাই হয়েছে",
         "tool_inspect": "ওয়ার্কফ্লো দেখা হয়েছে",
@@ -5689,8 +5687,6 @@
         "delete_recipe_title": "এই ওয়ার্কফ্লো মুছবে?",
         "delete_recipe_body": "এটি ওয়ার্কফ্লো ফাইল {{name}} সরিয়ে দেবে। এটি থেকে আগে চালু করা রানগুলোতে কোনো প্রভাব পড়বে না।",
         "delete_recipe_confirm": "ওয়ার্কফ্লো মুছো",
-        "load_more_one": "আরও {{count}}টি লোড করো",
-        "load_more_other": "আরও {{count}}টি লোড করো",
         "watch_marker": "কার্যকলাপের উপর নজর রাখে",
         "included_workflow_steps": "অন্তর্ভুক্ত ওয়ার্কফ্লো · {{n}}টি ধাপ",
         "iteration_prev": "এই ধাপের আগের রান",
@@ -5712,7 +5708,10 @@
         "tree_branch": "শাখা",
         "tree_watch": "নজরদারি",
         "step_waiting": "অপেক্ষায়",
-        "resize_tree": "ধাপ আর ধাপের চ্যাটের আকার বদলাও"
+        "resize_tree": "ধাপ আর ধাপের চ্যাটের আকার বদলাও",
+        "section_needs_you": "মনোযোগ দরকার",
+        "section_paused": "বিরতিতে",
+        "section_waiting": "অপেক্ষায়"
       }
     },
     "commandBar": {

@@ -5655,8 +5655,6 @@
         "event_note_error_prefix": "त्रुटि: {{note}}",
         "section_in_progress": "जारी है",
         "section_completed": "पूरा हुआ",
-        "nothing_running": "कुछ नहीं चल रहा।",
-        "nothing_finished": "अभी तक कुछ पूरा नहीं हुआ।",
         "stop_body_warn": "रन अभी खत्म हो जाएगा और फिर से शुरू नहीं हो सकेगा। बीच-टर्न में चल रहा कोई चरण रुक जाता है और अधूरे बदलाव छोड़ सकता है। जो चरण पूरे हो चुके हैं, उनके नतीजे बने रहते हैं।",
         "tool_validate": "वर्कफ़्लो सत्यापित",
         "tool_inspect": "वर्कफ़्लो जाँचा",
@@ -5689,8 +5687,6 @@
         "delete_recipe_title": "यह वर्कफ़्लो हटाओ?",
         "delete_recipe_body": "इससे वर्कफ़्लो फ़ाइल {{name}} हट जाएगी। इससे पहले शुरू किए गए रन पर कोई असर नहीं पड़ेगा।",
         "delete_recipe_confirm": "वर्कफ़्लो हटाओ",
-        "load_more_one": "{{count}} और लोड करो",
-        "load_more_other": "{{count}} और लोड करो",
         "watch_marker": "गतिविधि पर नज़र रखता है",
         "included_workflow_steps": "शामिल वर्कफ़्लो · {{n}} चरण",
         "iteration_prev": "इस चरण का पिछला रन",
@@ -5712,7 +5708,10 @@
         "tree_branch": "शाखा",
         "tree_watch": "निगरानी",
         "step_waiting": "प्रतीक्षा में",
-        "resize_tree": "चरणों और चरण की चैट का आकार बदलो"
+        "resize_tree": "चरणों और चरण की चैट का आकार बदलो",
+        "section_needs_you": "ध्यान चाहिए",
+        "section_paused": "रुका हुआ",
+        "section_waiting": "प्रतीक्षा में"
       }
     },
     "commandBar": {
