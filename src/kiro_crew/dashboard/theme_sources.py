@@ -188,6 +188,10 @@ def write_record(slug: str, record: dict[str, Any]) -> bool:
     safe = _safe_theme_slug(slug)
     fd = None if safe is None else _pin_sources_dir(create=True)
     if safe is None or fd is None:
+        # No descriptor, so no older record can be removed either. A persistent
+        # cause (a link or file at `.sources`, a refused chmod) also makes
+        # read_record answer None, so nothing acts on that record; only a
+        # transient failure (EMFILE) could leave it readable until the next install.
         logger.warning("theme %r installed, but its source could not be recorded", slug)
         return False
     try:

@@ -1432,7 +1432,7 @@ export function DisplayPanel({ basePath }: { basePath?: string } = {}) {
             <div className="flex flex-col gap-1.5 pt-2">
               <span className="text-[12px] text-muted font-medium uppercase tracking-[.04em]">{i18nT('pages.settings.displayPanel.custom_installed_themes')}</span>
               {allThemes.filter(t => t.custom).map(t => (
-                <CustomThemeRow key={t.value} theme={t}
+                <CustomThemeRow key={t.value} theme={t} catalogUpdatedAt={customThemesUpdatedAt}
                   onEdit={editor.openEditTheme} onDelete={editor.handleDelete} onRefreshed={loadCustomThemes} />
               ))}
             </div>
