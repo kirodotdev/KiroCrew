@@ -1,18 +1,10 @@
 /**
- * The three chat rows the gateway writes to drive a KAS workflow turn that sends
- * the model no prompt of its own (`kas_workflows/router.py`):
- *
- *   Start workflow `name` in `/path` (launch <token>)      — a dashboard launch
- *   Reconnect workflow runs (reconnect <token>)              — after a restart
- *   [Workflow `name` completed] Kiro Agent's reply follows (observe <token>)
- *
- * They are machinery, not something the person typed, so a launch and a
- * reconnect render as one quiet notice line instead of a user bubble with a
- * token in it. An observe row draws nothing: the router writes the run's end or
- * the step's note as its own row (`KasEventMarkerRow`) before every observe
- * turn, and that row is the line. The shapes are the router's own regexes, so
- * nothing a person types can pass for one unless it carries a 32-hex token too
- * (and even then it only changes how the row looks).
+ * The chat rows of a KAS workflow: the gateway's launch and reconnect turn
+ * rows (read by `kasTurnMarkers.ts`) as one quiet notice line instead of a user
+ * bubble with a token in it, and its run-end and step-note rows
+ * (`meta.kas_event`). An observe turn's own row draws nothing: the router writes
+ * the run's end or the step's note as its own row (`KasEventMarkerRow`) before
+ * every observe turn, and that row is the line.
  */
 import { useState } from 'react'
 import { ChevronDown, PanelRightOpen, Workflow, XCircle } from 'lucide-react'
@@ -26,29 +18,10 @@ import { useSlotId } from '../../../providers/SlotContext'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab } from '../../../store/chatSlice'
 import { noteFirstLine, noteStepStatus } from './kasModel'
+import type { KasTurnMarker } from './kasTurnMarkers'
 import { KasStepGlyph, stepStatusLabel } from './KasRunBits'
 import { setKasSelection } from './kasSelection'
 import { useKasStepStatus } from './useKasWorkflows'
-
-const LAUNCH_RE = /^Start workflow `([^`\n]*)` in `[^`\n]*` \(launch [0-9a-f]{32}\)\s*$/
-const RECONNECT_RE = /^Reconnect workflow runs \(reconnect [0-9a-f]{32}\)\s*$/
-const OBSERVE_RE = /^\[Workflow `([^`\n]*)` ([a-z]+)\] .* \(observe [0-9a-f]{32}\)\s*$/
-
-export type KasTurnMarker =
-  | { kind: 'launch'; name: string }
-  | { kind: 'reconnect' }
-  | { kind: 'observe'; name: string; status: string }
-
-export function parseKasTurnMarker(message: Pick<ChatMessage, 'role' | 'content'>): KasTurnMarker | null {
-  if (message.role !== 'user' || typeof message.content !== 'string') return null
-  const text = message.content
-  let m = OBSERVE_RE.exec(text)
-  if (m) return { kind: 'observe', name: m[1] || 'workflow', status: m[2] }
-  m = LAUNCH_RE.exec(text)
-  if (m) return { kind: 'launch', name: m[1] || 'workflow' }
-  if (RECONNECT_RE.test(text)) return { kind: 'reconnect' }
-  return null
-}
 
 /** A marker that draws a line: every kind but an observe turn's. */
 export type KasDrawnTurnMarker = Exclude<KasTurnMarker, { kind: 'observe' }>

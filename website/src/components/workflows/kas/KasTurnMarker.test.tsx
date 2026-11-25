@@ -5,7 +5,8 @@ import type { MessageRenderContext } from '../../../app-sdk/messageRenderers'
 import type { ChatMessage } from '../../../types'
 import { createTranscriptRenderers } from '../../../pages/chat/transcriptRenderers'
 import { renderWithProviders } from '../../../test/helpers'
-import { KasTurnMarkerRow, parseKasTurnMarker } from './KasTurnMarker'
+import { KasTurnMarkerRow } from './KasTurnMarker'
+import { parseKasTurnMarker } from './kasTurnMarkers'
 
 const TOKEN = 'a'.repeat(32)
 const user = (content: string) => ({ role: 'user' as const, content })

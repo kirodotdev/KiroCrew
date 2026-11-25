@@ -738,7 +738,9 @@ Stop only.
   the launch and reconnect rows and KAS's other workflow tools draw as short
   lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`), an observe turn's own
   row draws nothing (the run's end or the step's note the router writes before
-  every observe turn is that turn's one line), a run's end draws as one line
+  every observe turn is that turn's one line, and the pinned prompt above the
+  chat skips all three turn rows, which no person typed: `isPromptMessage`
+  reads them with `kasTurnMarkers.ts`), a run's end draws as one line
   that opens the run in the side panel, led by its end status as the steps tree
   draws it (a green check once it completed), a step's note to
   the chat draws as one line (its status as the steps tree draws it, a green
