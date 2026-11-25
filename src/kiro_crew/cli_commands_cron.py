@@ -803,6 +803,20 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
         # Before the service below, which creates cron-history/ on a fresh data home.
         print("Usage: kirocrew cron {list|add|update|remove|pause|resume|trigger|history|preview}")
         return
+    # Local for the facade reason ``trigger`` gives below.
+    from kiro_crew import sandbox_launch_mark
+
+    store_writing = ("adopt", "add", "update", "remove", "pause", "resume")
+    if action in store_writing and sandbox_launch_mark.launched_in_sandbox():
+        # The store is read-only to every sandboxed process (``sandbox_leaves``).
+        print(
+            f"Error: `kirocrew cron {action}` cannot run inside the agent sandbox, where "
+            "the cron store is read-only. Use the cron tools (cron_add, cron_update, "
+            "cron_remove, cron_pause, cron_resume), which go through the gateway, or run "
+            "this from your own terminal.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     svc = CronService(base_dir=config_dir())
 

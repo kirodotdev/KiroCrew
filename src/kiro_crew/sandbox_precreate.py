@@ -544,6 +544,13 @@ _CREW_PRECREATE_READONLY_FILE_LEAVES: tuple[str, ...] = (
     # for all sealed leaves at once is a read-only DIRECTORY bind, tracked separately.
     "config.json",
     "config.local.json",
+    # The cron job store, absent until the first job is saved: while absent a sandbox
+    # could create it holding a job. Criterion 1: ``CronService._load`` and
+    # ``_read_job_records`` read ``{}`` as a loadable store with no jobs, as they read an
+    # absent file. Criterion 2: a reader frozen at ``{}`` lists no jobs, fewer than are
+    # there. The gateway saves by rename, so this seal shares the ``config.json``
+    # residual above until that sandbox respawns.
+    "crons.json",
     # The cloud launcher's config, and the leaf where an ABSENT file is the more
     # dangerous case: with no file there is no seal, so an agent could CREATE the
     # whole ``fargate`` block -- its own image beside the owner's real secret ARNs --

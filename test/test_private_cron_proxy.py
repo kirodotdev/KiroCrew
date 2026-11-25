@@ -399,6 +399,44 @@ def test_no_gateway_with_cli_identity_dispatches_locally(env, monkeypatch):
     post.assert_called_once()
 
 
+def test_no_gateway_with_cli_identity_inside_the_sandbox_does_not_write_the_store(env, monkeypatch):
+    """The store is read-only to a sandboxed process, so there is no local path to take."""
+    monkeypatch.setenv("KIROCREW_SESSION_KEY", "cli_chat")
+    monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
+    post = mock.Mock(return_value={"error": "gateway not reachable", "refused": True})
+    monkeypatch.setattr(mcp_core, "_post", post)
+    result = mcp_cron._call_tool("cron_add", {"name": "local", "message": "go", "every": 120})
+    assert result == "Error: gateway not reachable", result
+    assert not (env.home / "crons.json").exists()
+    post.assert_called_once()
+
+
+@pytest.mark.asyncio
+async def test_an_in_sandbox_cron_add_reaches_the_store_through_the_gateway(env, monkeypatch):
+    """The in-sandbox server writes nothing itself; the gateway's handler does."""
+    monkeypatch.setenv("KIROCREW_SANDBOX_ACTIVE", "1")
+    loop = asyncio.get_running_loop()
+    async with TestClient(TestServer(app_for(env))) as client:
+
+        def post(path, body, *, session_key):
+            assert path == "/api/crons/tools"
+            status, payload = asyncio.run_coroutine_threadsafe(
+                invoke(client, env, body["name"], body["arguments"]), loop
+            ).result(timeout=default_timeout())
+            assert status == 200, payload
+            return payload
+
+        monkeypatch.setattr(mcp_core, "_post", post)
+        result = await asyncio.to_thread(
+            mcp_cron._call_tool, "cron_add", {"name": "via gateway", "message": "go", "every": 120}
+        )
+    assert result.startswith("Added job"), result
+    jobs = CronService(base_dir=env.home).list_jobs()
+    assert [(job.name, job.session_key) for job in jobs] == [
+        ("via gateway", env.identities["alice"].key)
+    ]
+
+
 def test_no_gateway_with_a_gateway_minted_key_does_not_fall_back(env, monkeypatch):
     """The non-pooled gateway topology: no injected caller, but the env key is a
     gateway session's (``dashboard:alice``). A refused dial there is the
