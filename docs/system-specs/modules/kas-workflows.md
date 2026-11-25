@@ -765,8 +765,9 @@ Stop only.
   and the duration at the right. A plain sequence dissolves into its steps; a
   loop and a parallel have no fold of their own; a parallel's branches leave its
   line on forks, a branch of several steps hangs them off its own thicker spine,
-  and an included workflow is one row that opens to its steps. Then the run and
-  step controls, drawn only from the row's
+  and an included workflow is one row that opens to its steps. A running watch,
+  and a group that only watches keep busy, draw a still hourglass in place of
+  the spinner (`nodeDisplayStatus`). Then the run and step controls, drawn only from the row's
   `actions` (`KasRunControls.tsx`, `KasParityControls.tsx`), the step's
   questions (`KasQuestionCard.tsx`) and approvals, and the selected step's chat
   (`KasStepChat.tsx`). The run's header and its steps table stay at the top of

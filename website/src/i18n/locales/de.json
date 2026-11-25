@@ -5793,7 +5793,8 @@
         "couldnt_copy_run_id": "Konnte nicht kopiert werden: die Lauf-ID {{id}}.",
         "tree_parallel": "parallel",
         "tree_branch": "Zweig",
-        "tree_watch": "Überwachung"
+        "tree_watch": "Überwachung",
+        "step_waiting": "Wartet"
       }
     },
     "awsControl": {

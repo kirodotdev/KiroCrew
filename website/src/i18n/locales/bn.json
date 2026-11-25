@@ -5710,7 +5710,8 @@
         "couldnt_copy_run_id": "কপি করা যায়নি: রান আইডি {{id}}",
         "tree_parallel": "সমান্তরাল",
         "tree_branch": "শাখা",
-        "tree_watch": "নজরদারি"
+        "tree_watch": "নজরদারি",
+        "step_waiting": "অপেক্ষায়"
       }
     },
     "commandBar": {

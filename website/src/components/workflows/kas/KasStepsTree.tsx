@@ -6,9 +6,10 @@
  * grey after it, a watch, a loop's passes, a parallel, a branch, an included
  * workflow) in a column of its own, and the row's duration at the right. A
  * loop or a parallel has no fold of its own; an included workflow is one row
- * that opens to its steps. The selected step carries an accent bar and a
- * looped step an iteration pager `‹ n/m ›` that switches which instance the
- * chat below shows.
+ * that opens to its steps. A watch that runs, and a group that only watches
+ * keep busy, draw a still hourglass (`nodeDisplayStatus`). The selected step
+ * carries an accent bar and a looped step an iteration pager `‹ n/m ›` that
+ * switches which instance the chat below shows.
  *
  * Given the live run (`row`) a failed step's row offers Retry when KAS allows
  * it, and rows say which step waits for a reply. No row offers Stop: the run's
@@ -24,6 +25,7 @@ import {
   includeMemberLabel,
   includeStepCount,
   loopIterationCount,
+  nodeDisplayStatus,
   nodeWaitLabel,
   retryWaitLine,
   stepAwaitsReply,
@@ -311,7 +313,7 @@ function TreeRow({
   const label = includeMemberLabel(node.label, includeId)
 
   if (kind !== 'step' && kind !== 'watch') {
-    const status = node.status
+    const status = nodeDisplayStatus(node)
     const cells = (
       <>
         <StatusCell status={status} spoken={stepStatusLabel(status)} />
@@ -381,7 +383,7 @@ function TreeRow({
             : null
   const cells = (
     <>
-      <StatusCell status={shown.status} spoken={waiting ? i18nT('apps.workflows.kas.waiting_reply') : stepStatusLabel(shown.status)} selected={selected} />
+      <StatusCell status={nodeDisplayStatus(shown)} spoken={waiting ? i18nT('apps.workflows.kas.waiting_reply') : stepStatusLabel(nodeDisplayStatus(shown))} selected={selected} />
       <NameCell lanes={lanes}>
         <span className={`truncate min-w-0 ${shown.status === 'aborted' || shown.status === 'skipped' ? 'text-muted' : ''}`}>{label}</span>
       </NameCell>

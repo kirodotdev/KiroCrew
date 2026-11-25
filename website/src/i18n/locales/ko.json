@@ -5632,7 +5632,8 @@
         "couldnt_copy_run_id": "복사하지 못했습니다: 실행 ID {{id}}",
         "tree_parallel": "병렬",
         "tree_branch": "분기",
-        "tree_watch": "감시"
+        "tree_watch": "감시",
+        "step_waiting": "대기 중"
       }
     },
     "awsControl": {

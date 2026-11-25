@@ -5632,7 +5632,8 @@
         "couldnt_copy_run_id": "コピーできませんでした：実行 ID {{id}}",
         "tree_parallel": "並列",
         "tree_branch": "分岐",
-        "tree_watch": "監視"
+        "tree_watch": "監視",
+        "step_waiting": "待機中"
       }
     },
     "awsControl": {

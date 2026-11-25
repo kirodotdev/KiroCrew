@@ -5870,7 +5870,8 @@
         "couldnt_copy_run_id": "No se pudo copiar el ID de ejecución {{id}}.",
         "tree_parallel": "en paralelo",
         "tree_branch": "rama",
-        "tree_watch": "vigilancia"
+        "tree_watch": "vigilancia",
+        "step_waiting": "En espera"
       }
     },
     "commandBar": {

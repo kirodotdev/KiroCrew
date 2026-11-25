@@ -1384,7 +1384,8 @@
         "couldnt_copy_run_id": "Couldn’t copy the run ID {{id}}.",
         "tree_parallel": "parallel",
         "tree_branch": "branch",
-        "tree_watch": "watch"
+        "tree_watch": "watch",
+        "step_waiting": "Waiting"
       }
     },
     "crewCompanion": {

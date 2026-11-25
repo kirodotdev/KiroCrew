@@ -5954,7 +5954,8 @@
         "couldnt_copy_run_id": "Impossible de copier l’ID d’exécution {{id}}.",
         "tree_parallel": "en parallèle",
         "tree_branch": "branche",
-        "tree_watch": "surveillance"
+        "tree_watch": "surveillance",
+        "step_waiting": "En attente"
       }
     },
     "awsControl": {

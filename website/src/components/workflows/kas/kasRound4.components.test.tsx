@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { fireEvent, screen } from '@testing-library/react'
+import { fireEvent, screen, within } from '@testing-library/react'
 
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
@@ -160,6 +160,28 @@ describe('gaps 1/11/23 — step tree', () => {
     const marker = screen.getByTestId('kas-watch-marker')
     expect(marker).toHaveTextContent(/^watch$/)
     expect(marker).toHaveAttribute('title', 'Watches for activity')
+  })
+
+  it('draws a running watch, and a parallel only that watch keeps busy, as a still hourglass', () => {
+    // Given: a parallel whose one running node is a watch, beside a finished step
+    const fan = kasRow({
+      nodes: [
+        {
+          ...node({ id: 'checks', type: 'parallel', status: 'running' }),
+          children: [node({ id: 'ci', label: 'Watch CI', type: 'watch', status: 'running' }), node({ id: 'lint', status: 'completed' })],
+        },
+      ],
+    })
+    // When: the tree draws it
+    renderWithProviders(<KasStepsTree nodes={fan.nodes} selectedPath={null} onSelect={() => {}} row={fan} />)
+    // Then: the watch and its parallel draw the hourglass, which does not spin, and the step its check
+    const glyphOf = (el: Element) => el.querySelector('[data-glyph]')
+    const watch = screen.getByText('Watch CI').closest('[data-testid="kas-tree-step"]') as HTMLElement
+    expect(glyphOf(watch)).toHaveAttribute('data-glyph', 'waiting')
+    expect(glyphOf(watch)?.getAttribute('class')).not.toMatch(/animate-spin/)
+    expect(within(watch).getByText('Waiting')).toBeInTheDocument()
+    expect(glyphOf(screen.getByTestId('kas-step-group'))).toHaveAttribute('data-glyph', 'waiting')
+    expect(glyphOf(screen.getByText('lint').closest('[data-testid="kas-tree-step"]') as HTMLElement)).toHaveAttribute('data-glyph', 'completed')
   })
 
   it('names a parallel and a longer branch beside their names', () => {

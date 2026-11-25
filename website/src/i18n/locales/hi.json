@@ -5710,7 +5710,8 @@
         "couldnt_copy_run_id": "कॉपी नहीं हो सकी: रन आईडी {{id}}",
         "tree_parallel": "समानांतर",
         "tree_branch": "शाखा",
-        "tree_watch": "निगरानी"
+        "tree_watch": "निगरानी",
+        "step_waiting": "प्रतीक्षा में"
       }
     },
     "commandBar": {

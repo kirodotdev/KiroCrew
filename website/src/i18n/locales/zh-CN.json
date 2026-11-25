@@ -5550,7 +5550,8 @@
         "couldnt_copy_run_id": "无法复制运行 ID {{id}}。",
         "tree_parallel": "并行",
         "tree_branch": "分支",
-        "tree_watch": "监视"
+        "tree_watch": "监视",
+        "step_waiting": "等待中"
       }
     },
     "commandBar": {
