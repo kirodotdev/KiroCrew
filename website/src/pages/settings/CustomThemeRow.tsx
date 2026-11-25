@@ -20,6 +20,7 @@ export function CustomThemeRow({
   onEdit,
   onDelete,
   onRefreshed,
+  catalogUpdatedAt,
 }: {
   theme: ThemeEntry
   onEdit: (slug: string) => void
@@ -27,6 +28,8 @@ export function CustomThemeRow({
   /** Refetch the theme catalog after a refresh replaced the pack on disk;
    *  `false` when the refetch failed (the list is then out of date). */
   onRefreshed: () => Promise<boolean>
+  /** When the theme catalog last loaded successfully (`customThemesUpdatedAt`). */
+  catalogUpdatedAt: number
 }) {
   const { t } = useTranslation()
   const slug = theme.value.replace('custom-', '')
@@ -36,18 +39,21 @@ export function CustomThemeRow({
   // list reflects the replaced pack, and a failed refetch is reported here at
   // once (as the install path does) instead of waiting for the catalog query
   // to settle in error.
+  // The press carries the catalog's landing time; a stale-list notice holds only
+  // until the catalog lands again (a Retry, a background refetch), after which
+  // the picker's own notice is the one that reports the list.
   const refresh = useMutation({
-    mutationFn: async () => {
+    mutationFn: async (catalogAtPress: number) => {
       const res = await api.refreshTheme(slug)
       const listed = await onRefreshed()
-      return { res, listed }
+      return { res, listed, catalogAtPress }
     },
   })
   const busy = refresh.isPending
   const canRefresh = theme.installed === true && theme.refreshable === true
 
   const result = refresh.isSuccess ? refresh.data.res.refresh : undefined
-  const listStale = refresh.isSuccess && !refresh.data.listed
+  const listStale = refresh.isSuccess && !refresh.data.listed && refresh.data.catalogAtPress === catalogUpdatedAt
   let status: string | null = null
   if (result && !result.changed) status = t('pages.settings.displayPanel.refresh_theme_up_to_date')
   else if (result?.commit) status = t('pages.settings.displayPanel.refresh_theme_updated_to', { commit: result.commit.slice(0, SHORT_SHA) })
@@ -63,7 +69,7 @@ export function CustomThemeRow({
           {canRefresh && (
             <Btn
               busy={busy}
-              onClick={() => refresh.mutate()}
+              onClick={() => refresh.mutate(catalogUpdatedAt)}
               title={theme.sourceLabel ? t('pages.settings.displayPanel.refresh_theme_source', { source: theme.sourceLabel }) : undefined}
               className="px-0 py-0 border-none text-muted hover:text-text hover:bg-transparent"
             >

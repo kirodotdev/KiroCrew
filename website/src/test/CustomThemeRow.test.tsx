@@ -27,8 +27,10 @@ function result(refresh: Partial<ThemeRefreshResult['refresh']>): ThemeRefreshRe
 
 function renderRow(theme: ThemeEntry = INSTALLED, listed = true) {
   const handlers = { onEdit: vi.fn(), onDelete: vi.fn(), onRefreshed: vi.fn(async () => listed) }
-  renderWithProviders(<CustomThemeRow theme={theme} {...handlers} />)
-  return handlers
+  const { rerender } = renderWithProviders(<CustomThemeRow theme={theme} catalogUpdatedAt={1} {...handlers} />)
+  /** The catalog lands again (a Retry or a background refetch succeeded). */
+  const catalogLands = (at: number) => rerender(<CustomThemeRow theme={theme} catalogUpdatedAt={at} {...handlers} />)
+  return { ...handlers, catalogLands }
 }
 
 /** A promise the test settles by hand, so the busy state is observed deterministically. */
@@ -94,11 +96,17 @@ describe('CustomThemeRow', () => {
   it('says so when the pack was updated but the theme list could not be refetched', async () => {
     const user = userEvent.setup()
     vi.spyOn(api, 'refreshTheme').mockResolvedValue(result({ commit: 'c'.repeat(40) }))
-    const { onRefreshed } = renderRow(INSTALLED, false)
+    const { onRefreshed, catalogLands } = renderRow(INSTALLED, false)
     await user.click(screen.getByRole('button', { name: 'Refresh' }))
     expect(await screen.findByText('Could not refresh the theme list. It is out of date.')).toBeInTheDocument()
     expect(screen.getByText('Updated to ccccccc')).toBeInTheDocument()
     expect(onRefreshed).toHaveBeenCalledTimes(1)
+
+    // Once the catalog loads again, the picker's notice is the only one: the
+    // row drops its copy and keeps saying what the refresh did.
+    catalogLands(2)
+    expect(screen.queryByText('Could not refresh the theme list. It is out of date.')).not.toBeInTheDocument()
+    expect(screen.getByText('Updated to ccccccc')).toBeInTheDocument()
   })
 
   it('shows no stale-list notice when the refetch succeeded', async () => {
