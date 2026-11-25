@@ -746,7 +746,10 @@ Stop only.
   line cut to fit, Needs you while a waiting note's step is still parked, and a
   chevron) that a click unfolds to show the whole note under it, with a button
   after it that opens the step in the side panel's run view (an error note keeps
-  its red line), and an edit of an earlier
+  its red line), a run's id in the chat's text in backticks draws as a chip
+  that shows the run's name and opens the run in the side panel
+  (`KasRunLinks.tsx`, the chat's own runs only; Ctrl/Cmd+click copies the id),
+  and an edit of an earlier
   message is disabled while a run started at or after it is live (the rewind
   guard).
 - The chat side panel's Workflows tab, which is on the strip of a chat that has

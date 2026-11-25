@@ -5713,7 +5713,8 @@
         "composer_running_hint": "जब यह चरण तुम्हारा इनपुट मांगे, तब तुम उत्तर दे सकते हो।",
         "composer_idle_hint": "यह चरण उत्तर की प्रतीक्षा नहीं कर रहा है।",
         "reply_open": "उत्तर दो",
-        "open_step_in_panel": "{{step}} को वर्कफ़्लो पैनल में खोलो"
+        "open_step_in_panel": "{{step}} को वर्कफ़्लो पैनल में खोलो",
+        "couldnt_copy_run_id": "कॉपी नहीं हो सकी: रन आईडी {{id}}"
       }
     },
     "commandBar": {

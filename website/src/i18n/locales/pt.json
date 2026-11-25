@@ -5876,7 +5876,8 @@
         "composer_running_hint": "Você poderá responder quando esta etapa solicitar sua entrada.",
         "composer_idle_hint": "Esta etapa não está aguardando uma resposta.",
         "reply_open": "Responder",
-        "open_step_in_panel": "Abrir {{step}} no painel de fluxos de trabalho"
+        "open_step_in_panel": "Abrir {{step}} no painel de fluxos de trabalho",
+        "couldnt_copy_run_id": "Não foi possível copiar o ID de execução {{id}}."
       }
     },
     "commandBar": {

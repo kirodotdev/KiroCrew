@@ -60,6 +60,7 @@ import ChatPaneChrome from './chat/page/ChatPaneChrome'
 import ChatEmptyState from './chat/page/ChatEmptyState'
 import ChatTitleOverlay from './chat/page/ChatTitleOverlay'
 import ChatTranscriptView from './chat/page/ChatTranscriptView'
+import { KasRunLinkScope } from '../components/workflows/kas/KasRunLinks'
 import ComposerDockView from './chat/page/ComposerDockView'
 import { useComposerTypingLock } from './chat/shared-crew/useComposerTypingLock'
 import { SessionPresence, usePresentOthers } from './chat/shared-crew/PresenceChips'
@@ -1245,6 +1246,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               onPromote={promote} promoting={promoting}
             />
             <ChatDropOverlay active={dragOver} />
+            {/* A run id in the chat's text opens that run (`RunChip`). */}
+            <KasRunLinkScope slotKey={activeSlot}>
             <ChatTranscriptView
               embedded={embedded} popout={popout} activeSlot={activeSlot} appToolCallIds={appToolCallIds} titleInTopbar={titleInTopbar} workerBreadcrumb={workerBreadcrumb} activityOpen={activityOpen}
               completedTurnCount={completedTurnCount} cursorIsForActiveSlot={cursorIsForActiveSlot} kiroCrewVersion={kiroCrewVersion} loadingOlder={loadingOlder} olderFailed={olderFailed}
@@ -1259,6 +1262,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               spinnerNearTop={spinnerNearTop} virt={virt} visibleDisplayItems={visibleDisplayItems} chatNav={chatNav} navigateToTurn={navigateToTurn} turnStepAnnouncement={turnStepAnnouncement}
               renderFarmItem={renderFarmItem} renderMessage={renderMessage} renderTurnItem={renderTurnItem}
             />
+            </KasRunLinkScope>
             <ConductorModeEffect />
             <ComposerDockView
               embedded={embedded} forkUnavailable={forkUnavailable} mode={mode} activeSlot={activeSlot} connected={connected} dispatch={dispatch} navigate={navigate} provider={provider}

@@ -5960,7 +5960,8 @@
         "composer_running_hint": "Tu pourras répondre lorsque cette étape demandera ta saisie.",
         "composer_idle_hint": "Cette étape n'attend pas de réponse.",
         "reply_open": "Répondre",
-        "open_step_in_panel": "Ouvrir {{step}} dans le panneau Workflows"
+        "open_step_in_panel": "Ouvrir {{step}} dans le panneau Workflows",
+        "couldnt_copy_run_id": "Impossible de copier l’ID d’exécution {{id}}."
       }
     },
     "awsControl": {

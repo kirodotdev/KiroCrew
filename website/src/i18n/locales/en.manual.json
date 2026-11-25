@@ -1387,7 +1387,8 @@
         "composer_running_hint": "You can reply once this step asks for your input.",
         "composer_idle_hint": "This step isn't waiting for a reply.",
         "reply_open": "Reply",
-        "open_step_in_panel": "Open {{step}} in the Workflows panel"
+        "open_step_in_panel": "Open {{step}} in the Workflows panel",
+        "couldnt_copy_run_id": "Couldn’t copy the run ID {{id}}."
       }
     },
     "crewCompanion": {

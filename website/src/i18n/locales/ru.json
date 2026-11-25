@@ -6039,7 +6039,8 @@
         "composer_running_hint": "Ты сможешь ответить, когда этот шаг запросит твой ввод.",
         "composer_idle_hint": "Этот шаг не ждёт ответа.",
         "reply_open": "Ответить",
-        "open_step_in_panel": "Открыть {{step}} на панели рабочих процессов"
+        "open_step_in_panel": "Открыть {{step}} на панели рабочих процессов",
+        "couldnt_copy_run_id": "Не удалось скопировать ID запуска {{id}}."
       }
     },
     "commandBar": {

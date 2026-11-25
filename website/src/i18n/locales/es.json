@@ -5876,7 +5876,8 @@
         "composer_running_hint": "Podrás responder cuando este paso solicite tu información.",
         "composer_idle_hint": "Este paso no está esperando una respuesta.",
         "reply_open": "Responder",
-        "open_step_in_panel": "Abrir {{step}} en el panel de flujos de trabajo"
+        "open_step_in_panel": "Abrir {{step}} en el panel de flujos de trabajo",
+        "couldnt_copy_run_id": "No se pudo copiar el ID de ejecución {{id}}."
       }
     },
     "commandBar": {
