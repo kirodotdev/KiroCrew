@@ -24,23 +24,30 @@ export function CustomThemeRow({
   theme: ThemeEntry
   onEdit: (slug: string) => void
   onDelete: (slug: string) => void
-  /** Refetch the theme catalog after a refresh replaced the pack on disk. */
-  onRefreshed: () => Promise<unknown>
+  /** Refetch the theme catalog after a refresh replaced the pack on disk;
+   *  `false` when the refetch failed (the list is then out of date). */
+  onRefreshed: () => Promise<boolean>
 }) {
   const { t } = useTranslation()
   const slug = theme.value.replace('custom-', '')
   // The selection is left alone: a refreshed pack keeps its slug, so the
   // refetched catalog re-applies it if it is the one in use.
+  // The catalog refetch is part of the press, so the row stays busy until the
+  // list reflects the replaced pack, and a failed refetch is reported here at
+  // once (as the install path does) instead of waiting for the catalog query
+  // to settle in error.
   const refresh = useMutation({
-    mutationFn: () => api.refreshTheme(slug),
-    onSuccess: async () => {
-      await onRefreshed()
+    mutationFn: async () => {
+      const res = await api.refreshTheme(slug)
+      const listed = await onRefreshed()
+      return { res, listed }
     },
   })
   const busy = refresh.isPending
   const canRefresh = theme.installed === true && theme.refreshable === true
 
-  const result = refresh.isSuccess ? refresh.data?.refresh : undefined
+  const result = refresh.isSuccess ? refresh.data.res.refresh : undefined
+  const listStale = refresh.isSuccess && !refresh.data.listed
   let status: string | null = null
   if (result && !result.changed) status = t('pages.settings.displayPanel.refresh_theme_up_to_date')
   else if (result?.commit) status = t('pages.settings.displayPanel.refresh_theme_updated_to', { commit: result.commit.slice(0, SHORT_SHA) })
@@ -77,7 +84,11 @@ export function CustomThemeRow({
         <span className="text-[12px] text-muted" role="status" aria-live="polite">{status}</span>
       )}
       {/* No hand-off: the install form below may hold a typed URL or path, and
-          opening the chat would discard it. Pressing Refresh again is the retry. */}
+          opening the chat would discard it. Pressing Refresh again is the retry;
+          the theme list's own notice above carries a Retry for a stale list. */}
+      {listStale && (
+        <ErrorNotice variant="inline" message={t('pages.settings.displayPanel.installed_themes_refresh_failed')} />
+      )}
       {refresh.isError && (
         <ErrorNotice
           variant="inline"

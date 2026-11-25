@@ -219,17 +219,70 @@ class TestSourceRecord:
         assert body["source_recorded"] is False
         assert (themes_dir / "lcars" / "theme.json").is_file()
 
-    def test_a_link_in_place_of_the_records_directory_is_not_written_through(
+    @pytest.mark.asyncio
+    async def test_a_failed_write_drops_the_previous_sources_record(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Install from folder A (recorded), then from folder B with the record
+        # write failing: the record naming A must not survive, or Refresh would
+        # fetch A over B and call it up to date.
+        await _install({"type": "local", "path": str(_pack(tmp_path / "a", accent="#aaaaaa"))})
+        assert _record_file(themes_dir).is_file()
+
+        def _fail(*a: object, **k: object) -> None:
+            raise OSError(28, "No space left on device")
+
+        monkeypatch.setattr(theme_sources, "atomic_write_at", _fail)
+        monkeypatch.setattr(theme_sources, "atomic_write", _fail)
+        body = await _install(
+            {"type": "local", "path": str(_pack(tmp_path / "b", accent="#bbbbbb"))}
+        )
+        assert body["source_recorded"] is False
+        assert _accent(themes_dir) == "#bbbbbb"
+        assert not _record_file(themes_dir).exists()
+
+        status, listing = await _call("GET", "/api/themes")
+        assert status == 200
+        row = _installed_row(listing["themes"])
+        assert row["refreshable"] is False and row["install_source"] is None
+        status, out = await _refresh()
+        assert status == 409 and out["code"] == "theme_source_not_recorded"
+        assert _accent(themes_dir) == "#bbbbbb"
+
+    def test_a_link_in_place_of_the_records_directory_is_never_followed(
         self, themes_dir: Path, tmp_path: Path
     ) -> None:
         elsewhere = tmp_path / "elsewhere"
         elsewhere.mkdir()
+        planted = {"schema": 1, "slug": "lcars", "type": "local", "path": str(tmp_path)}
+        (elsewhere / "lcars.json").write_text(json.dumps(planted), encoding="utf-8")
         try:
             os.symlink(elsewhere, themes_dir / ".sources", target_is_directory=True)
         except (OSError, NotImplementedError):
             pytest.skip("symlinks are not available here")
+        # Not written through, not read through, not removed through.
         assert theme_sources.write_record("lcars", {"schema": 1}) is False
-        assert list(elsewhere.iterdir()) == []
+        assert theme_sources.read_record("lcars") is None
+        theme_sources.remove_record("lcars")
+        assert sorted(p.name for p in elsewhere.iterdir()) == ["lcars.json"]
+        assert json.loads((elsewhere / "lcars.json").read_text("utf-8")) == planted
+
+    @pytest.mark.asyncio
+    async def test_delete_does_not_remove_through_a_linked_records_directory(
+        self, themes_dir: Path, allow_install: None, tmp_path: Path
+    ) -> None:
+        await _install({"type": "local", "path": str(_pack(tmp_path / "pack"))})
+        shutil.rmtree(themes_dir / ".sources")
+        elsewhere = tmp_path / "elsewhere"
+        elsewhere.mkdir()
+        (elsewhere / "lcars.json").write_text("{}", encoding="utf-8")
+        try:
+            os.symlink(elsewhere, themes_dir / ".sources", target_is_directory=True)
+        except (OSError, NotImplementedError):
+            pytest.skip("symlinks are not available here")
+        status, _ = await _call("DELETE", "/api/themes/lcars")
+        assert status == 200 and not (themes_dir / "lcars").exists()
+        assert (elsewhere / "lcars.json").is_file()
 
     @pytest.mark.parametrize(
         "content",
@@ -566,6 +619,8 @@ class TestRefreshRefusals:
         assert status == 400
         assert expected in body["error"]
         assert _accent(themes_dir) == "#111111"
+        # The refusal comes before the swap, so the (tampered) record is untouched.
+        assert _record(themes_dir) == rec
 
     def test_refresh_racing_a_delete_does_not_resurrect_the_pack(
         self, themes_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

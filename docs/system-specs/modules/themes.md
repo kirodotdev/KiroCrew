@@ -252,8 +252,7 @@ cannot reach the hardcoded shadow value.
    editor-created custom record.
 5. **Record** — under the same per-slug lock, right after the swap, the install
    writes where the pack came from to `~/.kiro/crew/themes/.sources/<slug>.json`
-   (`dashboard/theme_sources.py`; file `0600`, directory owner-only, never
-   written through a link): schema `1`, the `type` (`github`, `local` or `zip`),
+   (`dashboard/theme_sources.py`; file `0600`, directory owner-only): schema `1`, the `type` (`github`, `local` or `zip`),
    the `url` exactly as accepted or the resolved local `path`, the commit the
    clone checked out (`git rev-parse HEAD` through the same sandbox chokepoint;
    `null` when it cannot be read, which never fails the install), a SHA-256 of
@@ -261,8 +260,14 @@ cannot reach the hardcoded shadow value.
    locator: its unpacked folder is temporary. The record sits beside the pack,
    not in it, because the swap replaces `<slug>/` whole and an in-pack file
    would be served by the asset route; the list skips dot-prefixed entries and a
-   slug cannot start with `.`. A record that cannot be written leaves the
-   install in place and adds `"source_recorded": false` to the response.
+   slug cannot start with `.`. Records are read, written and removed only
+   through a descriptor for `.sources/` opened as a real directory (no link
+   followed; the leaf is reached relative to it on POSIX), so a link or file in
+   its place means "no record" and nothing is written or removed through it. A
+   record that cannot be written leaves the install in place, removes any older
+   record for the slug (it would name the previous source), and adds
+   `"source_recorded": false` to the response; the pack then reads as not
+   recorded until it is installed again.
    `DELETE` removes the record with the pack. A pack installed before records
    existed has none until it is installed again; nothing is migrated.
 

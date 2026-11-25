@@ -25,8 +25,8 @@ function result(refresh: Partial<ThemeRefreshResult['refresh']>): ThemeRefreshRe
   }
 }
 
-function renderRow(theme: ThemeEntry = INSTALLED) {
-  const handlers = { onEdit: vi.fn(), onDelete: vi.fn(), onRefreshed: vi.fn(async () => true) }
+function renderRow(theme: ThemeEntry = INSTALLED, listed = true) {
+  const handlers = { onEdit: vi.fn(), onDelete: vi.fn(), onRefreshed: vi.fn(async () => listed) }
   renderWithProviders(<CustomThemeRow theme={theme} {...handlers} />)
   return handlers
 }
@@ -89,6 +89,25 @@ describe('CustomThemeRow', () => {
     expect(await screen.findByText('Updated to 0123456')).toBeInTheDocument()
     expect(onRefreshed).toHaveBeenCalledTimes(1)
     expect(screen.getByRole('button', { name: 'Delete' })).not.toBeDisabled()
+  })
+
+  it('says so when the pack was updated but the theme list could not be refetched', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'refreshTheme').mockResolvedValue(result({ commit: 'c'.repeat(40) }))
+    const { onRefreshed } = renderRow(INSTALLED, false)
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByText('Could not refresh the theme list. It is out of date.')).toBeInTheDocument()
+    expect(screen.getByText('Updated to ccccccc')).toBeInTheDocument()
+    expect(onRefreshed).toHaveBeenCalledTimes(1)
+  })
+
+  it('shows no stale-list notice when the refetch succeeded', async () => {
+    const user = userEvent.setup()
+    vi.spyOn(api, 'refreshTheme').mockResolvedValue(result({ changed: false }))
+    renderRow()
+    await user.click(screen.getByRole('button', { name: 'Refresh' }))
+    expect(await screen.findByText('Already up to date')).toBeInTheDocument()
+    expect(screen.queryByText('Could not refresh the theme list. It is out of date.')).not.toBeInTheDocument()
   })
 
   it('says when the pack was already up to date', async () => {

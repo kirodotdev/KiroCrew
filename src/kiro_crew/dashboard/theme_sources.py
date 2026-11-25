@@ -38,10 +38,11 @@ import stat
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, atomic_write_at
+from kiro_crew.bounded_read import bounded_read_fd
 from kiro_crew.dashboard.theme_validate import _safe_theme_slug, _themes_dir
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
-from kiro_crew.platform_compat import IS_WINDOWS
+from kiro_crew.platform_compat import IS_POSIX, IS_WINDOWS, pin_directory
 from kiro_crew.user_json import loads_user_json
 
 logger = logging.getLogger(__name__)
@@ -58,11 +59,6 @@ _KNOWN_TYPES = REFRESHABLE_TYPES | {"zip"}
 def sources_dir() -> Path:
     """``themes/.sources/``, the owner-only directory of source records."""
     return _themes_dir() / SOURCES_DIR_NAME
-
-
-def _record_path(slug: str) -> Path | None:
-    safe = _safe_theme_slug(slug)
-    return None if safe is None else sources_dir() / f"{safe}.json"
 
 
 def snapshot_digest(root: Path) -> str:
@@ -116,43 +112,96 @@ def build_record(
     return record
 
 
-def _ensure_sources_dir() -> Path | None:
-    """Create ``.sources/`` owner-only; ``None`` when it is not a real directory.
+def _pin_sources_dir(*, create: bool) -> int | None:
+    """A descriptor for ``.sources/`` as a real directory, or ``None``.
 
-    A link in its place is refused rather than written through, so a record is
-    never written outside the themes directory.
+    Every read, write and removal of a record goes through this descriptor, so
+    a link (or a file) planted in place of ``.sources/`` is never followed: the
+    directory is opened with ``pin_directory`` (``O_DIRECTORY | O_NOFOLLOW`` on
+    POSIX, a non-reparse handle on Windows) and the leaf is then reached
+    relative to that descriptor on POSIX, or by path while the Windows handle
+    stops the directory being renamed. A missing directory is created owner-only
+    only when *create* is set; otherwise it means "no record".
     """
     d = sources_dir()
-    try:
-        d.mkdir(mode=0o700, exist_ok=True)
-        st = os.lstat(d)
-    except OSError:
-        return None
-    if not stat.S_ISDIR(st.st_mode):
-        return None
-    if not IS_WINDOWS and stat.S_IMODE(st.st_mode) != 0o700:
+    if create:
         try:
-            os.chmod(d, 0o700)
+            d.mkdir(mode=0o700, exist_ok=True)
         except OSError:
             return None
-    return d
+    try:
+        fd = pin_directory(d)
+    except OSError:  # missing, a link, or not a directory
+        return None
+    if not IS_WINDOWS:
+        try:
+            if stat.S_IMODE(os.fstat(fd).st_mode) != 0o700:
+                os.fchmod(fd, 0o700)
+        except OSError:
+            os.close(fd)
+            return None
+    return fd
+
+
+def _read_leaf_at(dir_fd: int, name: str) -> bytes | None:
+    """Read a regular, single-link file named *name* under *dir_fd*, or ``None``."""
+    flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+    try:
+        fd = os.open(name, flags, dir_fd=dir_fd)
+    except OSError:
+        return None
+    try:
+        st = os.fstat(fd)
+        if not stat.S_ISREG(st.st_mode) or st.st_nlink != 1 or st.st_size > _RECORD_MAX_BYTES:
+            return None
+        data = bounded_read_fd(fd, _RECORD_MAX_BYTES + 1)
+    except OSError:
+        return None
+    finally:
+        os.close(fd)
+    return data if len(data) <= _RECORD_MAX_BYTES else None
+
+
+def _remove_at(dir_fd: int, slug: str) -> None:
+    name = f"{slug}.json"
+    try:
+        if IS_POSIX:
+            os.unlink(name, dir_fd=dir_fd)
+        else:
+            (sources_dir() / name).unlink()
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning("could not remove the source record of theme %r: %s", slug, exc)
 
 
 def write_record(slug: str, record: dict[str, Any]) -> bool:
     """Write *slug*'s record, owner-only. ``False`` (and a warning) on failure.
 
     The caller holds the per-slug install lock, so the record and the pack it
-    describes change in one critical section.
+    describes change in one critical section. When the write fails, any older
+    record for *slug* is removed in the same section (best effort): it names
+    the PREVIOUS source, and leaving it would make Refresh fetch that source
+    over a pack installed from another one. The pack then reads as "not
+    recorded" until its next install.
     """
-    target = _record_path(slug)
-    if target is None or _ensure_sources_dir() is None:
+    safe = _safe_theme_slug(slug)
+    fd = None if safe is None else _pin_sources_dir(create=True)
+    if safe is None or fd is None:
         logger.warning("theme %r installed, but its source could not be recorded", slug)
         return False
     try:
-        atomic_write(target, json.dumps(record, indent=2) + "\n", mode=0o600)
+        text = json.dumps(record, indent=2) + "\n"
+        if IS_POSIX:
+            atomic_write_at(fd, f"{safe}.json", text, mode=0o600)
+        else:
+            atomic_write(sources_dir() / f"{safe}.json", text, mode=0o600)
     except OSError as exc:
         logger.warning("theme %r installed, but its source could not be recorded: %s", slug, exc)
+        _remove_at(fd, safe)
         return False
+    finally:
+        os.close(fd)
     return True
 
 
@@ -175,18 +224,28 @@ def _well_formed(data: object, slug: str) -> bool:
 def read_record(slug: str) -> dict[str, Any] | None:
     """*slug*'s record, or ``None`` when there is none or it is not well formed.
 
-    Total: a missing, oversized, linked, unparseable or wrongly shaped file all
-    read as "no record", which the caller answers as "not recorded".
+    Total: a missing, oversized, linked, unparseable or wrongly shaped file, and
+    a link or file in place of ``.sources/``, all read as "no record", which the
+    caller answers as "not recorded".
     """
-    target = _record_path(slug)
-    if target is None:
+    safe = _safe_theme_slug(slug)
+    fd = None if safe is None else _pin_sources_dir(create=False)
+    if safe is None or fd is None:
         return None
     try:
-        raw = safe_read_file_bytes_nolink(
-            str(target), within_root=str(sources_dir()), max_bytes=_RECORD_MAX_BYTES
-        )
-    except (FileTooLargeError, OSError, ValueError):
-        return None
+        if IS_POSIX:
+            raw = _read_leaf_at(fd, f"{safe}.json")
+        else:
+            try:
+                raw = safe_read_file_bytes_nolink(
+                    str(sources_dir() / f"{safe}.json"),
+                    within_root=str(sources_dir()),
+                    max_bytes=_RECORD_MAX_BYTES,
+                )
+            except (FileTooLargeError, OSError, ValueError):
+                raw = None
+    finally:
+        os.close(fd)
     if raw is None:
         return None
     try:
@@ -197,14 +256,18 @@ def read_record(slug: str) -> dict[str, Any] | None:
 
 
 def remove_record(slug: str) -> None:
-    """Drop *slug*'s record; best effort (a stale record only names a source)."""
-    target = _record_path(slug)
-    if target is None:
+    """Drop *slug*'s record; best effort (a stale record only names a source).
+
+    Nothing is removed through a link in place of ``.sources/``.
+    """
+    safe = _safe_theme_slug(slug)
+    fd = None if safe is None else _pin_sources_dir(create=False)
+    if safe is None or fd is None:
         return
     try:
-        target.unlink(missing_ok=True)
-    except OSError as exc:
-        logger.warning("could not remove the source record of theme %r: %s", slug, exc)
+        _remove_at(fd, safe)
+    finally:
+        os.close(fd)
 
 
 def public_source(record: dict[str, Any] | None) -> dict[str, Any] | None:

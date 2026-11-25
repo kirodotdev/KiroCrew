@@ -1014,8 +1014,9 @@ def _install_payload(theme: dict[str, Any]) -> dict[str, Any]:
     public = {k: v for k, v in theme.items() if not k.startswith("_")}
     payload: dict[str, Any] = {"ok": True, "slug": public["slug"], "theme": public}
     if theme.get("_source_recorded") is False:
-        # The pack is installed; only Refresh will not offer it until the next
-        # install writes the record.
+        # The pack is installed, but its source is not recorded: the failed
+        # write also removed any older record (it named the previous source),
+        # so Refresh is not offered until the next install writes one.
         payload["source_recorded"] = False
     return payload
 
