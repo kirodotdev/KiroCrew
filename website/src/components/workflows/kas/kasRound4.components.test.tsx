@@ -180,18 +180,21 @@ describe('gaps 1/11/23 — step tree', () => {
 
 // ── gap 14: the chat card embeds the step tree ──
 describe('gap 14 — step tree in the chat card', () => {
-  it('shows the tree expanded for a live run and collapsed for a finished one, with a toggle', () => {
-    const { unmount } = renderWithProviders(<KasRunCardCompact row={kasRow()} approvals={[]} />)
-    expect(screen.getByTestId('kas-inline-tree')).toBeInTheDocument()
-    expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
-    unmount()
+  it('folds the card to its header line, live or finished, and its line unfolds the tree', () => {
+    // Given: a live run's card and a finished run's card
     const done = kasRow({ status: 'completed', controls: kasControls({ display: 'completed', primary: null, canStop: false }) })
     expect(isTerminalRun(done)).toBe(true)
-    renderWithProviders(<KasRunCardCompact row={done} approvals={[]} />)
-    // Toggle present, tree collapsed by default on a finished run; a click opens it.
-    expect(screen.getByTestId('kas-inline-tree-toggle')).toBeInTheDocument()
-    expect(screen.queryByTestId('kas-steps-tree')).toBeNull()
-    fireEvent.click(screen.getByTestId('kas-inline-tree-toggle'))
-    expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
+    for (const row of [kasRow(), done]) {
+      const { unmount } = renderWithProviders(<KasRunCardCompact row={row} approvals={[]} />)
+      // When: the card draws, then the person clicks its header line
+      const toggle = screen.getByTestId('kas-inline-toggle')
+      // Then: the tree is folded away until the click, which unfolds it
+      expect(toggle).toHaveAttribute('aria-expanded', 'false')
+      expect(screen.queryByTestId('kas-steps-tree')).toBeNull()
+      fireEvent.click(toggle)
+      expect(toggle).toHaveAttribute('aria-expanded', 'true')
+      expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
+      unmount()
+    }
   })
 })

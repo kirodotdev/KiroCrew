@@ -727,7 +727,12 @@ Stop only.
   as the chat's other cards are drawn (`KasInlineRunCard.tsx`;
   the run id is read from Kiro Agent's "Workflow 'wf_…' started successfully." or
   an older engine's JSON answer, on a tool row with either lead titled "Run
-  Workflow", Kiro Agent's title for the tool, and served by no MCP server), several live
+  Workflow", Kiro Agent's title for the tool, and served by no MCP server),
+  folded to its header line (the run's name, state and controls) as the chat's
+  tool cards are: a click on the line unfolds the meta line, the status lines and
+  the steps tree, a button after it opens the run in the side panel, and what
+  waits on the person (a step parked for a reply, a question, an approval, a
+  loop out of passes) shows under the card folded or not, several live
   runs gather in the dock above the composer (`KasChatDock.tsx`), a
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
   the launch and reconnect rows and KAS's other workflow tools draw as short
