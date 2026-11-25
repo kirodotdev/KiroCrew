@@ -556,13 +556,15 @@ export function createTranscriptRenderers(
     //    disagree about whether a row is a launch. ──
     {
       // The gateway's KAS workflow turn markers (launch / reconnect / observe):
-      // machinery rows, drawn as one quiet notice instead of a user bubble.
+      // machinery rows, drawn as one quiet notice instead of a user bubble. An
+      // observe row draws nothing: the run-end or step-note row written before
+      // it (`kas_event_marker`) is that turn's line.
       id: 'kas_turn_marker',
       roles: ['user'],
       match: m => parseKasTurnMarker(m) !== null,
       render: (m, ctx) => {
         const marker = parseKasTurnMarker(m)
-        return marker ? ctx.row(<KasTurnMarkerRow key={ctx.key} marker={marker} />, true) : null
+        return marker && marker.kind !== 'observe' ? ctx.row(<KasTurnMarkerRow key={ctx.key} marker={marker} />, true) : null
       },
     },
     {

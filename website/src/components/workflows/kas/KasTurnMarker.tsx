@@ -6,10 +6,13 @@
  *   Reconnect workflow runs (reconnect <token>)              — after a restart
  *   [Workflow `name` completed] Kiro Agent's reply follows (observe <token>)
  *
- * They are machinery, not something the person typed, so they render as one
- * quiet notice line instead of a user bubble with a token in it. The shapes are
- * the router's own regexes, so nothing a person types can pass for one unless it
- * carries a 32-hex token too (and even then it only changes how the row looks).
+ * They are machinery, not something the person typed, so a launch and a
+ * reconnect render as one quiet notice line instead of a user bubble with a
+ * token in it. An observe row draws nothing: the router writes the run's end or
+ * the step's note as its own row (`KasEventMarkerRow`) before every observe
+ * turn, and that row is the line. The shapes are the router's own regexes, so
+ * nothing a person types can pass for one unless it carries a 32-hex token too
+ * (and even then it only changes how the row looks).
  */
 import { Workflow, XCircle } from 'lucide-react'
 
@@ -44,25 +47,16 @@ export function parseKasTurnMarker(message: Pick<ChatMessage, 'role' | 'content'
   return null
 }
 
-function markerText(marker: KasTurnMarker): string {
-  switch (marker.kind) {
-    case 'launch':
-      return i18nT('apps.workflows.kas.marker_launch', { name: marker.name })
-    case 'reconnect':
-      return i18nT('apps.workflows.kas.marker_reconnect')
-    case 'observe':
-      if (marker.status === 'completed') return i18nT('apps.workflows.kas.marker_completed', { name: marker.name })
-      if (marker.status === 'failed') return i18nT('apps.workflows.kas.marker_failed', { name: marker.name })
-      if (marker.status === 'aborted') return i18nT('apps.workflows.kas.marker_stopped', { name: marker.name })
-      // A step's note to this chat that woke it (the run goes on).
-      if (marker.status === 'update') return i18nT('apps.workflows.kas.marker_update', { name: marker.name })
-      if (marker.status === 'waiting') return i18nT('apps.workflows.kas.marker_waiting', { name: marker.name })
-      if (marker.status === 'error') return i18nT('apps.workflows.kas.marker_step_error', { name: marker.name })
-      return i18nT('apps.workflows.kas.marker_ended', { name: marker.name })
-  }
+/** A marker that draws a line: every kind but an observe turn's. */
+export type KasDrawnTurnMarker = Exclude<KasTurnMarker, { kind: 'observe' }>
+
+function markerText(marker: KasDrawnTurnMarker): string {
+  return marker.kind === 'launch'
+    ? i18nT('apps.workflows.kas.marker_launch', { name: marker.name })
+    : i18nT('apps.workflows.kas.marker_reconnect')
 }
 
-export function KasTurnMarkerRow({ marker }: { marker: KasTurnMarker }) {
+export function KasTurnMarkerRow({ marker }: { marker: KasDrawnTurnMarker }) {
   return (
     <div
       className="flex items-center gap-2 my-1 text-[12px] text-muted"

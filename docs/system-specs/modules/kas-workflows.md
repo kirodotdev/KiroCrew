@@ -730,8 +730,10 @@ Stop only.
   Workflow", Kiro Agent's title for the tool, and served by no MCP server), several live
   runs gather in the dock above the composer (`KasChatDock.tsx`), a
   held step approval is answered above the composer (`KasComposerApprovals.tsx`),
-  the launch, reconnect and observe rows and KAS's other workflow tools draw as
-  short lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`), a step's note to
+  the launch and reconnect rows and KAS's other workflow tools draw as short
+  lines (`KasTurnMarker.tsx`, `KasWorkflowToolLine.tsx`), an observe turn's own
+  row draws nothing (the run's end or the step's note the router writes before
+  every observe turn is that turn's one line), a step's note to
   the chat draws as one line that opens the step (its status as the steps tree
   draws it, a green check once the step completed, then the step, its agent and
   the note's first line cut to fit, and Needs you while a waiting note's step is

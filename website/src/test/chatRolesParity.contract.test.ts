@@ -50,7 +50,7 @@ const PAGE_ONLY_ENTRY_IDS: Record<string, string> = {
   workflow_completion: 'WorkflowCompletionCard needs session/folder/panel hand-offs the SDK has no seam for',
   workflow_run_tool: 'launch card refining the tool line; store-connected',
   kas_run_workflow_tool: "KAS run_workflow launch card refining the tool line; reads the gateway's KAS run state",
-  kas_turn_marker: 'a SHAPE entry: the gateway-written KAS launch/reconnect/observe user rows drawn as a notice line; the registry draws them as plain user prose',
+  kas_turn_marker: 'a SHAPE entry: the gateway-written KAS launch/reconnect user rows drawn as a notice line and the observe user row drawn as nothing; the registry draws them as plain user prose',
   kas_event_marker: "a SHAPE entry: the gateway-written KAS run-end / step-note rows (meta.kas_event) drawn as a marker line; the registry draws them as plain prose",
   kas_workflow_tool_line: "KAS's other workflow tools (validate/inspect/update/save) refining the tool line; opens the gateway's KAS run (store + selection)",
   subagent_run_tool: 'launch card refining the tool line; store-connected',
