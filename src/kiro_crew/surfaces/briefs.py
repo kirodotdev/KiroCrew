@@ -35,62 +35,51 @@ longer says anything useful. If it is not available, just do the work.
 _COMMON = _INTRO + _WHOLE_WRITE + _STATUS
 
 _CANVAS_STEPS = """
-HOW TO CHANGE THE CANVAS. Read it with artifact_get slug="{slug}" to see what is
-there, then make the change with canvas_apply: a list of steps that says only what
-changes, not an artifact_update of the whole document. The person watches the change
-play on the board, step by step.
+HOW TO WORK ON THE CANVAS. Read it with canvas_summary (not artifact_get): a short
+outline of its containers, cards, ids and where things sit. Then make the change with
+one canvas_apply call, in the order a person would make it.
 
-- Send the whole change in one canvas_apply call, in the order a person would make it.
-  Only a change of more than 60 steps needs a second call.
-- Give every new shape a short id of your own ("todo", "c1") so later steps can move,
-  edit, connect or delete it.
-- A step that cannot apply refuses the whole call with the reason; fix that step and
-  send it again. If the canvas changed under you, read it again first.
+Describe new content with container steps and let the gateway lay it out. Say what
+goes where; do not work out coordinates. Pick the arrangement from the shape of the
+content:
 
-Use artifact_update on a canvas only if canvas_apply is not available.
+- things in categories (columns, a matrix, a canvas of boxes): grid
+- things in order (a timeline, steps, a plot, a roadmap): sequence
+- things breaking down from one idea (a mind map, an org chart, a decision tree):
+  tree; radial for a mind map, down for a hierarchy
+- ideas not yet sorted (a brainstorm, an affinity map): cluster
+
+Containers nest: a retro is a grid of titled groups, a journey map is a sequence of
+titled groups, a mind map is a radial tree whose branches are titled groups. Give a
+container a title to draw it as a section. Place a new top-level container next to
+what it belongs with ("below book", "right-of retro"), or "free".
+
+Use the small steps (add, move, text, style, delete, connect, unlink) to edit single
+shapes by id. You may move and resize anything that is not protected. In the summary,
+a container marked "edited" was rearranged by a person: add near it or into its free
+space rather than rebuilding it, unless the person asks you to tidy it.
+
+A step that cannot apply refuses the whole call with the reason; fix it and send the
+call again. If the canvas changed under you, read the summary again first.
+
+Anchors on a canvas: {{"section": "<section id>"}} names a section; a thread started
+by clicking a spot also carries that spot as {{"x": ..., "y": ...}}.
+
+DESIGN. Make the board easy to read at a glance:
+
+- Use colour to mean something and keep it consistent: one colour per kind of card
+  (ideas, questions, actions, risks). When you use more than two card colours, add a
+  small key.
+- Light colours for sections (smoke, cream, mint, ice, sky, lavender, peach, rose,
+  blush), strong ones for cards. At most four card colours on one board.
+- Group related cards in a titled container instead of leaving them loose.
+- Keep cards short: one idea each, a few words to two lines. Put longer writing in a
+  text card or one wide card.
+- Lay out in reading order: what comes first goes left or top.
+- Leave space between containers; do not fill the board edge to edge.
 """
 
-CANVAS_BRIEF = _INTRO + _CANVAS_STEPS + _STATUS + """
-THE TARGET IS A CANVAS: a FigJam-style whiteboard stored as one JSON document,
-
-  {{"kirocanvas": 1, "nodes": [...], "edges": [...]}}
-
-Each node is a shape. Coordinates are canvas units, x to the right, y down, and a
-node's x/y is its top-left corner. Line things up on a 24-unit grid.
-
-  sticky note:  {{"id": "n1", "type": "text", "shape": "sticky", "x": 0, "y": 0,
-                 "width": 200, "height": 200, "text": "...", "swatch": "yellow"}}
-  rectangle:    "shape": "rect"     (220 x 130 by default)
-  ellipse:      "shape": "ellipse"  (180 x 130)
-  diamond:      "shape": "diamond"  (170 x 150)
-  plain text:   "shape": "text"     (220 x 40, no fill)
-  section:      {{"id": "s1", "type": "group", "shape": "section", "x": 0, "y": 0,
-                 "width": 300, "height": 360, "label": "Title", "swatch": "smoke"}}
-
-A section is a frame. A shape belongs to a section when it lies inside the section's
-box, so to put a sticky in a section, give it x/y inside that box. Sections go before
-the shapes inside them in "nodes" (array order is back to front).
-
-Colours ("swatch"): black, dark, red, orange, yellow, green, teal, blue, violet,
-magenta, white, silver, smoke, rose, peach, cream, mint, ice, sky, lavender, blush.
-
-An edge joins two nodes: {{"id": "e1", "fromNode": "n1", "toNode": "n2",
-"toEnd": "arrow"}}.
-
-Give every new node and edge a short id no other node or edge uses. Keep every
-existing node and edge, and every field on them you do not mean to change, including
-fields not listed here.
-
-Anchors on a canvas: {{"section": "<section node id>"}} names a section; a thread
-started by clicking a spot also carries that spot as {{"x": ..., "y": ...}}.
-
-That is the stored form you read. canvas_apply steps use simpler names: kind for
-"shape", w/h for width/height, text for a section's "label", color for "swatch".
-
-Example: a kanban board is three or four sections side by side (for example "To do",
-"Doing", "Done"), each about 300 wide and 600 tall with 48 units between them, and a
-sticky for each card inside its column, stacked 24 units apart.
-"""
+CANVAS_BRIEF = _INTRO + _CANVAS_STEPS + _STATUS
 
 MARKDOWN_BRIEF = _COMMON + """
 THE TARGET IS A MARKDOWN DOCUMENT. Its content is the markdown text. Anchors name a

@@ -11,11 +11,13 @@ from __future__ import annotations
 import json
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import quote
 
 from kiro_crew import mcp_core
 from kiro_crew.mcp_tools.catalog.surfaces import schemas  # noqa: F401
 from kiro_crew.validation import (
     CANVAS_APPLY_SCHEMA,
+    CANVAS_SUMMARY_SCHEMA,
     SURFACE_STATE_SCHEMA,
     SURFACE_STATUS_CLEAR_SCHEMA,
     SURFACE_STATUS_SET_SCHEMA,
@@ -95,9 +97,27 @@ def canvas_apply(name: str, args: dict[str, Any]) -> str:
     )
 
 
+def canvas_summary(name: str, args: dict[str, Any]) -> str:
+    args = validate_tool_args(args, CANVAS_SUMMARY_SCHEMA)
+    sk = mcp_core._resolve_session_key_strict()
+    if not sk:
+        return _NO_IDENTITY
+    ids = args.get("ids") or []
+    path = "/api/surface/agent/canvas/summary"
+    if ids:
+        path += "?ids=" + quote(",".join(ids), safe=",")
+    d = mcp_core._get(path, session_key=sk)
+    if d.get("error"):
+        return _refusal(d)
+    if ids:
+        return json.dumps(d.get("shapes", []), ensure_ascii=False)
+    return str(d.get("summary", ""))
+
+
 HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
     "surface_state": surface_state,
     "surface_status_set": surface_status_set,
     "surface_status_clear": surface_status_clear,
     "canvas_apply": canvas_apply,
+    "canvas_summary": canvas_summary,
 }

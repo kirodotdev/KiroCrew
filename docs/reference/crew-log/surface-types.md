@@ -81,14 +81,27 @@ tools behind them send the strict session key and never name a surface:
 | `surface_state` | `GET /api/surface/agent/state` | The record, and whether the caller is the conductor or a thread. |
 | `surface_status_set` | `POST /api/surface/agent/status` | `status/set` on an anchor, with the caller's slot as `conversation`. |
 | `surface_status_clear` | `POST /api/surface/agent/status/clear` | `status/cleared` on an anchor. |
-| `canvas_apply` | `POST /api/surface/agent/canvas` | A batch of up to 60 steps (add, move, text, style, delete, connect, unlink) applied to the surface's own canvas and saved as one agent version (`kiro_crew.surfaces.canvas_ops`). |
+| `canvas_summary` | `GET /api/surface/agent/canvas/summary` | The surface's own canvas as a short outline: containers with their arrangement and whether they still fit their layout, cards in order with ids, loose shapes and lines; with `ids`, those shapes in full (`kiro_crew.surfaces.canvas_summary`). |
+| `canvas_apply` | `POST /api/surface/agent/canvas` | A batch of up to 60 steps applied to the surface's own canvas and saved as one agent version (`kiro_crew.surfaces.canvas_ops`): `container` steps the gateway lays out (`grid`, `sequence`, `tree`, `cluster`, nested, placed clear of the board by `kiro_crew.surfaces.canvas_layout`), and `add`, `move`, `text`, `style`, `delete`, `connect`, `unlink` by id. |
 
 A subagent, an app, an unattested session and a conversation not on a surface are
 refused, and each conversation may write 60 entries a minute; a `canvas_apply` batch
 counts as one. A batch applies whole or not at all: a step that cannot apply, or that
 would change a shape in a section agents may not change, refuses it with the step's
 index, and a batch saved over a canvas that changed since it was read is refused with
-`canvas_changed`. The canvas brief has the conductor send a whole change in one call,
+`canvas_changed`. A container step that would overlap the board or leave the grid is
+refused rather than applied.
+
+**Layout memory.** What a container was laid out as is data the editor never reads, so
+it never changes how the board behaves: each of its cards carries
+`"layout": {"in": "<container>", "at": <place>}`, a titled container's section carries
+its arrangement and options, and an untitled container (a mind map, a frameless
+sequence) keeps them in the document's top-level `layouts` map, pruned when the
+container has no shapes left. Membership comes from the field, not position; a pasted
+copy that repeats another card's place is treated as loose.
+
+The canvas brief has the conductor read the board with `canvas_summary`, describe new
+content with `container` steps, and send a whole change in one call,
 in a natural order, splitting it only past the 60-step limit.
 
 **Limits the writer enforces.** An anchor is a non-empty object of at most 2 KiB; a

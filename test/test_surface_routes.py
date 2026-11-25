@@ -31,6 +31,7 @@ ROUTES = [
     ("POST", "/api/surface/agent/status", agent_routes.api_surface_agent_status),
     ("POST", "/api/surface/agent/status/clear", agent_routes.api_surface_agent_status_clear),
     ("POST", "/api/surface/agent/canvas", agent_routes.api_surface_agent_canvas),
+    ("GET", "/api/surface/agent/canvas/summary", agent_routes.api_surface_agent_canvas_summary),
 ]
 
 
@@ -325,3 +326,27 @@ def test_a_caller_not_on_the_surface_cannot_edit_its_canvas(store, monkeypatch) 
     )
     assert body["code"] == "not_on_surface", (status, body)
     assert store.get(slug).content == content
+
+
+def test_the_conductor_reads_its_canvas_as_a_summary(store, monkeypatch) -> None:
+    state = FakeState()
+    _sid, slug = _canvas_surface(state, store, monkeypatch)
+    caller = agent("dashboard:conductor-1")
+    status, body = _call(
+        state,
+        "POST",
+        "/api/surface/agent/canvas",
+        caller,
+        {"steps": [{"op": "container", "id": "todo", "title": "To do", "children": ["Card"]}]},
+    )
+    assert status == 200, body
+    status, body = _call(state, "GET", "/api/surface/agent/canvas/summary", caller)
+    assert status == 200, body
+    assert 'group todo "To do"' in body["summary"] and "fits layout" in body["summary"]
+    status, body = _call(state, "GET", "/api/surface/agent/canvas/summary?ids=todo-1", caller)
+    assert [s["id"] for s in body["shapes"]] == ["todo-1"]
+    state.open_slot("loose-1")
+    status, body = _call(
+        state, "GET", "/api/surface/agent/canvas/summary", agent("dashboard:loose-1")
+    )
+    assert body["code"] == "not_on_surface"

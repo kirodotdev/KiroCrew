@@ -254,9 +254,35 @@ export function movedSegment(d: SegmentDrag, value: number): Pt[] {
 }
 
 /** The route of a connector between two boxes, on its sides, in its line type. */
-export function connectorRoute(from: Box, to: Box, c: Pick<Connector, 'fromSide' | 'toSide' | 'line' | 'route' | 'arrows'>): Route & { sides: [Side, Side] } {
+export function connectorRoute(from: Box, to: Box, c: Pick<Connector, 'fromSide' | 'toSide' | 'line' | 'route' | 'arrows' | 'aim'>): Route & { sides: [Side, Side] } {
   const [sa, sb] = connectorSides(from, to, c.fromSide, c.toSide)
+  if (c.aim === 'center') return { ...aimedRoute(from, to, c), sides: [sa, sb] }
   return { ...routeOn(from, to, sa, sb, c), sides: [sa, sb] }
+}
+
+const centreOf = (s: Box): Pt => ({ x: s.x + s.w / 2, y: s.y + s.h / 2 })
+
+/** Where the ray from *s*'s centre toward *p* leaves its outline: an ellipse's curve, else its box. */
+function outlineToward(s: Box & { kind?: string }, p: Pt): Pt {
+  const c = centreOf(s)
+  const dx = p.x - c.x
+  const dy = p.y - c.y
+  if (Math.abs(dx) < 0.01 && Math.abs(dy) < 0.01) return c
+  const rx = s.w / 2
+  const ry = s.h / 2
+  const k = s.kind === 'ellipse'
+    ? 1 / Math.sqrt((dx * dx) / (rx * rx) + (dy * dy) / (ry * ry))
+    : Math.min(dx ? rx / Math.abs(dx) : Infinity, dy ? ry / Math.abs(dy) : Infinity)
+  return { x: c.x + dx * k, y: c.y + dy * k }
+}
+
+/** A straight line along the two centres, from one outline to the other (a mind map's spoke). */
+function aimedRoute(from: Box, to: Box, c: Pick<Connector, 'arrows'>): Route {
+  const a = outlineToward(from, centreOf(to))
+  const b = outlineToward(to, centreOf(from))
+  const arrows = c.arrows ?? 'end'
+  const [s, e] = trimmed([a, b], EDGE_GAP + (arrows === 'both' ? ARROW_GAP : 0), EDGE_GAP + (arrows === 'none' ? 0 : ARROW_GAP))
+  return { d: `M${s.x},${s.y} L${e.x},${e.y}`, a, b, points: [a, b] }
 }
 
 /**

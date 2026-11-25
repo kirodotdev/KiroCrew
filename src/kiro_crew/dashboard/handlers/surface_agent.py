@@ -13,6 +13,7 @@ A conversation that is not on a surface is refused with ``not_on_surface``.
 * ``POST /api/surface/agent/status``       ``{"anchor", "state", "label"?}``
 * ``POST /api/surface/agent/status/clear`` ``{"anchor"}``
 * ``POST /api/surface/agent/canvas``       ``{"steps": [...]}`` -> edits the canvas target
+* ``GET  /api/surface/agent/canvas/summary[?ids=a,b]`` -> the board summary, or shapes in full
 
 ``canvas`` applies a batch of steps (:mod:`kiro_crew.surfaces.canvas_ops`) to the
 surface's own canvas artifact, never one the caller names, under the surface's
@@ -258,3 +259,49 @@ async def api_surface_agent_canvas(request: web.Request) -> web.Response:
         return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
     _notify_artifact_update(request.app.get("state"), result["slug"], result["version"])
     return web.json_response({"ok": True, **result})
+
+
+#: The most shapes one summary call returns in full.
+MAX_FULL_SHAPES = 50
+
+
+def _summarize_canvas(surface_id: str, ids: list[str]) -> dict[str, Any]:
+    """The surface's canvas as a summary, or the named shapes in full. Off the event loop."""
+    from kiro_crew.artifacts import ArtifactNotFoundError, get_default_store
+    from kiro_crew.surfaces import canvas_ops, canvas_summary
+
+    record = surfaces.read(surface_id)
+    target = record.target or {}
+    slug = target.get("artifact")
+    if target.get("adapter") != "canvas" or not isinstance(slug, str):
+        raise _Refused(409, "not_a_canvas", "this surface's target is not a canvas")
+    try:
+        art = get_default_store().get(slug)
+    except ArtifactNotFoundError as exc:
+        raise _Refused(404, "target_missing", "the surface's canvas no longer exists") from exc
+    try:
+        doc = canvas_ops.parse(art.content)
+    except ValueError as exc:
+        raise _Refused(409, "unreadable_canvas", str(exc)) from exc
+    if ids:
+        return {"slug": slug, "shapes": canvas_summary.shapes_in_full(doc, ids)}
+    text = canvas_summary.summarize(
+        doc,
+        access_default=record.access_default,
+        access_rules=list(record.access_rules.values()),
+    )
+    return {"slug": slug, "summary": text}
+
+
+async def api_surface_agent_canvas_summary(request: web.Request) -> web.Response:
+    """GET /api/surface/agent/canvas/summary -- the board summary of the surface's canvas."""
+    try:
+        _slot_key, surface_id, _thread_id = await _resolve(request)
+        raw = request.query.get("ids", "")
+        ids = [i for i in raw.split(",") if i][:MAX_FULL_SHAPES]
+        result = await asyncio.to_thread(_summarize_canvas, surface_id, ids)
+    except _Refused as exc:
+        return exc.response
+    except surfaces.SurfaceError as exc:
+        return web.json_response({"error": str(exc), "code": exc.code}, status=exc.status)
+    return web.json_response(result)

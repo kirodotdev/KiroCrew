@@ -131,15 +131,16 @@ def test_a_conversation_the_surface_does_not_name_gets_nothing(surface, slot, ta
     assert surface_turn_context(slot, tags[tag]) == ""
 
 
-def test_every_adapter_has_a_brief_naming_the_artifact() -> None:
-    for adapter in BRIEFS:
-        assert 'artifact_get slug="doc"' in brief_for(adapter, "doc")
+def test_every_document_brief_names_the_artifact() -> None:
     for adapter in set(BRIEFS) - {"canvas"}:
+        assert 'artifact_get slug="doc"' in brief_for(adapter, "doc")
         assert 'artifact_update slug="doc"' in brief_for(adapter, "doc")
 
 
-def test_the_canvas_brief_sends_the_change_as_one_list_of_steps() -> None:
+def test_the_canvas_brief_reads_a_summary_and_writes_containers() -> None:
     brief = brief_for("canvas", "doc")
-    assert "canvas_apply" in brief
-    assert "not an artifact_update of the whole document" in brief
-    assert "one canvas_apply call" in brief
+    assert "canvas_summary" in brief
+    assert "one\ncanvas_apply call" in brief or "one canvas_apply call" in brief
+    for arrangement in ("grid", "sequence", "tree", "cluster"):
+        assert arrangement in brief
+    assert '{"section": "<section id>"}' in brief

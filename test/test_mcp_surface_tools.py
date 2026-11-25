@@ -108,3 +108,23 @@ def test_canvas_apply_says_why_a_batch_was_refused(calls, monkeypatch) -> None:
 def test_canvas_apply_needs_a_list_of_steps(calls) -> None:
     with pytest.raises(ValidationError):
         tools.canvas_apply("canvas_apply", {"steps": "add a sticky"})
+
+
+def test_canvas_summary_reads_the_summary_or_named_shapes(calls, monkeypatch) -> None:
+    seen = []
+
+    def get(path, session_key=None, **_kw):
+        seen.append(path)
+        return (
+            {"summary": "board 1 x 1, 1 shapes\n"}
+            if "ids" not in path
+            else {"shapes": [{"id": "a"}]}
+        )
+
+    monkeypatch.setattr(mcp_core, "_get", get)
+    assert tools.canvas_summary("canvas_summary", {}).startswith("board")
+    assert '"id": "a"' in tools.canvas_summary("canvas_summary", {"ids": ["a", "b"]})
+    assert seen == [
+        "/api/surface/agent/canvas/summary",
+        "/api/surface/agent/canvas/summary?ids=a,b",
+    ]

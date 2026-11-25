@@ -187,6 +187,7 @@ function readConnector(c: Obj, id: string): Connector {
   else if (swatch) conn.color = swatch
   if (c.dashed === true) conn.dashed = true
   if (typeof c.label === 'string' && c.label.trim()) conn.label = c.label
+  if (c.aim === 'center') conn.aim = 'center'
   if (arrows) conn.arrows = arrows
   const route = Array.isArray(c.route) ? (c.route as unknown[]) : []
   if (route.length && route.every(p => isObj(p) && Number.isFinite(p.x) && Number.isFinite(p.y))) {
@@ -320,6 +321,7 @@ function writeConnector(c: Connector): Obj {
     ...(c.color ? { color: SWATCH_STYLE[c.color].stroke, swatch: c.color } : {}),
     ...(c.line ? { line: c.line } : {}),
     ...(c.dashed ? { dashed: true } : {}),
+    ...(c.aim ? { aim: c.aim } : {}),
     ...(c.route ? { route: c.route } : {}),
     ...(c.label ? { label: c.label } : {}),
   }

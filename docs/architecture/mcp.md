@@ -4124,7 +4124,7 @@ answers `tools/list` from):
   `artifact_get_comments`, `artifact_post_comment`, `artifact_reply_comment`,
   `artifact_delete_comment`, `artifact_mark_review`, `deploy_artifact`
 - **Surfaces:** `surface_state`, `surface_status_set`, `surface_status_clear`,
-  `canvas_apply`.
+  `canvas_summary`, `canvas_apply`.
   They name no surface: the gateway's strict `/api/surface/agent` routes act on the
   surface the calling conversation works on, confirmed by the surface unit, and the
   tools send the strict session key

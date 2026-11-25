@@ -694,6 +694,11 @@ SURFACE_STATUS_CLEAR_SCHEMA = ToolSchema(
     fields=[FieldSpec("anchor", dict, required=True)],
 )
 
+CANVAS_SUMMARY_SCHEMA = ToolSchema(
+    tool_name="canvas_summary",
+    fields=[FieldSpec("ids", list, item_type=str, item_max_len=40, max_items=50)],
+)
+
 # Each step is checked in full by the gateway (kiro_crew.surfaces.canvas_ops); this
 # bounds the batch that reaches it.
 CANVAS_APPLY_SCHEMA = ToolSchema(

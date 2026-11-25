@@ -165,6 +165,9 @@ export interface Connector {
   line?: ConnectorLine
   color?: Swatch
   dashed?: boolean
+  /** `center`: a straight line aimed between the two shapes' centres, meeting each at its
+   *  outline (a mind map's spokes). Unset, it leaves and arrives on side midpoints. */
+  aim?: 'center'
   arrows?: ConnectorArrows
   /** An elbow's corners once someone has dragged its segments; unset, it routes itself. */
   route?: Pt[]
