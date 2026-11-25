@@ -375,7 +375,7 @@ class KasWorkflowRouter:
             step = wire.as_str(params.get("sessionId"))
             if step and self.mirror.run_for_step_session(step) is not None:
                 self._route_step(step, runtime)
-            _r_gate._open_step_transcript(self, fresh_step)
+            _r_gate._open_step_transcript(self, fresh_step, runtime())
         if workflow_id and method == wire.NOTIFY_RUN_START:
             # Running again (resume, retry, restart): its next end is a new one.
             self._marked_ends.pop(workflow_id, None)
@@ -1600,6 +1600,7 @@ class KasWorkflowRouter:
     grant = _r_controls.grant
     cancel_step = _r_controls.cancel_step
     reply_to_step = _r_controls.reply_to_step
+    set_step_model = _r_controls.set_step_model
     _send_step_reply = _r_controls._send_step_reply
 
     async def end_step(

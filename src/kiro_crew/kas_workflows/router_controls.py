@@ -261,6 +261,88 @@ async def reply_to_step(
     self.revision += 1
 
 
+#: The step statuses whose session can still run a turn: running, or parked.
+_STEP_CAN_RUN = frozenset({wire.STATUS_RUNNING, wire.STATUS_PAUSED})
+
+
+async def set_step_model(
+    self: KasWorkflowRouter,
+    workflow_id: str,
+    node_id: str,
+    path: str | None,
+    *,
+    model: str | None = None,
+    effort: str | None = None,
+) -> dict[str, str | None]:
+    """Change the model or the effort level of a step's next turn; the values now in force.
+
+    Sent as ``session/set_config_option`` on the step's own session, on the
+    process driving the run (Kiro Agent loads the session there first when it
+    does not hold it). Kiro Agent applies a value from the session's next
+    prompt, and a turn already running keeps its own; a step parked for a reply
+    takes it for the turn the reply starts, since Kiro Agent does not apply the
+    step's own model again to a session it holds. Only a value the session's
+    options list (:meth:`StepTranscripts.models`) is sent: Kiro Agent takes any
+    model id and then fails the step's next prompt on one it cannot serve, and
+    ignores an effort level the model does not take. The model goes first, so
+    *effort* is checked against the model it will apply to; an empty *effort*
+    picks that model's own default level.
+    """
+    if model is None and effort is None:
+        raise KasWorkflowError("Pick a model or an effort level.")
+    if path:
+        session_id = self.mirror.step_session_at(workflow_id, path)
+    else:
+        session_id = self.mirror.step_session(workflow_id, node_id)
+    if session_id is None:
+        raise StepNotStarted("This step has not started.")
+    if (
+        self.mirror.status(workflow_id) in wire.TERMINAL_RUN_STATUSES
+        or self.mirror.instance_status(workflow_id, node_id, path) not in _STEP_CAN_RUN
+    ):
+        raise KasWorkflowError("This step has finished, so its model can no longer change.")
+    runtime = self._driver(workflow_id)
+    reading = self._step_transcripts.models(session_id)
+    if reading is None:
+        raise KasWorkflowError(
+            "Kiro Agent has not reported this step's models yet. Try again in a moment."
+        )
+    if model is not None and reading.option(model) is None:
+        raise KasWorkflowError("Kiro Agent does not offer that model for this step.")
+    target = model if model is not None else reading.model
+    if effort is not None:
+        levels = reading.levels_of(target)
+        if not levels:
+            raise KasWorkflowError("This step's model takes no effort level.")
+        if effort == "":
+            option = reading.option(target)
+            effort = option.default_effort if option is not None else None
+        if effort not in levels:
+            raise KasWorkflowError("Kiro Agent does not offer that effort level for this model.")
+    # A load the set triggers replays the step's open requests: route them here.
+    self._route_step(session_id, weakref.ref(runtime))
+    if model is not None and model != reading.model:
+        await _set_step_option(self, runtime, session_id, wire.CONFIG_ID_MODEL, model)
+    held = self._step_transcripts.models(session_id) or reading
+    if effort is not None and effort != held.effort:
+        await _set_step_option(self, runtime, session_id, wire.CONFIG_ID_EFFORT, effort)
+    held = self._step_transcripts.models(session_id) or reading
+    return {"model": held.model, "effort": held.effort}
+
+
+async def _set_step_option(
+    self: KasWorkflowRouter, runtime: Any, session_id: str, config_id: str, value: str
+) -> None:
+    """Set one option of a step session; its answer is the step's new model reading."""
+    answer = await self._call(
+        runtime,
+        wire.METHOD_SESSION_SET_CONFIG_OPTION,
+        {"sessionId": session_id, "configId": config_id, "value": value},
+    )
+    step = self._step_transcripts.note_models(session_id, answer.get("configOptions"))
+    _r_gate._transcript_moved(self, step)
+
+
 async def _send_step_reply(
     self: KasWorkflowRouter, workflow_id: str, session_id: str, runtime: Any, body: str
 ) -> None:
@@ -282,11 +364,12 @@ async def _send_step_reply(
             step = self.mirror.run_for_step_session(session_id)
             if step is not None:
                 self._step_transcripts.open(session_id, step, complete=False)
-            await self._call(
+            answer = await self._call(
                 runtime,
                 wire.METHOD_SESSION_LOAD,
                 {"sessionId": session_id, "cwd": cwd, "mcpServers": []},
             )
+            self._step_transcripts.note_models(session_id, answer.get("configOptions"))
             self._step_transcripts.finish_replay(session_id, replayed=True)
 
         # One load per step at a time: a step chat read meanwhile awaits this one.

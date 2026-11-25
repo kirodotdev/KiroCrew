@@ -328,7 +328,7 @@ async def _replay_step(
         self._route_step(session_id, weakref.ref(runtime))
         self._step_transcripts.open(session_id, (workflow_id, node_id), complete=False)
         try:
-            await self._call(
+            answer = await self._call(
                 runtime,
                 wire.METHOD_SESSION_LOAD,
                 {
@@ -341,6 +341,7 @@ async def _replay_step(
         except KasWorkflowError:
             logger.info("workflow step session did not load for %s", workflow_id)
             return
+        self._step_transcripts.note_models(session_id, answer.get("configOptions"))
         self._step_transcripts.finish_replay(session_id, replayed=True)
 
     try:

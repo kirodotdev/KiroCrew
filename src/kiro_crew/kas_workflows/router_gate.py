@@ -53,6 +53,8 @@ def _observe_step_update(
     # The O(1) route check first: this runs on every chat's streamed chunk too.
     owner = self._step_runtime.get(session_id)
     if owner is None or owner() is None or owner() is not runtime():
+        # A new step session's options come before the node_start that routes it.
+        self._step_transcripts.note_early(session_id, params.get("update"), runtime)
         return
     step = self.mirror.run_for_step_session(session_id)
     update = params.get("update")
@@ -83,11 +85,18 @@ def _fresh_step_session(
     return step
 
 
-def _open_step_transcript(self: KasWorkflowRouter, session_id: str | None) -> None:
-    """Start the transcript of a step session :func:`_fresh_step_session` named, once routed."""
+def _open_step_transcript(
+    self: KasWorkflowRouter, session_id: str | None, runtime: Any = None
+) -> None:
+    """Start the transcript of a step session :func:`_fresh_step_session` named, once routed.
+
+    *runtime* is the process the ``node_start`` came on: the options it reported
+    for the session before that (``StepTranscripts.note_early``) are its first
+    model reading.
+    """
     step = self.mirror.run_for_step_session(session_id) if session_id else None
     if session_id and step is not None:
-        self._step_transcripts.open(session_id, step, complete=True)
+        self._step_transcripts.open(session_id, step, complete=True, source=runtime)
 
 
 def _note_step_ask(self: KasWorkflowRouter, session_id: str, params: Mapping[str, Any]) -> None:

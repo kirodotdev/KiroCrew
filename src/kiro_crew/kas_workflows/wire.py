@@ -144,6 +144,13 @@ METHOD_SESSION_LOAD = "session/load"
 #: step: it parks ``paused`` with ``stopInitiator: 'user'`` while parallel
 #: siblings keep running (kiro-agent ``beginUserStopScope``).
 METHOD_SESSION_CANCEL = "session/cancel"
+#: ACP's session option write. On a step's session it changes the model or the
+#: effort level the step's next turn runs on; the answer lists the session's
+#: options as they now stand (``configOptions``).
+METHOD_SESSION_SET_CONFIG_OPTION = "session/set_config_option"
+#: The ``configId`` of a Kiro Agent session's model and of its effort level.
+CONFIG_ID_MODEL = "model"
+CONFIG_ID_EFFORT = "effortLevel"
 
 #: KAS's ceiling on a repeat's effective iteration budget (``MAX_REPEAT_ITERATIONS``).
 MAX_REPEAT_ITERATIONS = 1000

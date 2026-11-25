@@ -53,7 +53,7 @@ fail-closed answer to a step request nobody claimed.
 | `src/kiro_crew/kas_workflows/chat_sessions.py` | The session map's copy of each dashboard chat's Kiro Agent sessions, earlier ones included, and its folder. |
 | `src/kiro_crew/kas_workflows/asks.py` | Step questions in both of KAS's shapes, and the plan view of a plan approval. |
 | `src/kiro_crew/kas_workflows/policy.py` | The deny-rule screen and the tool gate on a step's request. |
-| `src/kiro_crew/kas_workflows/step_transcripts.py` | Each step session's conversation, kept in memory from the frames its process sends. |
+| `src/kiro_crew/kas_workflows/step_transcripts.py` | Each step session's conversation and the model and effort level it runs on, kept in memory from the frames its process sends. |
 | `src/kiro_crew/kas_workflows/project_root.py` | Which project directories a request may name. |
 | `src/kiro_crew/kas_workflows/step_identity.py` | Re-exports the step identity caches from `src/kiro_crew/agent_sdk/kas_step_identity.py`. |
 | `src/kiro_crew/agent_sdk/kas_workflows_driver.py` | The ACP pieces the package needs, behind the agent SDK boundary (`scripts/check_agent_sdk_boundary.py`): the query process, reject option, permission event, the question's no-answer reply. |
@@ -301,8 +301,21 @@ transcript (below); that `session/load` takes over no run.
 - `recipe_detail` reads step prompts only from a `.workflow.json` recipe KAS lists
   for the project right now, at most 512 KiB.
 - The controls (`control` for pause, resume, stop and delete; `retry`, `restart`,
-  `grant`, `cancel_step`, `reply_to_step`, `end_step`) run on the process that drives
-  the run. A finished run is re-driven only on its chat's current process.
+  `grant`, `cancel_step`, `reply_to_step`, `set_step_model`, `end_step`) run on the
+  process that drives the run. A finished run is re-driven only on its chat's current
+  process.
+- `set_step_model(workflow_id, node_id, path, model=, effort=)` changes the model or
+  the effort level of a running or parked step with `session/set_config_option` on
+  the step's own session (`configId` `model`, then `effortLevel`), and answers the
+  values now in force. Kiro Agent applies a value from the session's next prompt and
+  a running turn keeps its own; a parked step takes it for the turn the person's
+  reply starts, because Kiro Agent does not apply the step's own model again to a
+  session it holds. Only a value the session's options list is sent (the step
+  transcript's model reading, below): Kiro Agent takes any model id and then fails
+  the step's next prompt on one it cannot serve, and ignores a level the model does
+  not take. An empty effort picks the model's default level. A step with no reading
+  yet, a finished step or run, and a run no process of this gateway drives are
+  refused, with nothing sent.
 - Every project directory a request names is confined first
   (`project_root.confine_project_dir`): it must sit under the home directory, the
   gateway's project directory (`KIROCREW_PROJECT_DIR`) or a recent project, checked
@@ -360,6 +373,18 @@ tries again. The switch matters because KAS answers a load by asking the step's 
 permission requests again, which the router would then decide under the chat's
 approval mode. No code of this module reads KAS's session files: a step's
 conversation reaches Kiro Crew only as frames from a Kiro Agent process.
+
+The transcript also keeps the step session's model reading (`StepModels`): the
+model it runs on, its effort level, and the models and levels its options offer,
+from each `config_option_update` and from the `configOptions` of a `session/load` or
+`session/set_config_option` answer (`StepTranscripts.note_models`). Kiro Agent reports
+a new step session's options once when it creates it, before the `node_start` that
+names it a step, so that report is held by session id (`note_early`) and becomes the
+first reading when the step's transcript opens for the same process. A reading
+survives a replay that starts the transcript over. `render` serves it as `model`,
+`effort`, `defaultEffort` (the current model's own level), `modelOptions` (`id`,
+`name`, `description`, `rateMultiplier`) and `effortOptions`; all are empty until
+Kiro Agent reports them.
 
 ## Which chat a run belongs to
 
@@ -477,6 +502,7 @@ bell note, security log row or card sees it.
 | Recipe definition read | 512 KiB | `MAX_DEFINITION_BYTES` |
 | Step transcripts | 64 step sessions, the least recently changed dropped first | `step_transcripts.MAX_SESSIONS` |
 | One step transcript | 400 entries and 1,000,000 kept characters, the oldest dropped first; a field kept to twice its shown cap | `step_transcripts.MAX_ENTRIES`, `MAX_SESSION_CHARS`, `MAX_TEXT_CHARS`, `MAX_TOOL_INPUT_CHARS`, `MAX_TOOL_OUTPUT_CHARS` |
+| A step's model reading | 100 models and 16 effort levels, each value cut to a line; 32 readings held before their `node_start`, the oldest dropped first | `step_transcripts.MAX_MODEL_OPTIONS`, `MAX_EFFORT_LEVELS`, `MAX_EARLY_MODELS` |
 | Request timeout to KAS | 30 s | `KasWorkflowRouter` `request_timeout` |
 
 ## Tests and capture

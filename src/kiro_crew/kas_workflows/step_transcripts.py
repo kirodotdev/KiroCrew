@@ -15,9 +15,17 @@ the person's reply to a parked step (:meth:`StepTranscripts.note_reply`, since
 Kiro Agent sends no ``user_message_chunk`` for a prompt it was sent), the step's
 replies and reasoning (``agent_message_chunk``, ``agent_thought_chunk``), each
 tool call with its input, status and result (``tool_call``,
-``tool_call_update``), whether a turn is running, and the credits its turns
-report. The step's note to its parent is its ``send_message`` call, a tool call
-like any other.
+``tool_call_update``), whether a turn is running, the credits its turns
+report, and the model and effort level the session runs on with the values its
+options offer (:class:`StepModels`, from ``config_option_update`` and from the
+``configOptions`` of a ``session/load`` or ``session/set_config_option``
+answer). The step's note to its parent is its ``send_message`` call, a tool
+call like any other.
+
+Kiro Agent reports a new step session's options once when it creates the
+session, before the ``node_start`` that names it as a step, so that report is
+held by session id (:meth:`StepTranscripts.note_early`, at most
+:data:`MAX_EARLY_MODELS`) until the step's transcript opens.
 
 Bounded, by construction:
 
@@ -27,7 +35,9 @@ Bounded, by construction:
   characters of text, the oldest entries dropped first and the transcript then
   marked ``truncated``;
 - each text field is kept up to twice its shown cap, then capped again when it
-  is shown.
+  is shown;
+- at most :data:`MAX_MODEL_OPTIONS` models and :data:`MAX_EFFORT_LEVELS` effort
+  levels per reading, each value cut to a line.
 
 Text is kept as Kiro Agent sent it, on the event loop, and is neutralized,
 redacted and capped only when it is shown (:func:`render`, run off the loop):
@@ -38,9 +48,12 @@ redacted as one.
 from __future__ import annotations
 
 import json
+import math
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from typing import Any, Mapping
+
+from kiro_crew.kas_workflows import wire
 
 #: Step sessions kept; past this the least recently changed one is dropped.
 MAX_SESSIONS = 64
@@ -55,6 +68,16 @@ MAX_TOOL_OUTPUT_CHARS = 6_000
 #: A one-line field (name, kind, status, title, timestamp) and an id.
 _MAX_LINE = 200
 _MAX_ID = 256
+#: Models and effort levels one reading keeps; Kiro Agent lists about 40 models.
+MAX_MODEL_OPTIONS = 100
+MAX_EFFORT_LEVELS = 16
+#: Step sessions whose options arrived before their ``node_start``, held until it does.
+MAX_EARLY_MODELS = 32
+#: A model's description as the picker shows it, and an effort level.
+_MAX_DESCRIPTION = 300
+_MAX_LEVEL = 32
+#: Options of one ``configOptions`` list read (Kiro Agent sends about 7).
+_MAX_CONFIG_OPTIONS = 64
 
 #: The title Kiro Agent gives its own ``send_message`` tool (``SendMessageTool.title``
 #: in kiro-agent ``tools/send-message.ts``). The frames name no tool, so this, on a
@@ -69,6 +92,134 @@ _STATUS_NAMES = {"in_progress": "running"}
 _ASKABLE = frozenset({"pending", "running"})
 
 StepKey = tuple[str, str]
+
+
+@dataclass(frozen=True)
+class ModelOption:
+    """One model a step session's model option offers."""
+
+    id: str
+    name: str
+    description: str | None
+    #: The levels Kiro Agent takes for this model; empty when it takes none.
+    effort_levels: tuple[str, ...]
+    #: The level Kiro Agent uses for this model when none was picked.
+    default_effort: str | None
+    #: Its credit rate against Auto's, the picker's price badge; None when not sent.
+    rate_multiplier: float | None = None
+
+
+@dataclass(frozen=True)
+class StepModels:
+    """A step session's model and effort level, as Kiro Agent last reported them."""
+
+    #: The model the session runs on.
+    model: str
+    #: Its effort level; None for a model that takes none.
+    effort: str | None
+    #: The models the session's model option offers, the only ids Kiro Agent serves.
+    options: tuple[ModelOption, ...]
+    #: The levels the session's effort option offers for the current model.
+    efforts: tuple[str, ...]
+
+    def option(self, model_id: str) -> ModelOption | None:
+        """The offered model *model_id*, or None when the session does not offer it."""
+        return next((o for o in self.options if o.id == model_id), None)
+
+    def levels_of(self, model_id: str) -> tuple[str, ...]:
+        """The effort levels Kiro Agent takes for *model_id*.
+
+        For the current model the effort option's own list wins, since that is
+        what Kiro Agent checks a level against.
+        """
+        if model_id == self.model and self.efforts:
+            return self.efforts
+        option = self.option(model_id)
+        return option.effort_levels if option is not None else ()
+
+
+def _line(value: Any, limit: int = _MAX_LINE) -> str | None:
+    """*value* as a kept one-line string, cut to *limit*; None for a non-string or empty one."""
+    return value[:limit] if isinstance(value, str) and value else None
+
+
+def _model_option(raw: Any) -> ModelOption | None:
+    if not isinstance(raw, Mapping):
+        return None
+    model_id = _line(raw.get("value"))
+    if model_id is None:
+        return None
+    kiro = _kiro_meta(raw)
+    levels = kiro.get("effortLevels")
+    effort_levels = tuple(
+        level
+        for level in (
+            _line(v, _MAX_LEVEL)
+            for v in (levels if isinstance(levels, list) else ())[:MAX_EFFORT_LEVELS]
+        )
+        if level is not None
+    )
+    rate = kiro.get("rateMultiplier")
+    return ModelOption(
+        id=model_id,
+        name=_line(raw.get("name")) or model_id,
+        description=_line(raw.get("description"), _MAX_DESCRIPTION),
+        effort_levels=effort_levels,
+        default_effort=_line(kiro.get("defaultEffortLevel"), _MAX_LEVEL),
+        rate_multiplier=(
+            float(rate)
+            if isinstance(rate, (int, float)) and not isinstance(rate, bool) and math.isfinite(rate)
+            else None
+        ),
+    )
+
+
+def parse_models(config_options: Any) -> StepModels | None:
+    """A session's model and effort from its ``configOptions``; None without a model option.
+
+    The model option (``configId`` ``model``) names the current model and lists
+    the offered ones; the effort option (``effortLevel``) is there only while
+    the current model takes a level. Values are kept as sent and cut to a line.
+    """
+    if not isinstance(config_options, list):
+        return None
+    # Read off the wire untyped: an id is checked to be a string before it is
+    # hashed, since a raise here would end every session on the process.
+    by_id = {
+        o["id"]: o
+        for o in config_options[:_MAX_CONFIG_OPTIONS]
+        if isinstance(o, Mapping) and isinstance(o.get("id"), str)
+    }
+    model_select = by_id.get(wire.CONFIG_ID_MODEL)
+    if not isinstance(model_select, Mapping):
+        return None
+    current = _line(model_select.get("currentValue"))
+    if current is None:
+        return None
+    raw_options = model_select.get("options")
+    options = tuple(
+        option
+        for option in (
+            _model_option(raw)
+            for raw in (raw_options if isinstance(raw_options, list) else ())[:MAX_MODEL_OPTIONS]
+        )
+        if option is not None
+    )
+    effort_select = by_id.get(wire.CONFIG_ID_EFFORT)
+    effort = None
+    efforts: tuple[str, ...] = ()
+    if isinstance(effort_select, Mapping):
+        effort = _line(effort_select.get("currentValue"), _MAX_LEVEL)
+        raw_levels = effort_select.get("options")
+        efforts = tuple(
+            level
+            for level in (
+                _line(raw.get("value"), _MAX_LEVEL) if isinstance(raw, Mapping) else None
+                for raw in (raw_levels if isinstance(raw_levels, list) else ())[:MAX_EFFORT_LEVELS]
+            )
+            if level is not None
+        )
+    return StepModels(model=current, effort=effort, options=options, efforts=efforts)
 
 
 @dataclass
@@ -88,6 +239,8 @@ class _Transcript:
     dropped: bool = False
     chars: int = 0
     next_id: int = 0
+    #: The session's model and effort; None until Kiro Agent reports them.
+    models: StepModels | None = None
 
 
 def _kiro_meta(update: Mapping[str, Any]) -> Mapping[str, Any]:
@@ -144,17 +297,72 @@ class StepTranscripts:
         self._transcripts: OrderedDict[str, _Transcript] = OrderedDict()
         #: The ``session/load`` in flight for a session, so a replay runs once at a time.
         self.loads: dict[str, Any] = {}
+        #: Options reported for a session no transcript is open for yet: a weak
+        #: reference to the process that sent them, and the reading (:meth:`note_early`).
+        self._early: OrderedDict[str, tuple[Any, StepModels]] = OrderedDict()
 
-    def open(self, session_id: str, key: StepKey, *, complete: bool) -> None:
+    def open(self, session_id: str, key: StepKey, *, complete: bool, source: Any = None) -> None:
         """Start *session_id*'s transcript empty, for step *key*.
 
         *complete* says the frames that follow are its whole history: the step's
         session was just created, or a ``session/load`` is about to replay it.
+        The session's model reading carries over from a transcript it replaces,
+        else it is the one :meth:`note_early` holds from the process *source*.
         """
-        self._transcripts.pop(session_id, None)
-        self._transcripts[session_id] = _Transcript(key=key, complete=complete)
+        old = self._transcripts.pop(session_id, None)
+        early = self._early.pop(session_id, None)
+        held = _Transcript(key=key, complete=complete)
+        if old is not None:
+            held.models = old.models
+        elif early is not None and source is not None and early[0]() is source:
+            held.models = early[1]
+        self._transcripts[session_id] = held
         while len(self._transcripts) > MAX_SESSIONS:
             self._transcripts.popitem(last=False)
+
+    def note_early(self, session_id: str, update: Any, source: Any) -> None:
+        """Hold the options *update* reports for a session no transcript is open for.
+
+        Kiro Agent reports a step session's options when it creates the session,
+        before the ``node_start`` that names it a step. *source* is a weak
+        reference to the process that sent them; :meth:`open` takes the reading
+        only for a transcript opened for that process. Every other update, and
+        every update of a session with a transcript, is ignored. Runs for each
+        chat's streamed chunk too, so the first check is the cheap one.
+        """
+        if not isinstance(update, Mapping):
+            return
+        from kiro_crew.acp.types import UPDATE_CONFIG_OPTION
+
+        if update.get("sessionUpdate") != UPDATE_CONFIG_OPTION or session_id in self._transcripts:
+            return
+        reading = parse_models(update.get("configOptions"))
+        if reading is None:
+            return
+        self._early.pop(session_id, None)
+        self._early[session_id] = (source, reading)
+        while len(self._early) > MAX_EARLY_MODELS:
+            self._early.popitem(last=False)
+
+    def note_models(self, session_id: str, config_options: Any) -> StepKey | None:
+        """Take the ``configOptions`` of an answer about *session_id*; the step's key when kept.
+
+        A ``session/load`` and a ``session/set_config_option`` answer with the
+        session's options as they stand. Nothing is kept for a session with no
+        transcript, or from a list with no model option.
+        """
+        held = self._transcripts.get(session_id)
+        reading = parse_models(config_options)
+        if held is None or reading is None:
+            return None
+        self._transcripts.move_to_end(session_id)
+        held.models = reading
+        return held.key
+
+    def models(self, session_id: str) -> StepModels | None:
+        """The model and effort *session_id* runs on, as last reported; None when unknown."""
+        held = self._transcripts.get(session_id)
+        return held.models if held is not None else None
 
     def finish_replay(self, session_id: str, *, replayed: bool) -> None:
         """Record how *session_id*'s ``session/load`` ended: whether its history is now held."""
@@ -246,6 +454,7 @@ class StepTranscripts:
             "startedAt": held.started_at,
             "updatedAt": held.updated_at,
             "truncated": held.dropped or not held.complete,
+            "models": held.models,
         }
 
 
@@ -281,6 +490,7 @@ def _fold(held: _Transcript, update: Mapping[str, Any]) -> bool:
     from kiro_crew.acp.types import (
         UPDATE_AGENT_MESSAGE_CHUNK,
         UPDATE_AGENT_THOUGHT_CHUNK,
+        UPDATE_CONFIG_OPTION,
         UPDATE_SESSION_INFO,
         UPDATE_TOOL_CALL,
         UPDATE_TOOL_CALL_UPDATE,
@@ -326,6 +536,12 @@ def _fold(held: _Transcript, update: Mapping[str, Any]) -> bool:
         return _fold_tool(held, update, ts)
     if kind == UPDATE_SESSION_INFO:
         return _fold_session_info(held, kiro)
+    if kind == UPDATE_CONFIG_OPTION:
+        reading = parse_models(update.get("configOptions"))
+        if reading is None or reading == held.models:
+            return False
+        held.models = reading
+        return True
     return False
 
 
@@ -426,6 +642,38 @@ def _clip(value: Any, limit: int, *, line: bool = False) -> str | None:
     return text if len(text) <= limit else text[:limit] + "…"
 
 
+def _render_models(models: Any) -> dict[str, Any]:
+    """The step pane's model fields: what the step runs on and what its picker offers.
+
+    ``model`` and ``effort`` are None until Kiro Agent reports them;
+    ``defaultEffort`` is the level the current model uses when none is picked.
+    """
+    if not isinstance(models, StepModels):
+        return {
+            "model": None,
+            "effort": None,
+            "defaultEffort": None,
+            "modelOptions": [],
+            "effortOptions": [],
+        }
+    current = models.option(models.model)
+    return {
+        "model": _clip(models.model, _MAX_LINE, line=True),
+        "effort": _clip(models.effort, _MAX_LINE, line=True),
+        "defaultEffort": _clip(current.default_effort, _MAX_LINE, line=True) if current else None,
+        "modelOptions": [
+            {
+                "id": _clip(option.id, _MAX_LINE, line=True),
+                "name": _clip(option.name, _MAX_LINE, line=True),
+                "description": _clip(option.description, _MAX_DESCRIPTION, line=True),
+                "rateMultiplier": option.rate_multiplier,
+            }
+            for option in models.options
+        ],
+        "effortOptions": [_clip(level, _MAX_LINE, line=True) for level in models.efforts],
+    }
+
+
 def render(
     snapshot: Mapping[str, Any] | None, workflow_id: str, node_id: str, session_id: str
 ) -> dict[str, Any]:
@@ -472,7 +720,7 @@ def render(
         "sessionId": session_id,
         "title": None,
         "agent": None,
-        "model": None,
+        **_render_models(held.get("models")),
         "status": "running" if held.get("running") else "idle",
         "credits": round(credits, 4) if isinstance(credits, float) else None,
         "startedAt": _clip(held.get("startedAt"), _MAX_LINE, line=True),
@@ -483,10 +731,16 @@ def render(
 
 
 __all__ = [
+    "MAX_EARLY_MODELS",
+    "MAX_EFFORT_LEVELS",
     "MAX_ENTRIES",
+    "MAX_MODEL_OPTIONS",
     "MAX_SESSIONS",
     "MAX_SESSION_CHARS",
     "SEND_MESSAGE_TITLE",
+    "ModelOption",
+    "StepModels",
     "StepTranscripts",
+    "parse_models",
     "render",
 ]
