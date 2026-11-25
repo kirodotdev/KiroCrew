@@ -5830,7 +5830,6 @@
         "reconnect": "Reconnecter",
         "reconnect_hint": "Kiro Agent a redémarré et ne pilote plus cette exécution. Reconnecter la rattache de nouveau à son chat.",
         "reply_label": "Répondre à cette étape",
-        "reply_send": "Envoyer",
         "respond_in_chat": "Répondre dans le chat",
         "resume": "Reprendre",
         "retry_failed": "Réessayer les étapes en échec",

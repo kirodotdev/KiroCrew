@@ -5510,7 +5510,6 @@
         "reconnect": "再接続",
         "reconnect_hint": "Kiro Agent が再起動し、この実行を制御していません。再接続すると、実行をそのチャットに再びつなぎます。",
         "reply_label": "このステップに返信",
-        "reply_send": "送信",
         "respond_in_chat": "チャットで応答",
         "resume": "再開",
         "retry_failed": "失敗したステップを再試行",

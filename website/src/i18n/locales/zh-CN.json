@@ -5428,7 +5428,6 @@
         "reconnect": "重新连接",
         "reconnect_hint": "Kiro Agent 已重启，不再驱动这次运行。重新连接会把它重新挂到它的对话上。",
         "reply_label": "回复此步骤",
-        "reply_send": "发送",
         "respond_in_chat": "在对话中回复",
         "resume": "继续",
         "retry_failed": "重试失败的步骤",

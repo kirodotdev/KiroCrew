@@ -5746,7 +5746,6 @@
         "reconnect": "Reconectar",
         "reconnect_hint": "Kiro Agent se reinició y ya no dirige esta ejecución. Reconectar la vuelve a unir a su chat.",
         "reply_label": "Responder a este paso",
-        "reply_send": "Enviar",
         "respond_in_chat": "Responder en el chat",
         "resume": "Reanudar",
         "retry_failed": "Reintentar los pasos fallidos",

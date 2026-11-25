@@ -1261,7 +1261,6 @@
         "reconnect": "Reconnect",
         "reconnect_hint": "Kiro Agent restarted and no longer drives this run. Reconnect attaches it to its chat again.",
         "reply_label": "Reply to this step",
-        "reply_send": "Send",
         "respond_in_chat": "Respond in chat",
         "resume": "Resume",
         "retry_failed": "Retry failed steps",

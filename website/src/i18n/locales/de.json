@@ -5670,7 +5670,6 @@
         "reconnect": "Neu verbinden",
         "reconnect_hint": "Kiro Agent wurde neu gestartet und steuert diesen Lauf nicht mehr. Neu verbinden hängt ihn wieder an seinen Chat.",
         "reply_label": "Auf diesen Schritt antworten",
-        "reply_send": "Senden",
         "respond_in_chat": "Im Chat antworten",
         "resume": "Fortsetzen",
         "retry_failed": "Fehlgeschlagene Schritte wiederholen",
