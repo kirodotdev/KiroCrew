@@ -106,7 +106,7 @@ const CARD_MENU_ONLY: readonly KasRunControlId[] = ['stop']
  * menu. A click on the line selects the card: the accent outline, the chat
  * that launched it and when it started, then its steps tree once the run's
  * tree is read (each step with its agent and duration; a row opens the run's
- * chat on that step). Open run, a grey icon after
+ * chat on that step); a second click folds it. Open run, a grey icon after
  * the title, shows on the selected card, on any card under the pointer, and
  * always on a touch screen.
  */
@@ -170,8 +170,13 @@ export function KasTaskRunnerRunCard({
   })
   const detail = runCardDetail(row)
   const lineId = useId()
-  // A click on the line selects the card and unfolds it.
+  // A click on the line selects the card and unfolds it; on the selected card
+  // it folds and unfolds it, as the chevron does.
   const pressLine = () => {
+    if (selected) {
+      setUnfolded(v => !v)
+      return
+    }
     onSelect()
     setUnfolded(true)
   }

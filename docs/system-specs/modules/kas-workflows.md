@@ -746,7 +746,8 @@ Stop only.
   dashboard launched, or an older run of a chat with more runs than the gateway
   reads for it) shows no step count. Clicking the line selects the card: the
   accent outline, the launching chat and the start time, and the steps tree once
-  it is read (a row opens the run's chat on that step). Open run is a grey icon
+  it is read (a row opens the run's chat on that step); a second click on the
+  selected card's line folds it, as its chevron does. Open run is a grey icon
   right after the title (`ExternalLink`, named and tooltipped "Open run"),
   shown on the selected card, on any card under the pointer and always on a
   touch screen; the card's line button lies under the line's text, so the icon

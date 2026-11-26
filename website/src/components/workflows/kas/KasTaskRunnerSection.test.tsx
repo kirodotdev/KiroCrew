@@ -138,6 +138,25 @@ describe('the Task Runner Workflows tab runs', () => {
     )
   })
 
+  it('a second click on the selected card folds it, and a third unfolds it, keeping it selected', async () => {
+    // Given: a project with one finished run, its card selected and unfolded
+    vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [finished(1)], approvals: [], revision: 1 })
+    renderWithProviders(<Tab />)
+    const line = await screen.findByTestId('kas-run-card-line')
+    fireEvent.click(line)
+    expect(within(card('done-1')).getByTestId('kas-run-card-body')).toBeInTheDocument()
+    // When: the person clicks its line again
+    fireEvent.click(line)
+    // Then: the card folds, as its chevron would, and stays selected
+    expect(within(card('done-1')).queryByTestId('kas-run-card-body')).toBeNull()
+    expect(within(card('done-1')).getByTestId('kas-run-card-toggle')).toHaveAttribute('aria-expanded', 'false')
+    expect(card('done-1')).toHaveAttribute('data-selected', 'true')
+    // When: the person clicks it once more
+    fireEvent.click(line)
+    // Then: it unfolds again
+    expect(within(card('done-1')).getByTestId('kas-run-card-body')).toBeInTheDocument()
+  })
+
   it("puts Open run as an icon right after the card's title, named for what it does", async () => {
     // Given: a project with one running run its chat launched
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [kasRow({ workflowId: 'run-1', slotKey: 'chat-1' })], approvals: [], revision: 1 })
