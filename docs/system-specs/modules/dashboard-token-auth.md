@@ -2022,10 +2022,10 @@ separate Kiro user, so a personal Crew honors only the same provider and the sam
 user as its computer: the owner match is exact on the stable ID, never an email or
 display name. A team Crew makes the stamped person a teammate.
 
-**The access token check.** The stamped ID is checked by the relay client, not
-taken on trust from the relay, whenever the relay's `request` or `ws-upgrade`
-frame carries the person's Kiro access token (`accessToken`, optional until the
-relay sends it on every frame; a non-string one is a malformed frame).
+**The access token check.** The stamped ID is checked by the relay client, never
+taken on trust from the relay: every `request` and `ws-upgrade` frame must carry
+the person's Kiro access token (`accessToken`; a non-string one is a malformed
+frame).
 `relay_client/access_token.py` verifies it before the caller is stamped: ES256
 under a key from the issuer's key set (`<iss>/.well-known/jwks.json`, cached,
 fetched again only for a key ID it does not hold and at most once per 10 seconds),
@@ -2034,10 +2034,11 @@ fetched again only for a key ID it does not hold and at most once per 10 seconds
 the host token over, and the same issuer mints both), `nbf` and `exp` with 30
 seconds of skew, a lifetime of at most 300 seconds, and `sub` equal to the
 frame's `user`. The stamp then names the verified `sub`. A token that fails any
-check is never stamped: the HTTP request ends with a `crew_unreachable` error
-frame naming the refusal, a WebSocket with a refused close, and the refusal is a
-rate-limited `relay_access_check=refused reason=<code>` warning plus a denied SEL
-row (`relay_token_<code>`). A token whose key ID the Crew does not hold is
+check, or a frame with no token (`missing`), is never stamped: the HTTP request
+ends with a `crew_unreachable` error frame naming the refusal, a WebSocket with a
+refused close, and the refusal is a rate-limited
+`relay_access_check=refused reason=<code>` warning plus a denied SEL row
+(`relay_token_<code>`). A token whose key ID the Crew does not hold is
 refused `key_set_unreachable` when the last fetch of the key set failed (no
 answer, a timeout, a non-200 answer or a document that does not parse), and
 `unknown_key` when that fetch succeeded without the key ID; which tokens are
@@ -2055,10 +2056,7 @@ describing the host connection. `TunnelManager` projects it onto
 while it is set, and `kirocrew doctor` reads that route as the owner and prints a
 `relay keys:` row naming the URL and the host to allow, counted as an issue
 (`test_tunnel_manager.py`, `test_cli_doctor_gateway_row.py`). No response body or
-token is recorded. A frame with no token is handed over as the relay
-named it, counted in `LoopbackIngress.tokenless_frames` and logged as one
-`relay_access_check=absent` warning per 10 minutes; requiring the token waits for
-the relay to send it. The token is never logged or part of a `repr`
+token is recorded. The token is never logged or part of a `repr`
 (`test_relay_client_access_token.py`).
 
 **The person's email and name.** When the relay's `request` or `ws-upgrade` frame
