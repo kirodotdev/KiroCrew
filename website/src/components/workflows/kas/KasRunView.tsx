@@ -69,14 +69,16 @@ export function useOpenRunInChat(): (row: KasRunRow) => KasRunOpener | undefined
       if (!slotKey) return undefined
       return step => {
         setKasSelection(slotKey, { workflowId: row.workflowId, ...step })
-        // The tab request below moves only a chat page that is already
-        // mounted (one that mounts later skips a request made before it), so
-        // the Workflows tab also goes in front in the chat's own strip, which
-        // a chat page shows when it mounts. Held, so a tab the chat's history
-        // opens as it loads does not take the front (as `openCrewSession`
-        // holds Workers).
+        // Every caller is on another page, and a chat page skips a tab request
+        // made before it mounted, so the Workflows tab goes in front in the
+        // chat's own strip, which a chat page shows when it mounts. Held, so a
+        // tab the chat's history opens as it loads does not take the front (as
+        // `openCrewSession` holds Workers).
         openPanelView(slotKey, 'workflows', { hold: true })
         openChat(slotKey)
+        // Its tab request is skipped at mount, but it opens the side panel and
+        // saves it open for the chat, whose remembered state, often closed,
+        // `switchSlot` has just restored.
         dispatch(openActivityToTab('workflows'))
       }
     },
