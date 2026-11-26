@@ -92,7 +92,8 @@ function useLaunchingChatTitle(slotKey: string | null | undefined): string | nul
  * run's controls. Selected, it carries the accent outline, unfolds the chat
  * that launched it, when it started and its steps tree (each step with its
  * agent and duration; a row opens the run's chat on that step), and shows Open
- * run, which every card also shows under the pointer.
+ * run, which every card also shows under the pointer, and always on a touch
+ * screen.
  */
 export function KasTaskRunnerRunCard({
   row,
@@ -188,9 +189,10 @@ export function KasTaskRunnerRunCard({
         {openRun ? (
           // Its own group, apart from the run's controls after it: it opens
           // the run elsewhere, as a list row's own line does, while they act
-          // on the run, so it takes none of their two button places.
+          // on the run, so it takes none of their two button places. A touch
+          // screen has no pointer to reveal it, so every card shows it there.
           <Btn
-            className={`shrink-0 px-2 py-0.5 text-[12.5px] font-semibold border-accent text-accent hover:border-accent hover:bg-accent/10 ${selected ? '' : 'hidden group-hover:inline-flex group-focus-within:inline-flex'}`}
+            className={`shrink-0 px-2 py-0.5 text-[12.5px] font-semibold border-accent text-accent hover:border-accent hover:bg-accent/10 ${selected ? '' : 'hidden group-hover:inline-flex group-focus-within:inline-flex [@media(hover:none)]:inline-flex'}`}
             onClick={() => openRun()}
             data-testid="kas-open-run"
           >

@@ -736,9 +736,10 @@ Stop only.
   changed, and its controls. Clicking the line selects the card: the accent
   outline, the launching chat and the start time, the steps tree (a row opens
   the run's chat on that step), and Open run, which every card also shows under
-  the pointer and which opens the run in the side panel of the chat that
-  launched it, on that chat's Workflows tab, on the step the run waits on, else
-  the running one, else the last finished one (`useOpenRunInChat`). A run no
+  the pointer and always on a touch screen. Open run opens the run in the side
+  panel of the chat that launched it, on that chat's Workflows tab, on the step
+  the run waits on, else the running one, else the last finished one
+  (`useOpenRunInChat`). A run no
   chat of the dashboard launched has no Open run and inert steps. A failed read
   of the runs shows its error without the "no runs" line. The Task Runner's run
   rail lists the same project's runs among its own runs (`KasTaskRunnerRailRow`,
