@@ -346,7 +346,7 @@ describe('KasRunDetail', () => {
 })
 
 describe('KasStepChat', () => {
-  it('renders the prompt, a per-reply chip that expands to its narration and tool rows, the reply and footer', async () => {
+  it('renders the prompt, a per-reply chip that expands to its narration and tool rows, and the reply', async () => {
     vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle' }))
     renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning={false} chatTitle={null} agent="reviewer" />)
     expect(await screen.findByTestId('kas-step-user')).toHaveTextContent('Review the diff for bugs.')
@@ -374,7 +374,37 @@ describe('KasStepChat', () => {
     expect(toggle).toHaveAttribute('aria-expanded', 'false')
     fireEvent.click(toggle)
     expect(within(tool).getByText(/1 file changed/)).toBeInTheDocument()
-    expect(screen.getByTestId('kas-step-footer')).toHaveTextContent('0.23 credits · 1m 5s · Done')
+  })
+
+  it("draws a finished step's model, credits and elapsed time in the chat's meta line under its reply, and no line under the composer", async () => {
+    // Given: a finished step whose session ran on claude for 0.23 credits from 10:01:00 to 10:02:05
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(
+      kasTranscript({ status: 'idle', entries: [...kasTranscript().entries.slice(0, 3), { kind: 'assistant', id: 'a1', ts: '2026-10-16T10:02:05Z', text: 'Found one issue.', reasoning: false }] }),
+    )
+    // When: its chat draws
+    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning={false} chatTitle={null} agent="reviewer" />)
+    // Then: the meta line reads as a chat reply's, between the reply and its timestamp, and the composer has none under it
+    const line = await screen.findByTestId('turn-stats')
+    expect(line.textContent?.replace(/\s+/g, ' ').trim()).toMatch(/^claude ·\s*0\.23 credits ·\s*1m 5s$/)
+    expect(screen.getByTestId('kas-step-assistant').nextElementSibling).toBe(line)
+    expect(line.nextElementSibling).toBe(screen.getByTestId('kas-step-ts'))
+    expect(within(screen.getByTestId('kas-step-reply')).queryByTestId('turn-stats')).toBeNull()
+    expect(screen.queryByTestId('kas-step-footer')).toBeNull()
+  })
+
+  it("puts the meta line after a step's closing note when no reply follows it", async () => {
+    // Given: a finished step whose last act was its note to the parent chat
+    const note = {
+      kind: 'tool' as const, id: 'p', ts: null, toolCallId: 'p', name: 'send_message', title: null, toolKind: null, status: 'completed',
+      input: '{"message":"Review done","severity":"success"}', output: null,
+    }
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript({ status: 'idle', entries: [...kasTranscript().entries, note] }))
+    // When: its chat draws
+    renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning={false} chatTitle={null} agent="reviewer" />)
+    // Then: one line, right after the note card
+    const line = await screen.findByTestId('turn-stats')
+    expect(screen.getAllByTestId('turn-stats')).toHaveLength(1)
+    expect(screen.getByTestId('kas-step-parent').nextElementSibling).toBe(line)
   })
 
   it('folds the transcript per reply: prompt / chip+reply / trailing work / parent card', () => {
@@ -451,7 +481,9 @@ describe('KasStepChat', () => {
     const read = vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
     const { queryClient } = renderWithProviders(<KasStepChat workflowId="wf-1" nodeId="review" stepRunning chatTitle={null} agent={null} />)
     await waitFor(() => expect(read).toHaveBeenCalledTimes(1))
-    expect(await screen.findByTestId('kas-step-footer')).toHaveTextContent('In progress')
+    // A turn still running has no meta line yet, as a chat reply that streams.
+    await screen.findByTestId('kas-step-assistant')
+    expect(screen.queryByTestId('turn-stats')).toBeNull()
     // When: 6.5 s pass, then the step's transcript frame marks it stale
     await act(async () => {
       await vi.advanceTimersByTimeAsync(6500)
@@ -564,7 +596,7 @@ describe('KasStepChat — reply composer', () => {
     expect(screen.queryByTestId('composer-model-chip')).toBeNull()
   })
 
-  it('puts the composer last in the step chat, under the scrolling chat, with Mark done in a row of its own and the step line under it', async () => {
+  it('puts the composer last in the step chat, under the scrolling chat, with Mark done in a row of its own and nothing under it', async () => {
     // Given: a step that offers Mark done
     renderChat(
       <KasStepChat
@@ -592,7 +624,9 @@ describe('KasStepChat — reply composer', () => {
     expect(form.className).toMatch(/\bshrink-0\b/)
     const decision = within(form).getByTestId('kas-step-decision-row')
     expect(Array.from(decision.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['Mark done'])
-    expect(within(form).getByTestId('kas-step-footer')).toBeInTheDocument()
+    // A parked step's turn is over: its meta line is in the chat, not under the composer.
+    expect(scroll).toContainElement(screen.getByTestId('turn-stats'))
+    expect(within(form).queryByTestId('turn-stats')).toBeNull()
   })
 
   it('shows the server error inline and keeps the draft', async () => {

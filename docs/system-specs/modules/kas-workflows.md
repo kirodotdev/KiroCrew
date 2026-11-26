@@ -785,7 +785,14 @@ Stop only.
   `kasPanelResize.ts`), the step's chat scrolls in the space under them, and its
   composer sits at the panel's bottom, Mark done and Mark failed in a row of
   their own under it; while the step waits for a reply that row says ending the step
-  this way sends no reply. The composer is the main chat's `ChatInput`
+  this way sends no reply. Nothing else sits under the composer. Once the step's
+  turn is over (it finished, or it is parked for a reply), the chat's own meta line
+  (`TurnStatsLine` in `pages/chat/`: model · credits · elapsed) closes the step's
+  latest work, under its last reply above the timestamp or after a trailing note
+  card or work chip: the transcript's `model` (else the tree's), its `credits`, and
+  `startedAt` to `updatedAt`. Kiro Agent reports those for the step session as a
+  whole, so a step the person replied to shows the sum of its turns. The step's
+  state is its tree row's. The composer is the main chat's `ChatInput`
   (`KasStepComposer.tsx`, under a `kas-step:` slot key no chat carries): the
   same box and send key, dictation, the prompt optimizer and stash, ↑ recall of
   the person's earlier replies to the step, the step's agent as a label on the

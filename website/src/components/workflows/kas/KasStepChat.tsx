@@ -4,9 +4,10 @@
  * the reasoning and tool rows that led to each. Every plain reply is preceded
  * by a right-aligned "Thought (N) + Tools (M)" chip holding that work, carries
  * a timestamp beneath it, and a `send_message` note to the parent chat draws
- * its own card. The main chat's composer (`KasStepComposer`) sits at the bottom
- * of the pane, taking a reply while the step waits for one and otherwise locked
- * with the reason.
+ * its own card. Once the step's turn is over, the main chat's meta line
+ * (`TurnStatsLine`: model · credits · elapsed) closes its latest work. The main
+ * chat's composer (`KasStepComposer`) sits at the bottom of the pane, taking a
+ * reply while the step waits for one and otherwise locked with the reason.
  *
  * Read from `GET /api/workflows/kas/runs/{id}/steps/{node}/transcript`, again
  * each time the gateway reports the step's transcript changed
@@ -36,11 +37,12 @@ import { apiErrorCode } from '../../../api/apiError'
 import MarkdownRenderer from '../../../components/MarkdownRenderer'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { loadChatConfig } from '../../../pages/chat/ChatSettings'
-import { fmtCredits, fmtElapsed, fmtTimeNumeric } from '../../../i18n/format'
+import { TurnStatsLine, type TurnStats } from '../../../pages/chat/TurnStatsLine'
+import { useChatSetting } from '../../../hooks/useChatSetting'
+import { fmtTimeNumeric } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
-import { foldReplies, parseParentMessage, spanMs, stepReplies, type StepChip } from './kasModel'
+import { foldReplies, parseParentMessage, stepReplies, type StepChip } from './kasModel'
 import { SessionMessageCard } from '../../../pages/chat/SessionMessageCard'
-import { useNow } from './KasRunBits'
 import { KasStepComposer } from './KasStepComposer'
 import { useKasStepTranscript } from './useKasWorkflows'
 
@@ -263,14 +265,28 @@ function ParentMessageCard({
   )
 }
 
-/** A reply, with its preceding chip and a timestamp beneath it. */
-function Reply({ reply, chip, ts, startOpen }: { reply: Extract<KasStepEntry, { kind: 'assistant' }>; chip: StepChip | null; ts: string | null; startOpen: boolean }) {
+/** A reply, with its preceding chip and a timestamp beneath it; `stats`, the
+ *  step's meta line, goes between the two, where a chat reply draws it. */
+function Reply({
+  reply,
+  chip,
+  ts,
+  startOpen,
+  stats,
+}: {
+  reply: Extract<KasStepEntry, { kind: 'assistant' }>
+  chip: StepChip | null
+  ts: string | null
+  startOpen: boolean
+  stats: TurnStats | null
+}) {
   return (
     <>
       {chip ? <WorkChip chip={chip} startOpen={startOpen} /> : null}
       <div className="text-[13px] text-text min-w-0" data-testid="kas-step-assistant">
         <MarkdownRenderer content={reply.text} />
       </div>
+      {stats ? <TurnStatsLine turnStats={stats} /> : null}
       {ts ? (
         <p className="m-0 text-[10.5px] text-muted tabular-nums" data-testid="kas-step-ts">
           {fmtTimeNumeric(ts)}
@@ -280,25 +296,16 @@ function Reply({ reply, chip, ts, startOpen }: { reply: Extract<KasStepEntry, { 
   )
 }
 
-function Footer({ transcript, running, waiting }: { transcript: KasStepTranscript; running: boolean; waiting: boolean }) {
-  const now = useNow(running)
-  const parts: string[] = []
-  if (transcript.credits != null) parts.push(i18nT('apps.workflows.kas.credits', { credits: fmtCredits(transcript.credits) }))
-  const elapsed = spanMs(transcript.startedAt, running ? null : transcript.updatedAt, now)
-  if (elapsed != null) parts.push(fmtElapsed(elapsed, { wholeSeconds: true }))
-  // A step parked for the person's reply is neither in progress nor done.
-  parts.push(
-    waiting
-      ? i18nT('apps.workflows.kas.waiting_reply')
-      : running
-        ? i18nT('apps.workflows.kas.in_progress')
-        : i18nT('apps.workflows.kas.done'),
-  )
-  return (
-    <p className="m-0 mt-1.5 pt-1.5 pb-1 border-t border-border text-[11px] text-muted tabular-nums" data-testid="kas-step-footer">
-      {parts.join(' · ')}
-    </p>
-  )
+/**
+ * The step's figures for its meta line: the model its session runs on (else
+ * the run tree's), its credits and the time from its first frame to its latest.
+ * Kiro Agent reports credits for the step session as a whole, not per turn, so
+ * a step the person replied to shows the sum of its turns. Null with no times.
+ */
+function stepTurnStats(transcript: KasStepTranscript, treeModel: string | null): TurnStats | null {
+  const elapsed = Date.parse(transcript.updatedAt ?? '') - Date.parse(transcript.startedAt ?? '')
+  if (!(elapsed > 0)) return null
+  return { elapsed_ms: elapsed, credits: transcript.credits ?? undefined, model: transcript.model ?? treeModel ?? undefined }
 }
 
 export function KasStepChat({
@@ -346,6 +353,11 @@ export function KasStepChat({
   const [collapseAll] = useState(() => loadChatConfig().collapseAllSteps)
   const entries = transcript?.entries
   const replies = useMemo(() => stepReplies(entries ?? []), [entries])
+  // Settings > Chat > turn stats, as under a chat reply. The line waits for the
+  // step's turn to end, parked for the person's reply included, as a chat
+  // reply's line waits for its turn.
+  const showTurnStats = useChatSetting('showTurnStats')
+  const stats = transcript && showTurnStats && (canReply || !running) ? stepTurnStats(transcript, model) : null
 
   let body
   if (!nodeId) {
@@ -369,6 +381,11 @@ export function KasStepChat({
   } else if (!transcript) {
     body = <p className="m-0 text-[12px] text-muted">{i18nT('apps.workflows.kas.loading_step')}</p>
   } else {
+    const blocks = foldReplies(transcript.entries)
+    // The meta line closes the step's latest work: inside a reply, above its
+    // timestamp; after a trailing chip or note card; none under the prompt.
+    const last = blocks[blocks.length - 1]
+    const closing = stats && last && last.kind !== 'prompt' ? last : null
     body = (
       <>
         {transcript.truncated ? (
@@ -378,7 +395,7 @@ export function KasStepChat({
           <p className="m-0 text-[12px] text-muted">{i18nT('apps.workflows.kas.no_messages')}</p>
         ) : (
           <div className="flex flex-col gap-2">
-            {foldReplies(transcript.entries).map((block, i) => {
+            {blocks.map((block, i) => {
               if (block.kind === 'prompt') return <UserPrompt key={block.entry.id} text={block.entry.text} />
               if (block.kind === 'parent')
                 return (
@@ -393,9 +410,19 @@ export function KasStepChat({
                   />
                 )
               if (block.kind === 'reply')
-                return <Reply key={block.reply.id} reply={block.reply} chip={block.chip} ts={block.ts} startOpen={!collapseAll} />
+                return (
+                  <Reply
+                    key={block.reply.id}
+                    reply={block.reply}
+                    chip={block.chip}
+                    ts={block.ts}
+                    startOpen={!collapseAll}
+                    stats={block === closing ? stats : null}
+                  />
+                )
               return <WorkChip key={`work-${block.chip.entries[0]?.id ?? i}`} chip={block.chip} startOpen={!collapseAll} />
             })}
+            {stats && closing && closing.kind !== 'reply' ? <TurnStatsLine turnStats={stats} /> : null}
           </div>
         )}
       </>
@@ -432,9 +459,6 @@ export function KasStepChat({
           modelFields={transcript}
           replies={replies}
           actions={stepActions}
-          // The credits · elapsed · state line sits under the composer, where
-          // the chat's own shelf line sits under its composer.
-          footer={<Footer transcript={transcript} running={running && !canReply} waiting={canReply} />}
         />
       ) : stepActions ? (
         <div className="shrink-0 flex justify-end pt-2 pb-1 border-t border-border">{stepActions}</div>

@@ -82,7 +82,6 @@ export function KasStepComposer({
   modelFields,
   replies,
   actions,
-  footer,
 }: {
   workflowId: string
   nodeId: string
@@ -101,8 +100,6 @@ export function KasStepComposer({
   replies: readonly string[]
   /** Mark done / Mark failed, in their own row under the composer. */
   actions?: ReactNode
-  /** The step's credits · elapsed · state line, under everything else. */
-  footer?: ReactNode
 }) {
   const [draft, setDraft] = useState('')
   const reply = useKasReplyToStep(workflowId, nodeId, path)
@@ -183,7 +180,6 @@ export function KasStepComposer({
       {/* No hand-off: the reply draft in the box above is kept for another try,
           and a refused model pick leaves the chip on the model in force. */}
       <ErrorNotice message={error} variant="inline" className="mt-1" testId="kas-step-reply-error" />
-      {footer}
     </div>
   )
 }
