@@ -6,6 +6,7 @@ import { renderWithProviders } from './helpers'
 import ProjectsPage from '../pages/ProjectsPage'
 import { api, type KasRecipe } from '../api/client'
 import { KAS_PROJECT_STORAGE_KEY } from '../components/workflows/kas/KasWorkflowsPanel'
+import { useKasWorkflowsEnabled } from '../components/workflows/kas/useKasWorkflows'
 import { kasControls, kasRow } from './kasFixtures'
 
 vi.mock('../pages/ProjectDetailPage', () => ({ default: () => <div data-testid="project-detail">Detail</div> }))
@@ -28,6 +29,14 @@ vi.mock('../api/client', async importOriginal => ({
 }))
 
 const modes = () => within(screen.getByRole('radiogroup', { name: 'Planning mode' })).getAllByRole('radio')
+
+/** Drawn once the engine probe has answered, beside the page that reads the
+ *  same probe: a case about what the page draws for an answer waits on it, not
+ *  on the request, since a Crew answer and a probe in flight draw alike. */
+function EngineAnswered() {
+  const { loading } = useKasWorkflowsEnabled()
+  return loading ? null : <span data-testid="engine-answered" />
+}
 
 const done = kasRow({
   workflowId: 'wf-done',
@@ -129,9 +138,14 @@ describe('ProjectsPage Workflows tab', () => {
     // Given: a Workflows tab remembered from earlier, on a gateway whose engine is Crew's
     sessionStorage.setItem('tr-mode', 'workflows')
     vi.mocked(api.workflowEngine).mockResolvedValue({ engine: 'crew', backend: 'kiro-cli' })
-    renderWithProviders(<ProjectsPage />)
-    // When: the probe answers
-    await waitFor(() => expect(api.workflowEngine).toHaveBeenCalled())
+    renderWithProviders(
+      <>
+        <ProjectsPage />
+        <EngineAnswered />
+      </>,
+    )
+    // When: the page has the probe's answer
+    await screen.findByTestId('engine-answered')
     // Then: three tabs, Compose drawn, and nothing read from Kiro Agent
     expect(modes()).toHaveLength(3)
     expect(screen.getByRole('radio', { name: 'Compose' })).toHaveAttribute('aria-checked', 'true')

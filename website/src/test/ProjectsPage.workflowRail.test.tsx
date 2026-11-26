@@ -6,6 +6,7 @@ import { renderWithProviders } from './helpers'
 import ProjectsPage from '../pages/ProjectsPage'
 import { api } from '../api/client'
 import { KAS_PROJECT_STORAGE_KEY } from '../components/workflows/kas/KasWorkflowsPanel'
+import { useKasWorkflowsEnabled } from '../components/workflows/kas/useKasWorkflows'
 import { refreshKasWorkflowState } from '../hooks/websocket/kasWorkflows'
 import { kasControls, kasListedRow, kasRow } from './kasFixtures'
 import type { ProjectRun } from '../types'
@@ -52,6 +53,14 @@ const finished = (i: number) =>
 
 const live = kasRow({ workflowId: 'live', name: 'Live run', slotKey: 'chat-1', updatedAt: '2026-10-16T10:45:00Z' })
 
+/** Drawn once the engine probe has answered, beside the page that reads the
+ *  same probe: a case about what the page draws for an answer waits on it, not
+ *  on the request, since a Crew answer and a probe in flight draw alike. */
+function EngineAnswered() {
+  const { loading } = useKasWorkflowsEnabled()
+  return loading ? null : <span data-testid="engine-answered" />
+}
+
 /** The rail's rows in order: a workflow run by its id, a Task Runner run by its name. */
 const railOrder = () => {
   const list = screen.getByRole('button', { name: 'Open project Task A' }).parentElement as HTMLElement
@@ -82,7 +91,8 @@ describe('ProjectsPage run rail with workflow runs', () => {
   it("lists the project's live workflow runs and its five newest finished ones among the Task Runner's runs, newest first", async () => {
     // Given: two Task Runner runs (one never started) and a project with a live workflow run and seven finished ones
     renderWithProviders(<ProjectsPage />)
-    // When: the rail lists them
+    // When: the rail lists them, the Task Runner's from its own read and the workflow runs from theirs
+    await screen.findByRole('button', { name: 'Open project Plan B' })
     await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6))
     // Then: one list, newest first, the two oldest finished runs left out, the unstarted plan last
     expect(railOrder()).toEqual(['live', 'Open project Task A', 'done-7', 'done-6', 'done-5', 'done-4', 'done-3', 'Open project Plan B'])
@@ -188,10 +198,15 @@ describe('ProjectsPage run rail with workflow runs', () => {
   it('lists no workflow row and no last row while Kiro Agent does not own workflows', async () => {
     // Given: a gateway whose engine is Crew's
     vi.mocked(api.workflowEngine).mockResolvedValue({ engine: 'crew', backend: 'kiro-cli' })
-    renderWithProviders(<ProjectsPage />)
-    // When: the rail lists the Task Runner's runs
-    await screen.findByRole('button', { name: 'Open project Task A' })
-    await waitFor(() => expect(api.workflowEngine).toHaveBeenCalled())
+    renderWithProviders(
+      <>
+        <ProjectsPage />
+        <EngineAnswered />
+      </>,
+    )
+    // When: the rail lists the Task Runner's runs, after the page has the probe's answer
+    await screen.findByRole('button', { name: 'Open project Plan B' })
+    await screen.findByTestId('engine-answered')
     // Then: only the Task Runner's own rows
     expect(railOrder()).toEqual(['Open project Task A', 'Open project Plan B'])
     expect(screen.queryByTestId('kas-rail-all-runs')).toBeNull()
