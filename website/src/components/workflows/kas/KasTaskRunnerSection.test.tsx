@@ -2,6 +2,7 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
+import { __resetPanelTabs, openPanelView, panelStripOf } from '../../../hooks/usePanelTabs'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasListedRow, kasRow } from '../../../test/kasFixtures'
 import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows, type KasTaskRunnerWorkflows } from './KasTaskRunnerSection'
@@ -40,6 +41,7 @@ const card = (id: string) => screen.getAllByTestId('kas-run-card').find(el => el
 
 beforeEach(() => {
   resetKasSelections()
+  __resetPanelTabs()
   localStorage.setItem(KAS_PROJECT_STORAGE_KEY, '/p')
   vi.spyOn(api, 'workflowEngine').mockResolvedValue({ engine: 'kas', backend: 'kas', kas_backend: true, kas_workflows: true })
   vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [] })
@@ -121,15 +123,16 @@ describe('the Task Runner Workflows tab runs', () => {
   })
 
   it("Open run opens the run in its chat's Workflows tab", async () => {
-    // Given: a project with one finished run its chat launched, its card selected
+    // Given: a project with one finished run its chat launched, its card selected, and that chat left on its Git tab
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [finished(1)], approvals: [], revision: 1 })
+    openPanelView('chat-1', 'git')
     const { store } = renderWithProviders(<Tab />)
     fireEvent.click(await screen.findByTestId('kas-run-card-line'))
     // When: the person presses Open run
     fireEvent.click(screen.getByRole('button', { name: 'Open run' }))
-    // Then: the chat's side panel opens on its Workflows tab with that run, on its default step
+    // Then: the chat's side panel opens with its Workflows tab in front, showing that run on its default step
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'done-1' })
-    expect(store.getState().chat.activityTab).toBe('workflows')
+    expect(panelStripOf('chat-1').activeId).toBe('workflows')
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 

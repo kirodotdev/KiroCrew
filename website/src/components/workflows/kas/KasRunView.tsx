@@ -16,6 +16,7 @@ import type { KasApproval, KasRunRow } from '../../../api/client'
 import { Badge, Btn } from '../../../components/ui'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from '../../../components/ui/dropdown-menu'
+import { openPanelView } from '../../../hooks/usePanelTabs'
 import { useAppDispatch } from '../../../store'
 import { openActivityToTab, switchSlot } from '../../../store/chatSlice'
 import { i18nT } from '../../../i18n/t'
@@ -56,8 +57,8 @@ export function useOpenChat(): (slotKey: string) => void {
 
 /**
  * Opens a run's chat with the run, or the given step of it, shown in that
- * chat's side-panel Workflows tab. Undefined for a run no chat of this
- * dashboard parents, which has no run view to open.
+ * chat's side-panel Workflows tab, from any page. Undefined for a run no chat
+ * of this dashboard parents, which has no run view to open.
  */
 export function useOpenRunInChat(): (row: KasRunRow) => KasRunOpener | undefined {
   const dispatch = useAppDispatch()
@@ -68,8 +69,13 @@ export function useOpenRunInChat(): (row: KasRunRow) => KasRunOpener | undefined
       if (!slotKey) return undefined
       return step => {
         setKasSelection(slotKey, { workflowId: row.workflowId, ...step })
-        // The chat first: entering a chat restores the side-panel tab it was
-        // left on, which would replace a tab chosen before the switch.
+        // The tab request below moves only a chat page that is already
+        // mounted (one that mounts later skips a request made before it), so
+        // the Workflows tab also goes in front in the chat's own strip, which
+        // a chat page shows when it mounts. Held, so a tab the chat's history
+        // opens as it loads does not take the front (as `openCrewSession`
+        // holds Workers).
+        openPanelView(slotKey, 'workflows', { hold: true })
         openChat(slotKey)
         dispatch(openActivityToTab('workflows'))
       }

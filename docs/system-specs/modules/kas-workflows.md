@@ -745,10 +745,12 @@ Stop only.
   accent outline, the launching chat and the start time, the steps tree once it
   is read (a row opens the run's chat on that step), and Open run, which every
   card also shows under the pointer and always on a touch screen. Open run opens
-  the run in the side
-  panel of the chat that launched it, on that chat's Workflows tab, on the step
-  the run waits on, else the running one, else the last finished one
-  (`useOpenRunInChat`). A run no
+  the run in the side panel of the chat that launched it, on that chat's
+  Workflows tab, on the step the run waits on, else the running one, else the
+  last finished one (`useOpenRunInChat`, which Customize's run cards use too).
+  It puts the Workflows tab in front in that chat's tab strip before it enters
+  the chat, since a chat page skips a tab request made before it mounted; a
+  return to the chat by other means still shows the tab it was left on. A run no
   chat of the dashboard launched has no Open run and inert steps. A failed read
   of the runs shows its error without the "no runs" line. The Task Runner's run
   rail lists the same project's runs among its own runs (`KasTaskRunnerRailRow`,
