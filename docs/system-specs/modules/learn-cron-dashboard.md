@@ -6736,6 +6736,14 @@ search key on the base extensions only. `doc_parser` does not parse templates
 either, so a channel attachment of one reaches the agent as the file, not as
 extracted text.
 
+A `.msg` uploads in the composer and the Files panel as a document type with no
+signature entry in `_MAGIC_PREFIXES`: the extension names Outlook messages (OLE
+compound files) and plain-text files alike (ROS message definitions, Tcl message
+catalogs), and the signature check (`_content_matches_ext`) is shared with
+knowledge import, whose `.msg` reader reads a non-OLE file as text. An uploaded
+`.msg` stays an ordinary attachment path in the agent turn; nothing extracts its
+text at upload.
+
 
 ### UI Pages
 
