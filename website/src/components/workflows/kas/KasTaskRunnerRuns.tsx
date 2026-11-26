@@ -162,7 +162,11 @@ export function KasTaskRunnerRunCard({
       data-workflow-id={row.workflowId}
       data-selected={selected ? 'true' : undefined}
     >
-      <div className="flex items-center gap-1.5 min-h-[38px] pl-1.5 pr-2 min-w-0">
+      {/* Narrow layout: the line keeps at least 12rem, and where the buttons
+          after it do not fit beside that (a phone, where every card shows Open
+          run), they wrap under it, right-aligned; at desktop widths it is one
+          line. Inside the line the detail gives way first, then the title. */}
+      <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-h-[38px] py-0.5 pl-1.5 pr-2 min-w-0">
         {canExpand ? (
           <button
             type="button"
@@ -179,7 +183,7 @@ export function KasTaskRunnerRunCard({
         )}
         <button
           type="button"
-          className="flex-1 min-w-0 flex items-center gap-2 py-1.5 text-left text-[13px] text-text bg-transparent border-none cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          className="flex-1 basis-48 min-w-0 flex items-center gap-2 py-1.5 text-left text-[13px] text-text bg-transparent border-none cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
           onClick={() => {
             onSelect()
             setUnfolded(true)
@@ -188,28 +192,30 @@ export function KasTaskRunnerRunCard({
           data-testid="kas-run-card-line"
         >
           <KasRunStatusIcon display={row.controls.display} attention={needsAttention(row)} />
-          <span className="font-semibold text-text-strong truncate min-w-0 shrink-0 max-w-[50%]">{title}</span>
+          <span className="font-semibold text-text-strong truncate min-w-0 max-w-[50%]">{title}</span>
           {detail ? (
-            <span className="text-[12px] text-muted truncate min-w-0" data-testid="kas-run-card-detail">
+            <span className="text-[12px] text-muted truncate min-w-0 shrink-[100]" data-testid="kas-run-card-detail">
               {detail}
             </span>
           ) : null}
           <span className="ml-auto pl-3 text-[11.5px] text-muted tabular-nums whitespace-nowrap shrink-0">{runChangedAgo(row)}</span>
         </button>
-        {openRun ? (
-          // Its own group, apart from the run's controls after it: it opens
-          // the run elsewhere, as a list row's own line does, while they act
-          // on the run, so it takes none of their two button places. A touch
-          // screen has no pointer to reveal it, so every card shows it there.
-          <Btn
-            className={`shrink-0 px-2 py-0.5 text-[12.5px] font-semibold border-accent text-accent hover:border-accent hover:bg-accent/10 ${selected ? '' : 'hidden group-hover:inline-flex group-focus-within:inline-flex [@media(hover:none)]:inline-flex'}`}
-            onClick={() => openRun()}
-            data-testid="kas-open-run"
-          >
-            <PanelRightOpen className="lucide-inline" aria-hidden="true" /> {i18nT('apps.workflows.kas.tool_open_run')}
-          </Btn>
-        ) : null}
-        {controls}
+        <div className="ml-auto flex items-center gap-1.5 shrink-0" data-testid="kas-run-card-actions">
+          {openRun ? (
+            // Its own group, apart from the run's controls after it: it opens
+            // the run elsewhere, as a list row's own line does, while they act
+            // on the run, so it takes none of their two button places. A touch
+            // screen has no pointer to reveal it, so every card shows it there.
+            <Btn
+              className={`shrink-0 px-2 py-0.5 text-[12.5px] font-semibold border-accent text-accent hover:border-accent hover:bg-accent/10 ${selected ? '' : 'hidden group-hover:inline-flex group-focus-within:inline-flex [@media(hover:none)]:inline-flex'}`}
+              onClick={() => openRun()}
+              data-testid="kas-open-run"
+            >
+              <PanelRightOpen className="lucide-inline" aria-hidden="true" /> {i18nT('apps.workflows.kas.tool_open_run')}
+            </Btn>
+          ) : null}
+          {controls}
+        </div>
       </div>
       {failure ? (
         <div className="pl-8 pr-2 pb-1.5">

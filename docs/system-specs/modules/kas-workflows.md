@@ -734,7 +734,8 @@ Stop only.
   on with the step count, the watch it waits on, why it paused, or, for a
   finished run, the step count or the step it failed at, and the duration when
   the run has an end, which Kiro Agent records for a completed run and not for
-  a failed or stopped one), when it last changed, and its controls. A finished
+  a failed or stopped one), when it last changed, and its controls, which wrap
+  under the line where they do not fit beside it (a phone). A finished
   run is counted by its tree's steps (`runStepTally`), and the project's list
   reads no tree, so the tab has the trees of the rail's runs and of the
   selected card read through the chats that launched them
