@@ -52,6 +52,13 @@ from typing import Any
 
 from kiro_crew.browser_harness.budgets import CHANGE_AFTER_S, CHANGE_BEFORE_S
 from kiro_crew.browser_harness.frames import FRAME_READ_CAP, split_frame_ref
+from kiro_crew.browser_harness.ops_walker import (  # noqa: F401 - ops is their import path
+    WALKER_HTML_PATH,
+    WALKER_HTML_SOURCE,
+    WALKER_INCLUDE,
+    WALKER_PATH,
+    WALKER_SOURCE,
+)
 from kiro_crew.browser_snapshots import SNAPSHOT_DIR_NAME
 from kiro_crew.browser_snapshots import prune as prune_snapshots
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -115,8 +122,6 @@ SLOW_OPS: frozenset[str] = frozenset(
     {"navigate", "back", "wait_for", "wait_for_element", "wait_for_network_idle", "fill", "reflex"}
 )
 
-WALKER_PATH = Path(__file__).with_name("snapshot_walker.js")
-
 # ``eN`` names an element of the page (same-origin frames included); ``f<tag>eN`` one
 # inside a cross-origin frame the gateway reads itself (``browser_harness.frames``).
 _REF_RE = re.compile(r"^(?:f[1-9][0-9]{0,3})?e[1-9][0-9]*$")
@@ -163,20 +168,6 @@ STEPS_CAP = 50
 _URL_MAX = 4096
 
 _SleepFn = Callable[[float], Awaitable[None]]
-
-
-def _load_walker() -> str:
-    """The walker as one JavaScript expression, without its comment lines or indents.
-
-    Every page call resends it as ONE line to the Harness daemon, which reads at most
-    64 KiB per line (``test_browser_walker_ipc_line.py`` pins the margin).
-    """
-    lines = (line.strip() for line in WALKER_PATH.read_text(encoding="utf-8").splitlines())
-    return "\n".join(line for line in lines if line and not line.startswith("//"))
-
-
-# Read once per process: the file ships in the package and never changes at runtime.
-WALKER_SOURCE: str = _load_walker()
 
 
 async def _no_sleep(_seconds: float) -> None:  # pragma: no cover - replaced by the route
@@ -509,7 +500,8 @@ PAGE_WORLD_METHODS = frozenset({"stamp", "state", "consoleMessages"})
 def _walker_expression(method: str, *args: Any) -> str:
     """The expression :func:`_page` evaluates for one walker call in the tab's top frame."""
     rendered = ", ".join(json.dumps(a) for a in args)
-    return f"{WALKER_SOURCE}.{method}({rendered})"
+    html_read = method == "read" and args[1:2] == ("html",)
+    return f"{WALKER_HTML_SOURCE if html_read else WALKER_SOURCE}.{method}({rendered})"
 
 
 async def _page(ctx: OpContext, method: str, *args: Any, frame_refs: bool = True) -> Any:
@@ -896,11 +888,14 @@ READ_CONTENT_CAP = TEXT_CAP - 2_000
 #: How far back a truncated page is scanned for whitespace; longer than any
 #: credential the redactor matches.
 READ_CUT_SCAN = 512
+#: The ``format`` values ``read`` accepts.
+READ_FORMATS = ("text", "html")
 
 
 async def _read(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
-    if args.get("format", "text") != "text":
-        return refusal("bad_format", "only text is supported")
+    fmt = args.get("format", "text")
+    if fmt not in READ_FORMATS:
+        return refusal("bad_format", f"format must be one of: {', '.join(READ_FORMATS)}")
     offset = args.get("offset", 0)
     if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
         return refusal("bad_offset", "offset must be a whole number of characters, 0 or more")
@@ -913,8 +908,12 @@ async def _read(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
             f"read cannot be scoped to {ref}, an element of a cross-origin frame; "
             "read the page without a ref",
         )
-    await _step(ctx, "Read the page text")
-    data = await _page(ctx, "read", ref)
+    if fmt == "text":
+        await _step(ctx, "Read the page text")
+        data = await _page(ctx, "read", ref)
+    else:
+        await _step(ctx, "Read the page HTML")
+        data = await _page(ctx, "read", ref, fmt)
     if isinstance(data, dict) and data.get("code") == "ref_stale":
         return refusal("ref_stale", f"ref {ref} is not on the current page; re-snapshot")
     if not isinstance(data, dict) or not isinstance(data.get("content"), str):
@@ -947,6 +946,7 @@ async def _read(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
         "ok": True,
         "url": str(data.get("url", "")),
         "title": str(data.get("title", "")),
+        "format": fmt,
         "content": page,
         "offset": offset,
         "total": total,
@@ -959,12 +959,26 @@ async def _read(ctx: OpContext, args: dict[str, Any]) -> dict[str, Any]:
     counts = [data.get("skippedFrames"), data.get("deepRoots")]
     skipped, deep = (c if isinstance(c, int) and not isinstance(c, bool) else 0 for c in counts)
     notes = []
-    if skipped > 0:
+    if fmt == "html":
+        # The walker serializes one document's light DOM, so no deep-root count
+        # applies. A ref may lie in a same-origin frame, whose document that is.
+        if ref is None:
+            scope = "html is the light DOM of the top document only: shadow roots and frame"
+        else:
+            scope = (
+                "html is the light DOM under ref of the document holding it, a same-origin "
+                "frame's when ref is in one: shadow roots and other frame"
+            )
+        notes.append(
+            f"{scope} documents are not in it ({skipped} frame(s) left out); "
+            "format text reads them"
+        )
+    elif skipped > 0:
         notes.append(
             f"{skipped} cross-origin frame(s) or embedded document(s) were not read; "
             "their text is not included"
         )
-    if deep > 0:
+    if deep > 0 and fmt == "text":
         notes.append(
             f"{deep} shadow root(s) or frame(s) nested past the read depth were not read; "
             "read a ref inside them"

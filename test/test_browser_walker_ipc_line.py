@@ -49,12 +49,22 @@ def test_dropping_comment_lines_and_indents_cannot_change_the_walker() -> None:
     # Only text that spans lines (a template, a `\` continuation, a block comment)
     # could hold a `//` line or an indent that matters; ASCII keeps `splitlines()`
     # and `strip()` to plain newlines and spaces.
-    walker = ops.WALKER_PATH.read_text(encoding="utf-8")
-    assert walker.isascii(), "snapshot_walker.js: keep it ASCII (use \\u escapes)"
-    for number, line in enumerate(walker.splitlines(), 1):
-        assert line.count("`") % 2 == 0, f"snapshot_walker.js:{number}: multi-line template"
-        assert not line.endswith("\\"), f"snapshot_walker.js:{number}: string continued by \\"
-        assert "/*" not in line or "*/" in line, f"snapshot_walker.js:{number}: block comment"
+    for path in (ops.WALKER_PATH, ops.WALKER_HTML_PATH):
+        walker = path.read_text(encoding="utf-8")
+        assert walker.isascii(), f"{path.name}: keep it ASCII (use \\u escapes)"
+        for number, line in enumerate(walker.splitlines(), 1):
+            assert line.count("`") % 2 == 0, f"{path.name}:{number}: multi-line template"
+            assert not line.endswith("\\"), f"{path.name}:{number}: string continued by \\"
+            assert "/*" not in line or "*/" in line, f"{path.name}:{number}: block comment"
     assert not any(
         line.startswith(("//", " ", "\t")) or not line for line in ops.WALKER_SOURCE.split("\n")
     )
+
+
+def test_only_an_html_read_carries_the_html_half_and_it_fits_the_line() -> None:
+    walker = ops.WALKER_PATH.read_text(encoding="utf-8")
+    assert walker.count(ops.WALKER_INCLUDE) == 1
+    assert "function readHtml(" not in ops.WALKER_SOURCE
+    assert ops.WALKER_HTML_SOURCE.count("function readHtml(") == 1
+    line = _harness_line(f'{ops.WALKER_HTML_SOURCE}.read("e12345", "html")')
+    assert len(line) < HARNESS_LINE_LIMIT, f"an html read is {len(line)} bytes on the IPC line"

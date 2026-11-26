@@ -1,4 +1,4 @@
-"""The ``browser`` tool's ``read`` op: the page's content as text.
+"""The ``browser`` tool's ``read`` op: the page's content as text or HTML.
 
 The handler (``browser_harness.ops._read``) runs against the scripted page of
 ``test_browser_harness_ops``; the shim's rendering (``mcp_tools.browser``) is
@@ -77,6 +77,7 @@ def test_read_asks_the_walker_in_its_isolated_world_with_only_the_ref(
     assert seen == ["e7"]
     (expr,) = [kw["expression"] for h, kw in fake.calls if h == "js_isolated"]
     assert expr == ops.WALKER_SOURCE + '.read("e7")'
+    assert "function readHtml(" not in expr, "the html half rides only on an html read"
     assert not [h for h, _ in fake.calls if h == "js"], "never the page's own world"
 
 
@@ -124,12 +125,65 @@ def test_a_cross_origin_frame_ref_is_refused(fake: FakeBrowser) -> None:
     assert "read" not in fake.page_methods()
 
 
-@pytest.mark.parametrize("fmt", ["html", "markdown", "", 1, None])
+@pytest.mark.parametrize("fmt", ["markdown", "HTML", "", 1, None])
 def test_an_unknown_format_is_refused_bad_format(fake: FakeBrowser, fmt: Any) -> None:
     out = run(ops.run_op("read", {"format": fmt}, fake.ctx()))
     assert out["code"] == "bad_format"
-    assert out["ok"] is False and "only text is supported" in out["error"]
+    assert out["ok"] is False and "format must be one of: text, html" in out["error"]
     assert "read" not in fake.page_methods()
+
+
+def test_html_asks_the_walker_for_html_in_its_isolated_world(fake: FakeBrowser) -> None:
+    seen: list[Any] = []
+
+    def answer(ref: Any, fmt: Any) -> dict[str, Any]:
+        seen.append((ref, fmt))
+        return _page("<html><body>x</body></html>")
+
+    fake.page["read"] = answer
+    out = run(ops.run_op("read", {"format": "html", "ref": "e7"}, fake.ctx()))
+    assert out["ok"] is True and out["format"] == "html"
+    assert out["content"] == "<html><body>x</body></html>"
+    assert seen == [("e7", "html")]
+    (expr,) = [kw["expression"] for h, kw in fake.calls if h == "js_isolated"]
+    assert expr == ops.WALKER_HTML_SOURCE + '.read("e7", "html")'
+    assert not [h for h, _ in fake.calls if h == "js"], "never the page's own world"
+
+
+def test_html_says_it_is_the_light_dom_and_counts_the_frames_left_out(
+    fake: FakeBrowser,
+) -> None:
+    fake.page["read"] = lambda ref, fmt: _page("<p>x</p>", skippedFrames=3, deepRoots=2)
+    out = run(ops.run_op("read", {"format": "html"}, fake.ctx()))
+    assert out["note"] == (
+        "html is the light DOM of the top document only: shadow roots and frame "
+        "documents are not in it (3 frame(s) left out); format text reads them"
+    )
+    assert "Browser read (html) of https://docs.example/a" in shim._read_text(out)
+
+
+def test_html_under_a_ref_names_the_document_holding_it_not_the_top_one(
+    fake: FakeBrowser,
+) -> None:
+    fake.page["read"] = lambda ref, fmt: _page("<a>x</a>", skippedFrames=0)
+    out = run(ops.run_op("read", {"format": "html", "ref": "e7"}, fake.ctx()))
+    assert out["note"] == (
+        "html is the light DOM under ref of the document holding it, a same-origin "
+        "frame's when ref is in one: shadow roots and other frame documents are not in "
+        "it (0 frame(s) left out); format text reads them"
+    )
+
+
+def test_html_is_redacted_whole_and_paged_like_text(fake: FakeBrowser, redaction_on: None) -> None:
+    key = github_classic(seed=23)
+    full = '<p data-x="' + "a" * (ops.READ_CONTENT_CAP - 20) + '">' + key + " </p><p>tail</p>"
+    fake.page["read"] = lambda ref, fmt: _page(full)
+    first = run(ops.run_op("read", {"format": "html"}, fake.ctx()))
+    rest = run(ops.run_op("read", {"format": "html", "offset": first["next_offset"]}, fake.ctx()))
+    joined = first["content"] + rest["content"]
+    assert key not in joined and key[4:20] not in joined
+    assert joined.endswith("</p><p>tail</p>") and first["total"] == len(joined)
+    assert first["digest"] == rest["digest"]
 
 
 @pytest.mark.parametrize("offset", [-1, 1.5, "10", True])
