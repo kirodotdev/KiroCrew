@@ -790,8 +790,10 @@ Stop only.
   (`TurnStatsLine` in `pages/chat/`: model · credits · elapsed) closes the step's
   latest work, under its last reply above the timestamp or after a trailing note
   card or work chip: the transcript's `model` (else the tree's), its `credits`, and
-  `startedAt` to `updatedAt`. Kiro Agent reports those for the step session as a
-  whole, so a step the person replied to shows the sum of its turns. The step's
+  `startedAt` to `updatedAt`. Kiro Agent reports credits for the step session as
+  a whole, so a step the person replied to shows its turns' credits summed, and
+  the elapsed runs from the session's first frame to its latest, the wait for the
+  person included. The step's
   state is its tree row's. The composer is the main chat's `ChatInput`
   (`KasStepComposer.tsx`, under a `kas-step:` slot key no chat carries): the
   same box and send key, dictation, the prompt optimizer and stash, ↑ recall of

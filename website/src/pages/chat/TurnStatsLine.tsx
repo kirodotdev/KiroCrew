@@ -76,12 +76,10 @@ export function TurnStatsLine({ turnStats }: { turnStats: TurnStats }) {
        floor (mutedTextContrast.test.ts). The smaller size keeps it below the
        timestamp. */
     <div className="flex items-center gap-1 mt-1 text-[11px] leading-4 text-muted tabular-nums" data-testid="turn-stats" title={turnStatsTitle(turnStats)}>
-      {/* Cost leads, elapsed trails: credits are the scarce resource users
-          actually budget, so they read first. The clock icon travels WITH the
-          elapsed value (never leads the line) so it never appears to label
-          the credit figure. Model leads (what served), then cost (what it
-          took), then time. Trimmed for width; the untrimmed id is in the
-          footer tooltip. */}
+      {/* Model first (what served), then cost (what it took), then time. The
+          clock icon travels with the elapsed value, so it never reads as the
+          label of the credit figure. The model is trimmed for width; the
+          untrimmed id is in the line's tooltip. */}
       {turnStats.model && <span className="font-mono" data-testid="turn-model">{fmtTurnModel(turnStats.model)} ·</span>}
       {billed && <span>{billed} ·</span>}
       <Clock size={11} aria-hidden="true" />
