@@ -125,7 +125,8 @@ function QueuedSteps({ queued }: { queued: readonly KasNodeDescriptor[] }) {
             data-testid="kas-queued-step"
           >
             <KasStepGlyph status="pending" />
-            <span className="truncate min-w-0">{node.label || node.agent || node.id}</span>
+            {/* `pr-0.5`: room for the italic lean, as on a step's agent. */}
+            <span className="truncate min-w-0 pr-0.5">{node.label || node.agent || node.id}</span>
             <span className="ml-auto shrink-0 rounded px-1.5 py-px text-[10px] bg-bg-hover border border-border not-italic">
               {i18nT('apps.workflows.kas.queued_badge')}
             </span>
@@ -240,7 +241,9 @@ function StepMeta({ node }: { node: KasRunNode }) {
   return (
     <span className="flex items-center gap-1.5 min-w-0" data-testid="kas-step-meta">
       {node.agent ? (
-        <span className="min-w-0 truncate italic font-medium text-accent" data-testid="kas-step-agent">
+        // `pr-0.5` with `truncate`: an italic glyph leans past its own advance
+        // width, and `overflow: hidden` clips that lean off the last letter.
+        <span className="min-w-0 truncate pr-0.5 italic font-medium text-accent" data-testid="kas-step-agent">
           {node.agent}
         </span>
       ) : null}

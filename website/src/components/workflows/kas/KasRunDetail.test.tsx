@@ -75,6 +75,16 @@ describe('KasStepsTree', () => {
     expect(within(plan).getByTestId('kas-step-meta')).not.toContainElement(within(plan).getByTestId('kas-step-duration'))
   })
 
+  it("leaves room after a step's italic agent name for the lean of its last letter", () => {
+    // Given: a step that names its agent
+    // When: the tree draws it
+    renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} />)
+    // Then: the agent's cell, which cuts what overflows it, ends in a gutter past the italic text
+    const plan = screen.getByText('Plan').closest('[data-testid="kas-tree-step"]') as HTMLElement
+    const agent = within(plan).getByTestId('kas-step-agent')
+    expect(agent.className.split(' ')).toEqual(expect.arrayContaining(['italic', 'truncate', 'pr-0.5']))
+  })
+
   it("draws every status glyph in the first column, whatever the row's depth", () => {
     // Given: a loop whose steps sit one level below the top-level steps
     renderWithProviders(<KasStepsTree nodes={nodes} selectedPath={null} onSelect={() => {}} />)
