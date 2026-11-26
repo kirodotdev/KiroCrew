@@ -129,19 +129,22 @@ export function KasRunDetail({
         </div>
         <span className="ml-auto flex flex-wrap items-center justify-end gap-x-2 gap-y-1 min-w-0 max-w-full" data-testid="kas-run-meta">
           {chatTitle ? (
-            <span className="text-[11.5px] text-muted truncate min-w-0 max-w-[14rem] hidden sm:inline" data-testid="kas-created-by">
-              {i18nT('apps.workflows.kas.created_by_session_prefix')}{' '}
+            // A row whose title is the part that shrinks: a button is one
+            // unbreakable box, so cut by the label's own ellipsis it vanished
+            // whole and the label read "Created by session …".
+            <span className="text-[11.5px] text-muted min-w-0 max-w-[14rem] hidden sm:inline-flex items-baseline gap-1" title={chatTitle} data-testid="kas-created-by">
+              <span className="shrink-0">{i18nT('apps.workflows.kas.created_by_session_prefix')}</span>{' '}
               {parentSlot ? (
                 <button
                   type="button"
-                  className="bg-transparent border-none p-0 text-accent cursor-pointer hover:underline font-medium"
+                  className="min-w-0 truncate bg-transparent border-none p-0 text-accent cursor-pointer hover:underline font-medium"
                   onClick={openParentChat}
                   data-testid="kas-created-by-link"
                 >
                   {chatTitle}
                 </button>
               ) : (
-                <span className="text-text font-medium">{chatTitle}</span>
+                <span className="min-w-0 truncate text-text font-medium">{chatTitle}</span>
               )}
             </span>
           ) : null}

@@ -343,6 +343,22 @@ describe('KasRunDetail', () => {
     expect(screen.getByTestId('kas-created-by')).toHaveTextContent('Created by session Workflow launch')
     expect(screen.getByTestId('kas-created-by-link')).toHaveTextContent('Workflow launch')
   })
+
+  it("cuts a long chat title inside the label, so its start stays readable, and keeps the whole title on hover", () => {
+    // Given: a run whose chat has a title wider than the label's cap
+    vi.spyOn(api, 'kasStepTranscript').mockResolvedValue(kasTranscript())
+    const base = createTestStore().getState().dashboard
+    const seeded = createTestStore({ dashboard: { ...base, slots: [{ key: 'chat-abc', title: 'Workflow: build-and-verify' } as never] } })
+    // When: the header draws
+    renderDetail(kasRow(), {}, seeded)
+    // Then: the label is a row whose prefix keeps its width and whose title button is the part that truncates
+    const label = screen.getByTestId('kas-created-by')
+    expect(label.className).toMatch(/\bsm:inline-flex\b/)
+    expect(label.className).not.toMatch(/\btruncate\b/)
+    expect(label).toHaveAttribute('title', 'Workflow: build-and-verify')
+    expect(label.firstElementChild).toHaveClass('shrink-0')
+    expect(screen.getByTestId('kas-created-by-link')).toHaveClass('truncate', 'min-w-0')
+  })
 })
 
 describe('KasStepChat', () => {
