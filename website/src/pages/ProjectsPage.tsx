@@ -508,6 +508,11 @@ export default function ProjectsPage() {
     openWorkflowsTab()
     workflows.reveal(workflowId)
   }
+  // New Task opens a task form: from the Workflows tab, which has none, that is Compose.
+  const newTask = () => {
+    selectRun(null)
+    if (tab === 'workflows') setMode('compose')
+  }
 
   const projectList = (
     <div className="flex flex-col gap-1.5">
@@ -616,9 +621,13 @@ export default function ProjectsPage() {
   const composePanel = (
     <div className="px-4 md:px-6 py-4">
       <RadioChipGroup className="flex flex-col sm:flex-row items-stretch gap-1.5 sm:gap-1 mb-4" ariaLabel={i18nT('pages.projectsPage.plan_mode_label')}>
-        <button type="button" onClick={() => setMode('compose')} disabled={anyPlanning} {...radioChip(tab === 'compose')} className={modeRowClass(tab === 'compose')}><ModeDot on={tab === 'compose'} /><Sparkles className="lucide-inline" /> {i18nT('pages.projectsPage.compose')}</button>
-        <button type="button" onClick={() => setMode('spec')} disabled={anyPlanning} {...radioChip(tab === 'spec')} className={modeRowClass(tab === 'spec')}><ModeDot on={tab === 'spec'} /><FileText className="lucide-inline" /> {i18nT('pages.projectsPage.from_spec')}</button>
-        <button type="button" onClick={() => setMode('yaml')} disabled={anyPlanning} {...radioChip(tab === 'yaml')} className={modeRowClass(tab === 'yaml')}><ModeDot on={tab === 'yaml'} /><Settings className="lucide-inline" /> {i18nT('pages.projectsPage.from_yaml')}</button>
+        {/* While a plan is generated the chips keep the person on the tab that
+            shows its banner and Cancel. A pick in the run rail can open the
+            Workflows tab meanwhile, which has neither, so the way back from it
+            stays open. */}
+        <button type="button" onClick={() => setMode('compose')} disabled={anyPlanning && tab !== 'workflows'} {...radioChip(tab === 'compose')} className={modeRowClass(tab === 'compose')}><ModeDot on={tab === 'compose'} /><Sparkles className="lucide-inline" /> {i18nT('pages.projectsPage.compose')}</button>
+        <button type="button" onClick={() => setMode('spec')} disabled={anyPlanning && tab !== 'workflows'} {...radioChip(tab === 'spec')} className={modeRowClass(tab === 'spec')}><ModeDot on={tab === 'spec'} /><FileText className="lucide-inline" /> {i18nT('pages.projectsPage.from_spec')}</button>
+        <button type="button" onClick={() => setMode('yaml')} disabled={anyPlanning && tab !== 'workflows'} {...radioChip(tab === 'yaml')} className={modeRowClass(tab === 'yaml')}><ModeDot on={tab === 'yaml'} /><Settings className="lucide-inline" /> {i18nT('pages.projectsPage.from_yaml')}</button>
         {workflows.enabled && <button type="button" onClick={() => setMode('workflows')} disabled={anyPlanning} {...radioChip(tab === 'workflows')} className={modeRowClass(tab === 'workflows')} data-testid="task-runner-workflows-tab"><ModeDot on={tab === 'workflows'} /><Workflow className="lucide-inline" /> {i18nT('apps.workflows.kas.task_runner_title')}</button>}
       </RadioChipGroup>
       {/* Wraps at phone width: two labelled controls on one line push the
@@ -722,7 +731,7 @@ export default function ProjectsPage() {
             <span className="text-[13px] font-semibold text-text-strong truncate min-w-0">{i18nT('pages.projectsPage.task_runner')}</span>
           </div>
           <div className="shrink-0 px-3 pt-3">
-            <button onClick={() => selectRun(null)} className="w-full px-3 py-2 rounded-lg text-[13px] font-semibold border cursor-pointer transition-all text-accent bg-accent/10 border-accent/30 hover:bg-accent/20"><Plus className="lucide-inline" /> {i18nT('pages.projectsPage.new_task')}</button>
+            <button onClick={newTask} className="w-full px-3 py-2 rounded-lg text-[13px] font-semibold border cursor-pointer transition-all text-accent bg-accent/10 border-accent/30 hover:bg-accent/20"><Plus className="lucide-inline" /> {i18nT('pages.projectsPage.new_task')}</button>
           </div>
           <div className="flex-1 min-h-0 overflow-y-auto p-3">
             {/* No hand-off: the hand-off unmounts the whole page, and the pane

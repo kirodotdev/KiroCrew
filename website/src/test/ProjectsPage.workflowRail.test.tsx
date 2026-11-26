@@ -141,6 +141,39 @@ describe('ProjectsPage run rail with workflow runs', () => {
     expect(row).toHaveAttribute('aria-current', 'true')
   })
 
+  it('leads back from the Workflows tab while a plan is generated', async () => {
+    // Given: a plan being generated, its banner on the Compose tab and the tab chips held
+    sessionStorage.setItem('tr-planning', '1')
+    renderWithProviders(<ProjectsPage />)
+    expect(await screen.findByText('Analyzing task and building step-by-step plan')).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'From Spec' })).toBeDisabled()
+    // When: the person clicks a workflow row in the rail meanwhile
+    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6))
+    fireEvent.click(screen.getAllByTestId('kas-rail-run')[0])
+    // Then: the Workflows tab shows, and the chips that lead back are enabled
+    expect(await screen.findByRole('radio', { name: 'Workflows' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByText('Analyzing task and building step-by-step plan')).toBeNull()
+    expect(screen.getByRole('radio', { name: 'Compose' })).toBeEnabled()
+    // When: the person goes back to Compose
+    fireEvent.click(screen.getByRole('radio', { name: 'Compose' }))
+    // Then: the plan's banner and its Cancel show again, and the chips are held again
+    expect(screen.getByText('Analyzing task and building step-by-step plan')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Cancel' })).toBeInTheDocument()
+    expect(screen.getByRole('radio', { name: 'Workflows' })).toBeDisabled()
+  })
+
+  it('New Task on the Workflows tab opens Compose', async () => {
+    // Given: the Workflows tab, opened from the rail's last row
+    renderWithProviders(<ProjectsPage />)
+    fireEvent.click(await screen.findByTestId('kas-rail-all-runs'))
+    expect(screen.getByRole('radio', { name: 'Workflows' })).toHaveAttribute('aria-checked', 'true')
+    // When: the person presses New Task
+    fireEvent.click(screen.getByRole('button', { name: 'New Task' }))
+    // Then: the Compose tab shows its task field
+    expect(screen.getByRole('radio', { name: 'Compose' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.getByRole('textbox', { name: 'Describe your task' })).toBeInTheDocument()
+  })
+
   it('opens the Workflows tab from the rail\'s last row', async () => {
     // Given: the Task Runner on its Compose tab
     renderWithProviders(<ProjectsPage />)
