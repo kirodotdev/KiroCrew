@@ -5426,6 +5426,7 @@
         "run_again_body": "工作流将从第一个步骤重新运行。",
         "run_again_title": "再次运行此工作流？",
         "runs": "工作流运行",
+        "all_workflow_runs": "所有工作流运行",
         "select_step": "选择一个步骤以查看其聊天。",
         "show_less": "收起",
         "show_more": "显示更多",

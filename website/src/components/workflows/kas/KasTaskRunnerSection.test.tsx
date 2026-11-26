@@ -1,10 +1,10 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { fireEvent, screen, waitFor, within } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
+import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
-import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows } from './KasTaskRunnerSection'
+import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows, type KasTaskRunnerWorkflows } from './KasTaskRunnerSection'
 import { KAS_PROJECT_STORAGE_KEY } from './KasWorkflowsPanel'
 import { getKasSelection, resetKasSelections } from './kasSelection'
 
@@ -27,9 +27,11 @@ const paused = (i: number) =>
     controls: kasControls({ display: 'paused', primary: 'resume' }),
   })
 
-/** The tab as the Task Runner page draws it, with its state from the hook. */
-function Tab() {
+/** The tab as the Task Runner page draws it, with its state from the hook;
+ *  `onState` hands the test that state, as the page's run rail holds it. */
+function Tab({ onState }: { onState?: (workflows: KasTaskRunnerWorkflows) => void }) {
   const workflows = useKasTaskRunnerWorkflows()
+  onState?.(workflows)
   return workflows.enabled ? <KasTaskRunnerWorkflowsTab workflows={workflows} /> : null
 }
 
@@ -138,6 +140,35 @@ describe('the Task Runner Workflows tab runs', () => {
     // Then: its steps show, and nothing offers to open it
     expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
     expect(screen.queryByTestId('kas-open-run')).toBeNull()
+  })
+
+  it('a reveal selects the card, scrolls it into view once and lists the rail cut of the runs', async () => {
+    // Given: a project with a paused run and seven finished ones
+    const original = Element.prototype.scrollIntoView
+    const scrolled = vi.fn()
+    Element.prototype.scrollIntoView = scrolled
+    onTestFinished(() => {
+      Element.prototype.scrollIntoView = original
+    })
+    vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [paused(1), ...Array.from({ length: 7 }, (_, i) => finished(i))], approvals: [], revision: 1 })
+    const state: { current: KasTaskRunnerWorkflows | null } = { current: null }
+    renderWithProviders(
+      <Tab
+        onState={s => {
+          state.current = s
+        }}
+      />,
+    )
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(6))
+    // When: the rail reveals a finished run's card
+    act(() => state.current?.reveal('done-4'))
+    // Then: that card is selected and unfolded, and scrolled into view once
+    expect(card('done-4')).toHaveAttribute('data-selected', 'true')
+    expect(within(card('done-4')).getByTestId('kas-run-card-body')).toBeInTheDocument()
+    expect(scrolled.mock.contexts).toEqual([card('done-4')])
+    expect(state.current?.revealing).toBeNull()
+    // and the rail's runs are the paused one and the five newest finished ones
+    expect(state.current?.railRuns.map(r => r.workflowId).sort()).toEqual(['done-2', 'done-3', 'done-4', 'done-5', 'done-6', 'paused-1'])
   })
 
   it('says so when the project has no runs', async () => {

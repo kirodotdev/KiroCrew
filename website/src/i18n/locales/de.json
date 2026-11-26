@@ -5668,6 +5668,7 @@
         "run_again_body": "Der Workflow läuft erneut ab dem ersten Schritt.",
         "run_again_title": "Diesen Workflow erneut ausführen?",
         "runs": "Workflow-Läufe",
+        "all_workflow_runs": "Alle Workflow-Läufe",
         "select_step": "Wähle einen Schritt, um seinen Chat zu sehen.",
         "show_less": "Weniger anzeigen",
         "show_more": "Mehr anzeigen",

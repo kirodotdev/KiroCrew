@@ -8,15 +8,18 @@
  *
  * The tab's state (the project, its runs, the selected card) lives in the
  * page through `useKasTaskRunnerWorkflows`, because the page's run rail lists
- * the same runs beside the Task Runner's own.
+ * the same runs beside the Task Runner's own (`KasTaskRunnerRailRow`), and a
+ * pick there opens this tab on the run's card.
  */
-import { useMemo, useState } from 'react'
+import { useCallback, useMemo, useState } from 'react'
 import { Workflow } from 'lucide-react'
 
+import type { KasRunRow } from '../../../api/client'
 import ErrorNotice from '../../../components/ErrorNotice'
 import SimpleSelect from '../../../components/SimpleSelect'
 import { i18nT } from '../../../i18n/t'
 import { KasLaunchForm, KasProjectDirInput } from './KasLaunchForm'
+import { sidebarRuns } from './kasModel'
 import { KasRunSections } from './KasRunSections'
 import { useOpenRunInChat } from './KasRunView'
 import { KasTaskRunnerRunCard } from './KasTaskRunnerRuns'
@@ -44,6 +47,15 @@ export interface KasTaskRunnerWorkflows {
   /** The run whose card is selected, if any. */
   selected: string | null
   select: (workflowId: string | null) => void
+  /** The runs the page's run rail lists (`sidebarRuns`): each has its card on
+   *  the tab before Show more, so a pick in the rail always has one to show. */
+  railRuns: KasRunRow[]
+  /** The card the tab scrolls into view once it is drawn, for a pick in the rail. */
+  revealing: string | null
+  /** Select `workflowId`'s card and have the tab scroll it into view. */
+  reveal: (workflowId: string) => void
+  /** The tab scrolled the card into view. */
+  revealed: () => void
 }
 
 /** The Workflows tab's state, for the page that draws the tab and its run rail. */
@@ -52,12 +64,19 @@ export function useKasTaskRunnerWorkflows(): KasTaskRunnerWorkflows {
   const [draft, project, setDraft, commit] = useRememberedProject()
   const runs = useProjectRunRows(project, enabled)
   const [selected, select] = useState<string | null>(null)
-  return { enabled, draft, setDraft, project, commit, runs, selected, select }
+  const railRuns = useMemo(() => sidebarRuns(runs.rows), [runs.rows])
+  const [revealing, setRevealing] = useState<string | null>(null)
+  const reveal = useCallback((workflowId: string) => {
+    select(workflowId)
+    setRevealing(workflowId)
+  }, [])
+  const revealed = useCallback(() => setRevealing(null), [])
+  return { enabled, draft, setDraft, project, commit, runs, selected, select, railRuns, revealing, reveal, revealed }
 }
 
 /** The tab's body. Draw it only while `workflows.enabled`. */
 export function KasTaskRunnerWorkflowsTab({ workflows }: { workflows: KasTaskRunnerWorkflows }) {
-  const { draft, setDraft, project, commit, runs, selected, select } = workflows
+  const { draft, setDraft, project, commit, runs, selected, select, revealing, revealed } = workflows
   const recipes = useKasRecipes(project, true)
   // Only launchable recipes (those KAS gave a `source`) can be picked and run
   // here; a sourceless recipe is viewable in Customize › Workflows but not
@@ -139,6 +158,8 @@ export function KasTaskRunnerWorkflowsTab({ workflows }: { workflows: KasTaskRun
                   row={row}
                   selected={row.workflowId === selected}
                   onSelect={() => select(row.workflowId)}
+                  reveal={row.workflowId === revealing}
+                  onRevealed={revealed}
                   openRun={openRun(row)}
                 />
               )}

@@ -740,10 +740,15 @@ Stop only.
   launched it, on that chat's Workflows tab, on the step the run waits on, else
   the running one, else the last finished one (`useOpenRunInChat`). A run no
   chat of the dashboard launched has no Open run and inert steps. A failed read
-  of the runs shows its error without the "no runs" line. Customize also holds
-  the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept in
-  localStorage under `mc-kas-workflow-dock`, which the host settings backup
-  carries (`DURABLE_PREF_KEYS`).
+  of the runs shows its error without the "no runs" line. The Task Runner's run
+  rail lists the same project's runs among its own runs (`KasTaskRunnerRailRow`,
+  newest change first): every unfinished one and the five newest finished ones
+  (`sidebarRuns`), the cards the tab shows before Show more, so a click on a row
+  always lands on a card: it opens the tab, selects that card and scrolls it
+  into view; the rail's last row, All workflow runs, opens the tab. Customize
+  also holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined,
+  kept in localStorage under `mc-kas-workflow-dock`, which the host settings
+  backup carries (`DURABLE_PREF_KEYS`).
 - In a chat: a `run_workflow` call draws its run's card across the chat column,
   as the chat's other cards are drawn (`KasInlineRunCard.tsx`;
   the run id is read from Kiro Agent's "Workflow 'wf_…' started successfully." or

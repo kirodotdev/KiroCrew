@@ -27,6 +27,9 @@ import StatusNotice from '../components/StatusNotice'
 import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 import { pollWhileVisible } from '../lib/pollWhileVisible'
 import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows } from '../components/workflows/kas/KasTaskRunnerSection'
+import { KasAllRunsRailRow, KasTaskRunnerRailRow } from '../components/workflows/kas/KasTaskRunnerRuns'
+import { runRecency } from '../components/workflows/kas/kasModel'
+import type { KasRunRow } from '../api/client'
 /** The compose area's tab: the Task Runner's three ways to state a task, and
  *  Kiro Agent's workflows, which exist only while Kiro Agent owns workflows. */
 type Mode = 'compose' | 'spec' | 'yaml' | 'workflows'
@@ -487,10 +490,40 @@ export default function ProjectsPage() {
   // so sort on `started_at`; the stable sort over the reversed array keeps the
   // later row first when two stamps are equal (an unstarted plan reads 0).
   const listedRuns = [...runs].reverse().sort((a, b) => (b.started_at || 0) - (a.started_at || 0))
+  // The picked project's workflow runs join the list, so a workflow run counts
+  // as a run here: each by when it last changed, newest first among the Task
+  // Runner's own. The sort is stable, so the Task Runner's order holds among
+  // its own runs; a row with no time sits at the bottom.
+  const railItems: ({ kind: 'task'; at: number; run: ProjectRun } | { kind: 'workflow'; at: number; row: KasRunRow })[] = [
+    ...listedRuns.map(run => ({ kind: 'task' as const, at: (run.started_at || 0) * 1000, run })),
+    ...(workflows.enabled ? workflows.railRuns : []).map(row => ({ kind: 'workflow' as const, at: Date.parse(runRecency(row)) || 0, row })),
+  ].sort((a, b) => b.at - a.at)
+  // The rail's last row opens the Workflows tab; a workflow row opens it on
+  // that run's card, selected and scrolled into view.
+  const openWorkflowsTab = () => {
+    selectRun(null)
+    setMode('workflows')
+  }
+  const openWorkflowCard = (workflowId: string) => {
+    openWorkflowsTab()
+    workflows.reveal(workflowId)
+  }
 
   const projectList = (
     <div className="flex flex-col gap-1.5">
-      {listedRuns.map(r => {
+      {railItems.map(item => {
+        if (item.kind === 'workflow') {
+          const { row } = item
+          return (
+            <KasTaskRunnerRailRow
+              key={`workflow:${row.workflowId}`}
+              row={row}
+              active={!selectedRun && tab === 'workflows' && workflows.selected === row.workflowId}
+              onSelect={() => openWorkflowCard(row.workflowId)}
+            />
+          )
+        }
+        const r = item.run
         const name = r.name || r.spec_name || r.task_id
         const icon: ReactNode = r.running ? <RefreshCw className="lucide-inline" /> : r.status === 'completed' ? <CheckCircle className="lucide-inline" /> : r.status === 'failed' ? <XCircle className="lucide-inline" /> : r.status === 'cancelled' ? <Square className="lucide-inline" /> : r.status === 'planned' ? <ClipboardList className="lucide-inline" /> : <Square className="lucide-inline" />
         const pct = r.tasks > 0 ? Math.round((r.completed / r.tasks) * 100) : 0
@@ -695,9 +728,10 @@ export default function ProjectsPage() {
                 mirrored to sessionStorage (userInput/specText/yamlText) are
                 not the blocker. */}
             <ErrorNotice message={loadError} className="mb-2" testId="projects-runs-error" />
-            {runs.length > 0
+            {railItems.length > 0
               ? projectList
               : <div className="text-[12px] text-muted px-1">{i18nT('pages.projectsPage.no_runs_yet')}</div>}
+            {workflows.enabled && <KasAllRunsRailRow onOpen={openWorkflowsTab} />}
           </div>
         </aside>
       )}

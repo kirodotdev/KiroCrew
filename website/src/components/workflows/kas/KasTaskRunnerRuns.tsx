@@ -1,15 +1,22 @@
 /**
- * A project's KAS runs as the Task Runner's Workflows tab draws them
- * (`KasTaskRunnerSection.tsx`): one card per run, one line long, that unfolds
- * its steps tree when selected and offers Open run.
+ * A project's KAS runs as the Task Runner draws them. Its Workflows tab
+ * (`KasTaskRunnerSection.tsx`) draws one card per run, one line long, that
+ * unfolds its steps tree when selected and offers Open run:
  *
  *   ⚠ review-pr   Waiting for an answer: summarize     2m ago   [⏸] [Stop]
  *   ✔ docs-pass   Step 4/4 · 3m 40s                    3h ago  [Open run] [↻]
+ *
+ * Its run rail lists the runs among its own, two lines each, and a click on
+ * one opens the tab on that run's card:
+ *
+ *   ⚠ review-pr                  2m ago
+ *     ⚯ 1/2 · Needs you
  */
-import { useState } from 'react'
-import { ChevronDown, ChevronRight, PanelRightOpen } from 'lucide-react'
+import { useEffect, useRef, useState } from 'react'
+import { ChevronDown, ChevronRight, PanelRightOpen, Workflow } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
+import Clickable from '../../../components/Clickable'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { Btn } from '../../../components/ui'
 import { useAppSelector } from '../../../store'
@@ -17,6 +24,7 @@ import { fmtDateTime, fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
 import { timeAgo } from '../../../utils/timeAgo'
 import {
+  displayBadge,
   isTerminalRun,
   leafSteps,
   liveStatusLine,
@@ -90,11 +98,17 @@ export function KasTaskRunnerRunCard({
   row,
   selected,
   onSelect,
+  reveal,
+  onRevealed,
   openRun,
 }: {
   row: KasRunRow
   selected: boolean
   onSelect: () => void
+  /** Scroll the card into view, then report it with `onRevealed`: a pick of
+   *  this run in the run rail. */
+  reveal: boolean
+  onRevealed: () => void
   /** Opens the run in its chat (`useOpenRunInChat`); absent for a run no chat
    *  of this dashboard launched, whose card has no Open run and inert steps. */
   openRun: KasRunOpener | undefined
@@ -110,6 +124,15 @@ export function KasTaskRunnerRunCard({
     setUnfolded(selected)
   }
   const expanded = canExpand && unfolded
+  const cardRef = useRef<HTMLLIElement>(null)
+  useEffect(() => {
+    if (!reveal) return
+    const card = cardRef.current
+    // A card taller than half the view lands with its line at the top, so the
+    // line stays in sight; a shorter one lands in the middle.
+    card?.scrollIntoView?.({ block: card.offsetHeight > window.innerHeight / 2 ? 'start' : 'center' })
+    onRevealed()
+  }, [reveal, onRevealed])
   const { controls, failure } = useKasRunControls(row)
   const openChat = useOpenChat()
   const chatTitle = useLaunchingChatTitle(row.slotKey)
@@ -122,7 +145,8 @@ export function KasTaskRunnerRunCard({
 
   return (
     <li
-      className={`group rounded-lg border min-w-0 ${selected ? 'border-accent/60 ring-1 ring-accent/40 bg-accent/5' : 'border-border bg-bg-elevated'}`}
+      ref={cardRef}
+      className={`group rounded-lg border min-w-0 scroll-my-4 ${selected ? 'border-accent/60 ring-1 ring-accent/40 bg-accent/5' : 'border-border bg-bg-elevated'}`}
       data-testid="kas-run-card"
       data-workflow-id={row.workflowId}
       data-selected={selected ? 'true' : undefined}
@@ -211,5 +235,67 @@ export function KasTaskRunnerRunCard({
         </div>
       ) : null}
     </li>
+  )
+}
+
+/** A rail row's status word: the card's status section where it says more
+ *  than the run's own state (Needs you, Waiting), else that state. */
+function railStatusWord(row: KasRunRow): string {
+  switch (runSection(row)) {
+    case 'needs-you':
+      return i18nT('apps.workflows.kas.state_needs_you')
+    case 'waiting':
+      return i18nT('apps.workflows.kas.step_waiting')
+    default:
+      return displayBadge(row.controls.display).label
+  }
+}
+
+/**
+ * A workflow run in the Task Runner's run rail, beside the Task Runner's own
+ * runs: the status icon, the title and when it last changed, then the
+ * workflow mark, the step count and the status word.
+ */
+export function KasTaskRunnerRailRow({ row, active, onSelect }: { row: KasRunRow; active: boolean; onSelect: () => void }) {
+  const progress = stepProgress(row)
+  const needsYou = runSection(row) === 'needs-you'
+  return (
+    <Clickable
+      onClick={onSelect}
+      aria-current={active ? 'true' : undefined}
+      className={`flex items-center gap-2 px-3 py-2 rounded-lg cursor-pointer transition-all ${active ? 'bg-accent/15 border border-accent/40' : 'hover:bg-bg-elevated border border-transparent'}`}
+      data-testid="kas-rail-run"
+      data-workflow-id={row.workflowId}
+    >
+      <span className="self-start mt-0.5 flex">
+        <KasRunStatusIcon display={row.controls.display} attention={needsAttention(row)} />
+      </span>
+      <div className="flex-1 min-w-0">
+        <div className="flex items-baseline gap-2 min-w-0">
+          <span className="text-[13px] font-semibold text-text-strong truncate min-w-0">{runTitle(row)}</span>
+          <span className="ml-auto text-[11px] text-muted tabular-nums shrink-0">{runChangedAgo(row)}</span>
+        </div>
+        <div className="flex items-center gap-1 min-w-0 text-[11px] text-muted">
+          <Workflow className="lucide-inline shrink-0" aria-hidden="true" />
+          <span className="truncate min-w-0">
+            {progress ? `${progress.done}/${progress.total} ·\u00a0` : null}
+            <span className={needsYou ? 'text-warn-text' : undefined}>{railStatusWord(row)}</span>
+          </span>
+        </div>
+      </div>
+    </Clickable>
+  )
+}
+
+/** The run rail's last row while Kiro Agent owns workflows: opens the Workflows tab. */
+export function KasAllRunsRailRow({ onOpen }: { onOpen: () => void }) {
+  return (
+    <Clickable
+      onClick={onOpen}
+      className="mt-0.5 px-3 py-1.5 rounded-lg flex items-center gap-1.5 text-[12px] text-muted cursor-pointer hover:text-text hover:bg-bg-elevated"
+      data-testid="kas-rail-all-runs"
+    >
+      <Workflow className="lucide-inline" aria-hidden="true" /> {i18nT('apps.workflows.kas.all_workflow_runs')}
+    </Clickable>
   )
 }

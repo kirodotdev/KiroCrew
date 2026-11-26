@@ -5744,6 +5744,7 @@
         "run_again_body": "El flujo de trabajo se vuelve a ejecutar desde el primer paso.",
         "run_again_title": "¿Volver a ejecutar este flujo de trabajo?",
         "runs": "Ejecuciones de flujos de trabajo",
+        "all_workflow_runs": "Todas las ejecuciones de flujos de trabajo",
         "select_step": "Selecciona un paso para ver su chat.",
         "show_less": "Mostrar menos",
         "show_more": "Mostrar más",

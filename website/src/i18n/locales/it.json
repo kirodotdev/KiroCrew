@@ -5744,6 +5744,7 @@
         "run_again_body": "Il workflow riparte dal primo passaggio.",
         "run_again_title": "Eseguire di nuovo questo workflow?",
         "runs": "Esecuzioni dei workflow",
+        "all_workflow_runs": "Tutte le esecuzioni dei workflow",
         "select_step": "Seleziona un passaggio per vederne la chat.",
         "show_less": "Mostra di meno",
         "show_more": "Mostra di più",

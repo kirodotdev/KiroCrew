@@ -1259,6 +1259,7 @@
         "run_again_body": "The workflow runs again from its first step.",
         "run_again_title": "Run this workflow again?",
         "runs": "Workflow runs",
+        "all_workflow_runs": "All workflow runs",
         "select_step": "Select a step to see its chat.",
         "show_less": "Show less",
         "show_more": "Show more",

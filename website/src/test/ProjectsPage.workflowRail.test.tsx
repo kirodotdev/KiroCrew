@@ -1,0 +1,141 @@
+// The Task Runner's run rail lists the picked project's workflow runs among the
+// Task Runner's own runs, and a workflow row opens the Workflows tab on its card.
+import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
+import { screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { renderWithProviders } from './helpers'
+import ProjectsPage from '../pages/ProjectsPage'
+import { api } from '../api/client'
+import { KAS_PROJECT_STORAGE_KEY } from '../components/workflows/kas/KasWorkflowsPanel'
+import { kasControls, kasRow } from './kasFixtures'
+import type { ProjectRun } from '../types'
+
+vi.mock('../pages/ProjectDetailPage', () => ({ default: () => <div data-testid="project-detail">Detail</div> }))
+vi.mock('../components/AgentSelector', () => ({ default: () => <select data-testid="agent-select" aria-label="agent" /> }))
+
+vi.mock('../api/client', () => ({
+  api: {
+    taskRunnerStatus: vi.fn(),
+    kirocrewAgents: vi.fn().mockResolvedValue({ agents: [], default_agent: '' }),
+    agentCatalog: vi.fn().mockResolvedValue({ agents: [], default_agent: '' }),
+    refineStatus: vi.fn().mockResolvedValue({ status: 'idle', text: '', error: '' }),
+    workflowEngine: vi.fn(),
+    kasRecipes: vi.fn().mockResolvedValue({ recipes: [] }),
+    kasState: vi.fn().mockResolvedValue({ runs: [], approvals: [], revision: 1, recipesRevision: 1 }),
+    kasRuns: vi.fn(),
+  },
+}))
+
+const seconds = (iso: string) => Date.parse(iso) / 1000
+
+function taskRun(id: string, name: string, startedAt: number): ProjectRun {
+  return {
+    task_id: id, name, running: false, status: startedAt ? 'completed' : 'planned',
+    tasks: 2, completed: startedAt ? 2 : 0, failed: 0, skipped: 0, current_task: 1,
+    spec: '', spec_name: '', error: '', tokens_used: 0, replan_count: 0,
+    task_details: [], started_at: startedAt, finished_at: 0,
+    work_dir: '', branch_name: '', spec_content: 'spec', lessons_learned: [],
+    commits: 0, original_input: '', source: 'text', groups: [],
+  }
+}
+
+const finished = (i: number) =>
+  kasRow({
+    workflowId: `done-${i}`,
+    name: `Done ${i}`,
+    slotKey: 'chat-1',
+    status: 'completed',
+    endedAt: `2026-10-16T10:0${i}:00Z`,
+    controls: kasControls({ display: 'completed', primary: null, canStop: false }),
+  })
+
+const live = kasRow({ workflowId: 'live', name: 'Live run', slotKey: 'chat-1', updatedAt: '2026-10-16T10:45:00Z' })
+
+/** The rail's rows in order: a workflow run by its id, a Task Runner run by its name. */
+const railOrder = () => {
+  const list = screen.getByRole('button', { name: 'Open project Task A' }).parentElement as HTMLElement
+  return Array.from(list.children).map(el => el.getAttribute('data-workflow-id') ?? el.getAttribute('aria-label'))
+}
+
+beforeEach(() => {
+  vi.clearAllMocks()
+  sessionStorage.clear()
+  localStorage.setItem(KAS_PROJECT_STORAGE_KEY, '/p')
+  vi.mocked(api.taskRunnerStatus).mockResolvedValue({
+    running: false,
+    available: true,
+    runs: [taskRun('plan-1', 'Plan B', 0), taskRun('task-a', 'Task A', seconds('2026-10-16T10:30:00Z'))],
+  })
+  vi.mocked(api.workflowEngine).mockResolvedValue({ engine: 'kas', backend: 'kas', kas_backend: true, kas_workflows: true })
+  vi.mocked(api.kasRuns).mockResolvedValue({ runs: [...[1, 2, 3, 4, 5, 6, 7].map(finished), live], approvals: [], revision: 1 })
+})
+
+afterEach(() => {
+  localStorage.clear()
+  vi.restoreAllMocks()
+})
+
+describe('ProjectsPage run rail with workflow runs', () => {
+  it("lists the project's live workflow runs and its five newest finished ones among the Task Runner's runs, newest first", async () => {
+    // Given: two Task Runner runs (one never started) and a project with a live workflow run and seven finished ones
+    renderWithProviders(<ProjectsPage />)
+    // When: the rail lists them
+    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6))
+    // Then: one list, newest first, the two oldest finished runs left out, the unstarted plan last
+    expect(railOrder()).toEqual(['live', 'Open project Task A', 'done-7', 'done-6', 'done-5', 'done-4', 'done-3', 'Open project Plan B'])
+    // and each workflow row reads its step count and status word under its title
+    const row = screen.getAllByTestId('kas-rail-run').find(el => el.getAttribute('data-workflow-id') === 'live') as HTMLElement
+    expect(row).toHaveTextContent('Live run')
+    expect(row).toHaveTextContent('1/3 · Running')
+    // and the rail ends on the row that opens every workflow run
+    expect(screen.getByTestId('kas-rail-all-runs')).toHaveTextContent('All workflow runs')
+  })
+
+  it("opens the Workflows tab on a workflow row's card, selected and scrolled into view", async () => {
+    // Given: the rail, with a Task Runner run open in the main panel
+    const original = Element.prototype.scrollIntoView
+    const scrolled = vi.fn()
+    Element.prototype.scrollIntoView = scrolled
+    onTestFinished(() => {
+      Element.prototype.scrollIntoView = original
+    })
+    renderWithProviders(<ProjectsPage />)
+    fireEvent.click(await screen.findByRole('button', { name: 'Open project Task A' }))
+    expect(await screen.findByTestId('project-detail')).toBeInTheDocument()
+    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6))
+    // When: the person clicks the row of a finished workflow run
+    const row = screen.getAllByTestId('kas-rail-run').find(el => el.getAttribute('data-workflow-id') === 'done-5') as HTMLElement
+    fireEvent.click(row)
+    // Then: the Workflows tab shows with that run's card selected and unfolded
+    expect(await screen.findByRole('radio', { name: 'Workflows' })).toHaveAttribute('aria-checked', 'true')
+    expect(screen.queryByTestId('project-detail')).toBeNull()
+    const card = (await screen.findAllByTestId('kas-run-card')).find(el => el.getAttribute('data-workflow-id') === 'done-5') as HTMLElement
+    expect(card).toHaveAttribute('data-selected', 'true')
+    expect(within(card).getByTestId('kas-run-card-body')).toBeInTheDocument()
+    // and the card was scrolled into view, and its rail row is the current one
+    expect(scrolled.mock.contexts).toContain(card)
+    expect(row).toHaveAttribute('aria-current', 'true')
+  })
+
+  it('opens the Workflows tab from the rail\'s last row', async () => {
+    // Given: the Task Runner on its Compose tab
+    renderWithProviders(<ProjectsPage />)
+    expect(await screen.findByRole('radio', { name: 'Compose' })).toHaveAttribute('aria-checked', 'true')
+    // When: the person clicks "All workflow runs"
+    fireEvent.click(await screen.findByTestId('kas-rail-all-runs'))
+    // Then: the Workflows tab shows the project's runs
+    expect(screen.getByRole('radio', { name: 'Workflows' })).toHaveAttribute('aria-checked', 'true')
+    expect(await screen.findByRole('heading', { name: 'Runs in this project' })).toBeInTheDocument()
+  })
+
+  it('lists no workflow row and no last row while Kiro Agent does not own workflows', async () => {
+    // Given: a gateway whose engine is Crew's
+    vi.mocked(api.workflowEngine).mockResolvedValue({ engine: 'crew', backend: 'kiro-cli' })
+    renderWithProviders(<ProjectsPage />)
+    // When: the rail lists the Task Runner's runs
+    await screen.findByRole('button', { name: 'Open project Task A' })
+    await waitFor(() => expect(api.workflowEngine).toHaveBeenCalled())
+    // Then: only the Task Runner's own rows
+    expect(railOrder()).toEqual(['Open project Task A', 'Open project Plan B'])
+    expect(screen.queryByTestId('kas-rail-all-runs')).toBeNull()
+  })
+})

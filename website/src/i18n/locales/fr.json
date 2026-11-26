@@ -5828,6 +5828,7 @@
         "run_again_body": "Le workflow repart de sa première étape.",
         "run_again_title": "Relancer ce workflow ?",
         "runs": "Exécutions de workflows",
+        "all_workflow_runs": "Toutes les exécutions de workflows",
         "select_step": "Sélectionne une étape pour voir son chat.",
         "show_less": "Afficher moins",
         "show_more": "Afficher plus",

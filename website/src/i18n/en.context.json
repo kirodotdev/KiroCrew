@@ -1589,6 +1589,7 @@
     "apps.workflows.kas.section_needs_you": "Heading of the section of a chat's workflow runs list that holds the runs waiting on the person (an approval, a question, a reply). Shown in capitals.",
     "apps.workflows.kas.section_paused": "Heading of the section of a chat's workflow runs list that holds the paused runs. Shown in capitals.",
     "apps.workflows.kas.section_waiting": "Heading of the section of a chat's workflow runs list that holds the running runs in which only watches run: they poll for outside activity and no agent works. Shown in capitals.",
-    "apps.workflows.kas.failed_at_step": "Task Runner > Workflows tab, a finished run's one-line card: the step the run failed at, before its duration. {{step}} = the step's name."
+    "apps.workflows.kas.failed_at_step": "Task Runner > Workflows tab, a finished run's one-line card: the step the run failed at, before its duration. {{step}} = the step's name.",
+    "apps.workflows.kas.all_workflow_runs": "Task Runner's run rail, the last row under the runs while Kiro Workflows is on: opens the Workflows tab, which lists every run of the picked project."
   }
 }

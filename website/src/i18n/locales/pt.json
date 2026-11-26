@@ -5744,6 +5744,7 @@
         "run_again_body": "O fluxo de trabalho é executado novamente a partir da primeira etapa.",
         "run_again_title": "Executar este fluxo de trabalho novamente?",
         "runs": "Execuções de fluxos de trabalho",
+        "all_workflow_runs": "Todas as execuções de fluxos de trabalho",
         "select_step": "Selecione uma etapa para ver o chat dela.",
         "show_less": "Mostrar menos",
         "show_more": "Mostrar mais",
