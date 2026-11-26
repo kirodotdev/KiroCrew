@@ -498,11 +498,16 @@ export default function ProjectsPage() {
     ...listedRuns.map(run => ({ kind: 'task' as const, at: (run.started_at || 0) * 1000, run })),
     ...(workflows.enabled ? workflows.railRuns : []).map(row => ({ kind: 'workflow' as const, at: Date.parse(runRecency(row)) || 0, row })),
   ].sort((a, b) => b.at - a.at)
-  // The rail's last row opens the Workflows tab; a workflow row opens it on
+  // The rail's last row opens the Workflows tab on the whole list, no card
+  // selected, from any tab and from the tab itself; a workflow row opens it on
   // that run's card, selected and scrolled into view.
   const openWorkflowsTab = () => {
     selectRun(null)
     setMode('workflows')
+  }
+  const openAllWorkflowRuns = () => {
+    openWorkflowsTab()
+    workflows.listAll()
   }
   const openWorkflowCard = (workflowId: string) => {
     openWorkflowsTab()
@@ -744,7 +749,7 @@ export default function ProjectsPage() {
             {railItems.length > 0
               ? projectList
               : <div className="text-[12px] text-muted px-1">{i18nT('pages.projectsPage.no_runs_yet')}</div>}
-            {workflows.enabled && <KasAllRunsRailRow onOpen={openWorkflowsTab} />}
+            {workflows.enabled && <KasAllRunsRailRow onOpen={openAllWorkflowRuns} />}
           </div>
         </aside>
       )}

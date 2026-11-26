@@ -765,7 +765,10 @@ Stop only.
   every unfinished one and the five newest finished ones
   (`sidebarRuns`), the cards the tab shows before Show more, so a click on a row
   always lands on a card: it opens the tab, selects that card and scrolls it
-  into view; the rail's last row, All workflow runs, opens the tab. Customize
+  into view; the rail's last row, All workflow runs, opens the tab with no card
+  selected and the whole list open, Completed past its Show more, and scrolls
+  the list's heading to the top of the view, from another tab and from the
+  Workflows tab itself (`listAll`). Customize
   also holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined,
   kept in localStorage under `mc-kas-workflow-dock`, which the host settings
   backup carries (`DURABLE_PREF_KEYS`).

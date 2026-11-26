@@ -11,7 +11,7 @@
  * the same runs beside the Task Runner's own (`KasTaskRunnerRailRow`), and a
  * pick there opens this tab on the run's card.
  */
-import { useCallback, useMemo, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { Workflow } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
@@ -60,6 +60,14 @@ export interface KasTaskRunnerWorkflows {
   reveal: (workflowId: string) => void
   /** The tab scrolled the card into view. */
   revealed: () => void
+  /** The tab opens its whole list and scrolls to it once the list is read:
+   *  the rail's All workflow runs. */
+  listingAll: boolean
+  /** Clear the selection and have the tab open its whole list, Completed past
+   *  its Show more included, and scroll to it. */
+  listAll: () => void
+  /** The tab opened its whole list. */
+  listedAll: () => void
 }
 
 /** The Workflows tab's state, for the page that draws the tab and its run rail. */
@@ -88,6 +96,12 @@ export function useKasTaskRunnerWorkflows(): KasTaskRunnerWorkflows {
     setRevealing(workflowId)
   }, [])
   const revealed = useCallback(() => setRevealing(null), [])
+  const [listingAll, setListingAll] = useState(false)
+  const listAll = useCallback(() => {
+    select(null)
+    setListingAll(true)
+  }, [])
+  const listedAll = useCallback(() => setListingAll(false), [])
   return {
     enabled,
     draft,
@@ -103,13 +117,16 @@ export function useKasTaskRunnerWorkflows(): KasTaskRunnerWorkflows {
     revealing,
     reveal,
     revealed,
+    listingAll,
+    listAll,
+    listedAll,
   }
 }
 
 /** The tab's body. Draw it only while `workflows.enabled`. */
 export function KasTaskRunnerWorkflowsTab({ workflows }: { workflows: KasTaskRunnerWorkflows }) {
   const { draft, setDraft, project, commit, runs, selected, select, revealing, revealed } = workflows
-  const { recipeSource: source, setRecipeSource: setSource } = workflows
+  const { recipeSource: source, setRecipeSource: setSource, listingAll, listedAll } = workflows
   const recipes = useKasRecipes(project, true)
   // Only launchable recipes (those KAS gave a `source`) can be picked and run
   // here; a sourceless recipe is viewable in Customize › Workflows but not
@@ -120,6 +137,15 @@ export function KasTaskRunnerWorkflowsTab({ workflows }: { workflows: KasTaskRun
   )
   const recipe = list.find(r => r.source === source) ?? null
   const openRun = useOpenRunInChat()
+  // All workflow runs in the rail: once the runs are read, the list opens in
+  // full (`openAll` below) and its heading goes to the top of the view.
+  const runsHeading = useRef<HTMLHeadingElement>(null)
+  const listReady = !!project && !runs.loading
+  useEffect(() => {
+    if (!listingAll || !listReady) return
+    runsHeading.current?.scrollIntoView?.({ block: 'start' })
+    listedAll()
+  }, [listingAll, listReady, listedAll])
 
   return (
     <section className="flex flex-col gap-3" data-testid="kas-task-runner-section">
@@ -169,7 +195,9 @@ export function KasTaskRunnerWorkflowsTab({ workflows }: { workflows: KasTaskRun
       ) : null}
       {project ? (
         <>
-          <h4 className="m-0 mt-2 text-sm font-semibold text-text-strong">{i18nT('apps.workflows.kas.project_runs')}</h4>
+          <h4 ref={runsHeading} className="m-0 mt-2 text-sm font-semibold text-text-strong scroll-mt-3">
+            {i18nT('apps.workflows.kas.project_runs')}
+          </h4>
           {/* No hand-off: the page keeps the other tabs' unsaved drafts, and a
               picked recipe's launch form above holds unsubmitted inputs. */}
           <ErrorNotice message={errorText(runs.error)} variant="inline" />
@@ -183,6 +211,7 @@ export function KasTaskRunnerWorkflowsTab({ workflows }: { workflows: KasTaskRun
             <KasRunSections
               key={project}
               runs={runs.rows}
+              openAll={listingAll}
               pinnedBottomClass="bottom-0"
               listClassName="flex flex-col gap-1.5"
               renderRow={row => (

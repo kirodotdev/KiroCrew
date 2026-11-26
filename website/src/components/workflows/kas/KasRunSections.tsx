@@ -129,6 +129,7 @@ export function KasRunSections({
   renderRow,
   pinnedBottomClass,
   listClassName = 'flex flex-col',
+  openAll = false,
 }: {
   runs: readonly KasRunRow[]
   /** One run's row, an `<li>`; the list keys it by the run's id. */
@@ -138,8 +139,11 @@ export function KasRunSections({
   pinnedBottomClass: '-bottom-2' | 'bottom-0'
   /** Each section's list layout, with the gap its rows keep between them. */
   listClassName?: string
+  /** Open Completed past its Show more, as a press of Show more does. */
+  openAll?: boolean
 }) {
   const [showAll, setShowAll] = useState(false)
+  if (openAll && !showAll) setShowAll(true)
   const completedHeading = useRef<HTMLParagraphElement>(null)
   return (
     <section className="flex flex-col gap-2" data-testid="kas-chat-runs">

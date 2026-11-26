@@ -343,7 +343,8 @@ export function KasTaskRunnerRailRow({ row, active, onSelect }: { row: KasRunRow
   )
 }
 
-/** The run rail's last row while Kiro Agent owns workflows: opens the Workflows tab. */
+/** The run rail's last row while Kiro Agent owns workflows: opens the Workflows
+ *  tab on its whole list (`KasTaskRunnerWorkflows.listAll`). */
 export function KasAllRunsRailRow({ onOpen }: { onOpen: () => void }) {
   return (
     <Clickable

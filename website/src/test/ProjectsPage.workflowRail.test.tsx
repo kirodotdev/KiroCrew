@@ -194,6 +194,30 @@ describe('ProjectsPage run rail with workflow runs', () => {
     expect(await screen.findByRole('heading', { name: 'Runs in this project' })).toBeInTheDocument()
   })
 
+  it('on the Workflows tab, the last row clears the selected card, opens the whole list and scrolls to it', async () => {
+    // Given: the Workflows tab with a finished run's card selected from the rail, Completed folded at five
+    const original = Element.prototype.scrollIntoView
+    const scrolled = vi.fn()
+    Element.prototype.scrollIntoView = scrolled
+    onTestFinished(() => {
+      Element.prototype.scrollIntoView = original
+    })
+    renderWithProviders(<ProjectsPage />)
+    await waitFor(() => expect(screen.getAllByTestId('kas-rail-run')).toHaveLength(6))
+    fireEvent.click(screen.getAllByTestId('kas-rail-run').find(el => el.getAttribute('data-workflow-id') === 'done-5') as HTMLElement)
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(6))
+    expect(screen.getByTestId('kas-show-more')).toHaveTextContent('Show more')
+    scrolled.mockClear()
+    // When: the person clicks "All workflow runs"
+    fireEvent.click(screen.getByTestId('kas-rail-all-runs'))
+    // Then: no card is selected, and every run of the project has its card, Completed past its Show more included
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(8))
+    expect(screen.getAllByTestId('kas-run-card').filter(el => el.hasAttribute('data-selected'))).toEqual([])
+    expect(screen.getByTestId('kas-show-more')).toHaveTextContent('Show less')
+    // and the list's heading was scrolled into view
+    expect(scrolled.mock.contexts).toContain(screen.getByRole('heading', { name: 'Runs in this project' }))
+  })
+
   it('lists no workflow row and no last row while Kiro Agent does not own workflows', async () => {
     // Given: a gateway whose engine is Crew's
     vi.mocked(api.workflowEngine).mockResolvedValue({ engine: 'crew', backend: 'kiro-cli' })
