@@ -1,10 +1,13 @@
 /**
  * A project's KAS runs as the Task Runner draws them. Its Workflows tab
  * (`KasTaskRunnerSection.tsx`) draws one card per run, one line long, that
- * unfolds its steps tree when selected and offers Open run:
+ * unfolds its steps tree when selected and offers Open run as a grey icon
+ * right after the title, which takes one of the line's two button places; the
+ * run's first control takes the other, and the rest, Stop always among them,
+ * sit under the card's More menu:
  *
- *   ⚠ review-pr   Waiting for an answer: summarize     2m ago   [⏸] [Stop]
- *   ✔ docs-pass   Step 4/4 · 3m 40s                    3h ago  [Open run] [↻]
+ *   ▶ build [↗]      Step 1/3 · Review                 1m ago  [⏸] [⋯]
+ *   ✔ docs-pass [↗]  Step 4/4 · 3m 40s                 3h ago  [↻]
  *
  * Its run rail lists the runs among its own, two lines each, and a click on
  * one opens the tab on that run's card:
@@ -12,13 +15,13 @@
  *   ⚠ review-pr                  2m ago
  *     ⚯ 1/2 · Needs you
  */
-import { useEffect, useRef, useState } from 'react'
-import { ChevronDown, ChevronRight, PanelRightOpen, Workflow } from 'lucide-react'
+import { useEffect, useId, useRef, useState } from 'react'
+import { ChevronDown, ChevronRight, ExternalLink, Workflow } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
 import Clickable from '../../../components/Clickable'
 import ErrorNotice from '../../../components/ErrorNotice'
-import { Btn } from '../../../components/ui'
+import { IconButton } from '../../../components/ui'
 import { useAppSelector } from '../../../store'
 import { fmtDateTime, fmtElapsed } from '../../../i18n/format'
 import { i18nT } from '../../../i18n/t'
@@ -29,6 +32,7 @@ import {
   leafSteps,
   liveStatusLine,
   needsAttention,
+  ROW_BUTTONS,
   runElapsedMs,
   runRecency,
   runSection,
@@ -36,6 +40,7 @@ import {
   runStepTally,
   runTitle,
   stepDisplayLabel,
+  type KasRunControlId,
 } from './kasModel'
 import { KasRunStatusIcon } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
@@ -91,14 +96,19 @@ function useLaunchingChatTitle(slotKey: string | null | undefined): string | nul
   })
 }
 
+/** The run controls a card offers only under its More menu. */
+const CARD_MENU_ONLY: readonly KasRunControlId[] = ['stop']
+
 /**
  * One run of the Workflows tab as a card. Folded, it is one line: status icon,
  * title, the detail line (`runCardDetail`), when it last changed, and the
- * run's controls. Selected, it carries the accent outline, unfolds the chat
+ * run's first control, with the rest, Stop always among them, under a More
+ * menu. A click on the line selects the card: the accent outline, the chat
  * that launched it and when it started, then its steps tree once the run's
  * tree is read (each step with its agent and duration; a row opens the run's
- * chat on that step), and shows Open run, which every card also shows under
- * the pointer, and always on a touch screen.
+ * chat on that step). Open run, a grey icon after
+ * the title, shows on the selected card, on any card under the pointer, and
+ * always on a touch screen.
  */
 export function KasTaskRunnerRunCard({
   row,
@@ -151,8 +161,20 @@ export function KasTaskRunnerRunCard({
     card?.scrollIntoView?.({ block: card.offsetHeight > window.innerHeight / 2 ? 'start' : 'center' })
     onRevealed()
   }, [reveal, onRevealed])
-  const { controls, failure } = useKasRunControls(row)
+  // Open run takes one of the line's two button places, so the run's controls
+  // get the other; Stop is never a button here, only a More item, while the
+  // run's chat card, its run view and the dock each keep one Stop in sight.
+  const { controls, failure } = useKasRunControls(row, {
+    buttons: openRun ? ROW_BUTTONS - 1 : ROW_BUTTONS,
+    menuOnly: CARD_MENU_ONLY,
+  })
   const detail = runCardDetail(row)
+  const lineId = useId()
+  // A click on the line selects the card and unfolds it.
+  const pressLine = () => {
+    onSelect()
+    setUnfolded(true)
+  }
 
   return (
     <li
@@ -162,10 +184,10 @@ export function KasTaskRunnerRunCard({
       data-workflow-id={row.workflowId}
       data-selected={selected ? 'true' : undefined}
     >
-      {/* Narrow layout: the line keeps at least 12rem, and where the buttons
-          after it do not fit beside that (a phone, where every card shows Open
-          run), they wrap under it, right-aligned; at desktop widths it is one
-          line. Inside the line the detail gives way first, then the title. */}
+      {/* Narrow layout: the line keeps at least 12rem, and where the run's
+          controls after it do not fit beside that (a phone), they wrap under
+          it, right-aligned; at desktop widths it is one line. Inside the line
+          the detail gives way first, then the title. */}
       <div className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 min-h-[38px] py-0.5 pl-1.5 pr-2 min-w-0">
         {canExpand ? (
           <button
@@ -181,39 +203,44 @@ export function KasTaskRunnerRunCard({
         ) : (
           <span className="shrink-0 w-5" aria-hidden="true" />
         )}
-        <button
-          type="button"
-          className="flex-1 basis-48 min-w-0 flex items-center gap-2 py-1.5 text-left text-[13px] text-text bg-transparent border-none cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
-          onClick={() => {
-            onSelect()
-            setUnfolded(true)
-          }}
-          aria-pressed={selected}
-          data-testid="kas-run-card-line"
-        >
+        {/* The line's button lies under its text, so Open run can sit right
+            after the title without a button inside a button; the text keeps
+            naming the line's button. */}
+        <div className="relative flex-1 basis-48 min-w-0 flex items-center gap-2 py-1.5 text-[13px] text-text">
+          <button
+            type="button"
+            className="absolute inset-0 w-full h-full p-0 bg-transparent border-none cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+            onClick={pressLine}
+            aria-pressed={selected}
+            aria-labelledby={[`${lineId}-title`, detail ? `${lineId}-detail` : null, `${lineId}-ago`].filter(Boolean).join(' ')}
+            data-testid="kas-run-card-line"
+          />
           <KasRunStatusIcon display={row.controls.display} attention={needsAttention(row)} />
-          <span className="font-semibold text-text-strong truncate min-w-0 max-w-[50%]">{title}</span>
-          {detail ? (
-            <span className="text-[12px] text-muted truncate min-w-0 shrink-[100]" data-testid="kas-run-card-detail">
-              {detail}
-            </span>
-          ) : null}
-          <span className="ml-auto pl-3 text-[11.5px] text-muted tabular-nums whitespace-nowrap shrink-0">{runChangedAgo(row)}</span>
-        </button>
-        <div className="ml-auto flex items-center gap-1.5 shrink-0" data-testid="kas-run-card-actions">
+          <span id={`${lineId}-title`} className="font-semibold text-text-strong truncate min-w-0 max-w-[50%]" data-testid="kas-run-card-title">
+            {title}
+          </span>
           {openRun ? (
-            // Its own group, apart from the run's controls after it: it opens
-            // the run elsewhere, as a list row's own line does, while they act
-            // on the run, so it takes none of their two button places. A touch
-            // screen has no pointer to reveal it, so every card shows it there.
-            <Btn
-              className={`shrink-0 px-2 py-0.5 text-[12.5px] font-semibold border-accent text-accent hover:border-accent hover:bg-accent/10 ${selected ? '' : 'hidden group-hover:inline-flex group-focus-within:inline-flex [@media(hover:none)]:inline-flex'}`}
+            // Grey and shown only under the pointer, on the selected card, or
+            // always on a touch screen, which has no pointer to reveal it.
+            <IconButton
+              aria-label={i18nT('apps.workflows.kas.tool_open_run')}
+              className={`relative z-[1] shrink-0 -my-1 ${selected ? '' : 'opacity-0 group-hover:opacity-100 group-focus-within:opacity-100 [@media(hover:none)]:opacity-100'}`}
               onClick={() => openRun()}
               data-testid="kas-open-run"
             >
-              <PanelRightOpen className="lucide-inline" aria-hidden="true" /> {i18nT('apps.workflows.kas.tool_open_run')}
-            </Btn>
+              <ExternalLink size={13} aria-hidden="true" />
+            </IconButton>
           ) : null}
+          {detail ? (
+            <span id={`${lineId}-detail`} className="text-[12px] text-muted truncate min-w-0 shrink-[100]" data-testid="kas-run-card-detail">
+              {detail}
+            </span>
+          ) : null}
+          <span id={`${lineId}-ago`} className="ml-auto pl-3 text-[11.5px] text-muted tabular-nums whitespace-nowrap shrink-0">
+            {runChangedAgo(row)}
+          </span>
+        </div>
+        <div className="ml-auto flex items-center gap-1.5 shrink-0" data-testid="kas-run-card-actions">
           {controls}
         </div>
       </div>

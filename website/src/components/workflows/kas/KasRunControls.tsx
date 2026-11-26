@@ -3,8 +3,11 @@
  * the rest sit under one "More actions" menu, so a row never holds more than
  * two peer buttons (`website/AUTOSDE.yaml`, `max-two-buttons-per-row`). Which
  * controls exist, and in which order they take the two places, is
- * `runControlIds` in `kasModel.ts`. Stop, Delete and Run again are confirmed
- * first, and an open Stop confirm is withdrawn once the run can no longer stop.
+ * `runControlIds` in `kasModel.ts`; a row with a button of its own gives the
+ * group fewer places, and can keep some controls in the menu only
+ * (`buttons`, `menuOnly`). Stop, Delete and Run again are confirmed first,
+ * from a button or a menu item alike, and an open Stop confirm is withdrawn
+ * once the run can no longer stop.
  *
  * The hook hands back the group and the last failed control's message
  * separately, so each surface places the failure where its layout has room.
@@ -35,6 +38,11 @@ export interface KasRunControlsOptions {
   withDelete?: boolean
   /** Stop only: the switch is off and the router still holds the run. */
   stopOnly?: boolean
+  /** How many controls are buttons before the rest go under the menu;
+   *  `ROW_BUTTONS` by default. */
+  buttons?: number
+  /** Controls that are never buttons, only menu items. */
+  menuOnly?: readonly KasRunControlId[]
 }
 
 /** The group, and the message of the last control that failed (null when none did). */
@@ -63,7 +71,7 @@ function errorText(error: unknown): string | null {
 const QUIET_STOP = 'hover:text-danger-text hover:border-danger hover:bg-danger-subtle'
 
 export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions = {}): KasRunControls {
-  const { look = 'icon', onOpenChat, recovery = true, withDelete = false, stopOnly = false } = options
+  const { look = 'icon', onOpenChat, recovery = true, withDelete = false, stopOnly = false, buttons = ROW_BUTTONS, menuOnly = [] } = options
   const { control, reconnect } = useKasRunActions()
   const { retry, restart } = useKasParityActions()
   const { confirm, confirmDialog, cancel: withdraw } = useConfirm()
@@ -202,8 +210,8 @@ export function useKasRunControls(row: KasRunRow, options: KasRunControlsOptions
     )
   }
 
-  const shown = ids.slice(0, ROW_BUTTONS)
-  const more = ids.slice(ROW_BUTTONS).filter(id => id !== 'pausing')
+  const shown = ids.filter(id => !menuOnly.includes(id)).slice(0, buttons)
+  const more = ids.filter(id => !shown.includes(id) && id !== 'pausing')
   const moreLabel = i18nT('apps.workflows.kas.run_more_actions', { name: title })
   const menu =
     more.length > 0 ? (

@@ -4,7 +4,7 @@ import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../../../api/client'
 import { __resetPanelTabs, openPanelView, panelStripOf } from '../../../hooks/usePanelTabs'
 import { renderWithProviders } from '../../../test/helpers'
-import { kasControls, kasListedRow, kasRow } from '../../../test/kasFixtures'
+import { kasControls, kasFailedRow, kasListedRow, kasRow } from '../../../test/kasFixtures'
 import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows, type KasTaskRunnerWorkflows } from './KasTaskRunnerSection'
 import { KAS_PROJECT_STORAGE_KEY } from './KasWorkflowsPanel'
 import { getKasSelection, resetKasSelections } from './kasSelection'
@@ -38,6 +38,20 @@ function Tab({ onState }: { onState?: (workflows: KasTaskRunnerWorkflows) => voi
 }
 
 const card = (id: string) => screen.getAllByTestId('kas-run-card').find(el => el.getAttribute('data-workflow-id') === id) as HTMLElement
+
+/** The names of the buttons on a card's line, Open run after its title and the
+ *  run's controls, the More menu's trigger left out; shown or not, as a touch
+ *  screen shows them all. */
+const lineButtons = (el: HTMLElement) =>
+  [within(el).queryByTestId('kas-open-run'), ...within(within(el).getByTestId('kas-run-card-actions')).queryAllByRole('button', { hidden: true })]
+    .filter((b): b is HTMLElement => !!b && b.getAttribute('data-testid') !== 'kas-run-more')
+    .map(b => b.getAttribute('aria-label') ?? b.textContent?.trim())
+
+/** Open the card's More menu and list its items. */
+async function moreItems(el: HTMLElement): Promise<string[]> {
+  fireEvent.pointerDown(within(el).getByTestId('kas-run-more'), { button: 0, ctrlKey: false, pointerType: 'mouse' })
+  return (await screen.findAllByRole('menuitem')).map(i => i.textContent ?? '')
+}
 
 beforeEach(() => {
   resetKasSelections()
@@ -111,7 +125,7 @@ describe('the Task Runner Workflows tab runs', () => {
     // Then: that card is selected and unfolded, with Open run and its steps
     expect(card('done-1')).toHaveAttribute('data-selected', 'true')
     expect(within(card('done-1')).getByTestId('kas-run-card-body')).toBeInTheDocument()
-    expect(within(card('done-1')).getByTestId('kas-open-run').className).not.toMatch(/(^| )hidden( |$)/)
+    expect(within(card('done-1')).getByTestId('kas-open-run').className.split(' ')).not.toContain('opacity-0')
     expect(within(card('done-1')).getByTestId('kas-steps-tree')).toBeInTheDocument()
     // When: the person clicks the second card's line
     fireEvent.click(within(card('done-2')).getByTestId('kas-run-card-line'))
@@ -119,7 +133,23 @@ describe('the Task Runner Workflows tab runs', () => {
     expect(card('done-2')).toHaveAttribute('data-selected', 'true')
     expect(card('done-1')).not.toHaveAttribute('data-selected')
     expect(within(card('done-1')).queryByTestId('kas-run-card-body')).toBeNull()
-    expect(within(card('done-1')).getByTestId('kas-open-run').className.split(' ')).toContain('hidden')
+    expect(within(card('done-1')).getByTestId('kas-open-run').className.split(' ')).toEqual(
+      expect.arrayContaining(['opacity-0', 'group-hover:opacity-100', '[@media(hover:none)]:opacity-100']),
+    )
+  })
+
+  it("puts Open run as an icon right after the card's title, named for what it does", async () => {
+    // Given: a project with one running run its chat launched
+    vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [kasRow({ workflowId: 'run-1', slotKey: 'chat-1' })], approvals: [], revision: 1 })
+    // When: the tab lists its card
+    renderWithProviders(<Tab />)
+    const open = await screen.findByTestId('kas-open-run')
+    // Then: the icon follows the title, outside the line's own button, and is named Open run
+    expect(within(card('run-1')).getByTestId('kas-run-card-title').nextElementSibling).toBe(open)
+    expect(within(card('run-1')).getByTestId('kas-run-card-line')).not.toContainElement(open)
+    expect(open).toHaveAccessibleName('Open run')
+    // and the line's own button is still named by the run's title and detail
+    expect(within(card('run-1')).getByTestId('kas-run-card-line')).toHaveAccessibleName(/^Review and fix Step 1\/3 · Review/)
   })
 
   it("Open run opens the run in its chat's Workflows tab", async () => {
@@ -134,6 +164,51 @@ describe('the Task Runner Workflows tab runs', () => {
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'done-1' })
     expect(panelStripOf('chat-1').activeId).toBe('workflows')
     expect(store.getState().chat.activityOpen).toBe(true)
+  })
+
+  it.each([
+    { state: 'running', row: kasRow({ workflowId: 'run-1', slotKey: 'chat-1' }), line: ['Open run', 'Pause'], menu: ['Stop'] },
+    {
+      state: 'waiting on the person',
+      row: kasRow({
+        workflowId: 'run-1',
+        slotKey: 'chat-1',
+        blocking: { nodeId: 'review', label: 'Review', sessionId: 's-review', toolCallId: null, kind: 'question' },
+        controls: kasControls({ primary: 'open', needsAttention: true }),
+      }),
+      line: ['Open run'],
+      menu: ['Stop'],
+    },
+    { state: 'paused', row: { ...paused(1), workflowId: 'run-1' }, line: ['Open run', 'Resume'], menu: ['Stop'] },
+    { state: 'failed', row: kasFailedRow({ workflowId: 'run-1', slotKey: 'chat-1' }), line: ['Open run', 'Retry failed steps'], menu: ['Run again'] },
+    { state: 'completed', row: { ...finished(1), workflowId: 'run-1', actions: ['restart' as const] }, line: ['Open run', 'Run again'], menu: null },
+  ])("a $state run's card line holds at most two buttons, with Stop only under More", async ({ row, line, menu }) => {
+    // Given: a project with one run in that state, launched by a chat
+    vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [row], approvals: [], revision: 1 })
+    // When: the tab lists its card
+    renderWithProviders(<Tab />)
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(1))
+    // Then: its line holds Open run and at most one of the run's controls, and no Stop
+    expect(lineButtons(card('run-1'))).toEqual(line)
+    // and its More menu holds the rest, or there is none
+    if (menu) expect(await moreItems(card('run-1'))).toEqual(menu)
+    else expect(within(card('run-1')).queryByTestId('kas-run-more')).toBeNull()
+  })
+
+  it("Stop under a live run's More menu stops the run once the person confirms", async () => {
+    // Given: a project with one running run, its card selected
+    const control = vi.spyOn(api, 'kasRunControl').mockResolvedValue({ workflowId: 'run-1', row: null })
+    vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [kasRow({ workflowId: 'run-1', slotKey: 'chat-1' })], approvals: [], revision: 1 })
+    renderWithProviders(<Tab />)
+    fireEvent.click(await screen.findByTestId('kas-run-card-line'))
+    // When: the person picks Stop under More
+    await moreItems(card('run-1'))
+    fireEvent.click(screen.getByRole('menuitem', { name: 'Stop' }))
+    // Then: the Stop confirm opens first, and its yes stops the run
+    const dialog = await screen.findByRole('dialog')
+    expect(control).not.toHaveBeenCalled()
+    fireEvent.click(within(dialog).getByRole('button', { name: /stop run/i }))
+    await waitFor(() => expect(control).toHaveBeenCalledWith('run-1', 'cancel'))
   })
 
   it('a run no chat launched unfolds its steps but offers no Open run', async () => {
