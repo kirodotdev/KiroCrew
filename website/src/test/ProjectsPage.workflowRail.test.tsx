@@ -6,8 +6,7 @@ import { renderWithProviders } from './helpers'
 import ProjectsPage from '../pages/ProjectsPage'
 import { api } from '../api/client'
 import { KAS_PROJECT_STORAGE_KEY } from '../components/workflows/kas/KasWorkflowsPanel'
-import { useKasWorkflowsEnabled } from '../components/workflows/kas/useKasWorkflows'
-import { refreshKasWorkflowState } from '../hooks/websocket/kasWorkflows'
+import { KAS_STATE_KEY, useKasWorkflowsEnabled } from '../components/workflows/kas/useKasWorkflows'
 import { kasControls, kasListedRow, kasRow } from './kasFixtures'
 import type { ProjectRun } from '../types'
 
@@ -118,9 +117,9 @@ describe('ProjectsPage run rail with workflow runs', () => {
     expect(row).toHaveTextContent(/Completed$/)
     expect(row).not.toHaveTextContent('3/3')
     await waitFor(() => expect(api.kasChatRuns).toHaveBeenCalledWith('chat-1'))
-    // When: the revision frame that follows the chat read brings the run's tree into the live state
+    // When: the revision frame that follows the chat read re-reads the live state, which now holds the run's tree
     vi.mocked(api.kasState).mockResolvedValue({ runs: [{ ...listed, nodes: tree }], approvals: [], revision: 2, recipesRevision: 1 })
-    act(() => refreshKasWorkflowState(queryClient))
+    act(() => void queryClient.invalidateQueries({ queryKey: KAS_STATE_KEY }))
     // Then: the row counts the tree's steps
     await waitFor(() => expect(screen.getByTestId('kas-rail-run')).toHaveTextContent('3/3 · Completed'))
   })

@@ -2,12 +2,12 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
-import { refreshKasWorkflowState } from '../../../hooks/websocket/kasWorkflows'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasListedRow, kasRow } from '../../../test/kasFixtures'
 import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows, type KasTaskRunnerWorkflows } from './KasTaskRunnerSection'
 import { KAS_PROJECT_STORAGE_KEY } from './KasWorkflowsPanel'
 import { getKasSelection, resetKasSelections } from './kasSelection'
+import { KAS_STATE_KEY } from './useKasWorkflows'
 
 const finished = (i: number) =>
   kasRow({
@@ -160,9 +160,9 @@ describe('the Task Runner Workflows tab runs', () => {
     // Then: it unfolds when it started, and no steps yet
     expect(within(card('done-1')).getByTestId('kas-run-card-meta')).toHaveTextContent(/^Started /)
     expect(within(card('done-1')).queryByTestId('kas-steps-tree')).toBeNull()
-    // When: the revision frame that follows the chat read brings the run's tree into the live state
+    // When: the revision frame that follows the chat read re-reads the live state, which now holds the run's tree
     vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [{ ...listed, nodes: tree }], approvals: [], revision: 2, recipesRevision: 1 })
-    act(() => refreshKasWorkflowState(queryClient))
+    act(() => void queryClient.invalidateQueries({ queryKey: KAS_STATE_KEY }))
     // Then: the card counts its steps from the tree and draws them
     expect(await within(card('done-1')).findByTestId('kas-steps-tree')).toBeInTheDocument()
     expect(within(card('done-1')).getByTestId('kas-run-card-detail')).toHaveTextContent('Step 3/3 · 3m 40s')
