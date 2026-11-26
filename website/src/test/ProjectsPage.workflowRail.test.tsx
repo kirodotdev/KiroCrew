@@ -1,12 +1,13 @@
 // The Task Runner's run rail lists the picked project's workflow runs among the
 // Task Runner's own runs, and a workflow row opens the Workflows tab on its card.
 import { describe, it, expect, vi, beforeEach, afterEach, onTestFinished } from 'vitest'
-import { screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import ProjectsPage from '../pages/ProjectsPage'
 import { api } from '../api/client'
 import { KAS_PROJECT_STORAGE_KEY } from '../components/workflows/kas/KasWorkflowsPanel'
-import { kasControls, kasRow } from './kasFixtures'
+import { refreshKasWorkflowState } from '../hooks/websocket/kasWorkflows'
+import { kasControls, kasListedRow, kasRow } from './kasFixtures'
 import type { ProjectRun } from '../types'
 
 vi.mock('../pages/ProjectDetailPage', () => ({ default: () => <div data-testid="project-detail">Detail</div> }))
@@ -22,6 +23,7 @@ vi.mock('../api/client', () => ({
     kasRecipes: vi.fn().mockResolvedValue({ recipes: [] }),
     kasState: vi.fn().mockResolvedValue({ runs: [], approvals: [], revision: 1, recipesRevision: 1 }),
     kasRuns: vi.fn(),
+    kasChatRuns: vi.fn(),
   },
 }))
 
@@ -66,7 +68,9 @@ beforeEach(() => {
     runs: [taskRun('plan-1', 'Plan B', 0), taskRun('task-a', 'Task A', seconds('2026-10-16T10:30:00Z'))],
   })
   vi.mocked(api.workflowEngine).mockResolvedValue({ engine: 'kas', backend: 'kas', kas_backend: true, kas_workflows: true })
+  vi.mocked(api.kasState).mockResolvedValue({ runs: [], approvals: [], revision: 1, recipesRevision: 1 })
   vi.mocked(api.kasRuns).mockResolvedValue({ runs: [...[1, 2, 3, 4, 5, 6, 7].map(finished), live], approvals: [], revision: 1 })
+  vi.mocked(api.kasChatRuns).mockResolvedValue({ runs: [], approvals: [], revision: 1 })
 })
 
 afterEach(() => {
@@ -88,6 +92,27 @@ describe('ProjectsPage run rail with workflow runs', () => {
     expect(row).toHaveTextContent('1/3 · Running')
     // and the rail ends on the row that opens every workflow run
     expect(screen.getByTestId('kas-rail-all-runs')).toHaveTextContent('All workflow runs')
+  })
+
+  it("counts a finished run's steps on its row once its chat's read brings its tree", async () => {
+    // Given: a finished run as the project list returns it after a gateway restart, with no tree and no counts
+    const listed = kasListedRow({ workflowId: 'listed', name: 'Listed run', slotKey: 'chat-1', endedAt: '2026-10-16T10:50:00Z' })
+    const base = kasRow()
+    const tree = [base.nodes[0], { ...base.nodes[1], status: 'completed', children: base.nodes[1].children.map(n => ({ ...n, status: 'completed' })) }]
+    vi.mocked(api.kasRuns).mockResolvedValue({ runs: [listed], approvals: [], revision: 1 })
+    const { queryClient } = renderWithProviders(<ProjectsPage />)
+    const row = await screen.findByTestId('kas-rail-run')
+    // When: the rail lists it before its tree is read
+    // Then: the row reads its status word alone, and its chat is read
+    expect(row).toHaveTextContent('Listed run')
+    expect(row).toHaveTextContent(/Completed$/)
+    expect(row).not.toHaveTextContent('3/3')
+    await waitFor(() => expect(api.kasChatRuns).toHaveBeenCalledWith('chat-1'))
+    // When: the revision frame that follows the chat read brings the run's tree into the live state
+    vi.mocked(api.kasState).mockResolvedValue({ runs: [{ ...listed, nodes: tree }], approvals: [], revision: 2, recipesRevision: 1 })
+    act(() => refreshKasWorkflowState(queryClient))
+    // Then: the row counts the tree's steps
+    await waitFor(() => expect(screen.getByTestId('kas-rail-run')).toHaveTextContent('3/3 · Completed'))
   })
 
   it("opens the Workflows tab on a workflow row's card, selected and scrolled into view", async () => {

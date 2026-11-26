@@ -24,7 +24,7 @@ import { KasRunSections } from './KasRunSections'
 import { useOpenRunInChat } from './KasRunView'
 import { KasTaskRunnerRunCard } from './KasTaskRunnerRuns'
 import { KasRecipeBadges, useProjectRunRows, useRememberedProject } from './KasWorkflowsPanel'
-import { useKasRecipes, useKasWorkflowsEnabled } from './useKasWorkflows'
+import { useKasChatRunTrees, useKasRecipes, useKasWorkflowsEnabled } from './useKasWorkflows'
 
 function errorText(error: unknown): string | null {
   if (!error) return null
@@ -65,6 +65,18 @@ export function useKasTaskRunnerWorkflows(): KasTaskRunnerWorkflows {
   const runs = useProjectRunRows(project, enabled)
   const [selected, select] = useState<string | null>(null)
   const railRuns = useMemo(() => sidebarRuns(runs.rows), [runs.rows])
+  // The project's list reads no step tree, so a run the gateway has not watched
+  // since it started has none: the rail's runs (also the tab's first cards) and
+  // the selected card have theirs read through the chats that launched them.
+  // The gateway reads a chat's newest runs, so an older run of a busy chat can
+  // stay without a tree; its card still unfolds its meta line.
+  const treeSlots = useMemo(() => {
+    const picked = runs.rows.find(r => r.workflowId === selected)
+    const want = picked ? [...railRuns, picked] : railRuns
+    const slots = new Set(want.flatMap(r => (r.nodes.length === 0 && r.slotKey ? [r.slotKey] : [])))
+    return [...slots].sort()
+  }, [railRuns, runs.rows, selected])
+  useKasChatRunTrees(treeSlots, enabled)
   const [revealing, setRevealing] = useState<string | null>(null)
   const reveal = useCallback((workflowId: string) => {
     select(workflowId)

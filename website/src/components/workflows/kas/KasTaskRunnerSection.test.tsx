@@ -2,8 +2,9 @@ import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 
 import { act, fireEvent, screen, waitFor, within } from '@testing-library/react'
 
 import { api } from '../../../api/client'
+import { refreshKasWorkflowState } from '../../../hooks/websocket/kasWorkflows'
 import { renderWithProviders } from '../../../test/helpers'
-import { kasControls, kasRow } from '../../../test/kasFixtures'
+import { kasControls, kasListedRow, kasRow } from '../../../test/kasFixtures'
 import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows, type KasTaskRunnerWorkflows } from './KasTaskRunnerSection'
 import { KAS_PROJECT_STORAGE_KEY } from './KasWorkflowsPanel'
 import { getKasSelection, resetKasSelections } from './kasSelection'
@@ -44,6 +45,7 @@ beforeEach(() => {
   vi.spyOn(api, 'kasRecipes').mockResolvedValue({ recipes: [] })
   vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [], approvals: [], revision: 1, recipesRevision: 1 })
   vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
+  vi.spyOn(api, 'kasChatRuns').mockResolvedValue({ runs: [], approvals: [], revision: 1 })
 })
 
 afterEach(() => {
@@ -140,6 +142,51 @@ describe('the Task Runner Workflows tab runs', () => {
     // Then: its steps show, and nothing offers to open it
     expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
     expect(screen.queryByTestId('kas-open-run')).toBeNull()
+  })
+
+  it("a finished run listed without its tree unfolds its start, then its steps and count once its chat's read brings the tree", async () => {
+    // Given: a finished run as the project list returns it after a gateway restart, with no tree and no counts
+    const listed = kasListedRow({ workflowId: 'done-1', name: 'Done 1', slotKey: 'chat-1', endedAt: '2026-10-16T10:03:40Z' })
+    const base = kasRow()
+    const tree = [base.nodes[0], { ...base.nodes[1], status: 'completed', children: base.nodes[1].children.map(n => ({ ...n, status: 'completed' })) }]
+    vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [listed], approvals: [], revision: 1 })
+    const { queryClient } = renderWithProviders(<Tab />)
+    // When: the tab lists it
+    await waitFor(() => expect(within(card('done-1')).getByTestId('kas-run-card-detail')).toHaveTextContent('3m 40s'))
+    // Then: its chat is read, since the run is among the rail's
+    await waitFor(() => expect(api.kasChatRuns).toHaveBeenCalledWith('chat-1'))
+    // When: the person selects its card before the tree arrives
+    fireEvent.click(within(card('done-1')).getByTestId('kas-run-card-line'))
+    // Then: it unfolds when it started, and no steps yet
+    expect(within(card('done-1')).getByTestId('kas-run-card-meta')).toHaveTextContent(/^Started /)
+    expect(within(card('done-1')).queryByTestId('kas-steps-tree')).toBeNull()
+    // When: the revision frame that follows the chat read brings the run's tree into the live state
+    vi.spyOn(api, 'kasState').mockResolvedValue({ runs: [{ ...listed, nodes: tree }], approvals: [], revision: 2, recipesRevision: 1 })
+    act(() => refreshKasWorkflowState(queryClient))
+    // Then: the card counts its steps from the tree and draws them
+    expect(await within(card('done-1')).findByTestId('kas-steps-tree')).toBeInTheDocument()
+    expect(within(card('done-1')).getByTestId('kas-run-card-detail')).toHaveTextContent('Step 3/3 · 3m 40s')
+  })
+
+  it("reads the chat of a card selected past the rail's runs", async () => {
+    // Given: six finished runs listed without their trees, the oldest launched by another chat
+    const runs = Array.from({ length: 6 }, (_, i) =>
+      kasListedRow({
+        workflowId: `done-${i}`,
+        name: `Done ${i}`,
+        slotKey: i === 0 ? 'chat-old' : 'chat-1',
+        endedAt: `2026-10-15T10:0${i}:00Z`,
+      }),
+    )
+    vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs, approvals: [], revision: 1 })
+    renderWithProviders(<Tab />)
+    await waitFor(() => expect(api.kasChatRuns).toHaveBeenCalledWith('chat-1'))
+    expect(api.kasChatRuns).not.toHaveBeenCalledWith('chat-old')
+    // When: the person opens the rest of Completed and selects the oldest run
+    fireEvent.click(screen.getByTestId('kas-show-more'))
+    fireEvent.click(within(card('done-0')).getByTestId('kas-run-card-line'))
+    // Then: that run's chat is read for its tree
+    await waitFor(() => expect(api.kasChatRuns).toHaveBeenCalledWith('chat-old'))
   })
 
   it('a reveal selects the card, scrolls it into view once and lists the rail cut of the runs', async () => {

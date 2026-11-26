@@ -731,19 +731,28 @@ Stop only.
   a chat's runs, with Show more and a Show less pinned at the bottom of the page
   (`KasRunSections.tsx`), one card per run (`KasTaskRunnerRuns.tsx`): a line
   with the status icon, the title, one detail (what the run asks, the step it is
-  on with the step count, the watch it waits on, why it paused, or the step
-  count or failed step and the duration of a finished run), when it last
-  changed, and its controls. Clicking the line selects the card: the accent
-  outline, the launching chat and the start time, the steps tree (a row opens
-  the run's chat on that step), and Open run, which every card also shows under
-  the pointer and always on a touch screen. Open run opens the run in the side
+  on with the step count, the watch it waits on, why it paused, or, for a
+  finished run, the step count or the step it failed at, and the duration when
+  the run has an end, which Kiro Agent records for a completed run and not for
+  a failed or stopped one), when it last changed, and its controls. A finished
+  run is counted by its tree's steps (`runStepTally`), and the project's list
+  reads no tree, so the tab has the trees of the rail's runs and of the
+  selected card read through the chats that launched them
+  (`useKasChatRunTrees`); a run whose tree is not read (a run no chat of the
+  dashboard launched, or an older run of a chat with more runs than the gateway
+  reads for it) shows no step count. Clicking the line selects the card: the
+  accent outline, the launching chat and the start time, the steps tree once it
+  is read (a row opens the run's chat on that step), and Open run, which every
+  card also shows under the pointer and always on a touch screen. Open run opens
+  the run in the side
   panel of the chat that launched it, on that chat's Workflows tab, on the step
   the run waits on, else the running one, else the last finished one
   (`useOpenRunInChat`). A run no
   chat of the dashboard launched has no Open run and inert steps. A failed read
   of the runs shows its error without the "no runs" line. The Task Runner's run
   rail lists the same project's runs among its own runs (`KasTaskRunnerRailRow`,
-  newest change first): every unfinished one and the five newest finished ones
+  newest change first, the step count on a row once the run's tree is read):
+  every unfinished one and the five newest finished ones
   (`sidebarRuns`), the cards the tab shows before Show more, so a click on a row
   always lands on a card: it opens the tab, selects that card and scrolls it
   into view; the rail's last row, All workflow runs, opens the tab. Customize

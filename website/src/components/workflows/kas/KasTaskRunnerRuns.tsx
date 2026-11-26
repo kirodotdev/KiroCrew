@@ -33,11 +33,11 @@ import {
   runRecency,
   runSection,
   runStartedAt,
+  runStepTally,
   runTitle,
   stepDisplayLabel,
-  stepProgress,
 } from './kasModel'
-import { KasRunStatusIcon, useNow } from './KasRunBits'
+import { KasRunStatusIcon } from './KasRunBits'
 import { useKasRunControls } from './KasRunControls'
 import type { KasRunOpener } from './KasRunSections'
 import { useOpenChat } from './KasRunView'
@@ -53,18 +53,23 @@ export function runChangedAgo(row: Pick<KasRunRow, 'endedAt' | 'updatedAt' | 'cr
  * A card's one line of detail: for a run that waits on the person, what it
  * asks; for one in progress, the step count and the step it is on; for one
  * waiting on a watch or paused, the watch or the reason; for a finished one,
- * the step count, or the step it failed at, and how long it ran. Null when the
- * run says none of these.
+ * the step count, or the step it failed at, and how long it ran. A finished
+ * run counts its steps from its tree (`runStepTally`), since Kiro Agent sends
+ * no counts for one, so a run whose tree is not read yet has no count; and it
+ * has a duration only when it has an end, which Kiro Agent records for a
+ * completed run and not for a failed or stopped one. Null when the run says
+ * none of these.
  */
-export function runCardDetail(row: KasRunRow, now: number): string | null {
-  const progress = stepProgress(row)
-  const steps = progress ? i18nT('apps.workflows.kas.step_progress', progress) : null
+export function runCardDetail(row: KasRunRow): string | null {
+  const tally = runStepTally(row)
+  const steps = tally ? i18nT('apps.workflows.kas.step_progress', tally) : null
   if (isTerminalRun(row)) {
     const failed = row.status === 'failed' ? leafSteps(row.nodes).find(n => n.status === 'failed') : undefined
     const head = failed
       ? i18nT('apps.workflows.kas.failed_at_step', { step: stepDisplayLabel(row.nodes, failed.id, failed.label) })
       : steps
-    const elapsed = runElapsedMs(row, now)
+    const ended = Date.parse(row.endedAt ?? '')
+    const elapsed = Number.isFinite(ended) ? runElapsedMs(row, ended) : null
     return [head, elapsed != null ? fmtElapsed(elapsed, { wholeSeconds: true }) : null].filter(Boolean).join(' · ') || null
   }
   if (row.blocking) {
@@ -90,10 +95,10 @@ function useLaunchingChatTitle(slotKey: string | null | undefined): string | nul
  * One run of the Workflows tab as a card. Folded, it is one line: status icon,
  * title, the detail line (`runCardDetail`), when it last changed, and the
  * run's controls. Selected, it carries the accent outline, unfolds the chat
- * that launched it, when it started and its steps tree (each step with its
- * agent and duration; a row opens the run's chat on that step), and shows Open
- * run, which every card also shows under the pointer, and always on a touch
- * screen.
+ * that launched it and when it started, then its steps tree once the run's
+ * tree is read (each step with its agent and duration; a row opens the run's
+ * chat on that step), and shows Open run, which every card also shows under
+ * the pointer, and always on a touch screen.
  */
 export function KasTaskRunnerRunCard({
   row,
@@ -115,7 +120,16 @@ export function KasTaskRunnerRunCard({
   openRun: KasRunOpener | undefined
 }) {
   const title = runTitle(row)
-  const canExpand = row.nodes.length > 0
+  const openChat = useOpenChat()
+  const chatTitle = useLaunchingChatTitle(row.slotKey)
+  const started = runStartedAt(row)
+  const slotKey = row.slotKey
+  const hasMeta = !!(chatTitle && slotKey) || !!started
+  // A run read by project has no tree until its chat's read brings it
+  // (`useKasTaskRunnerWorkflows`), so the card unfolds its meta line on its own
+  // and its tree once there is one.
+  const hasTree = row.nodes.length > 0
+  const canExpand = hasMeta || hasTree
   // A selection from anywhere (a click here, a pick in the run rail) unfolds
   // the card, and another card's selection folds it back.
   const [unfolded, setUnfolded] = useState(selected)
@@ -135,14 +149,7 @@ export function KasTaskRunnerRunCard({
     onRevealed()
   }, [reveal, onRevealed])
   const { controls, failure } = useKasRunControls(row)
-  const openChat = useOpenChat()
-  const chatTitle = useLaunchingChatTitle(row.slotKey)
-  const started = runStartedAt(row)
-  // A finished run's duration ends at its end; the clock stands in only for a
-  // finished run that carries no end, and is not re-read for it.
-  const now = useNow(false)
-  const detail = runCardDetail(row, now)
-  const slotKey = row.slotKey
+  const detail = runCardDetail(row)
 
   return (
     <li
@@ -208,7 +215,9 @@ export function KasTaskRunnerRunCard({
       ) : null}
       {expanded ? (
         <div className="pl-8 pr-3.5 pb-3 flex flex-col gap-2 min-w-0" data-testid="kas-run-card-body">
-          {chatTitle || started ? (
+          {hasMeta ? (
+            // The same words as the chat's run card's meta line ("Started" and
+            // the date and time), so one run reads alike in both places.
             <p className="m-0 text-[12px] text-muted min-w-0 break-words" data-testid="kas-run-card-meta">
               {chatTitle && slotKey ? (
                 <>
@@ -227,13 +236,15 @@ export function KasTaskRunnerRunCard({
               {started ? i18nT('apps.workflows.kas.started_at', { when: fmtDateTime(started) }) : null}
             </p>
           ) : null}
-          <KasStepsTree
-            nodes={row.nodes}
-            selectedPath={null}
-            row={row}
-            // Open the run's chat on that step; a run with no chat has inert rows.
-            onSelect={(nodeId, path) => openRun?.({ nodeId, path })}
-          />
+          {hasTree ? (
+            <KasStepsTree
+              nodes={row.nodes}
+              selectedPath={null}
+              row={row}
+              // Open the run's chat on that step; a run with no chat has inert rows.
+              onSelect={(nodeId, path) => openRun?.({ nodeId, path })}
+            />
+          ) : null}
         </div>
       ) : null}
     </li>
@@ -259,7 +270,9 @@ function railStatusWord(row: KasRunRow): string {
  * workflow mark, the step count and the status word.
  */
 export function KasTaskRunnerRailRow({ row, active, onSelect }: { row: KasRunRow; active: boolean; onSelect: () => void }) {
-  const progress = stepProgress(row)
+  // Kiro Agent's counts, else the tree's leaves, which a finished run is
+  // counted by; none until its tree is read.
+  const progress = runStepTally(row)
   const needsYou = runSection(row) === 'needs-you'
   return (
     <Clickable
