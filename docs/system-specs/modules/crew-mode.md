@@ -5826,10 +5826,16 @@ team rules every turn needs: the item budget, sizing each wave from the independ
 lines left and `resource_status` (the ledger's cap the only hard bound), one owner per
 artifact and one integrator per output, merging two lines, reusing a finished
 worker only for the next step of its own line, the plan reviewer, the `pr_merged` bar,
-the hourly check on a quiet wake, routine incidents, reporting before a park, and
+the hourly check on a quiet wake, routine incidents, reporting before a park,
 writing every time the person reads in the zone `[CURRENT DATE]` names, since the
 GitHub and CI run log stamps a conductor reads are UTC and the work-ledger stamps
-carry the gateway host's own offset, its wake times UTC) are written once,
+carry the gateway host's own offset, its wake times UTC, and
+the hand-off rules: a seed written for a reader with no context (why, what is
+known or ruled out, the report wanted, no phrase only the conductor can resolve),
+the item a later round waits on dispatched first when capacity holds some back,
+an `accept_eval` fail's `evidence` quoted word for word to its worker, and
+resuming after a compaction or reset from the ledger without dispatching again an
+item a live worker holds) are written once,
 in `agent_parts/spec_prompts.py` `_LEDGER_CONDUCTOR_RULES`: the root charter is
 assembled from them (`_CONDUCTOR_PROMPT_SECTIONS`) and `conductor.patrol` names
 each as a placeholder (`context_assembly.member.ledger_rules_block`).
