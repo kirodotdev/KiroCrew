@@ -147,8 +147,12 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for ``mcp-core`` (507 to 508): the AWS access tool's declaration lives in
 #: its own ``kiro_crew.mcp_tools.catalog.aws_access``, which the core listing loads from
 #: ``mcp_tools.DOMAIN_MODULES`` like every other domain.
+#: Raised by 1 for ``mcp-core`` (508 to 509): the line-cap split of
+#: ``browser_harness.ops`` moved the walker-source assembly into
+#: ``browser_harness.ops_walker``, which ``ops`` imports; the module count rose by that
+#: one file and nothing new loads.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 508,
+    "mcp-core": 509,
     "mcp-cron": 373,
     "mcp-guide": 367,
     "mcp-mate": 370,
