@@ -4218,7 +4218,8 @@ the gateway serves or restores anything (`update_boot_apply`): the policy
 `apply_command`, the managed venv or the git route, as `kirocrew update` in a bounded
 child, then a re-exec. Nothing runs at shutdown, and a gateway the desktop app hosts
 skips it. A failure keeps the old version and shows `pending_apply_error`. The
-dashboard and desktop Restart buttons (`POST /api/restart`) are user restarts that
+dashboard and desktop Restart buttons (`POST /api/restart`; the desktop app's own
+stop and respawn asks `GET /api/restart` first) are user restarts that
 bring an armed update in: they take the pause, drain and fence, warn first while
 work is running (`kiro_crew.quiescence`: in-flight turns, queued messages, approval
 cards, a chat typed into within 15 minutes; one confirm, `force: true` only after

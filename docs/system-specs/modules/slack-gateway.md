@@ -986,7 +986,9 @@ take the hold in `cli.main` after argument parsing.
     `GET /api/crons` and `GET /api/chat/slots` already answer in full; a
     process that holds the raw secret and omits its session key is that caller
     on every internal route, and this one tells it nothing those two do not. The
-    other is `POST /api/restart`'s `409 work_in_flight`, which the owner gate
+    other is `POST /api/restart`'s `409 work_in_flight` and `GET /api/restart`,
+    which answers the same body as a 200 and restarts nothing (the desktop app's
+    own restart reads it before it stops the gateway). The owner gate
     (`require_owner_dashboard_request`) answers only for the machine owner or a
     Shared Crew teammate, both of whom `GET /api/chat/slots?crew=all` and
     `GET /api/crons` already answer in full; an app token, an internal-secret
@@ -1176,7 +1178,10 @@ take the hold in `cli.main` after argument parsing.
   the counts and the named holders (`utils/workInFlight`) in one confirm dialog (`askAppConfirm`) on `409
   work_in_flight`, and sends `force: true` only after "Restart anyway"; a "no"
   rejects with a `WorkConfirmDeclined`, which every caller treats as a quiet
-  cancel (no error shown). `applyUpdate` posts `{when: "next-start"}` and never
+  cancel (no error shown). The desktop app's own restart, which stops and
+  respawns the gateway instead of calling `POST /api/restart`, asks the same
+  dialog first through `confirmRestartIfWorkRunning` (`GET /api/restart`; a read
+  that fails asks nothing, as the POST restarts on an unreadable census). `applyUpdate` posts `{when: "next-start"}` and never
   confirms. Slack `/kirocrew restart`, `!restart` and the CLI `kirocrew restart`
   are explicit commands the person types: they stay, and they apply an armed update
   the same way (the boot after their restart).
