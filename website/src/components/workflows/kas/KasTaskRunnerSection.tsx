@@ -1,40 +1,63 @@
 /**
- * The Task Runner's "Workflows" section, shown when Kiro Agent owns workflows:
- * pick a project and a KAS recipe, fill its inputs, launch it into a chat, and
- * follow the project's runs, grouped by status as a chat's Workflows tab
- * groups its own (`KasRunSections.tsx`). The Task Runner's own compose / spec /
- * YAML modes are untouched; this sits below them.
+ * The Task Runner's Workflows tab, shown beside Compose, From Spec and From
+ * YAML when Kiro Agent owns workflows: pick a project and a KAS recipe, fill
+ * its inputs, launch it into a chat, and follow the project's runs, grouped by
+ * status as a chat's Workflows tab groups its own (`KasRunSections.tsx`), one
+ * card per run (`KasTaskRunnerRuns.tsx`). The Task Runner's own modes are
+ * untouched.
+ *
+ * The tab's state (the project, its runs, the selected card) lives in the
+ * page through `useKasTaskRunnerWorkflows`, because the page's run rail lists
+ * the same runs beside the Task Runner's own.
  */
 import { useMemo, useState } from 'react'
 import { Workflow } from 'lucide-react'
 
 import ErrorNotice from '../../../components/ErrorNotice'
 import SimpleSelect from '../../../components/SimpleSelect'
-import { PanelSectionHeader } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { KasLaunchForm, KasProjectDirInput } from './KasLaunchForm'
 import { KasRunSections } from './KasRunSections'
 import { useOpenRunInChat } from './KasRunView'
+import { KasTaskRunnerRunCard } from './KasTaskRunnerRuns'
 import { KasRecipeBadges, useProjectRunRows, useRememberedProject } from './KasWorkflowsPanel'
-import { KasEngineGate } from './KasEngineGate'
-import { useKasRecipes } from './useKasWorkflows'
+import { useKasRecipes, useKasWorkflowsEnabled } from './useKasWorkflows'
 
 function errorText(error: unknown): string | null {
   if (!error) return null
   return error instanceof Error ? error.message : String(error)
 }
 
-/** Renders nothing unless KAS owns workflows and the preview is on. */
-export default function KasTaskRunnerSection() {
-  return (
-    <KasEngineGate>
-      <KasTaskRunnerSectionBody />
-    </KasEngineGate>
-  )
+/** What the Task Runner's Workflows tab and its run rail share. */
+export interface KasTaskRunnerWorkflows {
+  /** Kiro Agent owns workflows on this gateway: the tab exists. False while
+   *  the engine probe is in flight, and then nothing is read. */
+  enabled: boolean
+  /** The Project field's text, which `commit` makes the picked project. */
+  draft: string
+  setDraft: (value: string) => void
+  /** The picked project, remembered per device (`useRememberedProject`). */
+  project: string
+  commit: (value: string) => void
+  /** The picked project's runs (`useProjectRunRows`). */
+  runs: ReturnType<typeof useProjectRunRows>
+  /** The run whose card is selected, if any. */
+  selected: string | null
+  select: (workflowId: string | null) => void
 }
 
-function KasTaskRunnerSectionBody() {
+/** The Workflows tab's state, for the page that draws the tab and its run rail. */
+export function useKasTaskRunnerWorkflows(): KasTaskRunnerWorkflows {
+  const { enabled } = useKasWorkflowsEnabled()
   const [draft, project, setDraft, commit] = useRememberedProject()
+  const runs = useProjectRunRows(project, enabled)
+  const [selected, select] = useState<string | null>(null)
+  return { enabled, draft, setDraft, project, commit, runs, selected, select }
+}
+
+/** The tab's body. Draw it only while `workflows.enabled`. */
+export function KasTaskRunnerWorkflowsTab({ workflows }: { workflows: KasTaskRunnerWorkflows }) {
+  const { draft, setDraft, project, commit, runs, selected, select } = workflows
   const recipes = useKasRecipes(project, true)
   // Only launchable recipes (those KAS gave a `source`) can be picked and run
   // here; a sourceless recipe is viewable in Customize › Workflows but not
@@ -45,12 +68,10 @@ function KasTaskRunnerSectionBody() {
   )
   const [source, setSource] = useState('')
   const recipe = list.find(r => r.source === source) ?? null
-  const runs = useProjectRunRows(project)
   const openRun = useOpenRunInChat()
 
   return (
-    <section className="mt-6 border-t border-border pt-4 flex flex-col gap-3" data-testid="kas-task-runner-section">
-      <PanelSectionHeader label={i18nT('apps.workflows.kas.task_runner_title')} />
+    <section className="flex flex-col gap-3" data-testid="kas-task-runner-section">
       <p className="m-0 text-[13px] text-muted">
         <Workflow className="lucide-inline" /> {i18nT('apps.workflows.kas.task_runner_description')}
       </p>
@@ -82,13 +103,14 @@ function KasTaskRunnerSectionBody() {
       ) : (
         <p className="m-0 text-[12px] text-muted">{i18nT('apps.workflows.kas.pick_project')}</p>
       )}
-      {/* No hand-off: the Task Runner's compose drafts sit above this section. */}
+      {/* No hand-off: the page keeps the other tabs' unsaved drafts (the
+          workspace override, a refined spec), which a hand-off would unmount. */}
       <ErrorNotice message={errorText(recipes.error)} variant="inline" />
       {recipe ? (
         <>
           {recipe.description ? <p className="m-0 text-[13px] text-text">{recipe.description}</p> : null}
           {recipe.validationError ? (
-            // No hand-off: the Task Runner's compose drafts sit above this section.
+            // No hand-off: the launch form below holds unsubmitted inputs.
             <ErrorNotice title={i18nT('apps.workflows.kas.invalid')} message={recipe.validationError} variant="inline" />
           ) : null}
           <KasLaunchForm key={recipe.source} recipe={recipe} project={project} idPrefix="kas-task-runner" />
@@ -96,14 +118,33 @@ function KasTaskRunnerSectionBody() {
       ) : null}
       {project ? (
         <>
-          <h4 className="m-0 mt-2 text-sm font-semibold text-text-strong">{i18nT('apps.workflows.kas.recent_runs')}</h4>
-          {/* No hand-off: the Task Runner's compose drafts sit above this section. */}
+          <h4 className="m-0 mt-2 text-sm font-semibold text-text-strong">{i18nT('apps.workflows.kas.project_runs')}</h4>
+          {/* No hand-off: the page keeps the other tabs' unsaved drafts, and a
+              picked recipe's launch form above holds unsubmitted inputs. */}
           <ErrorNotice message={errorText(runs.error)} variant="inline" />
           {runs.rows.length > 0 ? (
-            // Keyed by project, so another project's list starts folded. The
-            // page's scroll has no bottom padding of its own.
-            <KasRunSections key={project} runs={runs.rows} openerFor={openRun} pinnedBottomClass="bottom-0" />
-          ) : runs.loading ? null : (
+            // Keyed by project, so another project's list starts folded. Until
+            // a new project's first read answers, the previous project's rows
+            // stay as placeholder data (`useKasProjectRuns`); that read is one
+            // request on a field the person just committed, so the list is
+            // left to it rather than blanked. The page's scroll has no bottom
+            // padding of its own.
+            <KasRunSections
+              key={project}
+              runs={runs.rows}
+              pinnedBottomClass="bottom-0"
+              listClassName="flex flex-col gap-1.5"
+              renderRow={row => (
+                <KasTaskRunnerRunCard
+                  row={row}
+                  selected={row.workflowId === selected}
+                  onSelect={() => select(row.workflowId)}
+                  openRun={openRun(row)}
+                />
+              )}
+            />
+          ) : runs.loading || runs.error ? null : (
+            // A failed read says so above; "no runs" would be a claim it cannot make.
             <p className="m-0 text-[12px] text-muted border border-dashed border-border rounded p-4" data-testid="kas-runs-empty">
               {i18nT('apps.workflows.kas.no_runs')}
             </p>

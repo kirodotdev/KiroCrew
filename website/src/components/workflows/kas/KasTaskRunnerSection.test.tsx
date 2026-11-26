@@ -4,7 +4,7 @@ import { fireEvent, screen, waitFor, within } from '@testing-library/react'
 import { api } from '../../../api/client'
 import { renderWithProviders } from '../../../test/helpers'
 import { kasControls, kasRow } from '../../../test/kasFixtures'
-import KasTaskRunnerSection from './KasTaskRunnerSection'
+import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows } from './KasTaskRunnerSection'
 import { KAS_PROJECT_STORAGE_KEY } from './KasWorkflowsPanel'
 import { getKasSelection, resetKasSelections } from './kasSelection'
 
@@ -27,6 +27,14 @@ const paused = (i: number) =>
     controls: kasControls({ display: 'paused', primary: 'resume' }),
   })
 
+/** The tab as the Task Runner page draws it, with its state from the hook. */
+function Tab() {
+  const workflows = useKasTaskRunnerWorkflows()
+  return workflows.enabled ? <KasTaskRunnerWorkflowsTab workflows={workflows} /> : null
+}
+
+const card = (id: string) => screen.getAllByTestId('kas-run-card').find(el => el.getAttribute('data-workflow-id') === id) as HTMLElement
+
 beforeEach(() => {
   resetKasSelections()
   localStorage.setItem(KAS_PROJECT_STORAGE_KEY, '/p')
@@ -41,8 +49,8 @@ afterEach(() => {
   localStorage.clear()
 })
 
-describe('KasTaskRunnerSection runs', () => {
-  it("lists the picked project's runs by status, with the five newest finished before Show more", async () => {
+describe('the Task Runner Workflows tab runs', () => {
+  it("lists the picked project's runs by status as one-line cards, with the five newest finished before Show more", async () => {
     // Given: a project whose history holds ten paused runs and eight finished ones, and a live run of another project
     vi.spyOn(api, 'kasRuns').mockResolvedValue({
       runs: [...Array.from({ length: 8 }, (_, i) => finished(i)), ...Array.from({ length: 10 }, (_, i) => paused(i))],
@@ -55,16 +63,18 @@ describe('KasTaskRunnerSection runs', () => {
       revision: 1,
       recipesRevision: 1,
     })
-    // When: the Task Runner's Workflows section lists them
-    renderWithProviders(<KasTaskRunnerSection />)
+    // When: the tab lists them
+    renderWithProviders(<Tab />)
     await waitFor(() => expect(screen.getAllByTestId('kas-run-section')).toHaveLength(2))
-    // Then: Paused before Completed, each with its count, as one-line rows
+    // Then: under "Runs in this project", Paused before Completed, each with its count
     expect(api.kasRuns).toHaveBeenCalledWith('/p')
+    expect(screen.getByRole('heading', { name: 'Runs in this project' })).toBeInTheDocument()
     expect(screen.getAllByTestId('kas-section-heading').map(el => el.textContent)).toEqual(['Paused (10)', 'Completed (8)'])
-    expect(screen.queryByTestId('kas-run-card')).toBeNull()
+    // and every card is folded to its line
+    expect(screen.queryByTestId('kas-run-card-body')).toBeNull()
     // and Completed shows its five newest, then Show more with the three it holds besides
     const completed = screen.getAllByTestId('kas-run-section')[1]
-    expect(within(completed).getAllByTestId('kas-panel-row').map(r => r.getAttribute('data-workflow-id'))).toEqual(['done-7', 'done-6', 'done-5', 'done-4', 'done-3'])
+    expect(within(completed).getAllByTestId('kas-run-card').map(r => r.getAttribute('data-workflow-id'))).toEqual(['done-7', 'done-6', 'done-5', 'done-4', 'done-3'])
     expect(within(completed).getByTestId('kas-show-more-count')).toHaveTextContent('3')
     // and the other project's run is not listed
     expect(screen.queryByText('Elsewhere')).toBeNull()
@@ -73,46 +83,77 @@ describe('KasTaskRunnerSection runs', () => {
   it('Show more lists every finished run and becomes a Show less pinned to the bottom of the page', async () => {
     // Given: a project with eight finished runs
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: Array.from({ length: 8 }, (_, i) => finished(i)), approvals: [], revision: 1 })
-    renderWithProviders(<KasTaskRunnerSection />)
+    renderWithProviders(<Tab />)
     const more = await screen.findByTestId('kas-show-more')
     // When: the person presses Show more
     fireEvent.click(more)
     // Then: all eight show, and Show less sticks to the page's bottom edge
-    expect(screen.getAllByTestId('kas-panel-row')).toHaveLength(8)
+    expect(screen.getAllByTestId('kas-run-card')).toHaveLength(8)
     expect(more).toHaveTextContent('Show less')
     const row = screen.getByTestId('kas-show-more-row')
     expect(row).toHaveAttribute('data-pinned', 'true')
     expect(row.className.split(' ')).toEqual(expect.arrayContaining(['sticky', 'bottom-0']))
   })
 
-  it("opens a run in its chat's Workflows tab", async () => {
-    // Given: a project with one finished run its chat launched
+  it('selecting a card outlines it, unfolds its steps and shows Open run, and selecting another folds it back', async () => {
+    // Given: a project with two finished runs
+    vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [finished(1), finished(2)], approvals: [], revision: 1 })
+    renderWithProviders(<Tab />)
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(2))
+    // When: the person clicks the first card's line
+    fireEvent.click(within(card('done-1')).getByTestId('kas-run-card-line'))
+    // Then: that card is selected and unfolded, with Open run and its steps
+    expect(card('done-1')).toHaveAttribute('data-selected', 'true')
+    expect(within(card('done-1')).getByTestId('kas-run-card-body')).toBeInTheDocument()
+    expect(within(card('done-1')).getByTestId('kas-open-run').className).not.toMatch(/(^| )hidden( |$)/)
+    expect(within(card('done-1')).getByTestId('kas-steps-tree')).toBeInTheDocument()
+    // When: the person clicks the second card's line
+    fireEvent.click(within(card('done-2')).getByTestId('kas-run-card-line'))
+    // Then: the selection moves, and the first card folds back to its line
+    expect(card('done-2')).toHaveAttribute('data-selected', 'true')
+    expect(card('done-1')).not.toHaveAttribute('data-selected')
+    expect(within(card('done-1')).queryByTestId('kas-run-card-body')).toBeNull()
+    expect(within(card('done-1')).getByTestId('kas-open-run').className.split(' ')).toContain('hidden')
+  })
+
+  it("Open run opens the run in its chat's Workflows tab", async () => {
+    // Given: a project with one finished run its chat launched, its card selected
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [finished(1)], approvals: [], revision: 1 })
-    const { store } = renderWithProviders(<KasTaskRunnerSection />)
-    // When: the person clicks the run's row
-    fireEvent.click(await screen.findByRole('button', { name: /open done 1/i }))
-    // Then: the chat's side panel opens on its Workflows tab with that run selected
+    const { store } = renderWithProviders(<Tab />)
+    fireEvent.click(await screen.findByTestId('kas-run-card-line'))
+    // When: the person presses Open run
+    fireEvent.click(screen.getByRole('button', { name: 'Open run' }))
+    // Then: the chat's side panel opens on its Workflows tab with that run, on its default step
     expect(getKasSelection('chat-1')).toEqual({ workflowId: 'done-1' })
     expect(store.getState().chat.activityTab).toBe('workflows')
     expect(store.getState().chat.activityOpen).toBe(true)
   })
 
-  it('draws a run no chat launched as plain text', async () => {
+  it('a run no chat launched unfolds its steps but offers no Open run', async () => {
     // Given: a project run with no chat of this dashboard behind it
     vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [{ ...finished(1), slotKey: null }], approvals: [], revision: 1 })
-    renderWithProviders(<KasTaskRunnerSection />)
-    // When: the section lists it
-    const row = await screen.findByTestId('kas-panel-row')
-    // Then: the line names the run and opens nothing
-    expect(row).toHaveTextContent('Done 1')
-    expect(within(row).queryByRole('button', { name: /open done 1/i })).toBeNull()
+    renderWithProviders(<Tab />)
+    // When: the person selects its card
+    fireEvent.click(await screen.findByTestId('kas-run-card-line'))
+    // Then: its steps show, and nothing offers to open it
+    expect(screen.getByTestId('kas-steps-tree')).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-open-run')).toBeNull()
   })
 
   it('says so when the project has no runs', async () => {
     // Given: a project with no runs
-    renderWithProviders(<KasTaskRunnerSection />)
-    // When / Then: the section shows the empty line
+    renderWithProviders(<Tab />)
+    // When / Then: the tab shows the empty line
     expect(await screen.findByTestId('kas-runs-empty')).toBeInTheDocument()
     expect(screen.queryByTestId('kas-run-section')).toBeNull()
+  })
+
+  it('shows a failed read without claiming the project has no runs', async () => {
+    // Given: a project whose history read fails
+    vi.spyOn(api, 'kasRuns').mockRejectedValue(new Error('history read failed'))
+    renderWithProviders(<Tab />)
+    // When / Then: the failure shows, and the empty line does not
+    expect(await screen.findByText('history read failed')).toBeInTheDocument()
+    expect(screen.queryByTestId('kas-runs-empty')).toBeNull()
   })
 })

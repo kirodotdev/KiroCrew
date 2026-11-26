@@ -718,16 +718,30 @@ Stop only.
 - Settings > Developer > Feature previews carries the switch
   (`FeaturePreviewsSection.tsx`, `useKasWorkflowsSetting`).
 - Customize > Workflows (`KasWorkflowsPanel.tsx`) and the Projects page's Task
-  Runner (`KasTaskRunnerSection.tsx`) list a project's recipes with a launch form
-  (`KasLaunchForm.tsx`) and the project's runs: its whole run history from Kiro
-  Agent, each row replaced by its live copy (`useProjectRunRows`). Customize
-  draws them as cards (`KasRunView.tsx`); the Task Runner draws them as the
-  chat's Workflows tab draws a chat's runs, compact rows grouped by status with
-  Show more and a Show less pinned at the bottom of the page
-  (`KasRunSections.tsx`), and a row opens its run in the side panel of the chat
-  that launched it, on that chat's Workflows tab (`useOpenRunInChat`); a run no
-  chat of the dashboard launched is a line of plain text. Customize also
-  holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept in
+  Runner list a project's recipes with a launch form (`KasLaunchForm.tsx`) and
+  the project's runs: its whole run history from Kiro Agent, each row replaced
+  by its live copy (`useProjectRunRows`). Customize draws them as cards
+  (`KasRunView.tsx`). In the Task Runner they are the fourth tab, Workflows,
+  after Compose, From Spec and From YAML (`KasTaskRunnerSection.tsx`), with no
+  Agent and Workspace row, since a workflow takes its folder from the Project
+  field; the other three tabs hold only the Task Runner's own form. The tab
+  holds the Project field and, once a project is picked, the recipe picker and
+  the "Runs in this project" list; with none picked it shows only the line that
+  asks for one. The list is grouped by status as the chat's Workflows tab groups
+  a chat's runs, with Show more and a Show less pinned at the bottom of the page
+  (`KasRunSections.tsx`), one card per run (`KasTaskRunnerRuns.tsx`): a line
+  with the status icon, the title, one detail (what the run asks, the step it is
+  on with the step count, the watch it waits on, why it paused, or the step
+  count or failed step and the duration of a finished run), when it last
+  changed, and its controls. Clicking the line selects the card: the accent
+  outline, the launching chat and the start time, the steps tree (a row opens
+  the run's chat on that step), and Open run, which every card also shows under
+  the pointer and which opens the run in the side panel of the chat that
+  launched it, on that chat's Workflows tab, on the step the run waits on, else
+  the running one, else the last finished one (`useOpenRunInChat`). A run no
+  chat of the dashboard launched has no Open run and inert steps. A failed read
+  of the runs shows its error without the "no runs" line. Customize also holds
+  the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept in
   localStorage under `mc-kas-workflow-dock`, which the host settings backup
   carries (`DURABLE_PREF_KEYS`).
 - In a chat: a `run_workflow` call draws its run's card across the chat column,

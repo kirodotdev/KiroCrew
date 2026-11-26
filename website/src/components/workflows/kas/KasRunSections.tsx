@@ -1,19 +1,22 @@
 /**
- * A list of KAS runs grouped by status, one compact row per run, shaped like
- * the Kiro IDE's session overview card:
+ * A list of KAS runs grouped by status: Needs you, In progress, Paused, Waiting
+ * and Completed, each with its count and only when it holds a run. Completed
+ * shows its newest five, then "Show more" with how many it holds besides; open,
+ * the button reads "Show less" and stays pinned at the bottom of the scrolling
+ * view while the list scrolls above it.
+ *
+ * Each surface draws its own row. A chat's side-panel Workflows tab
+ * (`KasChatRuns.tsx`) draws the compact row below, shaped like the Kiro IDE's
+ * session overview card:
  *
  *   ◌ Implement feature   2m   [⏸] [Stop]
  *   ⚠ Review loop         5m   [▶] [Stop]
  *   ✔ Docs pass           1h
  *
- * Grouped by status: Needs you, In progress, Paused, Waiting and Completed,
- * each with its count and only when it holds a run. Completed shows its newest
- * five, then "Show more" with how many it holds besides; open, the button reads
- * "Show less" and stays pinned at the bottom of the scrolling view while the
- * list scrolls above it. A chat's side-panel Workflows tab (`KasChatRuns.tsx`)
- * and the Task Runner's Workflows section (`KasTaskRunnerSection.tsx`) draw it.
+ * The Task Runner's Workflows tab (`KasTaskRunnerSection.tsx`) draws a one-line
+ * card per run (`KasTaskRunnerRuns.tsx`).
  */
-import { useRef, useState, type Ref } from 'react'
+import { Fragment, useRef, useState, type ReactNode, type Ref } from 'react'
 import { ChevronDown, ChevronRight } from 'lucide-react'
 
 import type { KasRunRow } from '../../../api/client'
@@ -39,10 +42,10 @@ export function KasRunRowCompact({
   defaultExpanded,
 }: {
   row: KasRunRow
-  /** Opens the run; without it the line is plain text, for a run with nowhere to open. */
-  onOpen?: () => void
-  /** Opens one step's own chat; the row's step tree is shown only when given. */
-  onOpenStep?: (nodeId: string, path: string) => void
+  /** Opens the run. */
+  onOpen: () => void
+  /** Opens one step's own chat. */
+  onOpenStep: (nodeId: string, path: string) => void
   /** Whether the step tree starts open. Defaults to "open while live" when
    *  omitted; the list passes `false` for all but a sole live run (gap 22). */
   defaultExpanded?: boolean
@@ -50,7 +53,7 @@ export function KasRunRowCompact({
   const title = runTitle(row)
   // Like the IDE's Workflows rail: only the sole unfinished run starts open.
   const [expanded, setExpanded] = useState(() => defaultExpanded ?? !isTerminalRun(row))
-  const canExpand = !!onOpenStep && row.nodes.length > 0
+  const canExpand = row.nodes.length > 0
   const { controls, failure: controlFailure } = useKasRunControls(row)
   const line = (
     <>
@@ -59,7 +62,6 @@ export function KasRunRowCompact({
       <span className="ml-auto text-[11px] text-muted tabular-nums shrink-0">{ageOf(row)}</span>
     </>
   )
-  const lineClass = 'flex-1 min-w-0 flex items-center gap-2 pr-2 py-1.5 text-left text-[12.5px] text-text'
   return (
     <li className="text-text" data-testid="kas-panel-row" data-workflow-id={row.workflowId}>
       <div className="group flex items-center gap-1 rounded hover:bg-bg-hover">
@@ -77,18 +79,14 @@ export function KasRunRowCompact({
         ) : (
           <span className="shrink-0 w-5" aria-hidden="true" />
         )}
-        {onOpen ? (
-          <button
-            type="button"
-            className={`${lineClass} bg-transparent border-none cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent`}
-            onClick={onOpen}
-            aria-label={i18nT('apps.workflows.kas.open_run', { name: title })}
-          >
-            {line}
-          </button>
-        ) : (
-          <div className={lineClass}>{line}</div>
-        )}
+        <button
+          type="button"
+          className="flex-1 min-w-0 flex items-center gap-2 pr-2 py-1.5 text-left text-[12.5px] text-text bg-transparent border-none cursor-pointer rounded focus-visible:outline focus-visible:outline-2 focus-visible:outline-accent"
+          onClick={onOpen}
+          aria-label={i18nT('apps.workflows.kas.open_run', { name: title })}
+        >
+          {line}
+        </button>
         <span className="pr-1 inline-flex items-center">{controls}</span>
       </div>
       {controlFailure ? (
@@ -98,7 +96,7 @@ export function KasRunRowCompact({
       ) : null}
       {canExpand && expanded ? (
         <div className="pl-5 pb-1">
-          <KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={(nodeId, path) => onOpenStep?.(nodeId, path)} row={row} />
+          <KasStepsTree nodes={row.nodes} selectedPath={null} onSelect={onOpenStep} row={row} />
         </div>
       ) : null}
     </li>
@@ -128,33 +126,21 @@ function sectionLabel(key: KasRunSectionKey): string {
  *  when it holds a run; Completed shows its newest few before Show more. */
 export function KasRunSections({
   runs,
-  openerFor,
+  renderRow,
   pinnedBottomClass,
+  listClassName = 'flex flex-col',
 }: {
   runs: readonly KasRunRow[]
-  /** What opening a run, or one of its steps, does. A run it gives no opener
-   *  for has nowhere to open: its line is plain text and its steps are not listed. */
-  openerFor: (row: KasRunRow) => KasRunOpener | undefined
+  /** One run's row, an `<li>`; the list keys it by the run's id. */
+  renderRow: (row: KasRunRow) => ReactNode
   /** The pinned Show less row's `bottom` class: the negative of the scrolling
    *  view's bottom padding, so the row rests on the view's bottom edge. */
   pinnedBottomClass: '-bottom-2' | 'bottom-0'
+  /** Each section's list layout, with the gap its rows keep between them. */
+  listClassName?: string
 }) {
   const [showAll, setShowAll] = useState(false)
   const completedHeading = useRef<HTMLParagraphElement>(null)
-  const soleLive = runs.filter(r => !isTerminalRun(r)).length === 1
-  const renderRow = (row: KasRunRow) => {
-    const open = openerFor(row)
-    return (
-      <KasRunRowCompact
-        key={row.workflowId}
-        row={row}
-        // Like the IDE's Workflows rail: only the sole unfinished run starts open.
-        defaultExpanded={soleLive && !isTerminalRun(row)}
-        onOpen={open ? () => open() : undefined}
-        onOpenStep={open ? (nodeId, path) => open({ nodeId, path }) : undefined}
-      />
-    )
-  }
   return (
     <section className="flex flex-col gap-2" data-testid="kas-chat-runs">
       {groupRunsByStatus(runs)
@@ -167,8 +153,10 @@ export function KasRunSections({
           return (
             <div key={key} data-testid="kas-run-section" data-section={key}>
               <SectionHeading label={label} count={list.length} headingRef={completed ? completedHeading : undefined} />
-              <ul className="m-0 p-0 list-none flex flex-col" aria-label={label}>
-                {shown.map(renderRow)}
+              <ul className={`m-0 p-0 list-none ${listClassName}`} aria-label={label}>
+                {shown.map(row => (
+                  <Fragment key={row.workflowId}>{renderRow(row)}</Fragment>
+                ))}
               </ul>
               {more > 0 ? (
                 <ShowMoreRow

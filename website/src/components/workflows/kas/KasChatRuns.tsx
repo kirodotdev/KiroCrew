@@ -13,10 +13,10 @@ import type { ReactNode } from 'react'
 import type { KasRunRow } from '../../../api/client'
 import ErrorNotice from '../../../components/ErrorNotice'
 import { i18nT } from '../../../i18n/t'
-import { approvalsFor } from './kasModel'
+import { approvalsFor, isTerminalRun } from './kasModel'
 import { KasEngineGate } from './KasEngineGate'
 import { KasRunDetail } from './KasRunDetail'
-import { KasRunSections } from './KasRunSections'
+import { KasRunRowCompact, KasRunSections } from './KasRunSections'
 import { useKasSelection } from './kasSelection'
 import { mergeRuns, useKasChatRuns, useKasState } from './useKasWorkflows'
 
@@ -58,12 +58,21 @@ function KasChatRunsInner({ slotKey, children }: KasChatRunsProps) {
     />
   ) : null
   if (runs.length === 0) return <>{readFailure}{children(false)}</>
+  const soleLive = runs.filter(r => !isTerminalRun(r)).length === 1
   return (
     <>
       {readFailure}
       <KasRunSections
         runs={runs}
-        openerFor={row => step => setSelection({ workflowId: row.workflowId, ...step })}
+        renderRow={row => (
+          <KasRunRowCompact
+            row={row}
+            // Like the IDE's Workflows rail: only the sole unfinished run starts open.
+            defaultExpanded={soleLive && !isTerminalRun(row)}
+            onOpen={() => setSelection({ workflowId: row.workflowId })}
+            onOpenStep={(nodeId, path) => setSelection({ workflowId: row.workflowId, nodeId, path })}
+          />
+        )}
         // The Workflows tab pads its bottom by 8 px.
         pinnedBottomClass="-bottom-2"
       />

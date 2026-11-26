@@ -1,6 +1,6 @@
 import { useState, useEffect, useCallback, useRef, type ReactNode } from 'react'
 import { useReducedMotion } from '../hooks/useReducedMotion'
-import { Hourglass, ClipboardList, ClipboardCheck, RefreshCw, CheckCircle, XCircle, Square, Sparkles, FileText, Settings, X, MessageSquare, Pencil, Clock, Pause, Play, RotateCcw, Plus, PanelLeftOpen, Zap } from 'lucide-react'
+import { Hourglass, ClipboardList, ClipboardCheck, RefreshCw, CheckCircle, XCircle, Square, Sparkles, FileText, Settings, X, MessageSquare, Pencil, Clock, Pause, Play, RotateCcw, Plus, PanelLeftOpen, Zap, Workflow } from 'lucide-react'
 import { useNavigate, useSearchParams } from 'react-router-dom'
 import { useAppSelector, useAppDispatch } from '../store'
 import { setPendingInput, openCreatedSlot } from '../store/chatSlice'
@@ -26,8 +26,10 @@ import ErrorNotice from '../components/ErrorNotice'
 import StatusNotice from '../components/StatusNotice'
 import { RadioChipGroup, radioChip } from '../components/RadioChipGroup'
 import { pollWhileVisible } from '../lib/pollWhileVisible'
-import KasTaskRunnerSection from '../components/workflows/kas/KasTaskRunnerSection'
-type Mode = 'compose' | 'spec' | 'yaml'
+import { KasTaskRunnerWorkflowsTab, useKasTaskRunnerWorkflows } from '../components/workflows/kas/KasTaskRunnerSection'
+/** The compose area's tab: the Task Runner's three ways to state a task, and
+ *  Kiro Agent's workflows, which exist only while Kiro Agent owns workflows. */
+type Mode = 'compose' | 'spec' | 'yaml' | 'workflows'
 
 /** Human text for a caught failure: the `ApiError` / `Error` message, else the value itself. */
 const errText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
@@ -99,6 +101,10 @@ export default function ProjectsPage() {
   const selectedRunIdRef = useRef<string | null>(null)
   useEffect(() => { selectedRunIdRef.current = selectedRun?.task_id ?? null }, [selectedRun?.task_id])
   const [mode, setMode] = useState<Mode>(() => (sessionStorage.getItem('tr-mode') as Mode) || 'compose')
+  const workflows = useKasTaskRunnerWorkflows()
+  // The tab drawn: a remembered Workflows tab reads as Compose while Kiro
+  // Agent does not own workflows, and comes back once it does, so `mode` keeps it.
+  const tab: Mode = mode === 'workflows' && !workflows.enabled ? 'compose' : mode
   const [userInput, setUserInput] = useState(() => sessionStorage.getItem('tr-input') || '')
   const [specText, setSpecText] = useState(() => sessionStorage.getItem('tr-spec') || '')
   const [yamlText, setYamlText] = useState(() => sessionStorage.getItem('tr-yaml') || '')
@@ -577,13 +583,16 @@ export default function ProjectsPage() {
   const composePanel = (
     <div className="px-4 md:px-6 py-4">
       <RadioChipGroup className="flex flex-col sm:flex-row items-stretch gap-1.5 sm:gap-1 mb-4" ariaLabel={i18nT('pages.projectsPage.plan_mode_label')}>
-        <button type="button" onClick={() => setMode('compose')} disabled={anyPlanning} {...radioChip(mode === 'compose')} className={modeRowClass(mode === 'compose')}><ModeDot on={mode === 'compose'} /><Sparkles className="lucide-inline" /> {i18nT('pages.projectsPage.compose')}</button>
-        <button type="button" onClick={() => setMode('spec')} disabled={anyPlanning} {...radioChip(mode === 'spec')} className={modeRowClass(mode === 'spec')}><ModeDot on={mode === 'spec'} /><FileText className="lucide-inline" /> {i18nT('pages.projectsPage.from_spec')}</button>
-        <button type="button" onClick={() => setMode('yaml')} disabled={anyPlanning} {...radioChip(mode === 'yaml')} className={modeRowClass(mode === 'yaml')}><ModeDot on={mode === 'yaml'} /><Settings className="lucide-inline" /> {i18nT('pages.projectsPage.from_yaml')}</button>
+        <button type="button" onClick={() => setMode('compose')} disabled={anyPlanning} {...radioChip(tab === 'compose')} className={modeRowClass(tab === 'compose')}><ModeDot on={tab === 'compose'} /><Sparkles className="lucide-inline" /> {i18nT('pages.projectsPage.compose')}</button>
+        <button type="button" onClick={() => setMode('spec')} disabled={anyPlanning} {...radioChip(tab === 'spec')} className={modeRowClass(tab === 'spec')}><ModeDot on={tab === 'spec'} /><FileText className="lucide-inline" /> {i18nT('pages.projectsPage.from_spec')}</button>
+        <button type="button" onClick={() => setMode('yaml')} disabled={anyPlanning} {...radioChip(tab === 'yaml')} className={modeRowClass(tab === 'yaml')}><ModeDot on={tab === 'yaml'} /><Settings className="lucide-inline" /> {i18nT('pages.projectsPage.from_yaml')}</button>
+        {workflows.enabled && <button type="button" onClick={() => setMode('workflows')} disabled={anyPlanning} {...radioChip(tab === 'workflows')} className={modeRowClass(tab === 'workflows')} data-testid="task-runner-workflows-tab"><ModeDot on={tab === 'workflows'} /><Workflow className="lucide-inline" /> {i18nT('apps.workflows.kas.task_runner_title')}</button>}
       </RadioChipGroup>
       {/* Wraps at phone width: two labelled controls on one line push the
-          workspace field off the right edge otherwise. */}
-      <div className="flex flex-wrap gap-2 items-center mb-3">
+          workspace field off the right edge otherwise. A workflow takes its
+          folder from its Project field and its agents from its recipe, so the
+          Workflows tab has no such row. */}
+      {tab !== 'workflows' && <div className="flex flex-wrap gap-2 items-center mb-3">
         <span className="text-[13px] text-muted font-medium">{i18nT('pages.projectsPage.agent')}</span>
         <AgentSelector agents={agents} defaultAgent={defaultAgentName} value={agent} onChange={(name) => setAgent(name)} rosterFailure={rosterFailure} />
         <span className="text-[13px] text-muted font-medium ml-2">{i18nT('pages.projectsPage.workspace')}</span>
@@ -603,8 +612,8 @@ export default function ProjectsPage() {
           // long path stays readable.
           className={`min-w-[200px] flex-1 px-2.5 py-1.5 text-[13px] font-mono ${anyPlanning ? 'opacity-50 cursor-not-allowed' : ''}`}
         />
-      </div>
-      {mode === 'compose' ? (
+      </div>}
+      {tab === 'compose' ? (
         <div className="space-y-3">
           <textarea aria-label={i18nT('pages.projectsPage.describe_your_task')} className="w-full bg-bg-elevated border border-border rounded-md px-3 py-2.5 text-text text-sm font-body outline-hidden transition-colors focus-ring resize-y min-h-[80px]" rows={3} placeholder={i18nT('pages.projectsPage.describe_your_task_2')} value={userInput} onChange={e => setUserInput(e.target.value)} disabled={isRefining || anyPlanning} />
           <div className="flex flex-col sm:flex-row gap-2 sm:items-center">
@@ -648,15 +657,14 @@ export default function ProjectsPage() {
             </div>
           )}
         </div>
-      ) : mode === 'spec' ? (
+      ) : tab === 'spec' ? (
         <TextInputPanel text={specText} setText={setSpecText} rows={6} placeholder={i18nT('pages.projectsPage.paste_spec_content_or_upload_a_file')} accept=".md,.txt" onUpload={handleFileUpload} onRun={() => handleRun(specText, 'spec')} onPlan={() => generatePlan(specText, 'spec')} disabled={anyPlanning} isPlanning={isPlanning} onCancel={cancelPlan} planError={planError} />
-      ) : (
+      ) : tab === 'yaml' ? (
         <TextInputPanel text={yamlText} setText={setYamlText} rows={8} placeholder={i18nT('pages.projectsPage.paste_yaml_workflow_or_upload_a_yaml_file')} accept=".yaml,.yml" onUpload={handleYamlUpload} onRun={() => handleRun(yamlText, 'yaml')} onPlan={() => generatePlan(yamlText, 'yaml')} disabled={anyPlanning} isPlanning={isPlanning} onCancel={cancelPlan} planError={planError}
           banner={<div className="rounded-md border bg-bg-elevated px-3 py-2 text-[12px] text-text" style={{ borderColor: 'color-mix(in srgb, var(--accent) 40%, transparent)' }}><Settings className="lucide-inline" /> <Trans i18nKey="pages.projectsPage.yaml_workflows_hard_dag" components={{ field: <code>{i18nT('pages.projectsPage.depends_on')}</code> }} /></div>} />
+      ) : (
+        <KasTaskRunnerWorkflowsTab workflows={workflows} />
       )}
-      {/* Kiro Agent's own workflows, below the three modes and independent of
-          them. Renders nothing unless KAS owns workflows and its preview is on. */}
-      <KasTaskRunnerSection />
     </div>
   )
 
