@@ -27,6 +27,7 @@ import {
   planSummary,
   primaryControl,
   runElapsedMs,
+  runRecency,
   runSection,
   runStartedAt,
   runStepTally,
@@ -34,6 +35,7 @@ import {
   noteFirstLine,
   noteStepStatus,
   showReconnect,
+  sidebarRuns,
   stepAwaitsReply,
   stepInstances,
   stepProgress,
@@ -560,5 +562,44 @@ describe('kasModel — a step note in one line', () => {
     const completed = groupRunsByStatus(runs).find(g => g.key === 'completed')
     // Then: the newest ending comes first
     expect(completed?.runs.map(r => r.workflowId)).toEqual(['new', 'mid', 'old'])
+  })
+
+  it('reads when a run last changed from its end, else its last update, else its creation', () => {
+    // Given: runs carrying an end, only an update, only a creation, and nothing
+    const stamps = { createdAt: '2026-10-16T09:00:00Z', updatedAt: '2026-10-16T10:00:00Z', endedAt: '2026-10-16T11:00:00Z' }
+    // When / Then: each reads its latest known stamp, and a run with none reads empty
+    expect(runRecency(stamps)).toBe('2026-10-16T11:00:00Z')
+    expect(runRecency({ ...stamps, endedAt: null })).toBe('2026-10-16T10:00:00Z')
+    expect(runRecency({ createdAt: stamps.createdAt, updatedAt: null, endedAt: null })).toBe('2026-10-16T09:00:00Z')
+    expect(runRecency({ createdAt: null, updatedAt: null, endedAt: null })).toBe('')
+  })
+
+  it('lists every live run and the five newest finished ones in a sidebar, newest change first', () => {
+    // Given: two live runs and seven finished ones, each changed at its own minute
+    const at = (minute: number) => `2026-10-16T10:${String(minute).padStart(2, '0')}:00Z`
+    const live = (id: string, minute: number) => kasRow({ workflowId: id, createdAt: at(0), updatedAt: at(minute) })
+    const done = (id: string, minute: number) =>
+      kasRow({ workflowId: id, status: 'completed', endedAt: at(minute), controls: kasControls({ display: 'completed' }) })
+    const rows = [live('live-old', 3), ...[1, 2, 4, 5, 6, 7, 8].map(m => done(`d${m}`, m)), live('live-new', 9)]
+    // When: the sidebar's runs are picked
+    const listed = sidebarRuns(rows).map(r => r.workflowId)
+    // Then: both live runs and the five newest finished ones, newest change first
+    expect(listed).toEqual(['live-new', 'd8', 'd7', 'd6', 'd5', 'd4', 'live-old'])
+    // and the finished ones are the five the grouped list shows before its Show more
+    const completed = groupRunsByStatus(rows).find(g => g.key === 'completed')?.runs ?? []
+    expect(listed.filter(id => id.startsWith('d'))).toEqual(completed.slice(0, 5).map(r => r.workflowId))
+  })
+
+  it('lists the same runs in the same order whatever order they arrive in', () => {
+    // Given: three finished runs, two of them ending at the same instant
+    const done = (id: string, endedAt: string) =>
+      kasRow({ workflowId: id, status: 'completed', endedAt, controls: kasControls({ display: 'completed' }) })
+    const rows = [done('b', '2026-10-16T10:00:00Z'), done('a', '2026-10-16T10:00:00Z'), done('c', '2026-10-16T11:00:00Z')]
+    // When: the sidebar's runs are picked from the list and from its reverse
+    const forward = sidebarRuns(rows).map(r => r.workflowId)
+    const backward = sidebarRuns([...rows].reverse()).map(r => r.workflowId)
+    // Then: both read the newest first, the tie broken by id
+    expect(forward).toEqual(['c', 'a', 'b'])
+    expect(backward).toEqual(forward)
   })
 })

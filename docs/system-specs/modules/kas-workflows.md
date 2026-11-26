@@ -618,6 +618,13 @@ sections keep `orderRuns`' creation order, so a step event never moves a row,
 and Completed lists the newest ending first; `COMPLETED_PREVIEW_RUNS` (5) is how
 many finished runs a grouped list shows before its Show more.
 
+`sidebarRuns` is the cut a sidebar lists: every unfinished run and the five
+newest finished ones, the runs a grouped list shows before its Show more, so
+each sidebar row has its row on screen there. It orders them newest first by
+`runRecency` (when the run ended, else its last update, else its creation), so
+a live run moves up when it changes, and two runs that changed at the same
+instant keep their order by id.
+
 `useKasSetStepModel` posts a step's model or effort change
 (`api.kasSetStepModel`, `POST .../steps/{node_id}/model` with the instance's `path`)
 and reads that step's transcript again whether the change landed or was refused,

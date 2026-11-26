@@ -447,6 +447,31 @@ export function groupRunsByStatus(rows: readonly KasRunRow[]): { key: KasRunSect
   return RUN_SECTION_ORDER.map(key => ({ key, runs: ordered.filter(r => runSection(r) === key) }))
 }
 
+/** When a run last changed, as an ISO stamp: its end, else its last update,
+ *  else its creation; empty when it carries none. */
+export function runRecency(row: Pick<KasRunRow, 'endedAt' | 'updatedAt' | 'createdAt'>): string {
+  return row.endedAt || row.updatedAt || row.createdAt || ''
+}
+
+/**
+ * The runs a sidebar lists: every unfinished run and the newest
+ * {@link COMPLETED_PREVIEW_RUNS} finished ones, which are the runs a list
+ * {@link groupRunsByStatus} groups shows before its Show more, so each has a
+ * row on screen there. Newest {@link runRecency} first, then by id, so two
+ * reads of the same runs list them in the same order.
+ */
+export function sidebarRuns(rows: readonly KasRunRow[]): KasRunRow[] {
+  const ordered = orderRuns(rows)
+  const live = ordered.filter(r => !isTerminalRun(r))
+  const done = ordered.filter(r => isTerminalRun(r)).slice(0, COMPLETED_PREVIEW_RUNS)
+  return [...live, ...done].sort((a, b) => {
+    const x = runRecency(a)
+    const y = runRecency(b)
+    if (x !== y) return x < y ? 1 : -1
+    return a.workflowId < b.workflowId ? -1 : a.workflowId > b.workflowId ? 1 : 0
+  })
+}
+
 const FINISHED_STEP = new Set(['completed', 'failed', 'aborted'])
 
 /** A selectable step instance and where it lives in the run. */
