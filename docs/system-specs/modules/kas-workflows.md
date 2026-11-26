@@ -625,6 +625,15 @@ each sidebar row has its row on screen there. It orders them newest first by
 a live run moves up when it changes, and two runs that changed at the same
 instant keep their order by id.
 
+A project's run list (`GET .../runs?cwd=`) reads no step tree, so a run the
+gateway has not watched since it started has no tree and no step counts there.
+`useKasChatRunTrees` reads the run listing of each chat it is given, from the
+cache a chat's own `useKasChatRuns` fills, so a surface that lists runs by
+project and draws their steps names the chats that launched them: the chat read
+has the gateway read the tree of each of the chat's newest runs it does not hold
+(`chat_runs`), and the revision frame that follows brings the trees into the
+shared state.
+
 `useKasSetStepModel` posts a step's model or effort change
 (`api.kasSetStepModel`, `POST .../steps/{node_id}/model` with the instance's `path`)
 and reads that step's transcript again whether the change landed or was refused,

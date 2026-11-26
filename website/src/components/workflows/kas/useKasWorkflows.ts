@@ -10,7 +10,7 @@
  * re-reads either on a timer.
  */
 import { useSyncExternalStore } from 'react'
-import { useMutation, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
+import { useMutation, useQueries, useQuery, useQueryClient, keepPreviousData } from '@tanstack/react-query'
 
 import { api, type KasApproval, type KasQuestionAnswers, type KasRunAction, type KasRunRow, type KasRunsSnapshot } from '../../../api/client'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
@@ -292,6 +292,18 @@ export function useKasSetStepModel(workflowId: string, nodeId: string | null, pa
   })
 }
 
+/** One chat's run listing, which {@link useKasChatRuns} and
+ *  {@link useKasChatRunTrees} share, so a chat is read once for both. */
+function chatRunsQuery(slotKey: string, enabled: boolean) {
+  return {
+    queryKey: [...KAS_QUERY_PREFIX, 'chat', slotKey] as const,
+    queryFn: () => api.kasChatRuns(slotKey),
+    enabled: enabled && !!slotKey,
+    staleTime: 60_000,
+    retry: false,
+  }
+}
+
 /**
  * One chat's runs as Kiro Agent lists them for the chat's sessions, earlier
  * ones included: the live state holds only the runs this gateway has seen since
@@ -299,13 +311,20 @@ export function useKasSetStepModel(workflowId: string, nodeId: string | null, pa
  * them under the live rows.
  */
 export function useKasChatRuns(slotKey: string | null | undefined, enabled: boolean) {
-  return useQuery({
-    queryKey: [...KAS_QUERY_PREFIX, 'chat', slotKey ?? ''] as const,
-    queryFn: () => api.kasChatRuns(slotKey as string),
-    enabled: enabled && !!slotKey,
-    staleTime: 60_000,
-    retry: false,
-  })
+  return useQuery(chatRunsQuery(slotKey ?? '', enabled))
+}
+
+/**
+ * Read the run listing of each chat in `slotKeys`, as {@link useKasChatRuns}
+ * reads one chat's and from the same cache, for a surface that draws the step
+ * trees of runs it lists by project. A project's run list reads no tree, so a
+ * run the gateway has not watched since it started has none there; the chat
+ * read has the gateway read the tree of each of the chat's newest runs it does
+ * not hold (`chat_runs`), and the revision frame that follows brings the trees
+ * into the shared live state.
+ */
+export function useKasChatRunTrees(slotKeys: readonly string[], enabled: boolean): void {
+  useQueries({ queries: slotKeys.map(slotKey => chatRunsQuery(slotKey, enabled)) })
 }
 
 /** The live state's rows, plus any listed rows it does not hold (the live row wins). */

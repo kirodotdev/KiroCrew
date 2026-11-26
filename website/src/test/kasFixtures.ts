@@ -107,6 +107,29 @@ export function kasRow(overrides: Partial<KasRunRow> = {}): KasRunRow {
   }
 }
 
+/**
+ * A finished run as a project's run list (`GET /api/workflows/kas/runs?cwd=`)
+ * returns it when the gateway has not watched it since it started: no step
+ * tree, no step counts, nothing running. Kiro Agent records no end for a run
+ * that failed or was stopped, so pass `endedAt` only for a completed one.
+ */
+export function kasListedRow(overrides: Partial<KasRunRow> = {}): KasRunRow {
+  return kasRow({
+    status: 'completed',
+    endedAt: null,
+    completedSteps: null,
+    totalSteps: null,
+    stepsCompleted: null,
+    stepsTotal: null,
+    stepsKnown: false,
+    activeSteps: [],
+    nodes: [],
+    driven: false,
+    controls: kasControls({ display: 'completed', primary: null, canStop: false, canDelete: true }),
+    ...overrides,
+  })
+}
+
 export function kasApproval(overrides: Partial<KasApproval> = {}): KasApproval {
   return {
     key: 'ap-1',
