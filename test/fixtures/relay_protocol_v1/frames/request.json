@@ -11,7 +11,8 @@
   "planPosition": [
     "Requests always stream in version 1. Inline body fields are dropped from the request head.",
     "user is required, because the relay never forwards a request without a verified caller.",
-    "userEmail and userName are optional and display only. A receiver that finds one outside its grammar drops that field and serves the frame."
+    "userEmail and userName are optional and display only. A receiver that finds one outside its grammar drops that field and serves the frame.",
+    "accessToken is required: the hosted relay forwards the verified access token on every request and ws-upgrade, so the Crew checks the caller itself instead of trusting user."
   ],
   "frame": "request",
   "leg": "host",
@@ -58,6 +59,11 @@
       "required": true,
       "notes": "The verified caller's Kiro user ID from the access token's sub. The relay client stamps it as x-kiro-relay-user."
     },
+    "accessToken": {
+      "type": "string",
+      "required": true,
+      "notes": "The person's Kiro access token, exactly the string the relay verified, at most 4096 characters. The relay client checks it (signature, audience, issuer, Region, endpoint, kind, time window and sub equal to user) before it stamps the caller. A frame without one, or with one that fails a check, is refused on its own stream: crew_unreachable for a request, ws-close 4502 for a ws-upgrade. A non-string value is a malformed frame. Never logged, never a header."
+    },
     "userEmail": {
       "type": "string",
       "required": false,
@@ -96,6 +102,7 @@
         },
         "streaming": true,
         "user": "u-0001.example-owner",
+        "accessToken": "example.access-token.not-a-credential",
         "traceparent": "00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01",
         "initialCredit": 131072
       }
@@ -116,6 +123,7 @@
         },
         "streaming": true,
         "user": "u-0002.example-teammate",
+        "accessToken": "example.access-token.not-a-credential",
         "initialCredit": 131072
       }
     },
@@ -134,6 +142,7 @@
         },
         "streaming": true,
         "user": "u-0002.example-teammate",
+        "accessToken": "example.access-token.not-a-credential",
         "userEmail": "Teammate.Two+crew@mail.example.org",
         "userName": "Renée Ø Example",
         "initialCredit": 131072
