@@ -23,7 +23,6 @@ import {
   isTerminalRun,
   latestStepPath,
   liveStatusLine,
-  nodeCan,
   pauseLine,
   planUpdateIsWarning,
   planUpdateLine,
@@ -34,7 +33,7 @@ import {
   showNeedsYouPill,
   stepAwaitsReply,
 } from './kasModel'
-import { KasLoopExhaustedControls, KasPauseReasonLine, KasStepDecisionButtons } from './KasParityControls'
+import { KasLoopExhaustedControls, KasPauseReasonLine, useKasStepDecision } from './KasParityControls'
 import { KasPanelDivider } from './KasPanelDivider'
 import { KasQuestionCard } from './KasQuestionCard'
 import { KasRunStatusIcon, useNow } from './KasRunBits'
@@ -99,6 +98,7 @@ export function KasRunDetail({
   const step = stepPath ? findNodeByPath(row.nodes, stepPath) : null
   const stepId = step?.id ?? null
   const awaitsReply = stepAwaitsReply(row, step)
+  const decision = useKasStepDecision(row, step)
 
   const openParentChat = () => {
     if (!parentSlot) return
@@ -230,9 +230,8 @@ export function KasRunDetail({
           runName={title}
           model={step?.model ?? null}
           effort={step?.effort ?? null}
-          stepActions={
-            step && (nodeCan(step, 'complete') || nodeCan(step, 'fail')) ? <KasStepDecisionButtons row={row} node={step} /> : null
-          }
+          stepActions={decision.chips}
+          stepActionsError={decision.failure}
         />
       </div>
     </div>

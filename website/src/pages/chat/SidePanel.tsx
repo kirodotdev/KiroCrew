@@ -721,10 +721,15 @@ export default function SidePanel({
 
   return (
     <SidePanelDockHost value={canDockBottom}>
+    {/* Right-docked, the panel is a card that ends 8px above the window's
+        bottom. While a step chat's composer is shown (it carries the step
+        composer's `PANEL_BOTTOM_BAR` attribute), the card runs to the bottom
+        with no bottom border or rounding, so that composer is the panel's
+        bottom bar and sits level with the main chat's. */}
     <div
       ref={rootRef}
       data-testid="side-panel-root"
-      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl'}`}
+      className={`shrink-0 flex flex-col bg-bg overflow-hidden relative ${isBottom ? 'min-w-0 w-full border-t border-border' : 'min-h-0 mt-0 mb-2 border-l border-t border-b border-border rounded-l-xl has-[[data-panel-bottom-bar]]:mb-0 has-[[data-panel-bottom-bar]]:border-b-0 has-[[data-panel-bottom-bar]]:rounded-bl-none'}`}
       style={isBottom
         ? { height: effectiveHeight, maxHeight: '85vh', width: '100%', ...dimTransition }
         : { width: effectiveWidth, maxWidth: '100vw', ...dimTransition }}

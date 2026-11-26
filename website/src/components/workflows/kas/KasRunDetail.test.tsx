@@ -612,7 +612,7 @@ describe('KasStepChat — reply composer', () => {
     expect(screen.queryByTestId('composer-model-chip')).toBeNull()
   })
 
-  it('puts the composer last in the step chat, under the scrolling chat, with Mark done in a row of its own and nothing under it', async () => {
+  it("puts the composer last in the step chat, under the scrolling chat, with Mark done in the box's control row and nothing under the box", async () => {
     // Given: a step that offers Mark done
     renderChat(
       <KasStepChat
@@ -638,8 +638,11 @@ describe('KasStepChat — reply composer', () => {
     expect(scroll).toContainElement(screen.getByTestId('kas-step-assistant'))
     expect(chat.lastElementChild).toBe(form)
     expect(form.className).toMatch(/\bshrink-0\b/)
-    const decision = within(form).getByTestId('kas-step-decision-row')
-    expect(Array.from(decision.querySelectorAll('button')).map(b => b.textContent?.trim())).toEqual(['Mark done'])
+    // and it is the side panel's bottom bar, with no line above it, as the main chat's composer has none
+    expect(form).toHaveAttribute('data-panel-bottom-bar')
+    expect(form.className).not.toMatch(/\bborder-t\b/)
+    const controls = within(form).getByTestId('composer-control-row')
+    expect(within(controls).getByRole('button', { name: 'Mark done' })).toBeInTheDocument()
     // A parked step's turn is over: its meta line is in the chat, not under the composer.
     expect(scroll).toContainElement(screen.getByTestId('turn-stats'))
     expect(within(form).queryByTestId('turn-stats')).toBeNull()

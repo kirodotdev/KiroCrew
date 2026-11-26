@@ -24,7 +24,7 @@ import { KasStepComposer, kasStepComposerSlot } from './KasStepComposer'
 
 /** What the main chat's composer passes for its session controls; none reaches a step's. */
 const CHAT_SESSION_CONTROLS = [
-  'onAgentClick', 'onProjectClick', 'approvalMode', 'onAutomationClick', 'afterApprovalMode',
+  'onAgentClick', 'onProjectClick', 'approvalMode', 'onAutomationClick',
   'environmentSlot', 'sessionControls', 'onUploadFiles', 'onScreenshot', 'onFileSelect', 'onStop', 'onSteer',
   'canSteer', 'isRunning', 'onContinue', 'onEditLastRequest', 'followUpOptions', 'knowledgeChip', 'contextPct',
   'terminalCommands', 'collapsible',
@@ -88,6 +88,15 @@ describe('KasStepComposer', () => {
     for (const key of CHAT_SESSION_CONTROLS) expect(got).not.toHaveProperty(key)
     expect(got.typedCommandMenus).toBe(false)
     expect(got.slotApprovalChrome).toBe(false)
+  })
+
+  it("puts the step's Mark done and Mark failed in the box's control row", () => {
+    // Given: a step that offers Mark done and Mark failed
+    const actions = <span data-testid="decision" />
+    // When: its composer renders
+    renderComposer({ actions })
+    // Then: they reach the shared composer as what follows the approval-mode chip, the main chat's place for mode chips
+    expect(seen.props!.afterApprovalMode).toBe(actions)
   })
 
   it('locks the box with the reason while the step is not waiting for a reply', () => {

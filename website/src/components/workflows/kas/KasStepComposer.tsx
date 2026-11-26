@@ -10,6 +10,11 @@
  * other controls act on a chat session and are left out (kas-workflows.md,
  * "The dashboard UI").
  *
+ * The composer area is the side panel's bottom bar: it spans the panel's
+ * width with no line above it, as the main chat's composer has none, and
+ * while it is shown the panel card runs to the window's bottom
+ * (`PANEL_BOTTOM_BAR`), so the box sits level with the main chat's.
+ *
  * It mounts under a slot key no chat carries (`kasStepComposerSlot`), so the
  * composer's store reads (the slot's approvals, queue and draft stash) find
  * nothing of the parent chat's, as the crew window does for a peer's session.
@@ -27,6 +32,12 @@ import { SlotProvider } from '../../../providers/SlotContext'
 import type { KasStepTranscript } from '../../../api/client'
 import { useKasStepModelPicker } from './kasStepModelPicker'
 import { useKasReplyToStep } from './useKasWorkflows'
+
+/** The attribute that marks the step composer area as the side panel's bottom
+ *  bar. The panel card (`SidePanel.tsx`) and the Workflows tab body
+ *  (`ActivityViewer.tsx`) drop their bottom gap, border, rounding and padding
+ *  while an element carrying it is inside them. */
+export const PANEL_BOTTOM_BAR = 'data-panel-bottom-bar'
 
 /** The composer's slot key for one step instance. A chat's key never starts
  *  `kas-step:`, so the composer's per-slot reads come back empty. */
@@ -68,7 +79,8 @@ function ModelLabel({ model, effort }: { model: string; effort: string | null })
  * while the step waits for one: Kiro Agent has no way to steer a step that is
  * not parked (a `session/prompt` on a running step would land as an unrelated
  * chat turn), so otherwise the box is locked and says why. Mark done and Mark
- * failed (`actions`) sit in a row of their own under it.
+ * failed (`actions`) sit in the box's control row, where the main chat has its
+ * mode chips, so a waiting step's box sits where a finished step's does.
  */
 export function KasStepComposer({
   workflowId,
@@ -82,6 +94,7 @@ export function KasStepComposer({
   modelFields,
   replies,
   actions,
+  actionsError,
 }: {
   workflowId: string
   nodeId: string
@@ -98,8 +111,10 @@ export function KasStepComposer({
   modelFields?: Pick<KasStepTranscript, 'model' | 'effort' | 'defaultEffort' | 'modelOptions' | 'effortOptions'>
   /** The person's earlier replies to this step, oldest first, for ↑ recall. */
   replies: readonly string[]
-  /** Mark done / Mark failed, in their own row under the composer. */
+  /** Mark done / Mark failed, in the composer's control row. */
   actions?: ReactNode
+  /** A failed Mark done / Mark failed, under the box. */
+  actionsError?: ReactNode
 }) {
   const [draft, setDraft] = useState('')
   const reply = useKasReplyToStep(workflowId, nodeId, path)
@@ -134,18 +149,18 @@ export function KasStepComposer({
   const error = reply.isError ? (reply.error instanceof Error ? reply.error.message : String(reply.error)) : picker.error
 
   return (
-    // The last item of the step's chat column: the chat scrolls above it, so it
-    // stays at the pane's bottom.
+    // The last item of the step's chat column and the panel's bottom bar: the
+    // chat scrolls above it, and the negative margin takes back the pane's
+    // gutter, so the bar spans the panel and the composer's own side padding
+    // places the box as the main chat's.
     <div
-      className="shrink-0 pt-1"
+      className="shrink-0 -mx-3 pt-1"
       data-testid="kas-step-reply"
       data-can-reply={canReply ? 'true' : 'false'}
+      {...{ [PANEL_BOTTOM_BAR]: '' }}
     >
-      {/* `relative`: the shelf's glass fade is drawn against this box. The
-          negative margin takes back the pane's gutter, which the composer's
-          own side padding would otherwise add to, so the box is nearly as wide
-          as the step's chat above it. */}
-      <div className="relative -mx-3">
+      {/* `relative`: the shelf's glass fade is drawn against this box. */}
+      <div className="relative">
         <SlotProvider slotId={slotKey}>
           <Composer slotKey={slotKey} value={draft} onChange={setDraft}>
             <ChatInput
@@ -167,19 +182,18 @@ export function KasStepComposer({
               agentBadge={agent ? <AgentLabel agent={agent} /> : undefined}
               {...picker.chipProps}
               modelBadge={!picker.chipProps && shownModel ? <ModelLabel model={shownModel} effort={shownEffort} /> : undefined}
+              afterApprovalMode={actions}
             />
           </Composer>
         </SlotProvider>
       </div>
       {picker.portal}
-      {actions ? (
-        <div className="mt-1.5 flex justify-end" data-testid="kas-step-decision-row">
-          {actions}
-        </div>
-      ) : null}
-      {/* No hand-off: the reply draft in the box above is kept for another try,
-          and a refused model pick leaves the chip on the model in force. */}
-      <ErrorNotice message={error} variant="inline" className="mt-1" testId="kas-step-reply-error" />
+      <div className="px-3">
+        {actionsError}
+        {/* No hand-off: the reply draft in the box above is kept for another try,
+            and a refused model pick leaves the chip on the model in force. */}
+        <ErrorNotice message={error} variant="inline" className="mt-1" testId="kas-step-reply-error" />
+      </div>
     </div>
   )
 }

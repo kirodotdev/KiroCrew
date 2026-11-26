@@ -791,9 +791,17 @@ Stop only.
   arrow keys, Home and End, from 120 px to what leaves the step chat 220 px; a
   double-click gives the default back; `KasPanelDivider.tsx`,
   `kasPanelResize.ts`), the step's chat scrolls in the space under them, and its
-  composer sits at the panel's bottom, Mark done and Mark failed in a row of
-  their own under it; while the step waits for a reply that row says ending the step
-  this way sends no reply. Nothing else sits under the composer. Once the step's
+  composer is the panel's bottom bar, with no line above it as the main chat's
+  composer has none: while it is shown, the right-docked panel card runs to the
+  window's bottom with no bottom gap, border or rounding (`SidePanel.tsx`) and
+  the Workflows tab drops its bottom padding (`ActivityViewer.tsx`), both keyed
+  on the composer's `data-panel-bottom-bar` attribute (`PANEL_BOTTOM_BAR`), so
+  the step's box sits level with the main chat's. Mark done and Mark failed are
+  chips in the box's control row, where the main chat has its mode chips, so a
+  waiting step's box sits where a finished step's does; while the step waits
+  for a reply their tooltip says ending the step this way sends no reply, and a
+  refused mark's notice shows under the box (`useKasStepDecision`). Nothing
+  else sits under the composer. Once the step's
   turn is over (it finished, or it is parked for a reply), the chat's own meta line
   (`TurnStatsLine` in `pages/chat/`: model · credits · elapsed) closes the step's
   latest work, under its last reply above the timestamp or after a trailing note

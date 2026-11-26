@@ -321,6 +321,7 @@ export function KasStepChat({
   model = null,
   effort = null,
   stepActions = null,
+  stepActionsError = null,
 }: {
   workflowId: string
   nodeId: string | null
@@ -342,8 +343,10 @@ export function KasStepChat({
   /** The step's model / effort from the run tree, for a step whose session reported none yet. */
   model?: string | null
   effort?: string | null
-  /** Controls on this step (Mark done / Mark failed); drawn in their own row under the composer. */
+  /** Controls on this step (Mark done / Mark failed); drawn in the composer's control row. */
   stepActions?: ReactNode
+  /** A failed step control, under the composer's box. */
+  stepActionsError?: ReactNode
 }) {
   const query = useKasStepTranscript(workflowId, nodeId, path)
   const transcript = query.data
@@ -459,9 +462,13 @@ export function KasStepChat({
           modelFields={transcript}
           replies={replies}
           actions={stepActions}
+          actionsError={stepActionsError}
         />
       ) : stepActions ? (
-        <div className="shrink-0 flex justify-end pt-2 pb-1 border-t border-border">{stepActions}</div>
+        <div className="shrink-0 pt-2 pb-1 border-t border-border">
+          <div className="flex justify-end">{stepActions}</div>
+          {stepActionsError}
+        </div>
       ) : null}
     </section>
   )
