@@ -293,7 +293,16 @@ export function useKasSetStepModel(workflowId: string, nodeId: string | null, pa
 }
 
 /** One chat's run listing, which {@link useKasChatRuns} and
- *  {@link useKasChatRunTrees} share, so a chat is read once for both. */
+ *  {@link useKasChatRunTrees} share, so a chat is read once for both.
+ *
+ *  The tree reads keep the 60 s `staleTime` and the query client's refetch on
+ *  window focus: a chat whose read brought no tree (an older run of a busy
+ *  chat, a chat Kiro Agent cannot list, a read that failed) is read again on a
+ *  focus a minute or more after its last read, while a surface that reads the
+ *  trees is open. That refetch is the only retry such a read gets
+ *  (`retry: false`), and it costs at most one chat read a minute for each chat
+ *  the caller names, a set the caller bounds and that drops a chat once its
+ *  runs have their trees. */
 function chatRunsQuery(slotKey: string, enabled: boolean) {
   return {
     queryKey: [...KAS_QUERY_PREFIX, 'chat', slotKey] as const,
