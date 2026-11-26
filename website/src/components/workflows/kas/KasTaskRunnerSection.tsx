@@ -1,8 +1,9 @@
 /**
  * The Task Runner's "Workflows" section, shown when Kiro Agent owns workflows:
  * pick a project and a KAS recipe, fill its inputs, launch it into a chat, and
- * follow recent runs. The Task Runner's own compose / spec / YAML modes are
- * untouched; this sits below them.
+ * follow the project's runs, grouped by status as a chat's Workflows tab
+ * groups its own (`KasRunSections.tsx`). The Task Runner's own compose / spec /
+ * YAML modes are untouched; this sits below them.
  */
 import { useMemo, useState } from 'react'
 import { Workflow } from 'lucide-react'
@@ -12,13 +13,11 @@ import SimpleSelect from '../../../components/SimpleSelect'
 import { PanelSectionHeader } from '../../../components/ui'
 import { i18nT } from '../../../i18n/t'
 import { KasLaunchForm, KasProjectDirInput } from './KasLaunchForm'
-import { KasRunList } from './KasRunView'
-import { KasRecipeBadges, useRememberedProject } from './KasWorkflowsPanel'
+import { KasRunSections } from './KasRunSections'
+import { useOpenRunInChat } from './KasRunView'
+import { KasRecipeBadges, useProjectRunRows, useRememberedProject } from './KasWorkflowsPanel'
 import { KasEngineGate } from './KasEngineGate'
-import { useKasRecipes, useKasState } from './useKasWorkflows'
-
-/** How many recent runs the section lists. */
-const RECENT_RUNS = 10
+import { useKasRecipes } from './useKasWorkflows'
 
 function errorText(error: unknown): string | null {
   if (!error) return null
@@ -46,7 +45,8 @@ function KasTaskRunnerSectionBody() {
   )
   const [source, setSource] = useState('')
   const recipe = list.find(r => r.source === source) ?? null
-  const state = useKasState(true)
+  const runs = useProjectRunRows(project)
+  const openRun = useOpenRunInChat()
 
   return (
     <section className="mt-6 border-t border-border pt-4 flex flex-col gap-3" data-testid="kas-task-runner-section">
@@ -94,15 +94,22 @@ function KasTaskRunnerSectionBody() {
           <KasLaunchForm key={recipe.source} recipe={recipe} project={project} idPrefix="kas-task-runner" />
         </>
       ) : null}
-      <h4 className="m-0 mt-2 text-sm font-semibold text-text-strong">{i18nT('apps.workflows.kas.recent_runs')}</h4>
-      {/* No hand-off: the Task Runner's compose drafts sit above this section. */}
-      <ErrorNotice message={errorText(state.error)} variant="inline" />
-      <KasRunList
-        runs={state.data?.runs ?? []}
-        approvals={state.data?.approvals ?? []}
-        emptyText={i18nT('apps.workflows.kas.no_runs')}
-        limit={RECENT_RUNS}
-      />
+      {project ? (
+        <>
+          <h4 className="m-0 mt-2 text-sm font-semibold text-text-strong">{i18nT('apps.workflows.kas.recent_runs')}</h4>
+          {/* No hand-off: the Task Runner's compose drafts sit above this section. */}
+          <ErrorNotice message={errorText(runs.error)} variant="inline" />
+          {runs.rows.length > 0 ? (
+            // Keyed by project, so another project's list starts folded. The
+            // page's scroll has no bottom padding of its own.
+            <KasRunSections key={project} runs={runs.rows} openerFor={openRun} pinnedBottomClass="bottom-0" />
+          ) : runs.loading ? null : (
+            <p className="m-0 text-[12px] text-muted border border-dashed border-border rounded p-4" data-testid="kas-runs-empty">
+              {i18nT('apps.workflows.kas.no_runs')}
+            </p>
+          )}
+        </>
+      ) : null}
     </section>
   )
 }

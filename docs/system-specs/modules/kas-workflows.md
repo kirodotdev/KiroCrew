@@ -719,7 +719,14 @@ Stop only.
   (`FeaturePreviewsSection.tsx`, `useKasWorkflowsSetting`).
 - Customize > Workflows (`KasWorkflowsPanel.tsx`) and the Projects page's Task
   Runner (`KasTaskRunnerSection.tsx`) list a project's recipes with a launch form
-  (`KasLaunchForm.tsx`) and the project's runs (`KasRunView.tsx`). Customize also
+  (`KasLaunchForm.tsx`) and the project's runs: its whole run history from Kiro
+  Agent, each row replaced by its live copy (`useProjectRunRows`). Customize
+  draws them as cards (`KasRunView.tsx`); the Task Runner draws them as the
+  chat's Workflows tab draws a chat's runs, compact rows grouped by status with
+  Show more and a Show less pinned at the bottom of the page
+  (`KasRunSections.tsx`), and a row opens its run in the side panel of the chat
+  that launched it, on that chat's Workflows tab (`useOpenRunInChat`); a run no
+  chat of the dashboard launched is a line of plain text. Customize also
   holds the dock layout (`KasWorkflowSettings.tsx`): stacked or combined, kept in
   localStorage under `mc-kas-workflow-dock`, which the host settings backup
   carries (`DURABLE_PREF_KEYS`).
@@ -758,9 +765,10 @@ Stop only.
   run a workflow and which its + menu offers once the chat has a run, a Kiro
   Workflows run in the shared state or the chat's own run listing included
   (`useKasChatHasRuns`; [workflow-chat-cards.md](workflow-chat-cards.md)),
-  lists the chat's runs grouped by status (`KasChatRuns.tsx`,
-  `groupRunsByStatus`: Needs you, In progress, Paused, Waiting and Completed,
-  each with its count and drawn only when it holds a run; Completed shows its
+  lists the chat's runs grouped by status (`KasChatRuns.tsx` and
+  `KasRunSections.tsx`, `groupRunsByStatus`: Needs you, In progress, Paused,
+  Waiting and Completed, each with its count and drawn only when it holds a
+  run; Completed shows its
   five newest, then Show more with how many it holds besides, which lists the
   rest and turns into a Show less pinned at the bottom of the panel while the
   list scrolls above it) and opens one as the run view

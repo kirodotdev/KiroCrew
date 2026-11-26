@@ -1,12 +1,12 @@
 /**
- * The shared view of KAS-native workflow runs: one card per run with its state,
+ * A card view of KAS-native workflow runs: one card per run with its state,
  * step progress, step tree, controls and any approvals waiting on it.
  *
- * Used by Customize > Workflows (Kiro Agent mode) and the Task Runner's
- * Workflows section. Every control follows `row.controls` exactly (see
- * `kasModel.ts`): one primary button, Stop separate and always confirmed,
- * Delete only on a finished run, nothing else on a finished run; the first two
- * are buttons and the rest sit under More actions (`KasRunControls.tsx`).
+ * Used by Customize > Workflows (Kiro Agent mode). Every control follows
+ * `row.controls` exactly (see `kasModel.ts`): one primary button, Stop
+ * separate and always confirmed, Delete only on a finished run, nothing else on
+ * a finished run; the first two are buttons and the rest sit under More
+ * actions (`KasRunControls.tsx`).
  */
 import { useCallback } from 'react'
 import { useNavigate } from 'react-router-dom'
@@ -36,6 +36,7 @@ import {
 import { KasLoopExhaustedControls, KasPauseReasonLine } from './KasParityControls'
 import { KasStepsTree } from './KasStepsTree'
 import { useKasRunControls } from './KasRunControls'
+import type { KasRunOpener } from './KasRunSections'
 import { setKasSelection } from './kasSelection'
 import { useKasRunActions } from './useKasWorkflows'
 
@@ -53,6 +54,30 @@ export function useOpenChat(): (slotKey: string) => void {
   )
 }
 
+/**
+ * Opens a run's chat with the run, or the given step of it, shown in that
+ * chat's side-panel Workflows tab. Undefined for a run no chat of this
+ * dashboard parents, which has no run view to open.
+ */
+export function useOpenRunInChat(): (row: KasRunRow) => KasRunOpener | undefined {
+  const dispatch = useAppDispatch()
+  const openChat = useOpenChat()
+  return useCallback(
+    (row: KasRunRow) => {
+      const slotKey = row.slotKey
+      if (!slotKey) return undefined
+      return step => {
+        setKasSelection(slotKey, { workflowId: row.workflowId, ...step })
+        // The chat first: entering a chat restores the side-panel tab it was
+        // left on, which would replace a tab chosen before the switch.
+        openChat(slotKey)
+        dispatch(openActivityToTab('workflows'))
+      }
+    },
+    [dispatch, openChat],
+  )
+}
+
 function errorText(error: unknown): string | null {
   if (!error) return null
   return error instanceof Error ? error.message : String(error)
@@ -62,20 +87,17 @@ export function KasRunList({
   runs,
   approvals,
   emptyText,
-  limit,
   inChat = false,
 }: {
   runs: readonly KasRunRow[]
   approvals: readonly KasApproval[]
   emptyText: string
-  limit?: number
   /** The list sits in the runs' own chat (see `KasRunCard`). */
   inChat?: boolean
 }) {
   // The same order as the chat panel (gap 22): live first by creation, so a
   // step event never moves a row, and a live run never sits below a finished one.
-  const ordered = orderRuns(runs)
-  const shown = limit ? ordered.slice(0, limit) : ordered
+  const shown = orderRuns(runs)
   if (shown.length === 0) {
     return (
       <p className="text-[12px] text-muted border border-dashed border-border rounded p-4" data-testid="kas-runs-empty">
@@ -106,8 +128,8 @@ export function KasRunCard({
   inChat?: boolean
 }) {
   const { answer } = useKasRunActions()
-  const dispatch = useAppDispatch()
   const openChat = useOpenChat()
+  const openRun = useOpenRunInChat()(row)
   const { controls, failure: controlFailure } = useKasRunControls(row, {
     look: 'labeled',
     onOpenChat: inChat ? undefined : openChat,
@@ -171,13 +193,8 @@ export function KasRunCard({
           nodes={row.nodes}
           selectedPath={null}
           row={row}
-          onSelect={(nodeId, path) => {
-            // Open the run's chat on that step; a run with no chat has inert rows.
-            if (!row.slotKey) return
-            setKasSelection(row.slotKey, { workflowId: row.workflowId, nodeId, path })
-            dispatch(openActivityToTab('workflows'))
-            openChat(row.slotKey)
-          }}
+          // Open the run's chat on that step; a run with no chat has inert rows.
+          onSelect={(nodeId, path) => openRun?.({ nodeId, path })}
         />
       ) : null}
 
