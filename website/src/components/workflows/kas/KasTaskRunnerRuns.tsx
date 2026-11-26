@@ -138,6 +138,9 @@ export function KasTaskRunnerRunCard({
     setWasSelected(selected)
     setUnfolded(selected)
   }
+  // A pick in the run rail unfolds the card too when it was already selected
+  // and the person folded it with its chevron.
+  if (reveal && !unfolded) setUnfolded(true)
   const expanded = canExpand && unfolded
   const cardRef = useRef<HTMLLIElement>(null)
   useEffect(() => {

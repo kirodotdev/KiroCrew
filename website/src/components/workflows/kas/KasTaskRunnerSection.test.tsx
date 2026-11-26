@@ -218,6 +218,28 @@ describe('the Task Runner Workflows tab runs', () => {
     expect(state.current?.railRuns.map(r => r.workflowId).sort()).toEqual(['done-2', 'done-3', 'done-4', 'done-5', 'done-6', 'paused-1'])
   })
 
+  it('a second reveal unfolds a selected card the person folded', async () => {
+    // Given: a finished run's card revealed from the rail, then folded with its chevron
+    vi.spyOn(api, 'kasRuns').mockResolvedValue({ runs: [finished(1), finished(2)], approvals: [], revision: 1 })
+    const state: { current: KasTaskRunnerWorkflows | null } = { current: null }
+    renderWithProviders(
+      <Tab
+        onState={s => {
+          state.current = s
+        }}
+      />,
+    )
+    await waitFor(() => expect(screen.getAllByTestId('kas-run-card')).toHaveLength(2))
+    act(() => state.current?.reveal('done-1'))
+    fireEvent.click(within(card('done-1')).getByTestId('kas-run-card-toggle'))
+    expect(within(card('done-1')).queryByTestId('kas-run-card-body')).toBeNull()
+    // When: the rail reveals the same run again
+    act(() => state.current?.reveal('done-1'))
+    // Then: the card is unfolded and still selected
+    expect(within(card('done-1')).getByTestId('kas-run-card-body')).toBeInTheDocument()
+    expect(card('done-1')).toHaveAttribute('data-selected', 'true')
+  })
+
   it('says so when the project has no runs', async () => {
     // Given: a project with no runs
     renderWithProviders(<Tab />)

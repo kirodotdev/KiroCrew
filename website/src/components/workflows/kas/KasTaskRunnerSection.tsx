@@ -44,6 +44,10 @@ export interface KasTaskRunnerWorkflows {
   commit: (value: string) => void
   /** The picked project's runs (`useProjectRunRows`). */
   runs: ReturnType<typeof useProjectRunRows>
+  /** The picked recipe's `source`, held here so the pick outlives the tab's
+   *  body, which unmounts while another tab shows. */
+  recipeSource: string
+  setRecipeSource: (source: string) => void
   /** The run whose card is selected, if any. */
   selected: string | null
   select: (workflowId: string | null) => void
@@ -63,6 +67,7 @@ export function useKasTaskRunnerWorkflows(): KasTaskRunnerWorkflows {
   const { enabled } = useKasWorkflowsEnabled()
   const [draft, project, setDraft, commit] = useRememberedProject()
   const runs = useProjectRunRows(project, enabled)
+  const [recipeSource, setRecipeSource] = useState('')
   const [selected, select] = useState<string | null>(null)
   const railRuns = useMemo(() => sidebarRuns(runs.rows), [runs.rows])
   // The project's list reads no step tree, so a run the gateway has not watched
@@ -83,12 +88,28 @@ export function useKasTaskRunnerWorkflows(): KasTaskRunnerWorkflows {
     setRevealing(workflowId)
   }, [])
   const revealed = useCallback(() => setRevealing(null), [])
-  return { enabled, draft, setDraft, project, commit, runs, selected, select, railRuns, revealing, reveal, revealed }
+  return {
+    enabled,
+    draft,
+    setDraft,
+    project,
+    commit,
+    runs,
+    recipeSource,
+    setRecipeSource,
+    selected,
+    select,
+    railRuns,
+    revealing,
+    reveal,
+    revealed,
+  }
 }
 
 /** The tab's body. Draw it only while `workflows.enabled`. */
 export function KasTaskRunnerWorkflowsTab({ workflows }: { workflows: KasTaskRunnerWorkflows }) {
   const { draft, setDraft, project, commit, runs, selected, select, revealing, revealed } = workflows
+  const { recipeSource: source, setRecipeSource: setSource } = workflows
   const recipes = useKasRecipes(project, true)
   // Only launchable recipes (those KAS gave a `source`) can be picked and run
   // here; a sourceless recipe is viewable in Customize › Workflows but not
@@ -97,7 +118,6 @@ export function KasTaskRunnerWorkflowsTab({ workflows }: { workflows: KasTaskRun
     () => (recipes.data?.recipes ?? []).filter((r): r is typeof r & { source: string } => !!r.source),
     [recipes.data],
   )
-  const [source, setSource] = useState('')
   const recipe = list.find(r => r.source === source) ?? null
   const openRun = useOpenRunInChat()
 
