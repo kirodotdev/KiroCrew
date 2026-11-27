@@ -315,3 +315,12 @@ web_identity_token_file
 
 # KAS session log tombstone kind (providers.md)
 checkpoint_revert
+
+# KAS session-level turn profiling declaration, `_meta.kiro` (metrics.md)
+automaticTurnProfiling
+
+# AWS CloudWatch API (ops-mission-control.md)
+DescribeAlarmHistory
+
+# The external Crew Tunnel app's package name (dashboard-token-auth.md)
+PdebieKiroCrewTunnelDist

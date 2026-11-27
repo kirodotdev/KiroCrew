@@ -241,7 +241,7 @@ the run's memory scope apply as to any other step.
 
 `memory=True` makes the step load the memory group (preferences, stored facts,
 history, episodes, memory index) whatever `agent.subagent_memory` says. Unset, the
-setting decides in `WorkflowMemoryScope.prompt` (`inclusion.child_groups`): `full`
+setting decides in `WorkflowScope.prompt` (`inclusion.child_groups`): `full`
 (default) loads it, `shadow` loads it and logs each memory block's size on the step's
 first turn, `withhold` builds with `CHILD_GROUPS_WITHOUT_MEMORY`. Only a `True` adds
 `memory` to the call's options, so a call that does not ask keeps its replay
@@ -2456,7 +2456,7 @@ First-use protocol, entirely under that lock:
    atomic replacement, owner-only access, file fsync and parent-directory fsync.
 3. Only after the initial counter is durable, write byte `1` to the permanent
    lock and fsync it and the directory chain. Only then may an ID be allocated.
-4. Select `max(high_water, recovered_floor) + 1`,
+4. Select `max(high_water, floor) + 1`,
    atomically persist the selected number and sync its parent before returning.
 
 A crash before witness publication leaves either no counter or a valid initial
