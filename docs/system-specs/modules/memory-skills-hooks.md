@@ -8801,7 +8801,7 @@ unchanged; neither has controlled evidence supporting a change here.
 
 ### Switchable context groups (sub-agents)
 
-A spawning parent decides which of three groups its sub-agent inherits, via `include_memory` / `include_lessons` / `include_project` on `spawn_run` and `spawn_sub_agents`. All default to `true`, so a caller that passes nothing produces byte-identical context: `build_session_context(context_groups=None)` — what every non-sub-agent caller passes — and an all-on `frozenset` are equivalent by construction.
+A spawning parent decides which of three groups its sub-agent inherits, via `include_memory` / `include_lessons` / `include_project` on `spawn_run` and `spawn_sub_agents`. All default to `true`; an unset `include_memory` on a child the model starts (spawn tools, workflow `ctx.agent()` node, `task_run` step) follows `agent.subagent_memory` (`full` default, `shadow` logs what would be withheld, `withhold` drops the memory group and the `[CONTEXT SCOPE]` notice points at `memory_recall`). Under the default a caller that passes nothing produces byte-identical context: `build_session_context(context_groups=None)` — what every non-sub-agent caller passes — and an all-on `frozenset` are equivalent by construction.
 
 | Group | Sections | Switchable |
 |---|---|---|

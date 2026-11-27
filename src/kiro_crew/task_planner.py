@@ -276,11 +276,15 @@ async def decompose(
     task_id: str = "",
     agent: str = "",
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    context_groups: frozenset[str] | None = None,
+    memory_shadow: bool = False,
 ) -> list[Task]:
     """Use LLM to break a spec into ordered implementation tasks.
 
     ``start_priority`` orders the decompose session's start: FOREGROUND only when a
     person is waiting on the plan (rule: ``kiro_crew.start_priority``).
+    ``context_groups`` and ``memory_shadow`` carry the run's memory scope
+    (``inclusion.run_scope``), so the planning turn gets what its steps get.
     """
     prompt = (
         "You are a task decomposition agent. Break this specification "
@@ -336,6 +340,9 @@ async def decompose(
             start_priority=start_priority,
         )
         if ctx:
+            from kiro_crew.context_assembly import inclusion
+
+            _span: list[int] = []
             # Off-loop: build_message embeds the episodic query (blocking urllib).
             full_prompt, _ = await run_in_embed_pool(
                 ctx.build_message,
@@ -352,7 +359,11 @@ async def decompose(
                 resumed=_resumed,
                 # Triggers read the spec, not the decomposition instructions.
                 skill_trigger_text=spec,
+                context_groups=context_groups,
+                **inclusion.shadow_span_kwargs(prompt, _span, memory_shadow),
             )
+            if memory_shadow and is_new:
+                inclusion.log_memory_shadow("task plan", session_key, full_prompt, _span)
         else:
             full_prompt = prompt
 

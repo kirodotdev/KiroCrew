@@ -989,6 +989,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         windows_background_qos=section.read("windows_background_qos", _safe_bool),
         subagent_light_tier=section.read("subagent_light_tier", _safe_bool),
         subagent_light_lean_context=section.read("subagent_light_lean_context", _safe_bool),
+        subagent_memory=section.get("subagent_memory"),
         spawn_min_memory_gb=section.read("spawn_min_memory_gb", _safe_float),
         resource_pressure_gb=section.read("resource_pressure_gb", _safe_float),
         resource_critical_gb=section.read("resource_critical_gb", _safe_float),

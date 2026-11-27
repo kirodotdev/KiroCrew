@@ -516,6 +516,11 @@ class SubagentInfo:
     include_memory: bool = True
     include_lessons: bool = True
     include_project: bool = True
+    # True when ``agent.subagent_memory`` is ``shadow`` and the model's spawn left
+    # memory unset: the run keeps memory and logs what ``withhold`` would drop.
+    # Carried like the triple above so a queued or retried run still measures.
+    # Not persisted: a run recovered after a restart keeps memory but logs nothing.
+    memory_shadow: bool = False
     # The parent's folder steering directories, resolved when each run of this
     # child starts (``SubagentManager._parent_steering_dirs``) and handed to
     # ``build_message`` so the child follows the guides its parent follows. Kept
