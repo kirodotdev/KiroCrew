@@ -60,6 +60,7 @@ from kiro_crew.dashboard.handlers_instances_peer import (
 )
 from kiro_crew.dashboard.peer_redaction import redact_peer_text
 from kiro_crew.dashboard.remote_dispatch_headroom import busy_detail
+from kiro_crew.dashboard.session_control_replay import ATTEMPT_FIELD, REQUEST_ID_FIELD
 from kiro_crew.instances.constants import PROXY_REDACT_BUFFER_MAX_BYTES
 from kiro_crew.instances.crew_ref import clean_crew_ref
 from kiro_crew.instances.ssh_tunnel_manager import ProxyRequestError
@@ -87,6 +88,10 @@ CREW_VERBS = ("create", "send", "read", "stop", "close")
 _CREATE_FIELDS = frozenset(
     {"crew", "title", "agent", "agent_kind", "model", "work_item", "requires"}
 )
+
+#: The fields ``session_control_replay.once`` reads on this hub before the create
+#: runs. Taken here, never sent to the peer: the create body below names its fields.
+_REPLAY_FIELDS = frozenset({REQUEST_ID_FIELD, ATTEMPT_FIELD})
 
 #: A peer slot key this hub will put in a path: one plain segment. A peer is
 #: untrusted, and its create reply names the key every later path is built from,
@@ -203,6 +208,27 @@ async def refuse_if_disabled(caller: str, verb: str) -> web.Response | None:
         {"error": REMOTE_DISPATCH_DISABLED_MESSAGE, "code": REMOTE_DISPATCH_DISABLED},
         status=403,
     )
+
+
+async def refuse_if_switched_off(caller: str, verb: str) -> web.Response | None:
+    """The refusal while remote dispatch or ``agent.session_control`` is off, else ``None``."""
+    disabled = await refuse_if_disabled(caller, verb)
+    if disabled is not None:
+        return disabled
+    # ``agent.session_control`` withdraws every session verb at once; a crew call
+    # is one of them, so it honours the same switch the local verbs do.
+    from kiro_crew.dashboard import session_control as sc
+
+    if not await asyncio.to_thread(sc.session_control_enabled):
+        _audit(caller, verb, "denied", error="session_control_disabled")
+        return web.json_response(
+            {
+                "error": "session control is disabled (agent.session_control)",
+                "code": "session_control_disabled",
+            },
+            status=403,
+        )
+    return None
 
 
 async def authorize_remote_dispatch(request: web.Request, verb: str) -> str:
@@ -700,7 +726,7 @@ async def _create(
     *,
     board: str = "",
 ) -> dict[str, Any]:
-    extra = sorted(k for k in body if k not in _CREATE_FIELDS)
+    extra = sorted(k for k in body if k not in _CREATE_FIELDS and k not in _REPLAY_FIELDS)
     if extra:
         raise CrewCallError(
             400,
@@ -1062,22 +1088,9 @@ async def handle_crew_call(request: web.Request, verb: str, body: dict[str, Any]
     from kiro_crew.dashboard.handlers._shared import _read_session_key
 
     declared = _read_session_key(request)
-    disabled = await refuse_if_disabled(declared, verb)
-    if disabled is not None:
-        return disabled
-    # ``agent.session_control`` withdraws every session verb at once; a crew call
-    # is one of them, so it honours the same switch the local verbs do.
-    from kiro_crew.dashboard import session_control as sc
-
-    if not await asyncio.to_thread(sc.session_control_enabled):
-        _audit(declared, verb, "denied", error="session_control_disabled")
-        return web.json_response(
-            {
-                "error": "session control is disabled (agent.session_control)",
-                "code": "session_control_disabled",
-            },
-            status=403,
-        )
+    switched_off = await refuse_if_switched_off(declared, verb)
+    if switched_off is not None:
+        return switched_off
     state: DashboardState = request.app["state"]
     crew_ref = clean_crew_ref(body.get("crew"))
     slot, limit, since, name = "", 20, None, ""
