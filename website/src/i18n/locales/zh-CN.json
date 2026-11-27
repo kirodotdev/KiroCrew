@@ -6385,6 +6385,7 @@
       "save_failed": "保存失败",
       "star_as_artifact": "加星标为产物",
       "popout_blocked": "无法在新标签页中打开此小组件：窗口被拦截。",
+      "popout_failed": "无法在新标签页中打开此小组件。请重试。",
       "open_artifact_named": "打开产物“{{slug}}”"
     },
     "widgetPlaceholder": {

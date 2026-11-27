@@ -6613,6 +6613,7 @@
       "save_failed": "salvataggio non riuscito",
       "star_as_artifact": "Aggiungi ai preferiti come artefatto",
       "popout_blocked": "Non è stato possibile aprire questo widget in una nuova scheda. La finestra è stata bloccata.",
+      "popout_failed": "Non è stato possibile aprire questo widget in una nuova scheda. Riprova.",
       "open_artifact_named": "Apri l’artefatto «{{slug}}»"
     },
     "widgetPlaceholder": {

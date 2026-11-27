@@ -6499,6 +6499,7 @@
       "save_failed": "Speichern fehlgeschlagen",
       "star_as_artifact": "Als Artefakt markieren",
       "popout_blocked": "Dieses Widget konnte nicht in einem neuen Tab geöffnet werden. Das Fenster wurde blockiert.",
+      "popout_failed": "Dieses Widget konnte nicht in einem neuen Tab geöffnet werden. Versuche es erneut.",
       "open_artifact_named": "Artefakt „{{slug}}“ öffnen"
     },
     "widgetPlaceholder": {

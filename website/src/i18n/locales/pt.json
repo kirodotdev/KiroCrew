@@ -6613,6 +6613,7 @@
       "save_failed": "falha ao salvar",
       "star_as_artifact": "Marcar como artefato",
       "popout_blocked": "Não foi possível abrir este widget em uma nova aba. A janela foi bloqueada.",
+      "popout_failed": "Não foi possível abrir este widget em uma nova aba. Tente novamente.",
       "open_artifact_named": "Abrir o artefato “{{slug}}”"
     },
     "widgetPlaceholder": {

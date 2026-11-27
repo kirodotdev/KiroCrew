@@ -6385,6 +6385,7 @@
       "save_failed": "保存に失敗しました",
       "star_as_artifact": "アーティファクトとしてスター付け",
       "popout_blocked": "このウィジェットを新しいタブで開けませんでした。ウィンドウがブロックされました。",
+      "popout_failed": "このウィジェットを新しいタブで開けませんでした。もう一度お試しください。",
       "open_artifact_named": "アーティファクト「{{slug}}」を開く"
     },
     "widgetPlaceholder": {
