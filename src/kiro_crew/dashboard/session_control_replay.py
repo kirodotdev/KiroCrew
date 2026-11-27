@@ -1,9 +1,10 @@
 """One answer per ``request_id`` for session control's and the work ledger's writes.
 
-A slow gateway can take longer than the MCP client waits. The client then reports a
-lost reply (``transport_error``) while the route goes on to deliver the message or
-open the session, so a caller that retries sends the message twice or leaves an
-empty session behind. The ``session_send`` and ``session_create`` tools therefore
+Session control's are send, create (both also with ``crew``), fork, broadcast,
+continue and set-note. A slow gateway can take longer than the MCP client waits. The client then
+reports a lost reply (``transport_error``) while the route goes on to deliver the
+message or open the session, so a caller that retries sends the message twice or
+leaves an empty session behind. The tools for these routes therefore
 mint one ``request_id`` per call and, when the reply is lost, send the SAME request
 again. :func:`once` makes that second request answer with the first one's reply
 instead of doing the work again. ``kirocrew-work``'s writes (``work_report`` and the
@@ -37,6 +38,7 @@ import re
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -65,8 +67,8 @@ REPLAY_REPLAYED = "replayed"
 _REQUEST_ID_RE = re.compile(r"[0-9a-f]{32}")
 
 #: Seconds a finished reply stays available to a resend. Well past the client's
-#: whole retry window (``mcp_dashboard_session_runs.LOST_REPLY_ATTEMPTS`` posts of
-#: up to 30 s each), so a resend never finds its reply already gone.
+#: whole retry window (``mcp_session_once.LOST_REPLY_ATTEMPTS`` posts of up to 30 s
+#: each; a broadcast posts once), so a resend never finds its reply already gone.
 REPLAY_TTL_SECS = 600.0
 
 #: Most replies kept at once, running or finished, across every caller.
@@ -116,6 +118,9 @@ class _Kept:
     fingerprint: str
     reply: asyncio.Future[tuple[int, str]]
     attempt: int
+    #: Whether the first request went down the crew path, so its resends pass the
+    #: crew gate even after the switch that chose that path is turned off.
+    to_crew: bool
     finished_at: float | None = field(default=None)
 
 
@@ -182,20 +187,74 @@ def _json_reply(status: int, text: str) -> web.Response:
 Readmit = Callable[[web.Request, str, dict[str, Any]], Awaitable["web.Response | None"]]
 
 
-async def _readmit(request: web.Request, op: str, body: dict[str, Any]) -> web.Response | None:
+#: The crew-path decision :func:`once` made for the request it is running, so the
+#: route takes the path the kept reply is recorded under (:func:`routed_to_crew`).
+_decided_crew_path: ContextVar[bool | None] = ContextVar(
+    "session_control_replay_crew_path", default=None
+)
+
+
+async def _goes_to_crew(op: str, body: dict[str, Any]) -> bool:
+    """Whether the route sends *body* down its crew path: a crew create or send, or a
+    create the hub places. The other routes never go to a crew, so a ``crew`` key in
+    their body changes nothing."""
+    from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
+
+    if op not in ("create", "send"):
+        return False
+    if crew_routes.has_crew(body):
+        return True
+    return op == "create" and "work_item" in body and await crew_routes.placement_enabled()
+
+
+async def routed_to_crew(op: str, body: dict[str, Any]) -> bool:
+    """Whether the route running now sends *body* down its crew path.
+
+    Inside :func:`once` this is the decision it recorded with the kept reply, so the
+    remote dispatch switch is read once per request: a switch flipped between two
+    reads cannot run one path while a resend is re-checked as the other.
+    """
+    decided = _decided_crew_path.get()
+    return decided if decided is not None else await _goes_to_crew(op, body)
+
+
+async def _run_on_path(run: Callable[[], Awaitable[web.Response]], to_crew: bool) -> web.Response:
+    token = _decided_crew_path.set(to_crew)
+    try:
+        return await run()
+    finally:
+        _decided_crew_path.reset(token)
+
+
+async def _readmit(
+    request: web.Request, op: str, body: dict[str, Any], *, to_crew: bool
+) -> web.Response | None:
     """The refusal for a caller the route's caller gate now refuses, before a replay.
 
     A kept reply carries what the route read for the caller (a session's title). The
     caller can change between the two requests, such as gaining a channel mirror, so
     a replay passes the route's caller-side gate again, which also records the
-    audience the reply is admitted under. A refused replay carries no ``replay``
-    field, so the tool reports the first request's outcome as unknown.
+    audience the reply is admitted under. When the first request went down the crew
+    path (*to_crew*, read when it ran), the replay passes the switches and the crew
+    caller gate that path runs instead, so turning a switch off after the first
+    request refuses its resend as it would a new request. A refused replay carries
+    no ``replay`` field, so the tool reports the first request's outcome as unknown.
     """
     # Deferred: the route modules import this one.
     from kiro_crew.dashboard import session_control as sc
+    from kiro_crew.dashboard.handlers import remote_dispatch_routes as crew_routes
     from kiro_crew.dashboard.handlers.session_control import _refusal
 
     caller_session_key = _read_session_key(request)
+    if to_crew:
+        switched_off = await crew_routes.refuse_if_switched_off(caller_session_key, op)
+        if switched_off is not None:
+            return switched_off
+        try:
+            await crew_routes.authorize_remote_dispatch(request, op)
+        except crew_routes.CrewCallError as exc:
+            return crew_routes._response(exc)
+        return None
     deny = sc._deny_factory(caller_session_key=caller_session_key, operation=op, target="")
     # Warmed first, so the identity gate's enabled check reads no config on the loop.
     await sc.prewarm_enabled_check()
@@ -242,6 +301,9 @@ async def once(
         )
     key = (op, _read_session_key(request), request_id)
     fingerprint = _fingerprint(body)
+    # Read before the table lookup: nothing may suspend between finding no kept
+    # reply and keeping this one, or two first requests could both run.
+    to_crew = await _goes_to_crew(op, body)
     _forget_expired(time.monotonic())
     kept = _kept.get(key)
     if kept is not None:
@@ -259,7 +321,10 @@ async def once(
         status, text = (
             kept.reply.result() if kept.reply.done() else await asyncio.shield(kept.reply)
         )
-        refused = await (readmit or _readmit)(request, op, body)
+        if readmit is None:
+            refused = await _readmit(request, op, body, to_crew=kept.to_crew)
+        else:
+            refused = await readmit(request, op, body)
         if refused is not None:
             return refused
         return _json_reply(*_stamped(status, text, request_id, REPLAY_REPLAYED, kept.attempt))
@@ -273,14 +338,16 @@ async def once(
             caller_kept,
             request_id,
         )
-        response = await run()
+        response = await _run_on_path(run, to_crew)
         return _json_reply(
             *_stamped(response.status, response.text or "", request_id, REPLAY_UNSAVED)
         )
-    kept = _Kept(fingerprint, asyncio.get_running_loop().create_future(), _attempt_of(body))
+    kept = _Kept(
+        fingerprint, asyncio.get_running_loop().create_future(), _attempt_of(body), to_crew
+    )
     _kept[key] = kept
     try:
-        response = await run()
+        response = await _run_on_path(run, to_crew)
     except BaseException:
         kept.reply.set_result((500, json.dumps(_FIRST_ATTEMPT_FAILED)))
         kept.finished_at = time.monotonic()
