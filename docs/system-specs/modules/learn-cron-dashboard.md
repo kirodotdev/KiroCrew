@@ -625,6 +625,11 @@ The `learn_add` MCP tool (backed by `POST /api/lessons`) is subject to session-s
      their provider remains registered.
      This existence check does not replace restricted-mode checks, ordinary
      transport/owner/app authorization or canonical store routing, **OR**
+   - Only for the lesson, recall and memory routes, which pass
+     `memory_route=True`: a Channels room seat (`channel:<room>:<seat>`) that
+     is still in its room, live, and bound to its Bot's own store
+     (`channel_seat_memory.seat_is_established`). Every other caller of the
+     gate answers that key `unknown_session`, **OR**
    - Key is in a **messaging-channel namespace** — recognised by `messaging.link.is_channel_session_key()` (any of `slack:`/`discord:`/`telegram:`/`webex:`/`wecom:`/… per `CHANNEL_SESSION_NAMESPACES`), or it is a bare Slack `thread_ts` matching `validation.SLACK_THREAD_TS_RE` (`^\d{10,}\.\d{6,}$`), **OR**
    - The corresponding JSONL file exists under `~/.kiro/crew/sessions/{slot_name}.jsonl`, `~/.kiro/crew/sessions/dashboard_{slot_name}.jsonl`, `~/.kiro/crew/sessions/cron_{slot_name}.jsonl`, or `~/.kiro/crew/sessions/dashboard_cron-{slot_name}.jsonl` — resolved by `_probe_persisted_session()` in `handlers/_shared_session_memory.py`. The two `cron` forms exist because `history._safe_key` folds `:` to `_`: a cron session keyed off `cron:{id}` persists as `cron_{id}.jsonl`, and its linked dashboard slot keyed off `dashboard:cron-{id}` persists as `dashboard_cron-{id}.jsonl`, so an idle-evicted cron session's `learn_add` is recognised rather than rejected as forged.
 
