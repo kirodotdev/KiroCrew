@@ -616,9 +616,15 @@ def stream_read(
             # A cut inside its closer (:func:`closer_end`), or right at its end with more
             # text after it, would commit the hit without what it was decided by.
             first = h.start if h.anchor < 0 else min(h.start, h.anchor)
-            if first < cut < closer_end(read.window, h.end) or first < cut == h.end < n:
+            # Retreat only while the cut moves back; a hit decided from emitted
+            # text (anchor below base) holds the buffer whole, undecided.
+            if (first < cut < closer_end(read.window, h.end) or first < cut == h.end < n) and max(
+                base, first
+            ) < cut:
                 cut = max(base, first)
                 moved = undecided = True
+            elif first < cut < h.end:
+                undecided = True
     return StreamRead(cut - base, undecided=undecided, armour_blocks=blocks, secrets=secrets)
 
 

@@ -48,7 +48,7 @@ from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 from .charsets import B64STD, run_end
 from .encoded import RUN_CHARS
 from .engine import render, resolve, scan
-from .headers import _BLANKS
+from .headers import _BLANKS, cookie_look_behind
 from .model import SECRET, TAG, TAIL_ALL, TAIL_B64RUN, TAIL_ENCRUN, TAIL_LINE, Hit, Span
 from .table import TABLE
 
@@ -174,7 +174,9 @@ def left(context: str, kept: str, room: int, text: str, tail: str = "") -> tuple
         read = _cut_runs(kept + text.translate(_IGNORABLE))
         room -= len(read) - len(kept)
         kept = read[-CONTEXT:] if room > 0 else ""
-    return (context + text)[-CONTEXT:], kept, room
+    # The raw look-behind keeps a running Cookie line's name in front of its tail
+    # (:func:`.headers.cookie_look_behind`).
+    return cookie_look_behind(context + text, CONTEXT), kept, room
 
 
 def open_after_runs(window: str, base: int, open_from: int | None) -> int | None:
@@ -344,7 +346,9 @@ class StreamRedactor:
                     # A hit not yet committed keeps the text it was decided from
                     # (its anchor) in the window, so a later feed decides it alike.
                     first = h.start if h.anchor < 0 else min(h.start, h.anchor)
-                    if first < cut < h.end:
+                    # Retreat only while the cut moves back; a hit decided from
+                    # committed text (anchor below base) holds the window whole.
+                    if first < cut < h.end and max(base, first) < cut:
                         cut = max(base, first)
                         moved = True
         out = render(window, resolved, base, cut)
