@@ -109,7 +109,7 @@ def test_a_server_the_global_settings_file_defines_counts_on_kiro_cli(capsys) ->
     states no key, or false (or the ``useLegacyMcpJson`` alias false), is reported."""
     from kiro_crew import agent as agent_mod
 
-    settings = agent_mod._KIRO_MCP_JSON
+    settings = agent_mod._kiro_mcp_json()
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(
         json.dumps({"mcpServers": {"github": {"command": "github-mcp"}}}), encoding="utf-8"
@@ -138,7 +138,7 @@ def test_a_disabled_global_server_does_not_serve_a_ref(capsys) -> None:
     runtime guard names; an enabled one under the same opt-in still serves it."""
     from kiro_crew import agent as agent_mod
 
-    settings = agent_mod._KIRO_MCP_JSON
+    settings = agent_mod._kiro_mcp_json()
     settings.parent.mkdir(parents=True, exist_ok=True)
     settings.write_text(
         json.dumps(

@@ -523,7 +523,7 @@ def user_mcp_files() -> list[Path]:
     """
     return [
         agent_mod._user_dir() / "mcp.json",
-        agent_mod._KIRO_MCP_JSON,
+        agent_mod._kiro_mcp_json(),
         *_extra_mcp_scope_globals(),
     ]
 
@@ -811,7 +811,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
     # raw key (``demo:@playwright/mcp``) claims the alias it renders as.
     _unclaimed = set(_stale) - _app_aliases
 
-    shared_mcp, answered = _load_scope(agent_mod._KIRO_MCP_JSON)
+    shared_mcp, answered = _load_scope(agent_mod._kiro_mcp_json())
     for name, spec in shared_mcp.items():
         if isinstance(spec, dict) and name not in managed_names:
             if _declares_server(spec):
@@ -833,7 +833,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                 copied=True,
             )
             if name in edition_names and mcp_entry_names_launch(spec):
-                _claims.setdefault(name, (agent_mod._KIRO_MCP_JSON, spec))
+                _claims.setdefault(name, (agent_mod._kiro_mcp_json(), spec))
 
     # Edition-contributed provider globals (CPP seam) rank BELOW the Kiro global:
     # a name claimed earlier in this pass was retired from ``_stale``, so these only

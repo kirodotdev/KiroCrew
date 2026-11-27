@@ -1075,12 +1075,18 @@ async def run(self: GatewayOrchestrator) -> None:
 
     # Auto-migration starts only after deferred restore and memory init.
 
-    # Start MCP gateway sidecar before any ACP session can spawn.  The
-    # rewriter writes the agent-JSON overlay first so kiro-cli picks up
-    # the broker-wired MCP entries the moment a session starts.  No-op
-    # when ``mcp_gateway.enabled`` is False.
-    await cautious_boot.pause_before("MCP gateway sidecar")
-    await self._init_mcp_gateway()
+    # The MCP gateway broker starts after the socket binds, from the auto-share
+    # task below (no-new-work-on-gateway-boot-path): its rewrite and daemon start
+    # took about 4 s on a heavy home. A chat that starts before it lands runs
+    # its servers per chat until it is reset. Last run's overlays are moved aside
+    # first, in one rename (deleted after the bind): they name last run's stubs,
+    # so such a chat would start a server since removed.
+    from kiro_crew.mcp_gateway.overlay_prune import set_aside_overlays
+    from kiro_crew.mcp_gateway.rewriter import resolve_overlay_dir
+
+    await asyncio.to_thread(
+        set_aside_overlays, resolve_overlay_dir(self._cfg.mcp_gateway.overlay_dir)
+    )
 
     # Loading the cron scheduler reads and reconciles durable jobs. Under
     # cautious boot this pause keeps that work out of the app/MCP launch
@@ -1124,6 +1130,14 @@ async def run(self: GatewayOrchestrator) -> None:
             _release_task.add_done_callback(self._background_tasks.discard)
         elif self.subagent_mgr is not None:
             self.subagent_mgr.release_orphan_notices()
+    # Share every stdio server nobody decided about (``mcp_gateway.auto_share``)
+    # once the socket is bound, off the readiness path; the new stubs reach new
+    # chats through the live apply. A person's off and the global off are kept.
+    _share_task = asyncio.create_task(self._auto_share_mcp_servers())
+    # Cancelled before the broker stops at exit (``_stop_mcp_broker_for_exit``).
+    self._mcp_auto_share_task = _share_task
+    self._background_tasks.add(_share_task)
+    _share_task.add_done_callback(self._background_tasks.discard)
     # The socket is bound. Move the boot heap into the permanent generation so
     # later full collections stop re-scanning it (~150k objects, a 50 ms
     # stop-the-world pass on the event loop), then turn cyclic GC back on:

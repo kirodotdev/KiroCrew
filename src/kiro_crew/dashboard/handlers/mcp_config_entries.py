@@ -18,12 +18,12 @@ from kiro_crew.agent import _declares_server
 from kiro_crew.agent_discovery import _read_agent_spec
 from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard.handlers.mcp_config_files import (
-    _GLOBAL_MCP_JSON,
     AmbiguousServerKey,
     _atomic_write,
     _config_entry_for,
     _config_key_for,
     _extra_mcp_scopes,
+    _global_mcp_json,
     _kirocrew_mcp_json,
     _load_config_for_update,
     _load_config_or_reason,
@@ -102,7 +102,7 @@ def _find_server_spec_anywhere(name: str) -> dict | None:
         return found
     for path in (
         _kirocrew_mcp_json(),
-        _GLOBAL_MCP_JSON,
+        _global_mcp_json(),
         *[s.global_json for s in _extra_mcp_scopes()],
     ):
         found = _usable(_load_json_or_empty(path))
@@ -174,7 +174,7 @@ def _another_scope_declares(name: str) -> bool:
     such as the ``disabledTools`` one a tool toggle writes, adjusts whatever server
     mounts under the name and declares nothing.
     """
-    for path in (_GLOBAL_MCP_JSON, *[s.global_json for s in _extra_mcp_scopes()]):
+    for path in (_global_mcp_json(), *[s.global_json for s in _extra_mcp_scopes()]):
         servers = _load_json_or_empty(path).get("mcpServers")
         entry = servers.get(name) if isinstance(servers, dict) else None
         if isinstance(entry, dict) and _declares_server(entry):
@@ -550,7 +550,7 @@ def _set_tool_overrides(name: str, tool_overrides: dict[str, bool]) -> list[str]
     if key is not None and key != name:
         # The rebuild projects a raw key's list onto its alias only when no scope
         # declares the alias itself (``mcp_aliases.raw_tools_project_onto_alias``).
-        shared = (_GLOBAL_MCP_JSON, *[s.global_json for s in _extra_mcp_scopes()])
+        shared = (_global_mcp_json(), *[s.global_json for s in _extra_mcp_scopes()])
         scopes = (_load_json_or_empty(path).get("mcpServers") for path in shared)
         declaring = [scope[name] for scope in scopes if isinstance(scope, dict) and name in scope]
         if declaring:

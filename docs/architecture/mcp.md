@@ -1726,6 +1726,27 @@ MCP Management; that choice is stored as an override and survives later
 
 ### Stub launch approval
 
+Sharing has no approval step: the gateway start's rewrite pass admits and
+records every stub's launch the first time it sees it and whenever it changes
+(`LaunchApprovals.auto`, set by `_init_mcp_gateway`, audited as
+`AUTO_AUDIT_REASON`), so a shared backend runs a launch no person looked at.
+One exception: a server a crewmate file declares with a `secret://` env
+reference is neither auto-shared nor admitted that way
+(`FolderDeclarations.mate_vault`, `LaunchApprovals.auto_withheld`). A session
+can write a crewmate file, and only the gateway resolves the reference, so it
+stays per chat, where the reference refuses to start. The rewrite also marks it
+from the crewmate content it admits (`folder_use.withhold_vault_launches`), so
+an edit after the start's first read of the folder cannot slip one in. The pass writes the store
+once the process is ready; a write that fails stays owed and the declaration
+watch retries it each poll, since gatewayd reads the store on disk at every
+spawn. On
+Linux and macOS gatewayd spawns it inside the one global `standard` sandbox each
+chat's agent runs in, and refuses the share (the server then runs per chat)
+where none can be built; on Windows it runs unsandboxed
+(`backend._sandboxed_backend_argv`, `docs/system-specs/modules/security.md`). The
+rules below are what the store records, and what a pass without `auto` (the
+dashboard's resolution, the app-refresh probe) still applies.
+
 A stub roster entry selects routing, while
 `~/.kiro/crew/mcp-launch-approvals/approvals.json` authorizes the exact resolved
 command and arguments together with the derived effective-environment hash that

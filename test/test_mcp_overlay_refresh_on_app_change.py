@@ -96,7 +96,12 @@ def _boot(home, stubs: frozenset[str], mates: Path | None = None) -> GatewayOrch
     }
     if mates is not None:
         inputs["mate_source_dir"] = mates
+    from kiro_crew.mcp_gateway import folder_use
+
     approvals = la.load_approvals()
+    # The start's own policy (``_init_mcp_gateway``), which the refresh reuses.
+    approvals.auto = True
+    approvals.auto_withheld = folder_use.mate_vault_stems()
     _r, boot_env = rewriter.rewrite_agents(**inputs, approvals=approvals)
     boot_env, _dropped = gw.filter_target_env(boot_env, approvals)
     la.save_pass(approvals)  # boot persists its pass, refusals included
@@ -250,10 +255,16 @@ def _sidecars(home) -> dict[str, bytes]:
 
 
 @pytest.mark.asyncio
-async def test_a_server_still_pending_approval_does_not_block_the_refresh(home) -> None:
-    """Boot refused and recorded ``pending``'s unapproved launch. The probe
-    refuses it again in the same way; that is no new decision, so an app that
-    only uses an approved server still gets its overlay."""
+async def test_a_server_still_pending_approval_does_not_block_the_refresh(
+    home, monkeypatch
+) -> None:
+    """Boot refused and recorded ``pending``'s launch, which the start does not admit
+    by itself (a crewmate's vault server, ``auto_withheld``). The probe refuses it
+    again in the same way; that is no new decision, so an app that only uses an
+    approved server still gets its overlay."""
+    from kiro_crew.mcp_gateway import folder_use
+
+    monkeypatch.setattr(folder_use, "mate_vault_stems", lambda: {la.target_stem("pending")})
     _seed_store(srv=([], None, {}))
     _spec(home.agents, "host", {"srv": _srv(), "pending": _srv(["-V"])})
     _boot(home, frozenset({"srv", "pending"}))
@@ -270,6 +281,22 @@ async def test_a_server_still_pending_approval_does_not_block_the_refresh(home) 
     }
     assert _routed(home, "myapp--one")
     assert la.approvals_path().read_bytes() == store_before
+
+
+@pytest.mark.asyncio
+async def test_a_shared_folder_named_server_does_not_block_the_refresh(home) -> None:
+    """The start keeps a launch that names the chat's folder per chat; the refresh
+    carries the start's policy, so it keeps it per chat too and applies."""
+    _seed_store(srv=([], None, {}))
+    _spec(home.agents, "host", {"srv": _srv(), "fs": _srv(["."])})
+    _boot(home, frozenset({"srv", "fs"}))
+    assert not _routed(home, "host", "fs")
+    _spec(home.agents, "myapp--one", {"srv": _srv(), "fs": _srv(["."])})
+
+    out = await overlay_refresh.refresh_after_agent_change(_wrote_specs)
+
+    assert out["applied"] is True
+    assert _routed(home, "myapp--one") and not _routed(home, "myapp--one", "fs")
 
 
 @pytest.mark.asyncio
