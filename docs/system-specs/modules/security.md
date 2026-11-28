@@ -2958,6 +2958,13 @@ transfer may hold its worker for a long time on a healthy mount.
     folder's `realpath`, checks `isdir` and asks `is_sensitive_canonical_path`
     about that `realpath`, so a stall cooldown over a healthy folder cannot be
     refused and audited as a sensitive match.
+  - The Claude settings seed, `acp/client_claude_seed._claude_settings_usable`,
+    is a reader of the second shape: it asks `is_sensitive_canonical_path` about
+    the `Path.resolve()` of `<work_dir>/.claude/settings.local.json` it computes,
+    and every caller runs `_write_claude_local_settings` under `asyncio.to_thread`.
+    So a resolver child that misses its deadline, or a pool with no child free,
+    cannot withhold a session's seed, and with it Crew's MCP tools, as if the
+    folder held a link or a protected file.
   - Concurrent inline callers coalesce target-cache rebuilds under an off-loop
     lock. Cache hits still resolve roots freshly, and a waiter resolves them
     again after acquiring the lock, so a root retargeted while waiting cannot

@@ -39,7 +39,7 @@ from kiro_crew.acp.session_mcp import session_mcp_deny_rules
 from kiro_crew.acp.spec_tools_allowlists import claude_ask_rules, session_allowlist_spec
 from kiro_crew.agent_sdk.backends import ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS
 from kiro_crew.atomic_write import atomic_write
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import is_sensitive_canonical_path
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import ClaudeAcpClient
@@ -70,10 +70,14 @@ def _claude_settings_usable(path: Path) -> bool:
     somewhere the project does not own.
 
     So a symlink at either component is REFUSED rather than followed, as is a
-    sensitive resolved target (the same guard
-    :func:`~kiro_crew.agent_discovery._read_agent_spec` applies to agent specs).
-    Refusing means exactly that: no seed. Nothing the user put there is read,
-    rewritten or removed -- which is already true of every path, link or not.
+    sensitive resolved target. That target is judged on
+    :func:`security.is_sensitive_canonical_path`, as
+    :func:`~kiro_crew.agent_discovery._read_agent_spec` judges agent specs: every
+    caller runs this off the event loop, where that gate answers inline, so a
+    resolver pool that misses its budget under load cannot refuse a healthy folder
+    as if it held a link or a protected file. Refusing means exactly that: no seed.
+    Nothing the user put there is read, rewritten or removed -- which is already
+    true of every path, link or not.
 
     The residual is stated in the caller's warning rather than papered over: a
     session on a refused path runs without Crew's seed, so it gets no
@@ -93,7 +97,7 @@ def _claude_settings_usable(path: Path) -> bool:
         # RuntimeError is pathlib's signal for a symlink LOOP, which a project
         # directory is one ``ln -s`` away from.
         return False
-    return not is_sensitive_path(str(real))
+    return not is_sensitive_canonical_path(str(real))
 
 
 def _share_settings_seed_if_identical(
