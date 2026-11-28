@@ -809,8 +809,9 @@ Turning selection off on them is safe.
   `scripts/ci_test_selection_ledger_night.py`: restore the ledger, read at most
   700 REST requests' worth of the last two days' pull-request runs with
   `scripts/ci_test_selection_ledger.py`, report on the whole ledger, and upload
-  `ledger.jsonl`, `notes.jsonl`, `rates.json` and `summary.md` as the artifact
-  `test-selection-ledger`, kept 90 days. The summary goes to the job summary.
+  `ledger.jsonl`, `notes.jsonl`, `unread.jsonl`, `rates.json` and `summary.md`
+  as the artifact `test-selection-ledger`, kept 90 days. The summary goes to
+  the job summary.
 - **A failure is not counted against the diff for one of five reasons.** Its
   shard went green on a rerun (`rerun_green`); the watcher's main-red issue was
   open and named its file when the row was recorded (`main_red`); the file
@@ -831,6 +832,16 @@ Turning selection off on them is safe.
   `settled`: its line holds the answer of the newest settled pass of the last
   36 hours (`held_from`), and with none that recent it is judged on the rows
   as they stand. `test/test_ci_test_selection_ledger_causes.py` pins both.
+- **A run GitHub will not let a pass read does not hold every pass open.** The
+  pass prints what `gh` said of each run it could not read. When the newest
+  attempt of a run that ended in success will not list its jobs, the pass reads
+  the attempts below it and the summary says which: success means every job
+  run again ended green, so a shard that failed below counts as green on a
+  rerun. A run that answered a server error on passes of two different nights
+  is given up on: it no longer keeps a pass from being settled, it is tried
+  once a night, and the summary lists it by id and status until it reads or
+  is 14 days old. Both are kept in `unread.jsonl`
+  (`scripts/ci_test_selection_ledger_causes.py`, "Unread runs").
 - **A pass keeps out of a low pool.** It reads nothing unless the hour's pool
   holds 7,500 requests beyond what it may spend. Under that it uploads nothing
   and ends green with a notice; it never waits for a reset, and a later pass

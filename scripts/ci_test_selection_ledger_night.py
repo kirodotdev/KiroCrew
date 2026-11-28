@@ -46,6 +46,7 @@ the first line says how many.
 `scripts/ci_test_selection_ledger_causes.py`) is restored from the same archive
 when it holds one. An archive without it, or with one that does not read as
 notes, restores none: no note then labels a failure, and the pass goes on.
+`unread.jsonl` (the runs a pass could not read) is restored the same way.
 
 What a pass spends
 ------------------
@@ -211,10 +212,12 @@ def restore(get: step.Get, env: Mapping[str, str], path: Path, today: datetime) 
             run, artifact = last_kept(get, repo, token, branch)
         archive = step.download(get, repo, artifact, token, MAX_ARCHIVE_BYTES)
         text = step.member(archive, LEDGER_NAME, alone=False, most=MAX_LEDGER_BYTES)
-        try:
-            notes = step.member(archive, NOTES_NAME, alone=False, most=causes.MAX_NOTES_BYTES)
-        except step.NoBundle:
-            notes = None
+        beside: dict[str, bytes] = {}
+        for name in (NOTES_NAME, causes.UNREAD_NAME):
+            try:
+                beside[name] = step.member(archive, name, alone=False, most=causes.MAX_NOTES_BYTES)
+            except step.NoBundle:
+                pass
     except step.NothingPublished as nothing:
         return f"The ledger starts empty tonight: {nothing}. Earlier days of data are not in it."
     except step.RateLimited as limited:
@@ -228,8 +231,8 @@ def restore(get: step.Get, env: Mapping[str, str], path: Path, today: datetime) 
             f"the last ledger could not be restored: {type(error).__name__}: {error}"
         ) from error
     kept, dropped = restored_rows(text, path, today)
-    if notes is not None:
-        path.with_name(NOTES_NAME).write_bytes(notes)
+    for name, held in beside.items():
+        path.with_name(name).write_bytes(held)
     old = f", {dropped} older than {KEEP_DAYS} days dropped" if dropped else ""
     hand = ", named by hand (`restore_run`)" if wanted else ""
     return (
