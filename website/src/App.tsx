@@ -13,6 +13,7 @@ import { railWidthFor } from './hooks/useRailWidth'
 import { FOCUS_INSET } from './hooks/useFocusMode'
 import { OVERLAY_Z_MAX, THEME_DECOR_BEHIND_SLOT_ID, THEME_DECOR_SLOT_ID, registerThemeDecorBehindSlot, registerThemeDecorSlot, useThemeDecorSlot } from './lib/themeDecorLayer'
 import RegisteredThemeOverlays from './shell/RegisteredThemeOverlays'
+import { isFullScreenExitHint } from './shell/platform/fullScreenExitHint'
 import { ZoomProvider } from './hooks/ZoomProvider'
 import { api } from './api/client'
 import { MetricsCard } from './shell/topbar/metricsReadout'
@@ -1081,6 +1082,9 @@ export default function App() {
       {/* Remote instance panes — embedded dashboards kept warm (mounted, hidden)
           so switching is instant; the active instance fills the pane. */}
       <InstancesViewport macInset={macInset} />
+      {/* The local pane hides its notices with it while a Remote Crew tab is
+          shown, but the fullscreen hint is about the window, so it shows here. */}
+      {activeInstanceId !== null && isFullScreenExitHint(agentSwitchNotice) && <AgentSwitchNoticeBanner notice={agentSwitchNotice} />}
       {/* macOS and Windows: window-drag strips for the LOCAL header's gaps while it is on
           screen (docked, or peeked in focus mode), placed to be structurally
           identical to the pane strips that provably work — the
