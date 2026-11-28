@@ -233,6 +233,24 @@ def test_the_status_of_an_unread_run_is_the_error_that_stopped_the_read(
     assert _settled(tmp_path) == [False, False] and "run 405" not in summary(tmp_path)
 
 
+def test_a_listing_below_the_passed_over_attempt_that_fails_is_the_error_that_counts(
+    gh: FakeGh, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Attempt 3 answers 502 and is passed over; attempt 1 hits the limit, and that stops the read."""
+    run = gh.add(406, 7, [[job(4061, 1)], [job(4062, 1)], [job(4063, 1)]], date=RUN_DAY)
+    run["conclusion"] = "success"
+    gh.unlisted[(406, 3)] = SERVER_ERROR
+    gh.unlisted[(406, 1)] = RATE_LIMIT
+
+    assert _pass(tmp_path) == 0
+
+    assert (
+        "run 406: gh could not read it (rate limit); a later pass will" in capsys.readouterr().err
+    )
+    kept = _unread(tmp_path)[406]
+    assert (kept["status"], kept["nights"], kept["through"]) == ("rate limit", [], 0)
+
+
 def test_every_attempt_is_read_when_the_newest_lists(gh: FakeGh, tmp_path: Path) -> None:
     base = 4030
     run = gh.add(
