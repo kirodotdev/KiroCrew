@@ -8054,7 +8054,9 @@
       "held_elsewhere": "{{label}} は別のセッションで使用中です。",
       "unavailable": "この送信先は利用できません。",
       "unknown_error": "不明なエラー",
-      "targets_load_failed": "このセッションが接続できるチャンネルを読み込めませんでした。"
+      "targets_load_failed": "このセッションが接続できるチャンネルを読み込めませんでした。",
+      "discord_add_user_id": "Discord のユーザー ID を追加",
+      "discord_add_user_id_why": "追加するまで、Discord の DM やスレッドで送ったメッセージは無視されます。"
     },
     "logEntry": {
       "cancelled": "キャンセル済み",

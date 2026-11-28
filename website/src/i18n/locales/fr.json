@@ -8474,7 +8474,9 @@
       "held_elsewhere": "{{label}} est utilisé par une autre session.",
       "unavailable": "Cette destination est indisponible.",
       "unknown_error": "erreur inconnue",
-      "targets_load_failed": "Impossible de charger les canaux auxquels cette session peut se connecter."
+      "targets_load_failed": "Impossible de charger les canaux auxquels cette session peut se connecter.",
+      "discord_add_user_id": "Ajoute ton ID d’utilisateur Discord",
+      "discord_add_user_id_why": "D’ici là, les messages que tu envoies dans Discord, en message privé ou dans un fil, sont ignorés."
     },
     "logEntry": {
       "cancelled": "Annulé",

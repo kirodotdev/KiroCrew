@@ -8264,7 +8264,9 @@
       "held_elsewhere": "{{label}} অন্য একটি সেশন ব্যবহার করছে।",
       "unavailable": "এই গন্তব্যটি উপলভ্য নয়।",
       "unknown_error": "অজানা ত্রুটি",
-      "targets_load_failed": "এই সেশন যে চ্যানেলগুলিতে যুক্ত হতে পারে তা লোড করা যায়নি।"
+      "targets_load_failed": "এই সেশন যে চ্যানেলগুলিতে যুক্ত হতে পারে তা লোড করা যায়নি।",
+      "discord_add_user_id": "তোমার Discord ইউজার ID যোগ করো",
+      "discord_add_user_id_why": "ততক্ষণ Discord-এ DM বা থ্রেডে তোমার পাঠানো মেসেজ উপেক্ষা করা হয়।"
     },
     "logEntry": {
       "cancelled": "বাতিল করা হয়েছে",

@@ -8054,7 +8054,9 @@
       "held_elsewhere": "{{label}} 正在被另一个会话使用。",
       "unavailable": "此目标当前不可用。",
       "unknown_error": "未知错误",
-      "targets_load_failed": "无法加载此会话可连接的频道。"
+      "targets_load_failed": "无法加载此会话可连接的频道。",
+      "discord_add_user_id": "添加你的 Discord 用户 ID",
+      "discord_add_user_id_why": "添加之前，你在 Discord 私聊或话题中发送的消息都会被忽略。"
     },
     "logEntry": {
       "cancelled": "已取消",
