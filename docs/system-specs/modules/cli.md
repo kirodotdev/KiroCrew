@@ -1943,7 +1943,7 @@ On the `gateway` command path only, right after the persistence preflight
 ```python
 if args.command == "gateway":
     _refuse_unpersistable_data_home()
-    maybe_reexec(sys.argv[1:])
+    live_target_exec = maybe_reexec(sys.argv[1:])
 ```
 
 The preflight runs `probe_file_persistence` on the data home (created through
@@ -1958,15 +1958,22 @@ and, when it names a different checkout, `os.execve`s into that checkout's own
 before it returns) is written to `$KIROCREW_HOME`,
 before the gateway lock is acquired, and before any socket is bound — so exec'ing
 away leaves nothing half-done. It is **fail-safe**: an absent, unreadable,
-malformed, or stale pointer (missing binary, same image already running, or
-`KIROCREW_LIVE_EXECED` marker already in env), or one naming a checkout it cannot
-stat, causes the function to return, and the currently-installed build boots
-normally. A bad pointer can never leave the
-host with no gateway. The exec'd image removes the marker from its own environment
+malformed, or stale pointer (missing binary, or same image already running), or
+one naming a checkout it cannot stat, causes the function to return, and the
+currently-installed build boots normally. A bad pointer can never leave the
+host with no gateway. With the `KIROCREW_LIVE_EXECED` marker already in env it
+returns too, without reading the pointer: this process is the image the exec
+started. The exec'd image removes the marker from its own environment
 as it returns, so any gateway it later starts or re-execs into (an in-app restart,
 or the replacement of a detached `kirocrew restart`, which is how Dev Fleet's
 foreground Make live restarts) reads the pointer again instead of booting the
-image that restarted it.
+image that restarted it. Popping it is also how that image knows it was handed
+over: `maybe_reexec` returns True there (False in every other case), and the
+gateway logs `live target in use; handed over by exec` at INFO right after it
+takes the gateway lock and rotates `gateway.log`, so the line lands in this
+boot's log. Like every INFO line it shows only at `agent.log_level` INFO or
+lower; the default WARNING drops it. The executed path stays on stderr only,
+written by the launching image before the exec.
 
 Gateway only — a plain CLI invocation (`kirocrew doctor`, `kirocrew chat`, etc.)
 keeps running the install the user typed, not a worktree someone made live.
