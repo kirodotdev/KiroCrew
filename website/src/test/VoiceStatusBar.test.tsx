@@ -66,6 +66,59 @@ describe('VoiceStatusBar', () => {
     }
   })
 
+  it('says transcription is under way once the dictation has produced words, and shows the wait moving', () => {
+    vi.useFakeTimers()
+    vi.stubGlobal('matchMedia', (query: string) => ({
+      matches: query === '(prefers-reduced-motion: reduce)',
+      media: query,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    }))
+    try {
+      const props = { recording: false, level: 0, draining: true, onCancelDrain: vi.fn(), onSelectDevice: vi.fn() }
+      const { rerender } = render(<VoiceStatusBar {...props} />)
+      const strip = () => screen.getByTestId('voice-status-draining')
+      expect(strip()).toHaveTextContent('Getting ready to transcribe your dictation.')
+      expect(screen.getByTestId('voice-drain-elapsed').textContent).toBe('0:00')
+      act(() => { vi.advanceTimersByTime(12_000) })
+      expect(screen.getByTestId('voice-drain-elapsed').textContent).toBe('0:12')
+
+      rerender(<VoiceStatusBar {...props} transcribing />)
+      expect(strip()).toHaveTextContent('Transcribing your dictation.')
+      expect(strip()).not.toHaveTextContent('Getting ready')
+      expect(screen.getByTestId('voice-drain-elapsed').textContent).toBe('0:12')
+
+      // A drain that ends and a new one that begins starts its clock over.
+      rerender(<VoiceStatusBar {...props} draining={false} />)
+      rerender(<VoiceStatusBar {...props} />)
+      expect(screen.getByTestId('voice-drain-elapsed').textContent).toBe('0:00')
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('keeps the drain clock running when the motion preference changes mid-wait', () => {
+    vi.useFakeTimers()
+    const mq = { matches: true, media: '', addEventListener: vi.fn(), removeEventListener: vi.fn() }
+    vi.stubGlobal('matchMedia', () => mq)
+    try {
+      render(<VoiceStatusBar recording={false} level={0} draining onCancelDrain={vi.fn()} onSelectDevice={vi.fn()} />)
+      act(() => { vi.advanceTimersByTime(12_000) })
+      expect(screen.getByTestId('voice-drain-elapsed').textContent).toBe('0:12')
+
+      mq.matches = false
+      act(() => { for (const [, onChange] of mq.addEventListener.mock.calls) onChange() })
+      // Past the notice's delay, then long enough for the clock to tick again.
+      act(() => { vi.advanceTimersByTime(1_000) })
+      act(() => { vi.advanceTimersByTime(1_000) })
+      expect(screen.getByTestId('voice-drain-elapsed').textContent).toBe('0:14')
+    } finally {
+      vi.useRealTimers()
+      vi.unstubAllGlobals()
+    }
+  })
+
   it('keeps explaining the model load after capture ends', () => {
     // The mic is released the moment the key comes up, but the retained audio is
     // still waiting on the model. An empty strip here is a composer that looks

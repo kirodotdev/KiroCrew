@@ -10085,6 +10085,7 @@
       "discard_dictation_consequence": "বাতিল করলে তা আর ফেরানো যাবে না, তবে তুমি নিজে যা লিখেছ তা থেকে যাবে, আর আবার ডিক্টেশন করা যাবে।",
       "recording": "রেকর্ডিং হচ্ছে",
       "waiting_for_speech_model": "তোমার ডিক্টেশন ট্রান্সক্রাইব করার প্রস্তুতি চলছে।",
+      "transcribing_dictation": "তোমার ডিক্টেশন ট্রান্সক্রাইব করা হচ্ছে।",
       "discard_dictation": "ডিক্টেশন বাতিল করো",
       "retry_transcription": "আবার চেষ্টা করো",
       "save_recording": "রেকর্ডিং সংরক্ষণ করো",

@@ -9848,6 +9848,7 @@
       "discard_dictation_consequence": "放弃之后找不回来，但你自己打的字会留下，也可以重新口述一遍。",
       "recording": "正在录音",
       "waiting_for_speech_model": "正在准备转写你的录音。",
+      "transcribing_dictation": "正在转写你的录音。",
       "discard_dictation": "放弃这段口述",
       "retry_transcription": "重试",
       "save_recording": "保存录音",

@@ -10322,6 +10322,7 @@
       "discard_dictation_consequence": "Descartar no se puede deshacer, pero lo que escribiste tú se conserva y puedes dictar de nuevo.",
       "recording": "Grabando",
       "waiting_for_speech_model": "Preparando la transcripción de tu dictado.",
+      "transcribing_dictation": "Transcribiendo tu dictado.",
       "discard_dictation": "Descartar el dictado",
       "retry_transcription": "Reintentar",
       "save_recording": "Guardar la grabación",

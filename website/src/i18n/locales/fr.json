@@ -10322,6 +10322,7 @@
       "discard_dictation_consequence": "Abandonner est définitif, mais ce que tu as tapé toi-même est conservé et tu peux dicter à nouveau.",
       "recording": "Enregistrement",
       "waiting_for_speech_model": "Préparation de la transcription de ta dictée.",
+      "transcribing_dictation": "Transcription de ta dictée en cours.",
       "discard_dictation": "Abandonner la dictée",
       "retry_transcription": "Réessayer",
       "save_recording": "Sauvegarder l’enregistrement",

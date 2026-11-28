@@ -10,6 +10,7 @@ import VoiceMuteButton from './VoiceMuteButton'
 import { DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger } from './ui/dropdown-menu'
 
 import { i18nT } from '../i18n/t'
+import { formatElapsedClock } from '../lib/elapsedClock'
 import { downloadLabel } from '../lib/sttProviders'
 import type { SttModelProgress } from '../lib/sttProviders'
 import type { KeptRecording } from '../hooks/useVoiceInput'
@@ -69,6 +70,10 @@ interface Props {
   /** `action.label` is a substring of `text` rendered as a button (the chat
    *  that holds the mic); the rest of the text stays plain. */
   notice?: { text: string; tone: 'muted' | 'ok'; action?: { label: string; onClick: () => void } } | null
+  /** The dictation has produced words (during capture or after Stop), so the
+   *  drain is transcription under way and the strip stops saying it is getting
+   *  ready. Set by the transcript itself, never by typing in the composer. */
+  transcribing?: boolean
 }
 
 /**
@@ -114,26 +119,45 @@ function renderNoticeText(notice: NonNullable<Props['notice']>) {
   )
 }
 
-function DelayedDrainNotice({ active, children }: { active: boolean; children: ReactNode }) {
+/** How long the drain has waited, counting from its start. Without it a wait of a
+ *  minute and a stuck one look the same; `role="timer"` keeps the per-second
+ *  change out of the strip's status announcements. */
+function DrainElapsed({ since }: { since: number }) {
+  const [seconds, setSeconds] = useState(() => Math.floor((performance.now() - since) / 1000))
+  useEffect(() => {
+    const tick = () => setSeconds(Math.floor((performance.now() - since) / 1000))
+    const id = window.setInterval(tick, 250)
+    return () => window.clearInterval(id)
+  }, [since])
+  return (
+    <span role="timer" data-testid="voice-drain-elapsed" className="shrink-0 tabular-nums">
+      {formatElapsedClock(seconds)}
+    </span>
+  )
+}
+
+function DelayedDrainNotice({ active, children }: { active: boolean; children: (since: number) => ReactNode }) {
   const reduceMotion = useReducedMotion()
-  const [ready, setReady] = useState(active && reduceMotion)
+  // When the drain began, once its notice is ready to show; null until then.
+  const [since, setSince] = useState<number | null>(() => (active && reduceMotion ? performance.now() : null))
 
   useEffect(() => {
     if (!active) {
-      setReady(false)
+      setSince(null)
       return
     }
+    const start = performance.now()
     if (reduceMotion) {
-      setReady(true)
+      setSince((prev) => prev ?? start)
       return
     }
-    const timer = setTimeout(() => setReady(true), DRAIN_NOTICE_DELAY_S * 1000)
+    const timer = setTimeout(() => setSince((prev) => prev ?? start), DRAIN_NOTICE_DELAY_S * 1000)
     return () => clearTimeout(timer)
   }, [active, reduceMotion])
 
   return (
     <AnimatePresence initial={false}>
-      {active && ready && (
+      {active && since !== null && (
         <motion.div
           key="draining"
           initial={false}
@@ -142,14 +166,14 @@ function DelayedDrainNotice({ active, children }: { active: boolean; children: R
           transition={reduceMotion ? { duration: 0 } : { duration: 0.2, ease: 'easeOut' }}
           className="overflow-hidden"
         >
-          {children}
+          {children(since)}
         </motion.div>
       )}
     </AnimatePresence>
   )
 }
 
-export default function VoiceStatusBar({ recording, level, muted = false, onToggleMute, deviceLabel, deviceId, error, onDismissError, keptRecording, onSelectDevice, deviceSwitchIsLive, download, draining, onCancelDrain, notice }: Props) {
+export default function VoiceStatusBar({ recording, level, muted = false, onToggleMute, deviceLabel, deviceId, error, onDismissError, keptRecording, onSelectDevice, deviceSwitchIsLive, download, draining, onCancelDrain, notice, transcribing = false }: Props) {
   /* Addresses the one visible sentence that says what a discard costs, so the
      discard button can point at it. Above the early returns because it is a
      hook, and generated rather than fixed because two panes can each mount a
@@ -354,21 +378,27 @@ export default function VoiceStatusBar({ recording, level, muted = false, onTogg
     // that accepts no dictation while showing no reason is the shape a user
     // reads as broken. It appears only after a short delay, since most drains
     // end within a fraction of a second, and folds away when the final lands.
+    // Once the dictation has produced words the getting-ready stage is over, so
+    // the line says transcription is under way; the clock shows the wait moving.
     return (
       <DelayedDrainNotice active={!!drainCancel}>
-        <div
-          role="status"
-          data-testid="voice-status-draining"
-          className="flex items-start gap-2 px-3 py-1.5 text-[12px] leading-snug border-b border-border bg-chrome/50 text-muted"
-        >
-          <Loader2 size={13} className="shrink-0 mt-0.5 animate-spin" aria-hidden="true" />
-          <span className="flex-1 min-w-0 break-words">
-            {i18nT('components.voiceStatusBar.waiting_for_speech_model')}
-            <span className="block">{i18nT(keptLine)}</span>
-            {consequenceLine}
-          </span>
-          {cancelButton}
-        </div>
+        {(since) => (
+          <div
+            role="status"
+            data-testid="voice-status-draining"
+            className="flex items-start gap-2 px-3 py-1.5 text-[12px] leading-snug border-b border-border bg-chrome/50 text-muted"
+          >
+            <Loader2 size={13} className="shrink-0 mt-0.5 animate-spin" aria-hidden="true" />
+            <span className="flex-1 min-w-0 break-words">
+              {i18nT(transcribing ? 'components.voiceStatusBar.transcribing_dictation' : 'components.voiceStatusBar.waiting_for_speech_model')}
+              {' '}
+              <DrainElapsed since={since} />
+              <span className="block">{i18nT(keptLine)}</span>
+              {consequenceLine}
+            </span>
+            {cancelButton}
+          </div>
+        )}
       </DelayedDrainNotice>
     )
   }

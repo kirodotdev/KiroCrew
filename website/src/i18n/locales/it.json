@@ -10322,6 +10322,7 @@
       "discard_dictation_consequence": "Scartare non si può annullare, ma quello che hai scritto tu resta e puoi dettare di nuovo.",
       "recording": "Registrazione",
       "waiting_for_speech_model": "Preparazione della trascrizione della tua dettatura.",
+      "transcribing_dictation": "Trascrizione della tua dettatura in corso.",
       "discard_dictation": "Scarta la dettatura",
       "retry_transcription": "Riprova",
       "save_recording": "Salva la registrazione",

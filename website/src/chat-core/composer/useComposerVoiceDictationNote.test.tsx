@@ -147,6 +147,35 @@ describe('dictation provenance: recording what holds spoken words', () => {
   })
 })
 
+describe('transcriptStarted: what the drain strip names as the stage', () => {
+  it('is set by the first hypothesis with words, kept for the dictation, and reset by the next capture', async () => {
+    const { view, inputRef, partial } = mount({ streaming: true })
+    await act(async () => { await view.result.current.startVoice() })
+    // Typing in the composer and an empty hypothesis are not transcription.
+    inputRef.current = 'typed by hand'
+    view.rerender()
+    await act(async () => { partial()('', 'slot-a') })
+    expect(view.result.current.transcriptStarted).toBe(false)
+
+    // Words arriving during capture count, so a drain with no further text
+    // after Stop still reads as transcribing.
+    await act(async () => { partial()('hello', 'slot-a') })
+    expect(view.result.current.transcriptStarted).toBe(true)
+    await act(async () => { partial()('', 'slot-a') })
+    expect(view.result.current.transcriptStarted).toBe(true)
+
+    await act(async () => { await view.result.current.startVoice() })
+    expect(view.result.current.transcriptStarted).toBe(false)
+  })
+
+  it('ignores a hypothesis for another session', async () => {
+    const { view, partial } = mount({ streaming: true })
+    await act(async () => { await view.result.current.startVoice() })
+    await act(async () => { partial()('stray', 'slot-b') })
+    expect(view.result.current.transcriptStarted).toBe(false)
+  })
+})
+
 describe('dictation provenance: a discard takes back what it took out', () => {
   it('a hypothesis that retracts to nothing leaves a typed draft unmarked', async () => {
     const { view, inputRef, partial } = mount({ streaming: true })
