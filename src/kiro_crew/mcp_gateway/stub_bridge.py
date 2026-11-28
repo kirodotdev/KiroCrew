@@ -602,6 +602,15 @@ async def run_bridge(
             # Best-effort stop signal; the daemon thread is never joined, so
             # shutdown never blocks on it regardless.
             if writer_thread is not None:
+                queued, failed = write_q.qsize(), writer_failed.is_set()
+                if queued or failed:
+                    # Frames kiro-cli may never get: the stub can exit before
+                    # the writer drains them, or the writer is already gone.
+                    logger.info(
+                        "stub stdout pump ended: queued_frames=%d writer_failed=%s",
+                        queued,
+                        failed,
+                    )
                 try:
                     write_q.put_nowait(None)
                 except queue.Full:
