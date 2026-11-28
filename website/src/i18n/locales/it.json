@@ -9536,7 +9536,8 @@
       "saving": "Salvataggio in corso…",
       "tap_to_comment": "Tocca per scrivere un commento…",
       "quote": "Cita",
-      "quote_hint": "Cita la selezione nel compositore di questa conversazione: la tua risposta va nella chat principale"
+      "quote_hint": "Cita la selezione nel compositore di questa conversazione: la tua risposta va nella chat principale",
+      "quote_hint_side": "Cita la selezione nel compositore della Chat laterale: la tua domanda non va nella chat principale"
     },
     "lessonSaved": {
       "saved": "Lezione salvata: {{rule}}",

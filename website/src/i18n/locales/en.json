@@ -5707,7 +5707,8 @@
       "ask_hint": "Opens Side Chat with the selection quoted",
       "copy": "Copy",
       "quote": "Quote",
-      "quote_hint": "Quotes the selection into the composer of this conversation — your reply goes to the main chat"
+      "quote_hint": "Quotes the selection into the composer of this conversation — your reply goes to the main chat",
+      "quote_hint_side": "Quotes the selection into the Side Chat composer — your question stays out of the main chat"
     },
     "sendToInstanceSubmenu": {
       "not_connected": "not connected",
