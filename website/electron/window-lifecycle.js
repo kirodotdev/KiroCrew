@@ -67,6 +67,7 @@ const {
   OVERLAY_BACKGROUND: WINDOWS_TITLEBAR_BACKGROUND,
 } = require("./windows-titlebar");
 const { attachFrameLoadLogging } = require("./frame-load-log");
+const { attachWindowFocusLog } = require("./window-focus-log");
 const { attachPaneAssetJournal } = require("./pane-asset-journal");
 const { createMemoryWatchLog } = require("./memory-watch-log");
 const { createCageTrace } = require("./cage-trace");
@@ -643,6 +644,8 @@ function createWindowLifecycle(options) {
     win.on("focus", () => {
       for (const entry of browserPanels.values()) entry.manager.reclaimFocus();
     });
+    // After the browser panels' hand-back above, so a focus line shows where it left focus.
+    attachWindowFocusLog(win, view, { window: win === mainWindow ? "main" : "connection", log: glog });
 
     // Same-origin windows remain in-app. Cross-origin web URLs and the audited
     // custom-scheme allowlist go to the OS; every other target fails closed.

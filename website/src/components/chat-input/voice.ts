@@ -21,6 +21,8 @@ import { slotRowByKey } from '../../store/slotIndex'
    press-and-hold target. */
 
 type VoiceInput = Partial<ComposerVoiceInputProps>
+/** No Voice atom mounted: every dictation value at its idle default. */
+export const NO_VOICE: VoiceInput = {}
 /**
  * Whether the composer is in hold-to-talk mode (`'1'`) — the WeChat-style swap
  * where the textarea is replaced by a hold target. Persisted because using voice

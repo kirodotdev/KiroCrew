@@ -48,7 +48,7 @@ import PasteHoverLayer from './PasteHoverLayer'
 import FollowUpBar from './FollowUpBar'
 import { platformShortcut } from '../utils/platform'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { useComposerDraftText, useComposerMentionSlice, useComposerPasteSlice, useComposerVoiceSlice, type ComposerVoiceInputProps } from '../chat-core/composer/Composer'
+import { useComposerDraftText, useComposerMentionSlice, useComposerPasteSlice, useComposerVoiceSlice } from '../chat-core/composer/Composer'
 import { useComposerTreeDrop } from './composerTreeDrop'
 import { hasListLine } from './composerListIndent'
 import { useStopEscapeHatch } from '../hooks/useStopEscapeHatch'
@@ -71,7 +71,7 @@ import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
 import { useComposerPickers } from '../chat-core/composer/pickers'
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'
 import { usePickerSource } from './dashboardPickerSource'
-import { useDictationControls, useHoldToTalk } from './chat-input/voice'
+import { NO_VOICE, useDictationControls, useHoldToTalk } from './chat-input/voice'
 import { HoldToTalkBar, MicButton, VoiceCaptureStatus } from './chat-input/VoiceControls'
 import { AgentChip, ContextUsageControl, ModelChip, SessionControlChips, useContextPopover, useShelfMeasure } from './chat-input/ContextShelf'
 import { useAutoCompactThreshold } from './chat-input/autoCompact'
@@ -87,6 +87,7 @@ import { CollapsedComposerBar, collapseMenuRowElement, useComposerCollapse } fro
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { useComposerFocus, useComposerKeyDown, useEditorInput } from './chat-input/keyboard'
 import { useComposerOptimizeEscape } from './chat-input/optimizeEscape'
+import { useComposerEditableLog } from './chat-input/editableLog'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { INPUT_DEFAULT_MAX_H, INPUT_DRAG_MIN_H, INPUT_PREFILL_MAX_H, useInputAreaKeyboardLift, useManualHeight, useStripHeights, useTextareaAutosize } from './chat-input/sizing'
 import { usePromptHistory } from './chat-input/draftHistory'
@@ -119,7 +120,7 @@ import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,image/heic,image/heif,.heic,.heif'
 // Video containers the server accepts (see `_ALLOWED_VIDEO_EXT`). MIME form, not
 // extensions, because this string is also what the MOBILE photo picker filters
-// the library by: iOS shows videos only when a video/* type is listed, so an
+// the library by: iOS shows videos only when a video MIME type is listed, so an
 // extension-only hint is what made a phone able to attach photos and nothing else.
 // One MIME per accepted extension — `video/x-m4v` is NOT covered by `video/mp4`
 // in a picker's filter, so omitting it hides a file the server would accept.
@@ -161,9 +162,6 @@ export {
 } from '../lib/effort'
 export { UNATTENDED_APPROVAL_SOURCES } from './chat-input/approval'
 export type { ComposerBusyMode } from './chat-input/props'
-
-/** No Voice atom mounted: every dictation value at its idle default. */
-const NO_VOICE: Partial<ComposerVoiceInputProps> = {}
 
 function ChatInput({
   aboveComposer,
@@ -708,6 +706,7 @@ function ChatInput({
     composerDisabled: disabled || typingLocked || streamingDictationReadOnly,
   })
   useEffect(() => { onOptimizingChange?.(optimizing) }, [optimizing, onOptimizingChange])
+  useComposerEditableLog({ disabled, optimizing, typingLocked, streamingDictation: streamingDictationReadOnly, voiceRecording, voiceTranscribing })
   // A locked composer (a memory-mode switch is moving its draft) must not
   // start an optimize: the rewrite would land in the slot being deleted.
   // Every optimize entry, Send included, goes through here.
