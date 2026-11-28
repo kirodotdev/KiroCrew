@@ -256,7 +256,9 @@ describe('the wide filter rail', () => {
       await screen.findByText('Work in a worktree')
       expect(screen.queryByRole('complementary', { name: 'Filters' })).toBeNull()
       fireEvent.click(screen.getByRole('button', { name: 'Filters' }))
-      expect(await screen.findByRole('dialog', { name: 'Filters' })).toBeVisible()
+      // The sheet mounts on the first frame of its enter animation (opacity 0),
+      // so wait for a frame to land rather than asserting at mount (#44026).
+      await waitFor(() => expect(screen.getByRole('dialog', { name: 'Filters' })).toBeVisible())
     } finally {
       globalThis.ResizeObserver = original
     }
