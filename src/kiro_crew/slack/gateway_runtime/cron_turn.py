@@ -201,8 +201,17 @@ async def _cron_run_sequence(
     # Run-scoped: a sequence where one agent got a tool through has
     # done work, even if a later agent was blocked outright.
     _gate = _GateTally()
+    # The run's result is the last agent's reply: whether that reply was empty
+    # (for the duplicate check, as on the single-agent site), the session and
+    # client that wrote it, which deliver it, and that session's MCP report,
+    # read before the step's own reset clears it.
+    _seq_empty_reply = False
+    _seq_reply_key = ""
+    _seq_reply_client: Any = None
+    _seq_reply_mcp: dict[str, Any] | None = None
     # Imported here: this module's functions run on the gateway's globals.
     from kiro_crew.apps.own_agent_tools import app_run_of
+    from kiro_crew.dashboard.mate_thread_wakes import provider_mcp_payload
     from kiro_crew.tracing import turns as trace_turns
 
     for step in steps:
@@ -457,11 +466,14 @@ async def _cron_run_sequence(
                     # reports it: one event per step that landed.
                     record_interaction_event(client, agent_session_key, "cron")
                     await _seq_hooks.stop(result_text)
-                if not result_text:
+                _seq_empty_reply = not result_text
+                if _seq_empty_reply:
                     result_text = _gate.empty_reply_placeholder()
                 result_text = _annotate_model_fallback(
                     result_text, client, stop_reason=_seq_stop["reason"]
                 )
+                _seq_reply_key, _seq_reply_client = agent_session_key, client
+                _seq_reply_mcp = provider_mcp_payload(client)
                 _seq_step_notes.append((agent, declared_mcp_not_ready_note(client)))
                 # The spec notices for this step's session, once per agent.
                 _seq_notices = _seq_hooks.notices()
@@ -647,20 +659,43 @@ async def _cron_run_sequence(
     _seq_missing = declared_mcp_note_change(f"cron:{job.id}", _seq_note, record=False)
     if _seq_missing:
         _seq_mcp_notes.insert(0, _seq_missing)
-    if _seq_mcp_notes:
-        result_text = "\n".join(_seq_mcp_notes) + "\n\n" + result_text
-    if _seq_directive_refusals:
-        result_text = "\n\n".join([*_seq_directive_refusals, result_text])
-    if _seq_downgraded:
-        result_text = _annotate_model_downgrade(job, result_text)
-    result_text = _annotate_partial_block(result_text, _gate)
+
+    def _seq_annotated(text: str) -> str:
+        if _seq_directive_refusals:
+            text = "\n\n".join([*_seq_directive_refusals, text])
+        if _seq_downgraded:
+            text = _annotate_model_downgrade(job, text)
+        return _annotate_partial_block(text, _gate)
+
+    _seq_reply = result_text
+    result_text = _seq_annotated(
+        "\n".join(_seq_mcp_notes) + "\n\n" + _seq_reply if _seq_mcp_notes else _seq_reply
+    )
+    # As on the single-agent site, the duplicate check carries the run's full
+    # missing-server note rather than the warning printed only when that set
+    # changes, and leaves out the spec notices that lead every run.
+    _seq_dedup = _seq_annotated(f"{_seq_note}\n\n{_seq_reply}" if _seq_note else _seq_reply)
+    rh = _result_hash(_dedup_text(_seq_dedup, _gate, empty_reply=_seq_empty_reply))
     job.set_run_result(result_text)
     declared_mcp_note_change(f"cron:{job.id}", _seq_note)
     # This path owns the same verdict as the single-agent one, so a
     # multi-agent job's failure counter moves in both directions —
     # which is what keeps auto-pause both reachable and clearable.
     _apply_gate_verdict(job, _gate)
-    return result_text
+    # The result reaches the job's tab, the bell, Slack and a channel as a
+    # single-agent run's does, from the session of the agent that wrote it. No
+    # context meter or turn footer goes with it: the tab runs on the job's own
+    # key, which is none of the agents' sessions, and the run was several turns.
+    return await self._deliver_cron_agent_result(
+        job,
+        _seq_reply_key,
+        _seq_reply_client,
+        result_text,
+        rh,
+        None,
+        None,
+        mcp_report=_seq_reply_mcp,
+    )
 
 
 async def _cron_run_single(

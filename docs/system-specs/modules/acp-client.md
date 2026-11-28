@@ -2902,7 +2902,8 @@ duplicate-result check hashes the result with the run's full missing-server
 note in front, printed or not, so the same answer with the same missing set is
 still a duplicate and a changed set is posted. An agent sequence keeps one combined note
 per run, naming each step's missing servers, under the job's key and records it
-only once the run's result is stored. A task-runner step, a workflow agent step
+only once the run's result is stored; its duplicate-result check hashes the result
+with that combined note in front, as a single-agent run's does. A task-runner step, a workflow agent step
 (cold, pooled after each reset,
 or unpooled) and a heartbeat turn wait the same way on a new session. A task-runner
 step adds `missing_mcp_notice()` to the MCP notice it already sends; a heartbeat names every

@@ -400,6 +400,7 @@ from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest a
     _fresh_crew_mode_conductor,
 )
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
 )
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers

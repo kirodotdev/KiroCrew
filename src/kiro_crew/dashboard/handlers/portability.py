@@ -255,8 +255,9 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
 
     ``?include_sessions=true`` adds the persistent dashboard chats
     (`portability._write_sessions`); without it the archive carries none.
-    ``?include_agent_templates=true`` adds the agent templates the crews name, with
-    their MCP server ``env`` and ``headers`` values replaced by a placeholder
+    ``?include_agent_templates=true`` adds the agent templates the crews name and the
+    ones their subagent allow lists name in turn, with their MCP server ``env`` and
+    ``headers`` values and ``oauth.clientSecret`` replaced by a placeholder
     (`portability.bundled_agent_templates`); without it the archive carries none.
 
     The archive is STREAMED: a stat-only pre-pass (`portability.plan_export`) fixes
