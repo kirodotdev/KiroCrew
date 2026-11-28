@@ -18871,6 +18871,8 @@
       "retried_n_times_other": "已重试 {{count}} 次",
       "backing_off_after_n_failures_other": "等待至 {{time}} · 连续失败 {{count}} 次",
       "backoff_ends_on_success": "成功运行一次即可结束等待。",
+      "never_runs": "永不运行",
+      "never_runs_hint": "此计划不匹配任何日历日期（例如 2 月 30 日），因此该任务永远不会运行。请编辑任务并选择一个会运行的计划。",
       "full_run_text_load_failed": "无法加载上次运行的完整文本，因此下方文本可能不完整。任务设置不受影响。",
       "jobs_table": "计划任务",
       "type_crewmate": "Bot",

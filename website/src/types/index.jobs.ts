@@ -40,6 +40,9 @@ export interface CronJob {
    *  says why the next run moved. Compare against the clock: a past value means
    *  the backoff has elapsed. */
   failure_backoff_until?: number | null
+  /** True when the cron expression matches no calendar date (`0 0 31 2 *`), so
+   *  the job never runs. Absent on an older gateway. */
+  never_runs?: boolean
   /** The zone the cron expression's hour/minute fields are read in: an IANA name,
    * or 'local' (the zone of the computer Kiro Crew runs on, wherever it is). Absent
    * / null when the job names none and takes the default zone. */

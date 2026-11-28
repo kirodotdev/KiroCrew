@@ -734,10 +734,12 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             print("No cron jobs." if want_folder is None else "No cron jobs in that folder.")
             return
         from kiro_crew.cron_inflight import running_note
+        from kiro_crew.cron_service.schedule import never_fires_fix_hint, never_fires_warning
 
         running = _running_since()
         for j in jobs:
-            status = "✅" if j.enabled else "⏸️"
+            never_fires = never_fires_warning(j.schedule)
+            status = "⏸️" if not j.enabled else "⚠️" if never_fires else "✅"
             sched = _format_schedule(j.schedule, tz_name=job_zone_name(j))
             folder = _cron_folder_label(j.folder_id or "", folder_names)
             # Name and message are agent-authored, like the folder name.
@@ -746,6 +748,12 @@ def _cron_dispatch(args: argparse.Namespace) -> None:
             started = running.get(j.id)
             run_note = f"  {running_note(started)}" if started else ""
             print(f"  {status} {j.id}  {name}  ({sched})  [folder: {folder}]{run_note}  {message}")
+            if never_fires:
+                expr = safe_terminal_line(j.schedule.cron_expr or "")
+                print(
+                    f"      never runs: cron {expr!r} matches no calendar date; "
+                    f"{never_fires_fix_hint(j.id)}"
+                )
             # Ownership is printed because it decides which surfaces can manage
             # the job at all: a job with no owning session is outside every chat
             # session's scope, so `cron_list` from chat does not list it and the

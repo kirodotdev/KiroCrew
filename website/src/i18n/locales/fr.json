@@ -19915,6 +19915,8 @@
       "backing_off_after_n_failures_one": "En attente jusqu’à {{time}} · {{count}} échec consécutif",
       "backing_off_after_n_failures_other": "En attente jusqu’à {{time}} · {{count}} échecs consécutifs",
       "backoff_ends_on_success": "Une exécution réussie met fin à l’attente.",
+      "never_runs": "Ne s’exécute jamais",
+      "never_runs_hint": "Cette planification ne correspond à aucune date du calendrier (comme le 30 février), donc la tâche ne s’exécute jamais. Modifie la tâche et choisis une planification qui s’exécute.",
       "full_run_text_load_failed": "Impossible de charger le texte complet de la dernière exécution, le texte ci-dessous est donc peut-être tronqué. Les paramètres de la tâche ne sont pas affectés.",
       "jobs_table": "Tâches planifiées",
       "type_crewmate": "Bot",
