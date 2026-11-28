@@ -868,7 +868,7 @@ def _run_stdio_dispatch_loop(
                         )[0][:_POLICY_DETAIL_MAX_CHARS]
                         _refusal += f" Gateway reason: {_safe_detail}"
                 respond(req_id, _tool_response(_refusal))
-            elif tool_name in _policy.excluded:
+            elif _policy.excludes(server_name, tool_name):
                 sel().log_tool_invocation(
                     session_key=_policy_session,
                     source="mcp",
