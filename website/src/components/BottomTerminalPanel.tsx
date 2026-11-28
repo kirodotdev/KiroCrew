@@ -34,6 +34,7 @@ import {
   setTerminalCloseFailed, useTerminalCloseFailed,
   type TermTab,
 } from '../hooks/useBottomTerminal'
+import { OWNS_SCROLL_X_PROPS } from '../hooks/useTrackpadSwipe'
 
 import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
@@ -264,7 +265,7 @@ function TabChip({ tab, active, closing = false, hintId, closeActions, onSelect,
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => { e.stopPropagation(); clearPriorActive(); if (!closing) onClose() }}
                 disabled={closing}
-                className={`shrink-0 -ml-0.5 flex items-center justify-center w-[18px] h-[18px] rounded-full transition-all bg-transparent border-none cursor-pointer text-muted hover:text-text hover:bg-bg-hover ${active || closing ? 'opacity-70' : 'opacity-0 group-hover:opacity-70 [@media(hover:none)]:opacity-70'}`}
+                className={`shrink-0 -ml-0.5 flex items-center justify-center w-[18px] h-[18px] rounded-full transition-all bg-transparent border-none cursor-pointer text-muted hover:text-text hover:bg-bg-hover ${active || closing ? 'opacity-70' : 'opacity-0 group-hover:opacity-70 focus-visible:opacity-70 [@media(hover:none)]:opacity-70'}`}
                 title={closing ? t('components.bottomTerminalPanel.closing_terminal') : t('components.bottomTerminalPanel.close_terminal')}
                 aria-label={closing ? t('components.bottomTerminalPanel.closing_terminal') : t('components.bottomTerminalPanel.close_terminal')}
               >
@@ -581,7 +582,7 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
         {/* Wrapper for the edge cues: the fades anchor to this non-scrolling
             parent, not the scrolled Reorder.Group. min-w-0 lets the scroller
             shrink below its content like the group did. */}
-        <div className="relative min-w-0 flex items-center">
+        <div className="relative min-w-0 flex items-center" {...OWNS_SCROLL_X_PROPS}>
         <Reorder.Group
           ref={attachScroller}
           axis="x"
