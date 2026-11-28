@@ -8038,6 +8038,7 @@
       "could_not_load_this_issue": "Não foi possível carregar esta issue",
       "description": "Descrição",
       "due": "Prazo {{time}}",
+      "fields": "Campos",
       "issue_sections": "Seções da issue",
       "issues": "Issues",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "O {{productName}} usa a CLI local do seu provedor para carregar as issues.",

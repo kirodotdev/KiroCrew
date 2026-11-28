@@ -7620,6 +7620,7 @@
       "could_not_load_this_issue": "无法加载此 issue",
       "description": "描述",
       "due": "截止 {{time}}",
+      "fields": "字段",
       "issue_sections": "Issue 分区",
       "issues": "Issue",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "{{productName}} 使用你本地的提供方 CLI 来加载 issue。",

@@ -2877,6 +2877,7 @@
       "could_not_load_this_issue": "Could not load this issue",
       "description": "Description",
       "due": "Due {{time}}",
+      "fields": "Fields",
       "issue_sections": "Issue sections",
       "issues": "Issues",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "{{productName}} uses your local provider CLI to load issues.",

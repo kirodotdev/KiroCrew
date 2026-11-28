@@ -7829,6 +7829,7 @@
       "could_not_load_this_issue": "यह इशू लोड नहीं हो सका",
       "description": "विवरण",
       "due": "समय-सीमा {{time}}",
+      "fields": "फ़ील्ड",
       "issue_sections": "issue के खंड",
       "issues": "Issue",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "{{productName}} issue लोड करने के लिए तुम्हारे स्थानीय प्रदाता CLI का उपयोग करता है।",

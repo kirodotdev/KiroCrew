@@ -7829,6 +7829,7 @@
       "could_not_load_this_issue": "Dieses Issue konnte nicht geladen werden",
       "description": "Beschreibung",
       "due": "Fällig {{time}}",
+      "fields": "Felder",
       "issue_sections": "Issue-Abschnitte",
       "issues": "Issues",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "{{productName}} nutzt deine lokale Provider-CLI, um Issues zu laden.",

@@ -13516,6 +13516,35 @@
       "defaultValue": ""
     },
     {
+      "path": "dashboard.jira_auth.*.custom_fields",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Custom fields",
+      "help": "Jira custom field ids (e.g. 'customfield_10010') the Issues panel loads for this host, shown in this order on the issue's Fields tab; an entry that is not 'customfield_' and digits is ignored with a warning. Unset loads every custom field of a standard Jira field type (or story points or Epic Link) that has a value; an empty list loads none, so Jira is asked only for the fields the panel showed before. The tab shows each field's id.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null,
+      "nullable": true
+    },
+    {
+      "path": "dashboard.jira_auth.*.custom_fields.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
+    },
+    {
       "path": "dashboard.link_patterns",
       "kind": "core",
       "type": "array",

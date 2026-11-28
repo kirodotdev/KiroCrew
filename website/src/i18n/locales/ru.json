@@ -8247,6 +8247,7 @@
       "could_not_load_this_issue": "Не удалось загрузить эту задачу",
       "description": "Описание",
       "due": "Срок {{time}}",
+      "fields": "Поля",
       "issue_sections": "Разделы issue",
       "issues": "Issue’ы",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "{{productName}} использует локальный CLI твоего провайдера, чтобы загружать issue’ы.",
