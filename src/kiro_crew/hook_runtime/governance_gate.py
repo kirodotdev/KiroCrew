@@ -213,7 +213,10 @@ def _script_hooks_capability_denied(session_key: str = "") -> str | None:
         # item="" → the CapabilityGate's ``enabled`` flag is what is queried.
         decision = governance_permits("capabilities.script_hooks", "", session_key=session_key)
         if not getattr(decision, "permitted", True):
-            return getattr(decision, "reason", "script_hooks capability disabled")
+            from kiro_crew.hook_event_governance import PolicyRefusal
+
+            reason = getattr(decision, "reason", "script_hooks capability disabled")
+            return PolicyRefusal(reason, decision)
         from kiro_crew.edition_locks import UNNAMED_REASON, follows_policy
 
         # LTS: every hook, by any name, follows this key and is off by default
@@ -256,6 +259,9 @@ def _audit_governance_hook_decision(
             tool_name=hook_label,
             scope="capabilities.script_hooks",
             outcome=outcome,
+            # Set when a policy decision refused (``PolicyRefusal``): who refused.
+            rule=getattr(reason, "rule", ""),
+            layer=getattr(reason, "layer", ""),
             reason=reason,
         )
     except Exception:

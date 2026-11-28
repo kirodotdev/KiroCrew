@@ -26,6 +26,26 @@ logger = logging.getLogger(__name__)
 SCRIPT_HOOKS_SCOPE = "capabilities.script_hooks"
 
 
+class PolicyRefusal(str):
+    """A refusal reason that keeps the ``rule`` and ``layer`` of the decision behind it.
+
+    A ``str`` because every caller reads a refusal as text: truthiness is the
+    answer, and the text is what is logged and shown. The hook's audit row reads
+    the two fields off it, so the row says which rule and layer refused.
+    """
+
+    rule: str
+    layer: str
+
+    # A default, as ``copy`` and ``pickle`` rebuild a ``str`` subclass from its text
+    # alone (the SEL deep-copies an event carrying a refusal to hash it).
+    def __new__(cls, reason: str, decision: object = None) -> "PolicyRefusal":
+        self = super().__new__(cls, reason)
+        self.rule = str(getattr(decision, "rule", "") or "")
+        self.layer = str(getattr(decision, "layer", "") or "")
+        return self
+
+
 def event_refusal(session_key: str, event: str) -> "str | None":
     """Why the policy refuses a script hook on *event*; ``None`` when it permits.
 
@@ -55,7 +75,7 @@ def event_refusal(session_key: str, event: str) -> "str | None":
         logger.debug("hook event governance unavailable", exc_info=True)
         return "script_hooks governance unavailable (fail-closed)" if lts else None
     if not getattr(decision, "permitted", False):
-        return f"hook event {event!r} refused by the security policy"
+        return PolicyRefusal(f"hook event {event!r} refused by the security policy", decision)
     return None
 
 
@@ -170,9 +190,12 @@ def hook_refusal(session_key: str, hook: object) -> "str | None":
     except Exception:
         logger.debug("hook name governance unavailable", exc_info=True)
         return "script_hooks governance unavailable (fail-closed)" if lts else None
-    if any(_binds(d) for d in decisions) or not any(
-        getattr(d, "permitted", False) for d in decisions
-    ):
+    binding = [d for d in decisions if _binds(d)]
+    if binding or not any(getattr(d, "permitted", False) for d in decisions):
         also = f" (also {stable!r})" if stable else ""
-        return f"hook {name!r}{also} is not in the security policy's hooks list"
+        # Who refused: a binding refusal, else the first name's (every name refused).
+        return PolicyRefusal(
+            f"hook {name!r}{also} is not in the security policy's hooks list",
+            (binding or decisions)[0],
+        )
     return None

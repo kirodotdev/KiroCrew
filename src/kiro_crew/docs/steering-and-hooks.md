@@ -537,7 +537,9 @@ An agent spec's hook is named `<agent>/<Event>/<n>`, where `n` is the `#n` in
 the name the log gives it (`my-agent spec hook (PreToolUse #2)`). A Hooks-page
 hook is named by its name. The refusal prints the exact name to copy. A hook
 the list leaves out is refused, and a refused `preToolUse` hook blocks the
-call. With no `hooks` list every hook runs. The list only decides whether a
+call. While the row is off, every hook is refused, and the refusal the agent
+reads names the row and the hook; for any event but `preToolUse` it also says
+tools are not affected. With no `hooks` list every hook runs. The list only decides whether a
 hook runs: a listed hook still meets the blocked-commands list and the sandbox,
 as in a chat. The number is the hook's place in the spec, so reordering the
 spec's hooks changes which one a name means. A `PreCompact` or `PostCompact`
