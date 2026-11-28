@@ -152,8 +152,6 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
       if (activityOpen) panelWasClosed.current.delete(key)
       else panelWasClosed.current.add(key)
       dispatch(openActivityPanel())
-      // The Dashboard tab still opens as before; Crew (pinned first) is in front.
-      openView('command-center')
       openView('workers')
     }
   }, [crewModeOn, currentSlot, switchAgent, taskBoardOffered, dispatch, openView, activityOpen, isMobile])
@@ -195,9 +193,9 @@ export function useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, s
     if (!currentSlot) return Promise.resolve(false)
     const key = currentSlot.key
     setTurningOff(set => withKey(set, key))
-    // The Crew and Dashboard tabs go only once the switch has landed: a refused
+    // The Board tab goes only once the switch has landed: a refused
     // switch (shown as its own notice) leaves the chat in conductor mode, and it
-    // keeps its tabs. The panel closes only if this chat is still the one on
+    // keeps its tab. The panel closes only if this chat is still the one on
     // screen, since the panel is shared by every chat.
     return switchAgent(agentName, 'template').then(ok => {
       if (!ok) return ok

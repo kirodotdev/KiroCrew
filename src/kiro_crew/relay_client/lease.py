@@ -229,6 +229,10 @@ def lease_url_problem(url: str) -> Optional[str]:
         parts.port  # raises ValueError for a port that is not a number
     except ValueError:
         return "the lease service URL does not parse"
+    if "://" not in url:
+        # A bare host, with or without a port or path: name what is missing. The
+        # scheme is never added for the person, since it decides where the credential goes.
+        return "the lease service URL must start with https://"
     if not host or parts.username is not None or parts.query or parts.fragment:
         return "the lease service URL must be a base URL with no user info, query or fragment"
     if parts.scheme == "https":

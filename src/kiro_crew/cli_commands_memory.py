@@ -18,6 +18,7 @@ import contextlib
 import json
 import logging
 import sys
+import time as _time
 from datetime import datetime
 from pathlib import Path
 from sqlite3 import Error as StdlibSQLiteError
@@ -642,11 +643,30 @@ def _refuse_forget_outside_owner_terminal() -> None:
         )
 
 
+#: How much of each value ``memory forget --file`` shows on its one line.
+_FORGET_PREVIEW_CHARS = 80
+
+
+def _forget_shown_value(key: str, value_json: str) -> str:
+    """The value ``memory forget`` shows for *key*: a lesson as its prose, controls stripped."""
+    try:
+        value = json.loads(value_json)
+    except (TypeError, ValueError):
+        value = value_json
+    if key.startswith("lesson."):
+        value = _lesson_display_text(value) or value
+    return _TERMINAL_CTRL_RE.sub("", str(value))
+
+
 def _memory_forget(store: VectorMemoryStore, args: argparse.Namespace) -> None:
     """Show one semantic key, ask the person at the terminal, then delete it
     through the gateway's owner-gated route. Exits 1 when the key is absent."""
     from kiro_crew.memory_forget_client import AlreadyAbsent, forget_via_gateway
 
+    key_file = getattr(args, "key_file", None)
+    if key_file is not None:
+        _memory_forget_file(store, args, key_file)
+        return
     key = str(args.key)
     winner = getattr(args, "superseded_by", None)
     shown_key = _TERMINAL_CTRL_RE.sub("", key)
@@ -661,13 +681,7 @@ def _memory_forget(store: VectorMemoryStore, args: argparse.Namespace) -> None:
             f"--superseded-by {_TERMINAL_CTRL_RE.sub('', winner)!r} is not a live key; "
             "nothing was forgotten."
         )
-    try:
-        value = json.loads(row["value_json"])
-    except (TypeError, ValueError):
-        value = row["value_json"]
-    if key.startswith("lesson."):
-        value = _lesson_display_text(value) or value
-    print(f"  {shown_key}: {_TERMINAL_CTRL_RE.sub('', str(value))}")
+    print(f"  {shown_key}: {_forget_shown_value(key, row['value_json'])}")
     try:
         typed = input("Type the key again to forget it: ")
     except (EOFError, KeyboardInterrupt):
@@ -687,6 +701,69 @@ def _memory_forget(store: VectorMemoryStore, args: argparse.Namespace) -> None:
         print(f"Forgotten; superseded by {_TERMINAL_CTRL_RE.sub('', winner)}.")
     else:
         print("Forgotten.")
+
+
+def _memory_forget_file(store: VectorMemoryStore, args: argparse.Namespace, key_file: str) -> None:
+    """``memory forget --file``: show every listed key once, ask once, then forget
+    each one as the single-key verb does. Exits 1 unless every listed key was forgotten."""
+    from kiro_crew import memory_forget_client as client
+
+    if getattr(args, "superseded_by", None) is not None:
+        raise ValueError("--superseded-by cannot be used with --file; nothing was forgotten.")
+    try:
+        text = safe_read_file(key_file)
+    except (OSError, ValueError) as exc:
+        raise ValueError(f"{key_file} could not be read: {exc}; nothing was forgotten.") from exc
+    keys = list(dict.fromkeys(line.strip() for line in text.splitlines() if line.strip()))
+    if not keys:
+        raise ValueError(f"{key_file} lists no keys; nothing was forgotten.")
+    shown: list[tuple[str, str]] = []
+    not_found = 0
+    for key in keys:
+        shown_key = _TERMINAL_CTRL_RE.sub("", key)
+        row = store.get_semantic(key)
+        if row is None:
+            not_found += 1
+            print(f"  not found: {shown_key}")
+            continue
+        shown.append((key, row["value_json"]))
+        preview = safe_terminal_line(_forget_shown_value(key, row["value_json"]))
+        if len(preview) > _FORGET_PREVIEW_CHARS:
+            preview = preview[: _FORGET_PREVIEW_CHARS - 1] + "…"
+        print(f"  {shown_key}: {preview}")
+    count = len(shown)
+    if count:
+        try:
+            typed = input(f"Type {count} to forget the {count} key(s) above: ")
+        except (EOFError, KeyboardInterrupt):
+            print()
+            typed = ""
+        if typed.strip() != str(count):
+            print("Not confirmed; nothing was forgotten.", file=sys.stderr)
+            sys.exit(1)
+    forgotten = failed = 0
+    credential, minted_at = None, 0.0
+    for key, value_json in shown:
+        shown_key = _TERMINAL_CTRL_RE.sub("", key)
+        try:
+            # One credential per CREDENTIAL_REUSE_SECS, not one per key.
+            if credential is None or _time.monotonic() - minted_at > client.CREDENTIAL_REUSE_SECS:
+                credential, minted_at = client.mint_credential(), _time.monotonic()
+            # The value shown above, so a write landing after it is never removed unseen.
+            client.forget_via_gateway(
+                key, expect_value_json=value_json, superseded_by=None, credential=credential
+            )
+        except client.AlreadyAbsent:
+            not_found += 1
+            print(f"  not found: {shown_key}", file=sys.stderr)
+        except client.ForgetRefused as exc:
+            failed += 1
+            print(f"  failed: {shown_key}: {exc}", file=sys.stderr)
+        else:
+            forgotten += 1
+    print(f"Forgotten: {forgotten}. Not found: {not_found}. Failed: {failed}.")
+    if forgotten != len(keys):
+        sys.exit(1)
 
 
 def _memory_dream(args: argparse.Namespace) -> None:

@@ -74,6 +74,7 @@ from kiro_crew.hooks import (
     pre_tool_match_names,
 )
 from kiro_crew.mcp_oauth_projection import oauth_servers_in
+from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.slack.outbound import PostedOptions
 
 if TYPE_CHECKING:
@@ -1390,7 +1391,14 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # otherwise mirror a fragment or nothing. The gate reads the full text
     # too, so an answer fully flushed before the last tool (empty
     # `assistant_text`) still publishes.
-    _mirror_reply_text, _mirror_final_segment = _turn_full_reply_text(turn)
+    #
+    # kiro-cli's [STEERING steer-…] ack is protocol. The reply row keeps it for
+    # the dashboard's chip; the thread gets the answer without it, so a reply
+    # that is only the ack publishes nothing. The blank lines an ack leaves at
+    # either end go with it; the first line keeps its indentation.
+    _mirror_reply_text, _mirror_final_segment = (
+        strip_steering_markers(_text).lstrip("\n").rstrip() for _text in _turn_full_reply_text(turn)
+    )
     if not _mirror_reply_text.strip() and turn._terminal_directive_applied:
         # A quiet end (``nothing_to_do``) is the turn's answer. The dashboard
         # shows it on the tool card, but the thread's only trace would be a task
@@ -1548,9 +1556,19 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
     # the decision and the delivery would be two reads with the off-loop
     # mirror-link writer free to retarget between them. The text is the turn's
     # whole answer, as on the Slack leg: `turn.assistant_text` is only the
-    # segment after the last tool call.
+    # segment after the last tool call. It goes out without kiro-cli's
+    # [STEERING steer-…] ack, as on the Slack leg. Each segment loses its ack
+    # before the join, so an earlier segment's `[OPTIONS:]` trailer that an ack
+    # followed is still its last line and is stripped with the other stale asks.
     if not _slash_withholds_mirror:
-        _xs_reply = _cross_surface_reply_text(_turn_reply_segments(turn), turn.assistant_text)
+        _xs_reply = (
+            _cross_surface_reply_text(
+                [strip_steering_markers(_seg) for _seg in _turn_reply_segments(turn)],
+                strip_steering_markers(turn.assistant_text),
+            )
+            .lstrip("\n")
+            .rstrip()
+        )
         if not _xs_reply.strip() and turn._terminal_directive_applied:
             # Same quiet end as the Slack leg above: the outcome line is the reply.
             _xs_reply = turn._terminal_directive_text

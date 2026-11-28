@@ -10968,7 +10968,17 @@
       "clear_monitor": "Borrar monitor detenido",
       "confirm_clear": "Borrar el monitor definitivamente",
       "terminal_exits": "Reiniciar vuelve a vigilar la misma pull request. Borrar monitor detenido lo elimina definitivamente y deja que esta sesión vigile otra cosa.",
-      "clear_monitor_question": "¿Eliminar este monitor definitivamente?"
+      "restart_skips_also_wake": "Reiniciar no vigila las demás pull requests de la lista anterior.",
+      "clear_monitor_question": "¿Eliminar este monitor definitivamente?",
+      "also_wakes_on": "También despierta con",
+      "also_wake_states": {
+        "open": "En espera",
+        "merged": "Fusionada",
+        "closed": "Cerrada",
+        "unreadable": "No se puede leer",
+        "stopped": "Detenida junto con la vigilancia"
+      },
+      "also_wake_not_delivered": "No entregado"
     },
     "agentTemplateDetail": {
       "changes_count_one": "{{count}} cambio",

@@ -10484,7 +10484,17 @@
       "clear_monitor": "停止した監視を削除",
       "confirm_clear": "監視を完全に削除",
       "terminal_exits": "再開すると同じプルリクエストを再び監視します。停止した監視を削除すると完全に消え、このセッションで別のものを監視できます。",
-      "clear_monitor_question": "この監視を完全に削除しますか？"
+      "restart_skips_also_wake": "再開しても、上に挙げた他のプルリクエストは監視しません。",
+      "clear_monitor_question": "この監視を完全に削除しますか？",
+      "also_wakes_on": "次のプルリクエストでも起動",
+      "also_wake_states": {
+        "open": "待機中",
+        "merged": "マージ済み",
+        "closed": "クローズ済み",
+        "unreadable": "読み取れません",
+        "stopped": "監視とともに停止"
+      },
+      "also_wake_not_delivered": "未配信"
     },
     "agentTemplateDetail": {
       "changes_count_other": "{{count}} 件の変更",

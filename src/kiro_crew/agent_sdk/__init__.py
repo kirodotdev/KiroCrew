@@ -215,6 +215,16 @@ def take_batch_guard_refusal(client: Any, request_id: Any) -> str | None:
     return take_client_refusal(client, request_id)
 
 
+def take_floor_refusal(client: Any, request_id: Any) -> str | None:
+    """The security floor's reason for the approval *client* just refused, taken once.
+
+    The floor's twin of :func:`take_batch_guard_refusal`, read from its own store so
+    a floor refusal is never taken for a guard one. Imported lazily, as above."""
+    from kiro_crew.acp.batch_guard import FLOOR_REFUSALS, take_client_refusal
+
+    return take_client_refusal(client, request_id, store=FLOOR_REFUSALS)
+
+
 def batch_guard_refusal_outcome(reason: str | None) -> tuple[str, dict[str, str] | None]:
     """The ``(outcome, metadata)`` an audit row should carry for a refused approval:
     the guard's own labels when *reason* is a kept guard reason, the transport-floor
@@ -277,6 +287,7 @@ __all__ = [
     "resolve_codex_cli",
     "session_start_concurrency",
     "take_batch_guard_refusal",
+    "take_floor_refusal",
     "batch_guard_refusal_outcome",
     "mcp_call_arguments",
     "harness_id_tool_name",

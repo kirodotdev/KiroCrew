@@ -715,10 +715,9 @@ def _clean_title(s: str) -> str:
     The first-line reduction mirrors the rule ``messaging/auto_title
     .clean_title`` states as "Keeps the first line only": it collapses
     ``SKIP\\n\\n<reason>`` back to the bare control word, and keeps a title the
-    model followed with an unasked-for explanation. One deliberate ordering
-    difference from the sibling: leading whitespace is stripped BEFORE the
-    split, so a reply opening with a blank line keeps its title rather than
-    reducing to the blank line.
+    model followed with an unasked-for explanation. Both strip leading
+    whitespace BEFORE the split, so a reply opening with a blank line keeps its
+    title rather than reducing to the blank line.
     """
     return s.strip().split("\n", 1)[0].strip().strip(_TITLE_WRAP_CHARS).strip()
 

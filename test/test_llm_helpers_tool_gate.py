@@ -1141,3 +1141,99 @@ async def test_hook_based_policy_still_approves_a_read_kind_tool():
     provider = await _run_read_only(_read_only_event(), policy=ToolApprovalPolicy.HOOK_BASED)
     assert provider.approved == ["r1"]
     assert provider.rejected == []
+
+
+def _stall_reason() -> str:
+    from kiro_crew.security.paths import UNVERIFIABLE_PATH_PREFIX
+
+    return f"{UNVERIFIABLE_PATH_PREFIX} (symlink resolution did not complete in time). Path: 'a.py'"
+
+
+class _FloorProvider(_ScriptedProvider):
+    """The transport floor refuses the request ids in *refusals*, keeping each
+    one's reason for the caller to take, and approves every other id."""
+
+    def __init__(self, events: list[LLMEvent], refusals: dict[str, str]) -> None:
+        super().__init__(events)
+        self._refusals = dict(refusals)
+
+    async def approve_tool(self, request_id: str) -> bool:  # type: ignore[override]
+        if request_id in self._refusals:
+            return False
+        self.approved.append(request_id)
+        return True
+
+    def take_floor_refusal(self, request_id: str) -> str | None:
+        return self._refusals.pop(request_id, None)
+
+
+def _write(request_id: str, target: str) -> LLMEvent:
+    return LLMEvent(
+        kind=EVENT_PERMISSION_REQUEST,
+        title="Write File",
+        tool_kind="edit",
+        request_id=request_id,
+        tool_input=f'{{"path": "{target}"}}',
+    )
+
+
+async def _gate_for(events: list[LLMEvent], refusals: dict[str, str]) -> list[tuple[str, bool]]:
+    provider = _FloorProvider([*events, LLMEvent(kind=EVENT_COMPLETE, text="")], refusals)
+    seen: list[tuple[str, bool]] = []
+    await stream_and_collect(
+        provider,  # type: ignore[arg-type]
+        "q",
+        approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
+        retry_transient=False,
+        on_tool_gate=lambda _t, approved, blocked, reason, _hook: seen.append(
+            (
+                (
+                    "approved"
+                    if approved
+                    else ("stall" if "could not be verified" in reason else "block")
+                ),
+                blocked,
+            )
+        ),
+    )
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_a_stall_its_identical_retry_got_through_is_not_reported():
+    seen = await _gate_for([_write("r1", "a.py"), _write("r2", "a.py")], {"r1": _stall_reason()})
+
+    assert seen == [("approved", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_stall_is_reported_when_only_another_call_with_its_title_got_through():
+    seen = await _gate_for([_write("r1", "a.py"), _write("r2", "b.py")], {"r1": _stall_reason()})
+
+    assert seen == [("stall", True), ("approved", False)]
+
+
+@pytest.mark.asyncio
+async def test_a_match_is_reported_even_when_its_identical_retry_got_through():
+    match = "Blocked: access to sensitive path: a.py"
+    seen = await _gate_for([_write("r1", "a.py"), _write("r2", "a.py")], {"r1": match})
+
+    assert seen == [("block", True), ("approved", False)]
+
+
+@pytest.mark.asyncio
+async def test_an_approval_before_a_stall_is_not_its_retry():
+    seen = await _gate_for([_write("r1", "a.py"), _write("r2", "a.py")], {"r2": _stall_reason()})
+
+    assert seen == [("approved", False), ("stall", True)]
+
+
+@pytest.mark.asyncio
+async def test_one_retry_retires_one_stall():
+    stall = _stall_reason()
+    seen = await _gate_for(
+        [_write("r1", "a.py"), _write("r2", "a.py"), _write("r3", "a.py")],
+        {"r1": stall, "r2": stall},
+    )
+
+    assert seen == [("stall", True), ("approved", False)]

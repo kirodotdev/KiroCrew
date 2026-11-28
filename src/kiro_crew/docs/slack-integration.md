@@ -83,7 +83,7 @@ Available to all allowed users (no `!` prefix needed):
 | `task run <path>` | Run an autonomous task from a spec file (`project run` is an alias; a bare `run <path>` is not a command) |
 | `task run status` | Check task runner status |
 | `task run cancel` | Cancel the running task |
-| `sessions` | List recent dashboard sessions with resume buttons, newest by your last message; `slack.sessions_limit` rows (default 10, at most 17) |
+| `sessions` | In a DM with the bot: list recent dashboard sessions with resume buttons, newest by your last message; `slack.sessions_limit` rows (default 10, at most 17). Anywhere else the bot answers "Type `sessions` in a DM with me." and posts no list |
 | `!compact` | Manually trigger context compaction |
 | `!incognito <msg>` | Send message in incognito mode (reads memory, blocks writes) |
 | `!temporary <msg>` | Send message in temporary mode (blocks both reads and writes) |
@@ -232,6 +232,12 @@ A failed turn gets 😱.
 After each reply a small "Finished in 23s · ctx 8%" line shows how long the turn
 took and how full the context is. Set `slack.show_timing_footer` to `false` to hide
 it from the next reply on; choice buttons and the Link to Dashboard button still post.
+
+In a DM, each top-level message starts a new chat, answered in a thread under it.
+The first answer of that thread ends with "Reply in this thread to continue. A new
+message starts a new chat.", also with the timing line hidden. With
+`slack.dm_single_session` on the whole DM is one chat and the line is not shown.
+The line needs `messaging.use_transport` (on by default).
 
 ## File attachments
 
@@ -393,7 +399,8 @@ confirmed by Slack: remove them, or fix what their row says, first.
   `!title`, `!compact`, `!bot`, `!trust` (their own messages only),
   `!conductor` and `/kirocrew conductor` (a Conductor
   thread they start admits them and the owner only; its goal cannot be a `/`
-  command; `!stop`, Trust and worker cards there stay the owner's), answer
+  command; they may `!stop` it, which stops whatever it is running, the owner's
+  turn and its workers included; Trust and worker cards there stay the owner's), answer
   question cards, answer the tool-approval
   prompts their own turns post (Approve, Reject, and **Trust session** where
   the card offers it; the audit log names who clicked), and send or edit the review-mode draft of their own

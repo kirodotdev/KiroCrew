@@ -243,7 +243,7 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
   // not persist — the shared toast is transient feedback, not the error surface.
   const [switchError, setSwitchError] = useState('')
   // Leaving a conductor that is the default agent: a template pick (a bare name
-  // could resolve to a Bot), and the chat's Crew and Dashboard tabs go once it lands.
+  // could resolve to a Bot), and the chat's Board tab goes once it lands.
   const switchAgent = useCallback(async (name: string, kind?: 'member' | 'template') => {
     clearSlotWriteFailure(dispatch, setSwitchError)
     try {

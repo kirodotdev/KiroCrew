@@ -8361,7 +8361,7 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   to the shipped hooks before tagging rows, so the Hooks page labels the
   Windows form "bundled"
 - User hooks are appended per event type after bundled hooks
-- Deduped by `(command, matcher)` tuple — same hook won't fire twice
+- Deduped by `(command, matcher)` tuple — same hook won't fire twice. `command` is the form written into the spec: the validated path, shell-quoted on POSIX because kiro-cli runs it through `$SHELL -c`, and as is on Windows
 - Malformed entries (missing `command`, non-dict, non-list) are skipped with warning
 - Commands are validated via allowlist regex (`[a-zA-Z0-9/_.-]`), must be absolute paths to existing files, not in sensitive locations (`is_sensitive_path`); symlinks and path traversal are resolved before the sensitive-path check
 - Matcher values must be strings; non-string matchers are skipped

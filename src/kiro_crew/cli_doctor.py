@@ -920,6 +920,7 @@ def _doctor(
     mcp._doctor_dropped_mcp_servers(issues)
     mcp._doctor_unresolved_mcp_refs()
     mcp._doctor_authored_agent_mcp_refs(cfg)
+    mcp._doctor_fork_edition_refs(cfg)
     mcp._doctor_template_mcp_additions()
     mcp._doctor_backend_ability_cards(cfg)
     mcp._doctor_selected_backend_projection(cfg)

@@ -165,8 +165,9 @@ def note_channel_sender(slot: Any, user_id: str) -> None:
     except TypeError:  # not a dashboard slot: no record, so its turns refuse
         return
     with _senders_lock:
-        if user_id and _stop_fenced.get(key) is not None and _is_owner(user_id):
-            _stop_fenced.pop(key, None)  # the owner wrote again: a new turn may dispatch
+        fenced = _stop_fenced.get(key)
+        if user_id and fenced is not None and (fenced[1] == user_id or _is_owner(user_id)):
+            _stop_fenced.pop(key, None)  # the stopper or the owner wrote: a new turn may dispatch
         entry = _senders.get(key)
         if entry is None or entry[0]() is not slot:
             entry = (ref, set(), False)
@@ -184,11 +185,12 @@ def note_channel_sender(slot: Any, user_id: str) -> None:
             _senders.popitem(last=False)
 
 
-#: Slots whose turn a Conductor thread's Stop fenced: ``key -> slot``. A fenced slot's
-#: channel-origin turns refuse (:func:`_sender_refusal`) until the owner writes again
-#: (:func:`note_channel_sender`). A Stop only removes work: the author record is left
-#: as it is, because the conversation a non-owner drove stays in the model's context.
-_stop_fenced: dict[str, weakref.ref[Any]] = {}
+#: Slots whose turn a Conductor thread's Stop fenced: ``key -> (slot, who stopped it)``.
+#: A fenced slot's channel-origin turns refuse (:func:`_sender_refusal`) until the
+#: owner or the person on record writes again (:func:`note_channel_sender`). A Stop
+#: only removes work: the author record is left as it is, because the conversation a
+#: non-owner drove stays in the model's context.
+_stop_fenced: dict[str, tuple[weakref.ref[Any], str]] = {}
 
 
 def _is_owner(user_id: str) -> bool:
@@ -201,21 +203,29 @@ def _is_owner(user_id: str) -> bool:
         return False
 
 
-def fence_stopped_turn(slot: Any) -> None:
-    """Refuse *slot*'s channel-origin dispatch until its owner writes in the thread again."""
+def fence_stopped_turn(slot: Any, stopper: str) -> None:
+    """Refuse *slot*'s channel-origin dispatch until the owner or *stopper* writes in the
+    thread again.
+
+    The thread's opener is put on record only where no owner's Stop of this same
+    slot is, so their write never lifts a fence the owner set.
+    """
     key = str(getattr(slot, "key", "") or "")
     try:
         ref = weakref.ref(slot)
     except TypeError:
         return
+    owner = _is_owner(stopper)
     with _senders_lock:
-        _stop_fenced[key] = ref
+        fenced = _stop_fenced.get(key)
+        if owner or fenced is None or fenced[0]() is not slot or not _is_owner(fenced[1]):
+            _stop_fenced[key] = (ref, stopper)
 
 
 def _is_stop_fenced(slot: Any) -> bool:
     with _senders_lock:
-        ref = _stop_fenced.get(str(getattr(slot, "key", "") or ""))
-    return ref is not None and ref() is slot
+        fenced = _stop_fenced.get(str(getattr(slot, "key", "") or ""))
+    return fenced is not None and fenced[0]() is slot
 
 
 def note_thread_conductor_start(slot: Any, user_id: str, binding: Any = None) -> bool:
@@ -284,7 +294,10 @@ def _sender_refusal(slot: Any, binding: Any = None) -> str:
         # cannot inject into this slot at all: a mirrored target is refused.
         return ""
     if _is_stop_fenced(slot):
-        return "the thread was stopped: its owner must write in it again before it dispatches"
+        return (
+            "the thread was stopped: the person who stopped it, or its owner, must write "
+            "in it again before it dispatches"
+        )
     authors, overflowed = _recorded_senders(slot)
     if overflowed:
         return "the channel's session has been driven by more Slack authors than can be vouched for"
