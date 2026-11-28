@@ -8054,7 +8054,9 @@
       "held_elsewhere": "{{label}}은(는) 다른 세션에서 사용 중입니다.",
       "unavailable": "이 대상은 사용할 수 없습니다.",
       "unknown_error": "알 수 없는 오류",
-      "targets_load_failed": "이 세션이 연결할 수 있는 채널을 불러올 수 없습니다."
+      "targets_load_failed": "이 세션이 연결할 수 있는 채널을 불러올 수 없습니다.",
+      "discord_add_user_id": "Discord 사용자 ID 추가",
+      "discord_add_user_id_why": "추가하기 전까지 Discord의 DM이나 스레드에서 보낸 메시지는 무시됩니다."
     },
     "logEntry": {
       "cancelled": "취소됨",
@@ -8595,6 +8597,10 @@
       "expand_pasted_lines_other": "붙여넣은 {{count}}줄 펼치기",
       "collapse_pasted_lines_other": "붙여넣은 {{count}}줄 접기"
     },
+    "pierre": {
+      "code_view_load_failed": "코드 보기를 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
+      "editor_load_failed": "편집기를 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요."
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "강조 표시를 다시 시작하는 중입니다. 편집은 계속할 수 있습니다.",
       "highlighting_starting_editing_available": "구문 강조 표시를 시작하는 중입니다. 편집은 계속할 수 있습니다.",
@@ -9068,7 +9074,8 @@
       "saving": "저장하는 중…",
       "tap_to_comment": "탭하여 댓글 작성…",
       "quote": "인용",
-      "quote_hint": "선택한 부분을 이 대화의 입력창에 인용합니다 — 답장은 메인 채팅으로 전송됩니다"
+      "quote_hint": "선택한 부분을 이 대화의 입력창에 인용합니다 — 답장은 메인 채팅으로 전송됩니다",
+      "quote_hint_side": "선택한 부분을 사이드 채팅 입력창에 인용합니다 — 질문은 메인 채팅으로 전송되지 않습니다"
     },
     "lessonSaved": {
       "saved": "학습 내용 저장됨: {{rule}}",
@@ -16026,6 +16033,8 @@
         "crewmate_harness_settings": "Bot도 {{harness}}에서 실행됩니다. Bot 하나에 다른 에이전트를 쓰게 하려면 그 Bot의 설정에서 바꾸세요.",
         "crewmate_harness_legacy": "Bot은 config.json의 agent.member_acp_backend로 정해진 {{harness}}에서 실행됩니다. 그 줄이 이 페이지의 선택보다 우선합니다.",
         "crewmate_harness_fallback": "Bot은 {{settings}}에서 실행될 수 없어서 {{harness}}에서 실행됩니다. Bot 하나에 다른 에이전트를 쓰게 하려면 그 Bot의 설정에서 바꾸세요.",
+        "crewmate_harness_settings_kept": "Bot도 {{harness}}에서 실행되지만 {{bots}}은(는) 예외로, 자체 설정 때문에 {{kas}}에서 실행됩니다. Bot 하나에 다른 에이전트를 쓰게 하려면 그 Bot의 설정에서 바꾸세요.",
+        "crewmate_harness_sign_in": "{{kas}}에서 실행되는 Bot은 Kiro에 로그인할 때까지 시작할 수 없습니다.",
         "card_summary_about": "{{name}} 정보",
         "card_summary_features": "기능 {{total}}개 중 {{available}}개",
         "card_summary_safety_notes_other": "안전 참고 {{count}}개",
@@ -17790,6 +17799,7 @@
         "workspace_files": "워크스페이스 파일:",
         "export_apps_not_included": "이 내보내기에는 다음 앱과 앱 데이터가 포함되지 않습니다: {{names}}. 다른 머신에서 다시 설치하거나 다시 켜세요. 앱 데이터는 이 머신에 남아 있습니다.",
         "export_templates_not_included": "이 내보내기에는 크루가 사용하는 에이전트 템플릿이 포함되지 않습니다: {{names}}. {{folder}}에서 다른 머신의 에이전트 폴더로 복사하세요.",
+        "export_templates_not_asked_for": "이 내보내기에는 크루가 사용하는 에이전트 템플릿이 포함되지 않습니다: {{names}}. 함께 가져가려면 ‘에이전트 템플릿 포함’을 켜고 다시 내보내거나, {{folder}}에서 다른 머신의 에이전트 폴더로 복사하세요.",
         "import_templates_missing": "이 머신에 없는 에이전트 템플릿을 사용하는 크루가 있습니다 (크루 → 템플릿): {{crews}}. 이 크루를 사용하기 전에 없는 템플릿을 {{folder}}에 복사하세요.",
         "import_apps_missing": "다른 머신에 있던 다음 앱이 여기에는 설정되어 있지 않습니다: {{names}}. 다시 설치하거나 켜세요. 아카이브에는 앱 데이터가 포함되지 않습니다.",
         "import_apps_unlisted": "아카이브 목록에 없어서 여기서 확인하지 않은 다른 머신의 앱: {{number}}개.",

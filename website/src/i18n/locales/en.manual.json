@@ -3208,7 +3208,9 @@
       "held_elsewhere": "{{label}} is in use by another session.",
       "unavailable": "This destination is unavailable.",
       "unknown_error": "unknown error",
-      "targets_load_failed": "Couldn’t load the channels this session can connect to."
+      "targets_load_failed": "Couldn’t load the channels this session can connect to.",
+      "discord_add_user_id": "Add your Discord user ID",
+      "discord_add_user_id_why": "Until then, messages you send in Discord, in DMs or threads, are ignored."
     },
     "linkPreview": {
       "copied": "Copied",
@@ -4480,6 +4482,10 @@
       "edition_tooltip": "This edition does not offer this setting, and an admin cannot turn it on. A change made here has no effect.",
       "edition_set_label": "Set by this edition",
       "edition_set_tooltip": "This edition sets this value, and an admin cannot change it."
+    },
+    "pierre": {
+      "code_view_load_failed": "The code view couldn't load. Check the connection to the gateway, then try again.",
+      "editor_load_failed": "The editor couldn't load. Check the connection to the gateway, then try again."
     },
     "pierreEditorImpl": {
       "highlighting_unavailable_with_reason": "Syntax highlighting is unavailable until you reload. Content remains readable. Last failure: {{classification}} (generation {{generation}}, attempt {{attempt}}): {{reason}}"
@@ -8892,6 +8898,7 @@
         "mode": "Mode",
         "export_apps_not_included": "This export doesn't include these apps or their data: {{names}}. On the other machine, install them again or turn them back on; their data stays on this one.",
         "export_templates_not_included": "This export doesn't include the agent templates your crews use: {{names}}. Copy them from {{folder}} to the agents folder on the other machine.",
+        "export_templates_not_asked_for": "This export doesn't include the agent templates your crews use: {{names}}. To bring them, turn on “Include agent templates” and export again, or copy them from {{folder}} to the agents folder on the other machine.",
         "import_templates_missing": "Some crews use an agent template this machine doesn't have (crew → template): {{crews}}. Copy the missing templates into {{folder}} before you use these crews.",
         "import_apps_missing": "These apps from the other machine aren't set up here: {{names}}. Install them again or turn them on; the archive doesn't include any app data.",
         "import_apps_unlisted": "Apps from the other machine that the archive doesn't list, so they weren't checked here: {{number}}.",

@@ -8334,7 +8334,15 @@ app says it is busy. An app detects it by the export, as for every level.
 `_route_fields`: an `AppRoute`, or any object whose `method` is a str naming GET, POST,
 PUT, DELETE or PATCH (any case), whose `path` is a str of at most 512 characters, and
 whose `handler` is callable. Anything else is skipped with the existing warning and is
-never registered. Dispatch, prefixing and teardown are unchanged.
+never registered. Dispatch, prefixing and teardown are unchanged. A route whose first
+segment is in `CORE_APP_ROUTE_SEGMENTS` and that a core route mounted before the
+catch-all also matches for its method (aiohttp's own resource pattern, each `{param}`
+read as one segment; `RouteRegistry._core_route_answering`) is still registered but is
+not reached at its `/api/apps/<app>/` path for that method (the frame fetch route, which
+calls `RouteRegistry.dispatch` directly, still reaches it), so registration logs one
+WARNING naming the app, the route and the core route. It does not mark the app degraded:
+a mark from route registration counts as a wiring failure and would tear down an app
+whose other routes work.
 
 **Owner gate.** `AppContext.require_owner(request, operation)` is
 `require_owner_dashboard_request` with the audit operation `<ctx.name>.<operation>`.
@@ -11765,7 +11773,8 @@ manifest declares the names the approved set holds.
   runs as the owner's sign-in). Anything else is 403 `forbidden`. The path is in
   the app's own namespace, so no `permissions.api` entry is needed; `kiro` is listed in
   `CORE_APP_ROUTE_SEGMENTS` so no app can claim it, and an app hook route at the same
-  path is shadowed by the core route.
+  path is shadowed by the core route (registration warns about it, see *Structural
+  routes*).
 - `await ctx.kiro_call(operation, input)` (`AppContext.kiro_call`): the same core function,
   keyed on the context's own app name, raising `KiroCallError`.
 

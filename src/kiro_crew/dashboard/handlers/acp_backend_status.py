@@ -304,7 +304,9 @@ async def api_acp_backend_status(request: web.Request) -> web.Response:
     # ``kiro_cli_runs_on_kas``: a Kiro CLI pick would run on KAS here, whatever is
     # stored, so while KAS runs the panel offers no switch to Kiro CLI.
     # ``crewmate_harness``: what a Crew bot with no pin of its own runs on, and which
-    # setting decided it (``crewmate_harness.inherited_harness_source``).
+    # setting decided it (``crewmate_harness.inherited_harness_source``), plus the
+    # Bots kept on KAS by their own settings and whether the Bots on KAS cannot
+    # start for want of Kiro Crew's sign-in.
     body: Dict[str, Any] = {
         "backends": backends,
         "kiro_selection_runs_on_kas": runs_on_kas,
@@ -315,13 +317,35 @@ async def api_acp_backend_status(request: web.Request) -> web.Response:
     return web.json_response(body)
 
 
-def _crewmate_harness() -> Dict[str, str] | None:
-    """BLOCKING. ``None`` on any failure: the readout is optional, the panel is not."""
-    try:
-        from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.crewmate_harness import inherited_harness_source
+def _crewmate_harness() -> Dict[str, Any] | None:
+    """BLOCKING. ``None`` on any failure: the readout is optional, the panel is not.
 
-        return inherited_harness_source(KiroCrewConfig.load()).as_dict()
+    Beside the harness and its source: the Bots with no pin that their own settings
+    keep on KAS (``kept_on_kas``), which the line names; and whether a Bot on KAS
+    cannot start for want of Kiro Crew's sign-in (``bots_need_sign_in``): the stored
+    one lapsed (``kas_bundle.crew_sign_in_lapsed``), or its own route has none
+    (``kas_bundle.bundle_route_lacks_sign_in``). False when unknown.
+    """
+    try:
+        from kiro_crew.agent_sdk import kas_bundle
+        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.crewmate_harness import (
+            bots_kept_on_kas,
+            inherited_harness_source,
+            kas_bot_route_pins,
+        )
+
+        config = KiroCrewConfig.load()
+        readout: Dict[str, Any] = inherited_harness_source(config).as_dict()
+        readout["kept_on_kas"] = bots_kept_on_kas(config)
+        # Each Bot's start is routed by its own pin (``kas_route`` rule 2), so each
+        # distinct pin of a Bot on KAS is asked once.
+        pins = kas_bot_route_pins(config)
+        readout["bots_need_sign_in"] = bool(pins) and (
+            kas_bundle.crew_sign_in_lapsed()
+            or any(kas_bundle.bundle_route_lacks_sign_in(pin) for pin in sorted(pins))
+        )
+        return readout
     except Exception:
         logger.debug("could not read the Crew bot harness", exc_info=True)
         return None

@@ -8264,7 +8264,9 @@
       "held_elsewhere": "{{label}} wird von einer anderen Sitzung verwendet.",
       "unavailable": "Dieses Ziel ist nicht verfügbar.",
       "unknown_error": "unbekannter Fehler",
-      "targets_load_failed": "Die Kanäle, mit denen sich diese Sitzung verbinden kann, konnten nicht geladen werden."
+      "targets_load_failed": "Die Kanäle, mit denen sich diese Sitzung verbinden kann, konnten nicht geladen werden.",
+      "discord_add_user_id": "Füge deine Discord-Benutzer-ID hinzu",
+      "discord_add_user_id_why": "Bis dahin werden Nachrichten, die du in Discord sendest, ignoriert, ob in Direktnachrichten oder in Threads."
     },
     "logEntry": {
       "cancelled": "Abgebrochen",
@@ -8813,6 +8815,10 @@
       "collapse_pasted_lines_one": "{{count}} eingefügte Zeile einklappen",
       "collapse_pasted_lines_other": "{{count}} eingefügte Zeilen einklappen"
     },
+    "pierre": {
+      "code_view_load_failed": "Die Codeansicht konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut.",
+      "editor_load_failed": "Der Editor konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut."
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "Die Hervorhebung wird neu gestartet. Bearbeiten bleibt möglich.",
       "highlighting_starting_editing_available": "Die Syntaxhervorhebung wird gestartet. Bearbeiten bleibt möglich.",
@@ -9301,7 +9307,8 @@
       "saving": "Wird gespeichert…",
       "tap_to_comment": "Tippen, um einen Kommentar zu schreiben…",
       "quote": "Zitieren",
-      "quote_hint": "Zitiert die Auswahl in den Verfasser dieses Gesprächs — deine Antwort geht in den Hauptchat"
+      "quote_hint": "Zitiert die Auswahl in den Verfasser dieses Gesprächs — deine Antwort geht in den Hauptchat",
+      "quote_hint_side": "Zitiert die Auswahl in den Verfasser des Seitenchats — deine Frage geht nicht in den Hauptchat"
     },
     "lessonSaved": {
       "saved": "Lektion gespeichert: {{rule}}",
@@ -16468,6 +16475,8 @@
         "crewmate_harness_settings": "Bots nutzen ebenfalls {{harness}}. Um einem Bot einen anderen Agenten zu geben, ändere das in den Einstellungen dieses Bots.",
         "crewmate_harness_legacy": "Bots nutzen {{harness}}, festgelegt durch agent.member_acp_backend in config.json. Diese Zeile hat Vorrang vor der Auswahl auf dieser Seite.",
         "crewmate_harness_fallback": "Bots können nicht auf {{settings}} laufen, daher nutzen sie {{harness}}. Um einem Bot einen anderen Agenten zu geben, ändere das in den Einstellungen dieses Bots.",
+        "crewmate_harness_settings_kept": "Bots nutzen ebenfalls {{harness}}, außer {{bots}}: ihre eigenen Einstellungen halten sie auf {{kas}}. Um einem Bot einen anderen Agenten zu geben, ändere das in den Einstellungen dieses Bots.",
+        "crewmate_harness_sign_in": "Bots, die {{kas}} nutzen, können erst starten, wenn du dich bei Kiro anmeldest.",
         "card_summary_about": "Über {{name}}",
         "card_summary_features": "{{available}} von {{total}} Funktionen",
         "card_summary_safety_notes_one": "{{count}} Sicherheitshinweis",
@@ -18279,6 +18288,7 @@
         "workspace_files": "Workspace-Dateien:",
         "export_apps_not_included": "Dieser Export enthält diese Apps und ihre Daten nicht: {{names}}. Installiere sie auf dem anderen Rechner erneut oder schalte sie wieder ein; ihre Daten bleiben auf diesem.",
         "export_templates_not_included": "Dieser Export enthält die Agent-Vorlagen deiner Crews nicht: {{names}}. Kopiere sie aus {{folder}} in den Agent-Ordner auf dem anderen Rechner.",
+        "export_templates_not_asked_for": "Dieser Export enthält die Agent-Vorlagen deiner Crews nicht: {{names}}. Um sie mitzunehmen, schalte „Agentenvorlagen einbeziehen“ ein und exportiere erneut, oder kopiere sie aus {{folder}} in den Agent-Ordner auf dem anderen Rechner.",
         "import_templates_missing": "Einige Crews nutzen eine Agent-Vorlage, die es auf diesem Rechner nicht gibt (Crew → Vorlage): {{crews}}. Kopiere die fehlenden Vorlagen nach {{folder}}, bevor du diese Crews nutzt.",
         "import_apps_missing": "Diese Apps vom anderen Rechner sind hier nicht eingerichtet: {{names}}. Installiere sie erneut oder schalte sie ein; das Archiv enthält keine App-Daten.",
         "import_apps_unlisted": "Apps vom anderen Rechner, die das Archiv nicht auflistet und die deshalb hier nicht geprüft wurden: {{number}}.",

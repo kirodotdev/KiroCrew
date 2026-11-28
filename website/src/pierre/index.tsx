@@ -11,29 +11,45 @@
  * `PierrePatch` additionally makes that plain render the FINAL one when the
  * user has turned off highlighted diffs (see `usePlainDiff`), which is why the
  * fallback component is a real surface here rather than a loading state.
+ *
+ * A chunk that fails to load shows its notice with Try Again where the view
+ * would be (`lazyRetry`), under the plain text where the surface draws one.
  */
-import { Suspense, createContext, forwardRef, lazy, memo, type CSSProperties, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
+import { createContext, forwardRef, memo, type ComponentProps, type ComponentPropsWithoutRef, type CSSProperties, type Ref, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react'
 import type { BaseCodeOptions, FileContents, LineAnnotation, SelectedLineRange } from '@pierre/diffs'
 import type { FileOptions } from '@pierre/diffs/react'
 import type { PierreDiffOptions } from './config'
-import type { EditorMarker, PierreEditorHandle } from './PierreEditorImpl'
+import type { EditorMarker, PierreEditorHandle, PierreEditorImpl as PierreEditorImplType } from './PierreEditorImpl'
+import type { PierreCodeImpl as PierreCodeImplType, PierreFilePairImpl as PierreFilePairImplType, PierrePatchImpl as PierrePatchImplType } from './PierreImpl'
 import { PlainCodeFallback, PlainFilePairFallback, PlainFilePairHeader } from './PlainCodeFallback'
 import { isPierreFilePairWithinBudget } from './renderBudget'
 import { computePairPatch } from './diffOffThread'
 import { countDiffStats } from '../utils/diffLineCounts'
 import { PierreFarmHoldContext, WarmSwapHeldContext } from '../components/pierreStaging'
 import { usePlainDiff } from '../hooks/usePlainDiff'
+import { lazyRetry } from '../components/lazyRetry'
+import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
-const CodeImpl = lazy(() => import('./PierreImpl').then(m => ({ default: m.PierreCodeImpl })))
-const PatchImpl = lazy(() => import('./PierreImpl').then(m => ({ default: m.PierrePatchImpl })))
-const FilePairImpl = lazy(() => import('./PierreImpl').then(m => ({ default: m.PierreFilePairImpl })))
+// No hand-off: the chat composer and the open file editors beside these views
+// may hold unsaved drafts.
+const VIEW_FAILURE = { layout: 'block', askAgent: false, title: () => i18nT('components.pierre.code_view_load_failed') } as const
+type PatchImplProps = ComponentProps<typeof PierrePatchImplType>
+const CodeImpl = lazyRetry<ComponentProps<typeof PierreCodeImplType>>(() => import('./PierreImpl').then(m => ({ default: m.PierreCodeImpl })), { ...VIEW_FAILURE, scope: 'pierre-code' })
+const PatchImpl = lazyRetry<PatchImplProps>(() => import('./PierreImpl').then(m => ({ default: m.PierrePatchImpl })), { ...VIEW_FAILURE, scope: 'pierre-patch' })
+const FilePairImpl = lazyRetry<ComponentProps<typeof PierreFilePairImplType>>(() => import('./PierreImpl').then(m => ({ default: m.PierreFilePairImpl })), { ...VIEW_FAILURE, scope: 'pierre-file-pair' })
 // The opted-in oversized pair renders its worker-computed patch through the
 // SAME hunk renderer as chat patches (PierrePatchImpl): the patch arrives
 // ready, so main-thread cost is parse + hunk render, proportional to changed
 // lines, never file size. Only the header slots differ, passed as props.
-const PairPatchImpl = lazy(() => import('./PierreImpl').then(m => ({ default: m.PierrePatchImpl })))
-const EditorImpl = lazy(() => import('./PierreEditorImpl').then(m => ({ default: m.PierreEditorImpl })))
+const PairPatchImpl = lazyRetry<PatchImplProps>(() => import('./PierreImpl').then(m => ({ default: m.PierrePatchImpl })), { ...VIEW_FAILURE, scope: 'pierre-pair-patch' })
+// The component lazyRetry returns is a function component, which React 18
+// hands no `ref`, so the editor's handle travels as `handleRef`.
+type EditorImplProps = ComponentPropsWithoutRef<typeof PierreEditorImplType> & { handleRef: Ref<PierreEditorHandle> }
+const EditorImpl = lazyRetry<EditorImplProps>(async () => {
+  const { PierreEditorImpl } = await import('./PierreEditorImpl')
+  return { default: function PierreEditorWithHandle({ handleRef, ...props }: EditorImplProps) { return <PierreEditorImpl ref={handleRef} {...props} /> } }
+}, { ...VIEW_FAILURE, title: () => i18nT('components.pierre.editor_load_failed'), scope: 'pierre-editor' })
 
 /** Identity of the pair a line-by-line request was made for — referential, so
  *  a prop change (new file objects) invalidates the request. */
@@ -82,11 +98,7 @@ export const PierreEditor = memo(forwardRef<PierreEditorHandle, {
   // The caller's `className` is the editor's sizing contract (a chat block
   // caps it at 480px), so it must bound every render path: the plain
   // fallback shown while the chunk loads as much as the Virtualizer after.
-  return (
-    <Suspense fallback={<PlainCodeFallback text={props.file.contents} className={props.className} />}>
-      <EditorImpl ref={ref} {...props} />
-    </Suspense>
-  )
+  return <EditorImpl handleRef={ref} loading={<PlainCodeFallback text={props.file.contents} className={props.className} />} {...props} />
 }))
 
 
@@ -134,17 +146,18 @@ function warmKeyOf(text: string): string {
 }
 
 /** Whether the nearest WarmSwap has revealed its children. `true` outside any
- *  WarmSwap, so a bare surface keeps its ordinary Suspense fallback. */
+ *  WarmSwap, so a bare surface keeps its ordinary loading fallback. */
 const WarmSwapRevealedContext = createContext(true)
 
-/** Suspense for the impl under a WarmSwap. While the WarmSwap still shows its
- *  own fallback the inner fallback is `null`: a second copy of the text would
- *  duplicate content for transcript search and its height would look like a
- *  paint. Once revealed — by paint or by the deadline fail-safe — the fallback
- *  is real, so a chunk that outlives the deadline shows plain text, not blank. */
-function StagedSuspense({ fallback, children }: { fallback: React.ReactNode; children: React.ReactNode }) {
+/** The impl's stand-in under a WarmSwap, while its chunk loads or after it
+ *  failed to load. While the WarmSwap still shows its own fallback it is
+ *  nothing: a second copy of the text would duplicate content for transcript
+ *  search and its height would look like a paint. Once revealed — by paint or
+ *  by the deadline fail-safe — the fallback is real, so a chunk that outlives
+ *  the deadline shows plain text, not blank. */
+function StagedFallback({ fallback }: { fallback: React.ReactNode }) {
   const revealed = useContext(WarmSwapRevealedContext)
-  return <Suspense fallback={revealed ? fallback : null}>{children}</Suspense>
+  return <>{revealed ? fallback : null}</>
 }
 
 /**
@@ -329,23 +342,21 @@ export const PierreCode = memo(function PierreCode({ file, options, className, l
 }) {
   useLanguageGeneration()
   // Whole-file surfaces own their scroll container and cannot be wrapped in
-  // an invisible measurement box, so they retain a direct Suspense fallback.
+  // an invisible measurement box, so they retain a direct loading fallback.
+  // A failed load shows the notice alone: that absolute scroller would cover it.
   if (scrollClassName) {
     return (
-      <Suspense fallback={<div className={scrollClassName}><PlainCodeFallback text={file.contents} /></div>}>
-        <CodeImpl file={file} options={options} className={className} langHint={langHint} scrollClassName={scrollClassName} lineAnnotations={lineAnnotations} selectedLines={selectedLines} renderAnnotation={renderAnnotation} renderGutterUtility={renderGutterUtility} />
-      </Suspense>
+      <CodeImpl loading={<div className={scrollClassName}><PlainCodeFallback text={file.contents} /></div>} file={file} options={options} className={className} langHint={langHint} scrollClassName={scrollClassName} lineAnnotations={lineAnnotations} selectedLines={selectedLines} renderAnnotation={renderAnnotation} renderGutterUtility={renderGutterUtility} />
     )
   }
-  // WarmSwap owns the visible fallback while it stages; StagedSuspense keeps
+  // WarmSwap owns the visible fallback while it stages; StagedFallback keeps
   // the hidden impl from duplicating that text, then supplies its own once the
-  // surface is revealed so a slow chunk never shows blank.
+  // surface is revealed so a slow or failed chunk never shows blank.
   const fallback = <PlainCodeFallback text={file.contents} />
+  const staged = <StagedFallback fallback={fallback} />
   return (
     <WarmSwap warmKey={warmKeyOf(file.contents)} fallback={fallback}>
-      <StagedSuspense fallback={fallback}>
-        <CodeImpl file={file} options={options} className={className} langHint={langHint} lineAnnotations={lineAnnotations} selectedLines={selectedLines} renderAnnotation={renderAnnotation} renderGutterUtility={renderGutterUtility} />
-      </StagedSuspense>
+      <CodeImpl loading={staged} keepOnFailure={staged} file={file} options={options} className={className} langHint={langHint} lineAnnotations={lineAnnotations} selectedLines={selectedLines} renderAnnotation={renderAnnotation} renderGutterUtility={renderGutterUtility} />
     </WarmSwap>
   )
 })
@@ -383,11 +394,10 @@ export const PierrePatch = memo(function PierrePatch({ patch, options, className
   // Pierre's own header carries them, exactly as on main.
   if (plain) return <PlainCodeFallback text={patch} className={className} />
   const fallback = <PlainCodeFallback text={patch} />
+  const staged = <StagedFallback fallback={fallback} />
   return (
     <WarmSwap warmKey={warmKeyOf(patch)} fallback={fallback} onVisible={onVisible}>
-      <StagedSuspense fallback={fallback}>
-        <PatchImpl patch={patch} options={options} className={className} renderHeaderMetadata={renderHeaderMetadata} />
-      </StagedSuspense>
+      <PatchImpl loading={staged} keepOnFailure={staged} patch={patch} options={options} className={className} renderHeaderMetadata={renderHeaderMetadata} />
     </WarmSwap>
   )
 })
@@ -571,29 +581,29 @@ export const PierreFilePair = memo(function PierreFilePair({ oldFile, newFile, o
     )
     // A collapsed pair is header-only (~32px) — under the paint threshold by
     // design — so it must not warm-swap or it would sit on the fallback until
-    // the deadline (same rule as the within-budget branch below).
+    // the deadline (same rule as the within-budget branch below). The header
+    // row is the whole surface while the chunk loads.
     if (options?.collapsed) {
       return (
-        <Suspense fallback={holdFallback}>
+        <>
           {header}
           <PairPatchImpl patch={active.patch} options={patchOptions} className={className} />
-        </Suspense>
+        </>
       )
     }
-    // The Suspense fallback INSIDE the hold must be null: WarmSwap measures
-    // the impl's own wrapper, and a visible fallback there would pass for a
-    // paint. With null the wrapper stays at zero height through the chunk
-    // load and the pre-highlight mount, so the held plain view owns the
-    // layout until the diff truly paints. The header goes to the hold as
-    // `header`, NOT as a child, for the same reason: inside the wrapper its
-    // own height would satisfy the paint measurement and release the hold
-    // before a single row exists. No held hint either: the fallback's
-    // "computing" strip above is already this hold's pending cue.
+    // The impl's loading stand-in INSIDE the hold must be nothing (lazyRetry's
+    // default): WarmSwap measures the impl's own wrapper, and a visible
+    // fallback there would pass for a paint. With nothing the wrapper stays at
+    // zero height through the chunk load and the pre-highlight mount, so the
+    // held plain view owns the layout until the diff truly paints. The header
+    // goes to the hold as `header`, NOT as a child, for the same reason:
+    // inside the wrapper its own height would satisfy the paint measurement
+    // and release the hold before a single row exists. No held hint either:
+    // the fallback's "computing" strip above is already this hold's pending
+    // cue. A failed load keeps the computed patch as plain text.
     return (
       <WarmSwap fallback={holdFallback} header={header} heldHint={false} onVisible={onVisible}>
-        <Suspense fallback={null}>
-          <PairPatchImpl patch={active.patch} options={patchOptions} className={className} />
-        </Suspense>
+        <PairPatchImpl keepOnFailure={<PlainCodeFallback text={active.patch} className={className} />} patch={active.patch} options={patchOptions} className={className} />
       </WarmSwap>
     )
   }
@@ -611,22 +621,23 @@ export const PierreFilePair = memo(function PierreFilePair({ oldFile, newFile, o
       renderHeaderFilenameSuffix={renderHeaderFilenameSuffix}
     />
   )
-  // Collapsed pairs render outside WarmSwap, where StagedSuspense is always
-  // revealed and behaves as a plain Suspense with the fallback.
+  // Collapsed pairs render outside WarmSwap, where StagedFallback is always
+  // revealed and is the fallback itself.
+  const staged = <StagedFallback fallback={fallbackNode} />
   const impl = (
-    <StagedSuspense fallback={fallbackNode}>
-      <FilePairImpl
-        oldFile={oldFile}
-        newFile={newFile}
-        options={options}
-        className={className}
-        fallbackClassName={fallbackClassName}
-        fallbackContentStyle={fallbackContentStyle}
-        renderHeaderMetadata={renderHeaderMetadata}
-        renderHeaderPrefix={renderHeaderPrefix}
-        renderHeaderFilenameSuffix={renderHeaderFilenameSuffix}
-      />
-    </StagedSuspense>
+    <FilePairImpl
+      loading={staged}
+      keepOnFailure={staged}
+      oldFile={oldFile}
+      newFile={newFile}
+      options={options}
+      className={className}
+      fallbackClassName={fallbackClassName}
+      fallbackContentStyle={fallbackContentStyle}
+      renderHeaderMetadata={renderHeaderMetadata}
+      renderHeaderPrefix={renderHeaderPrefix}
+      renderHeaderFilenameSuffix={renderHeaderFilenameSuffix}
+    />
   )
 
   // A collapsed pair renders ONLY its header (~32px) — under the paint

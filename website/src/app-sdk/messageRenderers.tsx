@@ -596,6 +596,10 @@ export interface AssistantBubbleOptions {
   /** Who the reply's offscreen speaker heading names (a crewmate's chat: the
    *  crewmate). Absent: the product name, as on the main chat. */
   speakerName?: string
+  /** The selection toolbar's Quote hint, for a host whose `ctx.onQuote` fills
+   *  a composer other than the main chat's (the Side Chat). Absent: the
+   *  main-chat hint. */
+  quoteHint?: string
 }
 
 /**
@@ -665,6 +669,7 @@ export function renderAssistantBubble(
       onArtifactOpen={ctx.onArtifactOpen}
       onQuote={ctx.onQuote}
       onAsk={ctx.onAsk}
+      quoteHint={opts.quoteHint}
       // Session routing, from the host or absent. `MarkdownRenderer` gates on
       // (`onSessionOpen` AND `sessions`), so a host that wires neither keeps the
       // plain navigating link it has today.

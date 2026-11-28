@@ -257,7 +257,10 @@ holding their Kiro token. Name each operation in the manifest:
 ```
 
 Installing approves none of them: the trust prompt lists the names, and the owner
-approves them on the app's detail page. An update that adds a name holds it there too;
+approves them on the app's detail page (`/apps/detail/<name>`) while the app is enabled:
+its notice lists the waiting names, and its button reads **Approve these Kiro
+operations**, or **Approve new permissions** when other permissions wait too or some
+names were approved before. An update that adds a name holds it there too;
 the names already approved keep working. The gateway forwards only a name that is declared and approved, by exact match.
 
 From your backend, with your app token (no `permissions.api` entry is needed):
@@ -306,6 +309,15 @@ null}`; `upstream` is `{status, type, message}` when the BFF answered an error:
 Show the sign-in codes to the person as they are: the message already says to sign in
 to Kiro in Settings. None of them is a 401, so your client's app-token renewal does not
 fire on them.
+
+**Moving from your own `/kiro/` routes.** Before level 12 an app could serve `/kiro/...`
+from its own `backend.hooks.routes`. From level 12 the gateway answers every
+`POST /api/apps/<name>/kiro/<operation>` itself, so an app's own POST routes there are
+no longer reached at that path, and the gateway logs a warning naming each one when it
+wires the app up.
+Declare the operations in `permissions.kiroOperations` and have the owner approve them,
+then read the gateway's error body: `error` is the message text and `code` sits beside
+it, not inside an `error` object.
 
 ## Embedded Chat
 

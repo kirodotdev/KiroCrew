@@ -359,9 +359,30 @@ class TestAlarm:
 
 
 class TestPanelReadout:
+    @pytest.fixture(autouse=True)
+    def lacks_sign_in(self, _floor_monkeypatch):
+        """What the gateway says of a KAS start's sign-in, per Bot pin, and the pins it was asked for.
+
+        ``lapsed``: whether it says the stored Kiro Crew sign-in lapsed.
+        """
+        state = {"lacking": set(), "asked": [], "lapsed": False}
+
+        def _lacks(pin=""):
+            state["asked"].append(pin)
+            return pin in state["lacking"]
+
+        _floor_monkeypatch.setattr(
+            "kiro_crew.agent_sdk.kas_bundle.bundle_route_lacks_sign_in", _lacks
+        )
+        _floor_monkeypatch.setattr(
+            "kiro_crew.agent_sdk.kas_bundle.crew_sign_in_lapsed", lambda: state["lapsed"]
+        )
+        return state
+
     def test_the_agent_harness_panel_reports_the_crewmate_harness(
         self, declared, _floor_monkeypatch
     ):
+        from kiro_crew.crewmate_harness import kas_bot_route_pins
         from kiro_crew.dashboard.handlers import acp_backend_status
 
         _floor_monkeypatch.setattr(
@@ -372,7 +393,81 @@ class TestPanelReadout:
             "harness": "kas",
             "source": "fallback",
             "settings_harness": "goose",
+            "kept_on_kas": [],
+            "bots_need_sign_in": False,
         }
+        assert kas_bot_route_pins(_cfg("goose", "kas"))
+
+    def test_the_line_names_the_unpinned_bots_their_own_settings_keep_on_kas(
+        self, declared, limits, _floor_monkeypatch
+    ):
+        from kiro_crew.crewmate_harness import kas_bot_route_pins
+        from kiro_crew.dashboard.handlers import acp_backend_status
+
+        load = {"cfg": _cfg("claude", "claude", inherited=True)}
+        _floor_monkeypatch.setattr(
+            "kiro_crew.config.loader.KiroCrewConfig.load",
+            staticmethod(lambda *a, **k: load["cfg"]),
+        )
+        limits["value"] = ("hooks",)
+        got = acp_backend_status._crewmate_harness()
+        assert (got["harness"], got["source"]) == ("claude", "settings")
+        assert (got["kept_on_kas"], bool(kas_bot_route_pins(load["cfg"]))) == (["atlas"], True)
+        # Pinned, the same file is the person's choice: the line leaves the Bot out.
+        load["cfg"] = _cfg("claude", "claude", pin="claude", inherited=True)
+        got = acp_backend_status._crewmate_harness()
+        assert (got["kept_on_kas"], bool(kas_bot_route_pins(load["cfg"]))) == ([], False)
+
+    def test_a_bot_pinned_to_kas_needs_the_kiro_sign_in_but_is_not_named(
+        self, declared, limits, _floor_monkeypatch
+    ):
+        from kiro_crew.crewmate_harness import kas_bot_route_pins
+        from kiro_crew.dashboard.handlers import acp_backend_status
+
+        load = {"cfg": _cfg("claude", "claude", pin="kas", inherited=True)}
+        _floor_monkeypatch.setattr(
+            "kiro_crew.config.loader.KiroCrewConfig.load",
+            staticmethod(lambda *a, **k: load["cfg"]),
+        )
+        got = acp_backend_status._crewmate_harness()
+        assert (got["kept_on_kas"], bool(kas_bot_route_pins(load["cfg"]))) == ([], True)
+        # Every Bot on Claude Code: nothing here needs the Kiro sign-in.
+        load["cfg"] = _cfg("claude", "claude", inherited=True)
+        got = acp_backend_status._crewmate_harness()
+        assert (got["kept_on_kas"], bool(kas_bot_route_pins(load["cfg"]))) == ([], False)
+
+    def test_bots_need_the_sign_in_where_the_gateway_says_their_own_kas_start_lacks_it(
+        self, declared, limits, lacks_sign_in, _floor_monkeypatch
+    ):
+        from kiro_crew.dashboard.handlers import acp_backend_status
+
+        load = {"cfg": _cfg("claude", "claude", pin="kas", inherited=True)}
+        _floor_monkeypatch.setattr(
+            "kiro_crew.config.loader.KiroCrewConfig.load",
+            staticmethod(lambda *a, **k: load["cfg"]),
+        )
+        # A pinned Bot's start is routed by its pin, so that is what the gateway is asked.
+        lacks_sign_in["lacking"] = {"kas"}
+        assert acp_backend_status._crewmate_harness()["bots_need_sign_in"] is True
+        assert lacks_sign_in["asked"] == ["kas"]
+        lacks_sign_in["lacking"] = {""}
+        assert acp_backend_status._crewmate_harness()["bots_need_sign_in"] is False
+        # An unpinned Bot its file keeps on KAS goes by the installation's route.
+        load["cfg"] = _cfg("claude", "claude", inherited=True)
+        limits["value"] = ("hooks",)
+        assert acp_backend_status._crewmate_harness()["bots_need_sign_in"] is True
+        assert lacks_sign_in["asked"][-1] == ""
+        # No Bot on KAS: nothing needs the sign-in, and the gateway is not asked.
+        limits["value"], limits["revision"] = (), ("r", 1)
+        asked = list(lacks_sign_in["asked"])
+        assert acp_backend_status._crewmate_harness()["bots_need_sign_in"] is False
+        assert lacks_sign_in["asked"] == asked
+        # A lapsed stored sign-in stops a Bot on KAS on any route, and no other Bot.
+        lacks_sign_in["lapsed"] = True
+        assert acp_backend_status._crewmate_harness()["bots_need_sign_in"] is False
+        load["cfg"] = _cfg("claude", "claude", pin="kas", inherited=True)
+        lacks_sign_in["lacking"] = set()
+        assert acp_backend_status._crewmate_harness()["bots_need_sign_in"] is True
 
     def test_a_failed_read_leaves_the_readout_out(self, _floor_monkeypatch):
         from kiro_crew.dashboard.handlers import acp_backend_status

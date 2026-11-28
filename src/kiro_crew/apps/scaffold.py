@@ -14,6 +14,7 @@ from pathlib import Path
 
 from kiro_crew.apps.manifest import app_name_error
 from kiro_crew.atomic_write import atomic_write
+from kiro_crew.snapshot import _caller_name
 
 logger = logging.getLogger(__name__)
 
@@ -517,7 +518,7 @@ def scaffold_app(
     if not description:
         description = f"A Kiro Crew app: {display_name}"
     if not author:
-        author = os.environ.get("USER", "developer")
+        author = _caller_name("developer")
 
     app_dir = output_dir / name
     # Refuses both a traversal in *name* and a pre-existing symlink at

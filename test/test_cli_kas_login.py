@@ -19,6 +19,7 @@ import pytest
 
 from kiro_crew import cli_kas, cli_kas_login
 from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.whoami import START_URL_EXTRA_KEY
 from kiro_crew.cloud import login_vault
 from kiro_crew.cloud.login import parse_login_output
 from kiro_crew.cloud.login_target import parse_whoami_output
@@ -165,6 +166,16 @@ class TestWhoami:
         out = capsys.readouterr().out
         assert "SocialGoogle" in out
         assert "atk-secret" not in out and "rtk-secret" not in out
+
+    def test_text_names_the_profile_arn_and_json_carries_none(self, home_store, capsys):
+        token = _token("identity_center", "Enterprise")
+        token.extra[START_URL_EXTRA_KEY] = "https://acme.awsapps.com/start"
+        home_store.save(token)
+        assert cli_kas.kas_cmd(_parse("whoami")) == 0
+        lines = f"  start URL: https://acme.awsapps.com/start\n  profile:   {token.profile_arn}\n"
+        assert lines in capsys.readouterr().out
+        assert cli_kas.kas_cmd(_parse("whoami", "--format", "json")) == 0
+        assert token.profile_arn not in capsys.readouterr().out
 
 
 class TestLogout:

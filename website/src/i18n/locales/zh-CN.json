@@ -8054,7 +8054,9 @@
       "held_elsewhere": "{{label}} 正在被另一个会话使用。",
       "unavailable": "此目标当前不可用。",
       "unknown_error": "未知错误",
-      "targets_load_failed": "无法加载此会话可连接的频道。"
+      "targets_load_failed": "无法加载此会话可连接的频道。",
+      "discord_add_user_id": "添加你的 Discord 用户 ID",
+      "discord_add_user_id_why": "添加之前，你在 Discord 私聊或话题中发送的消息都会被忽略。"
     },
     "logEntry": {
       "cancelled": "已取消",
@@ -8595,6 +8597,10 @@
       "expand_pasted_lines_other": "展开粘贴的 {{count}} 行",
       "collapse_pasted_lines_other": "收起粘贴的 {{count}} 行"
     },
+    "pierre": {
+      "code_view_load_failed": "无法加载代码视图。请检查与网关的连接，然后重试。",
+      "editor_load_failed": "无法加载编辑器。请检查与网关的连接，然后重试。"
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "正在重新启动高亮显示。仍可继续编辑。",
       "highlighting_starting_editing_available": "正在启动语法高亮。仍可继续编辑。",
@@ -9068,7 +9074,8 @@
       "saving": "保存中…",
       "tap_to_comment": "点按开始写评论…",
       "quote": "引用",
-      "quote_hint": "把选中内容引用到本对话的输入框——你的回复会发到主聊天"
+      "quote_hint": "把选中内容引用到本对话的输入框——你的回复会发到主聊天",
+      "quote_hint_side": "把选中内容引用到随手问的输入框——你的问题不会进入主聊天"
     },
     "lessonSaved": {
       "saved": "已保存经验：{{rule}}",
@@ -16026,6 +16033,8 @@
         "crewmate_harness_settings": "Bot 也使用 {{harness}}。要让某个 Bot 用别的 agent，请在该 Bot 的设置里修改。",
         "crewmate_harness_legacy": "Bot 使用 {{harness}}，由 config.json 中的 agent.member_acp_backend 决定。这一行优先于本页的选择。",
         "crewmate_harness_fallback": "Bot 无法在 {{settings}} 上运行，所以改用 {{harness}}。要让某个 Bot 用别的 agent，请在该 Bot 的设置里修改。",
+        "crewmate_harness_settings_kept": "Bot 也使用 {{harness}}，但 {{bots}} 除外：它们自己的设置让它们留在 {{kas}}。要让某个 Bot 用别的 agent，请在该 Bot 的设置里修改。",
+        "crewmate_harness_sign_in": "使用 {{kas}} 的 Bot 要等你登录 Kiro 后才能启动。",
         "card_summary_about": "关于 {{name}}",
         "card_summary_features": "{{available}}/{{total}} 项功能",
         "card_summary_safety_notes_other": "{{count}} 条安全提示",
@@ -17790,6 +17799,7 @@
         "workspace_files": "工作区文件：",
         "export_apps_not_included": "此导出不包含这些应用及其数据：{{names}}。请在另一台机器上重新安装它们，或重新打开它们；它们的数据会留在这台机器上。",
         "export_templates_not_included": "此导出不包含你的小队使用的 Agent 模板：{{names}}。请把它们从 {{folder}} 复制到另一台机器的 Agent 文件夹。",
+        "export_templates_not_asked_for": "此导出不包含你的小队使用的 Agent 模板：{{names}}。如需一并带走，请打开“包含智能体模板”后重新导出，或把它们从 {{folder}} 复制到另一台机器的 Agent 文件夹。",
         "import_templates_missing": "部分小队使用了这台机器上没有的 Agent 模板（小队 → 模板）：{{crews}}。使用这些小队前，请先把缺少的模板复制到 {{folder}}。",
         "import_apps_missing": "另一台机器上的这些应用在这里还没有设置：{{names}}。请重新安装它们，或把它们打开；归档中不包含任何应用数据。",
         "import_apps_unlisted": "归档没有列出、因此这里没有检查的另一台机器上的应用：{{number}} 个。",

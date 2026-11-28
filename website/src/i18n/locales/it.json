@@ -8474,7 +8474,9 @@
       "held_elsewhere": "{{label}} è in uso da un'altra sessione.",
       "unavailable": "Questa destinazione non è disponibile.",
       "unknown_error": "errore sconosciuto",
-      "targets_load_failed": "Impossibile caricare i canali a cui questa sessione può connettersi."
+      "targets_load_failed": "Impossibile caricare i canali a cui questa sessione può connettersi.",
+      "discord_add_user_id": "Aggiungi il tuo ID utente Discord",
+      "discord_add_user_id_why": "Fino ad allora, i messaggi che invii su Discord, nei messaggi diretti o nei thread, vengono ignorati."
     },
     "logEntry": {
       "cancelled": "Annullato",
@@ -9031,6 +9033,10 @@
       "collapse_pasted_lines_many": "Comprimi {{count}} righe incollate",
       "collapse_pasted_lines_other": "Comprimi {{count}} righe incollate"
     },
+    "pierre": {
+      "code_view_load_failed": "Impossibile caricare la vista del codice. Controlla la connessione al gateway e riprova.",
+      "editor_load_failed": "Impossibile caricare l'editor. Controlla la connessione al gateway e riprova."
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "L'evidenziazione si sta riavviando. Puoi continuare a modificare.",
       "highlighting_starting_editing_available": "L'evidenziazione della sintassi si sta avviando. Puoi continuare a modificare.",
@@ -9534,7 +9540,8 @@
       "saving": "Salvataggio in corso…",
       "tap_to_comment": "Tocca per scrivere un commento…",
       "quote": "Cita",
-      "quote_hint": "Cita la selezione nel compositore di questa conversazione: la tua risposta va nella chat principale"
+      "quote_hint": "Cita la selezione nel compositore di questa conversazione: la tua risposta va nella chat principale",
+      "quote_hint_side": "Cita la selezione nel compositore della Chat laterale: la tua domanda non va nella chat principale"
     },
     "lessonSaved": {
       "saved": "Lezione salvata: {{rule}}",
@@ -16910,6 +16917,8 @@
         "crewmate_harness_settings": "Anche i Bot usano {{harness}}. Per dare a un Bot un altro agente, cambialo nelle impostazioni di quel Bot.",
         "crewmate_harness_legacy": "I Bot usano {{harness}}, impostato da agent.member_acp_backend in config.json. Quella riga prevale sulla scelta fatta in questa pagina.",
         "crewmate_harness_fallback": "I Bot non possono girare su {{settings}}, quindi usano {{harness}}. Per dare a un Bot un altro agente, cambialo nelle impostazioni di quel Bot.",
+        "crewmate_harness_settings_kept": "Anche i Bot usano {{harness}}, tranne {{bots}}: le loro impostazioni li tengono su {{kas}}. Per dare a un Bot un altro agente, cambialo nelle impostazioni di quel Bot.",
+        "crewmate_harness_sign_in": "I Bot che usano {{kas}} non possono avviarsi finché non accedi a Kiro.",
         "card_summary_about": "Informazioni su {{name}}",
         "card_summary_features": "{{available}} funzioni su {{total}}",
         "card_summary_safety_notes_one": "{{count}} nota di sicurezza",
@@ -18768,6 +18777,7 @@
         "workspace_files": "File del workspace:",
         "export_apps_not_included": "Questa esportazione non include queste app né i loro dati: {{names}}. Sull'altra macchina, installale di nuovo o riaccendile; i loro dati restano su questa.",
         "export_templates_not_included": "Questa esportazione non include i modelli di agente usati dalle tue crew: {{names}}. Copiali da {{folder}} nella cartella degli agenti sull'altra macchina.",
+        "export_templates_not_asked_for": "Questa esportazione non include i modelli di agente usati dalle tue crew: {{names}}. Per portarli, attiva «Includi i modelli di agente» ed esporta di nuovo, oppure copiali da {{folder}} nella cartella degli agenti sull'altra macchina.",
         "import_templates_missing": "Alcune crew usano un modello di agente che su questa macchina non c'è (crew → modello): {{crews}}. Copia i modelli mancanti in {{folder}} prima di usare queste crew.",
         "import_apps_missing": "Queste app dell'altra macchina non sono configurate qui: {{names}}. Installale di nuovo o accendile; l'archivio non include dati delle app.",
         "import_apps_unlisted": "App dell'altra macchina che l'archivio non elenca, quindi non verificate qui: {{number}}.",

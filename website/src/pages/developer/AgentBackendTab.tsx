@@ -19,6 +19,7 @@ import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
 import { clearCachedModels } from '../../providers/adapters/acp'
 import { KiroAccountStatusLine } from './KiroAccountStatusLine'
+import { CrewmateHarnessLine } from './CrewmateHarnessLine'
 import { KasBundleCard, KasEngineDeepLink } from './KasBundleCard'
 import { OrchestratorMemoryDeepLink, OrchestratorMemoryToggle } from './OrchestratorMemoryToggle'
 import { StrandsSetupCard } from './StrandsSetupCard'
@@ -1381,7 +1382,8 @@ export function AgentBackendTab() {
       )}
       {/* What a Crew bot with no pin of its own runs on, and which setting decided
           it (`crewmate_harness.inherited_harness_source`). A fallback is the alarm:
-          the harness picked here is one Crew bots cannot run on, so they run on KAS. */}
+          the harness picked here is one Crew bots cannot run on, so they run on KAS.
+          It also names the Bots kept on KAS and says when Bots there cannot start for want of a sign-in. */}
       {probeQ.data?.crewmate_harness && (
         <CrewmateHarnessLine readout={probeQ.data.crewmate_harness} nameOf={nameOf} />
       )}
@@ -1633,38 +1635,5 @@ export function AgentBackendTab() {
         </details>
       </div>
     </>
-  )
-}
-
-/**
- * One line under the Agent Harness picker: what Crew bots run on and where it
- * comes from. A fallback (the picked harness cannot run Crew bots) is shown as a
- * warning so the person sees that Crew bots are not on the harness they chose.
- */
-function CrewmateHarnessLine({
-  readout,
-  nameOf,
-}: {
-  readout: CrewmateHarnessReadout
-  nameOf: (value: string) => string
-}) {
-  const harness = nameOf(readout.harness)
-  const settings = nameOf(readout.settings_harness)
-  const fallback = readout.source === 'fallback'
-  const text =
-    readout.source === 'legacy'
-      ? i18nT('pages.developer.agentBackendTab.crewmate_harness_legacy', { harness })
-      : fallback
-        ? i18nT('pages.developer.agentBackendTab.crewmate_harness_fallback', { harness, settings })
-        : i18nT('pages.developer.agentBackendTab.crewmate_harness_settings', { harness })
-  return (
-    <p
-      data-testid="crewmate-harness"
-      data-source={readout.source}
-      role={fallback ? 'alert' : undefined}
-      className={`m-0 mb-3 text-[13px] leading-relaxed ${fallback ? 'text-warn' : 'text-text'}`}
-    >
-      {text}
-    </p>
   )
 }

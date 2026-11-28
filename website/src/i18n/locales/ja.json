@@ -8054,7 +8054,9 @@
       "held_elsewhere": "{{label}} は別のセッションで使用中です。",
       "unavailable": "この送信先は利用できません。",
       "unknown_error": "不明なエラー",
-      "targets_load_failed": "このセッションが接続できるチャンネルを読み込めませんでした。"
+      "targets_load_failed": "このセッションが接続できるチャンネルを読み込めませんでした。",
+      "discord_add_user_id": "Discord のユーザー ID を追加",
+      "discord_add_user_id_why": "追加するまで、Discord の DM やスレッドで送ったメッセージは無視されます。"
     },
     "logEntry": {
       "cancelled": "キャンセル済み",
@@ -8595,6 +8597,10 @@
       "expand_pasted_lines_other": "貼り付けた {{count}} 行を展開",
       "collapse_pasted_lines_other": "貼り付けた {{count}} 行を折りたたむ"
     },
+    "pierre": {
+      "code_view_load_failed": "コードビューを読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。",
+      "editor_load_failed": "エディターを読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。"
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "ハイライトを再起動しています。編集は続けられます。",
       "highlighting_starting_editing_available": "構文ハイライトを開始しています。編集は続けられます。",
@@ -9068,7 +9074,8 @@
       "saving": "保存中…",
       "tap_to_comment": "タップしてコメントを入力…",
       "quote": "引用",
-      "quote_hint": "選択部分をこの会話の入力欄に引用します — 返信はメインのチャットに送られます"
+      "quote_hint": "選択部分をこの会話の入力欄に引用します — 返信はメインのチャットに送られます",
+      "quote_hint_side": "選択部分をサイドチャットの入力欄に引用します — 質問はメインのチャットには送られません"
     },
     "lessonSaved": {
       "saved": "レッスンを保存しました: {{rule}}",
@@ -16026,6 +16033,8 @@
         "crewmate_harness_settings": "Bot も {{harness}} を使います。1 つの Bot に別のエージェントを使わせるには、その Bot の設定で変更してください。",
         "crewmate_harness_legacy": "Bot は config.json の agent.member_acp_backend で決まる {{harness}} を使います。その行はこのページでの選択より優先されます。",
         "crewmate_harness_fallback": "Bot は {{settings}} では動けないため、{{harness}} を使います。1 つの Bot に別のエージェントを使わせるには、その Bot の設定で変更してください。",
+        "crewmate_harness_settings_kept": "Bot も {{harness}} を使いますが、{{bots}} は例外で、それぞれの設定により {{kas}} を使い続けます。1 つの Bot に別のエージェントを使わせるには、その Bot の設定で変更してください。",
+        "crewmate_harness_sign_in": "{{kas}} を使う Bot は、Kiro にサインインするまで起動できません。",
         "card_summary_about": "{{name}} について",
         "card_summary_features": "{{total}} 機能中 {{available}}",
         "card_summary_safety_notes_other": "安全上の注意 {{count}} 件",
@@ -17790,6 +17799,7 @@
         "workspace_files": "ワークスペースファイル:",
         "export_apps_not_included": "このエクスポートには、次のアプリとそのデータが含まれていません: {{names}}。もう一方のマシンで再インストールするか、もう一度オンにしてください。アプリのデータはこのマシンに残ります。",
         "export_templates_not_included": "このエクスポートには、クルーが使うエージェントテンプレートが含まれていません: {{names}}。{{folder}} から、もう一方のマシンのエージェントフォルダーにコピーしてください。",
+        "export_templates_not_asked_for": "このエクスポートには、クルーが使うエージェントテンプレートが含まれていません: {{names}}。含めるには「エージェントテンプレートを含める」をオンにしてもう一度エクスポートするか、{{folder}} から、もう一方のマシンのエージェントフォルダーにコピーしてください。",
         "import_templates_missing": "このマシンにないエージェントテンプレートを使うクルーがあります (クルー → テンプレート): {{crews}}。これらのクルーを使う前に、足りないテンプレートを {{folder}} にコピーしてください。",
         "import_apps_missing": "もう一方のマシンにあった次のアプリは、ここでは設定されていません: {{names}}。再インストールするか、オンにしてください。アーカイブにはアプリのデータが含まれていません。",
         "import_apps_unlisted": "もう一方のマシンのアプリのうち、アーカイブの一覧にないためここでは確認していないもの: {{number}}。",

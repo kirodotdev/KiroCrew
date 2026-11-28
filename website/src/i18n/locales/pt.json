@@ -8474,7 +8474,9 @@
       "held_elsewhere": "{{label}} está em uso por outra sessão.",
       "unavailable": "Este destino está indisponível.",
       "unknown_error": "erro desconhecido",
-      "targets_load_failed": "Não foi possível carregar os canais aos quais esta sessão pode se conectar."
+      "targets_load_failed": "Não foi possível carregar os canais aos quais esta sessão pode se conectar.",
+      "discord_add_user_id": "Adicione seu ID de usuário do Discord",
+      "discord_add_user_id_why": "Até lá, as mensagens que você enviar no Discord, em DMs ou threads, são ignoradas."
     },
     "logEntry": {
       "cancelled": "Cancelado",
@@ -9031,6 +9033,10 @@
       "collapse_pasted_lines_many": "Recolher {{count}} linhas coladas",
       "collapse_pasted_lines_other": "Recolher {{count}} linhas coladas"
     },
+    "pierre": {
+      "code_view_load_failed": "Não foi possível carregar a visualização do código. Verifique a conexão com o gateway e tente novamente.",
+      "editor_load_failed": "Não foi possível carregar o editor. Verifique a conexão com o gateway e tente novamente."
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "O realce está reiniciando. Você pode continuar editando.",
       "highlighting_starting_editing_available": "O realce de sintaxe está iniciando. Você pode continuar editando.",
@@ -9534,7 +9540,8 @@
       "saving": "Salvando…",
       "tap_to_comment": "Toque para escrever um comentário…",
       "quote": "Citar",
-      "quote_hint": "Cita a seleção no compositor desta conversa: sua resposta vai para o chat principal"
+      "quote_hint": "Cita a seleção no compositor desta conversa: sua resposta vai para o chat principal",
+      "quote_hint_side": "Cita a seleção no compositor do Chat lateral: sua pergunta não vai para o chat principal"
     },
     "lessonSaved": {
       "saved": "Lição salva: {{rule}}",
@@ -16910,6 +16917,8 @@
         "crewmate_harness_settings": "Os Bots também usam {{harness}}. Para dar outro agente a um Bot, mude isso nas configurações desse Bot.",
         "crewmate_harness_legacy": "Os Bots usam {{harness}}, definido por agent.member_acp_backend em config.json. Essa linha vale mais que a escolha nesta página.",
         "crewmate_harness_fallback": "Os Bots não podem rodar em {{settings}}, então usam {{harness}}. Para dar outro agente a um Bot, mude isso nas configurações desse Bot.",
+        "crewmate_harness_settings_kept": "Os Bots também usam {{harness}}, exceto {{bots}}: as próprias configurações deles os mantêm em {{kas}}. Para dar outro agente a um Bot, mude isso nas configurações desse Bot.",
+        "crewmate_harness_sign_in": "Os Bots que usam {{kas}} não podem iniciar até você fazer login no Kiro.",
         "card_summary_about": "Sobre o {{name}}",
         "card_summary_features": "{{available}} de {{total}} recursos",
         "card_summary_safety_notes_one": "{{count}} aviso de segurança",
@@ -18768,6 +18777,7 @@
         "workspace_files": "Arquivos do workspace:",
         "export_apps_not_included": "Esta exportação não inclui estes apps nem os dados deles: {{names}}. Na outra máquina, instale-os novamente ou ligue-os de novo; os dados deles ficam nesta.",
         "export_templates_not_included": "Esta exportação não inclui os modelos de agente que suas crews usam: {{names}}. Copie-os de {{folder}} para a pasta de agentes na outra máquina.",
+        "export_templates_not_asked_for": "Esta exportação não inclui os modelos de agente que suas crews usam: {{names}}. Para levá-los, ative “Incluir modelos de agente” e exporte de novo, ou copie-os de {{folder}} para a pasta de agentes na outra máquina.",
         "import_templates_missing": "Algumas crews usam um modelo de agente que esta máquina não tem (crew → modelo): {{crews}}. Copie os modelos que faltam para {{folder}} antes de usar essas crews.",
         "import_apps_missing": "Estes apps da outra máquina não estão configurados aqui: {{names}}. Instale-os novamente ou ligue-os; o arquivo não inclui dados de apps.",
         "import_apps_unlisted": "Apps da outra máquina que o arquivo não lista, por isso não foram verificados aqui: {{number}}.",

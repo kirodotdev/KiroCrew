@@ -796,12 +796,13 @@ class IngestionPipeline:
         Explicit callers leave it True; the folder-watcher path passes False
         because it is already bounded by the per-sweep chunk budgets.
 
-        ``keep_edited_group`` (the folder watcher's file reads) keeps
-        ``old_item_ids`` when the user edited or archived one of them after the
-        gate hop read their ``updated_at``: that edit is newer than this read, so
-        this read's chunks are dropped and ``on_committed`` receives the kept
-        group; the file is read again on its next change. It takes the place of
-        the ``on_committed_in_txn`` branch, so the two do not combine.
+        ``keep_edited_group`` (passed by the callers the knowledge spec lists)
+        keeps the old group when the user edited or archived one of its items
+        after the gate hop read their ``updated_at``: that edit is newer than
+        this read, so this read's chunks are dropped and ``on_committed``
+        receives the kept group; the document's next read replaces it. It takes
+        the place of the ``on_committed_in_txn`` branch, so the two do not
+        combine.
         """
         # Cross-file cost ceiling for the explicit import paths. Reserved FIRST so
         # a refused import does no filesystem read, chunking or extraction, and a
@@ -1189,8 +1190,10 @@ class IngestionPipeline:
 
         # 6. Finalize
         now = datetime.now().isoformat()
+        kept = False  # the old group stayed: an item was edited during this read
 
         def _finalize() -> None:
+            nonlocal kept
             # Runs OFF the loop as ONE hop: delete_items_batch rebuilds the entire
             # entity graph (store._load_graph) inside its own BEGIN/COMMIT, which
             # wedged the event loop past the stall watchdog on large libraries.
@@ -1275,8 +1278,9 @@ class IngestionPipeline:
                 logger.warning("Source summary generation failed for source_id=%s: %s",
                                source_id, type(exc).__name__)
         # Cross-source dedup for whole-source ingests (upload / remote / chat). Folder-file
-        # ingests (old_item_ids is a list) are swept by FolderWatcher at end of scan.
-        if processed == total and old_item_ids is None:
+        # ingests (old_item_ids is a list) are swept by FolderWatcher at end of scan. A
+        # kept group is left alone: a collapse could delete the edit it was kept for.
+        if processed == total and old_item_ids is None and not kept:
             # dedup_document can merge entities -> _load_graph (full graph
             # rebuild). Offloaded so a large source's dedup cannot stall the loop
             # (RLock-guarded graph + thread-local sqlite make this thread-safe).
@@ -1308,6 +1312,9 @@ class IngestionPipeline:
           source hold many independently-replaceable documents -- the
           aggregate "Artifacts" source keys a group per artifact slug, exactly
           as a folder source keys a group per file.
+
+        Either way an old item edited while the text is extracted keeps the old
+        group, as ``ingest_file``'s ``keep_edited_group`` does.
 
         Every caller of this method is a deliberate import, so it always counts
         against the cross-file explicit-import chunk budget
@@ -1375,12 +1382,13 @@ class IngestionPipeline:
         # deletes the superseded items, attaches the location and writes the
         # terminal job row, and its delete rebuilds the entity graph — seconds
         # of blocking SQLite on a large library.
-        def _gate() -> tuple[str | None, list[str]]:
+        def _gate() -> tuple[str | None, list[str], dict[str, str] | None]:
             ids = self._resolve_old_item_ids(source_id) if resolve_old_group else _old_item_ids
-            return self._skip_as_duplicate(
-                content_hash, source_id, ids, on_duplicate=on_duplicate), ids
+            dupe = self._skip_as_duplicate(content_hash, source_id, ids, on_duplicate=on_duplicate)
+            # As in ingest_file's keep_edited_group: an edit after this read keeps the old group.
+            return dupe, ids, self.store.items_updated_at(ids) if ids and not dupe else None
 
-        dupe_job, _old_item_ids = await run_to_completion(_gate)
+        dupe_job, _old_item_ids, old_stamps = await run_to_completion(_gate)
         if dupe_job:
             return dupe_job
 
@@ -1484,8 +1492,10 @@ class IngestionPipeline:
                 logger.exception("Failed to process chunk %d of text '%s'", i, title)
 
         now = datetime.now().isoformat()
+        kept = False  # as in _ingest_file_body
 
         def _finalize() -> None:
+            nonlocal kept
             # ONE off-loop hop for the delete + state finalization, mirroring
             # _ingest_file_body: delete_items_batch rebuilds the entity graph and
             # cannot run on the loop, and splitting it from the finalization
@@ -1494,7 +1504,15 @@ class IngestionPipeline:
             # Worker connection is autocommit; WAL + busy_timeout absorb
             # write-lock contention.
             if processed == total:
-                self.store.delete_items_batch(_old_item_ids, owner_source_id=source_id)
+                if old_stamps:
+                    _, kept = self.store.delete_group_unless_edited(
+                        old_stamps, created_item_ids, owner_source_id=source_id)
+                    if kept:
+                        logger.info("Kept the indexed group of a text in source_id=%s: one of "
+                                    "its items was edited while its new version was extracted",
+                                    source_id)
+                else:
+                    self.store.delete_items_batch(_old_item_ids, owner_source_id=source_id)
                 if hash_keyed_source:
                     # Restore the hash a failed attempt forgot, or every repeat
                     # drop re-ingests; a key delta, as in _ingest_file_body.
@@ -1533,8 +1551,8 @@ class IngestionPipeline:
         # Group-level replaces (old_item_ids provided -- e.g. a single artifact's
         # group within the aggregate Artifacts source) defer to the folder-scan
         # dedup sweep, mirroring ingest_file, so one artifact edit doesn't rescan
-        # the entire aggregate source.
-        if processed == total and old_item_ids is None:
+        # the entire aggregate source. A kept group is left alone, as in ingest_file.
+        if processed == total and old_item_ids is None and not kept:
             # dedup_document can merge entities -> _load_graph (full graph
             # rebuild). Offloaded so a large source's dedup cannot stall the loop
             # (RLock-guarded graph + thread-local sqlite make this thread-safe).

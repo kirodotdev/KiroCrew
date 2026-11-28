@@ -299,6 +299,23 @@ def test_read_mcp_overrides_malformed_toml(tmp_path):
     assert _read_codex_mcp_disable_overrides(tmp_path / "config.toml") == {}
 
 
+def test_a_skipped_config_toml_warns_once_without_its_path(tmp_path, caplog):
+    """An undecodable config.toml is still skipped, now with one WARNING per process."""
+    skipped = tmp_path / "skipped" / "config.toml"
+    skipped.parent.mkdir()
+    skipped.write_bytes(b"\xff\xfe[mcp_servers.x]\ncommand = 'npx'\n")
+    readable = tmp_path / "config.toml"
+    readable.write_text("[mcp_servers.x]\ncommand = 'npx'\n", encoding="utf-8")
+    with caplog.at_level(logging.WARNING, logger=codex_mod.logger.name):
+        assert _read_codex_mcp_disable_overrides(skipped) == {}
+        assert _read_codex_mcp_disable_overrides(skipped) == {}
+        assert list(_read_codex_mcp_disable_overrides(readable)) == ["x"]
+    assert [r.getMessage() for r in caplog.records if r.name == codex_mod.logger.name] == [
+        "codex helper: config.toml skipped; reason=undecodable error=UnicodeDecodeError"
+    ]
+    assert str(tmp_path) not in caplog.text
+
+
 def test_read_mcp_overrides_empty_config(tmp_path):
     """A config with no mcp_servers returns no overrides."""
     (tmp_path / "config.toml").write_text('model = "gpt-4o"\n', encoding="utf-8")

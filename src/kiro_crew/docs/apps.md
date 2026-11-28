@@ -159,6 +159,11 @@ Kiro Crew makes the boundary explicit rather than pretending it is not there:
   at the moment you change the setting, at the next gateway start, and by a periodic
   liveness check that re-reads the policy. It is never a label that changes nothing.
 - **Every app load is audited** in the Security Event Log with its trust class.
+- **What an install or update holds back waits on the app's detail page**
+  (`/apps/detail/<name>`), also for an app already installed: a permission the install
+  did not approve, or one an update added, such as a Kiro operation the app calls with
+  your Kiro sign-in. The app runs without it until you approve it there, while the app
+  is enabled, with **Approve these Kiro operations** or **Approve new permissions**.
 
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
@@ -240,6 +245,13 @@ The App Kit is the developer documentation: scaffolding, every `app.json` field,
 SDK surface, publishing, and migrating across a breaking platform version. It lives
 in the repository, not in this package —
 [docs/app-kit/](https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/README.md).
+
+Kiro Crew answers some paths in an app's own namespace itself, such as `config`,
+`enable` and, from App Kit level 12, `kiro` (`POST /api/apps/<name>/kiro/<operation>`).
+An app route that one of them also matches is not reached at that path, and the
+gateway log names each such route when the app loads. An app that served its own
+`/kiro/` routes declares its operations in `permissions.kiroOperations` instead
+([Kiro calls](https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/api-reference.md#kiro-calls)).
 
 A new app, first-party included, ships from a dedicated GitHub repository listed in
 the App Store's official registry

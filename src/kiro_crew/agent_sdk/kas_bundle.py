@@ -310,15 +310,26 @@ def route_chosen_by_sharing_preview(route: Any) -> bool:
     )
 
 
-def bundle_route_lacks_sign_in() -> bool:
+def bundle_route_lacks_sign_in(pin: str = "") -> bool:
     """Whether the next KAS spawn takes the bundle route with no usable Crew sign-in.
 
-    ``acp.kas_route.bundle_route_lacks_sign_in``, for the dashboard. Blocking;
-    never raises, and False when it cannot be worked out.
+    ``acp.kas_route.bundle_route_lacks_sign_in``, for the dashboard; *pin* is a
+    Bot's own pin. Blocking; never raises, and False when it cannot be worked out.
     """
     from kiro_crew.acp.kas_route import bundle_route_lacks_sign_in as lacks
 
-    return lacks()
+    return lacks(pin=pin)
+
+
+def crew_sign_in_lapsed() -> bool:
+    """Whether the stored Kiro Crew sign-in a KAS spawn takes does not resolve.
+
+    ``acp.kas_route.crew_sign_in_lapsed``, for the dashboard. Blocking; never
+    raises, and False when it cannot be worked out.
+    """
+    from kiro_crew.acp.kas_route import crew_sign_in_lapsed as lapsed
+
+    return lapsed()
 
 
 def crew_sign_in_moves_to_bundle() -> bool:
