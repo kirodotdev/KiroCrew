@@ -261,6 +261,8 @@ class TestTwoGgmlSetsInOneProcess:
         missing = embeddings_native._missing_windows_msvc_runtime()
         if missing:
             pytest.skip(f"the Microsoft Visual C++ runtime is not installed: {', '.join(missing)}")
+        if embeddings_native._windows_x86_64_missing_cpu_flags() != []:
+            pytest.skip("this CPU lacks an instruction the bundled build needs")
         folder = tmp_path / "foreign"
         folder.mkdir()
         for name, data in rename.restored_files(_LIBS).items():
