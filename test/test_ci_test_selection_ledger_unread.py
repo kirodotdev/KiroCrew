@@ -251,6 +251,25 @@ def test_a_listing_below_the_passed_over_attempt_that_fails_is_the_error_that_co
     assert (kept["status"], kept["nights"], kept["through"]) == ("rate limit", [], 0)
 
 
+def test_the_listing_that_stops_the_read_is_the_status_whichever_attempt_failed_last(
+    gh: FakeGh, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """Attempt 2 answers 404, so nothing is passed over; attempt 1 answers 502 and stops the read."""
+    run = gh.add(407, 7, [[job(4071, 1)], [job(4072, 1)]], date=RUN_DAY)
+    run["conclusion"] = "success"
+    gh.unlisted[(407, 2)] = "gh: Not Found (HTTP 404)"
+    gh.unlisted[(407, 1)] = SERVER_ERROR
+
+    assert _pass(tmp_path) == 0
+    assert "run 407: gh could not read it (HTTP 502); a later pass will" in capsys.readouterr().err
+    kept = _unread(tmp_path)[407]
+    assert (kept["status"], kept["nights"]) == ("HTTP 502", ["2026-11-19"])
+    # The server error on a second night gives the run up, as for any run it stops.
+    assert _pass(tmp_path, now=NOW + NIGHT) == 0
+    assert _settled(tmp_path) == [False, True]
+    assert "run 407 (attempt 2, HTTP 502, 2 nights)" in summary(tmp_path)
+
+
 def test_every_attempt_is_read_when_the_newest_lists(gh: FakeGh, tmp_path: Path) -> None:
     base = 4030
     run = gh.add(

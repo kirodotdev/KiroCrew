@@ -49,9 +49,10 @@ Unread runs. A read `gh` fails leaves its run for a later pass, and a run left
 unread keeps a pass from being settled. Three things keep one stubborn run from
 doing that for as long as it is listed:
 
-* each failed read is kept with what `gh` said of it (`status_of`: `HTTP 502`,
-  `rate limit`, `no status`), and the pass prints the one that stopped the read:
-  a listing error of an attempt that was passed over is not it;
+* what `gh` said of a failed read (`status_of`: `HTTP 502`, `rate limit`,
+  `no status`) is kept at the place the read of the run stops, so the pass
+  prints the error that stopped it: a listing error of an attempt that was
+  passed over, or of one asked for only to see whether it lists, is not it;
 * `attempts_read`: when the newest attempt of a run answers a server error
   (`HTTP 5xx`) to its job listing and the run ended in success, the attempts
   below it are read. Success means every job the unlisted attempts ran again
@@ -331,7 +332,7 @@ def refused(error: BaseException) -> bool:
     return status_of(error) in _FINAL
 
 
-# What `gh` said of the reads that failed since the pass last asked: the run being read.
+# What `gh` said each time the read of the run in hand stopped, in the order it happened.
 _failed: list[str] = []
 
 
@@ -383,7 +384,11 @@ def attempts_read(
                 top -= 1
         listing.through, listing.of = top, last
     for attempt in range(1, top + 1):
-        yield listing(attempt)
+        jobs = listing(attempt)
+        if jobs is None and isinstance(listing, Attempts):
+            # The read stops here: this listing's answer is why.
+            _failed.append(listing.status[attempt])
+        yield jobs
 
 
 def _server_error(status: str) -> bool:
@@ -480,15 +485,7 @@ class Seen:
 
     def could_not(self, key: Row, listing: object) -> str:
         """Record a run this pass could not read; what `gh` said, for the pass to print."""
-        said = []
-        if isinstance(listing, Attempts):
-            # A listing error stopped the read unless its attempt was passed over.
-            said = [
-                status
-                for attempt, status in sorted(listing.status.items())
-                if not listing.through or attempt <= listing.through
-            ]
-        status = (_failed or said or ["no status"])[-1]
+        status = (_failed or ["no status"])[-1]
         if self.now is None or not _count(key.get("run")) or not _is_stamp(key.get("date")):
             self.left.append(f"run {key['run']} could not be read ({status})")
             return status
