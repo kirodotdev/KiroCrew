@@ -10,10 +10,10 @@ calls it. Pinned:
   read; a run that did not end in success, or whose listing failed any other
   way, is not read this way; the status a pass prints is the error that
   stopped the read, never one that was passed over;
-* GIVEN UP -- a run that answered a server error on passes of two nights no
-  longer keeps a pass from being settled, is tried once a night, is listed in
+* GIVEN UP -- a run that answered a server error on passes of two nights
+  stops keeping a pass from being settled, is tried once a night, is listed in
   the summary by id and status, is fitted as usual the night it reads, and
-  leaves the file when a pass no longer lists it; any other error gives up on
+  leaves the file when no pass lists it any more; any other error gives up on
   nothing;
 * FILES -- the unread file passes over a line that is not one of its own, and
   the nightly script restores it with the ledger.

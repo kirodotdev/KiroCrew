@@ -60,7 +60,7 @@ doing that for as long as it is listed:
   failed is unknown. Nor is one whose listing failed any other way (a spent
   limit, no status): that may pass, and a run read from below is not read again;
 * a run that answered a server error on passes of `BACKSTOP_NIGHTS` different
-  nights is given up on: it no longer keeps a pass from being settled, it is
+  nights is given up on: it stops keeping a pass from being settled, it is
   tried once a night instead of on every pass, and the summary lists it by id
   and status. It is fitted as usual the night it reads.
 
@@ -104,7 +104,7 @@ REASONS = ("rerun_green", "flake", "main_red", "from_main", "shared")
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 _FILE = re.compile(r"[A-Za-z0-9_./-]{1,300}\.py")
 UNREAD_NAME = "unread.jsonl"
-# Nights of server errors after which a run no longer keeps a pass from being settled.
+# Nights of server errors after which a run stops keeping a pass from being settled.
 BACKSTOP_NIGHTS = 2
 # Days an unread run is kept by a pass that was given no first day to list.
 UNREAD_DAYS = 14.0
