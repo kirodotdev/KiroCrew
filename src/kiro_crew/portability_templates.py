@@ -59,8 +59,9 @@ def crew_template_refs(config_path: Path) -> list[tuple[str, str]]:
 
     The two config-level selectors that also name a template, ``agent.default_agent``
     and ``session.pool_agent``, are listed under those keys in place of a crew name.
-    A bundle never carries ``<kiro home>/agents``, so every name listed here must
-    already exist on whichever machine applies the config. The templates Kiro Crew
+    A name listed here must already exist on whichever machine applies the config,
+    unless the bundle carries that template (:func:`bundled_agent_templates`, an
+    opted-in export) and the import installs it. The templates Kiro Crew
     writes itself (``OWNED_KIRO_AGENT_FILES``) are left out: every install
     regenerates them. An unreadable, malformed or pathologically nested file
     answers ``[]``: this feeds a warning, never a refusal.
