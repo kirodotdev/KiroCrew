@@ -126,6 +126,8 @@ ROOT_GUARD = (
     "    print(int(session.exitstatus))\n"
 )
 SHA = "a" * 40
+# The file a scenario's list of changed paths is written to.
+CHANGED = "changed-files.txt"
 
 # name -> (files, pytest arguments, extra environment, opted in)
 SCENARIOS: dict[str, tuple[dict[str, str], list[str], dict[str, str], bool]] = {
@@ -223,6 +225,40 @@ SCENARIOS: dict[str, tuple[dict[str, str], list[str], dict[str, str], bool]] = {
         {"PYTEST_ADDOPTS": "--junit-xml report.xml"},
         True,
     ),
+    # CHANGED is the list of paths the pull request changed, one per line.
+    "own_file": ({"test_a.py": FLAKY + PASSING, CHANGED: "test_a.py\n"}, [], {}, True),
+    "other_file": (
+        {"test_a.py": FLAKY, "test_b.py": PASSING, CHANGED: "test_b.py\nsrc/pkg/mod.py\n"},
+        [],
+        {},
+        True,
+    ),
+    "own_and_other": (
+        {"test_a.py": FLAKY, "test_b.py": FLAKY, CHANGED: "test_b.py\n"},
+        [],
+        {},
+        True,
+    ),
+    # The list spells the path with backslashes and a leading `./`.
+    "own_file_other_spelling": (
+        {"sub/test_a.py": FLAKY, CHANGED: ".\\sub\\test_a.py\r\n"},
+        [],
+        {},
+        True,
+    ),
+    "own_file_parametrized": (
+        {"test_a.py": GROUPED_PARAMS, CHANGED: "\ntest_a.py\n"},
+        ["-p", "xdist", "-n", "2", "--dist", "loadgroup"],
+        {},
+        True,
+    ),
+    "changed_unset": ({"test_a.py": FLAKY}, [], {RETRY.ENV_CHANGED: ""}, True),
+    "changed_unreadable": (
+        {"test_a.py": FLAKY},
+        [],
+        {RETRY.ENV_CHANGED: "missing/changed.txt"},
+        True,
+    ),
 }
 
 # One inner session plus its retry pass measured 1.9 s here, the xdist one 3.5 s,
@@ -258,6 +294,7 @@ def run_scenario(
     if opt_in:
         env[RETRY.ENV_ON] = "1"
         env[RETRY.ENV_EVENT] = "pull_request"
+        env[RETRY.ENV_CHANGED] = str(root / CHANGED)
     env.update(env_extra)
     # On the command line, unless the scenario's own $PYTEST_ADDOPTS loads it.
     in_env = RETRY.names_plugin(shlex.split(env_extra.get("PYTEST_ADDOPTS", "")))
@@ -296,7 +333,8 @@ def runs(tmp_path_factory: pytest.TempPathFactory) -> Runs:
     for name, (files, args, env_extra, opt_in) in SCENARIOS.items():
         root = tmp_path_factory.mktemp(name)
         write(root, "pytest.ini", "[pytest]\n")
-        for file_name, content in files.items():
+        # Unless the scenario says otherwise, the pull request changed nothing here.
+        for file_name, content in {CHANGED: "", **files}.items():
             write(root, file_name, content)
         done = run_scenario(root, args, env_extra, opt_in)
         results[name] = (done, RETRY.read_record(root / "record.jsonl"), root)
@@ -345,6 +383,84 @@ def test_one_flaky_and_one_broken_test_keep_the_job_red_and_record_the_flaky(
         "test_a.py::test_broken": RETRY.FAILED_AGAIN,
     }
     assert "1 flaky test(s) passed on retry, 1 failed again, recorded in " in done.stdout
+
+
+def test_a_failed_test_in_a_file_the_pull_request_changed_is_not_retried(runs: Runs) -> None:
+    done, record, _ = runs["own_file"]
+    assert done.returncode == 1, done.stdout
+    assert "a failed test is in a file this pull request changed (test_a.py); no retry" in (
+        done.stdout
+    )
+    assert "retrying" not in done.stdout
+    assert record == []
+
+
+def test_a_change_to_other_files_leaves_the_retry_on(runs: Runs) -> None:
+    done, record, _ = runs["other_file"]
+    assert done.returncode == 0, done.stdout
+    assert outcomes(record) == {"test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
+
+
+def test_one_changed_file_among_the_failures_stops_the_whole_retry(runs: Runs) -> None:
+    done, record, _ = runs["own_and_other"]
+    assert done.returncode == 1, done.stdout
+    assert "(test_b.py); no retry" in done.stdout
+    assert "retrying" not in done.stdout
+    assert record == []
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [("own_file_other_spelling", "sub/test_a.py"), ("own_file_parametrized", "test_a.py")],
+)
+def test_a_changed_file_is_matched_however_the_list_or_the_id_spells_it(
+    runs: Runs, name: str, path: str
+) -> None:
+    done, record, _ = runs[name]
+    assert done.returncode == 1, done.stdout
+    assert f"({path}); no retry" in done.stdout
+    assert record == []
+
+
+@pytest.mark.parametrize("name", ["changed_unset", "changed_unreadable"])
+def test_no_list_of_changed_files_retries_nothing(runs: Runs, name: str) -> None:
+    done, record, _ = runs[name]
+    assert done.returncode == 1, done.stdout
+    assert "the files this pull request changed are not known; no retry" in done.stdout
+    assert "retrying" not in done.stdout
+    assert record == []
+
+
+def test_the_list_of_changed_files_is_read_one_path_per_line(tmp_path: Path) -> None:
+    listed = tmp_path / "changed.txt"
+    listed.write_text(
+        "test/test_a.py\r\n\n  .\\test\\sub\\test_b.py  \n./src/x.py\n", encoding="utf-8"
+    )
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(listed)}) == {
+        "test/test_a.py",
+        "test/sub/test_b.py",
+        "src/x.py",
+    }
+    listed.write_text("", encoding="utf-8")
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(listed)}) == frozenset()
+    assert RETRY.changed_files({}) is None
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: ""}) is None
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(tmp_path / "none.txt")}) is None
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(tmp_path)}) is None
+
+
+@pytest.mark.parametrize(
+    ("nodeid", "path"),
+    [
+        ("test/test_a.py::test_x", "test/test_a.py"),
+        ("test/test_a.py::TestK::test_x[a::b]", "test/test_a.py"),
+        ("test/test_a.py::test_x[a]@group", "test/test_a.py"),
+        ("test\\sub\\test_a.py::test_x", "test/sub/test_a.py"),
+        ("./test/test_a.py::test_x", "test/test_a.py"),
+    ],
+)
+def test_a_node_id_names_its_file(nodeid: str, path: str) -> None:
+    assert RETRY.file_of(nodeid) == path
 
 
 def test_more_than_five_failures_retry_nothing(runs: Runs) -> None:
@@ -510,6 +626,9 @@ def test_a_retry_pass_that_did_not_report_records_each_test_as_failed_again(
     monkeypatch.setenv(RETRY.ENV_RECORD, str(record))
     monkeypatch.setenv(RETRY.ENV_SHARD, "7")
     monkeypatch.delenv(RETRY.ENV_HEAD_SHA, raising=False)
+    changed = tmp_path / CHANGED
+    changed.write_text("", encoding="utf-8")
+    monkeypatch.setenv(RETRY.ENV_CHANGED, str(changed))
     manager = SimpleNamespace(get_plugin=lambda name: None)
     session = SimpleNamespace(
         config=SimpleNamespace(pluginmanager=manager),
