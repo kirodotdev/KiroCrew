@@ -86,7 +86,7 @@ def _listing(monkeypatch, *, rc=0, stdout="", raises=None):
 
     def fake_run(argv, **kwargs):
         assert argv[:3] == ["kiro-cli", "chat", "--list-models"]
-        assert kwargs["timeout"] == local_review._LIST_MODELS_TIMEOUT_SECS
+        assert kwargs["timeout"] == local_review._served_models.LIST_MODELS_TIMEOUT_SECS
         if raises is not None:
             raise raises
         return subprocess.CompletedProcess(argv, rc, stdout, "")

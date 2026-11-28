@@ -32,6 +32,8 @@ others' module docstring.
 CI loads `pr_status.py` too: copy the whole `kirocrew-prepare-pr/` directory, never one
 entry point. `local_review.py` needs the sibling `_review_base_files.py`: it reads a
 review's base-side files through one `git cat-file --batch` process, and leaves to
-`git show` whatever is not a file of the base commit. `pre_push_gate.py` asks git for
+`git show` whatever is not a file of the base commit. It also needs
+`_review_served_models.py`, which reads the models the account is served and picks the
+model each review lane runs on. `pre_push_gate.py` asks git for
 the work tree's root once a run. Its `rev-parse --absolute-git-dir` needs git 2.13;
 the batch read needs nothing newer.

@@ -153,6 +153,8 @@ def _load_sibling(module_name: str, filename: str) -> Any:
 _tool_argv = _load_sibling("_lr_tool_argv", "_tool_argv.py")
 # The base-side reads of one review, through one git process.
 _base_files = _load_sibling("_lr_base_files", "_review_base_files.py")
+# Which model each review lane runs on, from the models the account is served.
+_served_models = _load_sibling("_lr_served_models", "_review_served_models.py")
 
 
 def _show_base(worktree: str, base_sha: str, relpath: str, base: Any = None) -> tuple[int, str, str]:
@@ -817,88 +819,15 @@ def _model_note(ci_model: str, local_model: str) -> list[str]:
     ]
 
 
-#: How long the model listing may take before the pins are reported unverified.
-_LIST_MODELS_TIMEOUT_SECS = 60
-
-#: ``assemble``'s default: the pins are not checked against any served list.
-SERVED_NOT_CHECKED = object()
-
-#: ``assemble``'s ``served`` when the dispatch cannot pin a model (an engine
-#: sub-agent): every lane runs on the dispatching chat's own model.
-MODEL_INHERITED = object()
-
-
-class UnservedModel(EnvironmentError):
-    """Neither a reviewer's pin nor any model in its tier is served to this account."""
+SERVED_NOT_CHECKED = _served_models.SERVED_NOT_CHECKED
+MODEL_INHERITED = _served_models.MODEL_INHERITED
+UnservedModel = _served_models.UnservedModel
+resolve_served_model = _served_models.resolve_served_model
 
 
 def list_served_models() -> Optional[list[str]]:
-    """The model ids ``kiro-cli`` says this account is served, in its own order.
-
-    ``None`` when the listing cannot be read (no ``kiro-cli``, a non-zero exit, a
-    timeout, a shape this does not know): the pins are then passed on unverified,
-    never judged against a guess. ``auto`` is not a model, so it is left out.
-    """
-    argv, refused = _tool_argv.resolve(["kiro-cli", "chat", "--list-models", "--format", "json"])
-    if refused:
-        return None
-    try:
-        proc = subprocess.run(
-            argv, capture_output=True, text=True, encoding="utf-8", errors="replace",
-            timeout=_LIST_MODELS_TIMEOUT_SECS,
-        )
-    except (OSError, subprocess.TimeoutExpired):
-        return None
-    if proc.returncode != 0:
-        return None
-    try:
-        rows = json.loads(proc.stdout).get("models")
-    except (ValueError, AttributeError):
-        return None
-    if not isinstance(rows, list):
-        return None
-    ids = [row.get("model_id") for row in rows if isinstance(row, dict)]
-    return [i for i in ids if isinstance(i, str) and i and i != "auto"]
-
-
-def _in_tier(model: str, tier: str) -> bool:
-    """Whether *model* belongs to *tier*: ``gpt-6.x`` is every ``gpt-6.`` id, else an exact id."""
-    if tier.endswith(".x"):
-        return model.startswith(tier[:-1])
-    return model == tier
-
-
-def resolve_served_model(
-    name: str, pin: str, tier: Optional[str], served: Optional[list[str]]
-) -> tuple[str, list[str]]:
-    """The model reviewer *name* runs on here, and the notes that say why.
-
-    The pin when it is served; else the first served model in *tier*, in the
-    listing's order, with a note naming both; with no listing, the pin, noted as
-    unverified. Raises :class:`UnservedModel` when the tier has no served model
-    either: a review spawned on an unserved pin would otherwise run on the
-    account's default and be read as the pinned model's verdict.
-    """
-    if served is None:
-        return pin, [
-            "SERVED MODEL UNVERIFIED: the account's model list could not be read, so "
-            "{!r} is passed on as pinned. Check the run's served model before reading "
-            "its verdict as that model's.".format(pin)
-        ]
-    if pin in served:
-        return pin, []
-    match = next((m for m in served if tier and _in_tier(m, tier)), None)
-    if match is None:
-        raise UnservedModel(
-            "the {} reviewer pins {!r} (tier {!r}), and this account is served neither "
-            "it nor any model in that tier. Served: {}.".format(
-                name, pin, tier, ", ".join(served) or "none"
-            )
-        )
-    return match, [
-        "MODEL FALLBACK: {!r} is not served to this account, so this lane runs on {!r} "
-        "from tier {!r}. Local green is weaker than server green.".format(pin, match, tier)
-    ]
+    """The account's served model ids, read through this script's ``_tool_argv``."""
+    return _served_models.list_served_models(_tool_argv.resolve)
 
 
 def _on_served_model(lane: Lane, tier: Optional[str], served: Optional[list[str]]) -> Lane:
@@ -1498,7 +1427,7 @@ def assemble(
     # One reader for this review's base-side files: it starts git at its first read
     # and is closed here however the assembly ends.
     with _base_files.BaseFiles(run, _tool_argv.resolve, worktree) as base:
-        return _assemble(worktree, base_ref, out_dir, stage_dir, resolved, base)
+        return _assemble(worktree, base_ref, out_dir, stage_dir, resolved, served, base)
 
 
 def _assemble(
@@ -1507,6 +1436,7 @@ def _assemble(
     out_dir: str,
     stage_dir: str,
     resolved: Optional[dict[str, str]],
+    served: Any,
     base: Any,
 ) -> dict[str, Any]:
     resolve_profile = _load_sibling("_lr_resolve_profile", "resolve_profile.py")

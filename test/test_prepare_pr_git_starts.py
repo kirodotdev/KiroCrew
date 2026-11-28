@@ -10,6 +10,7 @@ the first one's. ``local_review.py`` reads a review's base-side files through on
 
 from __future__ import annotations
 
+import inspect
 import io
 import json
 import os
@@ -630,6 +631,74 @@ def test_one_review_starts_one_batch_and_writes_what_one_git_show_a_file_writes(
     assert len(batches) == 1
     assert set(shows) & base_files
     assert one_by_one == batched
+
+
+def test_assemble_hands_the_inner_assembly_every_argument_it_takes() -> None:
+    """``assemble`` only opens the base reader, so the assembly it hands on must take
+    each of its arguments: one left out is a name the assembly reads undefined."""
+    outer = list(inspect.signature(local_review.assemble).parameters)
+    inner = list(inspect.signature(local_review._assemble).parameters)
+    assert inner == [*outer, "base"]
+
+
+#: The bundled profile's pins: ``review_repo`` carries the Kiro Crew markers, so it resolves to it.
+PINS = {
+    reviewer["name"]: reviewer["model"]
+    for reviewer in json.loads(
+        (SCRIPTS.parent / "profiles" / "kirocrew.json").read_text(encoding="utf-8")
+    )["reviewers"]
+}
+
+
+def test_a_review_on_served_models_moves_an_unserved_pin_and_still_starts_one_batch(
+    review_repo: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The served-model check and the one-batch reader hold in the same review.
+
+    ``assemble`` takes the served models and opens the base reader, and the
+    assembly it hands both to moves the lanes and reads the base files. A pin the
+    account is not served moves to the served model of its tier, and every base
+    file of that review is still read by the one batch.
+    """
+    monkeypatch.setenv("GIT_CONFIG_GLOBAL", os.devnull)
+    monkeypatch.setenv("GIT_CONFIG_SYSTEM", os.devnull)
+    real_run, real_resolve = local_review.run, local_review._tool_argv.resolve
+    shows: list[str] = []
+    batches: list[list[str]] = []
+
+    def run(args: list[str], cwd: str | None = None) -> tuple[int, str, str]:
+        if args[0] == "gh":
+            return 127, "", "gh: not found"
+        if args[:2] == ["git", "show"] and re.match(r"[0-9a-f]{40}:", args[2]):
+            shows.append(args[2].partition(":")[2])
+        return real_run(args, cwd=cwd)
+
+    def resolve(args: list[str]):
+        if args[:3] == ["git", "cat-file", "--batch"]:
+            batches.append(args)
+        return real_resolve(args)
+
+    monkeypatch.setattr(local_review, "run", run)
+    monkeypatch.setattr(local_review._tool_argv, "resolve", resolve)
+
+    summary = local_review.assemble(
+        str(review_repo),
+        "main",
+        str(tmp_path / "out"),
+        str(tmp_path / "stage"),
+        served=[PINS["opus"], "gpt-6.2-astra"],
+    )
+
+    lanes = {lane["name"]: lane for lane in summary["lanes"]}
+    assert lanes["gpt"]["profile_model"] == PINS["gpt"]
+    assert lanes["gpt"]["local_model"] == "gpt-6.2-astra"
+    assert any(w.startswith("MODEL FALLBACK") for w in lanes["gpt"]["warnings"])
+    assert lanes["opus"]["local_model"] == PINS["opus"]
+    brief = Path(summary["tasks"]["gpt"]).read_text(encoding="utf-8")
+    assert "- Model: `gpt-6.2-astra`" in brief
+    assert len(batches) == 1
+    base_files = set(_git(review_repo, "ls-tree", "-r", "--name-only", "main").splitlines())
+    assert not set(shows) & base_files
 
 
 def test_the_batch_process_is_ended_when_the_review_fails(
