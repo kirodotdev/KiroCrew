@@ -16,6 +16,7 @@ import shlex
 import stat
 import tempfile
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from kiro_crew import platform_compat
 from kiro_crew.config.paths import config_dir, kiro_agents_dir
@@ -30,6 +31,9 @@ from kiro_crew.sandbox_precreate import (
 )
 from kiro_crew.sandbox_tiers import _resolved_mate_ledger_targets
 from kiro_crew.terminal_safe import safe_terminal_line
+
+if TYPE_CHECKING:
+    from kiro_crew.kiro_hooks_dir import KiroHooksSeal
 
 # Logged under the sandbox's name, which operator log filters, level settings
 # and the tests' caplog scopes key on.
@@ -309,6 +313,111 @@ def _materialize_mate_ledger(established: list[str] | None = None) -> list[str]:
     return created
 
 
+def _materialize_kiro_hooks_dirs(*, create: bool = True) -> KiroHooksSeal:
+    """Decide what the user's hooks directories need: create, seal and guard, or refuse.
+
+    Each file in a hooks directory is a hook: kiro-cli loads its ``*.json`` files at
+    session start, Crew fires them on its own permission path
+    (``spec_hooks.user_hook_files``) and folds its ``*.sh`` scripts into the agent specs
+    it writes. A sandboxed process that could write the directory could switch a
+    person's ``PreToolUse`` gate off from its next turn by deleting or editing a file,
+    or plant a hook of its own. Nothing in Crew writes it; the person does, from
+    outside every sandbox. Read stays open.
+
+    Every spelling a reader may use (:func:`kiro_crew.kiro_hooks_dir.hooks_spellings`:
+    the default, ``$KIRO_HOME/hooks`` and ``agent.kiro_hooks_dir``, from the environment
+    and the setting alone) is walked once more after any name this pass creates, and
+    that last walk is the only one the answer comes from
+    (:func:`kiro_crew.kiro_hooks_dir.walk_spelling`): whether a reader accepts the
+    spelling, whether the spawn may start, which directory is sealed, and which entries
+    are guarded. So a mode toggled between a check and the plan cannot launch a sandbox
+    with the folder unsealed: the plan reads this answer, never the folder.
+
+    With *create* (the Linux launch, whose launcher pins and seals only names that
+    exist), each missing entry, and an accepted spelling's reached directory, is created
+    0o700 as a directory, in walk order. Creating a missing name keeps what the
+    spelling reaches: the walker treats a missing name as a directory. An existing
+    entry, a link included, is never touched. A name that cannot be created in a
+    folder another user owns is logged and left absent, since no agent running as this
+    uid can create it either.
+
+    Refuses the spawn (:class:`SandboxHooksDirUnreadable`) when an agent of this uid
+    could have stopped a spelling from being searched, an accepted spelling's directory
+    from being listed, or a missing name from being created
+    (:func:`kiro_crew.kiro_hooks_dir.blocking_folder`), and when an accepted spelling's
+    walk fails for any reason but another user's folder: what it reaches is then
+    unknown. Another user's folder keeps main's answer: the spelling's entries are
+    guarded and nothing is sealed, since no agent of this uid can reach past it either.
+    """
+    from kiro_crew.kiro_hooks_dir import (
+        HooksDirUnreadable,
+        KiroHooksSeal,
+        blocking_folder,
+        hooks_spellings,
+        owned_by_this_uid,
+        walk_spelling,
+    )
+
+    try:
+        spellings = hooks_spellings()
+    except HooksDirUnreadable as exc:
+        raise SandboxHooksDirUnreadable(exc.directory) from exc
+    targets: list[str] = []
+    entries: list[str] = []
+    created: list[str] = []
+    for spelling in spellings:
+        tried: set[str] = set()
+        while True:  # each pass creates one new name, or stops on the walk it decides from
+            try:
+                decided = walk_spelling(spelling)
+            except HooksDirUnreadable as exc:
+                raise SandboxHooksDirUnreadable(exc.directory) from exc
+            found, error, accepted = decided.found, decided.error, decided.accepted
+            if not create:
+                break
+            pending = [name for name in found.missing if name not in tried]
+            if accepted and not os.path.lexists(found.resolved) and found.resolved not in tried:
+                pending.append(found.resolved)
+            if not pending:
+                break
+            target = pending[0]
+            tried.add(target)
+            try:
+                os.mkdir(target, 0o700)
+            except FileExistsError:
+                continue
+            except OSError as exc:
+                if owned_by_this_uid(os.path.dirname(target)):
+                    # Its folder is one an agent running as this uid could make
+                    # writable again from inside, then create the name as a link
+                    # or as a hooks directory with a hook in it.
+                    raise SandboxHooksDirUnreadable(target) from exc
+                (logger.warning if accepted else logger.debug)(
+                    "could not create %s to seal it read-only: %s",
+                    safe_terminal_line(target),
+                    exc.strerror or exc,
+                )
+                break
+            created.append(target)
+        blocker = blocking_folder(spelling.written, found, error, listing=accepted)
+        if blocker is not None:
+            raise SandboxHooksDirUnreadable(blocker)
+        entries.extend(found.entries)
+        if not accepted:
+            continue
+        if isinstance(error, PermissionError):
+            continue  # another user's folder: blocking_folder kept main's answer
+        if error is not None:
+            raise SandboxHooksDirUnreadable(found.resolved) from error
+        written = spelling.written
+        if os.path.isabs(written) and os.path.normpath(written) == written.rstrip(os.sep):
+            targets.append(written.rstrip(os.sep) or os.sep)
+        targets.append(found.resolved)
+    return KiroHooksSeal(
+        tuple(dict.fromkeys(targets)), tuple(dict.fromkeys(entries)), tuple(created)
+    )
+
+
 class SandboxCeilingUnsealable(RuntimeError):
     """A governance ceiling could not be made sealable, so the sandbox refuses to launch.
 
@@ -338,6 +447,27 @@ class SandboxCeilingUnsealable(RuntimeError):
 # as ``module.qualname`` (``subagent._describe_exception``), and that text reaches the
 # Subagents panel and tracebacks, so this module's name must not leak into it.
 SandboxCeilingUnsealable.__module__ = "kiro_crew.sandbox"
+
+
+class SandboxHooksDirUnreadable(SandboxCeilingUnsealable):
+    """A folder this uid owns stops the user's hooks directory from being read.
+
+    Raised by :func:`_materialize_kiro_hooks_dirs` before a Linux launch, so every
+    caller that already refuses an unsealable ceiling refuses this too. The person
+    restores the folder's permissions from a terminal.
+    """
+
+    def __init__(self, directory: str) -> None:
+        super().__init__(
+            f"sandbox: refusing to launch: {safe_terminal_line(directory)} is on the path "
+            "to the user's hooks folder and cannot be searched, listed or created, so the "
+            "hooks cannot be read or sealed. Restore its folder's permissions (for example "
+            "chmod u+rwx)."
+        )
+        self.directory = directory
+
+
+SandboxHooksDirUnreadable.__module__ = "kiro_crew.sandbox"
 
 
 def _warn_unsealed_ceiling(target: str, exc: "OSError | None") -> None:

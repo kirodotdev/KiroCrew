@@ -859,6 +859,24 @@ def _isolate_shared_kiro_paths(_isolation_dirs, _floor_monkeypatch):
     per entry and no syscall at all.
     """
     monkeypatch = _floor_monkeypatch
+    facade = sys.modules.get("kiro_crew.sandbox")
+    real = getattr(facade, "_materialize_kiro_hooks_dirs", None)
+    if real is not None:
+        # ``namespace_argv`` creates the user's hooks directory under the home it
+        # finds, and the floor pins no ``HOME``: under the REAL home that is a
+        # ``~/.kiro/hooks`` left behind on the host. Set through the facade, so its
+        # mirror reaches every module that holds the name.
+
+        def _materialize_outside_the_real_home(*, create: bool = True):  # type: ignore[no-untyped-def]
+            if pathlib.Path(os.path.expanduser("~"), ".kiro").resolve() == (
+                _REAL_KIRO_HOME_AT_START
+            ):
+                create = False
+            return real(create=create)
+
+        monkeypatch.setattr(
+            facade, "_materialize_kiro_hooks_dirs", _materialize_outside_the_real_home
+        )
     targets = [
         (module, attr, relative)
         for module, attr, relative in _SHARED_KIRO_PATHS

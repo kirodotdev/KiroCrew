@@ -324,3 +324,106 @@ def close_reprojection_gap(sessions: Any, session_key: str) -> None:
     closer = getattr(sessions, "close_replay_gap", None)
     if callable(closer):
         closer(session_key)
+
+
+#: :func:`invalidate_stale_kas_session`'s answers.
+PROJECTION_FRESH = "fresh"
+PROJECTION_RESET = "reset"
+PROJECTION_BUSY = "busy"
+
+
+async def refuse_stale_switch(provider: Any, agent_id: str) -> None:
+    """End the turn when a mid-turn agent switch left the session stale.
+
+    A KAS mode switch activates a batch KAS already holds, so what the new agent
+    auto-approves was fixed when the session started, and a PreToolUse hook that
+    covers it would never see its calls: they never reach the permission request.
+    The session cannot be re-projected mid-turn, so the turn is cancelled and
+    :class:`StaleProjectionError` raised; the next claim finds the session stale
+    and resets it (:func:`invalidate_stale_kas_session`). A switch that leaves
+    nothing a hook covers auto-approved lets the turn go on.
+    """
+    from kiro_crew.agent_sdk.spec_hooks import StaleProjectionError, hook_projection_stale
+
+    if not await hook_projection_stale(provider, agent_id):
+        return
+    logger.warning(
+        "agent %r: a mid-turn switch runs a batch that auto-approves a capability "
+        "a PreToolUse hook covers; ending the turn",
+        agent_id,
+    )
+    try:
+        await provider.cancel()
+    except Exception:  # noqa: BLE001 - the refusal below ends the turn anyway
+        logger.debug("cancel after a stale agent switch failed", exc_info=True)
+    raise StaleProjectionError(
+        f"the switch to agent {agent_id!r} runs permissions its PreToolUse hooks "
+        "cannot see; the turn was stopped and the next one starts a fresh session"
+    )
+
+
+async def invalidate_stale_kas_session(sessions: Any, session_key: str, agent_id: str) -> str:
+    """End *session_key*'s idle KAS session when its projection has gone stale.
+
+    See :func:`hook_projection_stale`. The claim that follows registers a fresh
+    batch. Answers :data:`PROJECTION_FRESH` when nothing needs doing (no live
+    session, or its batch still matches the hooks), :data:`PROJECTION_RESET` when
+    it was reset, and :data:`PROJECTION_BUSY` when it is stale but another turn
+    holds it. BUSY is not a pass: the caller's claim waits for that turn and must
+    then go through :func:`reproject_claimed_session`, which decides on the
+    session the claim actually holds.
+    """
+    from kiro_crew.agent_sdk.spec_hooks import hook_projection_stale
+
+    provider = sessions.get_provider(session_key)
+    if provider is None or not await hook_projection_stale(provider, agent_id):
+        return PROJECTION_FRESH
+    logger.info(
+        "agent %r: a PreToolUse hook now covers a capability the live session "
+        "auto-approves; re-projecting it before the next turn",
+        agent_id,
+    )
+    try:
+        reset = await sessions.reset(session_key, skip_if_busy=True)
+    except Exception:  # noqa: BLE001 - the claim-time re-check still decides
+        logger.warning("re-projection reset for %s failed", session_key, exc_info=True)
+        return PROJECTION_BUSY
+    return PROJECTION_RESET if reset else PROJECTION_BUSY
+
+
+async def replace_stale_shared_session(
+    provider: Any,
+    agent_id: str,
+    recreate: Callable[[], Awaitable[Any]],
+) -> Any:
+    """*provider*, or a replacement for it when its batch is already stale.
+
+    For a session a run creates and owns outright (a subagent's session on its
+    parent's shared runtime), where no other turn can hold it: a stale one is shut
+    down and *recreate* registers a fresh batch. Raises
+    :class:`StaleProjectionError` when it is still stale after
+    :data:`_MAX_REPROJECTIONS` replacements.
+    """
+    from kiro_crew.agent_sdk.spec_hooks import (
+        _MAX_REPROJECTIONS,
+        StaleProjectionError,
+        hook_projection_stale,
+    )
+
+    for _ in range(_MAX_REPROJECTIONS):
+        if not await hook_projection_stale(provider, agent_id):
+            return provider
+        logger.info(
+            "agent %r: the new shared session auto-approves a capability a "
+            "PreToolUse hook now covers; replacing it before the run",
+            agent_id,
+        )
+        await provider.shutdown()
+        provider = await recreate()
+    if await hook_projection_stale(provider, agent_id):
+        await provider.shutdown()
+        raise StaleProjectionError(
+            f"agent {agent_id!r}: the shared session could not be re-projected for "
+            "the PreToolUse hooks now in place; the run was not started"
+        )
+    return provider

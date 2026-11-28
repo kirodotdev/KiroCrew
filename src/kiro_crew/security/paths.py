@@ -50,7 +50,7 @@ import math
 import os
 import sys as _sys
 from pathlib import Path
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, NamedTuple
 
 from kiro_crew.edition_install_fence import install_root_write as _install_root_write
 
@@ -527,6 +527,8 @@ def sensitive_write_path_refusal(path_str: str, base_dir: str | None = None) -> 
         matched = matched or under(_app_readonly_dir_rows())
         if not matched and (rule_rows := _permission_rule_rows()):
             matched = under(rule_rows)
+        if not matched and (hooks_rows := _configured_kiro_hooks_dir_rows()):
+            matched = under(hooks_rows)
         matched = matched or _native_store_write(path_str, base_dir)
         matched = matched or _install_root_write(path_str, base_dir)
         # Call-time imports: keep the modules off the MCP servers' import budget.
@@ -743,6 +745,83 @@ def write_protected_home_paths() -> tuple[str, ...]:
     be written by an agent tool, the app-declared rows after the core ones.
     """
     return (*_WRITE_PROTECTED_HOME_PATHS, *_permission_rule_rows(), *_app_readonly_dir_rows())
+
+
+def _configured_kiro_hooks_dir_rows() -> list[str]:
+    """The ``agent.kiro_hooks_dir`` directory as ``$HOME``-relative rows, while one is set.
+
+    Crew reads the user's hook files from that directory in place of ``.kiro/hooks``, so
+    the file-edit gate fences it like the default, as written and as resolved
+    (:func:`kiro_crew.kiro_hooks_dir.configured_kiro_hooks_dir_spellings`, the reader the
+    sandbox seal uses). A setting the resolver rejects adds nothing: Crew then reads the
+    default, which the static tier already fences. Checked by
+    :func:`sensitive_write_path_refusal` only, never listed by
+    :func:`write_protected_home_paths`: callers of that view mask each row's PARENT, and a
+    configured directory such as ``~/hooks`` would mask the whole home. The setting and
+    the home are walked within :data:`kiro_crew.kiro_hooks_dir.READ_BUDGET_SECS`. A walk
+    that does not finish, a ``config.json`` an agent could have made unreadable, and any
+    hooks spelling whose walk an agent could have stopped (the setting through an alias
+    or a ``..``, ``$KIRO_HOME/hooks`` through a link) raise :class:`PathResolutionStalled`,
+    which the gate turns into a refusal of every edit. The rows do not depend on the path
+    being judged, so one judgment
+    (:func:`~kiro_crew.security.paths_resolver.bounded_judgment`) reads them once and
+    judges every path the call names by that answer, a stalled or unreadable one too, so
+    a call naming many paths waits one budget at most; outside a judgment each call
+    reads them.
+    """
+    from kiro_crew.kiro_hooks_dir import HooksDirStalled, HooksDirUnreadable, read_bounded
+    from kiro_crew.security.paths_resolver import _judgment_memo as _open_judgment_memo
+
+    memo = _open_judgment_memo()
+    answer = memo.get(_HOOKS_ROWS_MEMO_KEY) if memo is not None else None
+    if answer is None:
+        try:
+            answer = tuple(read_bounded(_configured_kiro_hooks_dir_rows_unbounded))
+        except HooksDirStalled:
+            answer = _HooksRowsUnread("", None)
+        except HooksDirUnreadable as exc:
+            answer = _HooksRowsUnread(exc.directory, exc)
+        if memo is not None:
+            memo[_HOOKS_ROWS_MEMO_KEY] = answer
+    if isinstance(answer, _HooksRowsUnread):
+        raise PathResolutionStalled("agent.kiro_hooks_dir", answer.directory) from answer.cause
+    return list(answer)
+
+
+#: The judgment memo's key for :func:`_configured_kiro_hooks_dir_rows`.
+_HOOKS_ROWS_MEMO_KEY = "configured_kiro_hooks_dir_rows"
+
+
+class _HooksRowsUnread(NamedTuple):
+    """A rows read that stalled (no *cause*) or met a folder an agent could have closed."""
+
+    directory: str
+    cause: BaseException | None
+
+
+def _configured_kiro_hooks_dir_rows_unbounded() -> list[str]:
+    from kiro_crew.kiro_hooks_dir import (
+        configured_kiro_hooks_dir_spellings,
+        refuse_unless_every_spelling_walks,
+    )
+
+    refuse_unless_every_spelling_walks()
+    spellings = configured_kiro_hooks_dir_spellings()
+    if not spellings:
+        return []
+    try:
+        homes = tuple(dict.fromkeys((Path.home(), Path.home().resolve())))
+    except (OSError, RuntimeError):  # no resolvable home: nothing to anchor a row to
+        return []
+    rows: list[str] = []
+    for spelling in spellings:
+        for home in homes:
+            try:
+                rows.append(Path(spelling).relative_to(home).as_posix())
+                break
+            except ValueError:
+                continue
+    return list(dict.fromkeys(rows))
 
 
 def _permission_rule_rows() -> list[str]:
@@ -1014,6 +1093,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CREW_SECRET_LEAVES,
         _KIRO_AGENTS_DIR,
         _KIRO_CLI_WRITE_TIER_LEAVES,
+        _KIRO_HOOKS_DIR,
         _KIRO_MATE_AGENTS_DIR,
         _KIRO_MATE_STATE_LEAVES,
         _KIRO_SETTINGS_MCP_JSON,
@@ -1053,6 +1133,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _inline_bounded,
         _is_unc_path,
         _judgment_budget,
+        _judgment_memo,
         _load_arm_budget_spent,
         _mark_stalled,
         _outside_bounded_call,

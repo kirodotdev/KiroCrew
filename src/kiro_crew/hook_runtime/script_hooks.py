@@ -562,10 +562,16 @@ async def run_script_hook(
             duration_ms=elapsed,
         )
     except Exception as exc:
+        from kiro_crew.sandbox import SandboxCeilingUnsealable
+
         elapsed = int((time.monotonic() - start) * 1000)
         safe_error = redact_via_context(str(exc))
+        # The sandbox refused to start the hook (an unsealable ceiling, the user's hooks
+        # folder made unreadable): like a policy refusal, the hook never gave a verdict,
+        # so it blocks. Read as a crash, a spec hook's exit -1 would let the tool run.
+        refused = isinstance(exc, SandboxCeilingUnsealable)
         hook.last_run = time.time()
-        hook.last_status = "error"
+        hook.last_status = "blocked" if refused else "error"
         hook.last_error = safe_error[:500]
         hook.run_count += 1
         return ScriptHookResult(
@@ -573,6 +579,8 @@ async def run_script_hook(
             hook_name=hook.name,
             event=hook.event,
             error=safe_error,
+            exit_code=2 if refused else -1,
+            refused=refused,
             duration_ms=elapsed,
         )
 

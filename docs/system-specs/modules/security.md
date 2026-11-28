@@ -353,6 +353,119 @@ folder. A per-server share that restarts the broker resets open chats even with
 **Restart open chats to use it** unchecked: subscribed stubs cannot reconnect.
 The reset defers busy chats until their turn ends and reports `sessions_reset`.
 
+The user's hook registrations are sealed under the same decision. kiro-cli loads
+`~/.kiro/hooks/*.json` when a session starts, Crew fires those files on its permission
+path (`spec_hooks.user_hook_files`) and folds the directory's `*.sh` scripts into the
+agent specs it writes (`kiro_hooks._apply_user_kiro_hooks`), so an agent that deleted
+or edited one would switch the person's gate off from its next turn. A reader reaches
+the directory through a spelling: `$HOME/.kiro/hooks`, kiro-cli's `$KIRO_HOME/hooks`,
+and the `agent.kiro_hooks_dir` setting, relative or not. One function lists them from
+the raw inputs alone (`kiro_hooks_dir.hooks_spellings`: the environment, and the setting
+read by `agent_settings`, which refuses when an agent could have made `config.json`
+unreadable instead of reading it as no setting), and whether a reader accepts each is
+judged on the same walk the seal uses (`walk_spelling`): the default always,
+`KIRO_HOME` by `kiro_home()`'s rule applied to what the walk reaches, and the setting by
+`configured_dir_accepted`, the rule the resolver applies to its own walk. That verdict judges the
+walk's canonical answer with the canonical-path gate (`canonical_path_refusal`, inline off the event
+loop), so a busy resolver pool cannot read the folder as a rejected setting the seal would leave
+writable; an answer that cannot be verified raises `HooksDirUnreadable` and the caller refuses. `kiro_hooks_dir.walk` walks a spelling as written, one name
+at a time, the way `os.path.realpath` does, and returns the directory reached and every
+entry on the way: directories, symlinks, and missing names a later `..` removes. Crew's
+resolver for the setting (`resolve_kiro_hooks_dir`) takes its answer from that walk,
+and the seal takes everything from it, so the two cannot disagree. The seal is
+POSIX-only by design: Crew's launchers do not run on Windows, so there the walk answers
+`Path.resolve`'s directory, as Crew resolved it before the seal, with no entries. Both launchers seal
+each reached directory read-only (plus a spelling as written when it has no `.` or
+`..` name), and guard every walk entry against rename (added to the seal-parent
+guards). One pass decides both and whether the spawn may start
+(`sandbox_seals._materialize_kiro_hooks_dirs`, a `KiroHooksSeal`): its last walk of
+each spelling is the only one the answer comes from, and the plan takes that answer
+as it is (`namespace_argv` hands it to `_live_plan_host`), so a mode toggled between
+the check and the plan cannot launch a sandbox with the folder unsealed. A plan built
+without a spawn (Seatbelt, a test) runs the same pass itself, creating nothing.
+The guards also cover a spelling Crew rejects (a setting or `KIRO_HOME` that leaves
+`$HOME`, reaches a sensitive directory or loops): the same entries decide whether Crew
+accepts it, so its walk up to where it failed, and the name it reached, are guarded and
+created like an accepted one's (`kiro_hooks_dir.walk_spelling`). Nothing a rejected
+spelling names is sealed read-only. On Linux a pin holds a name, not its mode, so an
+agent can still make a folder it owns unsearchable or unlistable. Every reader follows
+one rule for that (`kiro_hooks_dir.refuse_if_an_agent_could_have`): a step that cannot
+be read refuses (`kiro_hooks_dir.HooksDirUnreadable`) when an agent of this user could
+have caused it, and keeps main's answer (skip the entry, no hooks, or the default
+folder) when it could not. Which folder refuses is found by a walk through descriptors,
+each name looked up in the open folder above it, links followed
+(`_refusing_folder_owner`), never by a fresh path lookup a toggled mode can steer. The
+step refuses when that folder is this user's, or when nothing refuses any more (a mode
+put back, which only its owner can do); it keeps main's answer when another user's
+folder refuses, including the folder a link's target sits under. The rule covers the
+listings (`user_hook_files`, `list_or_refuse`), the strict resolve of the script folder,
+the resolver's walk of the setting (`walk_or_refuse`), the entry checks after a listing
+(`stat_entry_or_refuse`, `entry_error_or_refuse`), the spawn check
+(`blocking_folder`, `owned_by_this_uid`), the file-edit fence
+(`refuse_unless_every_spelling_walks` and `_configured_reached`: a spelling whose walk
+an agent could have stopped, through an alias, a `..` or `$KIRO_HOME` through a link,
+names no directory to fence, so every file edit is refused until the folder is
+searchable again), and the setting's own read (`agent_settings`; every file edit is then
+refused). An accepted
+spelling whose walk another user's folder stops keeps main's answer at the spawn too:
+its entries are guarded, nothing is sealed, and the spawn starts. A `stat`
+or `resolve` failure that is neither a gone entry nor an access failure raises. A failed
+read, execute or validation check is asked again relative to the entry's own folder
+(`refuse_unless_the_entry_refuses`): when it passes there, a folder on the way refused
+and the reader raises; when it still fails, the entry itself refuses (its own mode, a
+`noexec` mount, an LSM denial) and is skipped, as before. A file refused for its shape
+is skipped too. `test/test_kiro_hooks_ownership_rule.py` holds the rule's table: every
+site by every perturbation. The turn's permission path refuses every
+tool call, an agent-config rebuild or fork refresh fails and keeps the config on
+disk (a fork refresh records the fork failed, which keeps its sessions blocked), and
+`_materialize_kiro_hooks_dirs` refuses the next spawn (`SandboxHooksDirUnreadable`).
+A hook whose own spawn that refusal stops is reported refused with exit 2
+(`script_hooks.run_script_hook`), so a deny hook a turn loaded still blocks after a
+mode change mid-turn. Every handler a refusal can reach is listed with what it does
+in `test/test_kiro_hooks_refusal_callers.py`, as a scan of the source finds them: it
+resolves each callee to the module that defines it (a bare name never to a method), and
+sees a raiser called, or passed by position, keyword or either branch of a conditional,
+under an `except` (a module-level tuple of classes read through) or a
+`contextlib.suppress` (under any import name). A raiser handed to an executor or a task
+meets the handler around the later `.result()` or `await` of its future. The shapes it
+does not follow are listed in the scan's docstring: a method called on an object whose
+type the source does not name resolves only when its name is defined once or every
+definition raises, and a raiser kept in a variable, reached through `getattr`, inside a
+container argument or a thread target, or caught by an `ExitStack` or a branch-dependent
+handler, is not followed. A harness that merges no user hook files
+(`crew_merges_user_hook_files` off) never reads the folder on its turn, so wedged reads
+cannot refuse its tool calls. The spawn pass
+refuses the same way when a missing name cannot be created and its folder is one this
+user owns (a mode an agent could change back); a name in another user's folder is left
+absent, since no agent running as this user can create it either. On the turn and
+file-edit paths every walk and resolve of the folder runs on its own daemon thread, at
+most four at once, and is waited on for at most `kiro_hooks_dir.READ_BUDGET_SECS`
+(`read_bounded`); a read that does not finish raises `HooksDirStalled`, and one still
+wedged when the process exits does not hold it. The budget covers waiting for a free slot
+too, so concurrent healthy reads take turns and all answer, and a caller behind four
+reads wedged on a stalled mount is released when its budget runs out. The caller refuses as for an
+unreadable folder (the file edit gets the stalled-mount refusal). The file-edit gate reads the
+configured folder's rows once per judgment (`bounded_judgment`) and judges every path the call names
+by that answer, a stalled or unreadable one too, so a call naming many paths waits one budget at most
+(`test/test_kiro_hooks_resolver_load.py`). The test floor routes
+the launcher's call through a wrapper that creates nothing under the real home
+(`test/conftest_floor_home._isolate_shared_kiro_paths`).
+Seatbelt denies a name whether or not it exists; the Linux launcher pins and binds only
+a name that exists, so `_materialize_kiro_hooks_dirs` creates every missing entry and
+the reached directory 0o700, in walk order, before the spawn; creating a missing name
+keeps what the spelling reaches. It never touches an existing entry. An entry of any
+kind is held: a name that is not a link, followed by `..`, is dropped from the path, so a
+regular file, fifo, socket or device there decides it as a link does. Seatbelt denies
+writing the exact name whatever it is, and the Linux launcher binds a directory over
+itself and every other kind over itself through a no-follow `O_PATH` descriptor
+(`mask_stages._hold_seal_parent`; `test/test_kiro_hooks_entry_kinds.py`, one row per
+kind). The file-edit tool is refused on `.kiro/hooks` (`paths_lists._KIRO_HOOKS_DIR`,
+re-anchored under `KIRO_HOME`) and on the configured directory as reached and as
+written (`paths._configured_kiro_hooks_dir_rows`), which stay out of
+`write_protected_home_paths()` because its callers mask each row's parent. Reads stay
+open. No Crew code writes the directory. The person edits it from outside every
+sandbox, and a hook script that writes beside itself there fails inside one.
+
 A project's own MCP files are sealed under the same decision
 (`project_mcp_files`): kiro-cli and KAS read `<folder>/.kiro/settings/mcp.json`
 when a session starts in that folder on a spec with `includeMcpJson`, and Claude

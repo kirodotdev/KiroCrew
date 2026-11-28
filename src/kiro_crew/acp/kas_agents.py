@@ -1420,7 +1420,11 @@ def pre_tool_hook_matchers(agent_id: str, spec: dict[str, Any]) -> tuple[str, ..
         # saved hooks on disk, and they still gate its calls; a saved file that
         # cannot be read raises, which withholds every auto-approval below.
         store = get_global_hook_store() or persisted_hook_store()
-        hooks = [*spec_script_hooks(agent_id, spec), *store.list_all(), *user_hook_files()]
+        # Bounded: a stalled hooks folder raises, which withholds every auto-approval.
+        from kiro_crew.kiro_hooks_dir import read_bounded
+
+        user_hooks = read_bounded(user_hook_files)
+        hooks = [*spec_script_hooks(agent_id, spec), *store.list_all(), *user_hooks]
     except Exception:  # noqa: BLE001 - fail toward gating, see the docstring
         logger.warning(
             "PreToolUse hooks for %r could not be listed; no call is auto-approved",
