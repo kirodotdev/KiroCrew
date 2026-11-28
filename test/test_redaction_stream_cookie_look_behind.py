@@ -455,10 +455,11 @@ def test_an_equals_free_run_past_the_hold_bound_streams_as_whole_text(
 
 
 @pytest.mark.parametrize("chunk", [1, 7, 47])
-@pytest.mark.parametrize("gap", [65, 1022])
+@pytest.mark.parametrize("gap", [65, 1000])
 def test_a_word_cookie_before_a_blank_run_streams_as_whole_text(gap: int, chunk: int) -> None:
-    # The separator hold fails closed only where the look-behind stops carrying the
-    # name (CONTEXT): a benign ``cookie`` followed by fewer blanks streams unchanged.
+    # The separator hold fails closed only past the bound the look-behind can carry
+    # (CONTEXT less the kept prefix): a benign ``cookie`` followed by fewer blanks
+    # streams unchanged.
     text = f"the cookie{' ' * gap}jar is tasty\nafter\n"
     whole = _whole(text)
     assert whole == text
@@ -577,3 +578,280 @@ def test_a_pair_name_past_the_hold_bound_on_an_open_line_holds_a_bounded_buffer(
     assert peak <= 8192, peak
     whole = redact(text)[0] if entry == "structured" else _whole(text)
     assert out == whole
+
+
+def _separator_gap_text(gap: int) -> str:
+    return f"x Cookie{' ' * gap}: session={_SET_COOKIE_TOKEN}; b=1\nafter\n"
+
+
+def test_the_lane_separator_gap_shape_streams_as_whole_text() -> None:
+    # The local GPT lane's case: 1,025 blanks at 47-character feeds let the name leave
+    # the look-behind before the separator bound tripped.
+    text = _separator_gap_text(1025)
+    whole = _whole(text)
+    assert _SET_COOKIE_TOKEN not in whole
+    out = _feed_chunks(text, 47)
+    assert _SET_COOKIE_TOKEN not in out
+    assert TAG in out and out.endswith("\nafter\n")
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 47])
+def test_no_separator_gap_lets_the_cookie_name_leave_the_look_behind(chunk: int) -> None:
+    # The separator hold fails closed before the name can leave the look-behind, at
+    # every gap around CONTEXT.
+    leaks = [
+        gap
+        for gap in range(1000, 1101)
+        if _SET_COOKIE_TOKEN in _feed_chunks(_separator_gap_text(gap), chunk)
+    ]
+    assert leaks == []
+
+
+def test_a_separator_gap_under_the_bound_still_streams_as_whole_text() -> None:
+    # Control: a gap the look-behind still carries is held and read as whole text reads
+    # it, with no new over-mask.
+    text = _separator_gap_text(1000)
+    assert _feed_chunks(text, 47) == _whole(text)
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 47, 256])
+def test_an_ignorable_separator_gap_is_bounded_in_raw_offsets(chunk: int) -> None:
+    # The lanes' case: 700 x " \u200b" is 700 characters in the ignorable view but 1,400
+    # raw, so a bound counted in the view let the name leave the raw look-behind.
+    text = "Cookie" + " \u200b" * 700 + f": session={_SET_COOKIE_TOKEN}; b=1\nafter\n"
+    assert _SET_COOKIE_TOKEN not in _whole(text)
+    out = _feed_chunks(text, chunk)
+    assert _SET_COOKIE_TOKEN not in out
+    # Past the bound the line fails closed from the name's end; the name and the next line
+    # survive.
+    assert out.startswith("Cookie") and out.endswith("\nafter\n")
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 47])
+def test_a_mixed_ignorable_gap_short_in_the_view_is_bounded_raw(chunk: int) -> None:
+    # View length under the bound, raw length over it. A combining mark (U+0301) is not
+    # default-ignorable: whole text does not read ``Cookie`` + marks + ``:`` as a header,
+    # so it sits in the control below, not here.
+    run = " \u200b\ufeff\u00ad"
+    gap = run * 260
+    assert (
+        len(gap.replace("\u200b", "").replace("\ufeff", "").replace("\u00ad", "")) < 1008 < len(gap)
+    )
+    text = f"Cookie{gap}: session={_SET_COOKIE_TOKEN}; b=1\nafter\n"
+    assert _SET_COOKIE_TOKEN not in _whole(text)
+    out = _feed_chunks(text, chunk)
+    assert _SET_COOKIE_TOKEN not in out
+    assert out.startswith("Cookie") and out.endswith("\nafter\n")
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 47, 1024])
+def test_a_long_ignorable_gap_with_no_separator_keeps_the_next_line(chunk: int) -> None:
+    # GPT's review41 case: no separator ever comes; the hold stays bounded and fails
+    # closed from the name's end, so the next line streams as written.
+    text = "Cookie" + " \u200b" * 20000 + "\nafter\n"
+    out = _feed_chunks(text, chunk)
+    assert out == f"Cookie{TAG}\nafter\n"
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 47])
+def test_ignorables_inside_an_ordinary_header_value_mask_nothing_extra(chunk: int) -> None:
+    # Control: ignorables (and a combining mark) in a benign value: nothing extra masks.
+    text = "X-Note: " + "ab\u200bc\u00ad\u0301 " * 300 + "\nafter\n"
+    whole = _whole(text)
+    assert TAG not in whole
+    assert _feed_chunks(text, chunk) == whole
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 47])
+def test_a_quote_after_an_ignorable_run_still_counts_in_the_raw_gap(chunk: int) -> None:
+    # GPT's review42 case: the view reads the quote as the name's closing quote, so the
+    # raw gap runs on past it.
+    text = (
+        "Cookie"
+        + "\u200b" * 100
+        + '"'
+        + " \u200b" * 500
+        + f": session={_SET_COOKIE_TOKEN}; b=1\nafter\n"
+    )
+    assert _SET_COOKIE_TOKEN not in _whole(text)
+    out = _feed_chunks(text, chunk)
+    assert _SET_COOKIE_TOKEN not in out
+    assert out.startswith("Cookie") and out.endswith("\nafter\n")
+
+
+def _view_gap(name: str, gap: str) -> str:
+    return name + gap + f": session={_SET_COOKIE_TOKEN}; b=1\nafter\n"
+
+
+@pytest.mark.parametrize(
+    ("name", "chunk"),
+    [("Cook\u200bie", c) for c in (1, 2, 4, 8)]
+    + [("Set-Coo\u200bkie", c) for c in (1, 2, 3, 4, 6, 12)],
+)
+def test_a_view_only_cookie_name_counts_its_separator_gap_raw(name: str, chunk: int) -> None:
+    # The review43 lanes' case: only the ignorable view reads the name, so its gap must
+    # be counted in the raw offsets the look-behind keeps (600 in the view, 1,200 raw).
+    text = _view_gap(name, " \u200b" * 600)
+    whole = _whole(text)
+    assert _SET_COOKIE_TOKEN not in whole
+    out = _feed_chunks(text, chunk)
+    assert _SET_COOKIE_TOKEN not in out
+    assert out.startswith(name[:4]) and out.endswith("\nafter\n")
+
+
+@pytest.mark.parametrize("chunk", [1, 2, 4, 8])
+def test_a_view_only_name_with_a_mixed_gap_counts_it_raw(chunk: int) -> None:
+    gap = " \u200b\ufeff\u00ad" * 260  # 260 in the view, 1,040 raw
+    text = _view_gap("Cook\u200bie", gap)
+    assert _SET_COOKIE_TOKEN not in _whole(text)
+    assert _SET_COOKIE_TOKEN not in _feed_chunks(text, chunk)
+
+
+@pytest.mark.parametrize("chunk", [1, 2, 4, 8])
+def test_a_view_only_name_under_the_raw_bound_streams_as_whole_text(chunk: int) -> None:
+    # Control: 300 pairs (600 raw) stay under the bound and stream as whole text.
+    text = _view_gap("Cook\u200bie", " \u200b" * 300)
+    assert _feed_chunks(text, chunk) == _whole(text)
+
+
+@pytest.mark.parametrize("entry", ["structured", "production"])
+@pytest.mark.parametrize("chunk", [1, 7, 47, 256])
+def test_a_detector_after_a_kept_cookie_prefix_reads_as_the_whole_text(
+    entry: str, chunk: int
+) -> None:
+    # The look-behind keeps a stand-in prefix (the Cookie name and ``_=;``) in front of
+    # the raw tail; a Bearer token on the next line must read as whole text reads it.
+    token = synth(40, B64, 211)
+    text = "Cookie: a=1; theme=" + "q" * 1500 + f"\nAuthorization: Bearer {token}\nafter\n"
+    s, _ = _redactor(entry)
+    out = "".join(s.feed(f) for f in _feeds(text, chunk)) + s.flush()
+    whole = redact(text)[0] if entry == "structured" else _whole(text)
+    assert token not in whole
+    assert out == whole
+
+
+_IGNORABLE_AFTER_SEMI = {
+    "opus_zw_after_semi": "Cookie: a=1;\u200b" + " " * 1500 + f"session={_SET_COOKIE_TOKEN}; c=1\n",
+    "gpt_view_name_zw_run": "Cook\u200bie: a=1; "
+    + "\u200b" * 1500
+    + f"session={_SET_COOKIE_TOKEN}; z=1\nafter\n",
+    "zw_before_colon": "Cookie\u200b: a=1;\u200b"
+    + " " * 1500
+    + f"session={_SET_COOKIE_TOKEN}; c=1\n",
+    "shy_in_name": "Coo\u00adkie: a=1;\u00ad" + " " * 1500 + f"session={_SET_COOKIE_TOKEN}; c=1\n",
+}
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 47, 256])
+@pytest.mark.parametrize("case", sorted(_IGNORABLE_AFTER_SEMI))
+def test_an_ignorable_after_a_pair_separator_keeps_the_next_pair_a_name(
+    case: str, chunk: int
+) -> None:
+    # The CI lanes' case: an ignorable after ``;`` must not hide the separator from the
+    # look-behind's back-scan, or the ``_=`` stand-in swallows the next pair's name.
+    text = _IGNORABLE_AFTER_SEMI[case]
+    whole = _whole(text)
+    assert _SET_COOKIE_TOKEN not in whole
+    assert _feed_chunks(text, chunk) == whole
+
+
+_SET_COOKIE_SPELLINGS = [
+    "Set-\u200bCookie: ",
+    "Set-Cookie\u200b: ",
+    "\u200bSet-Cookie: ",
+    "Se\u00adt-Cookie: ",
+    "Set\u00ad-Cookie: ",
+    "Coo\u200bkie: ",
+    "Cookie\u00ad: ",
+    # Opus's review48 case: an ignorable after the colon gives the two readings
+    # different raw first-pair offsets.
+    "Set-\u200bCookie:\u200b",
+    "Set-\u200bCookie: \u200b",
+    "Set-\u200bCookie:\u200b ",
+    "Set-\u00adCookie:\u00ad",
+]
+
+
+@pytest.mark.parametrize("entry", ["structured", "production"])
+@pytest.mark.parametrize("chunk", [1, 7, 47, 256])
+@pytest.mark.parametrize("name", _SET_COOKIE_SPELLINGS)
+def test_a_name_read_two_ways_keeps_the_reading_that_masks_more(
+    entry: str, chunk: int, name: str
+) -> None:
+    # CI GPT's case on f2f1f1899771: ``Set-\u200bCookie`` reads ``Cookie`` raw and
+    # ``Set-Cookie`` in the view. The look-behind keeps the plain Cookie reading past the
+    # cut, so a later ``session=`` streams as whole text reads it.
+    text = f"{name}theme=" + "q " * 750 + f"; session={_SET_COOKIE_TOKEN}; z=1\nafter\n"
+    s, _ = _redactor(entry)
+    out = "".join(s.feed(f) for f in _feeds(text, chunk)) + s.flush()
+    whole = redact(text)[0] if entry == "structured" else _whole(text)
+    if _SET_COOKIE_TOKEN not in whole:
+        assert _SET_COOKIE_TOKEN not in out
+    elif entry == "production":
+        assert out == whole
+
+
+_QUOTED_AFTER_IGNORABLE = [
+    'Set-\u200bCookie:\u200b"',
+    'Set-\u200bCookie: \u200b"',
+    '"Set-\u200bCookie":\u200b"',
+    'Set-\u200bCookie:\u200b" ',
+    # Controls the 40h key already read alike.
+    "Set-\u200bCookie:\u200b",
+    'Set-\u200bCookie:"',
+]
+
+
+@pytest.mark.parametrize("entry", ["structured", "production"])
+@pytest.mark.parametrize("chunk", [1, 2, 3, 5, 7, 13, 47, 256, 1024])
+@pytest.mark.parametrize("head", _QUOTED_AFTER_IGNORABLE)
+def test_both_readings_of_a_name_share_its_separator(entry: str, chunk: int, head: str) -> None:
+    # The review49 Opus case: the raw reading stops before a quote the view reading
+    # skips, so keying by the first pair split them; both share the separator.
+    text = "\n" + head + "theme=" + "q " * 750 + f"; session={_SET_COOKIE_TOKEN}; z=1\nafter\n"
+    s, _ = _redactor(entry)
+    out = "".join(s.feed(f) for f in _feeds(text, chunk)) + s.flush()
+    whole = redact(text)[0] if entry == "structured" else _whole(text)
+    assert _SET_COOKIE_TOKEN not in whole
+    assert _SET_COOKIE_TOKEN not in out
+    if entry == "production":
+        assert out == whole
+
+
+@pytest.mark.parametrize("chunk", [1, 2, 4, 7, 47, 256])
+@pytest.mark.parametrize("lead", ["", " "])
+def test_an_ignorable_run_right_after_a_view_only_name_counts_in_the_raw_gap(
+    lead: str, chunk: int
+) -> None:
+    # CI Opus's case on f44614dfc221: a view offset at a removed run maps after it, so a
+    # zero-width run right after ``Cook\u200bie`` went uncounted and the name was held.
+    text = (
+        "Cook\u200bie"
+        + lead
+        + "\u200b" * 600
+        + " " * 500
+        + f": session={_SET_COOKIE_TOKEN}; b=1\nafter\n"
+    )
+    whole = _whole(text)
+    assert _SET_COOKIE_TOKEN not in whole
+    out = _feed_chunks(text, chunk)
+    assert _SET_COOKIE_TOKEN not in out
+    # Not equal to whole text: the raw gap (1,100) passes the 1,008 bound, so the
+    # stream fails closed from the name's end where the whole reader still accepts the
+    # name. Its mask starts no later than the whole-text mask and keeps the next line.
+    cut = out.index(TAG)
+    assert cut <= whole.index(TAG) and out[:cut] == whole[:cut]
+    assert out.endswith("\nafter\n")
+
+
+@pytest.mark.parametrize("chunk", [1, 7, 47])
+def test_a_bare_cookie_word_before_a_long_blank_run_keeps_its_recorded_over_mask(
+    chunk: int,
+) -> None:
+    # The stream/whole exception security.md records: past the bound the stream masks the
+    # rest of the line; whole text keeps it. The 40j fix must not widen it.
+    text = "the cookie" + " " * 1100 + "jar is tasty\nafter\n"
+    assert _whole(text) == text
+    out = _feed_chunks(text, chunk)
+    assert out.startswith("the cookie") and out.endswith("\nafter\n")
+    assert "jar is tasty" not in out

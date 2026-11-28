@@ -1878,7 +1878,16 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   line (`model.TAIL_LINE`), never less than the whole text masks. A Cookie pair
   name that runs past the same 4 KiB with no `=` is masked to the end of its line
   by the whole text too, so both paths read it alike; this masks benign text that
-  main keeps, fail-closed by design. The readers
+  main keeps, fail-closed by design. A second exception: a Cookie name followed by
+  more than `CONTEXT - _KEPT_PREFIX_MAX` (1,008) raw characters of blanks, quotes or
+  ignorable characters before its separator, on a line still open in the stream,
+  is masked to the line end by both streams even when no separator follows, so a
+  bare word (`the cookie` + 1,100 blanks + prose) loses the rest of its line at 1-,
+  7- and 47-character feeds while the whole text keeps it. The same bound counts
+  ignorable characters in raw offsets, so a Cookie name the ignorable view reads
+  (`Cook\u200bie` + 600 U+200B + 500 blanks before `: session=`) is masked from the
+  name's end at every feed (1 to 256 measured), more than the whole text masks,
+  since the whole reader still accepts that name. The readers
   of that text (a later cookie pair, a later `curl` flag) read it from the
   line's start, which a stream past the bound does not keep, so the stream
   fails closed on it instead of rebuilding the line. When the dropped line

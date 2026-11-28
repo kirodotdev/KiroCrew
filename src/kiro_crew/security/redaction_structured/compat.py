@@ -650,14 +650,23 @@ def _joined_stream_read(
     for behind in behinds:
         if read is None:
             return None
-        view = stream_read(
-            behind,
-            view_buf,
-            boundary=boundary,
-            armour_from=view_armour_from,
-            as_written=True,
-            after_kept=behind is not view_context,
-        )
+        from kiro_crew.security.redaction_structured.headers import RAW_OFFSETS
+
+        # The Cookie separator bound is counted in the raw offsets the look-behind keeps;
+        # only the read after the view of ``context`` maps onto them.
+        raw_offsets = (view_context + view_buf, to_text) if behind is view_context else None
+        token = RAW_OFFSETS.set(raw_offsets)
+        try:
+            view = stream_read(
+                behind,
+                view_buf,
+                boundary=boundary,
+                armour_from=view_armour_from,
+                as_written=True,
+                after_kept=behind is not view_context,
+            )
+        finally:
+            RAW_OFFSETS.reset(token)
         if view is None:
             return None
         read = _join(context, buf, armour_from, kept, read, view, on_buf)
