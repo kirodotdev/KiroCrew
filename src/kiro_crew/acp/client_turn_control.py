@@ -1425,7 +1425,7 @@ async def _settle_orphan_steers(self: AcpClient) -> None:
             self._session_id,
         )
         self._orphan_steers = set()
-        await self._kill_process(force=True)
+        await self._kill_process_ending_leftovers(force=True)
         raise AcpProcessDied("a steer's own turn did not stop on cancel; agent killed to recover")
 
 

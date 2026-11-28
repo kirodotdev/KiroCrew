@@ -1276,6 +1276,7 @@ class AcpClient:
     _snapshot_process_tree = _client_lifecycle._snapshot_process_tree
     refresh_process_tree = _client_lifecycle.refresh_process_tree
     _kill_process = _client_lifecycle._kill_process
+    _kill_process_ending_leftovers = _client_lifecycle._kill_process_ending_leftovers
     _reset_state = _client_lifecycle._reset_state
     _classify_failed_start = _client_lifecycle._classify_failed_start
     _settle_stderr = _client_lifecycle._settle_stderr

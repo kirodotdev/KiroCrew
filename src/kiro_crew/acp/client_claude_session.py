@@ -925,7 +925,7 @@ async def _claude_stop_session(self: ClaudeAcpClient) -> None:
     runs one process per session, so stopping the session is killing that
     process.
     """
-    await self._kill_process(force=True)
+    await self._kill_process_ending_leftovers(force=True)
 
 
 async def _verify_claude_project_denies_unchanged(self: ClaudeAcpClient) -> None:
