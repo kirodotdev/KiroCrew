@@ -5755,6 +5755,13 @@ governance error — matching the Slack path). Egress text is redacted through t
 canonical `redact_via_context` shim so a loaded companion's extra
 credential/token regexes apply.
 
+**No steer ack on the mirror.** Both reply legs (this one and the Slack reply
+mirror in `turn_spec_hooks._turn_stop_hook`) send the reply without kiro-cli's
+complete `[STEERING steer-…]` acks (`messaging.driver.strip_steering_markers`).
+The reply row keeps the line, which the dashboard draws as its "Steered" chip. A
+reply that is only the ack sends nothing, or the quiet end's outcome line when the
+turn ended on `nothing_to_do`.
+
 **Local images and attachments on the mirror.** The mirror never prints a path on
 this host. The reply leg (`_deliver_cross_surface_reply`, and the Slack reply
 mirror in `turn_spec_hooks`) runs the channel renderers' extraction
