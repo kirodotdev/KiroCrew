@@ -403,6 +403,8 @@
       "session_ready_type_a_message_to_start": "セッション準備完了。メッセージを入力して開始してください。",
       "streaming": "ストリーミング中",
       "attachments_not_allowed": "このアプリはファイルを受け付けません。代わりに「{{page}}」で添付してください。",
+      "waits_on_full_chat": "このセッションは、この画面では表示も応答もできない操作を待っています。応答するには「{{page}}」で開いてください。",
+      "question_waits_on_full_chat": "この質問にはここでは回答できません。「{{page}}」で回答してください。",
       "uploading_files": "ファイルをアップロード中…",
       "stop_restarts_session": "「停止」を押すとセッションが再起動します。チャット履歴は残りますが、進行中の作業とキュー内のメッセージは破棄されます。",
       "stop_did_not_go_through": "その停止は完了しませんでした。",

@@ -499,6 +499,18 @@ answer like `/clear` is sent as the literal words. When no turn is running the
 steer replies `unavailable` and the typed answer is put back in the message box,
 unsent, rather than dropped.
 
+The embed cannot show or answer a change card, a guide offer or a browser `ask`
+(sign-in, a code, taking over), and draws an MCP server's question read-only.
+While the session waits on one, it shows one text notice above the composer.
+While the transcript read's `needs_full_chat` is true (a change card the person
+can still act on, a live guide offer or a browser `ask`), it reads "This session
+is waiting on something this view can't show or answer. Open it in Sessions to
+respond." When only an MCP server's question in the read has no answer while a
+turn runs, it reads "This question can't be answered here. Answer it in
+Sessions." The notice is text only, with no button or link; the person answers in
+Sessions. The slot read (`GET /api/chat/slots/<key>`) carries `needs_full_chat`
+as the slot list does.
+
 What the embed does not do, one line each:
 
 - No frame stream of its own. Every row comes from the transcript read, which
@@ -514,6 +526,9 @@ What the embed does not do, one line each:
   approval card approves the call and sets the session's approval policy to
   auto-approve, so later tool calls in that session run without asking until
   the policy is changed.
+- No way to answer those waits in a hidden chat. A chat your app keeps out of
+  the session lists (`permissions.hiddenSessions`) is not listed in Sessions, so
+  an app whose hidden chats can hold these waits shows them with `ChatPanel`.
 
 ### Composer
 

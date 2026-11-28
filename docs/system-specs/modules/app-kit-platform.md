@@ -681,8 +681,8 @@ send without `meta.sendId`, because its sender may have drawn the row. The
 `slots` frame that follows still restates the slot's row. `useSlotListSync`
 (`hooks/websocket/slotList.ts`) hands each list it applies, a full `slots` frame
 or the partial rows of a `slot_patch`, to `noteAppSlotRows`. For a watched slot
-it compares `messages`, `running`, `stopping`, `queue_depth` and
-`pending_approval` (`SLOT_ROW_FIELDS`) with the values it last saw, and a change
+it compares `messages`, `running`, `stopping`, `queue_depth`,
+`pending_approval` and `needs_full_chat` (`SLOT_ROW_FIELDS`) with the values it last saw, and a change
 signals the owning app as a frame does. A field a `slot_patch` row omits keeps
 its last value. The first values are the row this tab lists when the watch
 starts, because the embed reads at mount. A slot not listed then signals on its
@@ -730,6 +730,33 @@ Writers: `website/src/app-sdk/slotPush.ts`, `website/src/app-sdk/ChatEmbed.tsx`,
 Tests: `website/src/test/ChatEmbed.pushRead.test.tsx`,
 `website/src/test/appSlotPush.test.ts`,
 `website/src/test/useWebSocket.appSlotRows.test.ts`, `test/test_app_slot_push_frames.py`.
+
+## ChatEmbed full-chat notice
+
+`ChatEmbed` cannot draw a change card or a guide offer (the `card` row is
+undrawn), has no browser card, and draws an MCP server's question read-only. So
+it shows one text notice above its composer, naming Sessions, while either holds:
+
+- the newest read, not stalled, carries `needs_full_chat: true`. The slot-detail
+  handler reads it on the event loop, before its off-loop render, from the same
+  `slot._full_chat_waits` the slot list reads (`full_chat_waits.py`: a change
+  card the person can still act on, a live guide offer, or a parked browser
+  `ask`), so it comes from the stores that own these waits, never from rows;
+- the session's turn is running and a read row has role `elicitation` with no
+  `meta.resolved`.
+
+When the first holds, the notice says the session waits on something this view
+can't show or answer. When only the second holds, the question is on screen, so
+it says the question can't be answered here.
+
+The notice has no button or link: navigating away would drop the unsent draft
+and staged files. Rows draw as before and applying a change stays owner-only.
+Sessions does not list a chat an app keeps out of the session lists
+(`permissions.hiddenSessions`), so such an app shows those chats with `ChatPanel`.
+Writers: `src/kiro_crew/dashboard/chat_api/slot_detail.py`,
+`website/src/app-sdk/ChatEmbed.tsx`.
+Tests: `test/test_slot_detail_needs_full_chat.py`,
+`website/src/test/ChatEmbed.fullChatNotice.test.tsx`.
 
 ## ChatEmbed read relay
 
