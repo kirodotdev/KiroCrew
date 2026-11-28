@@ -429,7 +429,11 @@ async def api_memory_recall(request: web.Request) -> web.Response:
                 return refusal
         key = request.headers.get("X-Session-Key", "")
         refusal = await _recognize_session(
-            state, key, "memory.recall", blocks_persisted_mode=_is_temporary_transcript
+            state,
+            key,
+            "memory.recall",
+            blocks_persisted_mode=_is_temporary_transcript,
+            memory_route=True,
         )
         if refusal is not None:
             return refusal
