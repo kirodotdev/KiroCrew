@@ -209,8 +209,16 @@ describe('extractChatLinks bare URL characters', () => {
     ['a plus in a query', 'Search https://example.com/search?q=a+b&page=2 for it', 'https://example.com/search?q=a+b&page=2'],
     ['a tilde', 'Home https://example.com/~bob/page ok', 'https://example.com/~bob/page'],
     ['an at sign', 'Pkg https://example.com/path/@scope/pkg ok', 'https://example.com/path/@scope/pkg'],
+    ['a final plus', 'Read https://en.wikipedia.org/wiki/C++ today', 'https://en.wikipedia.org/wiki/C++'],
+    ['a final at sign', 'Profile https://example.com/people/@ ok', 'https://example.com/people/@'],
   ])('keeps %s in a bare URL', (_name, text, expected) => {
     expect(urls(text)).toEqual([expected])
+  })
+
+  it('leaves a trailing tilde out, so a struck-through link ends before it', () => {
+    expect(urls('Old: ~~https://example.com/page~~ use the new one')).toEqual(['https://example.com/page'])
+    expect(urls('Old: ~~https://example.com/dir/~~ gone')).toEqual(['https://example.com/dir/'])
+    expect(urls('See https://example.com/page~ there')).toEqual(['https://example.com/page'])
   })
 
   it('still drops the punctuation that ends a sentence', () => {
