@@ -47,8 +47,13 @@
 > expired one, and with the setting off an ambient key keeps being stripped. `kirocrew doctor` names the key as
 > the auth owner then, and the turn-starting readiness gate
 > (`kiro_readiness.kas_crew_signin_ready`) accepts it, from the setting for a cold
-> start and from that process's own launch for a live session the turn keeps; `kirocrew kas whoami`, the
-> dashboard's sign-in card, model picker and usage still report no sign-in. The agent's own commands can read the key on that route,
+> start and from that process's own launch for a live session the turn keeps. The dashboard reads the
+> same check: `kas_route.bundle_route_lacks_sign_in` answers no when the key signs in, so the chat's
+> sign-in prompt and the Bots alert do not ask for a sign-in, and `GET /api/kas-bundle` carries
+> `api_key_in_use`, and `api_key_ignored` for a key that is set and not handed to the engine (flags
+> only, never the key), which Settings > Kiro account and the Agent Harness line print. The chat's
+> prompt itself gains no line; `kirocrew kas whoami`, the
+> model picker and usage still report no sign-in. The agent's own commands can read the key on that route,
 > as on the kiro backend.
 >
 > **Choosing KAS means Kiro Crew's own sign-in** (decision
