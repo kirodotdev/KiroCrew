@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -62,6 +63,37 @@ class TestSkillDoc:
         assert "never auto-installed" in body
         assert "npx playwright install chromium" in body
         assert "ffmpeg" in body
+
+    def test_run_command_parses_in_bash_and_powershell(self) -> None:
+        """One run command per shell, one line each (PowerShell has no backslash
+        continuation), through ``KIROCREW_RUNTIME_PYTHON`` (a desktop install has
+        no ``python3`` on PATH), and the same command apart from shell spelling."""
+        body = SKILL.read_text(encoding="utf-8")
+        fences = re.findall(r"^[ \t]*```(\w*)[ \t]*\n(.*?)^[ \t]*```", body, flags=re.S | re.M)
+        runs = [(lang, text) for lang, text in fences if "record_browser.py" in text]
+        langs = sorted(lang for lang, _ in runs)
+        assert langs == ["bash", "powershell"], f"run command fences: {langs}"
+        cmd = {}
+        for lang, text in runs:
+            lines = text.strip().splitlines()
+            assert len(lines) == 1, f"{lang} run command spans {len(lines)} lines"
+            assert not lines[0].endswith("\\"), f"{lang} run command ends in a backslash"
+            cmd[lang] = lines[0].strip()
+        bash, pwsh = cmd["bash"], cmd["powershell"]
+        assert bash.startswith('"$KIROCREW_RUNTIME_PYTHON" -B ')
+        assert pwsh.startswith("& $env:KIROCREW_RUNTIME_PYTHON -B ")
+        assert "$KIROCREW_SCRATCH/" in bash
+        assert "$env:KIROCREW_SCRATCH/" in pwsh
+        assert "$KIROCREW_SCRATCH/" not in pwsh
+
+        def normalise(line: str) -> str:
+            line = line.removeprefix("& ").replace(
+                '"$KIROCREW_RUNTIME_PYTHON"', "$KIROCREW_RUNTIME_PYTHON"
+            )
+            line = line.replace("$env:", "$")
+            return re.sub(r"--project \S+", "--project <dir>", line)
+
+        assert normalise(bash) == normalise(pwsh)
 
     def test_driver_and_runner_ship_together(self) -> None:
         assert RUNNER.is_file()
