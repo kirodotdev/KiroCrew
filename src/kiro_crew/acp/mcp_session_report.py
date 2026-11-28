@@ -363,6 +363,9 @@ class KasMcpReadiness:
             servers = params.get("servers")
             if not isinstance(servers, list):
                 return
+            from kiro_crew.acp.kas_registry_loopback import note_access_mode  # noqa: PLC0415
+
+            note_access_mode(params.get("accessMode"))
             self.states.clear()
             self.errors.clear()
             self.intentionally_hidden.clear()

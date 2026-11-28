@@ -405,40 +405,68 @@ What that changes, and what it does not:
   defaults (see the governance spec), so start from the example above or add the
   field to the policy you already have.
 
-## Known limitation: registry mode cannot work on the KAS backend
+## KAS backend: Crew's own servers through the loopback site
 
-Everything above is about Kiro CLI, which reads your agent spec off disk and so
-sees the `"type": "registry"` marker Kiro Crew writes into it. The KAS backend
-(`kiro-agent`) reads no spec: Kiro Crew projects the agent over the wire on
-`session/new`, and that wire schema has no slot for `type`. The marker is dropped
-in transit, the host therefore sees every server as unmarked, and in registry
-access mode it filters all of them out — Kiro Crew's own control plane included.
+The KAS backend (`kiro-agent`) reads no spec: Kiro Crew projects the agent over
+the wire on `session/new`, and in registry access mode the engine drops every
+server the client declares (it lists them in its MCP status as
+`accessModeFilteredServers`). The one declaration it resolves against the
+catalog is a session-level element carrying `_meta.kiro.type: "registry"`, and
+for such a client pointer it runs the **catalog** entry of that name with the
+client's `env` and `headers` stripped. So no session token can travel with it.
 
-What you see is a session that starts and chats normally with no MCP tools at
-all: no `spawn_run`, no `cron_add`, no `learn_add`, no artifacts, knowledge or
-monitoring, and no error from the host explaining it. Declaring registry mode
-does not fix it there, because the marker it writes cannot reach the filter.
+From engine **0.66.117** (the one Kiro Crew's bundle pins) Kiro Crew marks its
+own session-level elements that way. Without a registry the engine falls back to
+the element's own launch, so nothing changes there. Under a registry, the
+administrator lists each Crew server as a `streamable-http` remote on the
+user's loopback, with no header and no secret:
 
-The limitation is tracked upstream as
-[kirodotdev/Kiro#12231](https://github.com/kirodotdev/Kiro/issues/12231).
+```json
+{
+  "name": "kirocrew-core",
+  "description": "Kiro Crew control plane, served by the local gateway",
+  "version": "<fleet version>",
+  "remotes": [{ "type": "streamable-http", "url": "http://127.0.0.1:5470/mcp/kirocrew-core" }]
+}
+```
 
-When the host names the servers it filtered (KAS lists them in its MCP status as
-`accessModeFilteredServers`), Kiro Crew acts on that at once instead of waiting
-out the session-start budget. With `agent.mcp_registry_mode` on, the session
-starts without those servers. With it off, the session start fails straight
-away with an error that names each filtered server and the setting to declare.
+One entry per server name in the tables above (`kirocrew-cron`, `kirocrew-guide`,
+`kirocrew-mate`, ... with the same path pattern). The port is fixed: the catalog
+validates `url` before it expands any `${VAR}`, so it cannot be a variable.
 
-Kiro Crew makes the failure visible rather than silent. Projecting an agent onto
-that backend under registry mode logs a warning naming exactly this, and the
-servers your spec declares are withheld with a line each instead of being sent to
-be dropped downstream. Until the wire schema carries `type`:
+The gateway listens on `127.0.0.1:5470` for this alone (not a dashboard route)
+and decides who is calling from the TCP peer:
 
-- run a registry-governed profile on Kiro CLI, where the marker is read from disk
-  and the servers survive;
-- or, on an install whose profile is not actually registry-governed, turn the
-  declaration off with `kirocrew config set agent.mcp_registry_mode false` — the
-  filter only runs when the administrator has set a registry URL, so a host
-  outside that profile loses nothing by not claiming to be governed.
+| A request from | Answer |
+|---|---|
+| a KAS engine process this gateway spawned, hosting exactly one session | served: the site runs that session's own stdio launch, session token included, one child per MCP session |
+| the same engine once it hosts a second session | 403 on every request, open MCP sessions included |
+| any other local process (another app, a shell or tool the engine spawned, which has its own pid) | 403 |
+| anything relayed by a local proxy or tunnel (its peer is the relay) | 403 |
+| another OS user's process | 403 (its sockets are not visible to the lookup) |
+
+The peer lookup is `/proc` on Linux, `lsof` on macOS and `GetExtendedTcpTable`
+on Windows, restricted to the engine pids the gateway recorded. To keep the
+one-session rule true, a governed host starts every KAS chat and sub-agent in a
+process of its own (no runtime sharing), and the engine gets the loopback names
+in `NO_PROXY`. A host counts as governed once a KAS status frame reports
+`accessMode: "registry"`, or with `agent.mcp_registry_mode` declared.
+
+What this does not cover:
+
+- the kiro-cli relay route: its engine (0.66.62 in kiro-cli 2.34) ignores the
+  session-level marker, so it keeps the limitation tracked as
+  [kirodotdev/Kiro#12231](https://github.com/kirodotdev/Kiro/issues/12231);
+- a second gateway on the same machine: only one can hold the port;
+- a process running as the same OS user that can read the engine's memory or
+  inject into it. That is the same boundary the session token in the engine's
+  environment has today.
+
+Without the catalog entries the engine still drops the servers. When it names
+them in `accessModeFilteredServers`, Kiro Crew acts on that at once instead of
+waiting out the session-start budget: with `agent.mcp_registry_mode` on the
+session starts without them, with it off the start fails straight away with an
+error naming each filtered server.
 
 A muted server is dropped on the same wire for a similar reason: the schema
 accepts `"disabled": true` and then discards it, so Kiro Crew does not declare a

@@ -3882,6 +3882,34 @@ history; that history remains available to a later resume. No first prompt is
 sent on these paths. Harnesses without this opt-in retain their existing
 initialization drain.
 
+### Crew's own servers under an MCP registry (`acp/kas_registry_loopback.py`)
+
+On an engine at or above `POINTER_MIN_ENGINE_VERSION` (0.66.117, the bundle pin; the
+version is read from `KasHarness.bundle_engine_version`, else `relay_engine_version`),
+`KasHarness.session_mcp_servers` marks each of Crew's own stdio elements
+`_meta.kiro.type: "registry"` (`mark_control_plane_pointers`); any other engine gets
+the array unchanged. Read from that engine (`resolveRegistryEntries`,
+`clientPointerOutsideRegistryMode`): without a registry it runs the element's own
+launch, env included; in registry access mode it runs the catalog entry of that name
+and strips the client's `env` and `headers`. The catalog entry is a loopback
+`streamable-http` remote served by `dashboard/registry_loopback_site.py` on
+`127.0.0.1:LOOPBACK_PORT` (5470), outside the dashboard app and its middlewares.
+
+`create_session` and `load_session` record the marked elements per engine pid and
+session token (`register`) before the request goes out, since the engine connects
+while it serves it; handle teardown drops them (`forget`, beside
+`forget_agent_binding`), and a dead pid is pruned on the next lookup. The site
+attests every request by its TCP peer (`acp/loopback_peer.py`: `/proc` on Linux,
+`lsof` on macOS, `GetExtendedTcpTable` on Windows, only over the recorded pids, exact
+pid match), serves only a pid that hosts exactly one recorded session (`resolve`),
+and relays each MCP session to a child running that session's own recorded launch.
+Anything else is 403. `host_is_registry_governed` (a `_kiro/mcp/status` frame with
+`accessMode: "registry"`, noted by the session report, or `agent.mcp_registry_mode`)
+refuses chat runtime sharing (`mcp_registry_governed`) and sub-agent sharing on a KAS
+host, so the one-session rule holds. `apply_spawn_env` adds the loopback names to the
+engine's `NO_PROXY`. The user guide's KAS section names the catalog entries and what
+the peer rule does and does not admit.
+
 ### KAS engine features (`acp/kas_engine_features.py`)
 
 Three `initialize` flags under `agentCapabilities._meta.kiro` are read; `mcpRegistryPointers` and `mcpOAuthClientSecret` each turn on a change to what the KAS projection sends. Only a literal `true` counts, and with the flag absent the request is byte-identical to one built without the module. `runtime_session_setup` hands `kas_engine_features.advertised(self._agent_capabilities)` to every harness's `session_extras` as `engine_features`; only `KasHarness` reads it, down to `kas_agents._project_mcp_servers`.

@@ -1462,6 +1462,11 @@ async def start_dashboard(
         await ssm_gate.start_after_bind(
             app, runner, _cfg.dashboard.shared_crew, _bound_port, _ssm_ref
         )
+    # The loopback site an MCP-registry account's catalog points Crew's servers
+    # at; a held port is logged and only costs governed KAS sessions those servers.
+    from kiro_crew.dashboard import registry_loopback_site
+
+    await registry_loopback_site.start()
 
     # Port bind succeeded — now safe to write the secret file. Offloaded:
     # _write_secret_file does blocking fs I/O (os.open/os.close, plus the

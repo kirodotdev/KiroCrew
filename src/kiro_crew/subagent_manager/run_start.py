@@ -121,6 +121,14 @@ def _should_use_session_sharing_impl(self: RunEventCoordinator, info: SubagentIn
     ):
         info._placement_reason = "a codex parent process a sub-agent has left"
         return False
+    from kiro_crew.acp.kas_registry_loopback import host_is_registry_governed
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+
+    if getattr(host, "acp_backend", None) == ACP_BACKEND_KAS and host_is_registry_governed():
+        # Crew's servers on an MCP-registry account are attested per engine
+        # process (kas_registry_loopback), so a sub-agent needs a process of its own.
+        info._placement_reason = "the account's MCP registry needs one session per KAS process"
+        return False
     return eligible
 
 

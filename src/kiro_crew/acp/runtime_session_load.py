@@ -38,6 +38,7 @@ from kiro_crew.acp import (
     kas_cli_settings,
     kas_client_secret,
     kas_env_launch,
+    kas_registry_loopback,
 )
 from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_modes
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
@@ -557,6 +558,8 @@ async def load_session(
             )
             load_params["mcpServers"] = wire_servers
         withheld_notice = "\n\n".join(n for n in (withheld_notice, *remote_notices) if n)
+        # Before the request, as on session/new (kas_registry_loopback).
+        kas_registry_loopback.register(self.pid, wire_servers, str(session_work_dir))
         from kiro_crew.acp import kas_memory
 
         kas_memory_mode = await kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
