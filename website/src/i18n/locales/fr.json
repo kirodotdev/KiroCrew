@@ -15132,6 +15132,7 @@
         "feed_lost_hint": "Les mises à jour se sont arrêtées. Réessaie pour te remettre à jour.",
         "file_on_crew": "L'agent sur {{name}} a envoyé {{file}}. Le fichier reste sur {{name}}.",
         "approval_hint": "Approuver exécute uniquement cette commande. Refuser l’ignore ; l’agent continue sans elle.",
+        "override_hint": "Une règle de sécurité a bloqué cette commande. Refuse-la ici, ou autorise-la sur le tableau de bord de {{name}}.",
         "retry": "Réessayer",
         "running_on_header": "Sur {{name}}",
         "unreachable": "Impossible de joindre {{name}}. Réessaie quand il est de nouveau en ligne.",

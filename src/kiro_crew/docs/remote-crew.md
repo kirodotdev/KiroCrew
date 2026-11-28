@@ -195,7 +195,9 @@ The window shows the remote's own transcript, running state and pending approval
 Send, stop, approve, continue, regenerate and rewind call the remote's own routes,
 so its prompts, tools and model all run over there, against its agents and
 workspace. Nothing is stored on this machine, and every reply is redacted before
-it renders.
+it renders. When a security rule blocks a command there and the crew offers to
+override it, the window offers only Reject; to run the command anyway, allow it on
+that machine's own dashboard.
 
 Two things follow from the split:
 
