@@ -9236,6 +9236,10 @@
       "collapse_pasted_lines_many": "Свернуть {{count}} вставленных строк",
       "collapse_pasted_lines_other": "Свернуть {{count}} вставленной строки"
     },
+    "pierre": {
+      "code_view_load_failed": "Не удалось загрузить просмотр кода. Проверь подключение к шлюзу и попробуй ещё раз.",
+      "editor_load_failed": "Не удалось загрузить редактор. Проверь подключение к шлюзу и попробуй ещё раз."
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "Подсветка перезапускается. Редактирование остаётся доступным.",
       "highlighting_starting_editing_available": "Подсветка синтаксиса запускается. Редактирование остаётся доступным.",

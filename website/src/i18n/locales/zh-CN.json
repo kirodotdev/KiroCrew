@@ -8582,6 +8582,10 @@
       "expand_pasted_lines_other": "展开粘贴的 {{count}} 行",
       "collapse_pasted_lines_other": "收起粘贴的 {{count}} 行"
     },
+    "pierre": {
+      "code_view_load_failed": "无法加载代码视图。请检查与网关的连接，然后重试。",
+      "editor_load_failed": "无法加载编辑器。请检查与网关的连接，然后重试。"
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "正在重新启动高亮显示。仍可继续编辑。",
       "highlighting_starting_editing_available": "正在启动语法高亮。仍可继续编辑。",

@@ -8582,6 +8582,10 @@
       "expand_pasted_lines_other": "붙여넣은 {{count}}줄 펼치기",
       "collapse_pasted_lines_other": "붙여넣은 {{count}}줄 접기"
     },
+    "pierre": {
+      "code_view_load_failed": "코드 보기를 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요.",
+      "editor_load_failed": "편집기를 불러올 수 없습니다. 게이트웨이 연결을 확인한 후 다시 시도하세요."
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "강조 표시를 다시 시작하는 중입니다. 편집은 계속할 수 있습니다.",
       "highlighting_starting_editing_available": "구문 강조 표시를 시작하는 중입니다. 편집은 계속할 수 있습니다.",
