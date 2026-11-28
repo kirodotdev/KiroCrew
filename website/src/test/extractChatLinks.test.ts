@@ -209,6 +209,9 @@ describe('extractChatLinks bare URL characters', () => {
     ['a plus in a query', 'Search https://example.com/search?q=a+b&page=2 for it', 'https://example.com/search?q=a+b&page=2'],
     ['a tilde', 'Home https://example.com/~bob/page ok', 'https://example.com/~bob/page'],
     ['an at sign', 'Pkg https://example.com/path/@scope/pkg ok', 'https://example.com/path/@scope/pkg'],
+    ['a final plus', 'Read https://en.wikipedia.org/wiki/C++ today', 'https://en.wikipedia.org/wiki/C++'],
+    ['a final tilde', 'Home https://example.com/~ ok', 'https://example.com/~'],
+    ['a final at sign', 'Profile https://example.com/people/@ ok', 'https://example.com/people/@'],
   ])('keeps %s in a bare URL', (_name, text, expected) => {
     expect(urls(text)).toEqual([expected])
   })
