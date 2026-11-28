@@ -97,9 +97,11 @@ _MAX_PATH_SCAN_CHARS = 512
 # parentheses are the one deliberate overlap with the path bodies (a quoted path
 # may hold them); no other break character is a path character, so letters and
 # digits of every script continue a token. NUL is the scrubber's stand-in for
-# masked code, so a code span ends a token too.
+# masked code, so a code span ends a token too. ``+`` is a path character, not a
+# break: a temp dir or a folder such as ``C++`` holds it, and it reads exactly
+# like ``-``.
 _TOKEN_BREAK = (
-    r"\s\x00!\"#$%&'()*+,:;<=>?\[\]^`{|}"
+    r"\s\x00!\"#$%&'()*,:;<=>?\[\]^`{|}"
     r"\u00a1\u00a7\u00ab\u00b6\u00b7\u00bb\u00bf"
     r"\u2010-\u2027\u2030-\u205e\u2190-\u21ff\u27f0-\u27ff\u2900-\u297f"
     r"\u2e00-\u2e2e\u2e30-\u2e7f"
@@ -128,7 +130,7 @@ PATH_MARKS = _path_marks()
 _MARKS = "".join(sorted(PATH_MARKS))
 
 #: Space and tab only -- NEVER `\s`. See note 2 above.
-_PATH_CHARS = rf"[\w{_MARKS}./@~ \t()\-]"
+_PATH_CHARS = rf"[\w{_MARKS}./@~+ \t()\-]"
 
 #: A path begins at the text start or after a token break, never mid-token:
 #: rules out "https://host/...", a "/" already inside a longer path, and the
@@ -141,7 +143,7 @@ _NOT_MID_TOKEN = rf"(?<![\w:/])(?<![^{_TOKEN_BREAK}])"
 #: is a picture followed by prose, while `/tmp/a.png.backup` is another file
 #: (the class opts out of the pattern's IGNORECASE so the case still counts).
 _NOT_LONGER_NAME = (
-    rf"(?![A-Za-z0-9_~]|[/@\-][A-Za-z0-9_]|(?-i:\.[a-z0-9_])"
+    rf"(?![A-Za-z0-9_~]|[/@+\-][A-Za-z0-9_]|(?-i:\.[a-z0-9_])"
     rf"|{_RUN_CHARS}{{0,{_MAX_PATH_SCAN_CHARS}}}?/)"
 )
 _NO_LATER_SUFFIX = rf"(?!{_RUN_CHARS}{{0,{_MAX_PATH_SCAN_CHARS}}}?\.{_SUFFIX_GROUP})"
@@ -180,7 +182,7 @@ _POSIX_PATH_RE = re.compile(
 # such a temp dir stayed prose -- then its temp file was swept at end of turn,
 # leaving a dead reference. The POSIX class has always held ``~``; this keeps the
 # two grammars symmetric on the one character a real Windows temp path needs.
-_WINDOWS_PATH_CHARS = rf"[\w{_MARKS}\\/.@~ \t()\-]"
+_WINDOWS_PATH_CHARS = rf"[\w{_MARKS}\\/.@~+ \t()\-]"
 # A drive colon glued into a token continues it: without this the colon ends
 # the run and a second absolute path glued on by prose hides from both guards,
 # so the first picture is attached alone where the POSIX grammar attaches none.
@@ -192,7 +194,7 @@ _WINDOWS_DRIVE_COLON = rf"(?<=[^{_TOKEN_BREAK}A-Za-z0-9_][A-Za-z]):(?=[\\/])"
 _WINDOWS_RUN_CHARS = rf"(?:{_WINDOWS_DRIVE_COLON}|{_RUN_CHARS})"
 _WINDOWS_PATH_BODY = rf"(?:{_WINDOWS_DRIVE_COLON}|{_WINDOWS_PATH_CHARS})"
 _WINDOWS_NOT_LONGER_NAME = (
-    rf"(?![A-Za-z0-9_~]|[\\/@\-][A-Za-z0-9_]|(?-i:\.[a-z0-9_])"
+    rf"(?![A-Za-z0-9_~]|[\\/@+\-][A-Za-z0-9_]|(?-i:\.[a-z0-9_])"
     rf"|{_WINDOWS_RUN_CHARS}{{0,{_MAX_PATH_SCAN_CHARS}}}?[\\/])"
 )
 _WINDOWS_NO_LATER_SUFFIX = (
