@@ -514,7 +514,13 @@ left as the user set it.
   non-ASCII text (`test/fixtures/member-name-samples.json`).
   `deep-link-handler.js` holds a link until the dashboard document reports
   `navigate-ready`, and `main.js` sends it through the same `navigate` IPC as
-  the native menu's Settings and About.
+  the native menu's Settings and About. In the launch log a refused link
+  writes its reason and a held link writes a line each time it is held; a
+  link the window takes, at once or after a hold, then writes
+  `deep link: applied route kind=<kind>` (the route's first segment such as
+  `chat` or `apps`, or `bare` for a link that only raised the window; never a
+  session id, a query value or a name). A bare link with no window to raise
+  writes nothing.
 - Desktop leaves the child `PATH` unchanged; the gateway-side prerequisite
   service independently probes Kiro CLI's supported user-local, Homebrew,
   macOS app-bundle, and Windows MSI locations
