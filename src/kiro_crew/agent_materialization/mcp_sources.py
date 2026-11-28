@@ -58,6 +58,7 @@ from kiro_crew.mcp_provenance import (
 )
 from kiro_crew.mcp_utils import kiro_oauth_wire_entry, mcp_server_alias, without_mcp_refs
 from kiro_crew.platform import safe_context_call
+from kiro_crew.platform.operator_deny_grants import add_sibling_grants, stand_in_note
 
 
 def _extra_mcp_scope_globals() -> list[Path]:
@@ -1744,6 +1745,7 @@ def sync_shared_server_refs(
     _shared_added: list[str] = []
     _shared_removed: list[str] = []
     _shared_not_auto: list[str] = []
+    _stand_in_refs: list[str] = []
     _shared_mount_only: list[str] = []
     # ``disabled`` is TIGHTEST-WINS across scopes, because the scopes disagree by
     # design: ``POST /api/mcp/toggle enabled:false`` writes ``disabled: true``
@@ -1941,6 +1943,19 @@ def sync_shared_server_refs(
                 _strip_owned_refs("allowedTools", strip_per_tool=True)
                 if ref not in _shared_not_auto:
                     _shared_not_auto.append(ref)
+                # Withheld by the operator's deny alone: its other tools keep the
+                # grant they would have had. A mount-only server never had one.
+                if (
+                    mcp_entry_installs_server(spec)
+                    and name not in mount_only
+                    and alias not in mount_only
+                    and not any(
+                        _grant_ref_is_in_alias_family(ref, b) for b in _disabled_grant_families
+                    )
+                ):
+                    _stand_in_refs.append(ref)
+    # After every scope's strip, so a later placeholder cannot remove them again.
+    _shared_stand_ins = add_sibling_grants(config, _stand_in_refs, auto_approve._may_auto_approve)
     if _shared_added:
         agent_mod.sel().log_api_access(
             caller="system",
@@ -1961,6 +1976,7 @@ def sync_shared_server_refs(
             resources=(
                 f"{', '.join(_shared_not_auto)} mounted without auto-approve "
                 f"(governance ceiling); calls go through the approval gate"
+                + stand_in_note(_shared_stand_ins)
             ),
         )
     if _shared_mount_only:

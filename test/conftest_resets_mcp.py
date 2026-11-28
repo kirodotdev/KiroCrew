@@ -119,3 +119,26 @@ def _fresh_backend_tmp_socket_room_warnings(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(backend_tmp, "_warned_roots", set(), raising=False)
     _floor_monkeypatch.setattr(backend_tmp, "_SUN_PATH_BYTES", sys.maxsize, raising=False)
+
+
+@per_test_guard
+def _reset_operator_deny_unlisted_servers():
+    """Start each test with no server waiting for a tool list to get its grants.
+
+    ``platform.operator_deny_grants`` remembers, process-wide, each server a grant
+    writer found withheld by a deny rule with no cached tool list, so the rebuild
+    runs again once the list arrives. One test's server would otherwise make a later
+    test's session start rebuild a spec it never scheduled.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.platform.operator_deny_grants")
+        if module is not None:
+            with module._UNLISTED_LOCK:
+                module._UNLISTED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
