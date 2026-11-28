@@ -12,7 +12,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from kiro_crew.security import is_sensitive_path
+from kiro_crew.security import is_sensitive_canonical_path
 
 #: Pseudo-filesystems whose contents are process/kernel state, not documents.
 #: ``/proc/<pid>/environ`` is the sharp edge: the gateway's own environment.
@@ -84,11 +84,17 @@ def is_unsafe_prompt_path(path: Path) -> bool:
 
     *path* must already be resolved (``Path.resolve``), so a symlink is judged by
     its target. Blocks the credential and governance locations
-    ``is_sensitive_path`` knows (which also re-resolves), the pseudo-filesystems,
-    the prompt-only credential stores in :data:`_PROMPT_ONLY_HOME_SECRETS`, and
-    the data-home receipt key and session-token mappings.
+    ``is_sensitive_path`` knows, the pseudo-filesystems, the prompt-only
+    credential stores in :data:`_PROMPT_ONLY_HOME_SECRETS`, and the data-home
+    receipt key and session-token mappings.
+
+    The first check asks :func:`security.is_sensitive_canonical_path`, the gate
+    for a path its caller canonicalised: off the event loop, where KAS builds a
+    session's agents, it answers inline, so a resolver pool that misses its
+    budget under load cannot refuse a healthy prompt file. On the loop it asks
+    the bounded gate.
     """
-    if is_sensitive_path(str(path)):
+    if is_sensitive_canonical_path(str(path)):
         return True
     folded = path.as_posix().casefold()
     roots = [Path(r) for r in _PSEUDO_FS_ROOTS]
