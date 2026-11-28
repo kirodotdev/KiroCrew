@@ -209,6 +209,20 @@ _CODEX_HOME_ENV = "CODEX_HOME"
 _DISABLED_STDIO_COMMAND = "true"
 _DISABLED_HTTP_URL = "http://127.0.0.1/"
 
+#: The ``config.toml`` files already logged as skipped: the read runs on every
+#: helper spawn, and one line per file per process is enough to trace it.
+_SKIPPED_CONFIG_LOGGED: set[Path] = set()
+
+
+def _log_skipped_config(config_file: Path, reason: str, exc: Exception) -> None:
+    """Warn once per process that *config_file* was skipped; never its path or content."""
+    if config_file in _SKIPPED_CONFIG_LOGGED:
+        return
+    _SKIPPED_CONFIG_LOGGED.add(config_file)
+    logger.warning(
+        "codex helper: config.toml skipped; reason=%s error=%s", reason, type(exc).__name__
+    )
+
 
 def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, Any]]:
     """Return one ``enabled = false`` entry per ``mcp_servers`` server, or ``{}``.
@@ -218,18 +232,24 @@ def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, 
     from ``config.toml`` by the time codex reads it. A server with neither key
     is left out: codex already rejects it without this override. Parsed with
     stdlib ``tomllib``, in config.toml order. A missing, unreadable or
-    malformed file yields ``{}``, so the caller injects no override. Blocking
-    file I/O: call it through ``asyncio.to_thread``.
+    malformed file yields ``{}``, so the caller injects no override; an
+    unreadable or malformed one is also logged once (:func:`_log_skipped_config`).
+    Blocking file I/O: call it through ``asyncio.to_thread``.
     """
     try:
         if not config_file.is_file():
             return {}
         text = config_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError as exc:
+        _log_skipped_config(config_file, "undecodable", exc)
+        return {}
+    except OSError as exc:
+        _log_skipped_config(config_file, "unreadable", exc)
         return {}
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except tomllib.TOMLDecodeError as exc:
+        _log_skipped_config(config_file, "toml_invalid", exc)
         return {}
     servers = data.get("mcp_servers", {})
     if not isinstance(servers, dict):
