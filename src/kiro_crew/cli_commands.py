@@ -1014,6 +1014,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.cli_commands_memory import (  # noqa: F401
         _EXPORT_EPISODIC_LIMIT,
         _EXPORT_EVENTS_LIMIT,
+        _FORGET_PREVIEW_CHARS,
         _IMPORT_EMBED_NOTE,
         _IMPORT_FACET_KEYS,
         _IMPORTED_COLLECTIONS,
@@ -1024,6 +1025,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SEARCH_MODEL_LOAD_TIMEOUT_SECS,
         _admitted_store_path,
         _finding_store_suffix,
+        _forget_shown_value,
         _interactive_terminal,
         _markdown_memory_store,
         _memory_backup_cmd,
@@ -1032,6 +1034,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _memory_create_store,
         _memory_dream,
         _memory_forget,
+        _memory_forget_file,
         _memory_search_embedding,
         _memory_search_history,
         _memory_shadow,
