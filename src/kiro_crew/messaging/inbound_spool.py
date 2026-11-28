@@ -843,9 +843,12 @@ def _quote(entry: SpooledInbound, transport: Any) -> str:
         unnamed = entry.attachments_dropped - len(entry.attachment_names)
         if names and unnamed > 0:
             names += f" and {unnamed} more"
-        body += _ATTACHMENT_NOTE.format(
+        note = _ATTACHMENT_NOTE.format(
             count=entry.attachments_dropped, names=f": {names}" if names else ""
         )
+        # The note opens with a paragraph break for a text body; with no text it
+        # would quote two empty lines first.
+        body += note if body else note.lstrip("\n")
     quoted = "\n".join(f"> {line}" for line in body.splitlines() or [""])
     capabilities = getattr(transport, "capabilities", None)
     if capabilities is not None:
