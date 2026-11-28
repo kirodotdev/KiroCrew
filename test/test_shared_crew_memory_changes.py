@@ -439,6 +439,21 @@ def test_a_crew_with_only_its_operator_is_personal(monkeypatch):
     assert memory_changes.crew_is_shared(MagicMock(owner_id=""), operator) is True
 
 
+def test_a_team_crew_on_the_relay_is_shared_before_any_teammate_is_seen(monkeypatch):
+    from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+    from kiro_crew.relay_client import provider as relay_provider
+    from kiro_crew.shared_crew import access, people
+    from kiro_crew.shared_crew.identity import local_operator_principal
+
+    monkeypatch.setattr(access, "setup_paths_dict", lambda: {})
+    monkeypatch.setattr(people, "registry", lambda: MagicMock(snapshot=lambda: []))
+    operator = local_operator_principal("owner")
+    for kind, shared in ((CrewKind.PERSONAL, False), (CrewKind.TEAM, True)):
+        ingress = MagicMock(binding=MagicMock(crew_kind=kind))
+        monkeypatch.setattr(relay_provider, "gateway_ingress", lambda ingress=ingress: ingress)
+        assert memory_changes.crew_is_shared(MagicMock(owner_id=""), operator) is shared
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("memory_store", ["", "owner-notes"])
 async def test_replacement_notice_matches_store_read_audience(

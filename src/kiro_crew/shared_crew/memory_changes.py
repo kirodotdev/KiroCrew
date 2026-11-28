@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -158,8 +159,8 @@ def crew_is_shared(state: Any, writer: Principal) -> bool:
     """Whether more than one person uses this Crew, so a change needs a notice.
 
     True when the writer reached the Crew over a network path, a network
-    sharing path is on, or anyone other than the operator has been seen. A
-    personal Crew answers False.
+    sharing path is on, the Crew is a team Crew on the Kiro relay, or anyone
+    other than the operator has been seen. A personal Crew answers False.
     """
     from kiro_crew.shared_crew.contracts import Provenance
 
@@ -171,6 +172,15 @@ def crew_is_shared(state: Any, writer: Principal) -> bool:
         from kiro_crew.shared_crew.people import registry as people_registry
 
         if network_configured(setup_paths_dict()):
+            return True
+        # A team Crew on the Kiro relay is a sharing path too, as the People
+        # page counts it (``crew_mode.resolve_mode``). Read through sys.modules:
+        # a boot with the relay off never loads the relay client.
+        from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+
+        relay = sys.modules.get("kiro_crew.relay_client.provider")
+        binding = getattr(relay.gateway_ingress(), "binding", None) if relay else None
+        if getattr(binding, "crew_kind", None) is CrewKind.TEAM:
             return True
         observed = [obs.principal for obs in people_registry().snapshot()]
         owner_id = str(getattr(state, "owner_id", "") or "")
