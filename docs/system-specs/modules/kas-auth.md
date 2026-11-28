@@ -143,7 +143,19 @@ header. Getting it wrong misroutes governance and can fail-closed. Mapping:
 | Social — GitHub | `Github` | no | |
 | IAM Identity Center | `Enterprise` | **yes** | `profileArn` mandatory (region routing) |
 | External IdP federation | `ExternalIdp` | **yes** | `authMethod: 'external_idp'`, needs `tokenEndpoint` for refresh |
-| Amazon internal | `Internal` | no (but admin-billing) | |
+| Amazon internal | `Internal` | no (but admin-billing) | an IAM Identity Center sign-in whose recorded start URL is exactly `AMZN_START_URL` |
+
+`provider` for Amazon internal: the vault stores `Enterprise` for every IAM Identity
+Center sign-in, and `auth/provider.kas_provider` gives the engine `Internal` when the
+start URL the sign-in recorded equals `AMZN_START_URL` (`auth/login/endpoints.py`), on
+every engine-facing read: `getAccessToken`, `readToken` and `resolveRequestCredential`.
+kiro-cli's `builder_id_callback_token` sends the same value for that start URL. The
+engine then makes no organization read for the sign-in, so neither a failed read nor
+an organization's MCP registry turns Crew's own MCP servers off. Like the Builder ID
+ARN it is applied when the reply is built, so a sign-in made before the change works
+without signing in again. The match is equality with the canonical form the sign-in
+stores (`auth/service._canonical_start_url`), stricter than kiro-cli's prefix match: a
+start URL on any other host, or one stored without a start URL, stays `Enterprise`.
 
 `profileArn`: mandatory for enterprise/IdC (feeds `X-Kiro-Profile-Arn`, and its 4th ARN
 segment is the region source). Social device-flow uses a shared default profile ARN,
