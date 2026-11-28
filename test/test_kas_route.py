@@ -485,12 +485,78 @@ class TestBundleRouteLacksSignIn:
         monkeypatch.setattr(kas_route, "resolve_kas_route", lambda **k: route)
         assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is expected
 
+    @pytest.mark.parametrize("pin", ["", "kas"])
+    def test_a_bot_pin_is_judged_as_its_start_judges_it(self, tmp_path, monkeypatch, pin):
+        """Rule 2 routes a Bot's start by its own pin, so the same pin is asked."""
+        asked: list[str] = []
+        monkeypatch.setattr(lts_sign_in, "resolve", self._signed_out)
+        monkeypatch.setattr(
+            kas_route, "resolve_kas_route", lambda **k: asked.append(k["pin"]) or kas_route.RELAY
+        )
+        assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path, pin=pin) is False
+        assert asked == [pin]
+
     def test_an_unreadable_store_answers_false(self, tmp_path, monkeypatch):
         def _broken(**kwargs):
             raise OSError("store unreadable")
 
         monkeypatch.setattr(lts_sign_in, "resolve", _broken)
         assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is False
+
+    def test_machine_mode_never_asks(self, tmp_path, monkeypatch):
+        """In KAS machine mode the host's token file is the engine's sign-in."""
+        monkeypatch.setattr(
+            "kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: object()
+        )
+        monkeypatch.setattr(lts_sign_in, "resolve", lambda **k: pytest.fail("vault read"))
+        monkeypatch.setattr(
+            kas_route, "resolve_kas_route", lambda **k: pytest.fail("route read in machine mode")
+        )
+        assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is False
+
+
+class TestCrewSignInLapsed:
+    """Whether the stored Kiro Crew sign-in a KAS spawn takes has lapsed."""
+
+    @pytest.mark.parametrize(
+        ("machine", "stored", "workload", "vault", "expected"),
+        [
+            (False, True, False, "lapsed", True),
+            (False, False, False, "lapsed", False),
+            (False, True, False, "usable", False),
+            (True, True, False, "lapsed", False),
+            (False, True, True, "lapsed", False),
+            (False, True, False, "unreadable", True),
+        ],
+        ids=[
+            "lapsed",
+            "nothing-stored",
+            "usable",
+            "machine-mode",
+            "workload-identity",
+            "unreadable",
+        ],
+    )
+    def test_only_a_stored_sign_in_the_spawn_takes_can_lapse(
+        self, monkeypatch, machine, stored, workload, vault, expected
+    ):
+        def _resolve(**kwargs):
+            if vault == "usable":
+                return lts_sign_in.Selection(lts_sign_in.Source.VAULT, "arn")
+            raise lts_sign_in.SignInError(
+                "could not be read" if vault == "unreadable" else "expired",
+                lts_sign_in.CAUSE_SIGN_IN_UNUSABLE,
+                lts_sign_in.Source.VAULT,
+            )
+
+        monkeypatch.setattr(
+            "kiro_crew.agent_sdk.kas_machine.configured_machine_auth",
+            lambda: object() if machine else None,
+        )
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda **k: stored)
+        monkeypatch.setattr("kiro_crew.workload_identity.active", lambda env=None: workload)
+        monkeypatch.setattr(lts_sign_in, "resolve", _resolve)
+        assert kas_route.crew_sign_in_lapsed() is expected
 
 
 class TestRouteText:

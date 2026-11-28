@@ -16021,6 +16021,8 @@
         "crewmate_harness_settings": "Bot도 {{harness}}에서 실행됩니다. Bot 하나에 다른 에이전트를 쓰게 하려면 그 Bot의 설정에서 바꾸세요.",
         "crewmate_harness_legacy": "Bot은 config.json의 agent.member_acp_backend로 정해진 {{harness}}에서 실행됩니다. 그 줄이 이 페이지의 선택보다 우선합니다.",
         "crewmate_harness_fallback": "Bot은 {{settings}}에서 실행될 수 없어서 {{harness}}에서 실행됩니다. Bot 하나에 다른 에이전트를 쓰게 하려면 그 Bot의 설정에서 바꾸세요.",
+        "crewmate_harness_settings_kept": "Bot도 {{harness}}에서 실행되지만 {{bots}}은(는) 예외로, 자체 설정 때문에 {{kas}}에서 실행됩니다. Bot 하나에 다른 에이전트를 쓰게 하려면 그 Bot의 설정에서 바꾸세요.",
+        "crewmate_harness_sign_in": "{{kas}}에서 실행되는 Bot은 Kiro에 로그인할 때까지 시작할 수 없습니다.",
         "card_summary_about": "{{name}} 정보",
         "card_summary_features": "기능 {{total}}개 중 {{available}}개",
         "card_summary_safety_notes_other": "안전 참고 {{count}}개",

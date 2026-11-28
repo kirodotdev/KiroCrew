@@ -16905,6 +16905,8 @@
         "crewmate_harness_settings": "Anche i Bot usano {{harness}}. Per dare a un Bot un altro agente, cambialo nelle impostazioni di quel Bot.",
         "crewmate_harness_legacy": "I Bot usano {{harness}}, impostato da agent.member_acp_backend in config.json. Quella riga prevale sulla scelta fatta in questa pagina.",
         "crewmate_harness_fallback": "I Bot non possono girare su {{settings}}, quindi usano {{harness}}. Per dare a un Bot un altro agente, cambialo nelle impostazioni di quel Bot.",
+        "crewmate_harness_settings_kept": "Anche i Bot usano {{harness}}, tranne {{bots}}: le loro impostazioni li tengono su {{kas}}. Per dare a un Bot un altro agente, cambialo nelle impostazioni di quel Bot.",
+        "crewmate_harness_sign_in": "I Bot che usano {{kas}} non possono avviarsi finché non accedi a Kiro.",
         "card_summary_about": "Informazioni su {{name}}",
         "card_summary_features": "{{available}} funzioni su {{total}}",
         "card_summary_safety_notes_one": "{{count}} nota di sicurezza",

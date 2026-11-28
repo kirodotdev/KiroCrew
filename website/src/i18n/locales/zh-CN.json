@@ -16021,6 +16021,8 @@
         "crewmate_harness_settings": "Bot 也使用 {{harness}}。要让某个 Bot 用别的 agent，请在该 Bot 的设置里修改。",
         "crewmate_harness_legacy": "Bot 使用 {{harness}}，由 config.json 中的 agent.member_acp_backend 决定。这一行优先于本页的选择。",
         "crewmate_harness_fallback": "Bot 无法在 {{settings}} 上运行，所以改用 {{harness}}。要让某个 Bot 用别的 agent，请在该 Bot 的设置里修改。",
+        "crewmate_harness_settings_kept": "Bot 也使用 {{harness}}，但 {{bots}} 除外：它们自己的设置让它们留在 {{kas}}。要让某个 Bot 用别的 agent，请在该 Bot 的设置里修改。",
+        "crewmate_harness_sign_in": "使用 {{kas}} 的 Bot 要等你登录 Kiro 后才能启动。",
         "card_summary_about": "关于 {{name}}",
         "card_summary_features": "{{available}}/{{total}} 项功能",
         "card_summary_safety_notes_other": "{{count}} 条安全提示",

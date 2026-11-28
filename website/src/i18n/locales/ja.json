@@ -16021,6 +16021,8 @@
         "crewmate_harness_settings": "Bot も {{harness}} を使います。1 つの Bot に別のエージェントを使わせるには、その Bot の設定で変更してください。",
         "crewmate_harness_legacy": "Bot は config.json の agent.member_acp_backend で決まる {{harness}} を使います。その行はこのページでの選択より優先されます。",
         "crewmate_harness_fallback": "Bot は {{settings}} では動けないため、{{harness}} を使います。1 つの Bot に別のエージェントを使わせるには、その Bot の設定で変更してください。",
+        "crewmate_harness_settings_kept": "Bot も {{harness}} を使いますが、{{bots}} は例外で、それぞれの設定により {{kas}} を使い続けます。1 つの Bot に別のエージェントを使わせるには、その Bot の設定で変更してください。",
+        "crewmate_harness_sign_in": "{{kas}} を使う Bot は、Kiro にサインインするまで起動できません。",
         "card_summary_about": "{{name}} について",
         "card_summary_features": "{{total}} 機能中 {{available}}",
         "card_summary_safety_notes_other": "安全上の注意 {{count}} 件",

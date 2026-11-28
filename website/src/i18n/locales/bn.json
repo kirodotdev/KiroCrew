@@ -16463,6 +16463,8 @@
         "crewmate_harness_settings": "Bots-ও {{harness}} ব্যবহার করে। একটি Bot-কে অন্য এজেন্ট দিতে, সেই Bot-এর সেটিংসে বদলাও।",
         "crewmate_harness_legacy": "Bots {{harness}} ব্যবহার করে, যা config.json-এ agent.member_acp_backend ঠিক করে। ওই লাইন এই পাতার বাছাইয়ের চেয়ে বেশি গুরুত্ব পায়।",
         "crewmate_harness_fallback": "Bots {{settings}}-এ চলতে পারে না, তাই তারা {{harness}} ব্যবহার করে। একটি Bot-কে অন্য এজেন্ট দিতে, সেই Bot-এর সেটিংসে বদলাও।",
+        "crewmate_harness_settings_kept": "Bots-ও {{harness}} ব্যবহার করে, {{bots}} ছাড়া: তাদের নিজেদের সেটিংস তাদের {{kas}}-এ রাখে। একটি Bot-কে অন্য এজেন্ট দিতে, সেই Bot-এর সেটিংসে বদলাও।",
+        "crewmate_harness_sign_in": "{{kas}} ব্যবহার করা Bots চালু হতে পারবে না, যতক্ষণ না তুমি Kiro-তে সাইন ইন করো।",
         "card_summary_about": "{{name}} সম্পর্কে",
         "card_summary_features": "{{total}}টির মধ্যে {{available}}টি ফিচার",
         "card_summary_safety_notes_one": "{{count}}টি নিরাপত্তা নোট",
