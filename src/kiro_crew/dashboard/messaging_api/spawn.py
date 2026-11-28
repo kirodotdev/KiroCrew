@@ -796,9 +796,16 @@ async def api_spawn(request: web.Request) -> web.Response:
             )
             dispatched = parent_spawn_policy[0]
             if parent_execution is not None and dispatched != parent_execution.template_id:
+                from kiro_crew.mate_worker import MATE_WORKER_AGENT
+
                 # The child inherits the agent this fire runs, as the record path does;
-                # member, store and mode stay the scheduler's.
-                parent_execution = replace(parent_execution, template_id=dispatched)
+                # member, store and mode stay the scheduler's. A Bot's worker is the
+                # template selection its fire wrote, as a worker its thread opens is.
+                parent_execution = (
+                    parent_execution.with_template(dispatched, dispatched)
+                    if dispatched == MATE_WORKER_AGENT
+                    else replace(parent_execution, template_id=dispatched)
+                )
         if parent_execution is None and parent_session and not agent:
             # A parent with no execution record yet (a channel conversation whose
             # first turn is not saved) hands its child its live selection, as
