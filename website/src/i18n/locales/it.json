@@ -8474,7 +8474,9 @@
       "held_elsewhere": "{{label}} è in uso da un'altra sessione.",
       "unavailable": "Questa destinazione non è disponibile.",
       "unknown_error": "errore sconosciuto",
-      "targets_load_failed": "Impossibile caricare i canali a cui questa sessione può connettersi."
+      "targets_load_failed": "Impossibile caricare i canali a cui questa sessione può connettersi.",
+      "discord_add_user_id": "Aggiungi il tuo ID utente Discord",
+      "discord_add_user_id_why": "Fino ad allora, i messaggi che invii su Discord, nei messaggi diretti o nei thread, vengono ignorati."
     },
     "logEntry": {
       "cancelled": "Annullato",

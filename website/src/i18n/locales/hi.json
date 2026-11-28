@@ -8264,7 +8264,9 @@
       "held_elsewhere": "{{label}} किसी अन्य सेशन द्वारा उपयोग में है।",
       "unavailable": "यह गंतव्य उपलब्ध नहीं है।",
       "unknown_error": "अज्ञात त्रुटि",
-      "targets_load_failed": "वे चैनल लोड नहीं किए जा सके जिनसे यह सत्र जुड़ सकता है।"
+      "targets_load_failed": "वे चैनल लोड नहीं किए जा सके जिनसे यह सत्र जुड़ सकता है।",
+      "discord_add_user_id": "अपनी Discord उपयोगकर्ता ID जोड़ो",
+      "discord_add_user_id_why": "तब तक Discord में DM या थ्रेड में भेजे गए तुम्हारे मैसेज अनदेखे किए जाते हैं।"
     },
     "logEntry": {
       "cancelled": "रद्द किया गया",

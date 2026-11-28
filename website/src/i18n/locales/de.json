@@ -8264,7 +8264,9 @@
       "held_elsewhere": "{{label}} wird von einer anderen Sitzung verwendet.",
       "unavailable": "Dieses Ziel ist nicht verfügbar.",
       "unknown_error": "unbekannter Fehler",
-      "targets_load_failed": "Die Kanäle, mit denen sich diese Sitzung verbinden kann, konnten nicht geladen werden."
+      "targets_load_failed": "Die Kanäle, mit denen sich diese Sitzung verbinden kann, konnten nicht geladen werden.",
+      "discord_add_user_id": "Füge deine Discord-Benutzer-ID hinzu",
+      "discord_add_user_id_why": "Bis dahin werden Nachrichten, die du in Discord sendest, ignoriert, ob in Direktnachrichten oder in Threads."
     },
     "logEntry": {
       "cancelled": "Abgebrochen",

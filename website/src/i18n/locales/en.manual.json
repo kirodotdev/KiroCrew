@@ -3208,7 +3208,9 @@
       "held_elsewhere": "{{label}} is in use by another session.",
       "unavailable": "This destination is unavailable.",
       "unknown_error": "unknown error",
-      "targets_load_failed": "Couldn’t load the channels this session can connect to."
+      "targets_load_failed": "Couldn’t load the channels this session can connect to.",
+      "discord_add_user_id": "Add your Discord user ID",
+      "discord_add_user_id_why": "Until then, messages you send in Discord, in DMs or threads, are ignored."
     },
     "linkPreview": {
       "copied": "Copied",

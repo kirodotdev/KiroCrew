@@ -8054,7 +8054,9 @@
       "held_elsewhere": "{{label}}은(는) 다른 세션에서 사용 중입니다.",
       "unavailable": "이 대상은 사용할 수 없습니다.",
       "unknown_error": "알 수 없는 오류",
-      "targets_load_failed": "이 세션이 연결할 수 있는 채널을 불러올 수 없습니다."
+      "targets_load_failed": "이 세션이 연결할 수 있는 채널을 불러올 수 없습니다.",
+      "discord_add_user_id": "Discord 사용자 ID 추가",
+      "discord_add_user_id_why": "추가하기 전까지 Discord의 DM이나 스레드에서 보낸 메시지는 무시됩니다."
     },
     "logEntry": {
       "cancelled": "취소됨",
