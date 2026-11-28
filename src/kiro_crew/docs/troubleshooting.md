@@ -192,7 +192,8 @@ A copied value does not follow later changes on the host:
 - Copy `SSH_AUTH_SOCK` only when the agent socket has a fixed path. Agent sessions
   find a socket at `/tmp/ssh-*/agent.*`, `/run/user/<uid>/ssh-agent.socket` or
   `/run/user/<uid>/keyring/ssh` themselves, so the warning does not name one
-  there. On macOS the warning
+  there. OpenSSH 10.1 and later put `ssh-agent`'s socket under `~/.ssh/agent/`
+  instead of `/tmp/ssh-*/`, where that search does not look. On macOS the warning
   does not name `SSH_AUTH_SOCK`, because sessions find launchd's agent socket
   themselves and its path changes at each boot.
 
@@ -212,11 +213,15 @@ still names it. ssh then finds no agent and reports
 session, `ssh-add -l` cannot connect to the agent.
 
 Point `SSH_AUTH_SOCK` at a socket outside those directories. On Linux that can
-be the one `ssh-agent` creates (`/tmp/ssh-*/agent.*`) or a systemd user agent's
-`/run/user/<uid>/ssh-agent.socket`. A symlink works when it and the socket it
-points to are both outside them. These harnesses, and every agent under
-`strict`, receive `SSH_AUTH_SOCK` only once you allow it in Settings → Security
-→ SSH agent.
+be a systemd user agent's `/run/user/<uid>/ssh-agent.socket`, or one you start
+yourself, such as `ssh-agent -a /run/user/<uid>/my-agent.sock`. The socket
+`ssh-agent` creates by default depends on the OpenSSH version. Before 10.1 it is
+`/tmp/ssh-*/agent.*`, which works. From 10.1 it is under `~/.ssh/agent/`, which
+these harnesses hide, so start the agent on an explicit path as above or with
+`ssh-agent -T`, which puts the socket back in `/tmp`. A symlink works when it and
+the socket it points to are both outside the hidden directories. These
+harnesses, and every agent under `strict`, receive `SSH_AUTH_SOCK` only once you
+allow it in Settings → Security → SSH agent.
 
 ### Agent config missing or stale
 
