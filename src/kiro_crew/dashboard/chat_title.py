@@ -40,6 +40,7 @@ from kiro_crew.label_guard import (
 from kiro_crew.llm_helpers import run_bg_oneliner
 from kiro_crew.members import DM_SLOT_MODE
 from kiro_crew.memory_stores import UnknownMemoryStore
+from kiro_crew.messaging.outbound_files import angle_destination_close
 from kiro_crew.mrkdwn_title import is_slack_slot, is_slack_text_row, slack_title_text
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
@@ -356,7 +357,9 @@ def _strip_markdown_images(content: str, *, drop_trailing_partial: bool = False)
     Dashboard image references use the fixed ``![image](path)`` form on their
     own lines. Requiring that shape preserves escaped and code-quoted Markdown
     written by the user while balanced-parenthesis tracking handles filenames
-    such as ``screenshot(1).jpg`` without regex backtracking.
+    such as ``screenshot(1).jpg`` without regex backtracking. A ``<...>``
+    destination, where the composer puts a path whose parentheses may not
+    balance, is one token: no parenthesis inside it moves the depth.
     """
     prefix = "![image]("
     chunks: list[str] = []
@@ -373,6 +376,10 @@ def _strip_markdown_images(content: str, *, drop_trailing_partial: bool = False)
             continue
 
         index = image_start + len(prefix)
+        if content.startswith("<", index):
+            angle_close = angle_destination_close(content, index)
+            if angle_close != -1:
+                index = angle_close + 1
         depth = 1
         while index < len(content) and depth and content[index] not in "\r\n":
             char = content[index]

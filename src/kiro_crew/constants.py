@@ -1588,9 +1588,13 @@ def md_link_destination(char_class: str) -> str:
     a CommonMark reader (an unbracketed destination admits no space) links only
     ``[AKIA](u)`` and shows ``AKIAREST`` joined. A ``](`` that opens no link, as in
     ``https://x/a](b)``, stays part of the URL. Wherever the unit matches, it closes
-    at the same ``)`` as the walker; otherwise it does not match. Only the destination
-    text can differ: the walker drops the backslash of an escaped non-parenthesis
-    character as it walks, and ``messaging.outbound_files._finish_destination`` then
+    at the same ``)`` as the walker; otherwise it does not match. The one exception is
+    an angle destination whose parentheses do not balance: the walker reads ``<...>``
+    as one token, as CommonMark does, and the unit has no angle form, so it counts
+    those parentheses and closes at another ``)``.
+    Only the destination text can differ: the walker drops the backslash of an
+    escaped non-parenthesis character as it walks, and
+    ``messaging.outbound_files._finish_destination`` then
     rewrites or rejects what it collected. Neither moves the end: the dropped
     backslash escapes no parenthesis, and the rewrite runs after the close is found.
     It is a regex rather than a call to the walker because four channel renderers
