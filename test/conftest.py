@@ -313,7 +313,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_pinned_gateway_spec_path,
     _forget_registry_ssh_sign_in_refusals,
     _forget_sandbox_launch_mark,
-    _forget_sel_route_clients,
     _forget_tracing_switch,
     _forget_usage_account,
     _fresh_aws_bin_dir_trust,
@@ -442,6 +441,9 @@ from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pyte
 from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_chat_search_cache_stores,
     _reset_search_shown_text_memo,
+)
+from conftest_resets_sel_client import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_sel_route_clients,
 )
 from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_session_control_replays,
