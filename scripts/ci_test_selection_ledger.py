@@ -201,7 +201,6 @@ ANNOTATED_FAILURES_MAX = 10
 ANNOTATION_PAGE = 100
 UNREAD_FAILURES = "the failing tests of a failed backend shard could not all be read"
 # `gh api` ends a refused request with its status: `gh: Not Found (HTTP 404)`.
-_REFUSED = re.compile(r"\(HTTP (?:403|404|410)\)")
 Z95 = 1.959964
 NO_VERDICT = "no verdict artifact"
 BAD_VERDICT = "invalid verdict"
@@ -577,8 +576,8 @@ def job_failing(
             ],
             root,
         )
-    except subprocess.CalledProcessError:
-        return None
+    except subprocess.CalledProcessError as error:
+        return causes.unread(error)
     watch = _watch()
     named: dict[str, str] = watch.parse_annotations(rows)
     listed = rows if isinstance(rows, list) else []
@@ -592,17 +591,11 @@ def job_failing(
     except subprocess.CalledProcessError as error:
         # Refused or gone is an answer that will not change; anything else
         # (a rate limit, a server error, a time-out) is a read to make again.
-        return UNREAD_FAILURES if _refused(error) else None
+        return UNREAD_FAILURES if causes.refused(error) else causes.unread(error)
     if log is None:
         # Larger than is ever held: it will not shrink, so this is an answer too.
         return UNREAD_FAILURES
     return {**parse(log), **named}
-
-
-def _refused(error: subprocess.CalledProcessError) -> bool:
-    """Whether `gh` said the resource may not be read or is gone, and not a spent limit."""
-    said = f"{error.stderr or ''} {error.output or ''}"
-    return bool(_REFUSED.search(said)) and "rate limit" not in said.lower()
 
 
 def read_run(
@@ -618,14 +611,14 @@ def read_run(
 
     `listing` gives an attempt's jobs. A string says why the run is not an
     observation; None means `gh` could not read it, so a later pass tries again.
+    Which attempts are read is `causes.attempts_read`'s to say.
     `full=False` drops the full-suite rule alone: what a selected run failed.
     `notes` takes each failing file's messages.
     """
     final: dict[str, Row] = {}
     named: dict[int, set[str]] = {}
     failed: dict[str, set[str]] = {}
-    for attempt in range(1, int(run.get("run_attempt") or 1) + 1):
-        jobs = listing(attempt)
+    for jobs in causes.attempts_read(listing, run):
         if jobs is None:
             return None
         for job in jobs:
@@ -654,7 +647,7 @@ def read_run(
             return "a failed backend shard names no failing test"
     failing: dict[str, bool] = {}
     for name, files in failed.items():
-        green = final[name]["conclusion"] == "success"
+        green = final[name]["conclusion"] == "success" or causes.passed_over(listing)
         for test_file in files:
             failing[test_file] = failing.get(test_file, True) and green
     return failing
@@ -811,8 +804,8 @@ def examine(
         return {"windows": PUSH_BLOCK}, read_run(run, root, parse, listing)
     try:
         text = verdict_text(run, args, root, verdicts)
-    except subprocess.CalledProcessError:
-        return None, None
+    except subprocess.CalledProcessError as error:
+        return None, causes.unread(error)
     if text is None:
         return None, NO_VERDICT
     verdict = parse_verdict(text)
@@ -876,14 +869,6 @@ def recorded_lanes(rows: list[Row]) -> tuple[dict[int, int], dict[int, int]]:
         for lane in lanes:
             lane[row["run"]] = max(lane.get(row["run"], 0), row["attempt"])
     return linux, windows
-
-
-class Seen:
-    """What a pass saw beside its rows: the main-red issues, and why a run was left unread."""
-
-    def __init__(self) -> None:
-        self.issues: object = None
-        self.left: list[str] = []
 
 
 class BudgetSpent(Exception):
@@ -976,7 +961,7 @@ def collect(
     recorded: tuple[dict[int, int], dict[int, int]],
     root: Path,
     budget: Budget,
-    saw: Seen | None = None,
+    saw: causes.Seen | None = None,
 ) -> Iterator[list[Row]]:
     """The rows of each run attempt a lane of the ledger lacks, newest run first.
 
@@ -988,12 +973,14 @@ def collect(
     budget ends in the middle of yields nothing: no part of it is recorded.
     `saw` takes the issues listed and a line for each run left unread.
     """
-    saw = saw or Seen()
+    saw = saw or causes.Seen()
     try:
         yield from _each_run(args, recorded, root, budget, saw)
     except BudgetSpent as spent:
         saw.left.append(str(spent))
         print(f"stopped early: {spent}; a later pass reads the rest", file=sys.stderr)
+    finally:
+        saw.keep()
 
 
 def _each_run(
@@ -1001,7 +988,7 @@ def _each_run(
     recorded: tuple[dict[int, int], dict[int, int]],
     root: Path,
     budget: Budget,
-    saw: Seen,
+    saw: causes.Seen,
 ) -> Iterator[list[Row]]:
     """`collect`, without the end a spent budget puts to it."""
     parse = shadow._nodeid_parser()
@@ -1022,7 +1009,7 @@ def _each_run(
             continue
         need_linux = not push and key["attempt"] > on_linux.get(key["run"], 0)
         need_windows = args.windows and key["attempt"] > on_windows.get(key["run"], 0)
-        if not (need_linux or need_windows):
+        if not (need_linux or need_windows) or saw.skip(key):
             continue
         # Only a run that still needs reading is left unread by the limit or the budget.
         if taken >= args.limit:
@@ -1033,7 +1020,7 @@ def _each_run(
             saw.left.append(ended)
             print(f"stopped early: {ended}; a later pass reads the rest", file=sys.stderr)
             break
-        listing = functools.cache(functools.partial(shadow.run_jobs, key["run"], root=root))
+        listing = causes.Attempts(functools.partial(shadow.attempt_jobs, key["run"], root=root))
         verdict, seen = examine(run, args, root, parse, listing, verdicts)
         if seen == NO_VERDICT and args.verdict_dir:
             continue  # not scored offline: nothing was fetched, so nothing is recorded
@@ -1058,14 +1045,20 @@ def _each_run(
                 fresh += more
         else:
             win_unread = False
-        if seen is None or win_unread:
-            saw.left.append(f"run {key['run']} could not be read")
+        said = saw.could_not(key, listing) if seen is None or win_unread else ""
         if seen is None or (win_unread and not need_linux):
-            print(f"run {key['run']}: gh could not read it; a later pass will", file=sys.stderr)
+            print(
+                f"run {key['run']}: gh could not read it ({said}); a later pass will",
+                file=sys.stderr,
+            )
             continue
         if win_unread:
             # The Linux half is recorded; the unread Windows half stays for a later pass.
-            print(f"run {key['run']}: gh could not read its Windows shards", file=sys.stderr)
+            print(
+                f"run {key['run']}: gh could not read its Windows shards ({said})", file=sys.stderr
+            )
+        elif below := saw.was_read(key, listing):
+            print(below, file=sys.stderr)
         fresh = [r for r in fresh if (need_windows if _on_windows(r) else need_linux)]
         if not need_linux and not any(_on_windows(r) for r in fresh):
             # The Windows half alone was wanted and nothing let it be read.
@@ -1467,7 +1460,7 @@ def _artifact(value: str) -> str:
     return value
 
 
-def _with_spans(path: Path | None, notes: list[Row], saw: Seen, now: datetime) -> list[Row]:
+def _with_spans(path: Path | None, notes: list[Row], saw: causes.Seen, now: datetime) -> list[Row]:
     """`notes` with the spans of the issues this pass listed; unchanged when no notes are kept."""
     if path is None:
         return notes
@@ -1522,7 +1515,8 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     now = now or datetime.now(timezone.utc)
     notes_path = Path(args.notes) if args.notes else None
     notes = causes.read_notes(notes_path) if notes_path else []
-    saw = Seen()
+    unread_path = notes_path.with_name(causes.UNREAD_NAME) if notes_path else None
+    saw = causes.Seen(unread_path if args.limit > 0 else None, now, args.since)
     new: list[Row] = []
     kept = 0
     try:
@@ -1576,6 +1570,7 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
             Path(args.windows_status_out).write_text(json.dumps(status) + "\n", encoding="utf-8")
     elif args.limit > 0:
         _keep_notes(notes_path, notes, now, not saw.left, None)
+    text += "\n\n" + said if (said := causes.unread_summary(unread_path)) else ""
     if args.summary_out:
         Path(args.summary_out).write_text(text + "\n", encoding="utf-8")
     print(text)
