@@ -1670,7 +1670,13 @@ def _stage_temp(
     return tmp
 
 
-def stage_replacement(path: Path | str, content: str | bytes, *, mode: int | None = None) -> str:
+def stage_replacement(
+    path: Path | str,
+    content: str | bytes,
+    *,
+    mode: int | None = None,
+    on_staged: Callable[[int], None] | None = None,
+) -> str:
     """Write *content* to a new, synced temp file beside *path*; return its name.
 
     The staging half of ``atomic_write(path, content, fsync=True)`` on its default
@@ -1681,15 +1687,27 @@ def stage_replacement(path: Path | str, content: str | bytes, *, mode: int | Non
     :func:`publish_replacement` or :func:`discard_replacement`, always one of them.
     On any failure here, the close included, the temp file is removed and the
     error raised. An explicit *mode* wins over the default, as in ``atomic_write``.
+    *on_staged* gets the open descriptor after *content* is written and may
+    append more bytes; the one ``fsync`` runs after it.
     """
     path = Path(path)
     in_data_home = is_owner_only_target(path)
     if mode is None:
         mode = OWNER_ONLY_FILE_MODE if in_data_home else _get_default_mode()
+    then_sync: Callable[[int], None] | None = None
+    if on_staged is not None:
+        extend = on_staged
+
+        def extend_then_sync(fd: int) -> None:
+            extend(fd)
+            os.fsync(fd)
+
+        then_sync = extend_then_sync
     return _stage_temp(
         path,
         content,
-        fsync=True,
+        fsync=on_staged is None,
+        on_staged=then_sync,
         mode=mode,
         newline=None,
         in_data_home=in_data_home,
