@@ -1572,7 +1572,11 @@ and `message_deleted` cannot disagree.
     context block is left out, a footer still carrying a control posts with the control
     only (fallback text `Options`, or `Link to Dashboard`), and an empty footer is not
     posted. The transport renderer, `!compact` and a subagent's Slack reply follow the
-    same rule
+    same rule. For the first answer of a 1:1 DM thread (the channel id starts with `D`
+    and the message answered is the thread's root) the transport renderer calls
+    `build_timing_footer` with `dm_thread_start`, which adds one line: "Reply in this
+    thread to continue. A new message starts a new chat." It sits under the timing
+    line, and with the timing footer off it is the whole footer
 
 ### `StatusReactionController`
 The one reaction a Slack turn wears on the message it answers, defined in `slack/handler_runtime/reactions.py`; the table it reads (`_PHASE_EMOJIS`, from `slack.reactions`) is built at import in `slack/handler.py`. Both Slack turn paths (the native handler and `SlackRenderer`) use it:
@@ -1752,7 +1756,7 @@ Available to all allowed users.
 | Command | Handler | Purpose |
 |---------|---------|---------|
 | `status` | `_dispatch_before_turn` | Runtime stats summary |
-| `sessions` | `maybe_handle_keyword_command` | Same as the `sessions` slash command |
+| `sessions` | `maybe_handle_keyword_command` | In a 1:1 DM, same as the `sessions` slash command; anywhere else one line that points to the DM, and no list |
 | `spawn <task>` / `bg <task>` | `_handle_spawn_command` | Run subagent (blocking / async) |
 | `spawn list` / `spawn status` | `_handle_spawn_command` | List active subagents |
 | `cron list` / `cron remove <id>` / `cron pause <id>` / `cron resume <id>` | `_handle_cron_command` | Manage cron jobs |
@@ -1906,7 +1910,7 @@ write, masked in every sandbox and pre-created. `{}` reads as no records.
 Shared data-collection and Block Kit rendering for recent sessions, used by three surfaces:
 
 - **`/<command> sessions` slash command** — `_handle_sessions` in `events_slash.py`
-- **`sessions` keyword in DMs** — `_handle_sessions_command` in `handler_runtime/dispatch.py`
+- **`sessions` keyword in DMs** — `_handle_sessions_command` in `handler_runtime/dispatch.py`. Outside a 1:1 DM (a channel id that does not start with `D`: a channel, a thread in one, a group DM) it posts "Type `sessions` in a DM with me." and reads no session, because a post there is read by everyone in the room
 - **App Home Tab** — 🧵 Sessions section in `_publish_home_tab` (split into "Main chat" and "Task runner" sub-lists)
 
 The channel-neutral collection lives in `messaging/sessions_view.py`; `kiro_crew/slack/sessions_view.py` wraps it and renders the Block Kit, so both `events.py` and `handler.py` can import it at module top-level without forming a circular import. `sessions_view.py` depends only on `kiro_crew.messaging.sessions_view`, `kiro_crew.config.paths`, `kiro_crew.slack.blocks` and `kiro_crew.security` — it knows nothing about `events` or `handler`, which is what keeps the import graph acyclic.
