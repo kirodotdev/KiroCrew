@@ -155,22 +155,22 @@ def host_spellings(copy_root: Path) -> dict[str, str]:
     path = copy_root / PLACEHOLDERS_MODULE
     if not path.is_file():
         return {}
-    targets: list[ast.expr]
     for node in ast.parse(path.read_text(encoding="utf-8")).body:
-        if isinstance(node, ast.AnnAssign):
-            targets = [node.target]
-        elif isinstance(node, ast.Assign):
-            targets = node.targets
-        else:
+        # Only a plain or annotated assignment with a value can bind the table.
+        if not isinstance(node, (ast.Assign, ast.AnnAssign)) or node.value is None:
             continue
-        if node.value is not None and any(
+        targets: list[ast.expr] = (
+            list(node.targets) if isinstance(node, ast.Assign) else [node.target]
+        )
+        if not any(
             isinstance(target, ast.Name) and target.id == HOST_SPELLINGS for target in targets
         ):
-            table = ast.literal_eval(node.value)
-            error = placeholder_spellings_error(table)
-            if error:
-                raise ValueError(f"{path}: {HOST_SPELLINGS}: {error}")
-            return dict(table)
+            continue
+        table = ast.literal_eval(node.value)
+        error = placeholder_spellings_error(table)
+        if error:
+            raise ValueError(f"{path}: {HOST_SPELLINGS}: {error}")
+        return dict(table)
     raise ValueError(f"{path} has no literal {HOST_SPELLINGS} table")
 
 
