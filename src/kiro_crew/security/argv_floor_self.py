@@ -11,8 +11,9 @@ as its own subcommand, so the name appearing in a path or a message is not a ver
 new floor for one of the product's own subcommands goes here.
 
 The frame walk (``_self_token_frames``, ``_shell_payload_sources``) and the static
-reader of a flat command substitution (``_static_substitution_output``) are reused by
-the ssh self-target floor above this module.
+readers of a flat command substitution (``_static_substitution_output``,
+``_echo_output_words``, ``_echo_placements``) are reused by the ssh self-target floor
+above this module.
 ``kiro_crew.security.argv_floor`` serves every name defined here, and a patch through it
 reaches this module (:mod:`kiro_crew._facade_mirror`). This module reads the shell reader,
 the inline-payload checks, the Windows by-name kill reader (``self_kill_windows``) and the
@@ -23,6 +24,7 @@ from __future__ import annotations
 
 import ast
 import re
+import shlex
 from typing import NamedTuple
 
 # The reader names a test instruments on the facade are reached as attributes of
@@ -590,6 +592,141 @@ def _static_substitution_output(body: str) -> str:
                 continue
             return operand
     return "\x00"
+
+
+# A leading environment-assignment word (``FOO=bar cmd``) keeps the NEXT
+# token in program position.  The walk reads lowercased text.
+_ENV_ASSIGN_PREFIX_RE = re.compile(r"[a-z_][a-z0-9_]*=")
+
+# A call still INVOKES the function behind the invocation keywords that run their
+# operand as a command (``time f``, ``! f``, ``if f; then``).  ``command``/``exec``/
+# ``nohup`` are NOT here: ``command`` bypasses function lookup and the other
+# two exec real binaries, so none of them reaches the function body.
+_CALL_WRAPPER_WORDS: frozenset[str] = frozenset(
+    {"time", "!", "if", "elif", "while", "until", "then", "else", "do", "{", "("}
+)
+
+#: Words that open or close a compound command; one inside an arm body makes the
+#: ``case`` statement not plain.
+_CASE_BODY_KEYWORDS = frozenset(
+    {"case", "esac", "if", "then", "elif", "else", "fi", "for", "while", "until", "select"}
+    | {"do", "done", "function", "{", "}", "!", "[[", "]]", "in"}
+)
+
+
+def _echo_output_words(body: str) -> "str | None":
+    """Every word a flat ``echo`` *body* prints, or None when this reader cannot tell.
+
+    The body is read as the shell hands echo its argv (quotes removed, escapes
+    undone). A backslash left after that is one echo itself receives and may expand,
+    so such a body is not read, nor one with an unpaired quote, an operator or a ``#``.
+    """
+    if any(char in body for char in ";|&<>#\n"):
+        return None
+    try:
+        words = shlex.split(body, posix=True)
+    except ValueError:
+        return None
+    if not words or _shell_normalizer._program_basename(words[0]) != "echo":
+        return None
+    if any("\\" in word for word in words):
+        return None
+    del words[0]
+    while (
+        words and len(words[0]) > 1 and words[0][0] == "-" and not words[0][1:].lower().strip("ne")
+    ):
+        del words[0]
+    return " ".join(words) or None
+
+
+def _echo_placements(text: str) -> "dict[int, str]":
+    """Each substitution opener the shell reader places in *text*, and how the extra echo
+    reading splices it: "split" in an argv word bash splits, "inside" in double quotes, "one" in an
+    assignment, ``[[ ... ]]``, a ``case`` word or a redirection, "written" when single-quoted,
+    where only a frame that runs it (``bash -c``, ``eval``) places it. An escaped opener, a
+    command word glued to ``=`` that is not an assignment (an array element ``a[0]=`` keeps
+    the next word in command position), and an argument glued to ``=`` after a declaration
+    builtin, a reserved word or a ``-``/``\\``/``!`` command word get no entry (main's answer)."""
+    from .shell_commands import SUBST, read_commands
+
+    try:
+        commands = read_commands(text, heredocs=True, nested=False)
+    except Exception:
+        return {}
+    places: "dict[int, str]" = {}
+    state: list = [None, 0, False]  # command word, words after it, inside an open ``[[``
+    # A live ``$(``/``<(``/``>(`` or backtick saves the command it cuts and its word's kind;
+    # so do a plain ``(`` and an open ``case``, whose patterns' ``)`` close nothing.
+    stack: "list[tuple[str, list, str]]" = []
+    glued = ""  # the kind of the word a closed substitution leaves open
+
+    def kind(raw: str) -> str:
+        assigning = _ENV_ASSIGN_PREFIX_RE.match(raw.replace("+=", "=", 1)) is not None
+        if state[2] or state[0] is None and (raw in _CALL_WRAPPER_WORDS or raw == "[["):
+            state[2] = raw == "[[" or state[2] and raw != "]]"
+            return "one"
+        if state[0] is None:
+            # An array element ``NAME[...]=`` / ``+=`` assigns, so the next word keeps command
+            # position; a subscript bash would skip past differently is not read as one.
+            name, _, rest = raw.partition("[")
+            inside, _, after = rest.partition("]")
+            element = (
+                _ENV_ASSIGN_PREFIX_RE.fullmatch(name + "=") is not None
+                and after.startswith(("=", "+="))
+                and not set(inside) & set("[\\'\"`{")
+            )
+            state[0] = None if assigning or element else raw
+            if raw == "case":
+                stack.append(("case", state, ""))
+            elif raw == "esac" and stack[-1:] and stack[-1][0] == "case":
+                stack.pop()
+            return "one" if assigning else "main" if "=" in raw else "split"
+        state[1] += 1
+        declaring = state[0] in ("declare", "typeset", "local", "export", "readonly")
+        held = state[0] == "case" and state[1] == 1 or declaring and assigning
+        unread = "=" in raw and (
+            declaring or state[0] in _CASE_BODY_KEYWORDS or state[0][:1] in ("-", "\\", "!")
+        )
+        return "one" if held else "main" if unread else "split"
+
+    for index, command in enumerate(commands):
+        steps, argv, sep = command.steps, command.argv, command.separator
+        for step in steps:
+            if step.text == SUBST:  # double-quoted; a body holding more is read on its own
+                places[step.start] = "inside"
+                inner = text[step.start + 1 : step.end - 1]  # ``(body``, or a backtick body
+                for at, how in (_echo_placements(inner) if set("$`") & set(inner) else {}).items():
+                    places[at + step.start + 1] = how
+            elif step.state == 1 and step.char in "$`":
+                places[step.end - 1] = "written"
+        cont, glued, last = glued, "", ""
+        for word in argv:
+            last = cont if cont and word.start == steps[0].start else kind(word.raw.lower())
+        end = steps[-1].end if steps else -1
+        last = last if argv and argv[-1].end == end else ""
+        top = stack[-1][0] if stack else ""
+        if sep in ("`", ")") and top == ("`" if sep == "`" else "$"):
+            _, state, glued = stack.pop()
+        elif sep == "(" and steps and steps[-1].active and steps[-1].char in "$<>":
+            places[steps[-1].start] = last = last or "one"
+            stack.append(("$", state, last))
+            state = [None, 0, False]
+        elif sep == "`":
+            words = command.words
+            if not steps or not last:
+                redirect = words and (words[-1].end == end or words[-1].wants_target)
+                last = "one" if redirect else (not steps and cont) or kind("`")
+            following = commands[index + 1].steps if index + 1 < len(commands) else ()
+            places[end if steps else following[0].start - 1 if following else -1] = last
+            stack.append(("`", state, last))
+            state = [None, 0, False]
+        else:
+            if sep == ")" and top == "(":
+                stack.pop()
+            elif sep == "(":
+                stack.append(("(", state, ""))
+            state = [None, 0, state[2] and sep in ("&&", "||", "(", ")")]
+    return {at: how for at, how in places.items() if how != "main"}
 
 
 # An assignment word (``k=kill``): bash only honours these BEFORE the first
