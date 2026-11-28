@@ -61,8 +61,9 @@ Codex is confined by Crew's sandbox and by nothing else
 ------------------------------------------------------
 ``ACP_BACKENDS_INTERNAL_SANDBOX`` does not name codex, so :attr:`internal_sandbox`
 is False and Crew's own seatbelt/bubblewrap wrapper is the only OS confinement a
-codex session gets. The Codex sandbox modes the adapter can apply are in-process
-policy, not an OS sandbox Crew's could nest inside.
+codex session gets. Codex's own sandbox modes build an OS sandbox (bubblewrap on
+Linux, Seatbelt on macOS) that cannot start inside Crew's; ``external-sandbox`` is
+the mode that leaves confinement to Crew.
 
 Crew's tool gate ENFORCES codex, so the spawn carries a credential mask on its
 ``SpawnPlan``. For an enforced host that mask is the only thing between a
