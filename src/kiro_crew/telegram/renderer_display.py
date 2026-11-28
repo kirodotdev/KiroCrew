@@ -19,6 +19,7 @@ from kiro_crew.messaging.display_safety import (
     redact_for_display,
 )
 from kiro_crew.messaging.renderer import _default_redactor, split_options_trailer
+from kiro_crew.messaging.split import rewrite_outside_fences
 from kiro_crew.messaging.steer_ack import strip_steering_acks
 
 
@@ -145,7 +146,9 @@ def _strip_steering(text: str) -> str:
     bound = cleaned.rfind("]") + 1
     tail = re.sub(r"\[STEERING\b[^\]]*$", "", cleaned[bound:])  # unclosed, still streaming
     cleaned = cleaned[:bound] + tail
-    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned)  # collapse gaps left behind
+    # Collapse the gaps left behind, outside code: a blank line inside a code block
+    # separates code, so only the prose is capped.
+    cleaned = rewrite_outside_fences(cleaned, lambda prose: re.sub(r"\n{3,}", "\n\n", prose))
     return cleaned.strip()
 
 
