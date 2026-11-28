@@ -252,6 +252,14 @@ def harness_id_tool_name(tool_id: str) -> str:
     return parts[1] if parts else ""
 
 
+def cached_mcp_tool_names(server: str) -> list[str] | None:
+    """The tool names the MCP probe cache lists for *server*, or ``None`` when it
+    holds no list. Imported lazily, as above."""
+    from kiro_crew.acp.kas_hook_mcp import cached_mcp_tool_names as cached
+
+    return cached(server)
+
+
 def watch_agent_turns(provider: object, callback: Callable[[], None] | None) -> bool:
     """Call *callback* when *provider*'s agent starts a turn between prompts; ``None`` stops it.
 
@@ -290,6 +298,7 @@ __all__ = [
     "take_floor_refusal",
     "batch_guard_refusal_outcome",
     "mcp_call_arguments",
+    "cached_mcp_tool_names",
     "harness_id_tool_name",
     "watch_agent_turns",
     "tool_row_text",
