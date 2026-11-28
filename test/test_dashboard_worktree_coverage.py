@@ -642,6 +642,35 @@ class TestCleanupPartial:
         )
         assert not dest.exists()
 
+    def test_a_surviving_destination_is_logged_with_its_branch_and_no_path(
+        self, tmp_path, monkeypatch, caplog
+    ):
+        removed = self._dest(tmp_path, "proj-wt-gone")
+        stuck = self._dest(tmp_path)
+        fake = FakeGit({("worktree", "remove"): (1, "", "fatal: not a working tree")})
+        monkeypatch.setattr(wt, "_run_git", fake)
+        monkeypatch.setattr(wt, "_worktree_branches", lambda root: {})
+        real_unlink = os.unlink
+
+        def _refuse(path, *args, **kwargs):
+            if os.fspath(path).endswith("marker.txt"):
+                raise PermissionError(13, "denied", os.fspath(path))
+            return real_unlink(path, *args, **kwargs)
+
+        root = str(tmp_path / "proj")
+        with caplog.at_level("WARNING"):
+            wt._cleanup_partial(root, str(removed), "feat/x", claimed=False, created=True)
+            assert not removed.exists()
+            monkeypatch.setattr(os, "unlink", _refuse)
+            wt._cleanup_partial(root, str(stuck), "feat/x", claimed=False, created=True)
+        monkeypatch.setattr(os, "unlink", real_unlink)
+
+        assert (stuck / "marker.txt").is_file()
+        # The refused file, then the destination itself left non-empty.
+        assert [r.getMessage() for r in caplog.records] == [
+            "worktree cleanup could not remove 2 entries of the new worktree for branch feat/x"
+        ]
+
     def test_successful_remove_skips_the_rmtree(self, tmp_path, monkeypatch):
         dest = self._dest(tmp_path)
 

@@ -905,11 +905,14 @@ def _discard_path(path: Path) -> None:
     module publishes ``static/dist`` itself via
     :func:`platform_compat.symlink_or_junction`, which falls back to a directory
     JUNCTION on Windows, and ``is_symlink`` reports False for one. A live
-    junction would then reach the ``rmtree`` branch, whose refusal
-    ``ignore_errors=True`` swallows — leaving the entry behind for good; a
-    DANGLING junction answers False to all three and was never removed at all.
-    ``unlink_link_or_junction`` detaches either shape without touching what it
-    points at.
+    junction would then reach the ``rmtree`` branch, which refuses it —
+    leaving the entry behind for good; a DANGLING junction answers False to
+    all three and was never removed at all. ``unlink_link_or_junction``
+    detaches either shape without touching what it points at.
+
+    A real tree goes through ``rmtree_force``: a copy it cannot fully remove
+    is logged once with the count of entries left (no path), and the caller
+    carries on.
     """
     try:
         if platform_compat.is_link_or_junction(path):
@@ -917,7 +920,9 @@ def _discard_path(path: Path) -> None:
         elif path.is_file():
             path.unlink(missing_ok=True)
         elif path.is_dir():
-            shutil.rmtree(path, ignore_errors=True)
+            left: list[str] = []
+            if not platform_compat.rmtree_force(path, failures=left):
+                logger.warning("Cannot remove %d entries of a staged dashboard copy", len(left))
     except OSError:
         pass
 
