@@ -98,6 +98,7 @@ Object.defineProperty(window, 'matchMedia', {
 import ChatPage from '../pages/ChatPage'
 import { setCrewModeCatalog } from '../lib/crewMode'
 import { openCrewSession } from '../pages/chat/command-center/CrewWorkerList'
+import { __resetPanelTabs, panelStripOf } from '../hooks/usePanelTabs'
 // The surface registry is populated by module side effect, and only `App.tsx`
 // imports it in production -- so a harness that mounts ChatPage directly starts
 // with an EMPTY registry and every surface lookup misses. Import it here for the
@@ -177,7 +178,7 @@ describe('Conductor mode on ChatPage', () => {
   // app: a gateway that runs Crew Mode on the shipped conductor. A test that
   // names another conductor set re-seeds it.
   beforeEach(() => setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']))
-  afterEach(() => { crewWorkers.mockReset(); crewWorkers.mockImplementation(() => Promise.reject(new Error('no worker list'))); agentsState.defaultAgent = 'default'; agentsState.choices = undefined; detail.running = false; detail.hold = false; localStorage.clear(); setCrewModeCatalog(undefined, undefined) })
+  afterEach(() => { crewWorkers.mockReset(); crewWorkers.mockImplementation(() => Promise.reject(new Error('no worker list'))); agentsState.defaultAgent = 'default'; agentsState.choices = undefined; detail.running = false; detail.hold = false; localStorage.clear(); __resetPanelTabs(); setCrewModeCatalog(undefined, undefined) })
 
   it('sits right of the memory chip on the welcome state', async () => {
     await renderWith({ messages: [] })
@@ -619,12 +620,14 @@ describe('Conductor mode on ChatPage', () => {
     expect(screen.queryByTestId('crew-mode-chip')).toBeNull()
   })
 
-  it('opens the side panel task board when turned on in a root chat', async () => {
+  it('opens the side panel on the Board, and no Dashboard tab, when turned on in a root chat', async () => {
     const store = await renderWith({ messages: [] })
     expect(store.getState().chat.activityOpen).toBe(false)
     fireEvent.click(screen.getByTestId('crew-mode-chip'))
     await waitFor(() => expect(store.getState().chat.activityOpen).toBe(true))
-    expect(await screen.findByTestId('command-center-panel', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(await screen.findByTestId('conductor-mode-crew-panel', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(panelStripOf('slot-a').ids).not.toContain('command-center')
+    expect(screen.queryByTestId('command-center-panel')).toBeNull()
   })
 
   it('turns on in a dispatched chat without opening a board it does not have', async () => {
