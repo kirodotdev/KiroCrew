@@ -511,8 +511,8 @@ _RUNTIME_STATE = frozenset(
 #: Windows only.
 _PER_PLATFORM: dict[str, dict[str, str]] = {
     "_SAFE_PATH_RE": {
-        "posix": "value Pattern 0d1f4584e517d253",
-        "windows": "value Pattern 87efde2f8558ca88",
+        "posix": "value Pattern 0ca88108157c29be",
+        "windows": "value Pattern fccaccc9fefdabc4",
     },
 }
 

@@ -38,12 +38,12 @@ from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
 # nothing); the is_sensitive_path + absolute-path + resolve() checks below still apply. A Windows
 # profile folder is often named after its owner (`C:\Users\José`); autoimport scans under it, so
 # the Windows class also admits Unicode letters and digits: `\w` in a str pattern,
-# which still refuses the space, every shell metacharacter and their fullwidth
-# forms. POSIX keeps the original, tighter allowlist (ASCII, no backslash/colon).
+# which still refuses the space, every shell metacharacter and their fullwidth forms. POSIX is
+# ASCII with no `\` or `:`. Both admit `+` (`C++`): each shell that runs a hook reads it literally.
 if platform_compat.IS_WINDOWS:
-    _SAFE_PATH_RE = re.compile(r"^[\w/.\-\\:]+$")
+    _SAFE_PATH_RE = re.compile(r"^[\w/.+\-\\:]+$")
 else:
-    _SAFE_PATH_RE = re.compile(r"^[a-zA-Z0-9/_.\-]+$")
+    _SAFE_PATH_RE = re.compile(r"^[a-zA-Z0-9/_.+\-]+$")
 _SAFE_MATCHER_RE = re.compile(r"^[a-zA-Z0-9_.*\-]+$")
 _MAX_MATCHER_LEN = 200
 # kiro-cli's own matcher for MCP tools: ``@server`` (every tool of one server) or
