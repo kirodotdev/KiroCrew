@@ -19465,7 +19465,9 @@
         "what_you_d_get_in_version_plain": "{{version}}에 포함된 내용",
         "what_you_d_get_none": "내 빌드와 이 업데이트 사이에 변경 로그 항목이 없습니다.",
         "version_label": "버전",
-        "named_update_available": "{{name}} {{version}}을(를) 사용할 수 있습니다."
+        "named_update_available": "{{name}} {{version}}을(를) 사용할 수 있습니다.",
+        "update_installed_restart": "v{{version}}이(가) 설치되었습니다. 다시 시작하면 v{{current}}에서 전환됩니다. 진행 중인 응답은 중단됩니다.",
+        "update_armed_restart": "v{{version}}이(가) 다음에 다시 시작할 때 설치됩니다. 진행 중인 응답은 중단됩니다."
       },
       "botChannelPanel": {
         "allowed_user_ids": "허용된 사용자 ID",
@@ -24515,6 +24517,7 @@
     "approvals_hint": "새 능력은 처음 실행할 때 확인을 요청합니다. 자동 실행은 승인에서 허용하세요.",
     "approvals_hint_granted": "자동 승인에 있는 도구는 확인 없이 실행됩니다. 나머지는 처음 실행할 때 확인을 요청합니다.",
     "change_skipped": "이미 있음",
+    "change_merged_from": "{{spellings}} 양쪽으로 설정됨. 더 엄격한 설정을 남기고 합쳤습니다.",
     "preview_adds": "{{template}}에서 {{count}}개 추가",
     "preview_nothing_new": "{{template}}에서 새로 추가할 항목이 없습니다 — 이미 모두 있습니다.",
     "retry": "다시 시도",

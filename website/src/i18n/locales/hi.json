@@ -20007,7 +20007,9 @@
         "what_you_d_get_in_version_plain": "{{version}} में क्या है",
         "what_you_d_get_none": "तुम्हारे बिल्ड और इस अपडेट के बीच कोई चेंजलॉग प्रविष्टि नहीं है।",
         "version_label": "वर्ज़न",
-        "named_update_available": "{{name}} {{version}} उपलब्ध है।"
+        "named_update_available": "{{name}} {{version}} उपलब्ध है।",
+        "update_installed_restart": "v{{version}} इंस्टॉल हो गया है। v{{current}} से बदलने के लिए रीस्टार्ट करो। चल रहे जवाब रुक जाएंगे।",
+        "update_armed_restart": "v{{version}} अगली बार रीस्टार्ट करने पर इंस्टॉल होगा। चल रहे जवाब रुक जाएंगे।"
       },
       "botChannelPanel": {
         "allowed_user_ids": "अनुमत उपयोगकर्ता ID",
@@ -25121,6 +25123,7 @@
     "approvals_hint": "नई क्षमताएँ पहली बार चलने से पहले पूछती हैं। स्वीकृतियाँ में स्वतः चलाने की अनुमति दो।",
     "approvals_hint_granted": "स्वतः-स्वीकृतियाँ के अंतर्गत टूल बिना पूछे चलेंगे। बाकी सब पहली बार पूछेगा।",
     "change_skipped": "पहले से है",
+    "change_merged_from": "{{spellings}} दोनों के रूप में सेट; मिला दिया गया, ज़्यादा सख़्त सेटिंग्स रखी गईं।",
     "preview_adds": "{{template}} से {{count}} जोड़ता है",
     "preview_nothing_new": "{{template}} कुछ नया नहीं जोड़ता — ये पहले से मौजूद हैं।",
     "retry": "फिर कोशिश करो",

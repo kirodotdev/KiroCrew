@@ -20549,7 +20549,9 @@
         "what_you_d_get_in_version_plain": "O que vem na {{version}}",
         "what_you_d_get_none": "Não há entradas no registro de mudanças entre a sua compilação e esta atualização.",
         "version_label": "Versão",
-        "named_update_available": "{{name}} {{version}} está disponível."
+        "named_update_available": "{{name}} {{version}} está disponível.",
+        "update_installed_restart": "A v{{version}} está instalada. Reinicie para trocar da v{{current}}. As respostas em andamento param.",
+        "update_armed_restart": "A v{{version}} é instalada na próxima vez que você reiniciar. As respostas em andamento param."
       },
       "botChannelPanel": {
         "allowed_user_ids": "IDs de usuário permitidos",
@@ -25727,6 +25729,7 @@
     "approvals_hint": "Novas habilidades pedem permissão antes da primeira execução. Conceda a execução automática em Aprovações.",
     "approvals_hint_granted": "As ferramentas em Aprovações automáticas serão executadas sem perguntar. Todo o resto pergunta na primeira vez.",
     "change_skipped": "Já tem",
+    "change_merged_from": "Definido como {{spellings}} ao mesmo tempo; combinado, mantendo os ajustes mais rígidos.",
     "preview_adds": "Adiciona {{count}} de {{template}}",
     "preview_nothing_new": "{{template}} não adiciona nada novo — ele já tem tudo isso.",
     "retry": "Tentar novamente",

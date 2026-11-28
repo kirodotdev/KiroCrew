@@ -20007,7 +20007,9 @@
         "what_you_d_get_in_version_plain": "Was {{version}} enthält",
         "what_you_d_get_none": "Zwischen deinem Build und diesem Update gibt es keine Changelog-Einträge.",
         "version_label": "Version",
-        "named_update_available": "{{name}} {{version}} ist verfügbar."
+        "named_update_available": "{{name}} {{version}} ist verfügbar.",
+        "update_installed_restart": "v{{version}} ist installiert. Starte neu, um von v{{current}} zu wechseln. Laufende Antworten brechen ab.",
+        "update_armed_restart": "v{{version}} wird beim nächsten Neustart installiert. Laufende Antworten brechen ab."
       },
       "botChannelPanel": {
         "allowed_user_ids": "Erlaubte Benutzer-IDs",
@@ -25121,6 +25123,7 @@
     "approvals_hint": "Neue Fähigkeiten fragen vor der ersten Ausführung nach. Erlaube die automatische Ausführung unter „Freigaben“.",
     "approvals_hint_granted": "Die Tools unter „Automatische Freigaben“ laufen ohne Nachfrage. Alles andere fragt beim ersten Mal nach.",
     "change_skipped": "Bereits vorhanden",
+    "change_merged_from": "Sowohl als {{spellings}} gesetzt; zusammengeführt, die strengeren Einstellungen bleiben.",
     "preview_adds": "Fügt {{count}} aus {{template}} hinzu",
     "preview_nothing_new": "{{template}} fügt nichts Neues hinzu — das ist alles schon vorhanden.",
     "retry": "Erneut versuchen",
