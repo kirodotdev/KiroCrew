@@ -892,6 +892,7 @@ class AcpClient:
     _antigravity_session_mcp_servers = _client_mcp_array._antigravity_session_mcp_servers
     _pi_session_mcp_servers = _client_mcp_array._pi_session_mcp_servers
     _republish_pi_mcp_handoff = _client_mcp_array._republish_pi_mcp_handoff
+    _claim_stubs_before_session = _client_mcp_array._claim_stubs_before_session
     _discard_pi_mcp_handoff = _client_mcp_array._discard_pi_mcp_handoff
     _discard_copilot_mcp_config = _client_mcp_array._discard_copilot_mcp_config
     _invalidate_session_mcp_projection = _client_mcp_array._invalidate_session_mcp_projection

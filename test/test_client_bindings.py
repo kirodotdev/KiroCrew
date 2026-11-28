@@ -86,6 +86,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_cancel_idle_reader": ("function", False, "b60c5fea256e", "client_transport"),
     "_capture_available_models": ("function", False, "8e047a255b27", "client_model_selection"),
     "_claim_stdout": ("function", True, "b60c5fea256e", "client_transport"),
+    "_claim_stubs_before_session": ("function", True, "b60c5fea256e", "client_mcp_array"),
     "_claiming_stdout": ("function", False, "202eff0259ef", "client_transport"),
     "_claims_native_compaction": ("function", False, "c19e582b2edc", "client_class"),
     "_classify_failed_start": ("function", True, "05bb8f207290", "client_lifecycle"),
