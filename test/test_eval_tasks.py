@@ -657,6 +657,24 @@ def test_check_from_the_command_line(monkeypatch, capsys):
     assert "2/2 cases bite and are solvable" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("suite", ["tasks", str(SUITE)])
+def test_check_on_windows_is_refused_before_any_case_builds(suite, monkeypatch, capsys):
+    monkeypatch.chdir(SUITE.parents[1])
+    # Windows for the suite module only, so pathlib keeps building this host's paths.
+    monkeypatch.setattr(tasks, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    started = []
+
+    def no_sh(argv, *args, **kwargs):  # Windows has no ``sh`` on its default PATH
+        started.append(argv)
+        raise FileNotFoundError(2, "The system cannot find the file specified")
+
+    monkeypatch.setattr(tasks.subprocess, "run", no_sh)
+    assert cli_commands_eval._run_eval_tasks(_parse(["run", "--suite", suite, "--check"])) == 3
+    assert started == []
+    err = capsys.readouterr().err
+    assert "Refused: kirocrew eval run --suite tasks runs on Linux and macOS only" in err
+
+
 def test_running_arms_needs_an_eval_home(capsys):
     args = _parse(["run", "--suite", str(SUITE), "--harness", "codex"])
     assert cli_commands_eval._run_eval_tasks(args) == 2
