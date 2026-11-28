@@ -1535,6 +1535,21 @@ export function AgentBackendTab() {
                       onRecheck={canRecheck ? () => recheckMut.mutate(value) : undefined}
                       rechecking={recheckMut.isPending}
                     />
+                    {/* The switch, in words. The row in use carries no Use button
+                        and no switch line, and the in-use word alone reads as
+                        "nothing happened". Only for a save this panel made that the
+                        config read confirms (`isCurrent`), so never on first load,
+                        after a refused save, or for a pick that loads as another
+                        harness. The callout's save has its own line above. */}
+                    {isCurrent && patchMut.isSuccess && patchMut.variables === value && !savedKiroAgent && (
+                      <p
+                        role="status"
+                        data-testid="agent-harness-saved"
+                        className="text-[13px] leading-relaxed text-text"
+                      >
+                        {i18nT('pages.developer.agentBackendTab.switch_saved', { name: nameOf(value) })}
+                      </p>
+                    )}
                     {/* Inline, inside the detail, because that is where the control
                         that failed is. `askAgent` for the same reason as the notice at
                         the top: nothing here is an unsaved draft, and a failed probe
