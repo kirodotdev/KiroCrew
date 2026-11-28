@@ -765,9 +765,10 @@ live renderer's `observe` as the driver's `event_tap`:
   `OutputEvent` does not carry (a tool call's arguments and identity, a tool's
   result). Its return value is ignored and an exception it raises is logged and
   swallowed.
-- The live renderer consumes `TEXT_CHUNK` and `TOOL_CALL` (paired by
-  `tool_call_id` with the raw event the tap saw) and the raw tool results. It is
-  fenced: the first failure of its sink switches it off for the rest of the turn.
+- The live renderer consumes `TEXT_CHUNK`, `TOOL_CALL` (paired by
+  `tool_call_id` with the raw event the tap saw), `TOOL_TITLE` (below) and the
+  raw tool results. It is fenced: the first failure of its sink switches it off
+  for the rest of the turn.
   Nothing it does waits on disk: the sink queues each step's transcript write on
   one ordered background writer.
 - Before any reply write the step writes are SETTLED: `TeeRenderer` settles the
@@ -798,8 +799,14 @@ live renderer's `observe` as the driver's `event_tap`:
   carries the turn's own `source_thread` / `source_user` / `agent`. History
   readers filter to user/assistant rows, so a recorded step never enters a later
   prompt.
-- Not carried: a `tool_call_update` refinement (the step keeps its first title;
-  kiro-cli sends the full title on the call itself), a tool's output on the
+- A call's refined title (`TOOL_TITLE`, which the driver sends only on a backend
+  whose capabilities say `refines_tool_call_titles`, right after the tap saw the
+  update) takes the last raw `tool_call_update` the tap saw, when it names the
+  same `tool_call_id`, and goes out as the runner's own refinement frame: the
+  `tool_call` frame with `is_update` set and no empty `purpose`, which the tab
+  merges into the step's pill and current-step line.
+  The stored row keeps the title it was written with.
+- Not carried: a tool's output on the
   stored row (it reaches the open tab as the `tool_result` frame only), and the
   streamed text in a mid-turn snapshot of the tab (it is frames only, so a tab
   re-read mid-turn shows the text from the next chunk on, and the reply replaces
@@ -2241,7 +2248,17 @@ is the single consumer of that process's stdout, so awaiting the response would
 steal the turn's own messages. kiro-cli folds the steer at its next generation
 boundary (a tool-call edge on an agentic turn, the end of stream on one long
 text turn) and emits an inline `[STEERING steer-<id>: <ack summary>]` marker in
-the text stream at the exact fold point.
+the text stream at the exact fold point. The summary is the model's own words and
+can hold a markdown link, so the frame ends at the `]` that balances its own `[`,
+or at the first `]` when the summary's brackets never balance
+(`messaging/steer_ack.py`). The stream filter, `strip_steering_markers`, the
+Discord and Telegram renderers and the sidebar preview all take the frame's end
+from there. The stream filter holds a frame whose first `]` has arrived but whose
+balancing one has not, and ends it at that first `]` at flush or past
+`_MAX_STEER_MARKER_CHARS`. Every reader of the stream filter flushes it: `TurnDriver`
+at the turn's end, and the native Slack turn (`_AnswerStream.release_quoted_hold`) at
+each tool call, approval prompt and the turn's end, so the text after such a frame is
+delivered.
 
 Two preconditions gate the steer, and both matter:
 
