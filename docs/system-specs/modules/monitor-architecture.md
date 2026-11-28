@@ -154,7 +154,12 @@ default-patrol grant, not a self-arm: the fire-time guard admits its wakes only
 while the stored row still carries the fixed patrol
 (`conductor_patrol.is_fixed_patrol_payload`). The default patrol tells the conductor
 to send next steps and answers to `question` or `blocked` workers with
-`session_send` and `steer: true`. `SHIPPED_PATROL_MESSAGES` retains each shipped
+`session_send` and `steer: true`, except an item that waits on a person: one whose
+`reason` is `approval`, or `needs_human` unless the conductor's own rules let it
+decide. The conductor does not answer that item itself: it records the ask with
+`work_ask_record`, which the person-wait hold below requires, and puts the
+question in its reply rather than in a blocking `ask_question` card.
+`SHIPPED_PATROL_MESSAGES` retains each shipped
 text verbatim so persisted loops still pass the fixed-payload check. The grant
 vouches for no conversation reset (rfc-conductor-default-patrol.md section 10). An
 active record is left alone, so a bind never stacks a second loop. An inactive
