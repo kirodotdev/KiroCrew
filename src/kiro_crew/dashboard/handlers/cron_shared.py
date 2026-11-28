@@ -15,7 +15,7 @@ import logging
 
 from aiohttp import web
 
-from kiro_crew.cron import CronStoreUnreadable
+from kiro_crew.cron import CronStoreBusy, CronStoreUnreadable
 from kiro_crew.dashboard.handlers._shared import _owner_denial_response
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -206,7 +206,12 @@ async def _refuse_foreign_app_job(
             return True
         if not own_session:
             return False
-        job = await state.crons.get_job_async(job_id)
+        try:
+            job = await state.crons.get_job_async(job_id, strict=True)
+        except CronStoreBusy:
+            # The store could not confirm the current owner: refuse rather than
+            # trust a cache another process's adopt may have made stale.
+            return False
         return getattr(job, "session_key", None) == own_session
 
     refused = None

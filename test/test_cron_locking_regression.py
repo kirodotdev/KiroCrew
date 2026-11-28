@@ -267,6 +267,23 @@ class TestReadPathsLocked:
         assert got is not None and got.name == "j2"
 
     @pytest.mark.asyncio
+    async def test_strict_job_read_raises_when_the_store_is_busy(self, tmp_path: Path) -> None:
+        """A busy store degrades the plain read to the cache but fails a strict one."""
+        svc = CronService(base_dir=tmp_path)
+        job = svc.add_job(name="j", message="m", every_secs=60)
+
+        @contextlib.contextmanager
+        def _busy():  # type: ignore[no-untyped-def]
+            raise CronStoreBusy("held")
+            yield  # pragma: no cover
+
+        with patch.object(svc, "_file_lock", _busy):
+            cached = await svc.get_job_async(job.id)
+            with pytest.raises(CronStoreBusy):
+                await svc.get_job_async(job.id, strict=True)
+        assert cached is not None and cached.id == job.id
+
+    @pytest.mark.asyncio
     async def test_async_read_does_not_block_loop_offloads_to_thread(self, tmp_path: Path) -> None:
         """The async read runs its store I/O in a worker thread, not on the loop."""
         svc = CronService(base_dir=tmp_path)

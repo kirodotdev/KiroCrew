@@ -15,6 +15,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from kiro_crew.cron import CronStoreBusy
+
 # Through the facade: these names are bound by more than one cron handler module.
 from kiro_crew.dashboard.handlers import cron as cron_shared
 
@@ -33,7 +35,10 @@ class _Request(dict):
 
 def _state(jobs: dict[str, SimpleNamespace]) -> SimpleNamespace:
     return SimpleNamespace(
-        crons=SimpleNamespace(get_job=jobs.get, get_job_async=AsyncMock(side_effect=jobs.get))
+        crons=SimpleNamespace(
+            get_job=jobs.get,
+            get_job_async=AsyncMock(side_effect=lambda job_id, **_kw: jobs.get(job_id)),
+        )
     )
 
 
@@ -97,7 +102,20 @@ async def test_only_an_internal_caller_checks_fresh_session_ownership(
 
     if internal_auth:
         assert refused == (None if fresh.session_key == "dashboard:app-slot" else "refused")
-        state.crons.get_job_async.assert_awaited_once_with("own")
+        state.crons.get_job_async.assert_awaited_once_with("own", strict=True)
     else:
         assert refused == "refused"
         state.crons.get_job_async.assert_not_called()
+
+
+async def test_an_unconfirmable_owner_is_refused_not_read_from_cache() -> None:
+    # The cache still names the caller, but the store lock is held: the gate must
+    # not fall back to that possibly stale owner.
+    req = _Request(headers={"X-Session-Key": "dashboard:app-slot"}, app=APP, internal_auth=True)
+    state = _state(_JOBS)
+    state.crons.get_job_async = AsyncMock(side_effect=CronStoreBusy("held"))
+
+    refused = await cron_shared._refuse_foreign_app_job(req, state, ["own"], "op")
+
+    assert refused == "refused"
+    state.crons.get_job_async.assert_awaited_once_with("own", strict=True)
