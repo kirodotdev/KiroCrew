@@ -548,6 +548,7 @@ class TestIsSsmSession:
         self._patch_chain(monkeypatch, {100 + cap - 1: self._TRUNC}, chain)
         assert urls_mod.is_ssm_session() is True
         # One hop further up: past the cap, not read.
+        urls_mod.is_ssm_session.cache_clear()
         self._patch_chain(monkeypatch, {100 + cap: self._TRUNC}, chain)
         assert urls_mod.is_ssm_session() is False
 
@@ -596,6 +597,22 @@ class TestRemoteBootLines:
     ) -> None:
         text = "\n".join(format_dashboard_urls("http://localhost:5476?token=t", port=5476))
         assert "calls itself" not in text
+
+    @patch.dict("os.environ", {"SSH_CONNECTION": "10.0.0.1 50000 10.0.0.2 22"})
+    @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
+    @patch(f"{_MOD}.is_ssm_session", return_value=False)
+    @patch(f"{_MOD}.machine_hostname", return_value="localhost")
+    def test_ssh_boot_lines_keep_a_machine_named_localhost_as_the_hint(
+        self, _mh: object, _ssm: object, _dp: object
+    ) -> None:
+        """Over SSH with no routable server address the boot lines name the
+        machine beside the placeholder whenever it has a name, as main does."""
+        lines = format_dashboard_urls("http://localhost:5476?token=t", port=5476)
+        assert lines[:3] == [
+            "Dashboard: ssh -NL 5476:localhost:5476 <the host you ssh to>",
+            "           (this machine calls itself localhost)",
+            "           then open http://localhost:5476?token=t",
+        ]
 
     @patch(f"{_MOD}.devspaces_proxy_url", return_value=None)
     @patch(f"{_MOD}.is_ssm_session", return_value=True)

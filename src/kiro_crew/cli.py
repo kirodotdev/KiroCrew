@@ -162,15 +162,19 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
     gw = _resolve_gateway_args(args)
     cfg = KiroCrewConfig.load()
     # Open a browser only when the normal gateway would: not with `--no-open` or
-    # `dashboard.auto_open_browser` off, and not on a headless SSH session, where
-    # a console browser would take over the terminal (service_boot.py).
-    is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
+    # `dashboard.auto_open_browser` off, and not on a headless remote (SSH or
+    # Session Manager) session, where a console browser would take over the
+    # terminal (service_boot.py). The remote check walks the process ancestry, so
+    # it runs only when the browser may open, after the sign-in app is listening.
+    no_open = bool(gw["no_open"]) or not cfg.dashboard.auto_open_browser
     has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-    no_open = (
-        bool(gw["no_open"])
-        or not cfg.dashboard.auto_open_browser
-        or (is_ssh and not has_display and _headless_ssh_skips_browser_here())
-    )
+
+    def headless_remote() -> bool:
+        from kiro_crew.dashboard.urls import is_remote_session
+
+        return _headless_ssh_skips_browser_here() and is_remote_session()
+
+    skip_open = None if no_open or has_display else headless_remote
     _host, port = parse_dashboard_url(cfg.dashboard.url)
     override = gw["port_override"]
     if override is not None:
@@ -195,7 +199,12 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
     try:
         _start_gateway_log_after_lock()
         signin.sign_in_then_exit(
-            exc, port=port, owner_id=owner_id, no_open=no_open, start_args=_restart_args(args)
+            exc,
+            port=port,
+            owner_id=owner_id,
+            no_open=no_open,
+            start_args=_restart_args(args),
+            skip_open=skip_open,
         )
     finally:
         lock.release()

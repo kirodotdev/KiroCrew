@@ -652,10 +652,15 @@ def test_cli_a_bad_port_exits_with_the_usual_message(
 
 
 @pytest.mark.parametrize(
-    ("env", "expect_no_open"),
+    ("env", "ssm", "expect_no_open"),
     [
-        ({"DISPLAY": ":0"}, False),
-        ({"SSH_CONNECTION": "10.0.0.1 1 10.0.0.2 22"}, True),
+        ({"DISPLAY": ":0"}, False, False),
+        ({}, False, False),
+        ({"SSH_CONNECTION": "10.0.0.1 1 10.0.0.2 22"}, False, True),
+        # A Session Manager shell sets no SSH variable and has no display.
+        ({}, True, True),
+        # A remote session with a display set still opens a browser.
+        ({"DISPLAY": ":0"}, True, False),
     ],
 )
 def test_cli_opens_a_browser_only_where_the_gateway_would(
@@ -664,6 +669,7 @@ def test_cli_opens_a_browser_only_where_the_gateway_would(
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Any,
     env: dict[str, str],
+    ssm: bool,
     expect_no_open: bool,
 ) -> None:
     for name in ("SSH_CONNECTION", "SSH_CLIENT", "DISPLAY", "WAYLAND_DISPLAY"):
@@ -676,6 +682,7 @@ def test_cli_opens_a_browser_only_where_the_gateway_would(
     # `sys.platform` or `platform_compat` would be live while `_cli_gateway` imports
     # `cli_server`, and every module imported then would see the fake value.
     monkeypatch.setattr(cli, "_headless_ssh_skips_browser_here", lambda: True)
+    monkeypatch.setattr("kiro_crew.dashboard.urls.is_ssm_session", lambda: ssm)
     seen: dict[str, Any] = {}
 
     def sign_in_then_exit(_exc: BaseException, **kwargs: Any) -> None:
@@ -684,7 +691,59 @@ def test_cli_opens_a_browser_only_where_the_gateway_would(
 
     monkeypatch.setattr(signin, "sign_in_then_exit", sign_in_then_exit)
     _cli_gateway(monkeypatch, tmp_path)
-    assert seen["no_open"] is expect_no_open
+    skip_open = seen["skip_open"]
+    assert (seen["no_open"] or bool(skip_open and skip_open())) is expect_no_open
+
+
+def test_cli_with_no_open_never_checks_for_a_remote_session(
+    lts: None,
+    signed_out: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Any,
+) -> None:
+    from kiro_crew.dashboard import urls
+
+    checks: list[int] = []
+    monkeypatch.setattr(urls, "is_remote_session", lambda: checks.append(1) or True)
+    seen: dict[str, Any] = {}
+
+    def sign_in_then_exit(_exc: BaseException, **kwargs: Any) -> None:
+        seen.update(kwargs)
+        raise SystemExit(0)
+
+    monkeypatch.setattr(signin, "sign_in_then_exit", sign_in_then_exit)
+    _cli_gateway(monkeypatch, tmp_path, "--no-open")
+    assert seen["no_open"] is True
+    assert seen["skip_open"] is None
+    assert checks == []
+
+
+@pytest.mark.asyncio
+async def test_the_remote_check_runs_only_once_the_sign_in_app_is_listening(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _fast(monkeypatch)
+    monkeypatch.setattr(signin, "_SEEN_WAIT_SECS", 0.0)
+    events: list[str] = []
+    real_start = web.SockSite.start
+
+    async def start(self: web.SockSite) -> None:
+        await real_start(self)
+        events.append("listening")
+
+    monkeypatch.setattr(web.SockSite, "start", start)
+    monkeypatch.setattr(signin, "signed_in", lambda: True)
+    monkeypatch.setattr(signin.webbrowser, "open", lambda _url: events.append("browser"))
+
+    def skip_open() -> bool:
+        events.append("remote check")
+        return True
+
+    task = asyncio.ensure_future(
+        signin.serve_until_signed_in(0, "", no_open=False, skip_open=skip_open)
+    )
+    await await_until(task, what="the sign-in app to see the sign-in")
+    assert events == ["listening", "remote check"]
 
 
 def test_ctrl_c_at_the_sign_in_screen_exits_cleanly(
@@ -702,6 +761,26 @@ def test_ctrl_c_at_the_sign_in_screen_exits_cleanly(
     assert exc.value.code == 130
     assert exc.value.__cause__ is None
     assert "Stopped before sign-in" in capsys.readouterr().err
+
+
+def test_the_sign_in_screen_hands_the_remote_check_to_the_server(
+    lts: None,
+    signed_out: list[bool],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    async def serve(*_args: Any, **kwargs: Any) -> int:
+        seen.update(kwargs)
+        raise KeyboardInterrupt
+
+    def check() -> bool:
+        return True
+
+    monkeypatch.setattr(signin, "serve_until_signed_in", serve)
+    with pytest.raises(SystemExit):
+        signin.sign_in_then_exit(_SIGNED_OUT, port=0, owner_id="", no_open=False, skip_open=check)
+    assert seen["skip_open"] is check
 
 
 def test_cli_the_restart_command_repeats_the_launch_options(

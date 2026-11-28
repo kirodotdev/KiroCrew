@@ -26,6 +26,7 @@ import sys
 import threading
 import time
 import webbrowser
+from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
 
@@ -292,11 +293,17 @@ async def build_app(port: int, owner_id: str) -> web.Application:
 
 
 async def serve_until_signed_in(
-    port: int, owner_id: str, *, no_open: bool, start_args: tuple[str, ...] = ()
+    port: int,
+    owner_id: str,
+    *,
+    no_open: bool,
+    start_args: tuple[str, ...] = (),
+    skip_open: Callable[[], bool] | None = None,
 ) -> int:
     """Serve the sign-in app on 127.0.0.1:*port* until a sign-in is stored.
 
-    *port* 0 picks a free port. Once a sign-in is stored the page is told to start
+    *port* 0 picks a free port. Unless *no_open*, the browser opens once the app
+    is listening, after *skip_open* (run off the loop, if given) answers false. Once a sign-in is stored the page is told to start
     Kiro Crew again; the app waits briefly for it to read that, then stops, and its
     socket closes with it. Returns the port served.
     """
@@ -346,7 +353,7 @@ async def serve_until_signed_in(
         url = link()
         renew_at = time.monotonic() + renew_every
         print(f"Sign in to Kiro to start Kiro Crew: {url}", flush=True)
-        if not no_open:
+        if not no_open and (skip_open is None or not await asyncio.to_thread(skip_open)):
             threading.Thread(target=webbrowser.open, args=(url,), daemon=True).start()
         while not await asyncio.to_thread(signed_in):
             await asyncio.sleep(_WATCH_INTERVAL_SECS)
@@ -377,6 +384,7 @@ def sign_in_then_exit(
     owner_id: str,
     no_open: bool,
     start_args: tuple[str, ...] = (),
+    skip_open: Callable[[], bool] | None = None,
 ) -> None:
     """Show the sign-in screen for *exc* if it applies; after a sign-in, exit 0.
 
@@ -393,7 +401,9 @@ def sign_in_then_exit(
     try:
         with asyncio.Runner() as loop_runner:
             loop_runner.run(
-                serve_until_signed_in(port, owner_id, no_open=no_open, start_args=start_args)
+                serve_until_signed_in(
+                    port, owner_id, no_open=no_open, start_args=start_args, skip_open=skip_open
+                )
             )
     except sign_in.SignInError as unusable:
         # The sign-in that landed is one the next start could not use either.
