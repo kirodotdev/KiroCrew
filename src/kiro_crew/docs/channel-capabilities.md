@@ -17,7 +17,7 @@ platform could support it.
 | Adds emoji reactions | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ | ✅ | ❌ |
 | Accepts a file you send | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
 | Sends a file back to you | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ |
-| Sends an image the reply references | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ❌ | ✅ | ✅ |
+| Sends an image the reply references | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ✅ | ❌ | ✅ | ✅ |
 | Native widget (card, inline keyboard) | ✅ | ❌ | ✅ | ✅ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Threads a conversation | ✅ | ✅ | ✅ | ❌ | ✅ | ❌ | ❌ | ❌ | ❌ | ❌ |
 | Renders markdown tables natively | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ | ✅ | ❌ | ❌ | ❌ |
@@ -50,8 +50,9 @@ image message and any other file as a file message; a group chat gets no file.
 local image, the renderer uploads it and sends the picture instead of printing the
 path. On WeCom a JPG or PNG up to 2 MB arrives as a picture and any other image as
 a file. On Feishu an image in a direct-message reply arrives as an image message
-(a group reply keeps the path). Teams, Webex and WhatsApp send the picture this
-way even though `file_send` has no leg on them.
+(a group reply keeps the path). On Weixin an image up to 10 MB arrives as a
+picture after the reply's text. Teams, Webex, WhatsApp and Weixin send the
+picture this way even though `file_send` has no leg on them.
 
 **Tappable choices** is the total number of interactive options one prompt may
 present. Above the cap, the remainder degrades to a numbered list in the message
