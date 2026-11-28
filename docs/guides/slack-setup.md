@@ -732,9 +732,12 @@ quiet.
 
 ### `sessions` Command
 
-Type `sessions` in any Slack DM to list recent sessions. Each entry shows a
+Type `sessions` in a DM with the bot to list recent sessions. Each entry shows a
 status dot, the session title, the agent name, a bulleted preview of recent
-messages, and a **Resume** button. The same content backs the
+messages, and a **Resume** button. Anywhere else (a channel, a thread in one, a
+group DM) the bot answers "Type `sessions` in a DM with me." and posts no list:
+the previews quote your other chats, and everyone there could read them. The
+same content backs the
 `/<command> sessions` slash command and the App Home tab. The keyword also
 works in a DM linked to a dashboard session: it falls through link routing
 (after the unauthorized-user deny), so the picker renders instead of the
@@ -800,7 +803,7 @@ to use instead.
 
 ### Keyword Commands
 
-Available in DMs or @mentions.
+Available in DMs or @mentions, except `sessions`, which lists only in a DM.
 
 | Command | Purpose |
 |---------|---------|
@@ -812,8 +815,8 @@ Available in DMs or @mentions.
 | `cron remove <id>` | Remove a cron job |
 | `cron remove all` | Remove every cron job |
 | `cron pause <id>` / `cron resume <id>` | Pause or resume a cron job |
-| `run <spec-path>` | Start the task runner on a spec file |
-| `sessions` | List recent sessions with resume buttons |
+| `task run <spec-path>` | Start the task runner on a spec file |
+| `sessions` | List recent sessions with resume buttons, in a DM with the bot only |
 
 ---
 

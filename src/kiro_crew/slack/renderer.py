@@ -561,6 +561,8 @@ class SlackRenderer(
         # Message ts to react to (the user's triggering message). Falls back
         # to thread_ts so reactions still attach when not supplied separately.
         self._react_ts = react_ts or thread_ts or ""
+        # The message answered is the root of a 1:1 DM thread: the footer says how to go on.
+        self._dm_root = channel.startswith("D") and bool(thread_ts) and react_ts == thread_ts
         self._reactions_enabled = reactions_enabled and not code_channel_quiet(channel)
         # When slack.show_thinking is on, surface the model's reasoning as a Thinking
         # thread reply above the answer (``ThinkingReply``). Off => reasoning stays
@@ -1826,7 +1828,7 @@ class SlackRenderer(
                     self.channel,
                     self._stream_ts,
                     clean_text or None,
-                    None if options else build_timing_footer(turn_elapsed, None)[0],
+                    None if options else build_timing_footer(turn_elapsed, None, self._dm_root)[0],
                     self.thread_ts,
                 )
             else:
@@ -1894,7 +1896,7 @@ class SlackRenderer(
         # Timing footer, mirroring native (unless the stream's seal carried it); no
         # blocks when slack.show_timing_footer is off.
         turn_elapsed = (self._now() - self._t0) if self._t0 else 0.0
-        footer_blocks, footer_text = build_timing_footer(turn_elapsed, None)
+        footer_blocks, footer_text = build_timing_footer(turn_elapsed, None, self._dm_root)
         # Make the turn durable and stamp the control BEFORE it goes out. This is
         # the canonical Slack path, so a control posted from here with no stamp is
         # a control whose clicks can never be judged: the check abstains and

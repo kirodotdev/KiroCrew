@@ -136,8 +136,9 @@ BASELINE: dict[str, tuple[int, str]] = {
         "turn answer, its parts, and redaction and failure notices",
     ),
     "slack/handler_runtime/dispatch.py": (
-        10,
-        "command and hook replies, status and permission notices, the shared-user refusal",
+        11,
+        "command and hook replies, status and permission notices, the shared-user refusal,"
+        " the fixed `sessions` pointer to the DM",
     ),
     "slack/handler_runtime/inbound.py": (
         4,

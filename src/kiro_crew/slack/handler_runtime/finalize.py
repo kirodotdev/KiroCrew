@@ -75,6 +75,7 @@ def _review_drafts_pop(key: str) -> tuple[str, str]:
 def build_timing_footer(
     elapsed: float,
     client: LLMProvider | None = None,
+    dm_thread_start: bool = False,
 ) -> tuple[list[dict], str]:
     """Build the timing/context footer blocks for a Slack response.
 
@@ -82,8 +83,18 @@ def build_timing_footer(
     ``slack.show_timing_footer`` off it returns no blocks and the OPTIONS
     fallback text: the only thing such a footer can still carry is a control, so
     a caller posts it only when its final block list is not empty.
+
+    *dm_thread_start* marks the first answer of a 1:1 DM thread. A top-level DM
+    message is answered in a thread under it and the next top-level message is a
+    new chat, so that answer gets one more line under the timing line. The line is
+    not timing: with the timing footer off it is the whole footer.
     """
+    note = ""
+    if dm_thread_start:
+        note = "Reply in this thread to continue. A new message starts a new chat."
     if not slack_cfg().slack.show_timing_footer:
+        if note:
+            return [{"type": "context", "elements": [{"type": "mrkdwn", "text": note}]}], note
         from kiro_crew.slack.outbound import OPTIONS_FALLBACK_TEXT
 
         return [], OPTIONS_FALLBACK_TEXT
@@ -107,6 +118,8 @@ def build_timing_footer(
             footer_text = f"Finished in {duration} · {ctx_icon} ctx {ctx_pct}%"
         except Exception:
             logger.debug("Failed to retrieve context usage", exc_info=True)
+    if note:
+        footer_text = f"{footer_text}\n{note}"
     blocks: list[dict] = [
         {"type": "context", "elements": [{"type": "mrkdwn", "text": footer_text}]}
     ]
