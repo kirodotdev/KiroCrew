@@ -133,6 +133,9 @@ _owed_tombstones: dict[str, dict[str, object]] = {}
 #: ``tombstone.json`` keeps a folder out of orphan recovery; this file is read
 #: only by the next tombstone write, to carry the run's ending forward.
 _CLEARED_TOMBSTONE = "tombstone.cleared.json"
+#: Run folders whose unreadable prior tombstone was already logged, so a record that
+#: stays unreadable writes one line per process rather than one per rewrite.
+_UNREADABLE_PRIOR_LOGGED: set[Path] = set()
 #: The ``cause`` of the tombstone a restart's orphan reconciliation writes. It records
 #: that the gateway lost the run, not how the run ended, so the boot reconcile reads
 #: past it to ``state.json``.
@@ -380,6 +383,9 @@ def _write_tombstone_file(
             # A tombstone the shutdown drain cleared (:func:`clear_tombstone`)
             # still holds the run's ending, which this write carries the same way.
             prior, from_cleared = _read_tombstone_at(d / _CLEARED_TOMBSTONE)
+        if prior is None and (present or from_cleared) and d not in _UNREADABLE_PRIOR_LOGGED:
+            _UNREADABLE_PRIOR_LOGGED.add(d)
+            logger.warning("tombstone replaced without its prior outcome")
         if isinstance(prior, dict):
             if prior.get("outcome"):
                 carried["outcome"] = prior["outcome"]
