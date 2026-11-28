@@ -422,8 +422,10 @@ ACP_BACKENDS_CREW_LOADS_SPEC_STEERING: FrozenSet[str] = frozenset(
 #: (``agent_sdk.drivers.acp.reads_project_agents_md``). Crew sends the project as
 #: the ACP ``cwd``. codex is a member: its project-doc discovery reads ``AGENTS.md``
 #: from it. opencode and pi are members: each loads ``AGENTS.md`` from its working
-#: directory and the folders above it into its system prompt. claude is not: Crew's
-#: load is how the file reaches it.
+#: directory and the folders above it into its system prompt. claude is not: it reads
+#: the file only through a project ``CLAUDE.md`` that imports or links to it, and only
+#: when its session loads the project's memory files, so the load leaves it out there
+#: per session (``context_assembly.agent_spec.harness_reads_agents_md``), not by label.
 ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD: FrozenSet[str] = frozenset(
     {ACP_BACKEND_CODEX, ACP_BACKEND_OPENCODE, ACP_BACKEND_PI}
 )

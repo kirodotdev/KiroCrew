@@ -232,6 +232,18 @@ class LLMProvider(ABC):
         """
         return False
 
+    @property
+    def loads_project_memory(self) -> bool:
+        """Whether this live session's harness loads the project's own memory files.
+
+        Positive evidence only, read from what the session was started with and
+        never from disk: True only where the harness recorded that its last
+        session envelope left the project tier in (a Claude Code session sent no
+        ``settingSources``). False is "not known", and Crew then keeps its own
+        copy of every steering document.
+        """
+        return False
+
     @abstractmethod
     async def start(self) -> None:
         """Initialize the provider (spawn process, create client, etc.)."""

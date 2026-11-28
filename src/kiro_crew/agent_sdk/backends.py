@@ -361,7 +361,9 @@ with no row here.
    * - ``ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD``
      - context assembly (whether that steering load leaves out the project's
        ``AGENTS.md`` because the harness reads it from its working directory,
-       asked through ``drivers.acp.reads_project_agents_md``)
+       asked through ``drivers.acp.reads_project_agents_md``; claude is out of the
+       set and leaves it out per session instead, through
+       ``context_assembly.agent_spec.harness_reads_agents_md``)
    * - ``ACP_BACKENDS_HOST_AUTH_CALLBACK``
      - driver-internal (whether the reader loop may answer the engine's
        ``_kiro/auth/getAccessToken`` from Crew's own vault)

@@ -1012,6 +1012,12 @@ class AcpClient:
         """
         return getattr(self, "_member_dispatch_mounted", None)
 
+    @property
+    def loads_project_memory(self) -> bool:
+        """Whether this session's harness loads the project's own memory files: not
+        known here, so False (the claude client overrides it)."""
+        return False
+
     # What a backend whose session contract lives in a client class of its own
     # (``client_claude``, ``client_goose``, ``client_opencode``) adds to a session. Each
     # hook here is the behaviour every other backend keeps; that class overrides it. A
