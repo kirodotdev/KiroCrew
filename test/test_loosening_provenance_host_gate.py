@@ -22,6 +22,7 @@ import textwrap
 import pytest
 
 import kiro_crew.sandbox as sb
+from kiro_crew.agent_sdk import kas_machine
 from kiro_crew.config import loosening_provenance as lp
 from kiro_crew.config.paths import config_dir
 
@@ -54,6 +55,9 @@ def real_gate(monkeypatch):
     monkeypatch.setattr(lp, "_host_verdict", None)
     monkeypatch.setattr(sys, "platform", "linux")
     monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
+    # The file gate's token fence reads config off-loop, which probes by design; these
+    # tests pin the loop-side readers, so it answers as this config does: no machine mode.
+    monkeypatch.setattr(kas_machine, "_fence_from_file", lambda: "")
 
     def _install(probe: _Probe) -> _Probe:
         # Through the facade, which forwards the patch to every holder of the name.
