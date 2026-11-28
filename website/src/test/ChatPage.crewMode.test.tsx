@@ -333,6 +333,24 @@ describe('Conductor mode on ChatPage', () => {
     dashboardConfig.mockResolvedValue({})
   })
 
+  it('in Split View, the pane holding this new chat turns it on from its own chip, and its Board waits for the split to close', async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    try {
+      const store = await renderWith({ messages: [] })
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      const row = await screen.findByTestId('chat-pane-chip-row')
+      fireEvent.click(within(row).getByTestId('crew-mode-chip'))
+      await waitFor(() => expect(store.getState().dashboard.slots[0].agent).toBe('kirocrew-conductor'))
+      await waitFor(() => expect(within(screen.getByTestId('chat-pane-chip-row')).getByTestId('crew-mode-chip')).toHaveAttribute('aria-pressed', 'true'))
+      expect(store.getState().chat.activityOpen).toBe(false)
+      // Closing the empty pane leaves the split on this chat: its first entry outside it.
+      fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
+      await waitFor(() => expect(store.getState().chat.activityOpen).toBe(true))
+    } finally {
+      dashboardConfig.mockResolvedValue({})
+    }
+  })
+
   it("a running worker's composer keeps the normal placeholder and shows no hint", async () => {
     detail.running = true
     await renderWith({ messages: [{ role: 'user', content: 'do part 2' }], agent: 'kirocrew-worker', agentKind: 'template', createdBy: 'root-1', crewRoot: 'root-1', slotKeys: ['slot-a', 'root-1'], listedRunning: true })
