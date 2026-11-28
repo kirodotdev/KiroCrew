@@ -84,7 +84,9 @@ STATUS_TAB_TRUSTED_TEXT = (
     "Set that tab to Normal in its approval picker."
 )
 CODE_CHANNEL_TEXT = (
-    "This thread has its own approval setting. The owner sets it with `/kirocrew approval trust`."
+    "This thread has its own approval setting. In a code channel the owner sets it with "
+    "`/kirocrew approval trust`; for a Conductor thread, from the conductor's chat in the "
+    "dashboard."
 )
 USAGE_TEXT = "Usage: `!trust` (on), `!trust off`, or `!trust status`."
 NOT_ALLOWED_TEXT = "⛔ Not authorized."

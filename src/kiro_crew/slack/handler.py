@@ -342,7 +342,6 @@ from kiro_crew.slack.handler_runtime.approvals import (  # noqa: F401
 )
 from kiro_crew.slack.handler_runtime.commands import (  # noqa: F401
     _bang_agent,
-    _bang_allowlist,
     _bang_bot,
     _bang_channel,
     _bang_conductor,

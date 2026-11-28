@@ -114,6 +114,7 @@ from kiro_crew.slack.blocks import (
 from kiro_crew.slack.channel_policy import SlackChannelRefused
 from kiro_crew.slack.code_channels import install as install_code_channels
 from kiro_crew.slack.code_channels import lifecycle as code_channel_lifecycle
+from kiro_crew.slack.code_channels import surface as code_channel_surface
 from kiro_crew.slack.code_channels.actions import EVENT as CODE_CHANNEL_ACTION_EVENT
 from kiro_crew.slack.code_channels.actions import dispatch as dispatch_code_channel_action
 from kiro_crew.slack.code_channels.creation import PERSON_SUBTYPES
@@ -167,6 +168,7 @@ from kiro_crew.slack.sessions_view import (
     _message_surface_limit,
     sessions_include_ended,
 )
+from kiro_crew.slack.shared_access import ADD_PEOPLE_TEXT, NOT_AUTHORIZED_TEXT
 from kiro_crew.slack.shared_access import install as install_shared_access
 from kiro_crew.slack.shared_access import prime_shared_user
 
@@ -1034,8 +1036,7 @@ async def _route_message(
                 await orch.slack.post_ephemeral(
                     channel,
                     sender_id,
-                    "⛔ You are not authorized to use this bot. "
-                    "Ask the owner to add you to the allowlist.",
+                    NOT_AUTHORIZED_TEXT.format(owner=code_channel_surface.owner_name()),
                 )
             except Exception:
                 logger.debug("Failed to send ephemeral rejection", exc_info=True)

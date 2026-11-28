@@ -18,6 +18,7 @@ import pytest
 
 from kiro_crew.slack import conductor_thread as ct
 from kiro_crew.slack import events_slash
+from kiro_crew.slack import features as slack_features
 from kiro_crew.slack import handler as _handler
 from kiro_crew.slack.code_channels import binding as cc_binding
 from kiro_crew.slack.code_channels import surface as cc_surface
@@ -208,8 +209,20 @@ def test_everything_is_inert_while_the_feature_is_off(monkeypatch, dashboard):
     assert _refusal(_Slack())[0] == ct.OFF_TEXT
 
 
-def test_outside_a_thread_it_points_at_the_slash_command(dashboard):
-    assert _refusal(_Slack(), in_thread=False)[0] == ct.NOT_IN_THREAD_TEXT
+def test_the_off_text_names_the_switch_and_a_build_without_conductor_mode_does_not(
+    monkeypatch, dashboard
+):
+    assert "`kirocrew config set slack.thread_conductor true`" in ct.OFF_TEXT
+    monkeypatch.setattr(slack_features, "conductor_mode_offered", lambda: False)
+    assert _refusal(_Slack())[0] == "Conductor threads are not available here: " + (
+        "this build has no conductor mode."
+    )
+
+
+def test_outside_a_thread_it_says_to_send_it_again_as_a_reply(dashboard):
+    assert _refusal(_Slack(), in_thread=False)[0] == (
+        "`!conductor` works inside a thread. Send it again as a reply here."
+    )
 
 
 def test_a_code_channel_is_refused(dashboard):
@@ -717,6 +730,17 @@ def test_slash_conductor_refusals_post_nothing(monkeypatch, args, user, on, repl
     monkeypatch.setattr(cc_binding, "live_config", lambda orch=None: _cfg(on=on))
     slack, replies = _slash(monkeypatch, args, user=user)
     assert replies == [reply] and slack.posts == []
+
+
+@pytest.mark.parametrize("args", ["goal", ""])
+def test_slash_conductor_on_a_build_without_conductor_mode_never_names_the_switch(
+    monkeypatch, args
+):
+    monkeypatch.setattr(cc_binding, "live_config", lambda orch=None: _cfg(on=False))
+    monkeypatch.setattr(slack_features, "conductor_mode_offered", lambda: False)
+    slack, replies = _slash(monkeypatch, args)
+    assert replies == [f"❌ {ct.NO_CONDUCTOR_MODE_TEXT}"] and slack.posts == []
+    assert "not available here: this build has no conductor mode." in replies[0]
 
 
 def test_slash_conductor_refused_room_posts_nothing(monkeypatch, dashboard):

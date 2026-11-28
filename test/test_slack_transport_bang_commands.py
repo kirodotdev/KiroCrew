@@ -127,7 +127,7 @@ def test_an_owner_command_from_a_non_owner_is_refused_and_audited(audit):
     slack, sessions = _run("!yolo on", user_id=_MEMBER)
 
     assert sessions.agents == []
-    assert "⛔ Owner-only command." in _posts(slack)
+    assert any(post.startswith("⛔ Only the owner can use that.") for post in _posts(slack))
     audit.log_api_access.assert_any_call(
         caller=_MEMBER,
         operation="slack.owner_command",

@@ -303,13 +303,14 @@ EOF
 chmod 600 ~/.kiro/crew/.env
 ```
 
-### Owner-Only Access
+### Who Can Use It
 
-Only the owner (`KIROCREW_OWNER_ID`) can interact with Kiro Crew via Slack.
-Multi-user access is disabled at the authorization predicate itself, not by
-configuration: `is_allowed_user` resolves to an owner check, `is_open_channel`
-always returns false, and the channel-join allowlist prompt is a no-op. A
-`/<command> @user` invocation replies that multi-user access is disabled.
+By default only the owner (`KIROCREW_OWNER_ID`) can use Kiro Crew in Slack. To let
+another person in, add them in the dashboard: Settings → Messaging Channels → Slack →
+**Share Slack access**. `/<command> users` says the same in one line. Anyone else who
+writes to the bot is told, in a message only they see, who the owner is and where
+the owner adds people. `slack.allowed_users` and `slack.open_channels` admit nobody,
+and nobody is asked to approve a person who joins a channel.
 
 > **Setting or changing `KIROCREW_OWNER_ID` invalidates existing dashboard
 > sessions.** The value is not just the Slack DM routing target — it is also the
@@ -757,8 +758,8 @@ The gateway answers `/kirocrew`, any `/kirocrew-<alias>` (what `kirocrew manifes
 | `/<command> agent <name>` | Switch to a named agent (in a code channel: switch that channel's agent) |
 | `/<command> approval normal\|reads\|trust` | Code channels only: set that channel's approval mode (Normal / Reads / Trust) |
 | `/<command> voice` | Configure TTS voice settings |
-| `/<command> config` | Manage tracked channels (owner-only; multi-user access is disabled) |
-| `/<command> users` | Report that multi-user access is disabled |
+| `/<command> config` | Manage tracked channels (owner-only) |
+| `/<command> users` | Say where people are added: the dashboard's **Share Slack access** |
 | `/<command> channels` | Open channel management modal |
 | `/<command> sessions` | List recent sessions with resume buttons |
 | `/<command> status` | Show runtime stats |

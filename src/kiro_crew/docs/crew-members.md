@@ -391,7 +391,8 @@ instead of opening a new chat, so the bot keeps its worker there
 ([discord-integration.md](discord-integration.md)).
 
 In Slack, send `!bot <name>` as a thread's first message to run that thread as
-the Bot, as a channel bound to it does (`!bot off` goes back;
+the Bot, as a channel bound to it does (`!bot off` goes back, unless the Bot keeps
+its own memory;
 [slack-integration.md](slack-integration.md)). Slack's other per-thread command,
 `!ta <name>` (`!ta off` clears it), resolves the name against the agent spec
 files in `~/.kiro/agents/`, not against your roster, so it picks a **template**.

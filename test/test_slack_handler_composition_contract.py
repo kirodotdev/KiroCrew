@@ -208,7 +208,6 @@ _SPLIT_HELPERS: dict[str, str] = {
     "_answer_permission_request": "permission_ladder",
     "_batch_refusal_outcome": "permission_ladder",
     "_bang_agent": "commands",
-    "_bang_allowlist": "commands",
     "_bang_channel": "commands",
     "_bang_dashboard": "commands",
     "_bang_link_to_dashboard": "commands",
