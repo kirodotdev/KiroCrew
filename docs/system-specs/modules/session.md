@@ -4911,7 +4911,9 @@ that lands in a thread session is written to the turn's transcript as its own
 `user` row, under the key the turn registered once its question row was on disk
 (`open_transcript`, from `handle_message_transport`); a turn with no such entry
 (the native handler writes question and reply together at its end) takes no
-steer. A message with files, from a shared user or a trusted bot, or
+steer. It is also counted for the turn's task (`count_landed_steer`), so the
+reply notes where it landed and the driver's own steered notices get no note
+(`slack/renderer_steer_note.py`, see [slack-gateway](slack-gateway.md)). A message with files, from a shared user or a trusted bot, or
 replayed from the queue is always queued; so is one the turn's start
 answers itself (a `!` command, a privacy modifier, a keyword command, a hook
 reply), one sent while a `!stop` settles, one in a `review` channel, one behind
