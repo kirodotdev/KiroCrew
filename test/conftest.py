@@ -314,11 +314,13 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _forget_registry_ssh_sign_in_refusals,
     _forget_sandbox_launch_mark,
     _forget_tracing_switch,
+    _forget_usage_account,
     _fresh_aws_bin_dir_trust,
     _fresh_config_load_debug_memories,
     _fresh_dev_fleet_service_reads,
     _fresh_hardlink_spec_warnings,
     _fresh_harness_floor_warnings,
+    _fresh_orphan_scan_skip_warning,
     _fresh_reexec_environment,
     _fresh_released_sessions_warning,
     _fresh_unhashable_agents_dir_warnings,
@@ -394,6 +396,9 @@ from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytes
 from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_connected_computers_state,
 )
+from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_crew_mode_conductor,
+)
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_crewmate_worker_slots,
 )
@@ -430,6 +435,9 @@ from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and
 from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_chat_search_cache_stores,
     _reset_search_shown_text_memo,
+)
+from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_session_control_replays,
 )
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_ssm_invite_store,

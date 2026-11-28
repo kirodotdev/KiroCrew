@@ -603,7 +603,14 @@ and the view content, so every spawn from that home that derives the same view
 an existing alias that already SAYS the same spec with this home's sidecar: the
 two are compared parsed, so a launcher that re-serializes every file in the
 agents directory does not force a rewrite of every alias under the shared lock,
-while every value, env values included, still counts. Each MCP server env value is in that
+while every value, env values included, still counts. A view this process already
+proved current is not read again while the stat fingerprints of the alias and its
+sidecar are unchanged and both files are older than 2 s (`_PROVED_CURRENT`, cleared
+whole at 4,096 entries). The fingerprint is device, inode, size, mtime and ctime;
+on Windows, where `st_ctime_ns` is creation time, it is device, file index, size
+and mtime. There a same-size in-place edit that puts the mtime back is seen only at
+the next ordinary change or gateway restart; Kiro Crew's own writes replace the file.
+Each MCP server env value is in that
 digest as a digest of its own, except the values of `volatile_env_keys()`: keys a
 launcher re-stamps with a per-launch nonce (default `AIM_CREDS_AGENT_INJECTION`,
 extended by `KIROCREW_SKILL_VIEW_VOLATILE_ENV`). Leaving those in would name a new
@@ -3788,14 +3795,17 @@ with `reason: "api_failure"` arms a checkpoint `GOVERNED_SETTLE_SECS` (6s)
 later. The host sends it when its governance read failed and it fail-closed
 MCP: it then lists no servers for the session. If by the checkpoint the host
 has named none of the required servers for this session in any status entry or
-MCP tag, startup terminates with `AcpRuntimeError` naming the transient
-governance read failure, instead of waiting out the budget. If the host names a
-required server before then (a re-read turned MCP back on), the ordinary wait
-continues and a server that connects still starts the session. The failed start
-evicts the session, and the next start re-reads governance. With registry mode
-on, the registry checkpoint below still decides, as it does for a registry
-drop. `admin_disabled`, other reasons, another session's frame and no frame
-keep the ordinary wait. Read from the KAS 3.4.0 engine: it emits the frame at
+MCP tag, startup terminates with `KasGovernanceOffError` instead of waiting out
+the budget. The chat shows its text (`_governance_off_message`) as is, so it is
+in plain words with no internal names, and it names the Kiro sign-in and the
+organization's MCP settings as what to check when sending again fails the same
+way; the gateway log names the session at info. If the host names a required
+server before then (a re-read turned MCP back on), the ordinary wait continues
+and a server that connects still starts the session. The failed start evicts
+the session, and the next start re-reads governance. With registry mode on, the
+registry checkpoint below still decides, as it does for a registry drop.
+`admin_disabled`, other reasons, another session's frame and no frame keep the
+ordinary wait. Read from the KAS 3.4.0 engine: it emits the frame at
 session start as `{sessionId, reason}` while its governance setting turns MCP
 off, `reason` being `api_failure` when the read failed and `admin_disabled`
 otherwise; a later governance change re-mounts the session's MCP and sends a
@@ -5732,6 +5742,26 @@ length stay as the engine sent them, and every value a reader compares is
 equal, so no reader can tell; none writes to these lists. At most
 `MAX_SERVERS` server names are held.
 
+**A parked queue keeps one of each re-sent state.** A session's queue is a
+`SessionFrameQueue` (`acp/session_frame_queue.py`) with a `parked` flag. It is
+born unparked; `create_session` and `load_session` park it once their readiness
+wait or init drain has returned, and `mark_turn_active` unparks it for the
+length of a turn. On a parked queue the reader loop calls
+`drop_superseded_if_parked` right before it queues a frame, with no await
+between the check and the frame landing, so a turn that begins sees the queue
+only after both: a new
+`config_option_update` removes the unread one before it,
+and a new `_kiro/mcp/status` removes the nearest unread status before it when
+the two agree on everything except each server's `tools`, `prompts`, `resources`
+and `resourceTemplates`. A nearest status that differs is a state the reader
+must still pass through, so it and everything older stay. The search stops at
+the first frame of any other kind, so no frame moves past another. Only the pre-turn drain reads a parked queue, and
+it feeds status frames to the sign-in tracker, which reads only the fields the
+comparison keeps, and absorbs no options; the MCP report already folded each
+frame on arrival. So an idle session's queue stays bounded however long it
+idles, and a turn or a start, which count frames by queue length, never sees a
+frame leave.
+
 They share the stdio framing (`acp/transport_framing.py`), the error taxonomy
 (`acp/transport_errors.py`), the model catalog (`acp/runtime_models.py`) and
 process-tree inspection (`acp/runtime_process_tree.py`) the same way.
@@ -6489,8 +6519,9 @@ instead of waiting forever. The reply carries `data: OVERSIZE_REPLY_DATA`
 never reads the raw frame; the byte counts stay in the reader's log line. A backend
 can send the same marker, so that message still goes through the credential and
 exfiltration-URL redaction every formatted error does. `_error_kind_from_frame` (the
-structured `errorKind` reader) lives in the same module, which keeps `transport_errors.py`
-under the file-line cap. Without the `AcpFrameTooLarge` fast-fail the caller would instead time out much
+structured `errorKind` reader) and `frame_is_unknown_session` (the ACP SDK's
+unknown-session answer, read for the `session_unknown` tag) live in the same module,
+which keeps `transport_errors.py` under the file-line cap. Without the `AcpFrameTooLarge` fast-fail the caller would instead time out much
 later under an unrelated name (a `session/new` timeout reads as slow MCP
 servers). A frame whose head names no
 pending request keeps the timeout path, and the warning still lists the ids in

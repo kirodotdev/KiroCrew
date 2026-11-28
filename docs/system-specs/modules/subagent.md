@@ -213,6 +213,18 @@ function early. Pinned by `test/test_subagent_standalone.py` (every global bound
 owner, the answers with the facade unloaded, the patch reach after it loads) and by the
 importer check in the composition contract.
 
+**The tool server's spawn and headroom tools read through it too.** `resource_status`,
+its agent-slice ceiling, and the `spawn_*` tools run in `kirocrew-core`, which never runs
+a sub-agent, so they read the host-memory, start-price, usage-line and refusal-code names
+from `subagent_standalone` rather than the facade, and the core server never loads the
+manager for them. Those readers call `kiro_crew.subagent`'s binding once it is loaded (where
+tests patch it), else the owner's. They import `start_pricing`, `run_output` and
+`agent_policy` on first use, so the listing path loads no more owners; only the functions
+named in `subagent_standalone.STANDALONE_READS` run on those owners' own globals. Pinned by
+`test/test_spawn_tools_without_manager.py` (the probe checks the facade stays unloaded after
+each tool and the replies carry the usage line, refusal code and each posture; in-process
+tests check that a facade patch reaches each reader).
+
 **The class binds its methods.** A `*_surface` owner holds `SubagentManager` methods as
 module functions taking the manager as `self`, and `manager.py` binds each one as the class
 attribute of the same name (`spawn = _admission_surface.spawn`, `staticmethod(...)` for a
@@ -3502,12 +3514,20 @@ when Crew's own fallback ladder swaps the session's model (`_record_fallback_mod
 Only that swap sets a known value back to `""`: one onto a model the session cannot
 name (`auto`).
 
+A per-spawn `model` the session will not serve never runs under that name. A
+session that withholds its startup pin, and a warm-pool claim that cannot switch
+to it once a fresh model list also lacks it, stay on the model they have and record the id in `model_pin_refused`.
+Right after the session is acquired, the run reads that record
+(`_refused_spawn_pin`) and, for the spawn's own pin, fails with
+`model_unavailable` before its prompt is sent. A refused role pin or routed tier
+is not judged: that run keeps going on the session's model.
+
 The resolved id rides the wire as a `model` field on the `subagent_spawn`,
 `subagent_done`, and reconnect `subagent_snapshot` payloads, and the requested pin
 rides alongside it as a `requested_model` field on those same payloads (both are
 `_redact()`-ed, since the pin is caller-supplied). The single-completion
 meta (`subagent_completion_meta.single_completion_meta`, mirrored by
-`website/src/pages/chat/subagentCompletion.ts`) additionally carries `requestedModel`
+`website/src/lib/subagentCompletion.ts`) additionally carries `requestedModel`
 and `resolvedModel`. The frontend renders the resolved model as a chip beside the
 agent pill and flags a **downgrade** — an amber chip plus a persistent
 `role="status"` "Requested X, served Y" banner — when the two name different models,
@@ -5159,7 +5179,11 @@ them. The alternation placeholder the model repeats at the start of a prompt aft
 one that ended on a tool result never reaches the text, the streamed file or the
 live partial: every prompt of the run streams through `alternation_echo.drop_echo`
 ([messaging](messaging.md)). A failed write records `result_complete=False` and
-falls back to capping the streamed file in place. Every other ending -- the
+falls back to capping the streamed file in place. A flag write that a Windows
+reader holding `state.json` refuses (`PermissionError`) is retried off the loop
+for up to 5 s, since `update_state`'s rename retries
+only by count; past that it returns False and logs a WARNING naming the run
+folder, so the flag lands late or not at all. Every other ending -- the
 tail's, the turn-limit and escalation bails, the deadline, a cancel, a raised
 error, a reap -- caps the streamed file in place (`cap_result_file`) and records
 `result_complete=False` in the same worker, once, from `_run`'s `finally` before
