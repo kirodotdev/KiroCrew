@@ -19,8 +19,9 @@ The verbs speak the vocabulary the cloud sign-in already reads from kiro-cli:
   company sign-in that lists several Kiro profiles never prompts: it keeps the
   profile already signed in with when listed, else the first, and names it.
 - ``whoami`` exits 0 and prints the identity when signed in, exits 1 when not;
-  ``--format json`` prints the ``kiro-cli whoami --format json`` document
-  (:func:`kiro_crew.auth.whoami.whoami_document`).
+  the text names the vault's profile ARN when it holds one; ``--format json`` prints
+  the ``kiro-cli whoami --format json`` keys
+  (:func:`kiro_crew.auth.whoami.whoami_document`), with no profile key.
 - ``logout`` removes every stored identity. A gateway on this host notices on its
   next turn: the vault is part of its identity fingerprint, and the pre-turn
   identity-change check retires the running agent processes, so nothing keeps
@@ -197,6 +198,8 @@ def _whoami(args: argparse.Namespace) -> int:
     print(f"Signed in to Kiro Crew: {doc['accountType']} ({describe_vault_identity()})")
     if doc.get("startUrl"):
         print(f"  start URL: {doc['startUrl']}")
+    if token.profile_arn:
+        print(f"  profile:   {token.profile_arn}")
     return 0
 
 
