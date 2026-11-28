@@ -55,7 +55,16 @@ export function CrewmateHarnessLine({
           className="mb-3"
           testId="crewmate-harness-sign-in"
           message={i18nT('pages.developer.agentBackendTab.crewmate_harness_sign_in', { kas })}
-          noHandoffReason="the failed credential is the Kiro sign-in every Bot on Kiro Agent runs as, so the agent the hand-off would open cannot start either"
+          // The hand-off opens the main chat agent, which runs on `settings_harness`: on
+          // Kiro Agent it runs as the lapsed sign-in too; on any other harness it can run.
+          // shortcut: a Bot whose own pin lacks a sign-in while the main Kiro Agent sign-in
+          // still works also hides the hand-off; upgrade when the gateway reports which sign-in failed.
+          {...(readout.settings_harness === ACP_BACKEND_KAS
+            ? {
+                noHandoffReason:
+                  'the failed credential is the Kiro sign-in every Bot on Kiro Agent runs as, and the main chat agent the hand-off would open runs on Kiro Agent too, so it cannot start either',
+              }
+            : { askAgent: true })}
           actions={
             inRouter ? (
               <SettingsLink
