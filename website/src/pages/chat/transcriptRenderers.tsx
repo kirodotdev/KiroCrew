@@ -996,9 +996,12 @@ export function createTranscriptRenderers(
                 // crewmate keeps the neutral surface.
                 tone={crewmate ? 'accent' : 'default'}
                 continuesRun={continuesAuthorRun(ctx.messages, ctx.index)}
+                messageIndex={ctx.index}
+                messageTs={m.ts}
                 onReplyInThread={replyInThreadFor(m, ctx)}
                 onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
                 onJumpToQuote={ctx.onJumpToQuote}
+                onJumpToQuotedText={ctx.onJumpToQuotedText}
               />
               {threadFooterFor(m, ctx, 'end')}
             </>,
