@@ -88,6 +88,7 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mcp_gateway.claim import send_agent_binding, stub_entry_agents
+from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 if TYPE_CHECKING:
@@ -239,7 +240,10 @@ async def _bind_stub_agents(client: AcpClient, params: dict) -> None:
     so every stub entry counts, including the ones nested in a KAS session's
     custom agents and the ones a launch harness (Strands, pi, claude) mounts
     through its launch file rather than the wire array, which is left empty.
-    No-op without a token, a gateway socket, a live process or a stub entry.
+    No-op without a token, a gateway socket or a live process, and without a
+    stub entry unless the runtime is confined (``claim.send_agent_binding``).
+    A confined runtime's binding the daemon does not acknowledge raises
+    ``claim.AgentBindingUnacknowledged``, so the request is not written.
     """
     token = getattr(client, "_stub_session_token", "")
     socket_path = getattr(client, "_mcp_gateway_socket", None)
@@ -252,8 +256,17 @@ async def _bind_stub_agents(client: AcpClient, params: dict) -> None:
     launched = getattr(client, "_launch_mcp_servers", None)
     if launched:
         agents = agents | stub_entry_agents({"mcpServers": launched})
-    if agents:
-        await send_agent_binding(socket_path, process.pid, token, agents)
+    # Sent with no agents too: ``send_agent_binding`` then names only a
+    # confined runtime, and sends nothing for any other.
+    await send_agent_binding(
+        socket_path,
+        process.pid,
+        token,
+        agents,
+        acp_backend=getattr(client, "_acp_backend", ""),
+        sandbox_mode=confinement_mode(client),
+        require_ack=True,
+    )
 
 
 async def _send_request(

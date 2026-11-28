@@ -17,6 +17,7 @@ import time
 from typing import TYPE_CHECKING
 
 from kiro_crew import kas_registry_loopback
+from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import WatchdogSettings
@@ -84,6 +85,8 @@ def rekey(
         channel_id,
         getattr(self._handle, "stub_session_token", ""),
         str(getattr(self._handle, "_bound_cwd", "") or self._runtime._work_dir),
+        acp_backend=getattr(self._runtime, "_acp_backend", ""),
+        sandbox_mode=confinement_mode(self._runtime),
     )
     # Re-point this session's SIGNED token mapping at the claiming session, for
     # the reason AcpClient.rekey states: the token survives the rekey so the
@@ -114,4 +117,6 @@ def reclaim(self: AcpSessionProvider) -> None:
         self._channel_id,
         token,
         str(getattr(self._handle, "_bound_cwd", "") or self._runtime._work_dir),
+        acp_backend=getattr(self._runtime, "_acp_backend", ""),
+        sandbox_mode=confinement_mode(self._runtime),
     )

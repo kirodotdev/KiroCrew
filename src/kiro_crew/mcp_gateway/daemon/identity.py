@@ -88,6 +88,8 @@ class _StubConn:
         "resource_holder",
         "bound_agents",
         "attested_pids",
+        "peer_pid_readable",
+        "owner_registered",
     )
 
     def __init__(
@@ -150,6 +152,11 @@ class _StubConn:
         #: factor :func:`_token_agents` is asked with again when a binding
         #: arrives after this connection registered (:func:`_refresh_bound_agents`).
         self.attested_pids: tuple[int, ...] = ()
+        #: Whether the socket layer reported the registering peer's pid, and
+        #: whether that peer is this daemon's owner; set at Register
+        #: (``connection._remember_sender``) for the per-frame caller check.
+        self.peer_pid_readable = False
+        self.owner_registered = False
 
 
 #: Live stub connections indexed by every ancestor PID of the kiro-cli
@@ -304,6 +311,86 @@ def _token_caller(
 def _token_is_unbound(token: str) -> bool:
     """True when *token* is present and no claim has named it at all."""
     return bool(token) and token not in _TOKEN_BINDINGS
+
+
+#: Runtimes the owning gateway said are fenced tighter than a gateway backend
+#: (``runtime_confinement.runtime_confined``): runtime pid -> that pid's process
+#: start token, and the session tokens those frames named -> runtime pid. Written
+#: ONLY from a ``claim`` or ``agent-binding`` frame carrying ``"confined": true``
+#: that ``control._owner_sender_refusal`` finds the owner sent
+#: (``control._apply_claim``, ``control._apply_agent_binding``). Nothing removes
+#: an entry except the cap below,
+#: which drops only entries whose runtime is gone: a later claim that omits the
+#: flag, whoever sends it, leaves the confinement in place.
+_CONFINED_RUNTIMES: "OrderedDict[int, Optional[str]]" = OrderedDict()
+_CONFINED_TOKENS: "OrderedDict[str, tuple[int, Optional[str]]]" = OrderedDict()
+
+
+def _confine(token: str, pid: int, pid_start_id: Optional[str]) -> None:
+    """Record that runtime *pid* (and the session *token* names) is confined."""
+    _CONFINED_RUNTIMES.pop(pid, None)
+    _CONFINED_RUNTIMES[pid] = pid_start_id
+    if token:
+        _CONFINED_TOKENS.pop(token, None)
+        _CONFINED_TOKENS[token] = (pid, pid_start_id)
+    # Over the cap, only entries whose runtime is gone are dropped; a live one
+    # stays, since dropping it would let that runtime's callers attach again.
+    for old_pid in list(_CONFINED_RUNTIMES):
+        if len(_CONFINED_RUNTIMES) <= _MAX_TOKEN_BINDINGS:
+            break
+        if old_pid != pid and not platform_compat.pid_exists(old_pid):
+            _CONFINED_RUNTIMES.pop(old_pid, None)
+    for old_token, (old_pid, _old_start) in list(_CONFINED_TOKENS.items()):
+        if len(_CONFINED_TOKENS) <= _MAX_TOKEN_BINDINGS:
+            break
+        if old_pid != pid and not platform_compat.pid_exists(old_pid):
+            _CONFINED_TOKENS.pop(old_token, None)
+
+
+def _release_token(token: str, pid: int, pid_start_id: Optional[str] = None) -> None:
+    """An owner frame says *token* now runs, unconfined, in runtime *pid*.
+
+    A confinement recorded for that token under ANOTHER process (another pid, or
+    the same pid number with a definitely different start token) belonged to a
+    process the session has since replaced (a respawn keeps the token), so the
+    token record is dropped. The old runtime's own pid record stays, and the
+    same process is never released: confinement only ever grows for a process.
+    """
+    recorded = _CONFINED_TOKENS.get(token) if token else None
+    if recorded is None:
+        return
+    old_pid, old_start = recorded
+    if old_pid != pid or (
+        old_start is not None and pid_start_id is not None and old_start != pid_start_id
+    ):
+        _CONFINED_TOKENS.pop(token, None)
+
+
+def _caller_confined(
+    token: str,
+    attested_pids: Collection[int] = (),
+    pid_start_ids: Optional[dict[int, Optional[str]]] = None,
+) -> bool:
+    """Whether a connection is served from inside a confined runtime.
+
+    True when its session *token* was named by a confined claim, or when its
+    kernel-attested host chain (*attested_pids*, never the Register's own
+    ``ancestor_pids``) passes through a confined runtime whose start token does
+    not definitely differ from the one snapshotted at register (a recycled pid
+    is not the runtime the claim named). Either factor is enough: a process
+    inside the runtime can present no token, another session's token, or its
+    own, and none of those moves it out of the runtime's process tree.
+    """
+    if token and token in _CONFINED_TOKENS:
+        return True
+    for pid in attested_pids:
+        if pid not in _CONFINED_RUNTIMES:
+            continue
+        bound_start_id = _CONFINED_RUNTIMES[pid]
+        registered = (pid_start_ids or {}).get(pid)
+        if bound_start_id is None or registered is None or registered == bound_start_id:
+            return True
+    return False
 
 
 #: ``stub_session_token`` -> (the agents whose stubs that session runs, runtime

@@ -29,6 +29,9 @@ from kiro_crew.mcp_caller import (
 from kiro_crew.security import redact
 from kiro_crew.security.pem_scan import HEADER_PREFIX as _PEM_HEADER_PREFIX
 
+if TYPE_CHECKING:
+    from collections.abc import Callable
+
 #: Stub-uuid prefix for a gateway-internal ``tools/list`` asked on a backend's
 #: own behalf (see :meth:`Backend.probe_tool_surface`).
 TOOL_SURFACE_STUB_PREFIX = "__tool_surface__"
@@ -470,14 +473,27 @@ def _inject_tenant_meta(msg: dict[str, Any], nonce: str) -> dict[str, Any]:
 # --- Helpers ----------------------------------------------------------------
 
 
-async def _write_json_line(writer: asyncio.StreamWriter, obj: Any) -> None:
+class ForwardWithdrawn(Exception):
+    """A frame was not written: its sender stopped being admitted while it waited.
+
+    Raised by :func:`_write_json_lines` when its ``admitted`` check, asked once the
+    backend's write lock is held, answers False.
+    """
+
+
+ForwardWithdrawn.__module__ = "kiro_crew.mcp_gateway.backend"
+
+
+async def _write_json_line(
+    writer: asyncio.StreamWriter, obj: Any, admitted: Optional[Callable[[], bool]] = None
+) -> None:
     """Serialize ``obj`` as one JSON-RPC line and drain the writer.
 
     Backpressure matters: without ``drain()`` a slow backend can let the
     OS pipe buffer fill and silently stall the gateway loop (Phase-0
     item #2). Every write goes through this helper.
     """
-    await _write_json_lines(writer, [obj])
+    await _write_json_lines(writer, [obj], admitted=admitted)
 
 
 async def _write_json_lines(
@@ -485,6 +501,7 @@ async def _write_json_lines(
     objs: list[Any],
     *,
     before_write: Optional[Callable[[], bool]] = None,
+    admitted: Optional[Callable[[], bool]] = None,
 ) -> bool:
     """:func:`_write_json_line` for several frames in ONE write and one drain,
     so no other writer's frame can land between them.
@@ -492,7 +509,8 @@ async def _write_json_lines(
     *before_write* runs once the write lock is held; when it returns False
     nothing is written and this returns False (a serialized call cancelled
     while it waited behind another write, ``backend_caller_scope``).
-    """
+    *admitted*, when given, is asked next, right before the write; False raises
+    :class:`ForwardWithdrawn` with nothing written."""
     payload = b"".join(
         json.dumps(obj, separators=(",", ":")).encode("utf-8") + b"\n" for obj in objs
     )
@@ -501,6 +519,8 @@ async def _write_json_lines(
     async with guard:
         if before_write is not None and not before_write():
             return False
+        if admitted is not None and not admitted():
+            raise ForwardWithdrawn("the sender is no longer admitted")
         writer.write(payload)
         # Bounded: a backend that stopped reading its stdin must not hang the
         # forwarding coroutine (and the heartbeat sweeper) forever. On timeout

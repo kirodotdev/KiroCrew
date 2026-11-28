@@ -30,9 +30,11 @@ from kiro_crew.mcp_gateway.backend import (
     has_recyclable_in_flight,
 )
 from kiro_crew.mcp_gateway.backend_stubs import _relabel_stub
+from kiro_crew.mcp_gateway.backend_wire import ForwardWithdrawn
 from kiro_crew.mcp_gateway.daemon import logger, session_describe
 from kiro_crew.mcp_gateway.daemon.admission_protocol import (
     _LEGACY_SPAWN_WAIT_SECS,
+    REJECT_CLASS_ISOLATION,
     _await_answering_pings,
     _negotiated_wait_budget,
     _PeerGone,
@@ -224,6 +226,75 @@ async def _declaring_agent(frame_agent: str, conn: _StubConn, writer: asyncio.St
         frame_agent,
     )
     return ""
+
+
+def _confined(conn: _StubConn) -> bool:
+    """Whether *conn* is served from inside a confined runtime (``identity._caller_confined``)."""
+    return facade._caller_confined(conn.stub_session_token, conn.attested_pids, conn.pid_start_ids)
+
+
+async def _remember_sender(conn: _StubConn, writer: asyncio.StreamWriter) -> None:
+    """Record, at Register, the two facts about the sender :func:`_unproven_caller` reads.
+
+    Whether the socket layer reports its pid, and whether it is the daemon's owner
+    (``control._owner_sender_refusal``). Both are fixed for the connection's life,
+    so the per-frame check can be synchronous.
+    """
+    conn.peer_pid_readable = socketsec.get_peer_pid(writer) is not None
+    conn.owner_registered = bool(
+        facade._OWNER_PID > 0 and conn.peer_pid_readable and await facade._sent_by_owner(writer)
+    )
+
+
+def _unproven_caller(conn: _StubConn) -> bool:
+    """Whether an owned daemon cannot place *conn* under a runtime its owner bound.
+
+    A connection is served when its session token carries an owner-sent agent
+    binding whose runtime is in the peer's kernel-attested host chain
+    (``conn.bound_agents``, see ``identity._token_agents``), or when the owner
+    itself registered it (a resource-subscription holder). Anything else, a
+    tokenless stub or a token nobody bound for this peer's runtime, may come
+    from a process that left a confined runtime's tree, which the tree alone
+    cannot tell apart. Only a daemon that holds a confined runtime asks: with none
+    recorded, there is no fence a process could have left, and every caller is
+    served as before. An unowned daemon has no owner to bind anything and no
+    confinement, so nothing is unproven there; nor is a peer whose pid the socket
+    layer cannot report, since no binding or confinement can be attested on such
+    a host either (the owner check needs the same pid).
+
+    Asked at Register and again on every frame, so a connection admitted while
+    nothing confined was recorded (a daemon restart before the owner's replay) is
+    dropped once a confined runtime is.
+    """
+    if facade._OWNER_PID <= 0 or conn.bound_agents:
+        return False
+    if not facade._CONFINED_RUNTIMES:
+        # No confined runtime on this daemon: nothing a process could have left,
+        # so every caller is served as it always was.
+        return False
+    return conn.peer_pid_readable and not conn.owner_registered
+
+
+def _still_admitted(conn: _StubConn) -> bool:
+    """Whether *conn* may still have a tool call written (asked under the write lock)."""
+    return not _confined(conn) and not facade._unproven_caller(conn)
+
+
+def _drop_if_confined(conn: _StubConn) -> bool:
+    """True, logged and audited, when *conn* must be served nothing more.
+
+    The caller returns, and the connection's teardown releases whatever backend
+    it attached.
+    """
+    if _confined(conn):
+        reason = "inside a confined runtime"
+    elif facade._unproven_caller(conn):
+        reason = "not under a runtime the gateway bound"
+    else:
+        return False
+    logger.warning("stub %s is %s; dropping conn", conn.stub_uuid, reason)
+    facade._audit_peer_denied(f"stub {conn.stub_uuid}: {reason}")
+    return True
 
 
 async def _await_declaring_agent(
@@ -478,6 +549,37 @@ async def _handle_connection(
         return
 
     conn = await _resolve_register_identity(register, writer, stub_uuid, pool_key)
+    try:
+        await facade._remember_sender(conn, writer)
+    except BaseException:
+        _conn_index_discard(conn)
+        raise
+    unproven = facade._unproven_caller(conn)
+    if unproven or _confined(conn):
+        # Served from inside a runtime its owner said is fenced tighter than any
+        # backend this daemon starts, or from a process the owner never bound
+        # (no token, or a token whose binding names no runtime this peer is
+        # under, as for a process that left a confined runtime's tree): refused
+        # with a fallback class, so the stub runs the server per chat inside
+        # its own sandbox.
+        _conn_index_discard(conn)
+        reason = (
+            "caller is not under a runtime the gateway bound; run this server per chat"
+            if unproven
+            else "caller is inside a confined runtime; run this server per chat"
+        )
+        logger.warning("rejected Register: stub %s %s", stub_uuid, reason)
+        facade._audit_peer_denied(f"stub {stub_uuid}: {reason}")
+        await _write_json_line(
+            writer,
+            {
+                "type": "rejected",
+                "reason": reason,
+                "class": REJECT_CLASS_ISOLATION,
+                "fallback": True,
+            },
+        )
+        return
     caller = conn.caller
 
     # Identity resolution already added conn to the claim index. Until bridge
@@ -661,6 +763,13 @@ async def _handle_connection(
                     except (OSError, ConnectionError):
                         return
                 continue
+            # A confining claim that landed after this stub registered (a
+            # warm-pool claim, or the owner's re-claim after a daemon restart):
+            # nothing more is forwarded for it. Asked again after every await
+            # below that can let such a claim land, before ``ready`` and before
+            # each forward.
+            if _drop_if_confined(conn):
+                return
             # Claim-push pickup: a concurrent ``claim`` connection may have
             # re-targeted this connection's identity via ``conn.caller``.
             # Sync per-frame so the very next forward carries the new caller.
@@ -791,6 +900,8 @@ async def _handle_connection(
                     # OTEL metric: acquire-only duration (captured above, before
                     # attach_stub + create_task overhead).
                     _emit_backend_acquire_metric(_acquire_ms, warm=not _was_spawned)
+                if _drop_if_confined(conn):
+                    return
                 await _write_json_line(writer, {"type": "ready"})
                 continue
 
@@ -901,6 +1012,8 @@ async def _handle_connection(
                         f"bound to owner port {backend.owner_port}, "
                         f"which is now {facade._OWNER_PORT}"
                     )
+                if _drop_if_confined(conn):
+                    return
                 if _should_leave_unshareable(backend, stub_uuid, msg):
                     # The server sent a request no single chat owns. This
                     # session moves to a private backend between calls, so no
@@ -914,8 +1027,15 @@ async def _handle_connection(
                 forward_caller = _caller_for_backend(backend, caller, conn)
                 unsent = not getattr(backend, "is_alive", True)
                 await backend.forward_from_stub(
-                    stub_uuid, msg, caller=forward_caller, tenant_nonce=conn.tenant_nonce
+                    stub_uuid,
+                    msg,
+                    caller=forward_caller,
+                    tenant_nonce=conn.tenant_nonce,
+                    admitted=lambda: _still_admitted(conn),
                 )
+            except ForwardWithdrawn:
+                _drop_if_confined(conn)
+                return
             except BackendGone as exc:
                 # Transparent respawn: a shared backend dying must NOT brick
                 # this stub's transport (which would make kiro-cli mark the
@@ -991,6 +1111,10 @@ async def _handle_connection(
                 pending.extendleft(reversed(_frame_lines(held)))
                 replacement, inbox, writer_task = recovered
                 backend = replacement
+                # The respawn awaited; a confining frame may have landed. Asked
+                # before either forward to the replacement below.
+                if _drop_if_confined(conn):
+                    return
                 if agent_rebind_initialize:
                     # This frame is the session's own ``initialize`` and the
                     # replacement was primed from it (``prime_initialize`` left
@@ -999,9 +1123,17 @@ async def _handle_connection(
                     # stub's ``_replay_initialize`` (``stub_link.py``), which
                     # would drop this MCP server for the whole session.
                     forward_caller = _caller_for_backend(replacement, caller, conn)
-                    await replacement.forward_from_stub(
-                        stub_uuid, msg, caller=forward_caller, tenant_nonce=conn.tenant_nonce
-                    )
+                    try:
+                        await replacement.forward_from_stub(
+                            stub_uuid,
+                            msg,
+                            caller=forward_caller,
+                            tenant_nonce=conn.tenant_nonce,
+                            admitted=lambda: _still_admitted(conn),
+                        )
+                    except ForwardWithdrawn:
+                        _drop_if_confined(conn)
+                        return
                     continue
                 # A request the old backend is known never to have received is
                 # sent to the replacement, so it runs exactly once: not every
@@ -1028,7 +1160,11 @@ async def _handle_connection(
                             msg,
                             caller=_caller_for_backend(replacement, caller, conn),
                             tenant_nonce=conn.tenant_nonce,
+                            admitted=lambda: _still_admitted(conn),
                         )
+                    except ForwardWithdrawn:
+                        _drop_if_confined(conn)
+                        return
                     except BackendGone as again:
                         await _write_json_line(
                             writer,

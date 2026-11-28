@@ -20,12 +20,24 @@ def _forget_stub_agent_bindings():
     and ``mcp_gateway.daemon.identity._AGENT_BINDINGS`` (what the daemon serves a
     stub's declared env by) are process-wide, and tests reuse tokens, so one test's
     binding would grant an agent to, or send a frame for, the next test's stub.
+    The daemon's confined runtimes and tokens (``_CONFINED_RUNTIMES``,
+    ``_CONFINED_TOKENS``) are cleared for the same reason: one test's confining
+    claim would refuse the next test's stub.
     """
 
     def clear():
+        # An in-process ``run_gatewayd(owner_pid=...)`` sets the daemon's owner as
+        # a module global; left set, it makes the next test's daemon an owned one,
+        # which serves only the stubs its owner bound.
+        gatewayd = sys.modules.get("kiro_crew.mcp_gateway.gatewayd")
+        if gatewayd is not None:
+            gatewayd._OWNER_PID = 0
         for name, table in (
             ("kiro_crew.mcp_gateway.claim", "_BOUND_AGENTS"),
+            ("kiro_crew.mcp_gateway.claim", "_CONFINED_BINDINGS"),
             ("kiro_crew.mcp_gateway.daemon.identity", "_AGENT_BINDINGS"),
+            ("kiro_crew.mcp_gateway.daemon.identity", "_CONFINED_RUNTIMES"),
+            ("kiro_crew.mcp_gateway.daemon.identity", "_CONFINED_TOKENS"),
         ):
             module = sys.modules.get(name)
             if module is not None:
