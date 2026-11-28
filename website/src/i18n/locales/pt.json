@@ -10968,7 +10968,17 @@
       "clear_monitor": "Excluir monitor parado",
       "confirm_clear": "Excluir o monitor definitivamente",
       "terminal_exits": "Reiniciar volta a vigiar a mesma pull request. Excluir monitor parado o remove definitivamente e libera esta sessão para vigiar outra coisa.",
-      "clear_monitor_question": "Excluir este monitor definitivamente?"
+      "restart_skips_also_wake": "Reiniciar não vigia as outras pull requests listadas acima.",
+      "clear_monitor_question": "Excluir este monitor definitivamente?",
+      "also_wakes_on": "Também desperta com",
+      "also_wake_states": {
+        "open": "Aguardando",
+        "merged": "Mesclada",
+        "closed": "Fechada",
+        "unreadable": "Não pode ser lida",
+        "stopped": "Parada junto com a vigilância"
+      },
+      "also_wake_not_delivered": "Não entregue"
     },
     "agentTemplateDetail": {
       "changes_count_one": "{{count}} alteração",
