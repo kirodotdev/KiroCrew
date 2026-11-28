@@ -34,7 +34,9 @@ What is flagged, found through ``ast``:
   A closure sees the names its enclosing function bound, so
   ``state = _read(); def persist(): save(state)`` is reported as ``persist``.
 
-A reader is resolved in its own module (a bare call, or ``self.`` / ``cls.``),
+A reader is resolved in its own module (a bare call, or ``self.`` / ``cls.``,
+which names the enclosing class's own method when it defines one and any reader
+of that name otherwise, as for an inherited method),
 through ``from <module> import <reader>``, or as ``<module>.<reader>()`` for an
 imported project module. A call that passes ``strict=True``,
 ``fail_closed=True``, ``for_update=True`` or ``required=True`` asks the reader
@@ -148,29 +150,31 @@ def _is_empty(value: ast.expr) -> bool:
 class _Function:
     """One function's own nodes (nested functions and classes excluded)."""
 
-    def __init__(self, qual: str, parent: _Function | None) -> None:
+    def __init__(self, qual: str, parent: _Function | None, cls: str) -> None:
         self.qual = qual
         self.parent = parent
+        #: Qualified name of the class whose ``self`` / ``cls`` it sees ("" outside one).
+        self.cls = cls
         self.nodes: list[ast.AST] = []
 
 
 def _index(tree: ast.Module) -> list[_Function]:
     """Every function with a qualified name, methods and nested ones included, in one pass."""
     functions: list[_Function] = []
-    stack: list[tuple[ast.AST, _Function | None, str]] = [(tree, None, "")]
+    stack: list[tuple[ast.AST, _Function | None, str, str]] = [(tree, None, "", "")]
     while stack:
-        node, owner, prefix = stack.pop()
+        node, owner, prefix, cls = stack.pop()
         for child in ast.iter_child_nodes(node):
             if isinstance(child, _FUNCS):
-                fn = _Function(f"{prefix}{child.name}", owner)
+                fn = _Function(f"{prefix}{child.name}", owner, cls)
                 functions.append(fn)
-                stack.append((child, fn, f"{fn.qual}."))
+                stack.append((child, fn, f"{fn.qual}.", cls))
             elif isinstance(child, ast.ClassDef):
-                stack.append((child, owner, f"{prefix}{child.name}."))
+                stack.append((child, owner, f"{prefix}{child.name}.", f"{prefix}{child.name}"))
             else:
                 if owner is not None:
                     owner.nodes.append(child)
-                stack.append((child, owner, prefix))
+                stack.append((child, owner, prefix, cls))
     return functions
 
 
@@ -210,18 +214,19 @@ class _Module:
         self.package = self.name if path.name == "__init__.py" else self.name.rpartition(".")[0]
         self.tree: ast.Module | None = None
         self.functions: list[_Function] = []
+        #: Qualified names of the lenient readers, and their bare names.
+        self.lenient: set[str] = set()
         self.readers: set[str] = set()
 
     def parse(self) -> None:
         if self.tree is None and self.text is not None:
             self.tree = ast.parse(self.text, filename=self.rel)
             self.functions = _index(self.tree)
-            self.readers = {
-                fn.qual.rpartition(".")[2] for fn in self.functions if is_lenient_reader(fn)
-            }
+            self.lenient = {fn.qual for fn in self.functions if is_lenient_reader(fn)}
+            self.readers = {qual.rpartition(".")[2] for qual in self.lenient}
 
     def release(self) -> None:
-        """Drop the parsed tree and keep ``readers``, the one result other modules read."""
+        """Drop the parsed tree and keep the readers, the one result other modules read."""
         self.tree = None
         self.functions = []
 
@@ -255,8 +260,9 @@ def _imports(module: _Module, modules: dict[str, _Module]) -> tuple[dict[str, st
 
 def _scan_module(module: _Module, modules: dict[str, _Module]) -> dict[str, list[int]]:
     aliases, imported = _imports(module, modules)
+    defined = {fn.qual for fn in module.functions}
 
-    def is_reader(call: ast.Call) -> bool:
+    def is_reader(call: ast.Call, cls: str) -> bool:
         if any(
             k.arg in _STRICT_FLAGS and isinstance(k.value, ast.Constant) and k.value.value is True
             for k in call.keywords
@@ -268,6 +274,9 @@ def _scan_module(module: _Module, modules: dict[str, _Module]) -> dict[str, list
         if isinstance(func, ast.Attribute) and isinstance(func.value, ast.Name):
             owner = func.value.id
             if owner in {"self", "cls"}:
+                method = f"{cls}.{func.attr}"
+                if method in defined:
+                    return method in module.lenient
                 return func.attr in module.readers
             if owner in aliases:
                 return func.attr in modules[aliases[owner]].readers
@@ -281,7 +290,7 @@ def _scan_module(module: _Module, modules: dict[str, _Module]) -> dict[str, list
         bound = set(bound_by.get(id(fn.parent), ())) if fn.parent is not None else set()
         for node in fn.nodes:
             if isinstance(node, (ast.Assign, ast.AnnAssign)) and isinstance(node.value, ast.Call):
-                if is_reader(node.value):
+                if is_reader(node.value, fn.cls):
                     targets = node.targets if isinstance(node, ast.Assign) else [node.target]
                     bound |= {
                         sub.id for t in targets for sub in ast.walk(t) if isinstance(sub, ast.Name)
@@ -293,7 +302,7 @@ def _scan_module(module: _Module, modules: dict[str, _Module]) -> dict[str, list
             args = [*node.args, *(k.value for k in node.keywords)]
             if any(
                 (isinstance(sub, ast.Name) and sub.id in bound)
-                or (isinstance(sub, ast.Call) and is_reader(sub))
+                or (isinstance(sub, ast.Call) and is_reader(sub, fn.cls))
                 for arg in args
                 for sub in ast.walk(arg)
             ):
@@ -471,6 +480,26 @@ def test_a_method_reader_and_a_nested_function_are_named_by_qualname() -> None:
         "    persist()\n"
     )
     assert set(_planted(body)) == {"pkg/store.py::Store.add.inner", "pkg/store.py::run.persist"}
+
+
+def test_a_self_call_reads_the_method_of_its_own_class() -> None:
+    # Two classes share a method name; only the lenient one's rewrite is flagged,
+    # and a subclass that inherits it is still flagged.
+    def cls(name: str, caught: str) -> str:
+        return (
+            f"class {name}:\n"
+            "    def _read(self):\n        try:\n            return load()\n"
+            f"        except {caught}:\n            return {{}}\n"
+            "    def put(self):\n        self._write(self._read())\n"
+        )
+
+    source = (
+        cls("Lenient", "OSError")
+        + cls("Strict", "FileNotFoundError")
+        + "class Child(Lenient):\n    def put(self):\n        self._write(self._read())\n"
+    )
+    found = _planted("", {"pkg/two.py": source})
+    assert set(found) == {"pkg/two.py::Lenient.put", "pkg/two.py::Child.put"}
 
 
 def test_a_reader_imported_from_another_module_is_resolved() -> None:
