@@ -1786,13 +1786,12 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   or Z), and an unquoted value that starts with a Han, kana or Hangul character is
   a sentence, not a value (any other non-ASCII first character, such as an
   accented letter, an emoji or a full-width symbol, is read as a value). Every hit
-  of the first pass is kept. A hit of the second pass is kept when it overlaps no
-  hit of the first and no hit of the first starts at its key, or when it reaches
-  at least to the end of every first-pass hit it overlaps and past at least one of
-  them (a full-width quoted value whose head the first pass masked up to an ASCII
-  `,`). Overlapping Secret hits are masked as their union (`engine.resolve`), so
-  the second pass only adds masking to what the text as written gets; the open
-  units of both passes hold the stream.
+  of the first pass is kept. A hit of the second pass is kept unless it lies inside
+  one hit of the first (a full-width quoted value the first pass masked only part
+  of is kept), so the merge drops no character either pass reads.
+  Overlapping Secret hits are masked as their union (`engine.resolve`), so the
+  second pass only adds masking to what the text as written gets; the open units
+  of both passes hold the stream.
   `identifiers.py` parses a URL's query per
   RFC 3986 and masks only the values of credential-type parameters. `identifiers.py` and
   `identifier_values.py` mark values that stay visible (AWS access key IDs, account

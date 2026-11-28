@@ -151,6 +151,21 @@ def test_a_full_width_quoted_value_is_masked_past_a_separator(text: str) -> None
     assert "".join(r.feed(ch) for ch in text) + r.flush() == out
 
 
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password=\uff02Zq8vLm2x token=Kd9pRt4abc\uff02",
+        "说明：password=\uff02Zq8vLm2x token=Kd9pRt4abc\uff02",
+    ],
+)
+def test_a_full_width_quoted_value_holding_another_label_is_masked_whole(text: str) -> None:
+    out = redact(text)
+    assert "Zq8vLm2x" not in out and "token=" not in out and "Kd9pRt4abc" not in out
+    assert out.count(TAG) == 1
+    r = StreamRedactor()
+    assert "".join(r.feed(ch) for ch in text) + r.flush() == out
+
+
 _LABEL_SHAPES = (
     "{k}={v}",
     "{k}: {v}",
