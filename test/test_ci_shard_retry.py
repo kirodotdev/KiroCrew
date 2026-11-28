@@ -129,6 +129,12 @@ SHA = "a" * 40
 # The file a scenario's list of changed paths is written to.
 CHANGED = "changed-files.txt"
 
+
+def changed(*paths: str) -> str:
+    """The list as the workflow step writes it: the marker, then one path per line."""
+    return "".join(line + "\n" for line in (RETRY.CHANGED_MARKER, *paths))
+
+
 # name -> (files, pytest arguments, extra environment, opted in)
 SCENARIOS: dict[str, tuple[dict[str, str], list[str], dict[str, str], bool]] = {
     "broken": ({"test_a.py": BROKEN + PASSING}, [], {}, True),
@@ -225,33 +231,101 @@ SCENARIOS: dict[str, tuple[dict[str, str], list[str], dict[str, str], bool]] = {
         {"PYTEST_ADDOPTS": "--junit-xml report.xml"},
         True,
     ),
-    # CHANGED is the list of paths the pull request changed, one per line.
-    "own_file": ({"test_a.py": FLAKY + PASSING, CHANGED: "test_a.py\n"}, [], {}, True),
+    # CHANGED is the list of paths the pull request changed.
+    "own_file": ({"test_a.py": FLAKY + PASSING, CHANGED: changed("test_a.py")}, [], {}, True),
     "other_file": (
-        {"test_a.py": FLAKY, "test_b.py": PASSING, CHANGED: "test_b.py\nsrc/pkg/mod.py\n"},
+        {
+            "test_a.py": FLAKY,
+            "test_b.py": PASSING,
+            CHANGED: changed("test_b.py", "src/pkg/mod.py", "scripts/tool.py", "test/data.json"),
+        },
         [],
         {},
         True,
     ),
     "own_and_other": (
-        {"test_a.py": FLAKY, "test_b.py": FLAKY, CHANGED: "test_b.py\n"},
+        {"test_a.py": FLAKY, "test_b.py": FLAKY, CHANGED: changed("test_b.py")},
         [],
         {},
         True,
     ),
-    # The list spells the path with backslashes and a leading `./`.
+    # The list spells the path with backslashes and a leading `./`, with CRLF ends.
     "own_file_other_spelling": (
-        {"sub/test_a.py": FLAKY, CHANGED: ".\\sub\\test_a.py\r\n"},
+        {
+            "sub/test_a.py": FLAKY,
+            CHANGED: RETRY.CHANGED_MARKER + "\r\n.\\sub\\test_a.py\r\n",
+        },
         [],
         {},
         True,
     ),
     "own_file_parametrized": (
-        {"test_a.py": GROUPED_PARAMS, CHANGED: "\ntest_a.py\n"},
+        {"test_a.py": GROUPED_PARAMS, CHANGED: changed("", "test_a.py")},
         ["-p", "xdist", "-n", "2", "--dist", "loadgroup"],
         {},
         True,
     ),
+    # A whole-suite session, as a test-only pull request gets when a path it
+    # changed forces the full Windows suite: the changed test is one file of many.
+    "full_suite_own_file": (
+        {
+            "test/test_keep.py": PASSING,
+            "test/test_more.py": PASSING,
+            "test/test_windows_thing.py": FLAKY,
+            CHANGED: changed("test/test_windows_thing.py"),
+        },
+        [],
+        {},
+        True,
+    ),
+    # The same when the pull request changed more test files than a leaf run takes.
+    "full_suite_many_changed": (
+        {
+            "test/test_keep.py": PASSING,
+            "test/test_a.py": FLAKY,
+            CHANGED: changed(*(f"test/test_changed_{n}.py" for n in range(45)), "test/test_a.py"),
+        },
+        [],
+        {},
+        True,
+    ),
+    # A changed test that is not `test_*.py` directly under `test/`.
+    "nested_own_file": (
+        {"test/sub/test_nested.py": FLAKY, CHANGED: changed("test/sub/test_nested.py")},
+        [],
+        {},
+        True,
+    ),
+    "conftest_above": (
+        {"test/sub/test_a.py": FLAKY, CHANGED: changed("test/conftest.py")},
+        [],
+        {},
+        True,
+    ),
+    "conftest_at_root": (
+        {"test/sub/test_a.py": FLAKY, CHANGED: changed("conftest.py")},
+        [],
+        {},
+        True,
+    ),
+    "conftest_elsewhere": (
+        {
+            "test/sub/test_a.py": FLAKY,
+            CHANGED: changed("test/other/conftest.py", "src/conftest.py"),
+        },
+        [],
+        {},
+        True,
+    ),
+    "helper_changed": (
+        {"test/sub/test_a.py": FLAKY, CHANGED: changed("test/shared/fixtures_for_x.py")},
+        [],
+        {},
+        True,
+    ),
+    # A file that holds no marker: never written, or cut short at its start.
+    "changed_no_marker": ({"test_a.py": FLAKY, CHANGED: ""}, [], {}, True),
+    "changed_marker_missing": ({"test_a.py": FLAKY, CHANGED: "test_b.py\n"}, [], {}, True),
     "changed_unset": ({"test_a.py": FLAKY}, [], {RETRY.ENV_CHANGED: ""}, True),
     "changed_unreadable": (
         {"test_a.py": FLAKY},
@@ -334,7 +408,7 @@ def runs(tmp_path_factory: pytest.TempPathFactory) -> Runs:
         root = tmp_path_factory.mktemp(name)
         write(root, "pytest.ini", "[pytest]\n")
         # Unless the scenario says otherwise, the pull request changed nothing here.
-        for file_name, content in {CHANGED: "", **files}.items():
+        for file_name, content in {CHANGED: changed(), **files}.items():
             write(root, file_name, content)
         done = run_scenario(root, args, env_extra, opt_in)
         results[name] = (done, RETRY.read_record(root / "record.jsonl"), root)
@@ -388,9 +462,10 @@ def test_one_flaky_and_one_broken_test_keep_the_job_red_and_record_the_flaky(
 def test_a_failed_test_in_a_file_the_pull_request_changed_is_not_retried(runs: Runs) -> None:
     done, record, _ = runs["own_file"]
     assert done.returncode == 1, done.stdout
-    assert "a failed test is in a file this pull request changed (test_a.py); no retry" in (
-        done.stdout
-    )
+    assert (
+        "a failed test is in, or is set up by, a file this pull request changed "
+        "(test_a.py); no retry"
+    ) in done.stdout
     assert "retrying" not in done.stdout
     assert record == []
 
@@ -411,6 +486,71 @@ def test_one_changed_file_among_the_failures_stops_the_whole_retry(runs: Runs) -
 
 @pytest.mark.parametrize(
     ("name", "path"),
+    [
+        ("full_suite_own_file", "test/test_windows_thing.py"),
+        ("full_suite_many_changed", "test/test_a.py"),
+        ("nested_own_file", "test/sub/test_nested.py"),
+    ],
+)
+def test_a_changed_test_is_not_retried_in_a_whole_suite_session(
+    runs: Runs, name: str, path: str
+) -> None:
+    done, record, _ = runs[name]
+    assert done.returncode == 1, done.stdout
+    assert f"({path}); no retry" in done.stdout
+    assert "retrying" not in done.stdout
+    assert record == []
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
+    [
+        ("conftest_above", "test/conftest.py"),
+        ("conftest_at_root", "conftest.py"),
+        ("helper_changed", "test/shared/fixtures_for_x.py"),
+    ],
+)
+def test_a_changed_conftest_or_helper_stops_the_retry_of_the_tests_it_sets_up(
+    runs: Runs, name: str, path: str
+) -> None:
+    done, record, _ = runs[name]
+    assert done.returncode == 1, done.stdout
+    assert f"({path}); no retry" in done.stdout
+    assert record == []
+
+
+def test_a_conftest_in_another_folder_leaves_the_retry_on(runs: Runs) -> None:
+    done, record, _ = runs["conftest_elsewhere"]
+    assert done.returncode == 0, done.stdout
+    assert outcomes(record) == {"test/sub/test_a.py::test_flaky": RETRY.PASSED_ON_RETRY}
+
+
+@pytest.mark.parametrize(
+    ("test_path", "paths", "hit"),
+    [
+        ("test/test_a.py", ["test/test_a.py"], "test/test_a.py"),
+        ("test/test_a.py", ["test/test_b.py", "src/kiro_crew/mod.py"], None),
+        ("test/sub/test_a.py", ["test/sub/conftest.py"], "test/sub/conftest.py"),
+        ("test/sub/deep/test_a.py", ["test/sub/conftest.py"], "test/sub/conftest.py"),
+        ("test/sub/test_a.py", ["conftest.py"], "conftest.py"),
+        ("test/sub/test_a.py", ["test/subway/conftest.py"], None),
+        ("test/subway/test_a.py", ["test/sub/conftest.py"], None),
+        ("test/test_a.py", ["test/sub/conftest.py"], None),
+        ("test/test_a.py", ["test/helpers.py"], "test/helpers.py"),
+        ("src/pkg/tests/test_a.py", ["test/sub/fixtures.py"], "test/sub/fixtures.py"),
+        ("test/test_a.py", ["test/sub/thing_test.py"], None),
+        ("test/test_a.py", ["test/data.json", "test/notes.md", "tests_extra/helpers.py"], None),
+        ("test/test_a.py", ["scripts/test_helpers.py", "src/pkg/helpers.py"], None),
+    ],
+)
+def test_what_makes_a_test_the_pull_requests_own(
+    test_path: str, paths: list[str], hit: str | None
+) -> None:
+    assert RETRY.changed_for(test_path, frozenset(paths)) == hit
+
+
+@pytest.mark.parametrize(
+    ("name", "path"),
     [("own_file_other_spelling", "sub/test_a.py"), ("own_file_parametrized", "test_a.py")],
 )
 def test_a_changed_file_is_matched_however_the_list_or_the_id_spells_it(
@@ -422,7 +562,10 @@ def test_a_changed_file_is_matched_however_the_list_or_the_id_spells_it(
     assert record == []
 
 
-@pytest.mark.parametrize("name", ["changed_unset", "changed_unreadable"])
+@pytest.mark.parametrize(
+    "name",
+    ["changed_unset", "changed_unreadable", "changed_no_marker", "changed_marker_missing"],
+)
 def test_no_list_of_changed_files_retries_nothing(runs: Runs, name: str) -> None:
     done, record, _ = runs[name]
     assert done.returncode == 1, done.stdout
@@ -433,16 +576,19 @@ def test_no_list_of_changed_files_retries_nothing(runs: Runs, name: str) -> None
 
 def test_the_list_of_changed_files_is_read_one_path_per_line(tmp_path: Path) -> None:
     listed = tmp_path / "changed.txt"
+    known = {RETRY.ENV_CHANGED: str(listed)}
     listed.write_text(
-        "test/test_a.py\r\n\n  .\\test\\sub\\test_b.py  \n./src/x.py\n", encoding="utf-8"
+        RETRY.CHANGED_MARKER + "\r\ntest/test_a.py\r\n\n  .\\test\\sub\\test_b.py  \n./src/x.py\n",
+        encoding="utf-8",
     )
-    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(listed)}) == {
-        "test/test_a.py",
-        "test/sub/test_b.py",
-        "src/x.py",
-    }
-    listed.write_text("", encoding="utf-8")
-    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(listed)}) == frozenset()
+    assert RETRY.changed_files(known) == {"test/test_a.py", "test/sub/test_b.py", "src/x.py"}
+    # The marker alone: the step ran, and the pull request changed nothing.
+    listed.write_text(changed(), encoding="utf-8")
+    assert RETRY.changed_files(known) == frozenset()
+    # No marker on the first line: the list is not known, whatever else it holds.
+    for text in ("", "\n", "test/test_a.py\n", "test/test_a.py\n" + RETRY.CHANGED_MARKER + "\n"):
+        listed.write_text(text, encoding="utf-8")
+        assert RETRY.changed_files(known) is None, text
     assert RETRY.changed_files({}) is None
     assert RETRY.changed_files({RETRY.ENV_CHANGED: ""}) is None
     assert RETRY.changed_files({RETRY.ENV_CHANGED: str(tmp_path / "none.txt")}) is None
@@ -626,9 +772,9 @@ def test_a_retry_pass_that_did_not_report_records_each_test_as_failed_again(
     monkeypatch.setenv(RETRY.ENV_RECORD, str(record))
     monkeypatch.setenv(RETRY.ENV_SHARD, "7")
     monkeypatch.delenv(RETRY.ENV_HEAD_SHA, raising=False)
-    changed = tmp_path / CHANGED
-    changed.write_text("", encoding="utf-8")
-    monkeypatch.setenv(RETRY.ENV_CHANGED, str(changed))
+    listed = tmp_path / CHANGED
+    listed.write_text(changed(), encoding="utf-8")
+    monkeypatch.setenv(RETRY.ENV_CHANGED, str(listed))
     manager = SimpleNamespace(get_plugin=lambda name: None)
     session = SimpleNamespace(
         config=SimpleNamespace(pluginmanager=manager),

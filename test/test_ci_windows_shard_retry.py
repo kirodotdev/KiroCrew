@@ -112,7 +112,11 @@ def test_the_changed_files_are_listed_before_the_tests_on_a_pull_request(steps) 
     command = step["run"]
     # The pull request's own change: the merge commit against its first parent.
     # Deleted paths are left out; a renamed file is listed under its new name.
-    assert 'diff --name-only --diff-filter=d HEAD^1 HEAD > "$CHANGED_FILE"' in command
+    retry = _retry_module()
+    assert (
+        f'{{ echo "{retry.CHANGED_MARKER}"; git -c core.quotepath=off diff --name-only '
+        '--diff-filter=d HEAD^1 HEAD; } > "$CHANGED_FILE"'
+    ) in command
     # A path outside ASCII is written as it is, not quoted and escaped.
     assert "-c core.quotepath=off" in command
     # A list that could not be written leaves no file, and no file means no retry.

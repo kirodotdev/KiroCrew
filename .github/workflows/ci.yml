@@ -2362,15 +2362,18 @@ jobs:
       - name: List the files this pull request changed
         # For the shard retry: a pull request's own test must pass without a
         # retry, so the plugin retries nothing when a failed test is in one of
-        # these files. HEAD is the pull request's merge commit and HEAD^1 its
-        # base, which the checkout keeps. If the list cannot be written there
-        # is no file, and the plugin then retries nothing.
+        # these files, or is set up by a conftest.py or a helper module among
+        # them. HEAD is the pull request's merge commit and HEAD^1 its base,
+        # which the checkout keeps. If the list cannot be written there is no
+        # file, and the plugin then retries nothing.
         if: ${{ github.event_name == 'pull_request' }}
         shell: bash
         env:
           CHANGED_FILE: ${{ runner.temp }}/ci-shard-retry-changed.txt
         run: |
-          if ! git -c core.quotepath=off diff --name-only --diff-filter=d HEAD^1 HEAD > "$CHANGED_FILE"; then
+          # The first line is the marker the plugin requires, so an empty list
+          # is told from a file that was never written.
+          if ! { echo "# files this pull request changed"; git -c core.quotepath=off diff --name-only --diff-filter=d HEAD^1 HEAD; } > "$CHANGED_FILE"; then
             rm -f "$CHANGED_FILE"
             echo "::warning::could not list the changed files; the shard retry is off for this shard."
           fi

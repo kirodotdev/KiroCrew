@@ -392,11 +392,17 @@ Three structural facts explain most of the rest:
   of them pass. More than 5 failures, a crashed worker, a collection error, a
   session stopped by `-x` / `--maxfail`, or a failure a plugin counted beside the
   tests (a `--cov-fail-under` miss) retries nothing. Nor does a session in which
-  a failed test is in a file the pull request changed: a pull request's own test
-  must pass without a retry. The job lists those files before the tests
-  (`git diff --name-only --diff-filter=d HEAD^1 HEAD` on the merge commit) and
-  names the list in `CI_SHARD_RETRY_CHANGED_FILES`; with no list, nothing is
-  retried. Report-writing options
+  a failed test is the pull request's own: its file is among the paths the pull
+  request changed (a renamed file under its new name), or a `conftest.py` in its
+  folder or a folder above it is, or any Python file under `test/` that is not a
+  test module is (a shared helper or fixture; imports are not traced). A pull
+  request's own test must pass without a retry. The job lists the changed paths
+  before the tests (`git diff --name-only --diff-filter=d HEAD^1 HEAD` on the
+  merge commit, after a marker line) and names the list in
+  `CI_SHARD_RETRY_CHANGED_FILES`; with no list, or one without the marker,
+  nothing is retried. A change to product code that makes an unchanged test
+  flaky is not caught by this rule: that test is retried, and the record and the
+  job summary are its trace. Report-writing options
   (`--junitxml`, `--report-log`, `--cov*`, `--json-report*`) are dropped from the
   retry so the first session's reports stay whole. Each retried test is one JSON
   line (`nodeid`, `first_failure`, `outcome`, `shard`, `head_sha`) in
