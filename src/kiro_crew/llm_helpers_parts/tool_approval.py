@@ -351,11 +351,26 @@ async def _resolve_permission(
     def _log_send_refused() -> None:
         # ``approve_tool`` answers both the batch write guard and the security
         # floor with False; only the floor is a security block.
-        from kiro_crew.agent_sdk import batch_guard_refusal_outcome, take_batch_guard_refusal
+        from kiro_crew.agent_sdk import (
+            batch_guard_refusal_outcome,
+            take_batch_guard_refusal,
+            take_floor_refusal,
+        )
 
         reason = take_batch_guard_refusal(provider, event.request_id)
         if reason is None:
-            _log(OUTCOME_REJECTED_TRANSPORT_FLOOR, metadata={"mechanism": "always_deny_transport"})
+            # The floor's own rule, so the row and an unattended caller's tally can
+            # say which rule refused the call, and tell a resolver stall from a match.
+            try:
+                floor_reason = take_floor_refusal(provider, event.request_id) or ""
+            except Exception:
+                # A provider that cannot read the reason still gets its audit row.
+                floor_reason = ""
+            _log(
+                OUTCOME_REJECTED_TRANSPORT_FLOOR,
+                error=floor_reason,
+                metadata={"mechanism": "always_deny_transport"},
+            )
             return
         outcome, metadata = batch_guard_refusal_outcome(reason)
         _log(outcome, metadata=metadata)

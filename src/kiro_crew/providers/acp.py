@@ -1195,6 +1195,10 @@ class AcpProvider(LLMProvider):
         """The client's batch-guard refusal reason for *request_id*, taken once."""
         return self._client.take_batch_refusal(request_id)
 
+    def take_floor_refusal(self, request_id: str | int) -> str | None:
+        """The client's security-floor refusal reason for *request_id*, taken once."""
+        return self._client.take_floor_refusal(request_id)
+
     async def reject_tool(self, request_id: str | int, reason: str = "") -> None:
         # *reason*: what the person typed with the rejection, sent only when given
         # (see ``AcpClient.reject_tool``), so a bare reject reaches the client as before.

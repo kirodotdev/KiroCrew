@@ -271,6 +271,10 @@ class AcpSessionHandle:
         """The batch write guard's reason for refusing *request_id*, taken once."""
         return batch_guard.take_refusal(self, request_id)
 
+    def take_floor_refusal(self, request_id: str | int) -> str | None:
+        """The security floor's reason for refusing *request_id*, taken once."""
+        return batch_guard.take_refusal(self, request_id, store=batch_guard.FLOOR_REFUSALS)
+
     _restore_withdrawn = _sh_permissions._restore_withdrawn
     reject_tool = _sh_permissions.reject_tool
     _deny_zero_tools = _sh_permissions._deny_zero_tools

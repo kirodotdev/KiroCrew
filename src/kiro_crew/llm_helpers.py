@@ -202,8 +202,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         save_conversation_turn_off_loop,
     )
     from kiro_crew.llm_helpers_parts.turn_stream import (  # noqa: F401
+        _UNFINGERPRINTED,
         _UNFINISHED_TURN_STOP_REASONS,
+        _call_fingerprint,
         _join_continued,
+        _without_retried_stalls,
         stream_and_collect,
         stream_and_collect_json,
         unfinished_turn_error,
