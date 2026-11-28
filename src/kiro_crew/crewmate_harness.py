@@ -748,9 +748,10 @@ async def refresh_session_verdict(session_key: str) -> None:
     if not crew:
         return
     from kiro_crew import crewmate_harness_notice
-    from kiro_crew.slack.handler import get_dashboard_state
 
-    state = get_dashboard_state()
+    # The bell the gateway bound at start (``crewmate_harness_notice.schedule``),
+    # Slack or no Slack; a gateway that never bound one (test mode) rings nothing.
+    state = crewmate_harness_notice.bound_state()
     if state is None:
         return
     if moved:

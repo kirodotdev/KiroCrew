@@ -975,14 +975,14 @@ class TestColdStartRefresh:
     def test_an_external_hooks_edit_moves_the_next_cold_start_to_kas(
         self, limits, declared, _floor_monkeypatch
     ):
-        from kiro_crew import crewmate_harness
+        from kiro_crew import crewmate_harness, crewmate_harness_notice
 
         cfg = _cfg("claude", "claude", inherited=True)
         state = _State()
         _floor_monkeypatch.setattr(
             "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda *a, **k: cfg)
         )
-        _floor_monkeypatch.setattr("kiro_crew.slack.handler.get_dashboard_state", lambda: state)
+        _floor_monkeypatch.setattr(crewmate_harness_notice, "_STATE", state, raising=False)
 
         async def _pin():
             return crewmate_harness.crewmate_backend_pin(cfg, DM_KEY)
@@ -1012,7 +1012,7 @@ class TestColdStartRefresh:
         _floor_monkeypatch.setattr(
             "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda *a, **k: cfg)
         )
-        _floor_monkeypatch.setattr("kiro_crew.slack.handler.get_dashboard_state", lambda: state)
+        _floor_monkeypatch.setattr(crewmate_harness_notice, "_STATE", state, raising=False)
 
         asyncio.run(crewmate_harness.refresh_session_verdict(DM_KEY))
         # A second cold start, as after a restart, says nothing more.
@@ -1021,6 +1021,67 @@ class TestColdStartRefresh:
         _kind, title, _body, url, channel = state.notes[0]
         assert "Claude Code" in title and url == "/members?member=atlas"
         assert channel == crewmate_harness_notice.NOTE_CHANNEL
+
+    def test_a_cron_run_kept_on_kas_by_the_bots_file_rings_its_note_once(
+        self, limits, declared, _floor_monkeypatch
+    ):
+        """A Bot that only runs through its cron gets the same per-Bot note as its chat.
+
+        The cron fire runs a Bot's turn on its worker under the job's own key
+        (``cron_worker_execution`` then ``note_worker_session``), so the key names
+        the Bot here. The bell is the one ``schedule`` bound at gateway start, as on
+        a gateway with no Slack, whose handler holds no dashboard state.
+        """
+        from kiro_crew import crewmate_harness, crewmate_harness_notice, members
+        from kiro_crew.members_parts import member_sessions
+        from kiro_crew.slack import handler
+
+        cfg = _cfg("claude", "claude", inherited=True)
+        state = _State()
+        _floor_monkeypatch.setattr(
+            "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda *a, **k: cfg)
+        )
+        _floor_monkeypatch.setattr(handler, "_dashboard_state", None)
+        _floor_monkeypatch.setattr(member_sessions, "_CREWMATE_WORKER_SLOTS", set())
+        _floor_monkeypatch.setattr(member_sessions, "_CREWMATE_WORKER_MEMBERS", {})
+
+        async def _boot():
+            task = crewmate_harness_notice.schedule(state)
+            await task
+
+        asyncio.run(_boot())
+        assert state.notes == []  # nothing owed at start: the file has no hooks yet
+        members.note_crewmate_worker_session("cron:hourly", "atlas-0123456789ab")
+        # The Bot's own file gains hooks, which Claude Code cannot carry for its workers.
+        limits["value"], limits["revision"] = ("hooks",), ("r", 3)
+
+        asyncio.run(crewmate_harness.refresh_session_verdict("cron:hourly"))
+        assert len(state.notes) == 1
+        _kind, title, body, url, _channel = state.notes[0]
+        assert title.startswith("atlas uses") and "hooks" in body
+        assert url == "/members?member=atlas"
+        # The second run says nothing more: once per fact, as the chat start.
+        asyncio.run(crewmate_harness.refresh_session_verdict("cron:hourly"))
+        assert len(state.notes) == 1
+
+    def test_the_cold_start_never_reads_the_slack_handlers_state(
+        self, limits, declared, _floor_monkeypatch
+    ):
+        """The Slack handler's copy is published only when Slack is enabled, so it
+        is no source for a note every gateway owes: with nothing bound here the
+        cold start rings nothing, whatever that handler holds."""
+        from kiro_crew import crewmate_harness
+        from kiro_crew.slack import handler
+
+        cfg = _cfg("claude", "claude", inherited=True)
+        state = _State()
+        _floor_monkeypatch.setattr(
+            "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda *a, **k: cfg)
+        )
+        _floor_monkeypatch.setattr(handler, "_dashboard_state", state)
+        limits["value"], limits["revision"] = ("hooks",), ("r", 4)
+        asyncio.run(crewmate_harness.refresh_session_verdict(DM_KEY))
+        assert state.notes == []
 
     def test_a_pinned_bot_is_not_read(self, limits, _floor_monkeypatch):
         from kiro_crew import crewmate_harness
@@ -1034,14 +1095,14 @@ class TestColdStartRefresh:
 
     def test_a_failed_read_never_raises(self, limits, declared, _floor_monkeypatch):
         """A failed read returns quietly and leaves the held answer in place."""
-        from kiro_crew import crewmate_harness
+        from kiro_crew import crewmate_harness, crewmate_harness_notice
 
         cfg = _cfg("claude", "claude", inherited=True)
         state = _State()
         _floor_monkeypatch.setattr(
             "kiro_crew.config.loader.KiroCrewConfig.load", staticmethod(lambda *a, **k: cfg)
         )
-        _floor_monkeypatch.setattr("kiro_crew.slack.handler.get_dashboard_state", lambda: state)
+        _floor_monkeypatch.setattr(crewmate_harness_notice, "_STATE", state, raising=False)
 
         async def _pin():
             return crewmate_harness.crewmate_backend_pin(cfg, DM_KEY)
