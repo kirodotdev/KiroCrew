@@ -31,6 +31,50 @@ export function pathBasename(p: string): string {
   return p.slice(cut + 1)
 }
 
+// The name `file_api/uploads.py` stores a dashboard upload under: 32 hex
+// characters, `_`, then the name it was attached as.
+const STORED_UPLOAD_NAME_RE = /^[0-9a-f]{32}_(.+)$/
+
+/** The name a dashboard upload was attached as, when `p` is one: a file
+ *  directly in an `uploads` folder whose name carries the store's uniqueness
+ *  prefix (`…/uploads/<32 hex>_notes.txt` → `notes.txt`); otherwise null. The
+ *  backend's mirror reads the prefix the same way (`_upload_display_name`). */
+export function uploadDisplayName(p: string): string | null {
+  const parts = p.split(backslashIsSeparator(p) ? /[\\/]/ : '/')
+  if (parts.length < 2 || parts[parts.length - 2] !== 'uploads') return null
+  return STORED_UPLOAD_NAME_RE.exec(parts[parts.length - 1])?.[1] ?? null
+}
+
+/** `pathBasename(p)`, except a dashboard upload reads as the name it was
+ *  attached as (see `uploadDisplayName`). */
+export function displayBasename(p: string): string {
+  return uploadDisplayName(p) ?? pathBasename(p)
+}
+
+/** `p` for a tooltip or an accessible name: a dashboard upload is its
+ *  attached name, since the store's folder on the host means nothing to the
+ *  reader (a teammate cannot open it); any other path stays whole. */
+export function displayPath(p: string): string {
+  return uploadDisplayName(p) ?? p
+}
+
+// One absolute upload path, from its root (`/`, `~/`, `C:\`, `\\`) through the
+// stored prefix. It is a single token: it starts the text or follows
+// whitespace, a quote, `(` or `=`, and holds no whitespace or quote, so no
+// other argument is ever part of it.
+const UPLOAD_PATH_PREFIX_RE = /(?<=^|[\s"'`(=])(?:[A-Za-z]:[\\/]|\\\\|~?\/)[^\s"'`]*?[\\/]uploads[\\/][0-9a-f]{32}_(?=[^\s"'`])/gm
+
+/** `text` (a tool or approval title) with each stored upload named as it was
+ *  attached, for DISPLAY only: a trust pattern or a decision reads the raw
+ *  title, never this. A shell command (`Running: …`) is shown exactly as it
+ *  runs, so the person approving it reads every argument. A bare
+ *  `<32 hex>_name` stays as it is: without its uploads folder nothing says it
+ *  is an upload, and an ordinary file may carry that shape. */
+export function withUploadNames(text: string): string {
+  if (text.startsWith('Running: ')) return text
+  return text.replace(UPLOAD_PATH_PREFIX_RE, '')
+}
+
 /** `p` without its trailing separators. For a POSIX path this is exactly
  *  `p.replace(/\/+$/, '')`; a Windows-shaped path also drops trailing `\`. */
 export function stripTrailingSeparators(p: string): string {

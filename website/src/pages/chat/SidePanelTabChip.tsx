@@ -15,6 +15,7 @@ import type { PanelTab } from '../../hooks/usePanelTabs'
 import { isPanelTabKind, usePanelTabDescriptors } from '../../hooks/panelTabRegistry'
 import { appRegistryPrefetchHandlers } from '../../components/appRegistryPrefetch'
 import { i18nT } from '../../i18n/t'
+import { displayPath } from '../../utils/pathBasename'
 import { forwardUiLocation } from '../../uiLocations/uiLocation'
 import { iconForKind } from './SidePanelTabIcons'
 import { TAB_CHIP_ID_ATTR, TerminalTabTitle } from './SidePanelTabNav'
@@ -137,8 +138,8 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
       // and two same-named files in different directories are indistinguishable
       // from the label alone — prefer the full path whenever the tab carries
       // one, and fall back to the title for the tabs that have none (terminal,
-      // app, pinned views).
-      title={tab.path ?? tab.title}
+      // app, pinned views). A dashboard upload shows its attached name instead.
+      title={tab.path != null ? displayPath(tab.path) : tab.title}
       data-testid={testId}
       // Browser-tab chip: 32px tall, top corners only (8px), bottom edge fused
       // into the panel body. Active = the body's own background (--bg) plus a

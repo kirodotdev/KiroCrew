@@ -10,7 +10,7 @@ import {
   panelTabDescriptor,
   type PanelTabDescriptor,
 } from './panelTabRegistry'
-import { pathBasename, stripTrailingSeparators } from '../utils/pathBasename'
+import { pathBasename, stripTrailingSeparators, uploadDisplayName } from '../utils/pathBasename'
 
 /** Singleton "view" tabs (opened from the + menu, one instance each). */
 export type ViewKind = 'changes' | 'issues' | 'links' | 'files' | 'artifacts' | 'subagents' | 'workflows' | 'logs' | 'crewlog' | 'context' | 'side' | 'browser' | 'git' | 'summary' | 'pins' | 'command-center' | 'workers'
@@ -291,8 +291,12 @@ const nextRevealNonce = (): number => ++revealSeq
 
 /** Last path segment. Trailing slashes are stripped first: '/a/b/'.split('/')
  *  ends in '' which is falsy, so the naive form would fall back to the whole
- *  path and title a directory tab '/a/b/' instead of 'b'. */
-const basename = (p: string) => pathBasename(stripTrailingSeparators(p)) || p
+ *  path and title a directory tab '/a/b/' instead of 'b'. A dashboard upload
+ *  titles by the name it was attached as (`uploadDisplayName`). */
+const basename = (p: string) => {
+  const bare = stripTrailingSeparators(p)
+  return uploadDisplayName(bare) ?? (pathBasename(bare) || p)
+}
 
 /** `recent` is the strip's focus history, oldest first and the current focus
  *  last, each id once. Only `mutateSlot` writes it (see `trackFocus`); closing

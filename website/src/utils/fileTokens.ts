@@ -1,7 +1,7 @@
 /** Shared file-token utilities used by send() and renderUserContent(). */
 
 import { decodeLocalPath } from './urlTransform'
-import { WINDOWS_SHAPED_PATH_RE, backslashIsSeparator, pathBasename } from './pathBasename'
+import { WINDOWS_SHAPED_PATH_RE, backslashIsSeparator, displayBasename, uploadDisplayName } from './pathBasename'
 
 export const IMG_EXT = /\.(png|jpe?g|gif|webp|bmp|svg)$/i
 
@@ -56,6 +56,21 @@ export function buildFileLabels(paths: string[]): Map<string, string> {
       depth += 1
     }
     map.set(p, labelAt(p, depth))
+  }
+  // A dashboard upload labels by the name it was attached as, not the stored
+  // `<32 hex>_name`. A name another label already holds (two uploads of one
+  // `notes.txt`) gets a counter, `notes.txt (2)`, so every label stays unique.
+  // This holds whatever label the widening above gave it.
+  const taken = new Set(paths.filter(p => uploadDisplayName(p) === null).map(p => map.get(p)))
+  const done = new Set<string>()
+  for (const p of paths) {
+    const shown = uploadDisplayName(p)
+    if (shown === null || done.has(p)) continue
+    let label = shown
+    for (let n = 2; taken.has(label); n += 1) label = `${shown} (${n})`
+    taken.add(label)
+    done.add(p)
+    map.set(p, label)
   }
   return map
 }
@@ -157,7 +172,7 @@ export function resolveFileSegment(content: string, orderedFiles: string[]): Res
     // A path missing from `orderedFiles` falls back to its file name; when that
     // name already labels a different path's chip, the full path labels this
     // one so each chip keeps its own mentionMap entry.
-    const shortLabel = labels.get(path) || pathBasename(path) || path
+    const shortLabel = labels.get(path) || displayBasename(path) || path
     const taken = mentionMap.get(shortLabel)
     const label = taken !== undefined && taken !== path ? path : shortLabel
     const isImage = IMG_EXT.test(path)
