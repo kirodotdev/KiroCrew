@@ -278,6 +278,18 @@ def test_a_message_must_hold_every_word_and_a_short_word_alone_is_no_hit():
     assert count == 2
 
 
+def test_a_message_in_the_other_normalization_form_is_a_hit():
+    messages = [
+        {"role": "user", "content": "notes in the Cafe\u0301 Menu folder"},
+        {"role": "user", "content": "notes in the budget folder"},
+    ]
+
+    hits, count = message_hits(messages, message_query("caf\u00e9"), frozenset({"user"}))
+
+    assert [h["index"] for h in hits] == [0]
+    assert count == 1
+
+
 def test_since_drops_messages_older_than_the_bound():
     messages = [
         {"role": "user", "content": "kumquat old", "ts": "2026-01-01T00:00:00Z"},

@@ -30,6 +30,7 @@ import threading
 from collections import OrderedDict
 from collections.abc import Callable
 
+from kiro_crew.cjk_script import fold_search_text
 from kiro_crew.security import redact
 
 #: Digests of texts ``redact`` left unchanged, oldest dropped first. An 8-byte
@@ -123,8 +124,8 @@ def shown_title(title: object) -> str:
 
 
 def shown_title_folded(title: object) -> str:
-    """:func:`shown_title`, case-folded."""
-    return shown_title(title).casefold()
+    """:func:`shown_title`, folded as a query is (:func:`fold_search_text`)."""
+    return fold_search_text(shown_title(title))
 
 
 def on_shown_title(match: Callable[[str], bool]) -> Callable[[str], bool]:

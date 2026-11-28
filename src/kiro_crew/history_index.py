@@ -114,6 +114,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Iterable, Iterator, NamedTuple, Sequence
 
 from kiro_crew._sqlite_compat import fts5_available, is_cjk_char, sqlite3
+from kiro_crew.cjk_script import fold_search_text
 from kiro_crew.owner_only_files import mkdirs_owner_only, prepare_owner_only_sqlite
 from kiro_crew.sqlite_wal import enable_wal, wal_truncated
 
@@ -167,14 +168,16 @@ def fold_texts(texts: Sequence[str]) -> str:
     A NUL inside a message's own content would end the text for SQLite exactly
     as the old separator did, so it is replaced with ``FOLD_SEPARATOR`` first;
     the length is unchanged, so ``doc_chars`` still counts original characters.
-    Both producers call this so their blobs cannot drift apart.
+    Both producers call this so their blobs cannot drift apart. The fold is
+    :func:`~kiro_crew.cjk_script.fold_search_text`, the one a query
+    goes through, so canonically equivalent spellings match each other.
 
     A lone UTF-16 surrogate (a JSON ``\\udXXX`` escape with no partner) cannot be
     encoded as UTF-8, so SQLite refuses to bind any string holding one. Each is
     replaced with U+FFFD, again one character for one, so the fold is storable
     and both producers still fold identically.
     """
-    folded = FOLD_SEPARATOR.join(t.replace("\x00", FOLD_SEPARATOR) for t in texts).casefold()
+    folded = fold_search_text(FOLD_SEPARATOR.join(t.replace("\x00", FOLD_SEPARATOR) for t in texts))
     return storable_text(folded)
 
 
@@ -233,7 +236,11 @@ class IndexRow(NamedTuple):
 #: Rows written under 5 hold the text before it, and the file's stat still
 #: vouches for them, so they must be rebuilt. The loaded rule digest is kept in
 #: ``index_meta`` beside it, and rows stored under other rules are rebuilt too.
-_INDEX_VERSION = 6
+#:
+#: 7: the blob is NFC-composed around the case fold (``fold_search_text``). Rows
+#: written under 6 hold text in the form it was stored, which a composed query
+#: misses, and the file's stat still vouches for them, so they must be rebuilt.
+_INDEX_VERSION = 7
 
 #: Uncompressed characters a ``session_text`` chunk collects before it is closed.
 #: A message is never split, so one longer message forms its own chunk.

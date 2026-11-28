@@ -11,7 +11,7 @@ from collections.abc import Iterator
 from datetime import datetime, timezone
 
 from kiro_crew.history import is_incognito_transcript
-from kiro_crew.history_search import snippet_needle_tiers, tiered_first_hit
+from kiro_crew.history_search import fold_search_text, snippet_needle_tiers, tiered_first_hit
 from kiro_crew.platform import redact_via_context as redact
 
 # ── Chat-history search helpers (Phase 1: search_chat_history / get_chat_session) ──
@@ -108,32 +108,52 @@ def _casefold_match_span(text: str, needle_cf: str) -> tuple[int, int] | None:
     folds (e.g. ``ß`` ↔ ``ss``, ``ﬃ`` ↔ ``ffi``) match, keeping the wrap matcher
     consistent with the ``str.casefold().find`` selection above. ``str.casefold``
     is a per-character homomorphism, so casefolded offsets map back to source
-    character boundaries.
+    character boundaries. The fold also NFC-composes (``fold_search_text``), so a
+    decomposed pair such as ``e`` plus U+0301 is one folded character, and the
+    span ends after every source character that composes into its last one.
     """
     if not needle_cf:
         return None
-    # bounds[k] = length of casefold(text[:k]); the running offset into cf_text
-    # for each source char boundary, so a casefolded match offset maps back to
-    # the source index whose bounds entry equals it.
-    bounds = [0]
-    for ch in text:
-        bounds.append(bounds[-1] + len(ch.casefold()))
-    cf_text = text.casefold()
+    cf_text = fold_search_text(text)
     cf_start = cf_text.find(needle_cf)
     if cf_start < 0:
         return None
     cf_end = cf_start + len(needle_cf)
-    # Map casefolded offsets to source char boundaries. A fold that expands
-    # length can leave an offset mid-expansion (no exact boundary); fall back to
-    # the enclosing boundary so the wrap never splits a source character.
-    try:
-        start = bounds.index(cf_start)
-    except ValueError:
-        start = next((k for k in range(len(bounds)) if bounds[k] > cf_start), 1) - 1
-    try:
-        end = bounds.index(cf_end)
-    except ValueError:
-        end = next((k for k in range(len(bounds)) if bounds[k] >= cf_end), len(bounds) - 1)
+
+    def folded_len(k: int) -> int:
+        """Length of the fold of ``text[:k]``; it never shrinks as ``k`` grows."""
+        return len(fold_search_text(text[:k]))
+
+    def first_boundary_at_least(target: int) -> int:
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high) // 2
+            if folded_len(mid) >= target:
+                high = mid
+            else:
+                low = mid + 1
+        return low
+
+    def last_boundary_at_most(target: int) -> int:
+        low, high = 0, len(text)
+        while low < high:
+            mid = (low + high + 1) // 2
+            if folded_len(mid) <= target:
+                low = mid
+            else:
+                high = mid - 1
+        return low
+
+    # Map casefolded offsets to source char boundaries by bisecting on the prefix
+    # fold: a prefix scan per boundary would be quadratic in the message length. The
+    # start is the last boundary whose prefix folds to no more than the match start:
+    # an offset mid-expansion falls back to the enclosing character, and a combining
+    # mark that composes into the character before the match stays with it, so the
+    # wrap never splits a source character.
+    start = last_boundary_at_most(cf_start)
+    end = first_boundary_at_least(cf_end)
+    while end < len(text) and folded_len(end + 1) == folded_len(end):
+        end += 1
     return start, end
 
 

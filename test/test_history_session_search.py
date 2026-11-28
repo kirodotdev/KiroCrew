@@ -1275,3 +1275,56 @@ class TestSplitQueryOperators:
 
         assert history_search.needles_match_text(needles, "deploy plan", floor)
         assert not history_search.needles_match_text(needles, "deploy for vinod", floor)
+
+
+def _write_unescaped(directory, key: str, title: str, *contents: str) -> None:
+    """One session file whose title and texts are written as typed, not JSON-escaped."""
+    lines = [json.dumps({"_type": "metadata", "title": title}, ensure_ascii=False)]
+    lines += [json.dumps({"role": "user", "content": c}, ensure_ascii=False) for c in contents]
+    (directory / f"{key}.jsonl").write_text("\n".join(lines) + "\n", encoding="utf-8")
+
+
+class TestCanonicallyEquivalentText:
+    """A query matches text stored in the other Unicode normalization form."""
+
+    @pytest.mark.parametrize(
+        ("stored", "query"),
+        [
+            ("Saved the notes in the Cafe\u0301 Menu folder", "caf\u00e9"),
+            ("Saved the notes in the Caf\u00e9 Menu folder", "cafe\u0301"),
+            ("Opened \u30c6\u3099\u30fc\u30bf.xlsx from the shared drive", "\u30c7\u30fc\u30bf"),
+        ],
+    )
+    def test_content_search_finds_the_other_form(self, tmp_path, stored, query):
+        _write_unescaped(tmp_path, "hit", "session hit", "An unrelated first message", stored)
+        _write_unescaped(tmp_path, "miss", "session miss", "Discussed the quarterly budget review")
+
+        rows = ConversationLog(base_dir=tmp_path).search_sessions(query)
+
+        assert [row["key"] for row in rows] == ["hit"]
+        assert "Menu folder" in rows[0]["snippet"] or "xlsx" in rows[0]["snippet"]
+
+    def test_title_scope_finds_the_other_form(self, tmp_path):
+        _write_unescaped(tmp_path, "hit", "Cafe\u0301 notes", "nothing here")
+        _write_unescaped(tmp_path, "miss", "Budget notes", "nothing here")
+        log = ConversationLog(base_dir=tmp_path)
+
+        assert [row["key"] for row in log.search_sessions("title:caf\u00e9")] == ["hit"]
+        assert [row["key"] for row in log.search_sessions('title:"caf\u00e9 notes"')] == ["hit"]
+
+    @pytest.mark.parametrize(
+        ("title", "query"),
+        [
+            ("Cafe\u0301 notes", "cafe\u0301 notes"),
+            ("Cafe\u0301 notes", "caf\u00e9 notes"),
+            ("Caf\u00e9 notes", "cafe\u0301 notes"),
+        ],
+    )
+    def test_a_title_that_only_went_through_casefold_meets_the_gate(self, title, query):
+        # Channel session resume folds a title with casefold() alone, then gates it with the
+        # needles the query parses to.
+        needles, _phrase, floor = history_search.parse_search_query(
+            " ".join(query.casefold().split())
+        )
+
+        assert history_search.needles_match_text(needles, " ".join(title.casefold().split()), floor)

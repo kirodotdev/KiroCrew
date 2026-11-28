@@ -1,4 +1,4 @@
-"""Which characters belong to a script written without word spacing (CJK, kana).
+"""Which characters belong to a script written without word spacing (CJK, kana), and the search fold.
 
 Pure text helpers, split from ``_sqlite_compat`` so a reader that only needs them
 does not load a SQLite driver.
@@ -7,6 +7,7 @@ does not load a SQLite driver.
 from __future__ import annotations
 
 import re
+import unicodedata
 
 # Scripts that write words with no space between them, so whitespace carries no
 # word boundary and `query.split()` yields one token per *phrase* rather than per
@@ -73,3 +74,15 @@ def script_runs(text: str) -> list[tuple[str, bool]]:
     if current:
         runs.append((current, bool(flag)))
     return runs
+
+
+def fold_search_text(text: str) -> str:
+    """*text* as every search matcher compares it: case-folded and NFC-composed.
+
+    Composing before the fold makes canonically equivalent spellings (``é`` as one
+    code point or as ``e`` plus U+0301, ``デ`` or ``テ`` plus U+3099) fold the same;
+    composing after it keeps a fold that decomposes (``ǰ``) in one form too.
+    """
+    if text.isascii():
+        return text.casefold()
+    return unicodedata.normalize("NFC", unicodedata.normalize("NFC", text).casefold())

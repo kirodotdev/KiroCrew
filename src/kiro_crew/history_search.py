@@ -135,6 +135,7 @@ from kiro_crew.history_search_query import (  # noqa: F401 - facade re-exports
     _valid_words,
     count_needle,
     exclusion_needles,
+    fold_search_text,
     is_han_run,
     logger,
     needles_match_text,

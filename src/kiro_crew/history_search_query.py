@@ -27,6 +27,7 @@ from collections.abc import Callable, Iterable, Sequence
 from typing import NamedTuple
 
 from kiro_crew._sqlite_compat import is_cjk_char, is_kana_char, script_runs
+from kiro_crew.cjk_script import fold_search_text
 
 SEARCH_MAX_TOKENS = 12  # distinct REQUIRED needles per query — see parse_search_query
 _SEARCH_MAX_SCORING_EXTRAS = 12  # distinct scoring-only needles (CJK bigrams) per query
@@ -616,7 +617,7 @@ def _provider_search_ref(token: str) -> tuple[str, tuple[str, ...]] | None:
     if isinstance(alts, str) or not isinstance(alts, Iterable):
         logger.debug("search ref resolver %r returned invalid alts %r", resolve, alts)
         return None
-    folded = canonical.casefold()
+    folded = fold_search_text(canonical)
     try:
         # islice, not tuple(alts): a resolver ignoring the `Sequence` contract can
         # hand back an endless iterable, and materializing it would hang the parse.
@@ -631,14 +632,14 @@ def _provider_search_ref(token: str) -> tuple[str, tuple[str, ...]] | None:
     spellings: dict[str, None] = {}
     for alt in candidates:
         if isinstance(alt, str) and alt.strip():
-            spellings[alt.casefold()] = None
+            spellings[fold_search_text(alt)] = None
         else:
             logger.debug("search ref resolver %r returned an invalid alt %r", resolve, alt)
     spellings.pop(folded, None)
     # Containment: at least one spelling must actually carry the token the user
     # typed, or the answer describes some other item and would gate (or rank) a
     # query on text it never named.
-    typed = token.casefold()
+    typed = fold_search_text(token)
     if typed not in folded and not any(typed in spelling for spelling in spellings):
         logger.debug("search ref resolver %r answered %r without the typed token", resolve, folded)
         return None
@@ -812,7 +813,7 @@ def _excludes(query: str, start: int) -> bool:
 
 def exclusion_needles(operators: QueryOperators) -> list[SearchNeedle]:
     """The weightless ``excluded`` needles for *operators*' ``-exclusions``, deduplicated."""
-    excluded = dict.fromkeys(text.casefold() for text in operators.excluded)
+    excluded = dict.fromkeys(fold_search_text(text) for text in operators.excluded)
     return [
         SearchNeedle(text, 0.0, False, excluded=True) for text in list(excluded)[:SEARCH_MAX_TOKENS]
     ]
@@ -991,14 +992,14 @@ def parse_search_query(
         if operators
         else QueryOperators(tuple(query.split()), (), (), tuple(query.split()))
     )
-    # One part per word: a word holds no whitespace and casefolding adds none, so
+    # One part per word: a word holds no whitespace and folding adds none, so
     # the operator split's word indices are the parts' indices too.
-    parts = [word.casefold() for word in split.words]
+    parts = [fold_search_text(word) for word in split.words]
     word_run_starts = set(split.word_run_starts)
-    quoted_texts = list(dict.fromkeys(text.casefold() for text in split.phrases))
+    quoted_texts = list(dict.fromkeys(fold_search_text(text) for text in split.phrases))
     if not parts and not quoted_texts:
         return ([], "", False)
-    phrase = " ".join(" ".join(split.positive).casefold().split())
+    phrase = " ".join(fold_search_text(" ".join(split.positive)).split())
     quoted_needles = [
         SearchNeedle(text, 1.0, True, saturate_body=_is_short_term(text), quoted=True)
         for text in quoted_texts
@@ -1317,22 +1318,27 @@ def _snippet_tiers(needles: Sequence[SearchNeedle], phrase: str) -> list[list[st
     return out
 
 
-def _source_offset(text: str, folded: str, folded_pos: int) -> int:
-    """The index in *text* of the character whose fold holds ``folded[folded_pos]``.
+def _source_offset(text: str, folded_pos: int) -> int:
+    """The index in *text* that offset *folded_pos* of ``fold_search_text(text)`` comes from.
 
-    ``folded`` is ``text.casefold()``. A fold can be longer than its character
-    (``ß`` is ``ss``), so past the first such character an offset into the
-    folded text points further along than the same offset into *text*. Each
-    character folds on its own, so summing their fold lengths walks both.
+    A fold can be longer than its text (``ß`` is ``ss``) or shorter (``e`` plus
+    U+0301 composes to ``é``), so an offset into the folded text can point
+    elsewhere than the same offset into *text*. Folding a longer prefix never
+    yields a shorter fold, so the answer is the last index whose prefix folds
+    to at most *folded_pos* characters. ASCII folds one character to one
+    character, so its offsets agree; any other text can shrink and grow in the
+    same string, which makes equal total lengths prove nothing.
     """
-    if len(folded) == len(text):
+    if text.isascii():
         return folded_pos
-    seen = 0
-    for index, char in enumerate(text):
-        seen += len(char.casefold())
-        if seen > folded_pos:
-            return index
-    return len(text)
+    low, high = 0, len(text)
+    while low < high:
+        mid = (low + high + 1) // 2
+        if len(fold_search_text(text[:mid])) <= folded_pos:
+            low = mid
+        else:
+            high = mid - 1
+    return low
 
 
 def tiered_first_hit(
@@ -1342,7 +1348,7 @@ def tiered_first_hit(
 
     The anchor is the first text holding a needle of the best tier any text
     holds; within that text the tier's needles are tried in order, as the flat
-    list always was. The needle is found in ``text.casefold()``, and the
+    list always was. The needle is found in ``fold_search_text(text)``, and the
     position is the index in ``text`` of the character it starts in, which is
     where both callers cut their window. Reading stops at the first tier-0 hit,
     so a one-tier query reads exactly as far as its first match. An ``OSError``
@@ -1351,14 +1357,14 @@ def tiered_first_hit(
     best: tuple[int, str, int, str] | None = None
     try:
         for text in texts:
-            folded = text.casefold()
+            folded = fold_search_text(text)
             for rank in range(best[0] if best is not None else len(tiers)):
                 hit = next(
                     ((pos, needle) for needle in tiers[rank] if (pos := folded.find(needle)) >= 0),
                     None,
                 )
                 if hit is not None:
-                    best = (rank, text, _source_offset(text, folded, hit[0]), hit[1])
+                    best = (rank, text, _source_offset(text, hit[0]), hit[1])
                     break
             if best is not None and best[0] == 0:
                 break
@@ -1383,7 +1389,10 @@ def needles_match_text(
     exactly as in ``search_sessions`` (a partial bigram set cannot prove
     "no adjacency anywhere"), and when a required dictionary word of two or
     more characters already proves it. *folded_text* must already be casefolded
-    (needle texts are).
+    (needle texts are). It may still be decomposed: needle texts are composed,
+    so non-ASCII text is folded again here, which leaves a text from
+    :func:`fold_search_text` as it is and composes one that only went through
+    ``casefold()``, such as a session title.
 
     Satisfaction is per NEEDLE, not per literal: a needle carrying alternative
     spellings (a forge reference) is satisfied by any one of them, via the
@@ -1391,6 +1400,8 @@ def needles_match_text(
     """
     if not needles:
         return False
+    if not folded_text.isascii():
+        folded_text = fold_search_text(folded_text)
     adjacency_hit = False
     has_adjacency = False
     for needle in needles:
@@ -1435,10 +1446,10 @@ class TitleScope(NamedTuple):
         if not term:
             return lambda _title: False
         if self.quoted:
-            return lambda title: term in " ".join(title.split()).casefold()
+            return lambda title: term in fold_search_text(" ".join(title.split()))
         # The term is one literal token: a leading hyphen is part of the title text.
         needles, _phrase, adjacency_floor = parse_search_query(term, operators=False)
-        return lambda title: needles_match_text(needles, title.casefold(), adjacency_floor)
+        return lambda title: needles_match_text(needles, fold_search_text(title), adjacency_floor)
 
 
 def split_title_scope(query: str) -> TitleScope | None:
@@ -1458,7 +1469,7 @@ def split_title_scope(query: str) -> TitleScope | None:
     after = text[len(_TITLE_SCOPE_PREFIX) :].lstrip()
     if after.startswith('"'):
         inner, _quote, rest = after[1:].partition('"')
-        return TitleScope(" ".join(inner.split()).casefold(), True, rest.strip())
+        return TitleScope(fold_search_text(" ".join(inner.split())), True, rest.strip())
     parts = after.split(None, 1)
-    term = parts[0].casefold() if parts else ""
+    term = fold_search_text(parts[0]) if parts else ""
     return TitleScope(term, False, parts[1].strip() if len(parts) > 1 else "")
