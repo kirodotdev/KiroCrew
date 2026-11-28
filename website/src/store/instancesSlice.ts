@@ -30,8 +30,11 @@ export interface WarmConn {
   token: string
 }
 
-/** `staleToken`: the dead pane the link's own reconnect replaces; its readiness does not count. */
-export interface PendingPaneSlot { id: string; key: string; staleToken?: string }
+/** What a crew's pane opens once it is ready: a session (`key`, a crew deep link) or a bot's
+ *  page (`member`, a Bots page row). `staleToken`: the dead pane the switch's own reconnect
+ *  replaces; its readiness does not count. */
+export type PendingPaneSlot = { id: string; staleToken?: string }
+  & ({ key: string; member?: never } | { member: string; key?: never })
 
 /** One switcher tab as relayed to an embedded pane (parent → frame). */
 export interface HostTab {
@@ -238,9 +241,9 @@ interface InstancesState {
    *  warm entry is dropped.
    *  Optional because tests preload partial slices. */
   connectError?: Record<string, string>
-  /** A `kirocrew://chat?crew=` link waiting for that crew's pane to be ready
-   *  (see lib/crewDeepLink.ts). One in total: a newer link replaces
-   *  it, and any switch to another pane drops it. */
+  /** A `kirocrew://chat?crew=` link, or a click on a bot of another crew, waiting
+   *  for that crew's pane to be ready (see lib/crewDeepLink.ts). One in total: a
+   *  newer one replaces it, and any switch to another pane drops it. */
   pendingPaneSlot: PendingPaneSlot | null
   host: HostModel | null
   crewForms: CrewFormState

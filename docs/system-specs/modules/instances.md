@@ -983,8 +983,8 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
   its key is shape-checked (`isPaneSlotKey`, `[A-Za-z0-9._:-]{1,128}`) before it
   is stored under the instance id that origin resolved to. The parent's outbound
   `postMessage` is addressed to the pane's exact origin, never `*`. Inbound, the
-  pane accepts the host model, the ready ack and `mc-open-slot` only from
-  `window.parent` (whose origin the pane's CSP `frame-ancestors` pins).
+  pane accepts the host model, the ready ack, `mc-open-slot` and `mc-open-member`
+  only from `window.parent` (whose origin the pane's CSP `frame-ancestors` pins).
 - **Last-chat hint on reconnect.** A pane's own `mc-active-slot-<mode>`
   lives in its origin, which carries the tunnel's local port, so a reconnect on a
   new port starts the pane with empty storage. The pane therefore reports its
@@ -1026,8 +1026,9 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
     a tunnel up: it asks with `onlyIfConnected` and, if no tunnel is up, refuses
     with "crew not connected".
   - **Delivery.** The hub holds one pending key in total
-    (`instances.pendingPaneSlot`; a newer link replaces it, a switch to another
-    pane or that pane going away drops it) and posts `mc-open-slot` (key only)
+    (`instances.pendingPaneSlot`, shared with a bot click, below; a newer link or
+    click replaces it, a switch to another pane or that pane going away drops it)
+    and posts `mc-open-slot` (key only)
     once the pane is ready for a page loaded after the link (a pane whose tunnel
     died waits for its reconnect's reload). The pane opens it with the nav intent
     a local session link uses, from any page, and a gone chat gets the usual
@@ -1062,6 +1063,20 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
     goes live once the tunnel is up; known limit: a crew outside the warm set
     stays not connected until the user connects it from its tab. The address
     takes no `sid`: a `sid` beside it is read as a local session, as always.
+- **A bot on another crew.** A click on a bot in the Bots page's other-crews
+  section (`pages/members/OtherCrewsBots.tsx`) selects that crew the way its tab
+  does, then holds the bot's roster name in the same single pending slot a crew
+  deep link uses (a newer link or click replaces it; a switch away or the pane
+  going away drops it; a pane the select reloads gets it only for its new page).
+  Once the pane is ready the hub posts `mc-open-member` (name only, to the pane's
+  exact origin), and the pane opens `/members?member=<name>` with the nav intent
+  a local link uses, from any page, without a reload: a page with unsaved changes
+  is asked first, and a name the crew no longer has gets the Bots page's usual
+  handling. The pane takes a non-empty name of at most 128 characters, the
+  length the hub's bot read keeps; a roster name is free text, so it is encoded,
+  not shape-checked. No capability is read and no last-chat hint is written: a
+  crew on an older build has no listener for the message, so it shows the page
+  its tab would.
 - **Active pane on reload.** `mc-active-pane` in sessionStorage
   (`lib/activePaneMemory.ts`) stores only the crew id, never a port or token.
   Reload keeps it. A new window starts empty and opens on Local. The first
