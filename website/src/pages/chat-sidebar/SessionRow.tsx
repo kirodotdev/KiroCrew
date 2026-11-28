@@ -53,7 +53,7 @@ import { useSlotTitleGenerating } from '../../hooks/slotTitleGeneration'
 import { DisclosureChevron, isOpenInTabModifierClick, reclickDoubleClick, reclickPanelTitle, reclickTogglesPanel } from './chrome'
 import { useRowStatus } from './rowStatus'
 import { SessionStatusLinksLine } from './SessionLinksLine'
-import { useSessionCardLines, cardLineClass } from './cardLines'
+import { useSessionCardLines, cardLineClass, AGENT_LINE_INLINE_CLS, AGENT_LINE_TITLE_CLS, AGENT_HIDDEN_LINE_CLS } from './cardLines'
 import { RowTrailingMeta, SearchHitTail } from './searchHits'
 import { connectedChannelLinks } from './connectedChannelLinks'
 import { ConductorModeTitleMark } from '../../components/crew/CrewModeMarks'
@@ -523,6 +523,16 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
         )}
       </>
     ) : null
+    // With the agent name off, the rest of the first line moves beside the title
+    // only when nothing on it must keep its full width: a runs-elsewhere chip, the
+    // Members-page chip, the code-channel badge and fold button, the conductor-lane
+    // counts, the folder-conductor tag. A row whose status line shows its
+    // linked-items count keeps its three lines too, so the hover actions anchored
+    // to the row's top stay clear of it.
+    const agentLineInline = memberTitle === null && !crewRoot && !cardLines.agent && !renamingHere
+      && !((peerId || s.executor === 'remote') && !inCrewGroup) && !(!peerId && onOpenElsewhere)
+      && !s.code_channel && !conductorMeta && !view.folderConductor
+      && !(!s.source_links_off && s.source_links?.length)
 
     // Flat view shares the tree's layoutId namespace so Framer Motion treats a
     // row as the SAME element across the view toggle and animates it from its
@@ -1597,7 +1607,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               which already carries the name, is drawn on the first line. Not while renaming: the
               rename box lives in that title line. */}
           <div className={`relative flex-1 min-w-0 overflow-x-clip ${renamingHere ? '' : '[&:has([data-member-head])>[data-session-title]]:hidden'}`}>
-            <div className={`session-agent-label ${ROW_META_CLS} font-semibold truncate flex items-center gap-1 ${agentColor}`}>
+            <div data-session-agent-line className={`session-agent-label ${ROW_META_CLS} font-semibold truncate flex items-center gap-1 ${agentColor} ${memberTitle === null && !crewRoot && !cardLines.agent ? `${AGENT_HIDDEN_LINE_CLS} ${agentLineInline ? AGENT_LINE_INLINE_CLS : ''}` : ''}`}>
               {/* Plain keyed span, deliberately unanimated: 200+ per-row
                 *  AnimatePresence trees each paid child-diffing bookkeeping on
                 *  every sidebar commit for a crossfade that fires only on the
@@ -1611,7 +1621,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
               {memberTitle === null && crewRoot && <ConductorModeTitleMark />}
               {/* A code-channel row's agent name gives way first, so the Slack
                 *  mark and the time keep their room; other rows keep `shrink-0`. */}
-              {memberTitle === null && !crewRoot && (
+              {memberTitle === null && !crewRoot && cardLines.agent && (
                 <span key={agentName || 'empty'} title={agentDisplay || undefined} data-testid="session-row-agent" className={`truncate ${s.code_channel ? CODE_CHANNEL_AGENT_FIT : 'shrink-0'} ${resolvedSlotTags.length > 0 || agentDiverged ? 'max-w-[50%]' : ''}`}>{agentDisplay || '\u00A0'}</span>
               )}
               {/* Shared Crew creator: inline after the agent name, never a new line. */}
@@ -1724,7 +1734,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                   className="min-w-0 max-w-[45%] truncate font-normal text-muted"
                   title={i18nT('pages.chatSidebar.answered_by', { agent: effectiveAgent })}
                 >
-                  <span aria-hidden>{'\u00A0·\u00A0'}</span>
+                  <span aria-hidden data-meta-sep>{'\u00A0·\u00A0'}</span>
                   {i18nT('pages.chatSidebar.answered_by', { agent: effectiveAgent })}
                 </span>
               )}
@@ -1746,7 +1756,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 <span className="truncate min-w-0 font-normal" title={resolvedSlotTags.map(t => t.name).join(' · ')}>
                   {resolvedSlotTags.map(t => (
                     <span key={t.id} data-testid={`slot-tag-${t.id}`}>
-                      <span aria-hidden>{'\u00A0·\u00A0'}</span>
+                      <span aria-hidden data-meta-sep>{'\u00A0·\u00A0'}</span>
                       <span style={{ color: t.color }}>{t.name}</span>
                     </span>
                   ))}
@@ -1829,7 +1839,7 @@ export const SessionRow = memo(function SessionRow({ view, actions }: SessionRow
                 rename box below shows it in full. */}
             <div
               data-session-title
-              className={`${ROW_TITLE_CLS} font-semibold text-text ${renamingHere ? '' : cardLineClass(cardLines.title)}`}
+              className={`${ROW_TITLE_CLS} font-semibold text-text ${renamingHere ? '' : cardLineClass(cardLines.title)} ${agentLineInline ? AGENT_LINE_TITLE_CLS : ''}`}
               {...(renamingHere ? {} : offlineProps(connected, i18nT('utils.offline.rename_sessions')))}
               // AFTER the spread, deliberately: `offlineProps` would otherwise
               // replace this with its own tooltip, and this one is the only
