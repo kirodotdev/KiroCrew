@@ -1410,7 +1410,7 @@ except under a sign-out a complete sweep already covered (below). A `cron:` key 
 (`bypass_stateless`), so the child that can still hold the previous account is
 the cron's own session: a fire whose sub-agents are still running skips the
 reset in its `finally`, and the next fire of a `persistent_session` job, or of
-the same `agent_sequence` step, reuses that live session. A host where only
+the same step of a persistent `agent_sequence` job, reuses that live session. A host where only
 crons run has no dashboard turn to retire it. Every caller but the dashboard chat
 turn is unattended (`unattended=True`). An empty live fingerprint is never
 reconciled and its sweep spares nothing. After a sign-out that is wanted, but a

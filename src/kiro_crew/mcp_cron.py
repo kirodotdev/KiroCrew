@@ -28,7 +28,8 @@ from zoneinfo import ZoneInfo
 
 from kiro_crew import _facade_mirror, model_registry
 from kiro_crew.config.loader import config_dir
-from kiro_crew.cron_service.identity import agent_sequence_dispatches, cron_session_key_is_stable
+from kiro_crew.cron_service.identity import agent_sequence_dispatches  # noqa: F401 -- re-exported
+from kiro_crew.cron_service.identity import cron_session_key_is_stable
 from kiro_crew.cron_service.model import _JOB_TIMEOUT_SECS, CronJob
 from kiro_crew.cron_service.schedule import (
     format_schedule,
@@ -703,8 +704,8 @@ def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) ->
         )
     # Asked of the JOB RECORD, never of the key's shape. Two different minting
     # paths produce a three-segment ``cron:`` key -- an ephemeral per-fire run id
-    # and a DURABLE per-agent name for an agent_sequence job -- so counting
-    # separators warns the multi-agent case wrongly. See
+    # and a DURABLE per-agent name for a persistent agent_sequence job -- so
+    # counting separators warns the multi-agent case wrongly. See
     # cron.cron_session_key_is_stable, which lives next to both mint sites.
     caller_job_id = _on_first_use("cron_job_id_from_session_key")(session_key)
     if not caller_job_id:
@@ -723,28 +724,19 @@ def _owner_unusable_caveat(svc: "CronService", session_key: str, job_id: str) ->
     )
 
 
-def _ephemeral_authority_caveat(
-    persistent: bool, is_agent_job: bool, agent_sequence: list[str]
-) -> str:
+def _ephemeral_authority_caveat(persistent: bool, is_agent_job: bool) -> str:
     """Warn when the job BEING created or updated is the one that loses authority.
 
     Distinct from :func:`_owner_unusable_caveat`, which is about the caller. Here
     the caller may be perfectly durable while the job it is writing is not:
     ``persistent_session=False`` gives each run a fresh ``cron:<id>:<run_id>`` key
-    (``cron.build_cron_session_context``), so that job can never satisfy an
-    ownership check on a later run -- including against jobs it created itself on
-    an earlier one.
+    (``cron.build_cron_session_context``, and ``cron.cron_sequence_step_keys`` for
+    each agent of a sequence), so that job can never satisfy an ownership check on
+    a later run -- including against jobs it created itself on an earlier one.
 
-    Two exemptions, both because the flag cannot produce the bad state:
-
-    * NOT an agent job. A script cron is launched with
-      ``KIROCREW_SESSION_KEY=cron:<job_id>`` unconditionally and a command cron
-      issues no MCP call at all.
-    * a dispatching ``agent_sequence`` (:func:`cron.agent_sequence_dispatches`,
-      the one spelling of that gate). That path mints a stable
-      ``cron:<job_id>:<agent>`` key and ignores ``persistent_session``, so the
-      warning would be false -- the same conflation
-      :func:`cron.cron_session_key_is_stable` exists to prevent.
+    Exempt: a job that is NOT an agent job, because the flag cannot produce the bad
+    state there. A script cron is launched with ``KIROCREW_SESSION_KEY=cron:<job_id>``
+    unconditionally and a command cron issues no MCP call at all.
 
     Applied at ``cron_update`` as well as ``cron_add``: the flag is writable on
     both, so warning only at creation would leave the identical state reachable
@@ -755,7 +747,7 @@ def _ephemeral_authority_caveat(
     revokes the job's authority over the scheduler. That gap is why this is worth
     a sentence rather than a docs line.
     """
-    if persistent or not is_agent_job or agent_sequence_dispatches(agent_sequence):
+    if persistent or not is_agent_job:
         return ""
     return (
         " Note: persistent_session is false, so every run of this job gets a fresh "
@@ -1128,15 +1120,9 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         #
         # Every input is read from ``args``, the way persistent_session and
         # command/script above are, so this site depends on the stored row for
-        # nothing but ``job.id`` -- which the success string already used. Reading
-        # ``job.agent_sequence`` back instead bought nothing (this tool has no
-        # agent_sequence argument, so the field is always empty here) and coupled
-        # the caveat to the whole returned object. ``args`` also keeps the answer
-        # correct by construction if the argument is ever added to the schema.
+        # nothing but ``job.id`` -- which the success string already used.
         caveats = _owner_unusable_caveat(svc, session_key, job.id) + _ephemeral_authority_caveat(
-            persistent_session,
-            not (command or script),
-            list(args.get("agent_sequence") or []),
+            persistent_session, not (command or script)
         )
         ignored = at_ts and (every or cron_expr)
         return (
@@ -1296,9 +1282,7 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
         # here exactly as it is on cron_add -- warning only at creation would leave
         # the identical no-authority state reachable through a bare "Updated job:".
         caveat = _ephemeral_authority_caveat(
-            updated.persistent_session,
-            not (updated.command or updated.script),
-            updated.agent_sequence,
+            updated.persistent_session, not (updated.command or updated.script)
         )
         note = _sub_floor_timeout_note(args["timeout_secs"]) if "timeout_secs" in args else ""
         if was_auto:

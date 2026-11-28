@@ -185,13 +185,30 @@ def build_cron_session_context(job: CronJob) -> tuple[str, str]:
     return f"cron:{job.id}:{run_id}", job.message
 
 
+def cron_sequence_step_keys(job: CronJob, agents: list[str]) -> list[str]:
+    """The session key each step of *job*'s agent sequence runs on, parallel to *agents*.
+
+    A sequence reads ``persistent_session`` as a single-agent job does. A persistent
+    job keys each agent ``cron:{job.id}:{agent}`` on every run, so each agent keeps
+    one session across runs. A stateless job gives each agent a fresh run key from
+    :func:`build_cron_session_context`, so every run starts every agent clean. An
+    agent the sequence names twice shares one key within a run either way.
+    """
+    if job.persistent_session:
+        return [f"cron:{job.id}:{agent}" for agent in agents]
+    run_keys = {agent: build_cron_session_context(job)[0] for agent in dict.fromkeys(agents)}
+    return [run_keys[agent] for agent in agents]
+
+
 def is_stateless_cron_run_key(key: str) -> bool:
     """Whether *key* names one fire of a stateless job, minted above.
 
-    Every fire of such a job writes its own transcript, so a job firing every few
-    minutes writes thousands, and session search leaves them out of its window
-    unless the run opened a chat tab. A persistent job's ``cron:<job id>`` is not one: that single transcript can
-    hold a conversation. Neither is the sequential-agent ``cron:<job id>:<agent>``,
+    A stateless sequence's steps get keys of this shape too
+    (:func:`cron_sequence_step_keys`). Every fire of such a job writes its own
+    transcript, so a job firing every few minutes writes thousands, and session
+    search leaves them out of its window unless the run opened a chat tab. A
+    persistent job's ``cron:<job id>`` is not one: that single transcript can hold a
+    conversation. Neither is a persistent sequence step's ``cron:<job id>:<agent>``,
     unless the agent's name is eight lowercase hex characters, the one shape the
     two kinds share.
     """
@@ -243,14 +260,12 @@ def cron_prior_result_context(job: CronJob) -> str:
 def cron_session_key_is_stable(job: CronJob) -> bool:
     """Whether every run of *job* presents the SAME session key.
 
-    Kept beside :func:`build_cron_session_context` so the two cannot disagree.
-    The key's shape cannot answer it: ``cron:<job_id>:<run_id>`` from
-    :func:`build_cron_session_context` is fresh per fire, while the Slack
-    gateway's sequential-agent path mints ``cron:<job_id>:<agent>``, which is
-    stable. That path ignores ``persistent_session``, so it is checked first.
+    Kept beside :func:`build_cron_session_context` and
+    :func:`cron_sequence_step_keys` so the three cannot disagree: both mint a stable
+    key only for a persistent job. The key's shape cannot answer it, because a
+    persistent sequence step's ``cron:<job_id>:<agent>`` and a stateless run's
+    ``cron:<job_id>:<run_id>`` both have three segments.
     """
-    if agent_sequence_dispatches(job.agent_sequence):
-        return True
     return job.persistent_session
 
 

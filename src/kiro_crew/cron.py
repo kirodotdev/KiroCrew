@@ -114,6 +114,7 @@ from kiro_crew.cron_service.identity import (  # noqa: F401 -- re-exported
     agent_sequence_dispatches,
     bind_cron_memory,
     build_cron_session_context,
+    cron_sequence_step_keys,
     cron_session_key_is_stable,
     resolve_cron_memory,
 )
