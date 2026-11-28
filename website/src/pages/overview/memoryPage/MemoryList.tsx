@@ -217,7 +217,7 @@ export default function MemoryList({ jump, store, botName, privateMemory, focusK
     if (!jump) return
     const q = jump.box?.q ?? ''
     setInput(q)
-    setView(old => ({ ...old, q, kind: 'all', mode: 'words' as const, filters: jump.box ? { box: jump.box.bbox, box_layout: jump.box.layout, box_kinds: jump.box.kinds, box_count: jump.box.count } : { ref: jump.refs }, range: undefined }))
+    setView(old => ({ ...old, q, kind: 'all', mode: jump.box?.mode ?? 'words', filters: jump.box ? { box: jump.box.bbox, box_layout: jump.box.layout, box_kinds: jump.box.kinds, box_count: jump.box.count } : { ref: jump.refs }, range: undefined }))
     const open = jump.open ? recordIdentity(jump.open) : null
     setDetailKey(open); setJumpFocus(open); focusScrolled.current = false
   }, [jump])
