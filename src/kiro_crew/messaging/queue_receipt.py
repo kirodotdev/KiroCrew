@@ -35,6 +35,8 @@ import logging
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
+from kiro_crew.messaging.graphemes import joins_previous
+
 logger = logging.getLogger(__name__)
 
 #: What one attempt to publish a debt settled. ``owed`` is the only one that leaves the
@@ -120,9 +122,19 @@ def receipt_address_key(label: str, *parts: object) -> str:
 
 
 def short(text: str, limit: int = 40) -> str:
-    """Collapse whitespace and truncate for compact receipt display."""
+    """Collapse whitespace and truncate for compact receipt display.
+
+    The cut never lands inside a character the reader sees as one (a flag, an
+    emoji sequence, a letter with its accent); one character longer than the
+    limit keeps the plain cut.
+    """
     collapsed = " ".join(text.split())
-    return collapsed if len(collapsed) <= limit else collapsed[: limit - 1] + "…"
+    if len(collapsed) <= limit:
+        return collapsed
+    cut = limit - 1
+    while cut > 0 and joins_previous(collapsed, cut):
+        cut -= 1
+    return collapsed[: cut or limit - 1] + "…"
 
 
 def receipt_text(
