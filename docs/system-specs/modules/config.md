@@ -1764,7 +1764,9 @@ MCP Servers page, which this export does not carry. A restore installs that file
 owner-only and names it when a merge keeps this install's copy.
 
 Every archive settings document is vetted before either mode applies one
-(`portability._vet_archive_settings`): a document that is not its reader's shape
+(`portability._vet_archive_settings`; `config.json`, `config.local.json` and
+`notification_settings.json` are read past one leading byte-order mark, as their
+live readers read them): a document that is not its reader's shape
 (a config that is not a JSON object, a `ui-prefs.json` that is not
 `{"prefs": {...}}`, a `channel_settings` that is not an object) is refused,
 removed from the extraction so neither mode can install it, reported
