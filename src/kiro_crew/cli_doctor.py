@@ -158,6 +158,7 @@ from kiro_crew.config.loader import (  # noqa: F401
     CRED_DISCORD_BOT_TOKEN,
     config_dir,
     env_path,
+    inject_kiro_cli_api_key,
     normalize_agent_model,
     resolve_agent_bindings,
     resolve_effective_model,
