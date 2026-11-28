@@ -34,11 +34,17 @@ except ImportError:  # pragma: no cover - defensive
 
 
 # --- local_dir input validation (security-controls) ------------
-# local_dir is request-supplied and LLM-influenceable via the chat-native skill,
-# and flows to the filesystem + the `aws s3 sync` subprocess. Validate it with a
-# validation.py schema (type/length/charset) and confine the resolved real path
-# to an allow-listed root before any filesystem/subprocess use.
-_LOCAL_DIR_RE = re.compile(r"^[A-Za-z0-9 _\-./~]+$")
+# local_dir is request-supplied and LLM-influenceable via the chat-native skill.
+# No reader puts it into a shell, a URL or unescaped HTML: `_do_deploy` resolves
+# it, confines the real path to an allow-listed root and refuses a sensitive path,
+# then copies the tree into a staging folder, and only that copy's path reaches
+# `aws s3 sync`, as an argv element. So the charset refuses only control
+# characters (C0, DEL, C1), which the dashboard file routes' `_FS_PATH_PATTERN`
+# refuses too: one truncates at NUL, splits a log line or injects a terminal
+# escape. Any real folder name passes, `c++-site`, `site (1)`, `café` or `@scope`
+# included, and so does a Windows drive or UNC path; the containment check still
+# decides which folders a deploy may publish.
+_LOCAL_DIR_RE = re.compile(r"^[^\x00-\x1f\x7f-\x9f]+$")
 _LOCAL_DIR_SPEC = FieldSpec(name="local_dir", type=str, max_len=4096, pattern=_LOCAL_DIR_RE)
 
 
