@@ -2455,8 +2455,12 @@ jobs:
           PROGRESS=(-p scripts.ci_pytest_progress --ci-progress-dir "$RUNNER_TEMP/pytest-progress")
           # Every invocation below also deselects the tests red on main, if any.
           PROGRESS+=(-p scripts.ci_main_red_skip)
-          # And retries a few failed tests once (see CI_SHARD_RETRY above).
-          PROGRESS+=(-p scripts.ci_shard_retry)
+          # The shard retry (see CI_SHARD_RETRY above) is loaded by the corpus
+          # gates, the reduced run and the full suite. The leaf changed-files
+          # loop does not load it: on a test-only pull request that loop, run on
+          # every shard, is the flake check for the changed tests, and a retry
+          # would turn a test that fails on some shards green.
+          RETRY=(-p scripts.ci_shard_retry)
           # Reduced and leaf arms as in backend-test: subset lists reach pytest
           # as --file-shard-targets=PATH, never as arguments; the changed leaf
           # files run unsharded on every job, the corpus gates sharded once.
@@ -2485,7 +2489,7 @@ jobs:
             if [ "${#GATES[@]}" -gt 0 ]; then
               printf '%s\n' ${GATES[@]+"${GATES[@]}"} > "$RUNNER_TEMP/leaf-gates.txt"
               echo "::group::leaf corpus gates (${#GATES[@]} file(s), shard ${{ matrix.group }}/$SHARD_COUNT)"
-              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+              python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} "${RETRY[@]}" -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
                 --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
                 --file-shard-targets="$RUNNER_TEMP/leaf-gates.txt" \
                 --file-shard-targets-sha256="$LEAF_GATES_SHA256"
@@ -2502,7 +2506,7 @@ jobs:
             exit 0
           fi
           if [ "$REDUCED" = "true" ]; then
-            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
+            python -m pytest ${PROGRESS[@]+"${PROGRESS[@]}"} "${RETRY[@]}" -p scripts.ci_file_shards -q -n "$WORKERS" --timeout=180 --no-cov --max-worker-restart=0 -m "not ipv6_required and not real_venv" \
               --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
               --file-shard-targets="$TARGETS_FILE" \
               --file-shard-targets-sha256="$REDUCED_SHA256"

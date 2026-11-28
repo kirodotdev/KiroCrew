@@ -378,9 +378,13 @@ Three structural facts explain most of the rest:
   before. A run off the fleet has no budget for the pass and skips it.
 - **A shard can retry its few failed tests once, and records each flaky pass.**
   `scripts/ci_shard_retry.py` is a pytest plugin (`-p scripts.ci_shard_retry`)
-  that the Windows backend shards load (`backend-test-windows` in `ci.yml`), on
-  every pytest invocation of their "Run tests" step. The Linux and macOS shards
-  do not load it: their runs collect coverage, which the retry pass drops. It
+  that the Windows backend shards load (`backend-test-windows` in `ci.yml`) in
+  the full-suite run, the reduced run and the leaf run's corpus gates. The leaf
+  run's changed-files loop does not load it: on a test-only pull request that
+  loop, run on every shard, is the flake check for the changed tests, and a
+  retry would turn a test that fails on some shards green. The Linux and macOS
+  shards do not load it: their runs collect coverage, which the retry pass
+  drops. It
   does nothing unless `CI_SHARD_RETRY=1` and
   `CI_SHARD_RETRY_EVENT=pull_request`, so main keeps every flaky red. When 1 to 5
   tests failed in setup, call or teardown, one fresh serial pytest pass with the

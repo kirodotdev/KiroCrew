@@ -2,7 +2,7 @@
 
 ``scripts/ci_shard_retry.py`` retries a shard's few failed tests once. These tests
 read ``.github/workflows/ci.yml`` and pin how the ``backend-test-windows`` job
-turns it on: the step's variables, the plugin on every pytest invocation, the
+turns it on: the step's variables, which pytest invocations load the plugin, the
 summary step and the record's upload. The plugin's own rules are pinned by
 ``test/test_ci_shard_retry.py``.
 """
@@ -65,14 +65,38 @@ def test_the_step_sets_the_variables_the_plugin_reads(run_tests) -> None:
         assert not retry.enabled({retry.ENV_ON: env[retry.ENV_ON], retry.ENV_EVENT: event})
 
 
-def test_every_pytest_invocation_of_the_step_loads_the_plugin(run_tests) -> None:
+def _invocations(run_tests: dict) -> list[str]:
     script = run_tests["run"].replace("\\\n", " ")
-    invocations = [line for line in script.splitlines() if "python -m pytest" in line]
-    assert len(invocations) >= 4
-    # The leaf and reduced arms take their plugins from the PROGRESS array.
-    assert f"PROGRESS+=({_PLUGIN})" in script
-    for line in invocations:
-        assert _PLUGIN in line or '"${PROGRESS[@]}"' in line, line
+    return [line for line in script.splitlines() if "python -m pytest" in line]
+
+
+def _loads_the_retry(line: str) -> bool:
+    return _PLUGIN in line or '"${RETRY[@]}"' in line
+
+
+def _is_changed_files_loop(line: str) -> bool:
+    return "${CHANGED[@]" in line
+
+
+def test_the_corpus_gates_the_reduced_run_and_the_full_suite_load_the_plugin(run_tests) -> None:
+    assert f"RETRY=({_PLUGIN})" in run_tests["run"]
+    others = [line for line in _invocations(run_tests) if not _is_changed_files_loop(line)]
+    assert len(others) == 3
+    for line in others:
+        assert _loads_the_retry(line), line
+
+
+def test_the_leaf_changed_files_loop_does_not_load_the_plugin(run_tests) -> None:
+    # On a test-only pull request this loop, run on every shard, is the flake
+    # check for the changed tests: a retry there would turn a test that fails
+    # on some shards green.
+    loops = [line for line in _invocations(run_tests) if _is_changed_files_loop(line)]
+    assert len(loops) == 1
+    assert not _loads_the_retry(loops[0])
+    # The array every invocation shares never carries the plugin.
+    shared = [line for line in run_tests["run"].splitlines() if "PROGRESS" in line and "=(" in line]
+    assert shared
+    assert not any("ci_shard_retry" in line for line in shared)
 
 
 def test_the_summary_runs_on_a_red_shard_too(steps) -> None:
