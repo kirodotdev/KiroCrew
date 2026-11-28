@@ -3862,6 +3862,12 @@ answers `tools/list` from):
   Behind `mcp_gateway.resource_subscriptions.enabled`, refusing as `disabled`
   when it is off. Contract:
   [rfc-mcp-resource-subscriptions](../request-for-change/rfc-mcp-resource-subscriptions.md) §4.9.3)
+- **AWS access:** `aws_access` (strict session identity only, and the gateway
+  requires the transport to attest the declared key. A call always waits for a
+  person: no approval mode answers it, and the gateway confirms nothing unless
+  its own permission gate recorded a person's approval for that very call, so
+  a pre-approved call is refused. Local sessions only. Contract:
+  [rfc-aws-owner-granted-access](../request-for-change/rfc-aws-owner-granted-access.md) §8)
 - **Sessions and history:** `list_sessions`, `get_chat_session`,
   `search_chat_history`
 - **App Store:** `app_store_search` searches the store's listing for keywords

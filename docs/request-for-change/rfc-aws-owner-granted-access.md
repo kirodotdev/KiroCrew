@@ -6,7 +6,7 @@ created: 2026-11-27
 last-audited: 2026-11-27
 audited-at: c48cd2bdcb
 doc-pr: 43318
-implementation-prs: [43560]
+implementation-prs: [43560, 44032]
 tracking-issues: [43263]
 supersedes: []
 superseded-by: []
@@ -22,8 +22,10 @@ this design had asked that building wait for their word; they gave it on
 2026-11-27 and ruled that the build stay lean. PR 1 is built by
 [#43560](https://github.com/kirodotdev/KiroCrew/pull/43560), with M3 cut down
 on that ruling: §6.1 and §11.2 say what was built and what was left out. PR 2
-is not built and still waits on what §11.1 lists; its two probes were run on
-2026-11-27 as far as a chat can run them, and §11.3 holds the verdicts. PR 3 is
+is built by [#44032](https://github.com/kirodotdev/KiroCrew/pull/44032), lean on the same ruling: the confirm answers "once" and "no" only, and
+§6.2's "As built" list says what was built and what was left out. Its two
+probes were run on 2026-11-27 as far as a chat can run them, and §11.3 holds
+the verdicts; nothing was run against a real account. PR 3 is
 recorded here when its own pull request lands. The design sections below were read at
 `origin/main` `0baf480a06` and describe main before PR 1; the PR 1 parts marked
 "as built" were read at `c48cd2bdcb`. A citation names
@@ -332,6 +334,94 @@ before something else works. A maintainer may instead want them gone in PR 1
 **A Bot.** A Bot's worker is an ordinary session, so M6 covers it with no card
 and no flag. A Bot's own chat is unchanged: it hands AWS work to its worker.
 
+As built (PR 2, lean, on the ruling that the build stay lean). The code is the
+`aws_vend/` package, `person_ask.py`, the tool in `mcp_tools/aws_access.py` and
+its gateway leg in `dashboard/handlers/aws_access.py`.
+`docs/system-specs/modules/security.md`, "AWS hand-out after a person's
+confirm", is the current description; this list says where the build differs
+from the design above and in §8 and §9.
+
+- **PR 2 carries the neighbour's AWS half** (§16, question 2): the listener, the
+  helper, the config, the bearer and the record of each hand-out are built here,
+  and the neighbour's document says so.
+- **Confirm answers are "once" and "no".** "Always", the record of confirmed
+  identities on disk, the dashboard page that lists, adds and removes them, and
+  new `kirocrew doctor` lines are not built. "Always" is future work together
+  with a list and remove, and not before: with no list there is no undo, and
+  its prompt would name a page that does not exist. So no identity is ever
+  "on the record": every clause of §8 and §11.2 that speaks of the record does
+  not apply to this build.
+- **Every call of the access tool asks.** With no record, the hold
+  (`aws_vend.hold.first_use`) holds each call by the tool's trusted identity,
+  also for an identity already confirmed in that chat. The agent is told to
+  call it once per profile. What a confirmed identity is answered at once with
+  is the hand-out, not the tool call.
+- **The tool is `aws_access` on `kirocrew-core`, not a new server.** A whole-server
+  grant reaches it, so its safety does not rest on a spec: four mechanisms,
+  each needed (the hold at every caller, the person-only mark on all three card
+  stores, an exact `ask` on KAS, and the gateway's refusal without a recorded
+  approval). §8's "rung on every caller" is one helper, `person_ask`, asked where
+  the web-ask rule was asked, at the seven callers of the held check and at the
+  heartbeat's approver.
+- **An engine with no such `ask`, or a harness that approves inside itself, gets
+  no AWS access.** The call runs unasked, finds no recorded approval, and the
+  tool answers that in one line. There is no other way to say yes. §11.3's
+  fallback for a failed card ("the owner then approves on the dashboard page")
+  does not exist in this build.
+- **The identity is read when the hold first sees the call**, so the card shows
+  the gateway's reading. A request that does not resolve is still held ("an
+  error asks", §8); its card says so and a yes records nothing. The tool then
+  answers with the owner's step.
+- **The dashboard card offers no Trust.** The server's proof fields for a standing
+  grant are taken off a first-use card (`person_ask.strip_standing_grants`).
+  The owner's messaging prompt and a channel card keep their Trust answer: a
+  press there answers this one call and turns Trust on for other calls, and
+  never answers a later first use.
+- **A new listener, as the neighbour says**, not a route of the dashboard API: a
+  `credential_process` holds no gateway secret, and every existing internal
+  route asks for one. **The config sits in the session's scratch folder**, not in
+  a new granted leaf: it is written once at spawn, before the child exists, and
+  the gateway never writes there again. A profile named after the spawn travels
+  in a variable the helper reads (`KIROCREW_AWS_HANDOUT_PROFILE`).
+- **Every local spawn is wired, and no AWS variable is set.** This differs from
+  M6 above, which wires a session whose AWS files are hidden. Kiro Crew does not
+  try to tell which sessions those are. Its test (its own mask, or a launcher
+  shim) could be wrong, and a wrong "no" left a chat with no route, which is
+  the blockage this document is about. With no test there is no wrong "no".
+  Wiring is one variable (the bearer) and one small file in the session's
+  scratch folder. Plain `aws` reads what it read before, so a chat that works
+  today is unchanged. The hand-out is used only through the prefix the tool's
+  reply gives (§9's fallback), which carries both pointer variables. The config
+  has one section, and the shim signal (§16, question 3) is not read at all.
+- **Not served**: a governed host, a host whose sandbox floor raises the tier
+  (§16, question 8), Windows, and a credential with no end time (the
+  neighbour's Decision 2: refused, with the owner's step).
+- **One chat per process.** Sub-agents and workflow steps on a chat's own
+  process share that chat's confirm; another chat never does. Two rules keep
+  it so, with no record of which sessions a process served: a process that
+  several chats share gets no hand-out, and a process handed from one chat to
+  another loses its bearer. A hand-out also goes only to a process inside the
+  engine's process tree. This is stricter than §8's sentence on `codex`: where
+  one process serves several chats, no chat gets a hand-out on it.
+- **A scheduled run is refused at once**, and nothing can add its identity ahead
+  of time, so a scheduled run cannot use this route in this build.
+- **The text names the route once, after a failed lookup.** `AWS_HANDOUT_LINE`
+  in `deny_guidance.py` follows `AWS_HIDDEN_LINE` in the refusal advice, the
+  skill and the `[AWS ACCESS]` note; the prompt and the user doc name the tool
+  too. The note is the same for every chat and is not "run `aws` plainly after
+  asking" (step 1 above): a chat that can read the owner's files needs no
+  hand-out, so the note says to run `aws` first and to call the tool when that
+  finds nothing.
+- **The sentences about an outside tool are gone** (§3.2): the last sentence of
+  the AWS refusal advice, the clause of the secret-file advice, and the skill's
+  two sections. `credential_tool_hint` is still sent on the same condition (an
+  edition with a capability manager that lists a credential server), and now
+  says only that a plain `aws` may find nothing there and that `aws_access` is
+  the route: it names, counts and recommends no server. PR 1's two test
+  exemptions ended, and a test fails when a surface points at a credential
+  tool outside Kiro Crew. What `kirocrew doctor` reports about such a server
+  is unchanged.
+
 ### 6.3 PR 3: guards
 
 | id | Mechanism | Serves | Builds on | What an agent can newly reach or learn |
@@ -429,6 +519,11 @@ traced. PR 1 settles the wording of the `cc` line against the code.
 **The core of PR 2.** Without it, vending to a session is the neighbour's
 "default-on" question with no answer: a credential would reach the agent with
 nobody asked. With it, G6 (a) is met by Kiro Crew itself.
+
+**As built, this section is the design, not the build.** PR 2 shipped lean:
+"once" and "no" only, no record, no page, and every call of the access tool
+asks. §6.2's "As built" list says what differs; the rest of this section stands
+as the design for "always".
 
 **What it is.** An identity the owner approved before is vended unasked,
 everywhere. A new identity asks the owner. No approval mode answers a first use.
@@ -577,6 +672,16 @@ Crew's own mask is the one hiding the files, and a host with an outside sandbox
 gets only PR 1's true line. This document does not decide what happens then.
 The remaining routes each give something up (§15), and a maintainer rules.
 
+As built: the pointer-variable link is treated as not holding (§6.2), so the
+agent is always given the prefix. The other two links were shown on one host by
+the probes (§11.3) and are not shown end to end: no hand-out was run through an
+outside sandbox, and the listener's socket is one made after a session can have
+started. One more link appeared in the build: the listener accepts only a
+process inside the engine's own process tree, so a launcher that hands the
+engine to another tree would leave every command of the chat refused. On one
+host with a launcher and an outside sandbox, the parent chain of a chat's shell
+was read and the gateway's own child is in it. No hand-out was run there.
+
 ## 10. Which checks stay, narrow or go
 
 | Check | Verdict |
@@ -647,6 +752,21 @@ only for M1 and M9.
 | 2 | Probes S0-6 and S0-1 are recorded in this document. A session whose `~/.aws` is hidden by Kiro Crew's mask, and a session spawned through a launcher shim, each get the grant; a default-tier session with no shim does not, and neither does a delegated spawn. A direct shell run of the vend helper is refused. The listener refuses an identity that is not confirmed, and the refusal names the access tool. No approval mode answers a new identity on any caller of the held check; an identity on the record is answered yes under any mode; an error never ends in a yes; a scheduled run is refused at once. A bound profile name resolves. The existing sentences about an outside tool (§3.2) are gone. Every vend leaves a record with no credential in it (the neighbour's criterion). |
 | 3 | The 22 must-stay cases are still refused and the known false refusals are allowed, as tests. Each command M10 lists is refused. |
 
+PR 2's row, as built (§6.2). The grant table of row 2 does not apply: there is
+no grant rule, and every local spawn is wired. Met, as tests with fakes: a
+spawn, masked or not, gets one variable and one file and no AWS variable; a
+host that is not served gets nothing; the listener
+refuses an identity that is not confirmed and the refusal names the tool; no
+approval mode answers a call at any caller of the held check, and a Trust or
+YOLO sweep leaves its waiting card open in all three card stores; an error never
+ends in a yes; a scheduled run is refused at once; a named profile resolves
+through the prefix; a direct shell run of the helper is refused, and the exact
+prefix the tool gives passes the command rules; every hand-out leaves a record
+with no credential in it. Not
+applicable to the lean build: "an identity on the record is answered yes under
+any mode", because there is no record. Nothing here was run against a real
+account, a real card or a real engine.
+
 ### 11.3 Probes
 
 Still to run, none with a credential and none with an AWS call. Each probe
@@ -708,6 +828,11 @@ own item.
 | 1 | No setting and no migration. Text changes take effect on upgrade. M5 takes the key id away from agent children on upgrade; an install that relied on the half key was already broken by it (cause 4). | Revert the PR (PR 2 first, if it has landed). |
 | 2 | Sessions whose AWS files are hidden start getting the vend wiring on upgrade. Nothing is vended until the owner confirms an identity, so the first AWS command after the upgrade asks once. A scheduled run that needs AWS is refused until its identity is approved with "always" or added on the dashboard page. A default-tier session with no launcher shim sees no change. | Remove an identity on the dashboard page; or revert the PR, which returns such a session to no credentials and PR 1's line. |
 | 3 | The refusal rules change on upgrade. | Revert the PR. |
+
+PR 2's row, as built: there is no "always" and no dashboard page. A scheduled
+run that needs AWS through this route stays refused. A confirm is undone by
+ending the chat or restarting the gateway, which forgets every confirm; the PR
+is undone by reverting it.
 
 ## 12. Relation to other documents
 
@@ -819,6 +944,18 @@ changed by the three PRs. The future-work switch of §6.4 would change it.
 - **Not tested at all.** Any host with no outside sandbox; the `cc` and `strict`
   tiers; a masked harness; a Bot's own chat from inside; other partitions;
   macOS. PR 2 rests on two probes nobody has run.
+- **Limits of PR 2 as built.** The list is kept current in
+  `docs/system-specs/modules/security.md`, "AWS hand-out after a person's
+  confirm". In short: the bearer is readable by any process of the same user
+  and counts only inside the engine's process tree, where every process counts
+  as the chat (an MCP server the engine starts included); a process allowed to
+  trace one inside the tree can act as it; a command started detached gets no
+  hand-out; an engine process that serves or served a second chat hands out
+  nothing; an ask is keyed by the engine's call id, not by session; the card is
+  answered by whoever may answer any approval card, an app the owner gave the
+  session-approval permission included; a sub-agent in its own process gets no
+  hand-out; a scheduled run cannot use the route; no real card, account or
+  engine was part of any test.
 
 ## 14. Security considerations
 
@@ -900,6 +1037,17 @@ Questions for a maintainer:
    host is not served by vending.
 
 Questions the probes answer: S0-6 and S0-1 (§11.3).
+
+How PR 2 settled the questions it met, as built (§6.2):
+
+| Question | Settled as |
+|---|---|
+| 2 | PR 2 carries the neighbour's AWS half. Its Decision 1 has a decision record under `docs/decisions/`; Decision 2 is "refuse a credential with no end time"; Decision 4 is "not served on a governed host until ruled". Its SSH half is untouched. |
+| 3 | The shim signal is not read. Every local spawn is wired, so there is nothing to grant on (§6.2). |
+| 4 | The sentences about an outside tool are replaced in PR 2. |
+| 5 | One line that names the owner's step. Kiro Crew runs no sign-in command for the owner. |
+| 6 | The pointer variable is treated as not surviving: the agent is given the prefix. The file and socket links were not shown end to end (§9). |
+| 8 | Such a host is not served. |
 
 **Decision:** accepted as a whole on 2026-11-27 by maintainer bolichen97, in
 [the sign-off on this PR](https://github.com/kirodotdev/KiroCrew/pull/43318#pullrequestreview-6086476618).

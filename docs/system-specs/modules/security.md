@@ -2321,6 +2321,126 @@ mediated routes, so the tool works from member conversations the gateway
 proxies. A harness approving the call in another process mints nothing the
 gateway can redeem, and the claim is refused.
 
+### AWS hand-out after a person's confirm (`aws_vend/`)
+
+A chat whose AWS files are hidden can get AWS credentials from Kiro Crew itself.
+Design: [rfc-aws-owner-granted-access](../../request-for-change/rfc-aws-owner-granted-access.md)
+§6.2 and §8, and the AWS half of
+[rfc-host-credential-vending](../../request-for-change/rfc-host-credential-vending.md).
+The rule the code holds: no session is handed a credential unless a person said
+yes to that account and role in that session, and no secret value is logged,
+recorded or returned to a tool.
+
+**The path.** The agent calls the `aws_access` tool on `kirocrew-core`. The gate
+holds the call for a person. On a yes, the tool's gateway leg marks the identity
+confirmed for the session and gives the agent a command prefix, which carries
+the confirmed profile's region when the host setup names one. From then on an
+`aws` command with that prefix runs a helper as its `credential_process`; the
+helper asks the gateway's hand-out
+listener with the spawn's bearer; the listener resolves the credential through
+the owner's host setup and answers on that connection.
+
+**Which spawns are wired** (`aws_vend.wiring.apply`, called in
+`acp.launch.launch`). Every local spawn, whatever its mask: Kiro Crew does not
+guess whether a chat can read the owner's AWS files, because a wrong "no" left
+a chat with no route. Never a governed host, a host whose sandbox floor raises
+the tier (`aws_vend.resolve.host_is_served`), or Windows. A wired spawn gets a
+bearer in `KIROCREW_AWS_HANDOUT` and a config file in its own scratch folder,
+written once before the child exists. No AWS variable is set, so plain `aws`
+reads what it read before. The hand-out is used only through the prefix the
+tool's reply gives, which names that config file.
+
+**Only a person answers** (`person_ask`, `aws_vend.hold`). Four mechanisms, each
+needed:
+
+1. The call is held at every caller that can answer a permission request on its
+   own, by the transport's trusted server and tool identity, never by a title or
+   a payload. No Trust, YOLO, `auto` job, hook grant, trusted pattern, channel
+   trust or approve-for-me answers it; a surface with nobody to ask refuses it
+   at once.
+2. Its waiting card carries the person-only mark in all three card stores (a
+   chat, the background registry, a channel), so a Trust or YOLO grant's sweep
+   of waiting cards leaves it open. The dashboard card offers no standing grant.
+3. On KAS an exact `ask` rule for the tool outranks every `allow`
+   (`acp.kas_aws_ask`), so the call comes back as a request. The harness is
+   answered allow-once whatever was pressed.
+4. The gateway confirms nothing unless its own gate recorded an approval for
+   that very call: same session, same arguments, single use, and only for a call
+   the hold saw (`aws_vend.state.note_approval`, written from
+   `mediated_request_capability.ApprovalMint`). A call that was pre-approved, or
+   approved by a rung that never asked the hold, finds no record and is refused.
+
+**What the person confirms.** The gateway reads the identity itself
+(`sts:GetCallerIdentity` through `cloud.aws.run_aws`, no cache) when the hold
+first sees the call, and the card shows that account, role or user, and
+partition first; the agent's task text comes last, redacted and cut. The agent
+learns the account only after a yes. A request that does not resolve is still
+held; its card says a yes gives nothing.
+
+**The hand-out** (`aws_vend.handout`), in this order: the bearer names a live
+spawn; the kernel's peer pid is a descendant of that spawn's own, still running,
+agent process; the profile was confirmed in a session that is on that process;
+the process is not one that several chats share (`aws_vend.state.chat_shared`
+reads the runtime registry's shared placements); the identity
+is read again and equals the confirmed one; then the credential is read with
+`aws configure export-credentials`. A credential with no end time is refused.
+The resolver runs only in the gateway: `run_aws` refuses that call from an
+agent's process. Every answer writes one `aws_handout` record with the session,
+the identity and the profile.
+
+**The listener** (`aws_vend.listener`) is its own Unix socket under the gateway's
+runtime directory, mode `0600`, started with the dashboard's Unix sites. It is
+not a route of the dashboard API: its caller holds no gateway secret. The helper
+(`aws_vend.helper`) is one script with no import of the package, in the
+`aws-handout` data-home leaf, which is pre-created, sealed read-only and
+no-follow, readable by every child, and fenced from the agent's file tools.
+
+**State** is in gateway memory only (`aws_vend.state`). A restart forgets every
+confirm. Nothing is written to disk as a grant.
+
+**Limits, stated plainly.**
+
+- A guard, not a wall. The confirm is on getting credentials, not on each use.
+  After it the chat's shell can still reach what the helper is handed. Two
+  refusal rules are a speed bump there and nothing more: running the helper by
+  hand (`credential-exfil-aws-handout-helper`) and `aws configure
+  export-credentials` behind the prefix. A copy of the helper, a run of it from
+  inside its own folder, or a script that asks the listener itself, is not
+  stopped.
+- The identity check and the credential read are two reads of the host setup, a
+  moment apart. A profile repointed between them is handed out once under the
+  identity that was confirmed, and refused from the next command on. Only the
+  owner can repoint a profile the chat cannot see; a chat that can write the
+  owner's AWS files can read them and needs no hand-out. Checking the credential
+  itself would put the secret in a child's environment or in a file.
+- The bearer is in the agent process's environment, where any process of the
+  same user can read it. It is useless outside that process's tree, and inside
+  the tree every process counts as the chat: an MCP server the engine starts,
+  or anything else that inherits the environment, is handed what the chat is.
+- A process of the same user that may trace a process inside the tree can act
+  as it. Kiro Crew's sandbox adds no guard against that.
+- A command started detached from the chat's shell leaves the tree and gets no
+  hand-out.
+- Sub-agents and workflow steps on a chat's own process share that chat's
+  confirm; another chat never does. On a process that several chats share (the
+  chat runtime sharing preview) nothing is handed out, and a process handed
+  from one chat to another loses its bearer (`AcpClient.rekey`,
+  `AcpSessionHandle.bind_session_key`) until it is replaced.
+- An ask is keyed by the call id the engine generates, not by session. Two
+  sessions would have to share a call id and arguments, and one of them be
+  approved without the hold, for one to spend the other's ask. The first
+  reading for a call id is kept, so every card for that call shows one identity.
+- The card is answered by whoever may answer any approval card: the owner in the
+  dashboard or on the owner's own messaging prompt, and an app the owner gave
+  the session-approval permission.
+- Where a launcher hands the engine to another process tree, the chat's own
+  commands are outside the tree and are refused, with one line that says so.
+  Read on one host with a launcher and an outside sandbox between the gateway
+  and the engine: the gateway's own child is still an ancestor of the chat's
+  shell there. No hand-out was run on it.
+- A sub-agent that runs as its own process cannot ask and gets no hand-out.
+- Each `aws` command costs two runs of the host setup in the gateway.
+
 ### OS-Level Sandbox (`sandbox.py`)
 
 `kiro_crew.sandbox` is the import and patch surface. What one spawn masks, seals and
@@ -3443,6 +3563,7 @@ only the identity-free security floor without counting it. See acp-client.md
   The residual **over-block** is what refusing to guess costs, and it is pinned by test (`RESIDUAL_OVER_BLOCK`): a later statement's filter is attributed to the dump (`env | head -5; grep -r AWS_ src/`, `env | wc -l && grep AWS_SECRET f`), a later pipeline stage's text is read as the filter's operand (`env | grep PATH | echo AWS_SECRET`), and `env` as another tool's subcommand counts as a dump (`conda env list | grep aws`). Anchoring the verb to a command position would reclaim the last one and would also drop `sudo -E /usr/bin/env | grep AWS_SECRET`, since any wrapper prefix defeats that anchor. The awk rule also refuses `/aws-vault/` regex literals and a later hyphenated grep operand after an earlier awk stage: a line regex cannot distinguish an awk regex literal from an expression. Deliberately **out of scope**: awk programs with no AWS selector (`env | awk '{print}'`, `env | awk 1`), file-sourced selectors (`grep -f <file>` / `sed -f <file>`), and a dump REDIRECTED to a file and read back with no pipe (`env > f; grep AWS_SECRET f`). Correlating the sink with the reader needs a backreference the RE2-style engine these built-ins are authored for does not have, and blocking only the `grep` spelling would be no control at all — `awk`, `sed` and a plain `cat` of the same file read it just as well and are equally unmatched. `redact_credentials` (an AWS secret key beside its key ID or after its label, a session token after its label) is what stands between that shape and a chat surface.
 - `.*python.*boto3.*get_credentials.*`, `.*python.*botocore.*credentials.*` — script-based extraction
 - **Commands whose output is a credential** — `credential-exfil-aws-configure-export-credentials` (`aws configure export-credentials`), `credential-exfil-aws-configure-get-secret` (`aws configure get` of a key whose name holds `secret`, `session_token` or `security_token`, bare or dotted; `region`, `aws_access_key_id`, `sso_session` and `web_identity_token_file` are not matches) and `credential-exfil-ada-credentials-print` (`ada credentials print`; every other `ada` command is allowed). All three are matched on the program and its own arguments (`argv_rules._PREDICATES`, see *Argv-matched rows*): the program is `aws` or `ada` in any case, with a path or a Windows suffix; the subcommand words are the first non-option words; the value of an AWS CLI global option that takes one (`--profile x`, `--region x`) is never one of them; and the key, the first word after `get`, holds the secret word in its last dotted part. `--help`, `-h` or a trailing `help` is not a match. A mention (a quoted string, a commit message, a here-document body written to a file, a search) is not the command, and a wrapper the reader lists, a `NAME=value` prefix, a nested shell and the `Running: ` title do not hide it. All three answer with the AWS credential advice (`_RULE_CLASSES`). **These three are a speed bump, not a fence.** They refuse the plain command an agent types by habit. They do not stop a script or a launcher the reader does not list (`aws-vault exec dev --`, `watch`, `docker exec`, `cmd /c "…"`). A program name, a subcommand word or a key built from a substitution or a variable (`$(echo aws) configure export-credentials`, `aws configure "$v"`) is not read as the word it becomes, so the rule does not see it; the same limit holds for the `chmod`, `chown` and `dd` rows. A value between `ada`'s two words (`ada credentials --account 1 print`) hides the command, because `ada`'s own options are not listed. A substitution or nested shell inside single quotes or a quoted here-document body is read as a payload (`READER_OVER_BLOCK`), because the reader does not tell it from the same text in double quotes, which runs. An operator's own deny pattern with the same text as one of these rows stays a regex beside the argv rule: only a shipped-only copy is taken out of the regex tier. What keeps a credential out of a chat is still the OS sandbox over the credential stores, `is_sensitive_path` on the file tools and `redact_credentials` on output. For every rule the argv reader matches (the `chmod`, `chown` and `dd` rows included) it now also reads kiro-cli's `Running: ` title in front of a command and a program name in any case or with a Windows suffix (`aws.exe`); both only add refusals of commands that are refused without them. Pinned by `TestAwsGuardsPrintRules` in `test/test_security_denied_commands.py`. (Design: [rfc-aws-owner-granted-access](../../request-for-change/rfc-aws-owner-granted-access.md), M10; its file-print row is not in this change.)
+- `python\S*\s.*aws-handout/credential_helper\.py` (`credential-exfil-aws-handout-helper`) — running Kiro Crew's AWS hand-out helper by hand, which prints the credential an `aws` command is handed (see *AWS hand-out after a person's confirm*). Matched on argv (`argv_rules._PREDICATES`): the program is any Python (`python`, `python3`, `python3.12`, any case or path) and its script, past one-letter option groups such as `-I -S`, is the helper's path (its `aws-handout` folder and file name, `/` or `\` between them). A command that only names the file (`python3 -m py_compile`, `ps | grep`, `ls`, a search) is allowed, and so is an `aws` command or an SDK script behind the hand-out's prefix, which names the chat's config file, not the helper. It answers with the AWS credential advice (`_RULE_CLASSES`). A speed bump, as the three above.
 - `.*curl.*169\.254\.169\.254.*`, `.*wget.*169\.254\.169\.254.*` — IMDS metadata endpoint (coarse literal-string match)
   - **Encoding-aware IMDS gate** (`_check_imds_access` + `canonicalize_ip`): beyond the literal-string denies above, every IP-like token in a bash command is canonicalized to dotted-quad and compared to `169.254.169.254`, so alternate encodings the OS resolver/`curl` accept are blocked too — single-integer (`2852039166`), hex (`0xa9fea9fe`), octal per-octet, IPv6-mapped (`::ffff:169.254.169.254`), and the inet_aton **2-part (`169.16689662`) and 3-part (`169.254.43518`) short forms** (decimal or hex trailing component). The 2-/3-part forms are resolved via `socket.inet_aton` (the same resolver `curl` uses), which also rejects out-of-range forms (`169.254.11207422`) so benign hosts are not over-blocked.
   - **Shell-expansion splice** (`_check_imds_access` -> `_imds_access_via_expansion`): the deny view stops BEFORE shell expansion, so a token that splices an arithmetic expansion into the final IMDS octet (`169.254.169.25$((2+2))`, `169.254.169.$((100+154))`) reaches the gate with no literal `169.254.169.254` to match, while bash still forms `.254` at run time. The gate RESOLVES rather than detects: it reads a 4-octet token and tries to fold every octet to a concrete integer (in the resolver's bases, so an octal `0251`->169 or hex `0xA9` spelling compares correctly) -- a literal (read in the resolver's bases by `_octet_literal_value`), or a pure arithmetic expansion `$((..))` / `$[..]` evaluated by a tiny `ast`-based integer evaluator (`_safe_arith`: `+ - * / %` with unary `+`/`-` over PLAIN-DECIMAL and `0x`-HEX int constants only, size-bounded, running nothing -- `**`, names, calls and command substitutions all leave it unresolved). `_safe_arith` is a Python `ast`, not a bash arithmetic emulator. It refuses ONLY when the octet resolves to exactly `254` (`_IMDS_OCTETS = (169, 254, 169, 254)`); an octet that does not statically resolve is ALLOWED. This is the deliberate reversal of an earlier presence-based attempt that refused any octet merely CONTAINING an expansion and so over-blocked `for o in 123 253; do ping 169.254.169.$o; done` (and a random link-local `169.254.$((RANDOM%254+1)).1`, a subnet gateway `${A}.${B}.${C}.254`, a four-part version string `${MAJOR}.${MINOR}.${PATCH}.${BUILD}`). Over-blocking a benign command was judged worse than leaving an unresolvable splice uncaught, so an unknown value never refuses. `_imds_access_via_expansion` quick-rejects (returns None) when the command holds no `$((` or `$[` at all, so the ordinary literal/canonicalizer path above is untouched and a purely literal `169.254.169.123`, or a `grep '^nameserver 169.254.169.253$'` end-anchor, is never seen here. Because only statically-resolvable arithmetic is read, these forms are **documented residuals**, deliberately NOT caught (an `/ai-review override` is the agreed handling, not a wider matcher): an octet built from a parameter or command substitution that cannot be resolved without running it (`169.254.169.2${X}54`, `169.254.169.25$(printf 4)`, a backtick ``169.254.169.25`printf 4` ``, an ANSI-C `169.254.169.25$'\x34'`), word-splitting across adjacent quoted fragments (`169.254.169.25"$((2+2))"`), a request wrapped in an outer command substitution or a `bash -c` argument. Three ARITHMETIC forms bash resolves statically to `.254` but the Python `ast` does not read are residuals of the same kind: a leading-zero octal `$((0376))`, a base-N `$((16#fe))`, and a value that reaches 254 only by 64-bit wraparound `$((18446744073709551870))` -- emulating bash octal/base-N/overflow/C-division faithfully would grow the evaluator without bound, while a fully-literal octal octet `169.254.169.0376` is still read as octal by `_octet_literal_value` and blocked, so only the ARITHMETIC spelling of these bases is the residual. The evaluator also reads only `+ - * / %`, so the other operators bash arithmetic supports (`<<`, `>>`, `&`, `|`, `^`, `~`, and the `?:` ternary) leave an octet unresolved -- an octet spelled with one of those is an under-block residual of the same kind. Like the literal deny tier, this check refuses a statically-resolvable IMDS token wherever it appears, including where it is DATA rather than a fetch: a fixed-string search (`grep -F '169.254.169.25$((2+2))'`), a quoted-heredoc body, or an `echo` of the spelling is refused, exactly as the shipped literal tier already refuses `grep -F '169.254.169.254'` and `echo 169.254.169.254` on main -- the same accepted over-block, not a new class. Anchoring either tier to a network sink (`curl`/`wget`/`/dev/tcp`) is out of scope and would diverge the two. The evaluator is bounded (`_arith_span` caps its scan so a crafted `"$(("*N` stays linear) and executes nothing, so a crafted `$((..))` cannot run, over-resolve or stall. This gate reads the UNEXPANDED command and the OS sandbox does NOT fence network egress (no `CLONE_NEWNET` network namespace), so the residual forms above are uncaught by any layer and are accepted as such rather than closed with a matcher that re-introduced the benign-command over-block. Pinned by the IMDS splice and arith-evaluator cases in `test/test_security_bash_gate.py`. (CWE-185 / CWE-693, GHSA-x2m8-5ff9-f479.)

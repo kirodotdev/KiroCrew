@@ -267,7 +267,7 @@ async def approve_tool(
     # Taken first, before any await: it records the session's cancellation
     # generation, so a turn Stop at any point after this leaves no grant behind.
     capability = mediated_request_capability.ApprovalMint(
-        getattr(self, "_session_key", "") or "", gate_event
+        getattr(self, "_session_key", "") or "", gate_event, self
     )
     if self.backend == ACP_BACKEND_MIMOCODE and gate_event is not None:
         from kiro_crew.acp.harness.mimocode import _mimocode_governed_mcp_issue
@@ -364,7 +364,7 @@ async def approve_tool(
     # Read before the pop below: the allow-always downgrade needs the offered ids.
     once_only = (
         self._is_copilot
-        or capability.for_connection
+        or capability.once_only
         # A session the unasked-shell tripwire watches: the harness would otherwise
         # stop asking about every later call matching the approved pattern, and
         # the tripwire cannot tell such a call from one the harness's own skip-all

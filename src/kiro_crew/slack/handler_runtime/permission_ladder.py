@@ -198,16 +198,16 @@ async def _answer_permission_request(
     _agent = turn._agent
     answer = turn.answer
     task = turn.task
-    from kiro_crew import mate_held_rules, web_ask_rule
+    from kiro_crew import mate_held_rules, person_ask
 
     # A moved Bot's limit its worker could not carry exactly (``mate_held_rules``),
-    # or an organisation's ``ask`` on a KAS web call (``web_ask_rule``): no rung
+    # or a call only a person may approve (``person_ask``): no rung
     # below approves a call it covers on its own; it reaches the prompt.
     _held = list(
         await asyncio.to_thread(
             mate_held_rules.held_for, event, session_key=session_key, agent=_agent or ""
         )
-    ) + web_ask_rule.held_phrases(event)
+    ) + await person_ask.held_phrases(event)
     # The security gate's verdict first, then the agent spec's own PreToolUse hooks
     # where Crew runs them (``channel_spec_hooks``): a refusal from either outranks
     # every approval below, the gate's own auto-approve included.

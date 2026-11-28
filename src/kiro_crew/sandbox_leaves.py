@@ -766,6 +766,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # the gateway port and a per-bridge token, no vendor credential. Sealed for the
     # ``kas-mcp-launch`` reason: a write would choose what a later bridge connects as.
     "crew-oauth-bridge",
+    # The AWS hand-out helper (``aws_vend.helper.HELPER_LEAF``): the script a session's
+    # AWS SDK runs as its ``credential_process``. It holds no secret. A session must
+    # run it and must never replace it: a write would choose what every later ``aws``
+    # command in every chat runs with that chat's hand-out bearer in its environment.
+    # Pre-created and no-follow for the ``pi-gate`` reasons above.
+    "aws-handout",
     # The app dev-mode AUTHORIZATION record (operator grants binding each dev
     # app to its resolved ui root — see apps/dev_mode.py). Sealing it makes
     # "operator, not agent" kernel-enforced: a sandboxed process cannot mint,
@@ -1138,6 +1144,11 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # pin and an approval Crew's gate minted for that session, tool and arguments.
     # Read-gate fenced, so the agent's own file tools still cannot open it.
     "crew-oauth-bridge",
+    # The AWS hand-out helper. An enforced harness's child is exactly the session
+    # whose AWS files the mask hides, so its SDK must be able to run the helper. It
+    # is one script with no secret in it; the bearer it presents is in the child's
+    # own environment.
+    "aws-handout",
     # The KAS engine bundle a sandboxed KAS process must read and execute. The only
     # entry here the read gate also fences, so the only one whose exclusion changes
     # what an enforced child can open; the rest are already outside the mask. (The
