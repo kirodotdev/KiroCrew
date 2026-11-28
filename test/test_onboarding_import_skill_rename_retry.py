@@ -26,7 +26,7 @@ from onboarding_import_helpers import (  # noqa: F401 -- the autouse fixture reg
 )
 
 from kiro_crew import atomic_write as aw
-from kiro_crew import onboarding_import, onboarding_scan, platform_compat, platform_compat_files
+from kiro_crew import onboarding_import, onboarding_scan, platform_compat
 
 pytestmark = pytest.mark.usefixtures("isolate_mcp_host_paths")
 
@@ -53,7 +53,6 @@ def _windows_hold(
     Returns the recorded retry sleeps and the attempts made per matcher.
     """
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
-    monkeypatch.setattr(platform_compat_files, "IS_WINDOWS", True)
     sleeps: list[float] = []
     monkeypatch.setattr(aw, "time", SimpleNamespace(sleep=sleeps.append, monotonic=time.monotonic))
     real = os.rename
