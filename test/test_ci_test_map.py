@@ -6,10 +6,11 @@ Four properties are pinned:
 
 * RECORD -- the plugin, in a real pytest session, links each test file to the
   repository files its tests executed, and to nothing another test ran; for a
-  listed file, to the functions they ran.
-* BUILD -- plugin parts merge into the file -> test-file map, and the listed
-  files' function -> test-file table; `bundle` adds the co-change and guard
-  tables to it, leaving out a table it cannot build.
+  listed file, to the functions they ran; and marks a link it made only while
+  a module was being imported.
+* BUILD -- plugin parts merge into the file -> test-file map, the listed
+  files' function -> test-file table and the import-only links; `bundle` adds
+  the co-change and guard tables to it, leaving out a table it cannot build.
 * SELECT -- every fall-back rule in the module docstring yields the full suite,
   a mapped edit yields its tests plus the guard tier, and an edit inside one
   function of a listed file yields only the tests that ran it.
@@ -101,17 +102,28 @@ def test_parts_merge_into_test_files_and_node_counts() -> None:
     # One part saw C.p run during an import: no part's runs of it are trusted.
     imported = {ctm.IMPORT_TIME: [["x", "C.p"]]}
     assert ctm.merge_parts([getter, imported], commit="")["functions"] == {}
+    # A link is import-only when every part that has it says so.
+    body = {"t.py": {"nodes": 1, "files": ["x", "y"], "import_only": ["x", "y"]}}
+    ran = {"t.py": {"nodes": 1, "files": ["x"], "import_only": []}}
+    assert ctm.merge_parts([body, ran], commit="")["import_only"] == {"y": [0]}
 
 
-def test_build_cli_reads_parts_and_refuses_an_empty_directory(tmp_path: Path) -> None:
+def test_build_cli_reads_parts_and_refuses_an_empty_directory(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
     (tmp_path / "s1").mkdir()
+    entry = {"nodes": 1, "files": ["src/kiro_crew/a.py", "src/kiro_crew/b.py"]}
     (tmp_path / "s1" / "part-gw0.json").write_text(
-        json.dumps({"test/test_a.py": {"nodes": 1, "files": ["src/kiro_crew/a.py"]}}),
+        json.dumps({"test/test_a.py": {**entry, "import_only": ["src/kiro_crew/b.py"]}}),
         encoding="utf-8",
     )
     out = tmp_path / "map.json"
     assert ctm.main(["build", "--parts", str(tmp_path), "--out", str(out), "--commit", "c"]) == 0
-    assert ctm.load_map(out)["files"] == {"src/kiro_crew/a.py": [0]}
+    assert ctm.load_map(out)["files"] == {"src/kiro_crew/a.py": [0], "src/kiro_crew/b.py": [0]}
+    assert (
+        "import-only: 1 of 2 src links (50.0%); 1 of 2 src files have no other link (50.0%)"
+        in capsys.readouterr().out
+    )
     (tmp_path / "empty").mkdir()
     assert ctm.main(["build", "--parts", str(tmp_path / "empty"), "--out", str(out)]) == 2
 
@@ -347,7 +359,17 @@ def recorded_parts(tmp_path_factory: pytest.TempPathFactory) -> Path:
         encoding="utf-8",
     )
     (project / "pkg" / "two.py").write_text("def g():\n    return 2\n", encoding="utf-8")
-    (project / "pkg" / "consts.py").write_text("LIMIT = 3\n", encoding="utf-8")
+    (project / "pkg" / "consts.py").write_text(
+        "def three():\n    return 3\n\n\nLIMIT = three()\n", encoding="utf-8"
+    )
+    # A test's own first import of pkg/lazy.py runs build(), and then the test calls it.
+    (project / "pkg" / "lazy.py").write_text(
+        "def build():\n    return 4\n\n\nBUILT = build()\n", encoding="utf-8"
+    )
+    (project / "test_lazy.py").write_text(
+        "def test_lazy():\n    from pkg import lazy\n\n    assert lazy.build() == lazy.BUILT\n",
+        encoding="utf-8",
+    )
     (project / "test_one.py").write_text(
         "import threading\nfrom pkg import one, two\n\n"
         "def test_f():\n    t = threading.Thread(target=one.f)\n    t.start()\n    t.join()\n",
@@ -374,10 +396,12 @@ def test_the_plugin_records_what_each_test_file_ran(recorded_parts: Path) -> Non
     # test_one.py imported pkg first: the module bodies are linked to it alone.
     # Of the listed pkg/one.py, only the functions it ran are named: f in its test,
     # limit while its import ran pkg/one.py's body, which marks limit import time.
+    # Only pkg/__init__.py's and pkg/two.py's bodies ran for it: it ran no function of theirs.
     assert part["test_one.py"] == {
         "nodes": 1,
         "files": ["pkg/__init__.py", "pkg/one.py", "pkg/two.py", "test_one.py"],
         "functions": [["pkg/one.py", "f", 1, 2], ["pkg/one.py", "limit", 9, 10]],
+        "import_only": ["pkg/__init__.py", "pkg/two.py"],
     }
     assert part["sub/test_rate.py"]["functions"] == [["rates.py", "rate", 1, 2]]
     assert part[ctm.IMPORT_TIME] == [["pkg/one.py", "limit"], ["rates.py", "rate"]]
@@ -385,7 +409,13 @@ def test_the_plugin_records_what_each_test_file_ran(recorded_parts: Path) -> Non
         "nodes": 1,
         "files": ["pkg/two.py", "test_two.py"],
         "functions": [],
+        "import_only": [],
     }
+    # three() ran, but only while pkg/consts.py was being imported.
+    assert part["test_x.py"]["import_only"] == ["pkg/consts.py"]
+    # build() ran under the import first and then outside it, in the same test.
+    assert part["test_lazy.py"]["files"] == ["pkg/lazy.py", "test_lazy.py"]
+    assert part["test_lazy.py"]["import_only"] == []
 
 
 def test_a_module_body_run_at_collection_is_linked_to_its_test_file(
@@ -394,6 +424,7 @@ def test_a_module_body_run_at_collection_is_linked_to_its_test_file(
     built = ctm.merge_parts(ctm.read_parts(recorded_parts), commit="c")
     # pkg/consts.py is read only while test_x.py is imported, never during a test.
     assert built["files"]["pkg/consts.py"] == [list(built["tests"]).index("test_x.py")]
+    assert built["import_only"]["pkg/consts.py"] == built["files"]["pkg/consts.py"]
     # limit and rate built LIMIT and RATE at import, which later readers use without
     # running them: neither is trusted, though a test ran rate.
     assert built["functions"] == {

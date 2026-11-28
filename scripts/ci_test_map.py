@@ -38,12 +38,16 @@ The map
     {"schema": 1, "commit": SHA, "tests": {test file: node ids run},
      "files": {executed file: [index into sorted(tests)]},
      "functions": {listed file: {qualname: [first line, last line,
-                                            [index into sorted(tests)]]}}}
+                                            [index into sorted(tests)]]}},
+     "import_only": {executed file: [index into sorted(tests)]}}
 
 Paths are repository-relative POSIX paths. Files are the unit CI shards and
 runs, so a node id counts for its test FILE. `functions` holds the files in
 `scripts/ci_test_map_core.txt` when the map was recorded, less every function
 the recorder saw run during an import (its parts' `<import time>` list).
+`import_only` is the part of `files` no part saw run outside an import: the
+test file reached the file only while a repository module was being imported
+(the recorder's docstring says what counts). Nothing reads it to select yet.
 
 The bundle (gzip JSON)
 ----------------------
@@ -202,11 +206,13 @@ class Selection(NamedTuple):
 
 
 def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, Any]:
-    """Fold plugin parts (`{test file: {"nodes": N, "files": [...], "functions": [...]}}`)
-    into the map. One qualname run from two places (a property's getter and
-    setter) keeps the span of both; one any part ran during an import is left out."""
+    """Fold plugin parts (`{test file: {"nodes": N, "files": [...], "functions": [...],
+    "import_only": [...]}}`) into the map. One qualname run from two places (a
+    property's getter and setter) keeps the span of both; one any part ran during
+    an import is left out. A link is import-only when every part that has it says so."""
     nodes: dict[str, int] = {}
     links: dict[str, set[str]] = {}
+    called: dict[str, set[str]] = {}
     functions: dict[str, dict[str, tuple[int, int, set[str]]]] = {}
     imported: set[tuple[str, str]] = set()
     for part in parts:
@@ -215,8 +221,11 @@ def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, An
             if test_file == IMPORT_TIME:
                 continue
             nodes[test_file] = nodes.get(test_file, 0) + int(entry["nodes"])
+            import_only = set(entry.get("import_only", ()))
             for executed in entry["files"]:
                 links.setdefault(executed, set()).add(test_file)
+                if executed not in import_only:
+                    called.setdefault(executed, set()).add(test_file)
             for path, qualname, first, last in entry.get("functions", ()):
                 table = functions.setdefault(path, {})
                 low, high, ran = table.get(qualname, (first, last, set()))
@@ -238,6 +247,11 @@ def merge_parts(parts: Iterable[Mapping[str, Any]], commit: str) -> dict[str, An
                     if (path, name) not in imported
                 }
             )
+        },
+        "import_only": {
+            path: sorted(index[t] for t in only)
+            for path, linked in sorted(links.items())
+            if (only := linked - called.get(path, set()))
         },
     }
 
@@ -770,6 +784,19 @@ def unknown_line(doc: Mapping[str, Any], root: Path) -> str:
     )
 
 
+def import_only_line(doc: Mapping[str, Any]) -> str:
+    """How many of the map's `src/` links, and of its `src/` files, are import-only."""
+    src = {path: linked for path, linked in doc["files"].items() if path.startswith("src/")}
+    only = {path: len(doc["import_only"].get(path, ())) for path in src}
+    links = sum(len(linked) for linked in src.values())
+    held = sum(only.values())
+    whole = sum(1 for path, linked in src.items() if only[path] == len(linked))
+    return (
+        f"import-only: {held} of {links} src links ({held / (links or 1):.1%}); "
+        f"{whole} of {len(src)} src files have no other link ({whole / (len(src) or 1):.1%})"
+    )
+
+
 def _cmd_build(args: argparse.Namespace) -> int:
     doc = merge_parts(read_parts(Path(args.parts)), args.commit)
     text = json.dumps(doc, separators=(",", ":"), sort_keys=True)
@@ -779,6 +806,7 @@ def _cmd_build(args: argparse.Namespace) -> int:
         f"map: {len(doc['files'])} executed files, {len(doc['tests'])} test files, "
         f"{nodes} test node ids, {len(text.encode()) / 1e6:.2f} MB"
     )
+    print(import_only_line(doc))
     if not doc["files"]:
         print("::error::the parts recorded no executed file")
         return 1
