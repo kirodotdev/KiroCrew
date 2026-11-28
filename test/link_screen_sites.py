@@ -186,7 +186,7 @@ DECLARED_SITES = frozenset(
         ("dashboard/handlers/themes.py", "_list_themes_sync"),
         ("dashboard/handlers/themes.py", "_resolve_local_source"),
         ("dashboard/side_readonly_spec.py", "_is_published_readonly_spec"),
-        ("dashboard/theme_validate.py", "_validate_theme_dir"),
+        ("dashboard/theme_validate.py", "_check_theme_dir"),
         ("deploy/__init__.py", "_register_core_skills"),
         ("diagnostics.py", "_usable_dir"),
         ("embeddings_model.py", "_model_file_stamp_unaliased"),
