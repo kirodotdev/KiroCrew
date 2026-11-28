@@ -314,7 +314,7 @@ def test_a_corrupt_file_means_nothing_is_allowed(
     content: bytes | None,
     reason: str,
 ) -> None:
-    from kiro_crew.security import exfil
+    from kiro_crew.security import exfil_oauth
 
     logged: list = []
 
@@ -322,7 +322,7 @@ def test_a_corrupt_file_means_nothing_is_allowed(
         def log(self, event) -> None:
             logged.append(event)
 
-    monkeypatch.setattr(exfil, "SecurityEventLog", _Log)
+    monkeypatch.setattr(exfil_oauth, "sel", lambda: _Log())
     # raising=False keeps the assertions below reachable on a module without the memo.
     monkeypatch.setattr(redaction_allow, "_UNLOADED_REPORTED", set(), raising=False)
     _store.parent.mkdir(parents=True)
