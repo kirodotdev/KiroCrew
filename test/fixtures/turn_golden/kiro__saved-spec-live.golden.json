@@ -430,6 +430,14 @@
             "turn_end"
           ]
         }
+      },
+      {
+        "type": "refresh",
+        "data": {
+          "kinds": [
+            "agents"
+          ]
+        }
       }
     ],
     "bystander": "<same frames as viewer>"
