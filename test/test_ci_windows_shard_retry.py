@@ -104,7 +104,11 @@ def test_the_leaf_changed_files_loop_does_not_load_the_plugin(run_tests) -> None
 def test_the_changed_files_are_listed_before_the_tests_on_a_pull_request(steps) -> None:
     names = [s.get("name", "") for s in steps]
     listed = names.index("List the files this pull request changed")
-    assert listed < next(i for i, n in enumerate(names) if n.startswith("Run tests (Windows shard"))
+    ran = next(i for i, n in enumerate(names) if n.startswith("Run tests (Windows shard"))
+    prewarm = next(i for i, n in enumerate(names) if n.startswith("Prewarm assertion rewrites"))
+    # Before the prewarm, which stays the step right before the tests: nothing
+    # may run between warming the cache and using it.
+    assert listed < prewarm == ran - 1
     step = steps[listed]
     assert step["if"] == "${{ github.event_name == 'pull_request' }}"
     assert step["shell"] == "bash"

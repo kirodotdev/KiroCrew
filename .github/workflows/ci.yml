@@ -2340,25 +2340,6 @@ jobs:
           CI_MAIN_RED_SKIP: ${{ needs.changes.outputs.main_red_skip }}
         run: python scripts/ci_main_red_skip.py summary
 
-      # Same experiment and contract as backend-test's prewarm step (#39368),
-      # with the Windows pin file and the test step's shell. --compile-product
-      # also compiles every module under src/ to the import cache under the same
-      # root, which is empty on a fresh runner: each worker would otherwise
-      # compile the ~3,900 product modules one shard's collection imports, all
-      # six the same ones at once. Windows only: measured on CI it shortened a
-      # Windows worker's collection by about 16% and did not change a Linux
-      # worker's, whose collection is dominated by the coverage tracer.
-      - name: Prewarm assertion rewrites (Windows shard ${{ matrix.group }}/${{ env.SHARD_COUNT }})
-        if: ${{ steps.scope.outputs.reduced == 'false' }}
-        shell: bash
-        continue-on-error: true
-        timeout-minutes: 5
-        run: |
-          python -m scripts.ci_rewrite_prewarm \
-            --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
-            --file-shard-pins scripts/ci_file_shard_pins_windows.txt \
-            --compile-product
-
       - name: List the files this pull request changed
         # For the shard retry: a pull request's own test must pass without a
         # retry, so the plugin retries nothing when a failed test is in one of
@@ -2377,6 +2358,25 @@ jobs:
             rm -f "$CHANGED_FILE"
             echo "::warning::could not list the changed files; the shard retry is off for this shard."
           fi
+
+      # Same experiment and contract as backend-test's prewarm step (#39368),
+      # with the Windows pin file and the test step's shell. --compile-product
+      # also compiles every module under src/ to the import cache under the same
+      # root, which is empty on a fresh runner: each worker would otherwise
+      # compile the ~3,900 product modules one shard's collection imports, all
+      # six the same ones at once. Windows only: measured on CI it shortened a
+      # Windows worker's collection by about 16% and did not change a Linux
+      # worker's, whose collection is dominated by the coverage tracer.
+      - name: Prewarm assertion rewrites (Windows shard ${{ matrix.group }}/${{ env.SHARD_COUNT }})
+        if: ${{ steps.scope.outputs.reduced == 'false' }}
+        shell: bash
+        continue-on-error: true
+        timeout-minutes: 5
+        run: |
+          python -m scripts.ci_rewrite_prewarm \
+            --file-shards "$SHARD_COUNT" --file-shard ${{ matrix.group }} \
+            --file-shard-pins scripts/ci_file_shard_pins_windows.txt \
+            --compile-product
 
       - name: Run tests (Windows shard ${{ matrix.group }}/${{ env.SHARD_COUNT }})
         # bash (Git Bash on windows-latest), not pwsh: the invocation shares
