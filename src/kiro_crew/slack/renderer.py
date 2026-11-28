@@ -94,8 +94,9 @@ from kiro_crew.slack.handler import (
     build_timing_footer,
     seal_stream,
 )
-from kiro_crew.slack.no_stream_reply import markdown_blocks, post_markdown, seal_placeholder
+from kiro_crew.slack.no_stream_reply import post_markdown, seal_placeholder
 from kiro_crew.slack.outbound import PostedOptions
+from kiro_crew.slack.renderer_held_reply import HeldReply
 from kiro_crew.slack.renderer_session_status import ApprovalSessionStatus
 from kiro_crew.slack.renderer_stream_debt import StreamDebtNotice
 from kiro_crew.slack.renderer_stream_renewal import StreamRenewal
@@ -515,7 +516,7 @@ class SlackApprovalDecider:
 
 
 class SlackRenderer(
-    ApprovalSessionStatus, StreamDebtNotice, StreamRenewal, ThinkingReply, Renderer
+    ApprovalSessionStatus, HeldReply, StreamDebtNotice, StreamRenewal, ThinkingReply, Renderer
 ):
     """Renders abstract output events onto a Slack thread.
 
@@ -598,8 +599,8 @@ class SlackRenderer(
         # Text Slack has actually SHOWN for this turn — the delivery ledger read by
         # the dispatcher's partial-progress rescue (see ``delivered_text``). It is
         # deliberately NOT ``_accumulated``: that one grows the instant a chunk
-        # arrives, while the reply reaches Slack only at the end of the turn, so
-        # until then ``_accumulated`` holds text nobody has seen.
+        # arrives and holds only text nobody has seen. The reply reaches Slack
+        # at the end of the turn, a long one in parts before it (``_show_early``).
         self._delivered = ""
         # Delivery debt: real answer text Slack refused for good -- the append
         # failed AND its post-rotation retry failed, so those characters are on no
@@ -1231,44 +1232,6 @@ class SlackRenderer(
             logger.warning("Slack: settling the thinking reply at teardown failed", exc_info=True)
         self._finalized = True
 
-    async def release_held_text(self) -> None:
-        """Send the text the turn was holding when it dies before ``on_done``.
-
-        The reply is held until the end of the turn (``on_text_chunk``), and a
-        turn that DIES mid-stream never reaches it. Its last text is then the
-        nearest thing to a reply it has, and it was on screen as it streamed
-        before replies were held, so it goes out here rather than vanishing.
-        That matters beyond the screen: the dispatcher's partial-progress rescue
-        persists ``delivered_text``, so call this BEFORE reading that ledger.
-        Narration already folded into a step stays there.
-
-        Best-effort and idempotent, like ``close()``: it runs on an exception
-        path, so it must not replace the real error with a bookkeeping one. On
-        the no-stream fallback it only edits the placeholder and never posts a
-        second copy of an answer ``on_done``'s post may have delivered; that edit
-        cannot be confirmed, so the ledger stays silent about it.
-        """
-        if self._delivered or self._finalized:
-            return  # ``on_done`` already delivered (some of) the reply
-        raw = self._accumulated if self._accumulated.strip() else self._last_segment
-        self._accumulated = self._last_segment = ""
-        if not raw.strip():
-            return
-        try:
-            if self._stream_ts is None and self.thread_ts:
-                await self._ensure_stream()
-            shown = await self._shown(raw.lstrip("\n"))
-            if self._use_slack_stream and self._stream_ts:
-                for piece in _append_pieces(shown):
-                    await self._append_stream(piece)
-            elif self._stream_ts and shown.strip():
-                first = (await self._split_for_slack(shown))[0]
-                await self.slack.update_message(
-                    self.channel, self._stream_ts, first, markdown_blocks(first)
-                )
-        except Exception:
-            logger.warning("Slack: releasing the held reply failed", exc_info=True)
-
     @property
     def delivered_text(self) -> str:
         """Assistant text Slack has actually SHOWN for this turn.
@@ -1327,6 +1290,7 @@ class SlackRenderer(
         # a tool call folds it into that call's step (``on_tool_call``), and the
         # end of the turn sends what is left as the reply (``on_done``). The
         # thread status and the plan's steps are the progress signal meanwhile.
+        # Only text too long to be such narration shows before that (``_show_early``).
         # Post the reasoning so far as the Thinking reply, above the answer
         # (no-op when show_thinking is off, nothing accumulated, or already up).
         await self._reserve_thinking(opening_answer=False)
@@ -1360,6 +1324,7 @@ class SlackRenderer(
         # Accumulate the FULL raw text (incl. any [OPTIONS:...]); everything
         # the reader sees is derived from it once the turn's text is known.
         self._accumulated += text
+        await self._show_early()
 
     async def on_text_continuation(self, text: str) -> None:
         """The held end of the text before the last tool call: finish its step.
@@ -1496,9 +1461,18 @@ class SlackRenderer(
             )
         except Exception:
             logger.warning("Slack set_thread_status failed — skipping tool status", exc_info=True)
-        # The text since the last step was narration ("Let me check the
-        # backlog."), not the reply: it folds into this call's step below.
-        narration = self._close_segment()
+        # Long text, or text whose start already shows as the reply: its whole
+        # paragraphs are reply text too.
+        await self._show_early(at_step=True)
+        if self._use_slack_stream and len(self._accumulated) > _NARRATION_MAX_CHARS:
+            # Still more than a step can show whole: it stays held as reply
+            # text with its held end, as text inside an open construct does.
+            self._held_end_to_reply = self.tool_text_held
+            narration = None
+        else:
+            # The text since the last step was narration ("Let me check the
+            # backlog."), not the reply: it folds into this call's step below.
+            narration = self._close_segment()
         if self._active_task_id:
             self._cancel_tool_timer()
             await self._finalize_active_task()
@@ -1836,7 +1810,12 @@ class SlackRenderer(
                 # (nothing streamed incrementally), so a failed primary send
                 # propagates: the reader got no answer, the turn is a failure, and
                 # the flag below is never set so the rescue is not suppressed.
-                await self._render_fallback(clean_text or "")
+                # The edit replaces the message, so text sent to it early (before
+                # the stream was lost) goes with it. The ledger then holds that
+                # text twice, and drops the first; a failed edit raises first.
+                early = self._early_here()
+                await self._render_fallback(early + (clean_text or ""))
+                self._delivered = self._delivered.replace(early, "", 1)
         elif clean_text:
             # No stream and no placeholder exists (both the stream start and the
             # placeholder post failed) — post the final answer directly. This is
