@@ -832,6 +832,8 @@ class TeamsDispatcher:
                     conversation_id=f"teams:{email}",
                     agent=agent,
                     user_text=text,
+                    # A chip's label goes as written: no quick prompt expands from it.
+                    quick_prompts=option_session_key is None,
                     renderer=renderer,
                     approval_mode=self.approval_mode,
                     decider=decider,
@@ -1172,7 +1174,7 @@ class TeamsDispatcher:
             )
             return
         # An option chip: resolve the label from what this turn actually offered,
-        # then run it as an ordinary turn -- the same thing typing it would do. Only
+        # then run it as a turn that sends the label to the agent as written. Only
         # the conversation's CURRENT target is looked up, because the label turn runs
         # there: a chip posted before a `/sessions` bind or an `/unlink` is found
         # under no live renderer and reads as stale, unsettled.

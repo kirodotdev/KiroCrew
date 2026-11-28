@@ -135,6 +135,11 @@ class ChannelTurn:
     operator wrote, and a trigger must not fire on that header. ``None`` matches
     ``user_text``, so every existing adopter is byte-identical."""
 
+    quick_prompts: bool = True
+    """Expand a leading quick-prompt token. A tapped chat option sets it
+    False: the model wrote that label, so it reaches the agent as written.
+    Defaults True, so every existing adopter is byte-identical."""
+
     bind_provider: Optional[Callable[[Any], None]] = None
     """``(provider) -> None``, called once the session's provider exists.
 
