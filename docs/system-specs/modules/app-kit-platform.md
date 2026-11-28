@@ -8032,7 +8032,9 @@ entries unpacked (the entry cap through `zip_vet.vet_zip_inventory`, before
 written, not the header), 16 segments and 240 bytes per path; no absolute name,
 drive letter, colon anywhere (a later `D:` segment re-roots a Windows join,
 `x:y` is an alternate data stream), backslash, control character, `.` or `..`
-segment, or two names
+segment, segment ending in a dot or a space or whose stem is a DOS device
+(`NUL`, `com1.txt`; refused on every platform, since Windows would drop the
+trailing character or open the device instead), or two names
 equal after NFC and case folding; regular files and directories only (a link,
 device, FIFO or socket refuses), no setuid, setgid or sticky bit, no encrypted
 or spanned archive. Files are created with `O_EXCL | O_NOFOLLOW` and modes
