@@ -908,6 +908,14 @@ A finished `message` cron fans out to three surfaces, in this order:
 2. the **originating channel**, when `job.session_key` names a non-Slack conversation. `_deliver_channel_reply` runs the governed cross-surface ladder (origin link → non-Slack mirror link → a direct session's stored peer id; see [slack-gateway](slack-gateway.md)) and reports whether the send landed. without this rung a cron created from Telegram would reach only the bell and Slack;
 3. **Slack**, only when rung 2 did NOT deliver, so a channel-born cron never double-posts.
 
+A multi-agent run (a dispatching `agent_sequence`) takes the same
+`_deliver_cron_agent_result` once its last agent has replied. Its result is that
+agent's reply behind the run's notes, and it is delivered from that agent's step key:
+the key a Slack post's thread is recorded on, so a reply from that agent's sub-agents
+threads there. It carries no context meter and no turn footer, because the job's tab
+runs on `cron:{id}`, none of the steps' keys. Its duplicate check keys on the run's full
+missing-server note and leaves out the spec notices, as the single-agent one does.
+
 `job.last_posted_hash` / `consecutive_dupes` / `last_posted_at` are written by one
 helper, `_record_cron_delivery`, from rungs 2 and 3 — never from rung 1. That
 split is the contract:
