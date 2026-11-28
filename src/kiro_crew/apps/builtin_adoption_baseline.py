@@ -45,6 +45,7 @@ from typing import Any
 from kiro_crew.apps.builtin_adoption_pins import (
     PLACEHOLDER_RE,
     PLACEHOLDER_SPELLINGS_KEY,
+    SPELLING_SEGMENT_SEP,
     AdoptionPin,
     adoption_pin,
     frozen_limit_input,
@@ -185,9 +186,9 @@ def render_spelling(spelling: str, host: dict[str, str]) -> str | None:
         value = host.get(match.group(0))
         if value is None:
             return None
-        rendered += [spelling[end : match.start()].replace("/", os.sep), value]
+        rendered += [spelling[end : match.start()].replace(SPELLING_SEGMENT_SEP, os.sep), value]
         end = match.end()
-    rendered.append(spelling[end:].replace("/", os.sep))
+    rendered.append(spelling[end:].replace(SPELLING_SEGMENT_SEP, os.sep))
     return "".join(rendered)
 
 

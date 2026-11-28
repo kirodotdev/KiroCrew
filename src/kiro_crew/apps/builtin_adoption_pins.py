@@ -83,6 +83,9 @@ _HOST_PATH_SEP = "{PATH_SEP}"
 HOST_PLACEHOLDER_NAMES = frozenset(
     {*_HOST_DIR_PLACEHOLDERS, *_HOST_WHOLE_PLACEHOLDERS, _HOST_PATH_SEP}
 )
+#: What joins the relative segments of a spelling, whatever the host's own separator:
+#: ``builtin_adoption_baseline.render_spelling`` writes this host's in its place.
+SPELLING_SEGMENT_SEP = "/"
 _SPELLING_SEGMENT_RE = re.compile(r"[A-Za-z0-9_][A-Za-z0-9._-]*")
 #: The one extra key a harness table's row may carry: an absolute path to a
 #: codeload-shaped archive of the pinned commit, read instead of the codeload GET
@@ -281,9 +284,13 @@ def _is_spelling_entry(entry: str) -> bool:
     for root in _HOST_DIR_PLACEHOLDERS:
         if entry.startswith(root):
             rest = entry[len(root) :]
+            head, _, segments = rest.partition(SPELLING_SEGMENT_SEP)
             return not rest or (
-                rest.startswith("/")
-                and all(_SPELLING_SEGMENT_RE.fullmatch(part) for part in rest[1:].split("/"))
+                not head
+                and all(
+                    _SPELLING_SEGMENT_RE.fullmatch(part)
+                    for part in segments.split(SPELLING_SEGMENT_SEP)
+                )
             )
     return False
 
