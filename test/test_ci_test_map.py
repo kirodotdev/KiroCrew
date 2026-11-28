@@ -745,8 +745,10 @@ def test_workflow_is_shadow_only_and_cannot_be_cancelled_by_main() -> None:
     assert set(triggers) == {"schedule", "workflow_dispatch"}
     assert doc["permissions"] == {"contents": "read"}
     assert doc["concurrency"]["cancel-in-progress"] is False
-    for job in doc["jobs"].values():
-        assert "permissions" not in job
+    for name, job in doc["jobs"].items():
+        # The map job also reads actions, for the last published bundle its drift step reads.
+        widened = {"contents": "read", "actions": "read"} if name == "map" else None
+        assert job.get("permissions") == widened
         for step in job["steps"]:
             if "actions/checkout@" in str(step.get("uses", "")):
                 assert step["with"]["persist-credentials"] is False
