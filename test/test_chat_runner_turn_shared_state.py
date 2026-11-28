@@ -16,7 +16,8 @@ turn does. These pin, through real turns driven by ``turn_harness.run_turn``:
 * the slot keeps no path to the turn's provider once the turn has ended, and the
   segment cut the turn publishes is freed by reference counting alone;
 * a linked Slack mirror's task stream advances on each tool call and is
-  completed and stopped at the end;
+  completed and stopped at the end, and its open step takes the call's refined
+  title on a backend that refines titles;
 * a landed turn publishes the per-prompt stats its client reports, and its usage
   row carries the completion's own billing.
 """
@@ -53,11 +54,15 @@ from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_UPDATE,
+    EVENT_TOOL_RESULT,
     STOP_REASON_END_TURN,
     AcpEvent,
     AcpPromptStats,
     TurnUsage,
 )
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.dashboard.handlers import usage as usage_handlers
 from kiro_crew.llm_helpers import PromptBusyExhaustedError
 from kiro_crew.slack.client import SlackClientOps
@@ -456,6 +461,52 @@ class _SlackRecorder:
         return _call
 
 
+def _announced(
+    tcid: str, title: str, kind: str, *, shell: bool = False, purpose: str = ""
+) -> AcpEvent:
+    """A ``tool_call`` frame: claude's carries the tool's generic title and no input."""
+    return AcpEvent(
+        kind=EVENT_TOOL_CALL,
+        tool_call_id=tcid,
+        title=title,
+        wire_title=title,
+        tool_kind=kind,
+        is_shell=shell,
+        tool_purpose=purpose,
+    )
+
+
+def _refined(tcid: str, title: str, params: dict[str, Any], *, shell: bool = False) -> AcpEvent:
+    """The ``tool_call_update`` claude sends once the call's input has streamed."""
+    return AcpEvent(
+        kind=EVENT_TOOL_CALL_UPDATE,
+        tool_call_id=tcid,
+        title=title,
+        wire_title=title,
+        tool_input=json.dumps(params, indent=2),
+        raw_tool_params=params,
+        is_shell=shell,
+    )
+
+
+async def _mirrored_steps(events: list[AcpEvent], backend: str) -> dict[str, list[tuple[str, str]]]:
+    """Each step's ``(title, status)`` sends, by task id, for a linked turn on *backend*."""
+    slack = _SlackRecorder()
+
+    def _linked(ctx: TurnContext) -> None:
+        ctx.state.slack_client = slack
+        ctx.state.sessions.set_slack_link("dashboard:chat-1", "thread-1", "C-1")
+
+    provider = type("_Provider", (ScriptedProvider,), {"capabilities": capabilities_for(backend)})
+    record = await run_turn(TurnScript(events=[*events, _DONE], setup=_linked, provider=provider))
+    assert record.stop_reason == STOP_REASON_END_TURN
+    steps: dict[str, list[tuple[str, str]]] = {}
+    for name, args in slack.calls:
+        if name == "append_task":
+            steps.setdefault(args["task_id"], []).append((args["title"], args["status"]))
+    return steps
+
+
 class TestSlackMirrorTaskStream:
     @pytest.mark.asyncio
     async def test_turn_shared_state_mirror_task_stream_advances_on_each_tool_call(
@@ -502,6 +553,65 @@ class TestSlackMirrorTaskStream:
         assert names[-1] == "stop_stream"
         assert names.count("stop_stream") == 1
         assert record.stop_reason == STOP_REASON_END_TURN
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("backend", "titles"),
+        [
+            (ACP_BACKEND_CLAUDE, ["Terminal", "touch made.txt", "touch made.txt"]),
+            # kiro-cli's closing update can name a failed call with the bare tool name.
+            (ACP_BACKEND_KIRO, ["Terminal", "Terminal"]),
+        ],
+        ids=["claude", "kiro"],
+    )
+    async def test_turn_shared_state_mirror_step_takes_its_calls_refined_title(
+        self, backend: str, titles: list[str]
+    ) -> None:
+        steps = await _mirrored_steps(
+            [
+                _announced("t1", "Terminal", "execute", shell=True),
+                _refined("t1", "touch made.txt", {"command": "touch made.txt"}, shell=True),
+                AcpEvent(
+                    kind=EVENT_TOOL_RESULT,
+                    tool_call_id="t1",
+                    tool_final=True,
+                    tool_status="completed",
+                ),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Created made.txt."),
+            ],
+            backend,
+        )
+        # Renamed in place: one task id, still running, then closed on the new title.
+        assert list(steps) == ["tool_1"]
+        assert [title for title, _ in steps["tool_1"]] == titles
+        assert [status for _, status in steps["tool_1"]][-1] == "complete"
+
+    @pytest.mark.asyncio
+    async def test_turn_shared_state_mirror_retitles_only_an_open_untitled_step(self) -> None:
+        steps = await _mirrored_steps(
+            [
+                _announced("t1", "Terminal", "execute", shell=True),
+                _announced("t2", "Read File", "read"),
+                # t1's step closed when t2's opened: it keeps its title.
+                _refined("t1", "touch made.txt", {"command": "touch made.txt"}, shell=True),
+                # The update names no kind: the label takes the call's ("read").
+                _refined("t2", "Read note.txt", {"file_path": "/work/note.txt"}),
+                _announced("t3", "Terminal", "execute", shell=True, purpose="Check the workspace"),
+                # A step titled with its call's purpose keeps the purpose.
+                _refined("t3", "ls", {"command": "ls"}, shell=True),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
+            ],
+            ACP_BACKEND_CLAUDE,
+        )
+        assert steps == {
+            "tool_1": [("Terminal", "in_progress"), ("Terminal", "complete")],
+            "tool_2": [
+                ("Read File", "in_progress"),
+                ("Read work/note.txt", "in_progress"),
+                ("Read work/note.txt", "complete"),
+            ],
+            "tool_3": [("Check the workspace", "in_progress"), ("Check the workspace", "complete")],
+        }
 
 
 class _StatsProvider(ScriptedProvider):

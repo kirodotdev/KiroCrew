@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity
     from kiro_crew.dashboard.chat_runner import (
         DashboardState,
+        LLMEvent,
         MonitorCompletionHook,
         RefusalInfo,
         ReplayFamily,
@@ -205,6 +206,9 @@ class _ChatTurn:
     _message_without_merge_cards: "str"
     _mirror_active_task: "str"
     _mirror_active_task_title: "str"
+    # The ``tool_call`` the open step was titled from, so that call's refinement can retitle
+    # the step; None when the call's purpose line titled it. Bound as each step opens.
+    _mirror_active_task_call: "LLMEvent | None"
     _mirror_chan: "str | None"
     _mirror_post_ts: "str | None"
     _mirror_stream_ts: "str"
