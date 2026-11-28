@@ -5786,6 +5786,11 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Verify private member namespace isolation
         run: unshare --mount --map-root-user true
+      # The suite's conftest sends every interpreter's bytecode, the gateway's
+      # included, under this prefix. With it empty, the first gateway boot
+      # compiles all it imports, mostly the product, inside its readiness window.
+      - name: Pre-compile kiro_crew source to warm the .pyc cache
+        run: PYTHONPYCACHEPREFIX="${XDG_CACHE_HOME:-$HOME/.cache}/kirocrew/pycache" python -m compileall -q -j 0 src/kiro_crew
       - name: Require real private workflow MCP execution
         env:
           KIROCREW_E2E: "1"
