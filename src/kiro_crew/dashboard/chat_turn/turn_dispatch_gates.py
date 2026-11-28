@@ -985,6 +985,21 @@ async def _turn_dispatch_gates(turn: _ChatTurn) -> _Flow | None:
                 store=str(turn.memory_store or ""),
             )
         )
+        if slot_ctx_phase == PHASE_SESSION_START:
+            # The owner's memory graph flashes what the session started with; sync
+            # and non-raising, so no suspension point either.
+            from kiro_crew import memory_graph_activity
+
+            memory_graph_activity.announce(
+                turn.state,
+                str(turn.memory_store or ""),
+                memory_graph_activity.SESSION_START,
+                [
+                    key
+                    for kind in (injection_receipts.LESSONS, injection_receipts.FINDINGS)
+                    for key in (slot_ctx_receipts.get(kind) or {}).get("ids") or ()
+                ],
+            )
     # The memories the composition used, for the same reason; keep drops them for
     # an incognito or temporary session. An in-memory add; never raises.
     memory_usage.keep(turn.slot_ctx_uses, getattr(slot, "memory_mode", ""))
