@@ -70,14 +70,18 @@ describe('the memory list selection', () => {
 })
 
 describe('the memory list', () => {
-  it.each([undefined, 'worktree'])('sends the picked layout and search %s with the box, including after a kind change', async q => {
-    const box = { bbox: '0,0,1,1', layout: 'L1', count: 2, kinds: ['fact', 'lesson'], q }
+  it.each([
+    { q: undefined, mode: undefined }, { q: 'worktree', mode: 'words' as const }, { q: 'worktree', mode: 'meaning' as const },
+  ])('sends the picked layout and search $q ($mode) with the box, including after a kind change', async ({ q, mode }) => {
+    const box = { bbox: '0,0,1,1', layout: 'L1', count: 2, kinds: ['fact', 'lesson'], q, mode }
     renderWithProviders(<List jump={{ refs: [], box, seq: 1 }} />)
     await waitFor(() => expect(lastView()[1].filters).toEqual({ box: box.bbox, box_layout: 'L1', box_count: 2, box_kinds: box.kinds }))
     const params = memoryRecordParams(STORE, lastView()[1], 0, 50)
     expect(params.get('box_layout')).toBe('L1')
     expect(params.get('box')).toBe(box.bbox)
     expect(params.get('q') ?? '').toBe(q ?? '')
+    // The list reads the box in the mode the graph counted it in.
+    expect(lastView()[4].meaning).toBe(mode === 'meaning' ? true : undefined)
     expect(screen.getByRole('textbox', { name: 'Search memory' })).toHaveValue(q ?? '')
     fireEvent.click(screen.getByRole('radio', { name: /^Lessons/ }))
     await waitFor(() => expect(lastView()[1].kind).toBe('directive'))
