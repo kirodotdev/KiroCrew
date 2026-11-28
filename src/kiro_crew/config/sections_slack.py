@@ -458,7 +458,9 @@ class SlackConfig:
             "never above its approval mode. By default only the owner's DM with the "
             "app and private channels; see thread_conductor_public_channels. Off by "
             "default. Turning it on also shows the thread's worker approval cards, "
-            "its Stop button (`!stop`) and its restart resume in Slack, all owner-only. "
+            "its Stop button (`!stop`) and its restart resume in Slack. The cards and "
+            "the resume are owner-only; the shared user who started the thread may "
+            "also stop it. "
             "A missing, unreadable or malformed value reads as off. Takes effect on "
             "the next call; no restart.",
             tags=["slack"],
