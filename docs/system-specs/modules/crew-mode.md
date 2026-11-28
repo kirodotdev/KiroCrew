@@ -6214,7 +6214,18 @@ switched-off tools), and the bell names the first five (`+N more`) as inline cod
 backticks and control characters dropped, so the person knows what to turn back on or
 remove; the Inherited option's hint points to the bell. The Agent Harness panel (`GET /api/acp-backends`
 `crewmate_harness`) and the Crew bot's Inherited option (`inherited_source`, which
-reads `worker_spec` for that case) say which of those decided it. A model pin's
+reads `worker_spec` for that case) say which of those decided it. The panel's line
+names the Crew bots with no pin that their own file moves onto KAS (`kept_on_kas`,
+`crewmate_harness.bots_kept_on_kas`; a pinned Bot is never named), and while some Bot,
+pinned or not, runs on KAS (`crewmate_harness.kas_bot_route_pins`) and cannot start for
+want of a Kiro sign-in, it says so and links Settings → Kiro account. The gateway decides
+that (`bots_need_sign_in`, false when unknown), never the browser: the stored Kiro Crew
+sign-in a KAS start takes lapsed (`kas_route.crew_sign_in_lapsed`; a refused renewal
+whose token still works is not yet that), or a KAS start of one of those Bots has no Kiro
+Crew sign-in to use (`kas_route.bundle_route_lacks_sign_in`, the answer behind
+`chat_needs_sign_in`, asked once per pin, since rule 2 routes each start by its Bot's
+pin). Both are false in KAS machine mode and on a workload-identity host, whose starts
+never take the stored sign-in. A model pin's
 kiro-cli spelling check is judged on the harness the pin runs on
 (`kiro_spelling_applies(backend)`), pinned or inherited. A pin to a harness Bots cannot run on (outside the saved-spec,
 dispatch and worker-kit sets: goose, opencode, ...) runs the Bot on KAS
