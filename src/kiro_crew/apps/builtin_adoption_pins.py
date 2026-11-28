@@ -300,10 +300,10 @@ def frozen_limit_input(pin: AdoptionPin | None, key: str) -> Any:
 
     *key* is one of :data:`DELETED_COPY_LIMIT_KEYS` or :data:`PLACEHOLDER_SPELLINGS_KEY`;
     a copy that declared nothing under it left it out, and so does a row with no
-    ``deletedCopy``. No check that the copy is
-    gone: the caller asks only for a name whose wheel copy its own scan of the shipped
-    copies did not find (``builtin_adoption_baseline.no_copy_limit_input`` checks that
-    itself). A copy, so a caller cannot change what the next one reads.
+    ``deletedCopy``. No check that the copy is gone: the caller asks only for a name
+    whose wheel copy its own scan of the shipped copies did not find
+    (``builtin_adoption_baseline.no_copy_limit_input`` checks that itself). A copy, so a
+    caller cannot change what the next one reads.
     """
     if pin is None or not pin.deleted_copy:
         return None

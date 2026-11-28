@@ -870,8 +870,8 @@ def _placeholder_values(
       an earlier pin keeps its agents too. The spelling names host placeholders alone,
       so it reaches nothing the host set does not.
 
-    A placeholder neither computes is left unrendered, and the agent naming it is not
-    registered (see :func:`_render_shipped_agent`): fail-closed. A builtin result that
+    A placeholder none of these computes is left unrendered, and the agent naming it is
+    not registered (see :func:`_render_shipped_agent`): fail-closed. A builtin result that
     is not a ``{"{NAME}": str}`` mapping is refused whole the same way.
     """
     root = app_root if app_root is not None else _app_resource_root(app_name)
