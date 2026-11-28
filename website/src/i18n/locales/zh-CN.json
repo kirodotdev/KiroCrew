@@ -9001,6 +9001,7 @@
       "restarting": "正在重启…",
       "sessions_restarted_config_applied": "会话已重启 — 配置已应用。",
       "sessions_restarted_but_mcp_sync_failed": "会话已重启，但 MCP 同步失败 — 请检查 gateway 日志",
+      "sessions_restarted_but_mcp_broker_failed": "会话已重启，但共享 MCP 服务器重启失败，无法确认其已保存的设置（{{names}}）— 请检查 gateway 日志",
       "confirm": "重启每个已打开聊天背后的智能体，让它用上已保存的更改？聊天及其历史都会保留；正在进行的回复会停止，下一条消息重新开始。",
       "beside_hint": "重启每个已打开对话背后的代理，让保存的更改生效。对话和历史记录会保留；正在进行的回复会停止。",
       "restart_failed_because": "无法重启 — {{reason}}。稍等片刻，再点一次“应用并重启”。"

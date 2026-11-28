@@ -9467,6 +9467,7 @@
       "restarting": "Redémarrage…",
       "sessions_restarted_config_applied": "Sessions redémarrées — configuration appliquée.",
       "sessions_restarted_but_mcp_sync_failed": "Sessions redémarrées, mais la synchronisation MCP a échoué — vérifiez les journaux de la passerelle",
+      "sessions_restarted_but_mcp_broker_failed": "Sessions redémarrées, mais le redémarrage des serveurs MCP partagés a échoué, donc leurs réglages enregistrés n'ont pas pu être confirmés ({{names}}) — vérifie les journaux de la passerelle",
       "confirm": "Relancer l'agent derrière chaque discussion ouverte pour qu'il prenne les changements enregistrés ? Tes discussions et leur historique restent ; une réponse en cours s'arrête et le message suivant repart à zéro.",
       "beside_hint": "Relance l’agent derrière chaque discussion ouverte pour appliquer les changements enregistrés. Les discussions et leur historique restent ; une réponse en cours s’arrête.",
       "restart_failed_because": "Impossible de redémarrer — {{reason}}. Attends un instant, puis appuie à nouveau sur «Appliquer et redémarrer»."

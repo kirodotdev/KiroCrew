@@ -5670,7 +5670,8 @@
     "restartButton": {
       "apply_restart": "Apply & Restart",
       "restarting": "Restarting…",
-      "sessions_restarted_but_mcp_sync_failed": "Sessions restarted, but MCP sync failed — check gateway logs"
+      "sessions_restarted_but_mcp_sync_failed": "Sessions restarted, but MCP sync failed — check gateway logs",
+      "sessions_restarted_but_mcp_broker_failed": "Sessions restarted, but restarting the shared MCP servers failed, so their saved settings could not be confirmed ({{names}}) — check gateway logs"
     },
     "runInTerminalBtn": {
       "cancel": "Cancel",

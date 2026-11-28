@@ -182,6 +182,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.handlers.sessions_parts.restart import (  # noqa: F401
         _SHUTDOWN_TIMEOUT_SECS,
         _reset_all_sessions,
+        _restart_mcp_broker,
         api_sessions_restart,
         reset_sessions,
     )
@@ -234,6 +235,7 @@ if TYPE_CHECKING:
     from kiro_crew.agent_spec_pins import pinned_memo_key  # noqa: F401
     from kiro_crew.channel_transcript_migration import _orphan_target_stem  # noqa: F401
     from kiro_crew.cloud.login_target import parse_whoami_output  # noqa: F401
+    from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
     from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
     from kiro_crew.context import RECALL_ROLES  # noqa: F401
     from kiro_crew.cron import CronStoreBusy  # noqa: F401
@@ -242,6 +244,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard import directive_queue  # noqa: F401
     from kiro_crew.dashboard.body_numbers import body_int  # noqa: F401
     from kiro_crew.dashboard.chat_utils import effective_session_key  # noqa: F401
+    from kiro_crew.dashboard.chat_utils import run_to_completion  # noqa: F401
     from kiro_crew.dashboard.chat_utils import slot_history_key  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import SESSION_SEARCH_TEXT_FIELDS  # noqa: F401
     from kiro_crew.dashboard.handlers._shared import internal_memory_scope  # noqa: F401
@@ -710,7 +713,7 @@ def _vault_owns_usage_sync() -> bool:
         # not load on the handlers' import path (see kiro_crew.acp.kas_host_auth).
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
         from kiro_crew.auth.bridge import vault_holds_identity
-        from kiro_crew.config.loader import KiroCrewConfig
+        from kiro_crew.config.loader import KiroCrewConfig  # noqa: F811
 
         agent = KiroCrewConfig.load().agent
         if agent.acp_backend == ACP_BACKEND_KAS:

@@ -9467,6 +9467,7 @@
       "restarting": "Reiniciando…",
       "sessions_restarted_config_applied": "Sesiones reiniciadas — configuración aplicada.",
       "sessions_restarted_but_mcp_sync_failed": "Sesiones reiniciadas, pero falló la sincronización de MCP: revisa los registros del gateway",
+      "sessions_restarted_but_mcp_broker_failed": "Sesiones reiniciadas, pero falló el reinicio de los servidores MCP compartidos, así que no se pudo confirmar su configuración guardada ({{names}}): revisa los registros del gateway",
       "confirm": "¿Reiniciar el agente detrás de cada chat abierto para que tome los cambios guardados? Tus chats y su historial se conservan; una respuesta en curso se detiene y el siguiente mensaje empieza de cero.",
       "beside_hint": "Reinicia el agente de cada chat abierto para aplicar los cambios guardados. Los chats y su historial se conservan; una respuesta en curso se detiene.",
       "restart_failed_because": "No se pudo reiniciar: {{reason}}. Espera un momento y pulsa «Aplicar y reiniciar» otra vez."

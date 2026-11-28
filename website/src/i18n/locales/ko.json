@@ -9001,6 +9001,7 @@
       "restarting": "재시작 중…",
       "sessions_restarted_config_applied": "세션을 재시작했습니다 — 설정을 적용했습니다.",
       "sessions_restarted_but_mcp_sync_failed": "세션을 재시작했지만 MCP 동기화에 실패했습니다 — 게이트웨이 로그를 확인하세요",
+      "sessions_restarted_but_mcp_broker_failed": "세션을 재시작했지만 공유 MCP 서버 재시작에 실패해 저장된 설정이 적용됐는지 확인할 수 없습니다 ({{names}}) — 게이트웨이 로그를 확인하세요",
       "confirm": "열려 있는 모든 채팅 뒤의 에이전트를 재시작하여 저장된 변경 사항을 적용하시겠습니까? 채팅과 기록은 그대로 남습니다. 진행 중인 답변은 중단되고 다음 메시지부터 새로 시작합니다.",
       "beside_hint": "열려 있는 모든 채팅 뒤의 에이전트를 다시 시작해 저장한 변경을 적용합니다. 채팅과 기록은 남고, 진행 중인 답변은 멈춥니다.",
       "restart_failed_because": "다시 시작할 수 없습니다 — {{reason}}. 잠시 기다린 뒤 ‘적용 후 재시작’을 다시 누르세요."

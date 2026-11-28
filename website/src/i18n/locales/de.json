@@ -9234,6 +9234,7 @@
       "restarting": "Wird neu gestartet…",
       "sessions_restarted_config_applied": "Sitzungen neu gestartet — Konfiguration angewendet.",
       "sessions_restarted_but_mcp_sync_failed": "Sitzungen neu gestartet, aber MCP-Synchronisierung fehlgeschlagen – Gateway-Logs prüfen",
+      "sessions_restarted_but_mcp_broker_failed": "Sitzungen neu gestartet, aber der Neustart der geteilten MCP-Server ist fehlgeschlagen, daher sind ihre gespeicherten Einstellungen nicht bestätigt ({{names}}) – Gateway-Logs prüfen",
       "confirm": "Den Agent-Prozess hinter jedem offenen Chat neu starten, damit er gespeicherte Änderungen übernimmt? Deine Chats und ihr Verlauf bleiben; eine laufende Antwort stoppt, die nächste Nachricht beginnt neu.",
       "beside_hint": "Startet den Agenten hinter jedem offenen Chat neu, damit gespeicherte Änderungen greifen. Chats und ihr Verlauf bleiben; eine laufende Antwort bricht ab.",
       "restart_failed_because": "Neustart nicht möglich – {{reason}}. Warte einen Moment und drück dann noch einmal „Anwenden & neu starten“."

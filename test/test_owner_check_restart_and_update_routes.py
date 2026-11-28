@@ -60,6 +60,7 @@ def reset_all(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     reset = AsyncMock(return_value=3)
     monkeypatch.setattr(restart, "_reset_all_sessions", reset)
     monkeypatch.setattr(restart, "sync_discovered_servers", lambda: ["one"])
+    monkeypatch.setattr(restart, "_restart_mcp_broker", AsyncMock(return_value=(None, [])))
     # The module-level guard asks whether an internal caller is a private member.
     monkeypatch.setattr(_shared, "internal_memory_scope", AsyncMock(return_value=(None, None)))
     return reset
@@ -147,7 +148,14 @@ async def test_update_simulate_refuses_every_other_caller(caller: str, _audit: M
 
 # ── POST /api/sessions/restart ───────────────────────────────────────────────
 
-_RESTART_OK = {"ok": True, "sessions_reset": 3, "mcp_synced": 1, "mcp_sync_ok": True}
+_RESTART_OK = {
+    "ok": True,
+    "sessions_reset": 3,
+    "mcp_synced": 1,
+    "mcp_sync_ok": True,
+    "mcp_broker_restarted": None,
+    "mcp_not_restarted": [],
+}
 
 
 @pytest.mark.parametrize("caller", ["owner", "app_token", "internal"])

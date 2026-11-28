@@ -9467,6 +9467,7 @@
       "restarting": "Riavvio in corso…",
       "sessions_restarted_config_applied": "Sessioni riavviate — configurazione applicata.",
       "sessions_restarted_but_mcp_sync_failed": "Sessioni riavviate, ma la sincronizzazione MCP è fallita — controlla i log del gateway",
+      "sessions_restarted_but_mcp_broker_failed": "Sessioni riavviate, ma il riavvio dei server MCP condivisi non è riuscito, quindi le impostazioni salvate non sono confermate ({{names}}) — controlla i log del gateway",
       "confirm": "Riavviare l'agente dietro ogni chat aperta perché recepisca le modifiche salvate? Le tue chat e la loro cronologia restano; una risposta in corso si ferma e il messaggio successivo riparte da zero.",
       "beside_hint": "Riavvia l’agente dietro ogni chat aperta per applicare le modifiche salvate. Le chat e la loro cronologia restano; una risposta in corso si interrompe.",
       "restart_failed_because": "Impossibile riavviare: {{reason}}. Aspetta un momento, poi premi di nuovo «Applica e riavvia»."
