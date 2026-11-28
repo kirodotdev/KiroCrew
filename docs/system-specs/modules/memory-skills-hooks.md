@@ -7994,6 +7994,13 @@ descriptor's kernel path (the identity check and the within-root checks) the sam
 identity comparison itself is unchanged. Its caller is `agent_capabilities._read_spec`, the
 spec read behind the member start and the Capabilities pane.
 
+When one of the tests `safe_read_file_bytes_nolink` runs on the opened file refuses it, it logs
+which at DEBUG on `kiro_crew.hooks`: `validated read refused: reason=<word> nlink=<link count>`,
+with the word one of `not_regular`, `hardlink_not_admitted`, `name_mismatch`, `fd_path_unknown`,
+`outside_root` or `sensitive`. Each reason is logged once per process, counted only while DEBUG
+is on (`hooks._VALIDATED_READ_REFUSALS_LOGGED`), and no line carries a path, a name or file
+content. An I/O error during the read and the size cap are not tests and log nothing here.
+
 ### `safe_read_file_internal(read_id: str) -> bytes | None` (audited carve-out)
 
 A narrow, hardcoded allowlist (`_INTERNAL_READ_ALLOWLIST`) lets specific **system-internal**

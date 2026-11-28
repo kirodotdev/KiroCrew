@@ -26,6 +26,7 @@ if TYPE_CHECKING:
         iter_agent_spec_files,
         kiro_agents_dir_path,
         logger,
+        platform_compat,
         project_agent_files,
         project_agent_name,
         project_agents_dir,
@@ -123,7 +124,18 @@ def _spec_path_shape_refusal(path: Path, agents_dir: Path) -> str | None:
     if path.is_symlink():
         return "a link stands at the spec's name"
     resolved = path.resolve()
-    if resolved.parent != agents_dir.resolve():
+    agents_resolved = agents_dir.resolve()
+    if resolved.parent != agents_resolved:
+        # Booleans, never a path: Windows can resolve one side alone to its
+        # extended-length spelling, which this comparison reads as an escape.
+        strip = platform_compat.strip_extended_length_prefix
+        logger.debug(
+            "spec path refused: outside agents dir; resolved_ext_prefix=%s "
+            "agents_ext_prefix=%s equal_after_prefix_strip=%s",
+            str(resolved.parent).startswith("\\\\?\\"),
+            str(agents_resolved).startswith("\\\\?\\"),
+            strip(resolved.parent) == strip(agents_resolved),
+        )
         return "the path resolves outside the agents directory"
     if is_sensitive_canonical_path(str(resolved)):
         return "the path resolves to a sensitive target"
