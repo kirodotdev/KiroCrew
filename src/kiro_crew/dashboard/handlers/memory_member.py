@@ -364,16 +364,18 @@ async def api_memory_recall(request: web.Request) -> web.Response:
         session = request.headers.get("X-Session-Key", "")
         enter_work_phase("admission")
         # A private collection names the lessons the recall rendered for the shadow
-        # trace's outcome line; it is read only by that line, and opened only while
-        # a stage is on, so a recall with every flag off pays nothing for it.
-        from kiro_crew import injection_receipts
+        # trace's outcome line and for the owner's memory graph; it is read only by
+        # those two, and opened only while a stage is on or an owner dashboard is
+        # open, so a recall with neither pays nothing for it.
+        from kiro_crew import injection_receipts, memory_graph_activity
         from kiro_crew import memory_shadow_trace as trace
         from kiro_crew import memory_usage
 
         tracing = bool(session) and tier is not None and trace.observing()
+        watched = tier is not None and memory_graph_activity.owner_watching(state)
         filter_kwargs: dict[str, Any] = {} if filters is None else {"filters": filters}
         with (
-            injection_receipts.collect() if tracing else contextlib.nullcontext({}) as sink,
+            injection_receipts.collect() if tracing or watched else contextlib.nullcontext({}) as sink,
             memory_usage.collect() as uses,
         ):
             result = (
@@ -502,6 +504,19 @@ async def api_memory_recall(request: web.Request) -> web.Response:
         await _record_recall_outcome(state, session, name or "", payload, recalled_lessons)
         # Only an agent's own recall counts; a dashboard search or Test recall does not.
         await _record_recall_use(state, session, uses, payload)
+    if watched:
+        # The graph keys a node by its stored id, so the frame takes the stored ids of
+        # the rows the reply kept; the activity worker redacts them for the browser.
+        kept = set(memory_graph_activity.recalled_ids(payload))
+        stored = [
+            i for i in memory_graph_activity.recalled_ids(result) if _redact_memory_field(i) in kept
+        ]
+        memory_graph_activity.announce(
+            state,
+            name or "",
+            memory_graph_activity.RECALL,
+            list(recalled_lessons) + stored,
+        )
     return web.json_response(
         payload,
         dumps=lambda body: recall_json(body, ensure_ascii=False, context_cap=_RECALL_CONTEXT_CAP),
