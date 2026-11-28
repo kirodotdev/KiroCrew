@@ -1534,9 +1534,18 @@ turn the edition's server off, as your edition documents, to run yours in its
 place. An entry for the same program with other `args` is not reported: the
 edition's `args` choose its tools.
 
+A crew's private copy of `kirocrew.json` (a fork) gains no edition ref. A copy made
+before the edition supplied a server lists it in `mcpServers` after the next rebuild,
+but the fork refresh adds no MCP ref to its `tools`, so its sessions cannot call that
+server. `kirocrew doctor` names each such fork, the missing `@<server>` ref and the
+fix: add the ref to the fork's `tools` in its file, or, for a fork that follows its
+parent through saved abilities, save the `inherit` operation for that ref through
+the crew's capability route instead of editing the file.
+
 
 What you may safely hand-edit: a spec you authored yourself; a conductor spec's
-`allowedTools`; and in any other owned or app-generated field, nothing — change
+`allowedTools`; a fork's `tools` while it does not follow its parent through saved
+abilities; and in any other owned or app-generated field, nothing — change
 `~/.kiro/crew/agent.json` or the Template pane instead.
 
 ## Markdown form and the Template pane
