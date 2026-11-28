@@ -3,7 +3,9 @@
 `scripts/ci_test_selection_ledger_causes.py`, "Unread runs", and the pass that
 calls it. Pinned:
 
-* STATUS -- a pass prints what `gh` said of each run it left unread;
+* STATUS -- a pass prints what `gh` said of each run it left unread, and every
+  place in the two modules that takes a failed `gh` call records what it said
+  or is named here with its reason;
 * BELOW -- a run that ended in success whose newest attempt answers a server
   error to its job listing is read from the attempts below it, its failed
   shards count as green on a rerun, and the summary says which attempt was
@@ -21,6 +23,7 @@ calls it. Pinned:
 
 from __future__ import annotations
 
+import ast
 import io
 import json
 import subprocess
@@ -30,7 +33,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from ci_test_selection_ledger_fake import FakeGh, install, job, rows, summary
+from ci_test_selection_ledger_fake import VERDICT, FakeGh, install, job, rows, summary
 
 from scripts import ci_test_selection_ledger as ledger
 from scripts import ci_test_selection_ledger_causes as causes
@@ -141,6 +144,88 @@ def test_a_pass_prints_what_gh_said_of_each_run_it_could_not_read(
         305: "HTTP 503",
     }
     assert rows(tmp_path) == [] and _settled(tmp_path) == [False]
+
+
+def test_a_verdict_download_that_fails_is_the_status_of_its_run(
+    gh: FakeGh, tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The fourth place a read stops: the verdict, downloaded, not read from a directory."""
+    gh.add(306, 12, [[job(3061, 1)]], verdict=None, date=RUN_DAY)
+    gh.artifacts[306] = [json.dumps(VERDICT)]
+    gh.undownloadable[306] = "gh: Service Unavailable (HTTP 503)"
+    argv = ["--ledger", str(tmp_path / "ledger.jsonl"), "--rates-out", str(tmp_path / "rates.json")]
+    argv += ["--notes", str(tmp_path / "notes.jsonl"), "--no-windows"]
+
+    assert ledger.main(argv, now=NOW) == 0
+
+    assert "run 306: gh could not read it (HTTP 503); a later pass will" in capsys.readouterr().err
+    kept = _unread(tmp_path)[306]
+    assert (kept["status"], kept["nights"]) == ("HTTP 503", ["2026-11-19"])
+    assert rows(tmp_path) == [] and _settled(tmp_path) == [False]
+    # The download answers: the run is read and leaves the file.
+    del gh.undownloadable[306]
+    assert ledger.main(argv, now=NOW + HOUR) == 0
+    assert [row["run"] for row in rows(tmp_path, "run")] == [306] and _unread(tmp_path) == {}
+
+
+#: The handlers of a failed `gh` call that are not where the read of one run stops, and why.
+NOT_A_STOP = {
+    ("ci_test_selection_ledger", "main"): (
+        "a read that fails outside any run ends the pass with `EXIT_NOT_RECORDED`; "
+        "no run is left unread by it"
+    ),
+    ("ci_test_selection_ledger_causes", "__call__"): (
+        "`Attempts` keeps what `gh` said of each attempt, and `attempts_read` puts it on the "
+        "list when that listing is the one handed to the reader"
+    ),
+}
+
+
+def _gh_failure_handlers(module: Any) -> list[tuple[str, str, bool]]:
+    """`(module, function, whether it records the status)` for each handler of a failed `gh` call."""
+    path = Path(module.__file__)
+    tree = ast.parse(path.read_text(encoding="utf-8"))
+    found = []
+
+    def visit(node: ast.AST, function: str) -> None:
+        for child in ast.iter_child_nodes(node):
+            inside = function
+            if isinstance(child, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                inside = child.name
+            caught = isinstance(child, ast.ExceptHandler) and child.type is not None
+            if caught and "CalledProcessError" in ast.unparse(child.type):
+                records = any(
+                    isinstance(call, ast.Call)
+                    and ast.unparse(call.func) in ("causes.unread", "unread")
+                    for statement in child.body
+                    for call in ast.walk(statement)
+                )
+                found.append((path.stem, function, records))
+            visit(child, inside)
+
+    visit(tree, "<module>")
+    return found
+
+
+def test_every_handler_of_a_failed_gh_call_records_what_gh_said_or_is_named_with_its_reason() -> (
+    None
+):
+    """A place the read of a run stops, added without the status, fails here.
+
+    The tests above pin the places there are. This one reads the source of the
+    pass and of the causes module, so one that is added is held to the same.
+    """
+    handlers = _gh_failure_handlers(ledger) + _gh_failure_handlers(causes)
+    recording = {(module, function) for module, function, records in handlers if records}
+    silent = {(module, function) for module, function, records in handlers if not records}
+    # The annotation list and the job log, and the verdict.
+    assert recording == {
+        ("ci_test_selection_ledger", "job_failing"),
+        ("ci_test_selection_ledger", "examine"),
+    }
+    assert sum(records for _module, _function, records in handlers) == 3
+    assert silent == set(NOT_A_STOP), "a failed gh call is handled without keeping what gh said"
+    assert all(reason for reason in NOT_A_STOP.values())
 
 
 # -- BELOW --------------------------------------------------------------------

@@ -102,6 +102,8 @@ class FakeGh:
         self.log_error = ""
         # Artifacts whose download arrives cut short.
         self.torn: set[int] = set()
+        # Artifacts whose download `gh` fails every time, and what it says.
+        self.undownloadable: dict[int, str] = {}
         # Artifacts whose download is these bytes, whatever the run uploaded.
         self.damaged: dict[int, bytes] = {}
         # Further members of an artifact's archive, as `(name, bytes)`.
@@ -255,6 +257,8 @@ class FakeGh:
         self.calls.append(" ".join(argv[1:4]))
         subject = int(argv[-1].rsplit("/", 2)[1])
         if argv[-1].endswith("/zip"):
+            if subject in self.undownloadable:
+                raise subprocess.CalledProcessError(1, argv, stderr=self.undownloadable[subject])
             printed = self.archive(subject)
         else:
             if self.log_error:
