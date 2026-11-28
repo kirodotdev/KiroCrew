@@ -11,6 +11,7 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -212,6 +213,44 @@ class TestConversionRecipe:
         assert mod._ffmpeg() is None or isinstance(mod._ffmpeg(), str)
         src = RUNNER.read_text(encoding="utf-8")
         assert "webm only" in src, "ffmpeg-absent path must still deliver the webm"
+
+
+def _windows_which(cmd, mode=os.F_OK | os.X_OK, path=None):
+    """shutil.which as Windows runs it: the current directory first, each name with PATHEXT."""
+    for entry in [os.curdir, *(path or os.environ.get("PATH", "")).split(os.pathsep)]:
+        for ext in (".COM", ".EXE", ".BAT", ".CMD"):
+            if os.path.isfile(os.path.join(entry, cmd + ext)):
+                return os.path.join(entry, cmd + ext)
+    return None
+
+
+class TestToolLookup:
+    def test_windows_lookup_skips_the_working_directory(self, tmp_path: Path, monkeypatch) -> None:
+        """node and ffmpeg come from PATH, never from the folder the script runs in."""
+        mod = _load_runner()
+        cwd, node_dir, ffmpeg_dir = tmp_path / "cwd", tmp_path / "node-dir", tmp_path / "ffmpeg-dir"
+        for d, names in [
+            (cwd, ["node.CMD", "ffmpeg.CMD"]),
+            (node_dir, ["node.CMD"]),
+            (ffmpeg_dir, ["ffmpeg.CMD"]),
+        ]:
+            d.mkdir()
+            for name in names:
+                (d / name).write_text("@echo off\n", encoding="utf-8")
+        node, ffmpeg = str(node_dir / "node.CMD"), str(ffmpeg_dir / "ffmpeg.CMD")
+        later_path = os.pathsep.join([os.curdir, str(ffmpeg_dir)])
+        monkeypatch.chdir(cwd)
+        monkeypatch.setenv("PATH", str(node_dir))
+        monkeypatch.delenv("PATHEXT", raising=False)
+        monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+        if sys.platform != "win32":
+            monkeypatch.setattr(shutil, "which", _windows_which)
+            monkeypatch.setattr(os, "name", "nt")
+        assert os.path.normcase(mod._probe_node()) == os.path.normcase(node)
+        assert mod._ffmpeg() is None
+        # A relative PATH entry names the working directory too, so it is not asked either.
+        monkeypatch.setenv("PATH", later_path)
+        assert os.path.normcase(mod._ffmpeg() or "") == os.path.normcase(ffmpeg)
 
 
 @pytest.mark.skipif(
