@@ -43,25 +43,26 @@ The notes file is JSONL beside the ledger, one object per line:
 `date` is when a pass last listed the issue, or ended. The file is data: every
 line is checked, and a file with one line that does not read as a note, or over
 `MAX_NOTES_BYTES`, is read as no notes at all. No note then labels a failure
-and no pass counts as settled. A line whose `kind` is a word this module does
-not know is passed over and the rest is read: a kind a later version writes
-costs an earlier one nothing.
+and no pass counts as settled.
 
 Unread runs. A read `gh` fails leaves its run for a later pass, and a run left
 unread keeps a pass from being settled. Three things keep one stubborn run from
 doing that for as long as it is listed:
 
 * each failed read is kept with what `gh` said of it (`status_of`: `HTTP 502`,
-  `rate limit`, `no status`), and the pass prints it;
-* `attempts_read`: when the newest attempt of a run will not list its jobs and
-  the run ended in success, the attempts below it are read. Success means every
-  job the unlisted attempts ran again ended green, so a shard that failed below
-  counts as green on a rerun. A run that did not end in success is not read
-  this way: what its unlisted attempts failed is unknown;
-* a run that answered a server error (`HTTP 5xx`) on passes of `BACKSTOP_NIGHTS`
-  different nights is given up on: it no longer keeps a pass from being settled,
-  it is tried once a night instead of on every pass, and the summary lists it
-  by id and status. It is fitted as usual the night it reads.
+  `rate limit`, `no status`), and the pass prints the one that stopped the read:
+  a listing error of an attempt that was passed over is not it;
+* `attempts_read`: when the newest attempt of a run answers a server error
+  (`HTTP 5xx`) to its job listing and the run ended in success, the attempts
+  below it are read. Success means every job the unlisted attempts ran again
+  ended green, so a shard that failed below counts as green on a rerun. A run
+  that did not end in success is not read this way: what its unlisted attempts
+  failed is unknown. Nor is one whose listing failed any other way (a spent
+  limit, no status): that may pass, and a run read from below is not read again;
+* a run that answered a server error on passes of `BACKSTOP_NIGHTS` different
+  nights is given up on: it no longer keeps a pass from being settled, it is
+  tried once a night instead of on every pass, and the summary lists it by id
+  and status. It is fitted as usual the night it reads.
 
 They are kept in `unread.jsonl` beside the ledger, a file of its own so that
 nothing that reads the notes file meets a line it does not know:
@@ -71,8 +72,9 @@ nothing that reads the notes file meets a line it does not know:
 `nights` is the UTC days a pass met a server error on the run, `tried` when it
 was last asked for, and `through` the attempt a read stopped at when the newest
 would not list (0: not read). A line that does not read as one is passed over.
-A run leaves the file when it is read whole, or `UNREAD_DAYS` after it was
-created, when no pass lists it any more.
+A run leaves the file when it is read whole, or when no pass lists it any
+more: its day is before the first day the pass lists (`--since`), or, for a
+pass given no first day, it is over `UNREAD_DAYS` old.
 """
 
 from __future__ import annotations
@@ -101,11 +103,10 @@ MAX_SPAN_FILES = 100
 REASONS = ("rerun_green", "flake", "main_red", "from_main", "shared")
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 _FILE = re.compile(r"[A-Za-z0-9_./-]{1,300}\.py")
-KINDS = ("pass", "main_red")
 UNREAD_NAME = "unread.jsonl"
 # Nights of server errors after which a run no longer keeps a pass from being settled.
 BACKSTOP_NIGHTS = 2
-# Days a run is listed by a pass, counted from its creation: the ledger's window.
+# Days an unread run is kept by a pass that was given no first day to list.
 UNREAD_DAYS = 14.0
 MAX_UNREAD_NIGHTS = 60
 _HTTP = re.compile(r"\(HTTP (\d{3})\)")
@@ -158,12 +159,6 @@ def valid_note(row: object) -> bool:
     return False
 
 
-def _later_kind(row: object) -> bool:
-    """Whether a line names a kind of note this version does not write."""
-    kind = row.get("kind") if isinstance(row, dict) else None
-    return isinstance(kind, str) and kind.isidentifier() and kind not in KINDS
-
-
 def read_notes(path: Path) -> list[Row]:
     """The notes at `path`; none when it is missing or any part of it is not a note."""
     if not path.is_file():
@@ -172,7 +167,6 @@ def read_notes(path: Path) -> list[Row]:
         if path.stat().st_size > MAX_NOTES_BYTES:
             raise ValueError(f"over {MAX_NOTES_BYTES} bytes")
         rows = [json.loads(line) for line in path.read_text(encoding="utf-8").splitlines() if line]
-        rows = [row for row in rows if not _later_kind(row)]
         if not all(valid_note(row) for row in rows):
             raise ValueError("a line is not a note")
     except (OSError, ValueError, RecursionError) as error:
@@ -319,7 +313,13 @@ def settle(status: Row, notes: list[Row], now: datetime) -> Row:
 
 def status_of(error: BaseException) -> str:
     """What `gh` said of a read it failed: `HTTP <code>`, `rate limit`, or `no status`."""
-    said = f"{getattr(error, 'stderr', '') or ''} {getattr(error, 'output', '') or ''}"
+    return status_of_text(
+        f"{getattr(error, 'stderr', '') or ''} {getattr(error, 'output', '') or ''}"
+    )
+
+
+def status_of_text(said: str) -> str:
+    """`status_of`, of the words `gh` ended with."""
     if "rate limit" in said.lower():
         return "rate limit"
     found = _HTTP.search(said)
@@ -371,17 +371,23 @@ def attempts_read(
     """The jobs of each attempt to read, oldest first; None for one `gh` could not list.
 
     Every attempt is read, but for a run that ended in success whose newest
-    attempts will not list: those are passed over, down to the newest that does.
+    attempts answer a server error: those are passed over, down to the newest
+    that does not. Only an `Attempts` listing says what `gh` answered, so any
+    other listing is read whole.
     """
     last = int(run.get("run_attempt") or 1)
     top = last
-    if run.get("conclusion") == "success":
-        while top > 1 and listing(top) is None:
-            top -= 1
     if isinstance(listing, Attempts):
+        if run.get("conclusion") == "success":
+            while top > 1 and listing(top) is None and _server_error(listing.status[top]):
+                top -= 1
         listing.through, listing.of = top, last
     for attempt in range(1, top + 1):
         yield listing(attempt)
+
+
+def _server_error(status: str) -> bool:
+    return status.startswith("HTTP 5")
 
 
 def passed_over(listing: object) -> bool:
@@ -446,11 +452,15 @@ class Seen:
     run is given up on and nothing is kept.
     """
 
-    def __init__(self, path: Path | None = None, now: datetime | None = None) -> None:
+    def __init__(
+        self, path: Path | None = None, now: datetime | None = None, since: str | None = None
+    ) -> None:
         self.issues: object = None
         self.left: list[str] = []
         self.path = path
         self.now = now
+        # The first UTC day the pass lists, when it was given one.
+        self.since = since
         self.unread = read_unread(path)
         _failed.clear()
 
@@ -470,8 +480,15 @@ class Seen:
 
     def could_not(self, key: Row, listing: object) -> str:
         """Record a run this pass could not read; what `gh` said, for the pass to print."""
-        said = list(listing.status.values()) if isinstance(listing, Attempts) else []
-        status = (said or _failed or ["no status"])[-1]
+        said = []
+        if isinstance(listing, Attempts):
+            # A listing error stopped the read unless its attempt was passed over.
+            said = [
+                status
+                for attempt, status in sorted(listing.status.items())
+                if not listing.through or attempt <= listing.through
+            ]
+        status = (_failed or said or ["no status"])[-1]
         if self.now is None or not _count(key.get("run")) or not _is_stamp(key.get("date")):
             self.left.append(f"run {key['run']} could not be read ({status})")
             return status
@@ -479,7 +496,7 @@ class Seen:
         if held is None or held["attempt"] != key["attempt"] or held["through"]:
             held = {"nights": []}
         nights = set(held["nights"])
-        if status.startswith("HTTP 5"):
+        if _server_error(status):
             nights.add(self._today())
         row = {
             "run": key["run"],
@@ -521,11 +538,8 @@ class Seen:
         """Write the unread runs this pass ends with, less those no pass lists any more."""
         if self.path is None or self.now is None:
             return
-        rows = [
-            row
-            for _run, row in sorted(self.unread.items())
-            if self.now - _when(row["created"]) <= timedelta(days=UNREAD_DAYS)
-        ]
+        oldest = self.since or stamp(self.now - timedelta(days=UNREAD_DAYS))[:10]
+        rows = [row for _run, row in sorted(self.unread.items()) if row["created"][:10] >= oldest]
         write_notes(self.path, rows)
 
 
@@ -541,8 +555,8 @@ def unread_summary(path: Path | None) -> str:
             for row in gone
         )
         lines.append(
-            f"Runs not read after a server error on {BACKSTOP_NIGHTS} or more nights, "
-            f"tried again once a night and not holding a pass open: {listed}."
+            f"Runs not read after a server error on {BACKSTOP_NIGHTS} or more nights, tried "
+            f"once a night while a pass still lists them and not holding a pass open: {listed}."
         )
     below = [row for row in rows if row["through"]]
     if below:

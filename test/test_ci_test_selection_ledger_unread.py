@@ -4,18 +4,19 @@
 calls it. Pinned:
 
 * STATUS -- a pass prints what `gh` said of each run it left unread;
-* BELOW -- a run that ended in success whose newest attempt will not list is
-  read from the attempts below it, its failed shards count as green on a
-  rerun, and the summary says which attempt was read; a run that did not end
-  in success is not read this way;
+* BELOW -- a run that ended in success whose newest attempt answers a server
+  error to its job listing is read from the attempts below it, its failed
+  shards count as green on a rerun, and the summary says which attempt was
+  read; a run that did not end in success, or whose listing failed any other
+  way, is not read this way; the status a pass prints is the error that
+  stopped the read, never one that was passed over;
 * GIVEN UP -- a run that answered a server error on passes of two nights no
   longer keeps a pass from being settled, is tried once a night, is listed in
   the summary by id and status, is fitted as usual the night it reads, and
-  leaves the file 14 days after it was created; any other error gives up on
+  leaves the file when a pass no longer lists it; any other error gives up on
   nothing;
-* FILES -- the unread file passes over a line that is not one of its own, the
-  notes file passes over a kind it does not know, and the nightly script
-  restores the unread file with the ledger.
+* FILES -- the unread file passes over a line that is not one of its own, and
+  the nightly script restores it with the ledger.
 """
 
 from __future__ import annotations
@@ -34,6 +35,9 @@ from ci_test_selection_ledger_fake import FakeGh, install, job, rows, summary
 from scripts import ci_test_selection_ledger as ledger
 from scripts import ci_test_selection_ledger_causes as causes
 from scripts import ci_test_selection_ledger_night as night
+
+# The script's own binding of the shadow module: the one its calls go through.
+shadow = ledger.shadow
 
 NOW = datetime(2026, 11, 19, 5, tzinfo=timezone.utc)
 NIGHT = timedelta(days=1)
@@ -181,6 +185,54 @@ def test_a_run_that_did_not_end_green_is_not_read_from_the_attempt_below(
     assert _unread(tmp_path)[402]["through"] == 0
 
 
+@pytest.mark.parametrize("said", [RATE_LIMIT, "", "gh: Not Found (HTTP 404)"])
+def test_a_listing_that_failed_some_other_way_is_not_read_from_the_attempt_below(
+    gh: FakeGh, tmp_path: Path, said: str
+) -> None:
+    """A spent limit or a one-off failure may pass; a run read from below is not read again."""
+    _red_then_rerun(gh, 404, "success")
+    gh.unlisted[(404, 2)] = said
+
+    assert _pass(tmp_path) == 0
+
+    assert rows(tmp_path) == [] and _settled(tmp_path) == [False]
+    kept = _unread(tmp_path)[404]
+    assert (kept["through"], kept["status"], kept["nights"]) == (0, causes.status_of_text(said), [])
+    # The next pass, the attempt lists: the run is read whole.
+    del gh.unlisted[(404, 2)]
+    assert _pass(tmp_path, now=NOW + HOUR) == 0
+    assert [(row["file"], row["rerun_green"]) for row in rows(tmp_path, "failure")] == [
+        (FILE, True)
+    ]
+    assert _unread(tmp_path) == {}
+
+
+def test_the_status_of_an_unread_run_is_the_error_that_stopped_the_read(
+    gh: FakeGh, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """A 502 that was passed over is not why the run is unread: the spent limit below it is."""
+    _red_then_rerun(gh, 405, "success")
+    answer = shadow._gh_json
+
+    def annotations_hit_the_limit(args: list[str], root: Path) -> Any:
+        if "/check-runs/4052/annotations" in args[1]:
+            raise subprocess.CalledProcessError(1, args, stderr=RATE_LIMIT)
+        return answer(args, root)
+
+    monkeypatch.setattr(shadow, "_gh_json", annotations_hit_the_limit)
+
+    for night_number in range(2):
+        assert _pass(tmp_path, now=NOW + night_number * NIGHT) == 0
+
+    assert (
+        "run 405: gh could not read it (rate limit); a later pass will" in capsys.readouterr().err
+    )
+    kept = _unread(tmp_path)[405]
+    assert (kept["status"], kept["nights"], kept["through"]) == ("rate limit", [], 0)
+    # Two nights of it give up on nothing: no server error stopped a read.
+    assert _settled(tmp_path) == [False, False] and "run 405" not in summary(tmp_path)
+
+
 def test_every_attempt_is_read_when_the_newest_lists(gh: FakeGh, tmp_path: Path) -> None:
     base = 4030
     run = gh.add(
@@ -293,27 +345,41 @@ def test_a_rerun_of_a_run_given_up_on_starts_again(gh: FakeGh, tmp_path: Path) -
     assert (kept["attempt"], kept["nights"]) == (2, ["2026-11-20"])
 
 
-def test_a_run_leaves_the_file_14_days_after_it_was_created(gh: FakeGh, tmp_path: Path) -> None:
-    def held(run: int, created: datetime) -> dict[str, Any]:
-        return {
-            "run": run,
-            "attempt": 1,
-            "created": causes.stamp(created),
-            "status": "HTTP 502",
-            "nights": ["2026-11-10", "2026-11-11"],
-            "tried": causes.stamp(NOW - NIGHT),
-            "through": 0,
-        }
+def _held(run: int, created: str) -> dict[str, Any]:
+    return {
+        "run": run,
+        "attempt": 1,
+        "created": created,
+        "status": "HTTP 502",
+        "nights": ["2026-11-10", "2026-11-11"],
+        "tried": causes.stamp(NOW - NIGHT),
+        "through": 0,
+    }
 
-    edge = held(601, NOW - timedelta(days=causes.UNREAD_DAYS))
-    past = held(602, NOW - timedelta(days=causes.UNREAD_DAYS, seconds=1))
+
+def test_a_run_leaves_the_file_when_the_pass_no_longer_lists_its_day(
+    gh: FakeGh, tmp_path: Path
+) -> None:
+    listed = _held(601, "2026-11-17T00:00:00Z")
+    before = _held(602, "2026-11-16T23:59:59Z")
+    causes.write_notes(tmp_path / causes.UNREAD_NAME, [listed, before])
+
+    assert _pass(tmp_path, "--since", "2026-11-17") == 0
+
+    assert list(_unread(tmp_path)) == [601]
+    assert "run 601 (attempt 1, HTTP 502, 2 nights)" in summary(tmp_path)
+    assert "while a pass still lists them" in summary(tmp_path)
+    assert "run 602" not in summary(tmp_path)
+
+
+def test_a_pass_given_no_first_day_keeps_an_unread_run_14_days(gh: FakeGh, tmp_path: Path) -> None:
+    edge = _held(603, causes.stamp(NOW - timedelta(days=causes.UNREAD_DAYS)))
+    past = _held(604, causes.stamp(NOW - timedelta(days=causes.UNREAD_DAYS + 1)))
     causes.write_notes(tmp_path / causes.UNREAD_NAME, [edge, past])
 
     assert _pass(tmp_path) == 0
 
-    assert list(_unread(tmp_path)) == [601]
-    assert "run 601 (attempt 1, HTTP 502, 2 nights)" in summary(tmp_path)
-    assert "run 602" not in summary(tmp_path)
+    assert list(_unread(tmp_path)) == [603]
 
 
 def test_a_pass_that_keeps_no_notes_keeps_no_unread_runs_and_gives_up_on_none(
@@ -359,23 +425,6 @@ def test_the_unread_file_passes_over_a_line_that_is_not_one_of_its_own(tmp_path:
 
     assert causes.read_unread(path) == {7: good}
     assert causes.read_unread(tmp_path / "absent.jsonl") == {} == causes.read_unread(None)
-
-
-def test_the_notes_pass_over_a_kind_they_do_not_know_and_still_refuse_a_broken_note(
-    tmp_path: Path,
-) -> None:
-    settled = causes.pass_note(NOW, True, True)
-    later_kind = {"kind": "something_new", "date": "2026-11-19T05:00:00Z", "run": 5}
-    path = tmp_path / "notes.jsonl"
-    path.write_text(json.dumps(later_kind) + "\n" + json.dumps(settled) + "\n", encoding="utf-8")
-    assert causes.read_notes(path) == [settled]
-    # A line of a kind this version writes, in the wrong shape, still voids the file.
-    broken = {**settled, "settled": "yes"}
-    path.write_text(json.dumps(settled) + "\n" + json.dumps(broken) + "\n", encoding="utf-8")
-    assert causes.read_notes(path) == []
-    # So does a line with no kind to go by.
-    path.write_text(json.dumps(settled) + "\n" + json.dumps({"date": "x"}) + "\n", encoding="utf-8")
-    assert causes.read_notes(path) == []
 
 
 def test_the_nightly_script_restores_the_unread_runs_with_the_ledger(

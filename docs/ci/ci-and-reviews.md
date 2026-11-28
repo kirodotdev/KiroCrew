@@ -834,13 +834,13 @@ Turning selection off on them is safe.
   as they stand. `test/test_ci_test_selection_ledger_causes.py` pins both.
 - **A run GitHub will not let a pass read does not hold every pass open.** The
   pass prints what `gh` said of each run it could not read. When the newest
-  attempt of a run that ended in success will not list its jobs, the pass reads
-  the attempts below it and the summary says which: success means every job
-  run again ended green, so a shard that failed below counts as green on a
-  rerun. A run that answered a server error on passes of two different nights
-  is given up on: it no longer keeps a pass from being settled, it is tried
-  once a night, and the summary lists it by id and status until it reads or
-  is 14 days old. Both are kept in `unread.jsonl`
+  attempt of a run that ended in success answers a server error to its job
+  listing, the pass reads the attempts below it and the summary says which:
+  success means every job run again ended green, so a shard that failed below
+  counts as green on a rerun. A run that answered a server error on passes of
+  two different nights is given up on: it no longer keeps a pass from being
+  settled, it is tried once a night, and the summary lists it by id and status
+  until it reads or a pass no longer lists it. Both are kept in `unread.jsonl`
   (`scripts/ci_test_selection_ledger_causes.py`, "Unread runs").
 - **A pass keeps out of a low pool.** It reads nothing unless the hour's pool
   holds 7,500 requests beyond what it may spend. Under that it uploads nothing

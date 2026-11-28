@@ -1516,7 +1516,7 @@ def main(argv: list[str] | None = None, now: datetime | None = None) -> int:
     notes_path = Path(args.notes) if args.notes else None
     notes = causes.read_notes(notes_path) if notes_path else []
     unread_path = notes_path.with_name(causes.UNREAD_NAME) if notes_path else None
-    saw = causes.Seen(unread_path if args.limit > 0 else None, now)
+    saw = causes.Seen(unread_path if args.limit > 0 else None, now, args.since)
     new: list[Row] = []
     kept = 0
     try:
