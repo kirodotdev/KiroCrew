@@ -5079,8 +5079,8 @@ when the parent's own call already returned every member it carries:
   - a cron run's own task holds the permit (`SessionManager.turn_holder` is in
     `_cron_runs_holding`, which `_cron_callback` fills from before the run's
     first acquire to its end): the session and the key are left to that run's
-    finalizer (`cron_turn.py`), which resets the session once nothing is
-    pending and retires the key;
+    finalizer (`cron_turn.py`, or `cron_turn_sequence.py` for a step), which
+    resets the session once nothing is pending and retires the key;
   - any other turn holds it, on a tab that shows the job or a person's own: that
     turn keeps the session, left to the idle sweep, and the key is retired;
   - a reset that raises leaves the key registered, so the reaper can still
