@@ -2,9 +2,10 @@
 
 Each renderer removes a trailing ``[STEERING …`` fragment that is still streaming.
 The original tail literals, kept below as the oracle and run on the whole text as
-before, define the result; the renderers must return the same text for every input,
-and a text with many openers and a closing bracket at the end must cost them linear
-time, because the render runs on every streamed frame.
+before, define the result; the renderers must return the same text for every input.
+The tail literal must read only the text after the last character that can end a
+match, so the openers in front of a closing bracket are never scanned again on each
+streamed frame.
 """
 
 from __future__ import annotations
@@ -14,7 +15,6 @@ import re
 
 import pytest
 
-from conftest import assert_rejected_without_backtracking
 from kiro_crew.discord import renderer_text as discord_text
 from kiro_crew.messaging.steer_ack import strip_steering_acks
 from kiro_crew.telegram import renderer_display as telegram_display
@@ -110,13 +110,52 @@ def test_seeded_random_inputs_render_as_the_original_tail_did(renderer, oracle):
         assert renderer(text) == oracle(text), repr(text)
 
 
-@pytest.mark.parametrize(("renderer", "oracle"), RENDERERS)
-def test_a_text_with_many_unclosed_openers_and_a_final_bracket_renders_in_linear_time(
-    renderer, oracle
+class _RecordingRe:
+    """Stands in for a renderer module's ``re`` and records what each ``sub`` reads."""
+
+    def __init__(self) -> None:
+        self.reads: list[tuple[str, str]] = []
+
+    def sub(self, pattern, repl, string, *args, **kwargs):
+        self.reads.append((pattern, string))
+        return re.sub(pattern, repl, string, *args, **kwargs)
+
+    def __getattr__(self, name):
+        return getattr(re, name)
+
+
+TAIL_READERS = [
+    pytest.param(discord_text, OLD_DISCORD_TAIL.pattern, oracle_discord, id="discord"),
+    pytest.param(telegram_display, OLD_TELEGRAM_TAIL.pattern, oracle_telegram, id="telegram"),
+]
+
+
+@pytest.mark.parametrize(("module", "tail", "oracle"), TAIL_READERS)
+@pytest.mark.parametrize("openers", [1, 50, 2000])
+def test_the_tail_literal_reads_none_of_the_openers_before_a_final_bracket(
+    monkeypatch, module, tail, oracle, openers
 ):
-    assert oracle("[STEERING a" * 5 + "]") == "[STEERING a" * 5 + "]"
+    recorder = _RecordingRe()
+    monkeypatch.setattr(module, "re", recorder)
+    text = "[STEERING a" * openers + "]"
 
-    def reject(text: str) -> None:
-        assert renderer(text) == text
+    assert module._strip_steering(text) == oracle(text) == text
+    # No match can start before the last ``]``, so the literal gets nothing to scan,
+    # however many openers sit in front of the bracket.
+    assert [read for pattern, read in recorder.reads if pattern == tail] == [""]
 
-    assert_rejected_without_backtracking(reject, lambda n: "[STEERING a" * n + "]")
+
+@pytest.mark.parametrize(("module", "tail", "oracle"), TAIL_READERS)
+def test_the_tail_literal_reads_only_the_fragment_after_the_last_bracket(
+    monkeypatch, module, tail, oracle
+):
+    recorder = _RecordingRe()
+    monkeypatch.setattr(module, "re", recorder)
+    text = "[STEERING a" * 2000 + "] reply [STEERING pause the"
+    rendered = module._strip_steering(text)
+
+    assert rendered == oracle(text)
+    assert "pause" not in rendered
+    assert [read for pattern, read in recorder.reads if pattern == tail] == [
+        " reply [STEERING pause the"
+    ]
