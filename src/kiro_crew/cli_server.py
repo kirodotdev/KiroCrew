@@ -583,6 +583,10 @@ async def _run_task(args: argparse.Namespace) -> None:
         elif result.status == "cancelled":
             print("\n⚠️  Task cancelled")
             sys.exit(1)
+        elif result.status == "paused":
+            # A step ended by asking the user to choose; nothing here can answer it.
+            print(f"\n⏸️  Task paused ({label}): {live_error(result)}", file=sys.stderr)
+            sys.exit(1)
     finally:
         await sessions.close_all()
 

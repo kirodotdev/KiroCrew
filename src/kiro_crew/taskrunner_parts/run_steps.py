@@ -175,6 +175,10 @@ async def _execute_tasks(self: TaskRunner, run: Project, history_key: str) -> No
 
             async def _run_bounded(t: Task) -> bool:
                 async with sem:
+                    if run.status != "running":
+                        # A sibling paused or failed the run while this step queued:
+                        # it stays PENDING and a Resume runs it.
+                        return False
                     return await self._execute_single_task(
                         run,
                         t,
@@ -291,6 +295,11 @@ async def _execute_single_task(
             task.error = f"the durable queue refused the step: {exc}"
             task.finished_at = time.time()
             return False
+    if handle is not None and run.status != "running":
+        # A sibling paused or failed the run while this step waited for its lane
+        # slot: the admitted row ends and the step stays PENDING for a Resume.
+        await handle.cancel_async(f"run {run.status}")
+        return False
     marked = True
     if handle is not None:
         try:
@@ -386,9 +395,10 @@ async def _execute_single_task(
 
 
 async def _try_replan(self: TaskRunner, run: Project, failed_task: Task) -> bool:
-    if run.status == "failed":
+    if run.status in ("failed", "paused"):
         # The step failed the run itself (a force_approval gate with no handler,
-        # a declared status file that says failed): nothing is planned around it.
+        # a declared status file that says failed), or paused it for the user (a
+        # denied approval, an [OPTIONS:] ask): nothing is planned around it.
         return False
     if run.replan_count >= _MAX_REPLAN:
         run.status = "failed"
