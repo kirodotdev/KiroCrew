@@ -602,6 +602,18 @@ session's settings file withholds Kiro Crew's servers, which the seed-declined
 notice already says; any other unresolved ref stays in the log, the report and the
 doctor.
 
+The doctor also names each crew fork of the default spec that mounts an edition
+server it cannot call (`doctor_checks/mcp._doctor_fork_edition_refs`): a direct
+fork of `kirocrew` its crew is still bound to, that mounts an emission-eligible
+`extra_mcp_servers()` entry under its slash-free alias and not `disabled`, while its
+`tools` hold neither `@<alias>`, `@<alias>/<tool>` nor `*` and the default spec does
+hold the ref. Kiro Crew writes no edition ref into a fork
+([decision](../../decisions/2026-11-23-a-fork-of-the-default-agent-gains-no-edition-ref-doctor-names-it.md)).
+The row's fix fits the fork: a copy with no saved capabilities gets the ref added to
+its file, and one that follows its parent saves the `inherit` operation through the
+capability route, because a file edit fails its reviewed digest. Advisory and silent
+on the public build.
+
 **A provider must declare:** its injection channel and precedence rule, its
 server shape, its env-expansion semantics, its loader strictness, which field (if
 any) bypasses the permission callback, and its tool-reference grammar.
