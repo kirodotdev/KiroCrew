@@ -19465,7 +19465,9 @@
         "what_you_d_get_in_version_plain": "{{version}} の内容",
         "what_you_d_get_none": "このビルドとこの更新の間に変更履歴の項目はありません。",
         "version_label": "バージョン",
-        "named_update_available": "{{name}} {{version}} を利用できます。"
+        "named_update_available": "{{name}} {{version}} を利用できます。",
+        "update_installed_restart": "v{{version}} がインストールされました。再起動すると v{{current}} から切り替わります。応答中の処理は停止します。",
+        "update_armed_restart": "v{{version}} は次の再起動時にインストールされます。応答中の処理は停止します。"
       },
       "botChannelPanel": {
         "allowed_user_ids": "許可されたユーザー ID",
@@ -24515,6 +24517,7 @@
     "approvals_hint": "新しい能力は初回の実行前に確認を求めます。自動実行は「承認」で許可します。",
     "approvals_hint_granted": "「自動承認」にあるツールは確認なしで実行されます。それ以外は初回に確認を求めます。",
     "change_skipped": "既存",
+    "change_merged_from": "{{spellings}} の両方で設定されています。より厳しい設定を残して統合しました。",
     "preview_adds": "{{template}} から {{count}} 件を追加",
     "preview_nothing_new": "{{template}} から追加される新しい項目はありません — すべて既にあります。",
     "retry": "再試行",
