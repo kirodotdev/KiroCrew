@@ -393,7 +393,8 @@ confirmed by Slack: remove them, or fix what their row says, first.
   `!title`, `!compact`, `!bot`, `!trust` (their own messages only),
   `!conductor` and `/kirocrew conductor` (a Conductor
   thread they start admits them and the owner only; its goal cannot be a `/`
-  command; `!stop`, Trust and worker cards there stay the owner's), answer
+  command; they may `!stop` it, which stops whatever it is running, the owner's
+  turn and its workers included; Trust and worker cards there stay the owner's), answer
   question cards, answer the tool-approval
   prompts their own turns post (Approve, Reject, and **Trust session** where
   the card offers it; the audit log names who clicked), and send or edit the review-mode draft of their own
