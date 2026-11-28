@@ -19,6 +19,7 @@ Both are per-slot routes: the slot-ownership checkpoint decides an app caller
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import logging
 import posixpath
@@ -131,6 +132,13 @@ def _read_settled(read: Callable[..., T], *args: Any, **kwargs: Any) -> T:
         except TranscriptRevisionChanged:
             logger.debug("history read moved (attempt %d/%d); retrying", attempt, SNAPSHOT_ATTEMPTS)
     return read(*args, **kwargs)
+
+
+def row_layout(log: Any, key: str) -> str:
+    """An opaque token of the row layout *key*'s indexes address: its chain's
+    keys and their rotation generations, so a rotation or rewrite changes it."""
+    pairs = [(k, log.rotation_generation(k)) for k in log.chained_keys(key) or [key]]
+    return hashlib.sha256(json.dumps(pairs).encode()).hexdigest()[:16]
 
 
 def _default_artifact_store() -> Any:
@@ -641,6 +649,7 @@ def search_history(
     probe = log.read_messages_chained_page(key, limit=0)
     total = probe.total
     revision = probe.revision if pin_revision else None
+    layout = row_layout(log, key)
     budget = SCAN_BUDGET_ROWS if budget is None else budget
     cursor = total if before is None else min(before, total)
     scanned = 0
@@ -719,11 +728,18 @@ def search_history(
                     "next_before": index or None,
                     "total": total,
                     "counts": counts,
+                    "row_layout": layout,
                 }
         cursor = start
         if floor_reached or (since is not None and all_older) or not rows:
             cursor = 0
-    return {"hits": hits, "next_before": cursor or None, "total": total, "counts": counts}
+    return {
+        "hits": hits,
+        "next_before": cursor or None,
+        "total": total,
+        "counts": counts,
+        "row_layout": layout,
+    }
 
 
 class Pinned:
@@ -788,6 +804,7 @@ def read_around(
     """
     probe = log.read_messages_chained_page(key, limit=0)
     total = probe.total
+    layout = row_layout(log, key)
     width = end - start
     end = min(end, total)
     start = min(start, end)
@@ -851,6 +868,7 @@ def read_around(
         "end": last,
         "total": total,
         "has_earlier": first > 0 and not reached,
+        "row_layout": layout,
     }
 
 
@@ -931,7 +949,8 @@ async def api_chat_slot_history_search(request: web.Request) -> web.Response:
     Returns ``{hits: [{index, role, ts?, mid?, snippet, file_count?, link_count?,
     image_count?, images?, video_count?, video_names?, pdf_count?, pdf_names?,
     html_count?, html_names?, widget_count?, widget_titles?}], next_before, total,
-    counts}``. Excerpts, names and titles are redacted.
+    counts, row_layout}``; ``row_layout`` (:func:`row_layout`) names the rows the
+    indexes address. Excerpts, names and titles are redacted.
     """
     found = _slot_or_refusal(request, "chat.slot_history_search")
     if isinstance(found, web.Response):
@@ -1089,7 +1108,7 @@ async def api_chat_slot_history_around(request: web.Request) -> web.Response:
 
     Read only, for the search panel's preview. At most ``MAX_AROUND_ROWS`` rows;
     a wider range is cut from its start. Returns ``{messages, start, end, total,
-    has_earlier}``, the messages prepared and redacted as the slot detail read
+    has_earlier, row_layout}``, the messages prepared and redacted as the slot detail read
     sends them; in a bot chat only the messages its chat draws. Optional ``mid``
     re-centres the range on that message, or answers ``404 message_not_found``
     if it is absent from the bounded lookup or behind the display floor.
@@ -1138,6 +1157,7 @@ async def api_chat_slot_history_around(request: web.Request) -> web.Response:
             "end": read["end"],
             "total": read["total"],
             "has_earlier": read["has_earlier"],
+            "row_layout": read["row_layout"],
         }
     )
 
@@ -1152,6 +1172,7 @@ __all__ = [
     "api_chat_slot_history_counts",
     "api_chat_slot_history_search",
     "read_around",
+    "row_layout",
     "file_record",
     "row_files",
     "row_images",

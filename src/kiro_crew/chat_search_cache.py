@@ -163,6 +163,8 @@ class Snapshot(NamedTuple):
     gen: int
     #: Rows of the transcript the cache covers, ``[0, total)``.
     total: int
+    #: The chain revision those rows were read at.
+    revision: Any
 
 
 def row_digest(msg: Any) -> str:
@@ -508,7 +510,7 @@ class ChatSearchCache:
             held = self._current.get(key)
         if held is None or held[:3] != (probe.revision, gen, loaded_rules_marker()):
             return None, gen
-        return Snapshot(key, gen, probe.total), gen
+        return Snapshot(key, gen, probe.total, probe.revision), gen
 
     def update(
         self, log: Any, key: str, entry_of: EntryOf, pause: Callable[[], None] | None = None
@@ -567,7 +569,7 @@ class ChatSearchCache:
                 self._remove(stem)
                 raise CacheDropped(key)
         self.evict(keep=self.path(key))
-        return Snapshot(key, gen, total)
+        return Snapshot(key, gen, total, revision)
 
     def _update_once(
         self,
