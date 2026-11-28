@@ -46,7 +46,8 @@ END past its bound) is replaced and the stream drops input to that unit's end
 hold bound is replaced too, and the stream drops the rest of its line, or the rest
 of the text once that line names a private-key block (:func:`line_drop_tail`). Each
 committed window is read after the raw text that
-preceded it (:func:`look_behind`), as the whole text reads it. A read that fails
+preceded it and before the raw text after it (:func:`look_behind`), as the whole text
+reads it. A read that fails
 while the detectors can still load holds the whole buffer, never a cut chosen
 without them.
 """
@@ -168,15 +169,17 @@ def _load() -> None:
             raise
 
 
-#: ``(context, window, armour_from)`` a stream sets while it redacts one committed window.
-_LOOK_BEHIND: ContextVar[tuple[str, str, int] | None] = ContextVar(
+#: ``(context, window, armour_from, ahead)`` a stream sets while it redacts one window.
+_LOOK_BEHIND: ContextVar[tuple[str, str, int, str] | None] = ContextVar(
     "kirocrew_structured_look_behind", default=None
 )
 
 
 @contextlib.contextmanager
-def look_behind(context: str, window: str, armour_from: int = 0) -> Iterator[None]:
-    """Read ``window`` after ``context`` (raw text already emitted) while inside.
+def look_behind(context: str, window: str, armour_from: int = 0, ahead: str = "") -> Iterator[None]:
+    """Read ``window`` after ``context`` (raw text already emitted) and before ``ahead``
+    (raw text after it, held or dropped) while inside; only Secret hits that start in
+    ``window`` are kept, cut at its end.
 
     Only a plan over exactly ``window`` uses it; a plan over any other text (a
     URL the outbound check reads, a rewritten copy) reads that text alone.
@@ -184,7 +187,7 @@ def look_behind(context: str, window: str, armour_from: int = 0) -> Iterator[Non
     the last committed private-key block's END line ends: the scan for private-key
     blocks starts there, as whole text resumes it.
     """
-    token = _LOOK_BEHIND.set((context, window, armour_from) if context else None)
+    token = _LOOK_BEHIND.set((context, window, armour_from, ahead) if context or ahead else None)
     try:
         yield
     finally:
@@ -193,13 +196,15 @@ def look_behind(context: str, window: str, armour_from: int = 0) -> Iterator[Non
 
 @dataclass(frozen=True, slots=True)
 class _Read:
-    """One detector read of ``context + text``; offsets in that window."""
+    """One detector read of ``context + text + ahead``; offsets in that window, where
+    ``text`` runs from ``base`` to ``end``."""
 
     window: str
     hits: list[Hit]
     resolved: list[Hit]
     open_from: int | None
     base: int
+    end: int
     replace_open_from: int | None = None
     armour_blocks: tuple[tuple[int, int], ...] = ()
 
@@ -208,9 +213,11 @@ def _read(text: str, final: bool = True) -> _Read:
     from kiro_crew.security.redaction_structured.engine import resolve, scan
 
     look = _LOOK_BEHIND.get()
-    context, armour_from = (look[0], look[2]) if look is not None and look[1] == text else ("", 0)
+    context, armour_from, ahead = (
+        (look[0], look[2], look[3]) if look is not None and look[1] == text else ("", 0, "")
+    )
     base = len(context)
-    window = context + text
+    window = context + text + ahead
     result = scan(window, final=final, origin=base, armour_from=max(0, base + armour_from))
     hits = [h for h in result.hits if h.start >= base]
     return _Read(
@@ -219,6 +226,7 @@ def _read(text: str, final: bool = True) -> _Read:
         resolve(hits),
         result.open_from,
         base,
+        base + len(text),
         result.replace_open_from,
         result.armour_blocks,
     )
@@ -229,11 +237,11 @@ def _secrets_of(read: _Read) -> list[Hit]:
 
     from kiro_crew.security.redaction_structured.model import SECRET
 
-    base = read.base
+    base, end = read.base, read.end
     return [
-        replace(h, start=h.start - base, end=h.end - base) if base else h
+        replace(h, start=h.start - base, end=min(h.end, end) - base) if base or h.end > end else h
         for h in read.resolved
-        if h.tier == SECRET
+        if h.tier == SECRET and h.start < end
     ]
 
 
@@ -434,6 +442,23 @@ def word_start(buf: str, pos: int) -> int:
     return _last_word_end(buf, pos) + 1
 
 
+def closer_end(buf: str, end: int) -> int:
+    """Where the closer after a value that ends at *end* ends, or *end* when none follows:
+    the quote, escaped quote or ``</key>`` tag the known-key reader closes it on (full-width
+    quotes too). A window that ends before it reads no closed value, so a stream commits it
+    with the value."""
+    head = charsets.fold_wide(buf[end : end + 2])
+    if head[:1] in ("'", '"'):
+        return end + 1
+    if head == '\\"':
+        return end + 2
+    if buf.startswith("</", end):
+        close = charsets.run_end(buf, end + 2, charsets.KEY_CHARS, charsets.KEY_MAX + 1)
+        if buf.startswith(">", close):
+            return close + 1
+    return end
+
+
 #: Every ASCII character :func:`ends_word` accepts (each one ``str.isspace`` accepts).
 #: Any other ASCII character stays inside a word.
 _ASCII_BLANKS = " \n\t\r\x0b\x0c\x1c\x1d\x1e\x1f"
@@ -563,10 +588,10 @@ def stream_read(
         for h in resolved:
             # A hit not committed yet keeps the text it was decided from (its
             # anchor) buffered, so the window that commits it decides it alike.
-            # A cut right at its end, with more text after it, would commit the
-            # hit without the character it was decided by (a closing quote).
+            # A cut inside its closer (:func:`closer_end`), or right at its end with more
+            # text after it, would commit the hit without what it was decided by.
             first = h.start if h.anchor < 0 else min(h.start, h.anchor)
-            if first < cut < h.end or first < cut == h.end < n:
+            if first < cut < closer_end(read.window, h.end) or first < cut == h.end < n:
                 cut = max(base, first)
                 moved = undecided = True
     return StreamRead(cut - base, undecided=undecided, armour_blocks=blocks, secrets=secrets)
@@ -583,7 +608,7 @@ def _joined_stream_read(
     view decides is dropped rather than held growing. Otherwise the smaller cut wins,
     undecided while either read reports a tail, so the floor never commits into it. When
     the cuts differ, a Secret hit either read decided that starts before the cut but
-    that the window committed alone does not redact (its key ID comes later) moves the
+    that the window read alone does not redact (its key ID comes later) moves the
     cut back to its start, undecided. Every private-key block either read ended is kept,
     so the floor repair and the stream's resume point see a block whose header only the
     view reads. A cut inside a block moves back to its BEGIN, undecided, so the resume
@@ -626,7 +651,7 @@ def _joined_stream_read(
     undecided = raw.undecided or view.undecided or bool(raw.tail or view.tail)
     if raw.cut != view_cut:
         # A Secret hit the higher read decided can rest on text past the lower cut (a
-        # key ID after its secret), which the window committed alone never reads.
+        # key ID after its secret), which this read of the window alone does not see.
         hits = raw.secrets + tuple((on_buf(s), on_buf(e - 1) + 1) for s, e in view.secrets)
         if any(start < cut for start, _ in hits):
             window = buf[:cut]

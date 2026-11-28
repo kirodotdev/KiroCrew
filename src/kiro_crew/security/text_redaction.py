@@ -303,10 +303,10 @@ def _outside_batch_spans(buf: str, cut: int, context: str = "") -> int:
     # of the span that moved it, so a span that starts later cannot straddle the new
     # cut, and every earlier one is still ahead. Restarting the scan after each move
     # would cost quadratic time in the spans an attacker can chain.
-    # A cut right at a span's end, with more text after it, would commit the span
-    # without the character it was decided by (a closing quote).
+    # A cut inside the closer after a span, or right at its end with more text after it,
+    # would commit the span without what it was decided by (a closing quote or tag).
     for start, end in sorted(spans, reverse=True):
-        if start < cut < end or start < cut == end < len(buf):
+        if start < cut < _submodule(_SEAM).closer_end(buf, end) or start < cut == end < len(buf):
             cut = _snap_back(buf, _token_start(buf, start))
     return cut
 
@@ -371,13 +371,14 @@ class StreamRedactor:
             self._armour_blocks = read.armour_blocks
         return read
 
-    def _redact_window(self, text: str) -> str:
-        """Redact one context-incomplete window without URL-prefix exemptions."""
+    def _redact_window(self, text: str, ahead: str = "") -> str:
+        """Redact one window, read before ``ahead`` (the raw text after it, held or
+        dropped), without URL-prefix exemptions."""
         redaction = _submodule("redaction")
         seam = _submodule(_SEAM)
         suspension = redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.set(True)
         try:
-            with seam.look_behind(self._ctx, text, self._armour_from):
+            with seam.look_behind(self._ctx, text, self._armour_from, ahead):
                 return self._redact(text)
         finally:
             redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.reset(suspension)
@@ -580,7 +581,7 @@ class StreamRedactor:
         if engine is not None and engine.tail and not anchored_value:
             commit, raw = self._buf[: engine.cut], self._buf[engine.cut :]
             self._buf = ""
-            out = self._redact_window(commit) if commit else ""
+            out = self._redact_window(commit, raw) if commit else ""
             self._left(raw)
             self._engine_tail, self._engine_pad, self._engine_seen = engine.tail, 0, engine.seen
             return out + engine.tag
@@ -721,9 +722,9 @@ class StreamRedactor:
                         aws_keyed_anchor.start("val"),
                         len(self._buf) - stream_aws_anchor.LABEL_CARRY,
                     )
-                commit, dropped = self._buf[:i], self._buf[i:drop_end]
+                commit, dropped, ahead = self._buf[:i], self._buf[i:drop_end], self._buf[i:]
                 self._buf = self._buf[drop_end:]
-                out = self._redact_window(commit) if commit else ""
+                out = self._redact_window(commit, ahead) if commit else ""
                 self._left(dropped)
                 return out + _redaction._REDACTED_CREDENTIAL_TAG
             i = len(self._buf) - cap
@@ -736,13 +737,14 @@ class StreamRedactor:
             floor_crossing = _complete_token_match_crossing(complete_token_matches, i)
             if floor_crossing is not None:
                 i = floor_crossing.end(1)
-            # The same holds for a complete AWS key-value pair or private-key
-            # body the floor would split (a PEM hold can keep one buffered after
-            # its value ended): its tail would stream with no anchor left to redact it.
-            if aws_label_seen or self._armour_blocks:
-                for start, end in _batch_spans(self._buf):
-                    if start < i < end:
-                        i = end
+            # The same holds for every value the batch plan masks that the floor would split,
+            # read as the window is, with its closer (a quote or tag); a held unit wins anyway.
+            if engine is None or not engine.undecided or engine.cut > i:
+                with _submodule(_SEAM).look_behind(self._ctx, self._buf, self._armour_from):
+                    for start, end in _batch_spans(self._buf):
+                        stop = _submodule(_SEAM).closer_end(self._buf, end)
+                        if start < i < stop:
+                            i = stop
 
             # Repair the complete-match cut first, then preserve a trailing WEAK
             # prefix if that repair crossed it. An encoded separator is at most
@@ -762,7 +764,7 @@ class StreamRedactor:
         if i <= 0:
             return ""  # whole buffer is a (possibly partial) credential run — hold
         commit, self._buf = self._buf[:i], self._buf[i:]
-        return self._redact_window(commit)
+        return self._redact_window(commit, self._buf)
 
     def _feed_bypassed(self, chunk: str) -> str:
         """:meth:`feed` with redaction off for this stream: nothing is held, altered or dropped."""

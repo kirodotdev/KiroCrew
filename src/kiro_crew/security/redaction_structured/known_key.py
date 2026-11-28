@@ -38,6 +38,8 @@ from .charsets import (
     ALNUM,
     B64STD,
     DIGITS,
+    KEY_CHARS,
+    KEY_MAX,
     ascii_lower,
     breaks_word,
     cached,
@@ -49,8 +51,6 @@ from .checks import is_placeholder, reads_as_example_words
 from .model import PLAN_TAGS, TAIL_B64RUN, Hit
 from .table import TABLE, KnownKeyRow
 
-KEY_CHARS = ALNUM + "_-."
-KEY_MAX = 64
 LEAD_MAX = 64
 MAX_BLANKS = 8
 SECRET_LEN = 40
