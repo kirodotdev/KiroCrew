@@ -10705,7 +10705,17 @@
       "clear_monitor": "रुकी हुई निगरानी हटाएँ",
       "confirm_clear": "निगरानी हमेशा के लिए हटाएँ",
       "terminal_exits": "फिर शुरू करें उसी पुल रिक्वेस्ट को दोबारा देखता है। रुकी हुई निगरानी हटाएँ इसे हमेशा के लिए मिटा देता है, जिससे यह सत्र कुछ और देख सकता है।",
-      "clear_monitor_question": "इस निगरानी को हमेशा के लिए हटाना है?"
+      "restart_skips_also_wake": "फिर से शुरू करने पर ऊपर दिए गए दूसरे पुल रिक्वेस्ट नहीं देखे जाते।",
+      "clear_monitor_question": "इस निगरानी को हमेशा के लिए हटाना है?",
+      "also_wakes_on": "इन पर भी जागता है",
+      "also_wake_states": {
+        "open": "प्रतीक्षा में",
+        "merged": "मर्ज हुआ",
+        "closed": "बंद",
+        "unreadable": "पढ़ा नहीं जा सकता",
+        "stopped": "निगरानी के साथ रुका"
+      },
+      "also_wake_not_delivered": "नहीं पहुँचा"
     },
     "agentTemplateDetail": {
       "changes_count_one": "{{count}} बदलाव",

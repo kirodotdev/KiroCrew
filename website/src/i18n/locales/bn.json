@@ -10705,7 +10705,17 @@
       "clear_monitor": "থেমে যাওয়া মনিটর মুছুন",
       "confirm_clear": "মনিটর স্থায়ীভাবে মুছুন",
       "terminal_exits": "রিস্টার্ট একই পুল রিকোয়েস্ট আবার দেখে। থেমে যাওয়া মনিটর মুছুন এটি স্থায়ীভাবে সরিয়ে দেয়, তখন এই সেশন অন্য কিছু দেখতে পারে।",
-      "clear_monitor_question": "এই মনিটরটি স্থায়ীভাবে সরাবেন?"
+      "restart_skips_also_wake": "রিস্টার্ট উপরে তালিকাভুক্ত অন্য পুল রিকোয়েস্টগুলো দেখে না।",
+      "clear_monitor_question": "এই মনিটরটি স্থায়ীভাবে সরাবেন?",
+      "also_wakes_on": "এগুলোতেও জাগে",
+      "also_wake_states": {
+        "open": "অপেক্ষমাণ",
+        "merged": "মার্জ হয়েছে",
+        "closed": "বন্ধ",
+        "unreadable": "পড়া যাচ্ছে না",
+        "stopped": "মনিটরের সঙ্গে থেমেছে"
+      },
+      "also_wake_not_delivered": "পৌঁছানো হয়নি"
     },
     "agentTemplateDetail": {
       "changes_count_one": "{{count}}টি পরিবর্তন",

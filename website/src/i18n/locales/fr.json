@@ -10947,7 +10947,17 @@
       "clear_monitor": "Supprimer le moniteur arrêté",
       "confirm_clear": "Supprimer définitivement le moniteur",
       "terminal_exits": "Redémarrer surveille de nouveau la même pull request. Supprimer le moniteur arrêté l’efface définitivement et libère cette session pour autre chose.",
-      "clear_monitor_question": "Supprimer définitivement ce moniteur ?"
+      "restart_skips_also_wake": "Redémarrer ne surveille pas les autres pull requests listées ci-dessus.",
+      "clear_monitor_question": "Supprimer définitivement ce moniteur ?",
+      "also_wakes_on": "Réveille aussi pour",
+      "also_wake_states": {
+        "open": "En attente",
+        "merged": "Fusionnée",
+        "closed": "Fermée",
+        "unreadable": "Illisible",
+        "stopped": "Arrêtée avec la surveillance"
+      },
+      "also_wake_not_delivered": "Non transmis"
     },
     "agentTemplateDetail": {
       "changes_count_one": "{{count}} modification",

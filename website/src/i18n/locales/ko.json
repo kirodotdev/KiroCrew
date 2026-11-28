@@ -10463,7 +10463,17 @@
       "clear_monitor": "중지된 모니터 삭제",
       "confirm_clear": "모니터를 영구히 삭제",
       "terminal_exits": "다시 시작은 같은 풀 리퀘스트를 계속 지켜봅니다. 중지된 모니터 삭제는 영구히 지워서 이 세션이 다른 것을 지켜볼 수 있게 합니다.",
-      "clear_monitor_question": "이 모니터를 영구히 삭제하시겠습니까?"
+      "restart_skips_also_wake": "다시 시작은 위에 나열된 다른 풀 리퀘스트를 지켜보지 않습니다.",
+      "clear_monitor_question": "이 모니터를 영구히 삭제하시겠습니까?",
+      "also_wakes_on": "다음 풀 리퀘스트에서도 깨움",
+      "also_wake_states": {
+        "open": "대기 중",
+        "merged": "병합됨",
+        "closed": "닫힘",
+        "unreadable": "읽을 수 없음",
+        "stopped": "모니터와 함께 중지됨"
+      },
+      "also_wake_not_delivered": "전달되지 않음"
     },
     "agentTemplateDetail": {
       "changes_count_other": "{{count}}개 변경",

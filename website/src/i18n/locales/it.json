@@ -10947,7 +10947,17 @@
       "clear_monitor": "Elimina monitor interrotto",
       "confirm_clear": "Elimina definitivamente il monitor",
       "terminal_exits": "Riavvia continua a seguire la stessa pull request. Elimina monitor interrotto lo rimuove definitivamente e libera questa sessione per altro.",
-      "clear_monitor_question": "Eliminare definitivamente questo monitor?"
+      "restart_skips_also_wake": "Riavvia non segue le altre pull request elencate sopra.",
+      "clear_monitor_question": "Eliminare definitivamente questo monitor?",
+      "also_wakes_on": "Si risveglia anche per",
+      "also_wake_states": {
+        "open": "In attesa",
+        "merged": "Unita",
+        "closed": "Chiusa",
+        "unreadable": "Illeggibile",
+        "stopped": "Fermata con il monitoraggio"
+      },
+      "also_wake_not_delivered": "Non consegnato"
     },
     "agentTemplateDetail": {
       "changes_count_one": "{{count}} modifica",

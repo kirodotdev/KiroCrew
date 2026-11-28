@@ -4452,7 +4452,17 @@
       "clear_monitor": "Clear stopped monitor",
       "confirm_clear": "Clear monitor for good",
       "terminal_exits": "Restart watches the same pull request again. Clear stopped monitor removes this monitor for good and lets this session watch something else.",
-      "clear_monitor_question": "Remove this monitor for good?"
+      "restart_skips_also_wake": "Restart does not watch the other pull requests listed above.",
+      "clear_monitor_question": "Remove this monitor for good?",
+      "also_wakes_on": "Also wakes on",
+      "also_wake_states": {
+        "open": "Waiting",
+        "merged": "Merged",
+        "closed": "Closed",
+        "unreadable": "Can't be read",
+        "stopped": "Stopped with the watch"
+      },
+      "also_wake_not_delivered": "Not delivered"
     },
     "agentTemplateDetail": {
       "changes_count_one": "{{count}} change",

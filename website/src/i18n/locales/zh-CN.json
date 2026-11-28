@@ -10463,7 +10463,17 @@
       "clear_monitor": "清除已停止的监控",
       "confirm_clear": "永久清除监控",
       "terminal_exits": "重启会继续盯同一个 PR。清除已停止的监控会永久删除它，这个会话才能去盯别的东西。",
-      "clear_monitor_question": "要永久删除这个监控吗？"
+      "restart_skips_also_wake": "重启不会盯上面列出的其他 PR。",
+      "clear_monitor_question": "要永久删除这个监控吗？",
+      "also_wakes_on": "还会因这些 PR 唤醒",
+      "also_wake_states": {
+        "open": "等待中",
+        "merged": "已合并",
+        "closed": "已关闭",
+        "unreadable": "无法读取",
+        "stopped": "已随监控停止"
+      },
+      "also_wake_not_delivered": "未送达"
     },
     "agentTemplateDetail": {
       "changes_count_other": "{{count}} 处改动",
