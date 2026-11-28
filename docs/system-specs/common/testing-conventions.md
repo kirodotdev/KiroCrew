@@ -2420,6 +2420,17 @@ measures, never above.
   cross-platform reference and `verify_finding.reap` the stdlib-only one. Reap on EVERY
   exit path, not only the timeout.
 
+- **A cleanup that signals an ORPHAN ignores `ProcessLookupError`.** A child the test
+  did not spawn directly (a grandchild, a background job the group stop left behind) is
+  adopted and reaped by init, so its liveness read can say "running" for a process that
+  is gone by the time the signal lands: `os.kill(pid, 0)` answers for a zombie, and a
+  second read (`/proc/<pid>/stat`, `pid_is_zombie`) fails or returns unknown once init
+  has reaped it between the two. Keep the liveness check, so a live leftover is still
+  killed, and wrap only the signal in `contextlib.suppress(ProcessLookupError)`
+  (`test/test_acp_runtime_kill.py`'s cleanups are the reference). Prove the fix with
+  the forced condition, a throwaway plugin whose liveness read lies "running" once the
+  pid is really reaped, red before and green after.
+
 - **A walker rooted at the REPO ROOT must prune `.worktrees/`.** It is gitignored and
   holds other branches' entire checkouts, so a corpus or ratchet gate that descends it
   audits code that is not on this branch and reports offenders nobody on this branch can
