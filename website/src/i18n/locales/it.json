@@ -17200,6 +17200,7 @@
       "kiroSignInCard": {
         "checking": "Verifica dell’accesso…",
         "signed_in_with": "Accesso effettuato con {{provider}}",
+        "profile_location": "Kiro è configurato nell'account AWS {{account}}, regione {{region}}.",
         "access_token_expires": "Il token di accesso scade {{when}} ({{at}}).",
         "sign_in_expired": "Accesso scaduto.",
         "sign_in_expired_body": "Accedi di nuovo per riprendere le sessioni e il lavoro degli agenti.",

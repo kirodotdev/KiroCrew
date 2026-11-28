@@ -16314,6 +16314,7 @@
       "kiroSignInCard": {
         "checking": "로그인 상태 확인 중…",
         "signed_in_with": "{{provider}}(으)로 로그인됨",
+        "profile_location": "Kiro는 AWS 계정 {{account}}, 리전 {{region}}에 설정되어 있습니다.",
         "access_token_expires": "액세스 토큰이 {{when}} 만료됩니다 ({{at}}).",
         "sign_in_expired": "로그인이 만료됨.",
         "sign_in_expired_body": "세션과 에이전트 작업을 재개하려면 다시 로그인하세요.",

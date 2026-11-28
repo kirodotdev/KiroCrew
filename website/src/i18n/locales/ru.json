@@ -17643,6 +17643,7 @@
       "kiroSignInCard": {
         "checking": "Проверка входа…",
         "signed_in_with": "Выполнен вход через {{provider}}",
+        "profile_location": "Kiro настроен в аккаунте AWS {{account}}, регион {{region}}.",
         "access_token_expires": "Токен доступа истекает {{when}} ({{at}}).",
         "sign_in_expired": "Вход истёк.",
         "sign_in_expired_body": "Войди снова, чтобы возобновить сеансы и работу агентов.",

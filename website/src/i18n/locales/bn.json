@@ -16757,6 +16757,7 @@
       "kiroSignInCard": {
         "checking": "সাইন-ইন পরীক্ষা করা হচ্ছে…",
         "signed_in_with": "{{provider}} দিয়ে সাইন ইন করা হয়েছে",
+        "profile_location": "Kiro AWS অ্যাকাউন্ট {{account}}, অঞ্চল {{region}}-এ সেট আপ করা আছে।",
         "access_token_expires": "অ্যাক্সেস টোকেনের মেয়াদ {{when}} শেষ হবে ({{at}})।",
         "sign_in_expired": "সাইন-ইনের মেয়াদ শেষ।",
         "sign_in_expired_body": "সেশন আর এজেন্টের কাজ আবার চালু করতে আবার সাইন ইন করো।",

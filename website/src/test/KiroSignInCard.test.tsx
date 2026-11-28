@@ -425,6 +425,33 @@ describe('KiroSignInCard', () => {
     }
   })
 
+  it('a company sign-in names the AWS account and Region its Kiro profile is set up in', async () => {
+    // A placeholder account number, kept apart from the words "AWS account" so the
+    // internal-content scan does not read the expected sentence as a real account.
+    const account = '123456789012'
+    kasLoginStatus.mockResolvedValue({
+      ...SIGNED_IN,
+      provider: 'Enterprise',
+      identity: 'identity_center',
+      profile: { region: 'eu-central-1', account },
+    })
+    renderWithProviders(<KiroSignInCard />)
+    const summary = await screen.findByTestId('kiro-sign-in-summary')
+    expect(within(summary).getByTestId('kiro-sign-in-profile')).toHaveTextContent(
+      `Kiro is set up in AWS account ${account}, Region eu-central-1.`,
+    )
+  })
+
+  it.each([
+    ['null', null],
+    ['absent (an older gateway)', undefined],
+  ])('a sign-in whose profile is %s names no AWS account', async (_label, profile) => {
+    kasLoginStatus.mockResolvedValue({ ...SIGNED_IN, profile })
+    renderWithProviders(<KiroSignInCard />)
+    const summary = await screen.findByTestId('kiro-sign-in-summary')
+    expect(within(summary).queryByTestId('kiro-sign-in-profile')).toBeNull()
+  })
+
   it('sign in again opens the dialog over the stored identity, and closing it backs out', async () => {
     kasLoginStatus.mockResolvedValue({ ...SIGNED_IN, refresh_rejected: true })
     renderWithProviders(<KiroSignInCard />)
