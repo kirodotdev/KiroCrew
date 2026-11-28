@@ -68,12 +68,12 @@ import contextlib
 import logging
 import os
 import re
-import shutil
 import subprocess
 from typing import Callable
 
 from aiohttp import web
 
+from kiro_crew import platform_compat
 from kiro_crew.dashboard.chat_handlers import deny_non_dashboard_caller
 from kiro_crew.git_config_hooks import ConfigHookScanError, config_hook_disable_args_sandboxed
 from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope
@@ -704,7 +704,14 @@ def _cleanup_partial(
             if os.path.isdir(dest):
                 # `worktree remove` refused (e.g. never registered) — drop the
                 # directory we created ourselves so the retry path is clear.
-                shutil.rmtree(dest, ignore_errors=True)
+                left: list[str] = []
+                if not platform_compat.rmtree_force(dest, failures=left):
+                    logger.warning(
+                        "worktree cleanup could not remove %d entries of the new worktree "
+                        "for branch %s",
+                        len(left),
+                        branch,
+                    )
     # Deregister BEFORE deleting the branch: when `worktree remove` failed and the
     # tree was dropped with rmtree, git still lists the worktree as checked out on
     # this branch and refuses `branch -D` ("used by worktree"), which would leave
