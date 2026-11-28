@@ -403,12 +403,12 @@ def _ledger_tool_definitions() -> list[dict[str, Any]]:
             "description": (
                 "Read the ONE work item this session was dispatched for: its title, its "
                 "acceptance condition, the round it belongs to, the conductor's latest "
-                "decision, and your own last reported status. Call it before starting "
-                "work and treat title + acceptance as the definition of done. Takes no "
-                "arguments — which item you are bound to is resolved from your own "
-                "session, not supplied. It does not return the conductor's goal or any "
-                "sibling item: you have neither. Answers 'not_bound' when no item is "
-                "bound to this session: the message you were given is then your whole "
+                "decision, your own last reported status, and your session_key. Call it "
+                "before starting work and treat title + acceptance as the definition of "
+                "done. Takes no arguments — which item you are bound to is resolved from "
+                "your own session, not supplied. It does not return the conductor's goal "
+                "or any sibling item: you have neither. Answers 'not_bound' when no item "
+                "is bound to this session: the message you were given is then your whole "
                 "task."
             ),
             "inputSchema": {"type": "object", "properties": {}},
