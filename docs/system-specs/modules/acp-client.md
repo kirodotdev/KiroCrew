@@ -2609,7 +2609,8 @@ On KAS, `session/new` already names a mode as `_meta.kiro.modeId`
 `vibe` mode, which would first start every `~/.kiro/settings/mcp.json` server.
 The mode named is the batch's first entry, the session's own agent ahead of any
 sub-agent target (so a session on the runtime default gets it too), unless that
-agent declares MCP servers of its own. Then the request also registers
+agent's block still declares MCP servers of its own (one the hoist moved onto the
+session does not count). Then the request also registers
 `kirocrew-session-start` (`acp/kas_start_agent.py`), an agent with no server, no
 tool and no `mcp.json` reach, and names it instead: the engine queues the running
 agent's servers ahead of the session-level array, so a session that started in
@@ -2871,7 +2872,7 @@ kiro-cli and KAS (and, on the runtime, with `expect_mcp_reports`): kiro-cli
 launches the spec's own servers via `--agent` and reports each one. KAS on the
 runtime declares only the spec's enabled servers that the session's wire array
 carries or the active custom agent's projected `mcpServers` keeps (a
-third-party server is not hoisted on `session/new`): it starts those and
+third-party server is in one or the other): it starts those and
 reports each in `_kiro/mcp/status`, while a spec server Crew held back from
 both would never report. On another host a spec server may be
 held back or never report, and every run would pay the whole bound. The
@@ -3072,6 +3073,7 @@ ends (`runtime_session_load._wait_managed_mcp`, for `session/new` and
 | An app agent's own app servers (`own_app_servers`: `<app>:<server>`, where `<app>` is the installed app that declares the agent, looked up off the loop by `owning_app_for_start` through `apps.manager.owning_app_for_agent`; on the session or in the agent's block, shared stub included) | best effort, at most `APP_SERVER_WAIT_SECS` (10 s), waited first (`session_handle_mcp.wait_own_app_servers`) and not again by the 5 s wait or the first-turn hold; it ends once each name has settled, a host-disabled or registry-dropped server included; still late, the session's report names it as still starting | the same |
 | Sent on the session by Kiro Crew (a Connection's bridge) | best effort, at most `MOUNTED_MCP_WAIT_SECS` (5 s) | the same |
 | One of the agent's own the gateway shares (a session element that runs `-m kiro_crew.mcp_gateway.stub`) | not waited for by the start; left to the first turn, like the row below | best effort, at most 5 s |
+| One of the agent's own the KAS hoist moved onto the session (`kas_agents_session_hoist.is_moved_user_element`) | not waited for by the start; left to the first turn, like the row below | best effort, at most 5 s |
 | The agent's own (the user's), which stay in the agent's block | not waited for by the start; left to the first turn (below) | best effort, at most 5 s; never for `kirocrew-lite` |
 
 The 5 s wait (`session_handle_mcp.wait_mounted_mcp`) ends for a server once it
@@ -3286,7 +3288,7 @@ collision behaviour was not probed. The entries moved are the
 already projected ones (credential fields withheld, `autoApprove` dropped,
 `KIROCREW_PORT` / `KIROCREW_SESSION_KEY` applied), converted with
 `session_mcp.acp_server_element`; no spec is re-read and the derived-spec
-snapshot is unchanged. Each hoisted entry also receives this session's
+snapshot is unchanged. Each hoisted Kiro Crew entry also receives this session's
 `KIROCREW_STUB_SESSION_TOKEN`: the runtime stamps the token onto the
 session-level array before the hoist runs, so without it the hoisted
 `kirocrew-core` would be the one managed server launched unattested and refuse
@@ -3315,15 +3317,46 @@ A tokened app element's env is the projected `KIROCREW_PORT` /
 `KIROCREW_SESSION_KEY`, the gateway's bound port, then the pinned `PYTHONPATH` /
 `KIROCREW_HOME`, built by `kas_app_identity.tokened_app_element`.
 On `session/new` and `session/load` alike the move covers the active agent's
-managed names and those app servers only. User-declared servers stay in the
-agent block on load too: KAS launches block servers on `session/load`, a server
-first declared at load included (probed on the 0.66.33 bundle with a stdio
-probe server, and on 0.66.91 from a cold process), and only a block entry
-carries a user server's `timeout`. A session-level element gets KAS's 60 s
-unless its `_meta.kiro` names a `timeout` on an engine that reads it (below),
-and only Crew's own elements and the pooled broker stubs (below) carry one, so a user
-server hoisted there would lose the default
-`kas_settings_mcp.finish_settings_mcp` gives the block (120 s, 300 s for a remote one). On both paths: a name
+managed names and those app servers, and, when the engine the harness spawned is
+known to read a session-level element's `_meta.kiro.timeout`
+(`kas_engine_features.engine_reads_session_mcp_timeout`, 0.66.111 on) and the
+session has no remote workspace, the active agent's own stdio servers
+(`SessionExtras.hoist_user_servers`, set by `runtime_session_setup._kas_custom_agents`;
+a remote workspace's `"*"` grant becomes the array's servers, so a moved server
+would gain it). KAS ignores `versionNegotiation` in the agent block and probes
+every block server with `server/discover` first, so a server that speaks only the
+classic `initialize` is started, killed and started again. A moved user server
+carries `_meta.kiro.versionNegotiation` `legacy` (or `auto` when its entry names
+that), so KAS starts it once with `initialize`, as kiro-cli does, and the
+`_meta.kiro.timeout` the block would give it (its own `timeout` or `timeoutMs`,
+else the stamped default `kas_settings_mcp.finish_settings_mcp` applies). It gets
+no session token. A user server keeps the block when the active entry carries no
+settings stamp, when a global, Kiro home or workspace `mcp.json` names it (the
+stamp's `fileServers`: a session-level element would outrank that entry, where
+the block entry does not), when another agent of the batch declares it, when the
+active agent does not reach it whole (its `tools` is not `"*"` and names neither
+`"*"` nor `@<server>`, or an `excludedTools` entry could cover one of its tools:
+`@<server>`, `@<server>/<tool>` as a `disabledTools` entry lands, `@mcp`, `@powers`
+or any glob), when its entry has a key outside
+`command`, `args`, `env`, `type`, `timeout`, `timeoutMs`, `versionNegotiation` (a
+no-op `disabled: false` or `disabledTools: []` aside) or a `versionNegotiation`
+KAS does not know, or when an `env` value holds `${` (KAS expands a reference only
+in the block and passes a session-level element's env verbatim, measured on the
+0.66.33 bundle). The session-level array reaches every agent of the batch, so
+each other entry gets `@<server>` in its `excludedTools` for every user server
+moved, as it never saw the server in the active agent's block. A sub-agent the
+engine runs from its own roster is no entry of the batch and reaches the array
+with its own tool list; the whole-reach rule is what keeps a tool the agent holds
+back away from it. A start a person waits on leaves a moved server to the first
+turn as it leaves the block's (`mcp_start_wait`, which reads the
+`versionNegotiation` key through `kas_agents_session_hoist.is_moved_user_element`).
+Where user servers do not move, they stay in the block: KAS launches block
+servers on `session/load`, a server first declared at load included (probed on
+the 0.66.33 bundle with a stdio probe server, and on 0.66.91 from a cold
+process), and on an engine that ignores `_meta.kiro.timeout` a session-level
+element would get KAS's 60 s instead of the default
+`kas_settings_mcp.finish_settings_mcp` gives the block
+(120 s, 300 s for a remote one). On both paths: a name
 the caller's array already carries is skipped (a broker stub or member dispatch
 entry stays authoritative and a name appears once), and only a stdio entry with a
 command moves — a registry marker, a remote URL or a command-less entry keeps
@@ -3343,7 +3376,7 @@ stays as projected, and it carries no session token. KAS starts a block entry
 as declared, so without this a user spec copied from `kirocrew.json` keeps the
 launcher of a payload an upgrade has since removed and the server fails with
 ENOENT. A name the caller's array carries keeps its block entry as declared.
-The agent's `tools`, `excludedTools` and `permissions` are
+The active agent's `tools`, `excludedTools` and `permissions` are
 untouched: refs resolve wherever the server was declared, and on 2.18.0 an
 allowlist-only or `excludedTools` restriction on the hoisted server still
 yields readiness with only the permitted tag advertised. Exact legacy
@@ -3367,8 +3400,8 @@ does not read on a session-level element, else the active agent's block default
 (`_crewSettingsMcp`, `kas_settings_mcp.stamp_settings_mcp`; 120 s for an agent
 that carries no stamp), so the server gets
 the budget `finish_settings_mcp` would give it in the block instead of 60 s. Any
-other non-managed or command-less entry keeps the host defaults, and the
-agent-block path carries no pin.
+other caller entry, non-managed or command-less, keeps the host defaults (a moved
+user server carries its own, above), and the agent-block path carries no pin.
 
 **v2 parity of the projected entry.** The projection answers the same
 spec the same way kiro-cli v2 does where the wire allows it:
