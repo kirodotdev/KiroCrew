@@ -33,7 +33,10 @@ describe('CrewmateHarnessLine', () => {
   it('says Bots on Kiro Agent cannot start while the gateway says they have no Kiro sign-in', () => {
     renderWithProviders(<CrewmateHarnessLine readout={{ ...KEPT, bots_need_sign_in: true }} nameOf={nameOf} />)
     const warning = screen.getByTestId('crewmate-harness-sign-in')
-    expect(warning.getAttribute('role')).toBe('alert')
+    // The shared error surface at `partial`: only the Bots on Kiro Agent are stopped.
+    expect(warning.getAttribute('role')).toBe('status')
+    expect(warning.className).toContain('bg-warn-subtle')
+    expect(screen.queryByRole('button', { name: /ask the agent/i })).toBeNull()
     expect(warning).toHaveTextContent("Bots that use Kiro Agent can't start until you sign in to Kiro.")
     expect(screen.getByRole('link', { name: 'Go to Kiro account' })).toHaveAttribute('href', KIRO_SIGN_IN_PATH)
   })
