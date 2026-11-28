@@ -350,8 +350,11 @@ class SelClient:
             return
         with self._lock:
             if self._worker is None:
-                self._worker = threading.Thread(target=self._drain, name="sel-client", daemon=True)
-                self._worker.start()
+                worker = threading.Thread(target=self._drain, name="sel-client", daemon=True)
+                # Kept only once it runs: a start() that fails (no thread left) leaves
+                # ``_worker`` unset, so the next row tries again instead of queuing forever.
+                worker.start()
+                self._worker = worker
                 # A daemon sender dies with the process: drain what is queued, bounded.
                 atexit.register(self.flush_at_exit)
 

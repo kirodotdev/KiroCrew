@@ -456,6 +456,32 @@ def test_the_sender_registers_an_exit_drain_once(monkeypatch) -> None:
     backend._queue.join()  # settle: no worker work outlives the test
 
 
+def test_a_sender_that_failed_to_start_is_started_by_the_next_row(monkeypatch) -> None:
+    """A ``start()`` that raises (no thread left) must not leave every later row unsent."""
+    from kiro_crew.apps import sel_client
+
+    real_start, starts = threading.Thread.start, [0]
+
+    def _start_once_failing(thread: threading.Thread) -> None:
+        starts[0] += 1
+        if starts[0] == 1:
+            raise RuntimeError("can't start new thread")
+        real_start(thread)
+
+    monkeypatch.setattr(sel_client.atexit, "register", lambda _fn: None)
+    monkeypatch.setattr(sel_client.threading.Thread, "start", _start_once_failing)
+    backend = sel_client.SelClient(_A, "http://127.0.0.1:1", "per-app-secret")
+    sent: list[Any] = []
+    backend._send = sent.append  # type: ignore[method-assign]
+    row = {"method": "log_api_access", "kwargs": {"operation": "x", "outcome": "ok"}}
+    with pytest.raises(RuntimeError):
+        backend._enqueue(row)
+    assert backend._worker is None
+    backend._enqueue(row)
+    backend._queue.join()  # both rows are sent by the sender the second row started
+    assert starts[0] == 2 and len(sent) == 2
+
+
 @pytest.mark.asyncio
 async def test_the_exit_drain_sends_what_is_queued(gateway, rec, caplog) -> None:
     from kiro_crew.apps import sel_client
