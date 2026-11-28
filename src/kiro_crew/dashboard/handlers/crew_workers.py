@@ -64,6 +64,7 @@ from kiro_crew.dashboard.handlers.members import _deny_app_caller
 from kiro_crew.dashboard.session_activity import session_activity
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.dashboard.slot_row_memo import is_posted_note_row
+from kiro_crew.preview_text import strip_markdown_preview
 
 logger = logging.getLogger(__name__)
 
@@ -667,10 +668,11 @@ WORKER_LINE_MAX = 160
 
 
 def _one_line(text: str) -> str:
-    """*text*'s first non-empty line, markdown emphasis off, cut to the card's length."""
+    """*text*'s first non-empty line, read as markdown, cut to the card's length."""
     for raw in text.splitlines():
-        line = raw.strip().strip("*_`#> ").strip()
-        if line:
+        line = strip_markdown_preview(raw)
+        # A line made only of mark characters says nothing, so the next one is read.
+        if line.strip("*_`#> "):
             return line[:WORKER_LINE_MAX]
     return ""
 

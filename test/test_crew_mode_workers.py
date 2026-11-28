@@ -998,6 +998,39 @@ def test_a_worker_line_is_one_plain_line_cut_to_the_card():
     assert crew_workers._worker_line({"last_message": 3}, "") == ""
 
 
+def test_a_worker_line_reads_markdown_instead_of_trimming_its_marks():
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    one_line = crew_workers._one_line
+    assert one_line("**Done**: PR opened, CI green") == "Done: PR opened, CI green"
+    assert one_line("#44157 merged, CI green") == "#44157 merged, CI green"
+    assert one_line("- fixed the crash in `foo`") == "fixed the crash in foo"
+    assert one_line("`run_tests.py` now passes") == "run_tests.py now passes"
+
+
+def test_a_worker_line_keeps_what_it_read_before():
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    one_line = crew_workers._one_line
+    assert one_line("Tests are green") == "Tests are green"
+    assert one_line("(done)") == "(done)"
+    assert one_line("") == ""
+    assert one_line("\n  \n> quoted line\nlater") == "quoted line"
+    assert one_line("## Done!\nmore") == "Done!"
+    assert one_line("**\n#\nDone") == "Done"
+    assert len(one_line("x" * 500)) == crew_workers.WORKER_LINE_MAX
+
+
+def test_a_worker_line_reads_links_rules_fences_and_space_runs_like_the_sidebar():
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    one_line = crew_workers._one_line
+    assert one_line("a   b") == "a b"
+    assert one_line("[PR](http://x/1) merged") == "PR merged"
+    assert one_line("---\nnext") == "next"
+    assert one_line("```python\nx = 1\n```") == "(code)"
+
+
 def test_a_relayed_seed_is_not_a_worker_line_its_last_reply_is():
     from kiro_crew.dashboard.handlers import crew_workers
 
