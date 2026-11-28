@@ -576,9 +576,88 @@ def test_only_a_stored_hook_that_fired_rewrites_hooks_json(tmp_path, monkeypatch
     assert (tmp_path / "hooks.json").read_bytes() != before
 
 
+@pytest.mark.parametrize(
+    ("event", "spec_command", "stored_exit", "stored_out", "expected"),
+    [
+        (HOOK_EVENT_AGENT_SPAWN, "c", 0, "guide", ["stored"]),
+        (HOOK_EVENT_USER_PROMPT_SUBMIT, "c", 0, "guide", ["stored"]),
+        (HOOK_EVENT_AGENT_SPAWN, "other", 0, "guide", ["stored", "spec:a1:x"]),
+        (HOOK_EVENT_AGENT_SPAWN, "c", 1, "guide", ["stored", "spec:a1:x"]),
+        (HOOK_EVENT_AGENT_SPAWN, "c", 0, "", ["stored", "spec:a1:x"]),
+        (HOOK_EVENT_STOP, "c", 0, "guide", ["stored", "spec:a1:x"]),
+        (HOOK_EVENT_PRE_TOOL_USE, "c", 0, "guide", ["stored", "spec:a1:x"]),
+    ],
+    ids=[
+        "spawn",
+        "prompt",
+        "other-command",
+        "stored-failed",
+        "stored-silent",
+        "stop",
+        "pre-tool-use",
+    ],
+)
+def test_a_spec_hook_whose_command_a_stored_hook_injected_is_skipped(
+    tmp_path, monkeypatch, event, spec_command, stored_exit, stored_out, expected
+):
+    """A script that is a stored hook and a spec hook puts its output in the prompt once.
+
+    The spec copy still runs when its command differs, when the stored copy gave
+    no output, and on the events where either copy's result can block or start a turn.
+    """
+    store = ScriptHookStore(tmp_path)
+    store.create({"name": "stored", "event": event, "command": "c"})
+    ran: list = []
+
+    async def fake_run(hook, context="", hook_event=None, **kwargs):
+        ran.append(hook.name or hook.id)
+        return ScriptHookResult(
+            hook_id=hook.id,
+            hook_name=hook.name,
+            event=hook.event,
+            stdout="guide" if hook.spec_origin else stored_out,
+            exit_code=0 if hook.spec_origin else stored_exit,
+            command=hook.command,
+        )
+
+    monkeypatch.setattr(hooks_mod, "run_script_hook", fake_run)
+    spec = ScriptHook(id="spec:a1:x", event=event, command=spec_command, spec_origin="user")
+    tool = "shell" if event == HOOK_EVENT_PRE_TOOL_USE else ""
+    asyncio.run(store.fire(event, tool_name=tool, extra_hooks=[spec]))
+    assert ran == expected
+
+
 def _passthrough_sandbox(monkeypatch):
     monkeypatch.setattr("kiro_crew.sandbox.wrap_argv", lambda argv, **k: (list(argv), None))
     monkeypatch.setattr("kiro_crew.sandbox.cgroup_scope_argv", lambda argv: list(argv))
+
+
+def test_a_stored_hook_edited_while_it_runs_still_injects_its_script_once(tmp_path, monkeypatch):
+    """An edit landing mid-run takes effect next fire: this fire runs and injects the
+    script the stored hook started with, and skips only the spec copy of that script."""
+    _passthrough_sandbox(monkeypatch)
+    commands = {}
+    for name in ("a", "b"):
+        script = tmp_path / f"{name}.py"
+        script.write_text(f"print('from {name}')\n", encoding="utf-8")
+        commands[name] = f'"{sys.executable}" "{script}"'
+    store = ScriptHookStore(tmp_path)
+    stored = store.create(
+        {"name": "stored", "event": HOOK_EVENT_AGENT_SPAWN, "command": commands["a"]}
+    )
+
+    def edit_then_allow(sk=""):
+        # The dashboard's edit, on the worker thread the governance check runs on.
+        store.update(stored.id, {"command": commands["b"]})
+        return None
+
+    monkeypatch.setattr(hooks_mod, "_script_hooks_capability_denied", edit_then_allow)
+    spec = ScriptHook(
+        id="spec:a1:x", event=HOOK_EVENT_AGENT_SPAWN, command=commands["a"], spec_origin="user"
+    )
+    results = asyncio.run(store.fire(HOOK_EVENT_AGENT_SPAWN, extra_hooks=[spec]))
+    assert stored.command == commands["b"]
+    assert [r.stdout for r in results] == ["from a"]
 
 
 def test_a_spec_pre_tool_use_hook_exit_2_blocks(tmp_path, agents_dir, monkeypatch, notices):
