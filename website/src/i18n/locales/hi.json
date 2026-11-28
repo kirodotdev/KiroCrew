@@ -8815,6 +8815,10 @@
       "collapse_pasted_lines_one": "चिपकाई गई {{count}} पंक्ति बंद करो",
       "collapse_pasted_lines_other": "चिपकाई गई {{count}} पंक्तियाँ बंद करो"
     },
+    "pierre": {
+      "code_view_load_failed": "कोड व्यू लोड नहीं हो सका। गेटवे का कनेक्शन जाँचो, फिर दोबारा कोशिश करो।",
+      "editor_load_failed": "एडिटर लोड नहीं हो सका। गेटवे का कनेक्शन जाँचो, फिर दोबारा कोशिश करो।"
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "हाइलाइटिंग फिर से शुरू हो रही है। संपादन जारी रखा जा सकता है।",
       "highlighting_starting_editing_available": "सिंटैक्स हाइलाइटिंग शुरू हो रही है। संपादन जारी रखा जा सकता है।",

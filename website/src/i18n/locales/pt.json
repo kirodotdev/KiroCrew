@@ -9033,6 +9033,10 @@
       "collapse_pasted_lines_many": "Recolher {{count}} linhas coladas",
       "collapse_pasted_lines_other": "Recolher {{count}} linhas coladas"
     },
+    "pierre": {
+      "code_view_load_failed": "Não foi possível carregar a visualização do código. Verifique a conexão com o gateway e tente novamente.",
+      "editor_load_failed": "Não foi possível carregar o editor. Verifique a conexão com o gateway e tente novamente."
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "O realce está reiniciando. Você pode continuar editando.",
       "highlighting_starting_editing_available": "O realce de sintaxe está iniciando. Você pode continuar editando.",

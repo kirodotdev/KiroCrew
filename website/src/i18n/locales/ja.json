@@ -8597,6 +8597,10 @@
       "expand_pasted_lines_other": "貼り付けた {{count}} 行を展開",
       "collapse_pasted_lines_other": "貼り付けた {{count}} 行を折りたたむ"
     },
+    "pierre": {
+      "code_view_load_failed": "コードビューを読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。",
+      "editor_load_failed": "エディターを読み込めませんでした。ゲートウェイへの接続を確認して、もう一度お試しください。"
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "ハイライトを再起動しています。編集は続けられます。",
       "highlighting_starting_editing_available": "構文ハイライトを開始しています。編集は続けられます。",

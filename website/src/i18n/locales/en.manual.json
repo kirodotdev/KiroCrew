@@ -4483,6 +4483,10 @@
       "edition_set_label": "Set by this edition",
       "edition_set_tooltip": "This edition sets this value, and an admin cannot change it."
     },
+    "pierre": {
+      "code_view_load_failed": "The code view couldn't load. Check the connection to the gateway, then try again.",
+      "editor_load_failed": "The editor couldn't load. Check the connection to the gateway, then try again."
+    },
     "pierreEditorImpl": {
       "highlighting_unavailable_with_reason": "Syntax highlighting is unavailable until you reload. Content remains readable. Last failure: {{classification}} (generation {{generation}}, attempt {{attempt}}): {{reason}}"
     },

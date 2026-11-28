@@ -9033,6 +9033,10 @@
       "collapse_pasted_lines_many": "Comprimi {{count}} righe incollate",
       "collapse_pasted_lines_other": "Comprimi {{count}} righe incollate"
     },
+    "pierre": {
+      "code_view_load_failed": "Impossibile caricare la vista del codice. Controlla la connessione al gateway e riprova.",
+      "editor_load_failed": "Impossibile caricare l'editor. Controlla la connessione al gateway e riprova."
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "L'evidenziazione si sta riavviando. Puoi continuare a modificare.",
       "highlighting_starting_editing_available": "L'evidenziazione della sintassi si sta avviando. Puoi continuare a modificare.",

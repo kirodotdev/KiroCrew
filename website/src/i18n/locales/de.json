@@ -8815,6 +8815,10 @@
       "collapse_pasted_lines_one": "{{count}} eingefügte Zeile einklappen",
       "collapse_pasted_lines_other": "{{count}} eingefügte Zeilen einklappen"
     },
+    "pierre": {
+      "code_view_load_failed": "Die Codeansicht konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut.",
+      "editor_load_failed": "Der Editor konnte nicht geladen werden. Prüfe die Verbindung zum Gateway und versuche es erneut."
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "Die Hervorhebung wird neu gestartet. Bearbeiten bleibt möglich.",
       "highlighting_starting_editing_available": "Die Syntaxhervorhebung wird gestartet. Bearbeiten bleibt möglich.",

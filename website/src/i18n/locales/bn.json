@@ -8815,6 +8815,10 @@
       "collapse_pasted_lines_one": "পেস্ট করা {{count}}টি লাইন বন্ধ করো",
       "collapse_pasted_lines_other": "পেস্ট করা {{count}}টি লাইন বন্ধ করো"
     },
+    "pierre": {
+      "code_view_load_failed": "কোড ভিউ লোড করা যায়নি। গেটওয়ের সংযোগ পরীক্ষা করে আবার চেষ্টা করো।",
+      "editor_load_failed": "এডিটর লোড করা যায়নি। গেটওয়ের সংযোগ পরীক্ষা করে আবার চেষ্টা করো।"
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "হাইলাইটিং পুনরায় চালু হচ্ছে। সম্পাদনা করা যাবে।",
       "highlighting_starting_editing_available": "সিনট্যাক্স হাইলাইটিং শুরু হচ্ছে। সম্পাদনা করা যাবে।",

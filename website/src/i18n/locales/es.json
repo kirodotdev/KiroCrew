@@ -9033,6 +9033,10 @@
       "collapse_pasted_lines_many": "Contraer {{count}} líneas pegadas",
       "collapse_pasted_lines_other": "Contraer {{count}} líneas pegadas"
     },
+    "pierre": {
+      "code_view_load_failed": "No se pudo cargar la vista de código. Comprueba la conexión con el gateway y vuelve a intentarlo.",
+      "editor_load_failed": "No se pudo cargar el editor. Comprueba la conexión con el gateway y vuelve a intentarlo."
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "El resaltado se está reiniciando. Puedes seguir editando.",
       "highlighting_starting_editing_available": "El resaltado de sintaxis se está iniciando. Puedes seguir editando.",

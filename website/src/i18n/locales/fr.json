@@ -9033,6 +9033,10 @@
       "collapse_pasted_lines_many": "Replier {{count}} lignes collées",
       "collapse_pasted_lines_other": "Replier {{count}} lignes collées"
     },
+    "pierre": {
+      "code_view_load_failed": "Impossible de charger l'affichage du code. Vérifie la connexion à la passerelle, puis réessaie.",
+      "editor_load_failed": "Impossible de charger l'éditeur. Vérifie la connexion à la passerelle, puis réessaie."
+    },
     "pierreEditorImpl": {
       "highlighting_restarting_editing_available": "La coloration redémarre. La modification reste possible.",
       "highlighting_starting_editing_available": "La coloration syntaxique démarre. La modification reste possible.",
