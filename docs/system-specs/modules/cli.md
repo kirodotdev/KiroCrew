@@ -3178,7 +3178,9 @@ pins the contract.
     `FileNotFoundError`. A unit write that `sudo install` refuses ends with
     the no-service fallback: keep `kirocrew gateway` running under tmux or
     screen, or ask an administrator for sudo access. `cli.sh`'s Next steps
-    mark the `service install` line `needs sudo on Linux` for the same reason.
+    mark the `service install` line `asks for sudo on Linux` for the same reason
+    (run without `sudo` in front: a root `HOME` would write the installer's venv
+    path into the unit again).
     When `KIROCREW_HOME` is set, those Next steps (and `install.sh`'s, and
     the ending that replaces them on a host that cannot run the KAS engine)
     first name that data home as an absolute path and print the
@@ -3425,9 +3427,10 @@ pins the contract.
     RestartPreventExitStatus`, so drop-ins count and a file edited without a
     daemon-reload still reads as missing) and, when that value does not name
     78, prints one line under that scope's headline naming the directive and
-    the remedy (`sudo kirocrew service install` for the system unit; for the
-    per-user unit, add it under `[Service]` in the reported `FragmentPath` and
-    `systemctl --user daemon-reload`, never sudo). An answer with no such
+    the remedy (`kirocrew service install` for the system unit, without `sudo`:
+    it asks for sudo itself; for the per-user unit, add it under `[Service]` in
+    the reported `FragmentPath` and `systemctl --user daemon-reload`, never
+    sudo). An answer with no such
     property line makes no claim. It is read-only: nothing is rewritten and no
     daemon-reload runs. Rewriting the unit in place is not done. A second read
     asks for the LOADED start-rate cap (`StartLimitBurst` plus
@@ -3709,7 +3712,13 @@ which is one dispatcher every Toolbox tool shares: `service_attach_path` names
 the version's own `bin/<name>` script the launcher execs, and
 `apparmor.service_attachment` widens it to `tools/kirocrew/*/bin/kirocrew`, every
 version folder of this tool only, when that folder passes the takeover check.
-The SELinux context keeps the resolver's own path. On macOS, gateway start also rewrites a plain launcher that still execs a
+`through_stable_link` reroutes only an engine-built tree, so the Linux unit names
+the installer's fixed `crew-venv` launcher through `crew-venv-current` itself
+(`linux_unit._unit_program`). It keeps the venv's own launcher under
+`KIROCREW_SERVICE_BIN`, when the stable name is not a symlink to a tree of the
+layout holding the launcher, and when the userns AppArmor profile will be
+attached but cannot also cover the update trees ([security](security.md), "The
+service attachment follows updates"). The SELinux context keeps the resolver's own path. On macOS, gateway start also rewrites a plain launcher that still execs a
 Toolbox version folder to the Toolbox launcher; a Dev Fleet cutover, a hand-edited
 launcher and a target outside a version folder are left alone. `kirocrew doctor`'s
 `service runs:` row names such a launcher as written rather than the dispatcher it

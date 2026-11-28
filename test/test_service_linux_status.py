@@ -1011,7 +1011,7 @@ class TestLinuxStatusNamesAStaleLoadedUnit:
         lines = out.splitlines()
         idx = next(i for i, line in enumerate(lines) if "lacks" in line)
         assert "`RestartPreventExitStatus=78`" in lines[idx], out
-        assert "`sudo kirocrew service install`" in lines[idx], out
+        assert "`kirocrew service install` without `sudo`" in lines[idx], out
         assert lines[idx - 1].startswith("system scope: active (running)"), out
         assert all("sudo" not in c for c in run.calls), run.calls
         assert not any("daemon-reload" in c for c in run.calls), run.calls
@@ -1242,7 +1242,7 @@ class TestLinuxStatusNamesALoadedStartLimitOtherThanTheUnits:
         idx = next(i for i, line in enumerate(lines) if "caps restarts" in line)
         assert "5 starts in 10s" in lines[idx], lines
         assert "3 in 300s" in lines[idx], lines
-        assert "`sudo kirocrew service install`" in lines[idx], lines
+        assert "`kirocrew service install` without `sudo`" in lines[idx], lines
         assert lines[idx - 1].startswith("system scope: active (running)"), lines
         assert all("sudo" not in c for c in run.calls), run.calls
 
@@ -1345,7 +1345,7 @@ class TestLinuxStatusWarnsOnALoadedRestartOtherThanAlways:
 
         idx = next(i for i, line in enumerate(lines) if f"`Restart={value}`" in line)
         assert "does not relaunch the gateway after every exit" in lines[idx], lines
-        assert "`sudo kirocrew service install`" in lines[idx], lines
+        assert "`kirocrew service install` without `sudo`" in lines[idx], lines
         assert f"/etc/systemd/system/{_UNIT}.d/" in lines[idx], lines
         assert "`Restart=always`" in lines[idx], lines
         assert lines[idx - 1].startswith("system scope: active (running)"), lines
@@ -1363,7 +1363,7 @@ class TestLinuxStatusWarnsOnALoadedRestartOtherThanAlways:
         assert len(warned) == 1, warned
         assert drop_in in warned[0]
         assert warned[0].index("`sudo systemctl daemon-reload`") < warned[0].index(
-            "`sudo kirocrew service install`"
+            "`kirocrew service install` without `sudo`"
         )
 
     @pytest.mark.parametrize("value", ["always", None], ids=["always", "no-property-line"])
