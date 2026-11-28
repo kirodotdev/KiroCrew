@@ -391,7 +391,12 @@ Three structural facts explain most of the rest:
   session's own arguments runs only those tests; the job turns green only if all
   of them pass. More than 5 failures, a crashed worker, a collection error, a
   session stopped by `-x` / `--maxfail`, or a failure a plugin counted beside the
-  tests (a `--cov-fail-under` miss) retries nothing. Report-writing options
+  tests (a `--cov-fail-under` miss) retries nothing. Nor does a session in which
+  a failed test is in a file the pull request changed: a pull request's own test
+  must pass without a retry. The job lists those files before the tests
+  (`git diff --name-only --diff-filter=d HEAD^1 HEAD` on the merge commit) and
+  names the list in `CI_SHARD_RETRY_CHANGED_FILES`; with no list, nothing is
+  retried. Report-writing options
   (`--junitxml`, `--report-log`, `--cov*`, `--json-report*`) are dropped from the
   retry so the first session's reports stay whole. Each retried test is one JSON
   line (`nodeid`, `first_failure`, `outcome`, `shard`, `head_sha`) in

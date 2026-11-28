@@ -2,8 +2,8 @@
 
 ``scripts/ci_shard_retry.py`` retries a shard's few failed tests once. These tests
 read ``.github/workflows/ci.yml`` and pin how the ``backend-test-windows`` job
-turns it on: the step's variables, which pytest invocations load the plugin, the
-summary step and the record's upload. The plugin's own rules are pinned by
+turns it on: the step's variables, the list of changed files, which pytest
+invocations load the plugin, the summary step and the record's upload. The plugin's own rules are pinned by
 ``test/test_ci_shard_retry.py``.
 """
 
@@ -20,6 +20,7 @@ _REPO_ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOW = _REPO_ROOT / ".github/workflows/ci.yml"
 _PLUGIN = "-p scripts.ci_shard_retry"
 _RECORD = "${{ runner.temp }}/ci-shard-retry.jsonl"
+_CHANGED = "${{ runner.temp }}/ci-shard-retry-changed.txt"
 
 
 def _retry_module():
@@ -60,6 +61,7 @@ def test_the_step_sets_the_variables_the_plugin_reads(run_tests) -> None:
     assert env[retry.ENV_RECORD] == _RECORD
     assert env[retry.ENV_SHARD] == "windows-${{ matrix.group }}"
     assert env[retry.ENV_HEAD_SHA] == "${{ github.event.pull_request.head.sha }}"
+    assert env[retry.ENV_CHANGED] == _CHANGED
     assert retry.enabled({retry.ENV_ON: env[retry.ENV_ON], retry.ENV_EVENT: "pull_request"})
     for event in ("push", "merge_group", "schedule", "workflow_dispatch"):
         assert not retry.enabled({retry.ENV_ON: env[retry.ENV_ON], retry.ENV_EVENT: event})
@@ -97,6 +99,24 @@ def test_the_leaf_changed_files_loop_does_not_load_the_plugin(run_tests) -> None
     shared = [line for line in run_tests["run"].splitlines() if "PROGRESS" in line and "=(" in line]
     assert shared
     assert not any("ci_shard_retry" in line for line in shared)
+
+
+def test_the_changed_files_are_listed_before_the_tests_on_a_pull_request(steps) -> None:
+    names = [s.get("name", "") for s in steps]
+    listed = names.index("List the files this pull request changed")
+    assert listed < next(i for i, n in enumerate(names) if n.startswith("Run tests (Windows shard"))
+    step = steps[listed]
+    assert step["if"] == "${{ github.event_name == 'pull_request' }}"
+    assert step["shell"] == "bash"
+    assert step["env"] == {"CHANGED_FILE": _CHANGED}
+    command = step["run"]
+    # The pull request's own change: the merge commit against its first parent.
+    # Deleted paths are left out; a renamed file is listed under its new name.
+    assert 'diff --name-only --diff-filter=d HEAD^1 HEAD > "$CHANGED_FILE"' in command
+    # A path outside ASCII is written as it is, not quoted and escaped.
+    assert "-c core.quotepath=off" in command
+    # A list that could not be written leaves no file, and no file means no retry.
+    assert 'rm -f "$CHANGED_FILE"' in command
 
 
 def test_the_summary_runs_on_a_red_shard_too(steps) -> None:

@@ -2359,6 +2359,22 @@ jobs:
             --file-shard-pins scripts/ci_file_shard_pins_windows.txt \
             --compile-product
 
+      - name: List the files this pull request changed
+        # For the shard retry: a pull request's own test must pass without a
+        # retry, so the plugin retries nothing when a failed test is in one of
+        # these files. HEAD is the pull request's merge commit and HEAD^1 its
+        # base, which the checkout keeps. If the list cannot be written there
+        # is no file, and the plugin then retries nothing.
+        if: ${{ github.event_name == 'pull_request' }}
+        shell: bash
+        env:
+          CHANGED_FILE: ${{ runner.temp }}/ci-shard-retry-changed.txt
+        run: |
+          if ! git -c core.quotepath=off diff --name-only --diff-filter=d HEAD^1 HEAD > "$CHANGED_FILE"; then
+            rm -f "$CHANGED_FILE"
+            echo "::warning::could not list the changed files; the shard retry is off for this shard."
+          fi
+
       - name: Run tests (Windows shard ${{ matrix.group }}/${{ env.SHARD_COUNT }})
         # bash (Git Bash on windows-latest), not pwsh: the invocation shares
         # the POSIX job's line-continuation and env-interpolation syntax.
@@ -2414,6 +2430,9 @@ jobs:
           CI_SHARD_RETRY_RECORD: ${{ runner.temp }}/ci-shard-retry.jsonl
           CI_SHARD_RETRY_SHARD: windows-${{ matrix.group }}
           CI_SHARD_RETRY_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          # Written by "List the files this pull request changed". A failed test
+          # in one of those files is never retried, and with no list nothing is.
+          CI_SHARD_RETRY_CHANGED_FILES: ${{ runner.temp }}/ci-shard-retry-changed.txt
         run: |
           # Same as backend-test (#7296): the `python` matcher annotates any
           # traceback in the log, including one printed inside a warning, and
