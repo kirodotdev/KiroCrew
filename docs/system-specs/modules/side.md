@@ -1113,6 +1113,15 @@ link navigates away).
 `website/src/test/SideChat.fileOpen.test.tsx` pins both the wired and the
 unwired behaviour.
 
+Selected text in a side reply offers the main chat's Quote: `SideChat` binds the
+shared `chat-core/composer/selectionActions` seam to its own composer and hands
+its `onQuote` to the transcript, so the quote lands in the Side Chat draft as the
+same blockquote with the same flight, unsent. It offers no Ask, which would seed
+the panel the reader is already in, and its renderer passes the bubble a
+`quoteHint` that names the Side Chat composer, since the main-chat hint says the
+reply goes to the main chat. `website/src/test/SideChat.quoteSelection.test.tsx`
+pins the action, its hint, the missing Ask and the unsent quote.
+
 An answer's `link_blocks` and `redactions` ride in the row's `meta`, where the
 shared bubble reads a main chat row's, and `SideChat` draws `assistant` and
 `streaming` rows through one host renderer, `renderAssistantBubble` with

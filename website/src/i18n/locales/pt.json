@@ -9521,7 +9521,8 @@
       "saving": "Salvando…",
       "tap_to_comment": "Toque para escrever um comentário…",
       "quote": "Citar",
-      "quote_hint": "Cita a seleção no compositor desta conversa: sua resposta vai para o chat principal"
+      "quote_hint": "Cita a seleção no compositor desta conversa: sua resposta vai para o chat principal",
+      "quote_hint_side": "Cita a seleção no compositor do Chat lateral: sua pergunta não vai para o chat principal"
     },
     "lessonSaved": {
       "saved": "Lição salva: {{rule}}",

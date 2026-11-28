@@ -9288,7 +9288,8 @@
       "saving": "Wird gespeichert…",
       "tap_to_comment": "Tippen, um einen Kommentar zu schreiben…",
       "quote": "Zitieren",
-      "quote_hint": "Zitiert die Auswahl in den Verfasser dieses Gesprächs — deine Antwort geht in den Hauptchat"
+      "quote_hint": "Zitiert die Auswahl in den Verfasser dieses Gesprächs — deine Antwort geht in den Hauptchat",
+      "quote_hint_side": "Zitiert die Auswahl in den Verfasser des Seitenchats — deine Frage geht nicht in den Hauptchat"
     },
     "lessonSaved": {
       "saved": "Lektion gespeichert: {{rule}}",

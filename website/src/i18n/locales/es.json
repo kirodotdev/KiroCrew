@@ -9521,7 +9521,8 @@
       "saving": "Guardando…",
       "tap_to_comment": "Toca para escribir un comentario…",
       "quote": "Citar",
-      "quote_hint": "Cita la selección en el redactor de esta conversación: tu respuesta va al chat principal"
+      "quote_hint": "Cita la selección en el redactor de esta conversación: tu respuesta va al chat principal",
+      "quote_hint_side": "Cita la selección en el redactor del Chat lateral: tu pregunta no va al chat principal"
     },
     "lessonSaved": {
       "saved": "Lección guardada: {{rule}}",

@@ -9521,7 +9521,8 @@
       "saving": "Enregistrement…",
       "tap_to_comment": "Touchez pour écrire un commentaire…",
       "quote": "Citer",
-      "quote_hint": "Cite la sélection dans le composeur de cette discussion — ta réponse part dans la discussion principale"
+      "quote_hint": "Cite la sélection dans le composeur de cette discussion — ta réponse part dans la discussion principale",
+      "quote_hint_side": "Cite la sélection dans le composeur du Chat annexe — ta question ne part pas dans la discussion principale"
     },
     "lessonSaved": {
       "saved": "Leçon enregistrée : {{rule}}",
