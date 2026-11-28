@@ -900,14 +900,21 @@ def main() -> None:
             refuse_headless_flags_without_headless as _headless_stray,
         )
 
+        reopen = args.continue_chat or args.resume is not None
         if getattr(args, "headless", False):
-            if args.list_chats or args.continue_chat:
-                print("Error: --list and --continue are not --headless flags", file=sys.stderr)
+            if args.list_chats or reopen or args.or_new:
+                print(
+                    "Error: --list, --continue, --resume and --or-new are not --headless flags",
+                    file=sys.stderr,
+                )
                 sys.exit(_headless_usage)
             sys.exit(_headless_main(args))
         stray = _headless_stray(args)
         if stray:
             print(f"Error: {stray} needs --headless", file=sys.stderr)
+            sys.exit(_headless_usage)
+        if args.or_new and not reopen:
+            print("Error: --or-new needs --continue or --resume", file=sys.stderr)
             sys.exit(_headless_usage)
         if args.list_chats:
             cli_chat_runs.print_runs()
@@ -917,10 +924,10 @@ def main() -> None:
         except StdinMessageError as exc:
             print(f"Error: {exc}", file=sys.stderr)
             sys.exit(1)
-        run = cli_chat_runs.ChatRun(agent=args.agent or "")
+        run = cli_chat_runs.ChatRun(agent=args.agent or "", or_new=args.or_new)
         try:
-            if args.continue_chat:
-                run.resume = cli_chat_runs.choose_resume(args.agent)
+            if reopen:
+                cli_chat_runs.pick_resume(run, args.resume)
             _run_chat(message, args.model, agent=args.agent, run=run)
         except cli_chat_runs.CannotContinue as exc:
             print(f"\nError: {exc}", file=sys.stderr)

@@ -200,6 +200,8 @@ is at `http://localhost:5476`.
 kirocrew chat                            # interactive REPL
 kirocrew chat -m "what's the weather like?"   # single message
 kirocrew chat --continue                 # reopen your last chat in this folder
+kirocrew chat --resume <id>              # reopen one of the chats --list shows
+kirocrew chat --continue --or-new -m "next step"   # continue, or start a chat if there is none
 kirocrew chat --list                     # your recent terminal chats
 ```
 
