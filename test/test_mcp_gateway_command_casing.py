@@ -202,3 +202,28 @@ def test_basename_matching_never_selects_an_ambiguous_alias(
         )
         resolved = rewriter._resolve_target_command("demo-mcp", {}, None)
     assert resolved == str(tmp_path / expected)
+
+
+def test_the_managed_launcher_found_on_path_keeps_its_on_disk_spelling(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The PATH step of the launcher resolver names the file as it is on disk.
+
+    ``shutil.which`` appends the PATHEXT spelling (``kirocrew.EXE``); the managed
+    ``kirocrew-core`` entry built from it must equal the command the rewriter's
+    absolute-path check emits for that same file (``kirocrew.exe``).
+    """
+    from kiro_crew import agent
+
+    actual = tmp_path / "kirocrew.exe"
+    actual.write_bytes(b"MZ compiled launcher, never executed")
+    actual.chmod(0o755)
+    monkeypatch.setattr(agent, "_KIROCREW_BIN", None)
+    monkeypatch.setattr(agent, "_kirocrew_bin_subpath", lambda root: tmp_path / "none" / "kc")
+    monkeypatch.setattr(agent.shutil, "which", lambda command: str(tmp_path / "kirocrew.EXE"))
+    monkeypatch.setattr(agent.platform_compat, "IS_WINDOWS", True)
+
+    resolved = agent._resolve_kirocrew_bin()
+
+    assert resolved == str(actual)
+    assert rewriter._resolve_target_command(resolved, {}, None) == resolved
