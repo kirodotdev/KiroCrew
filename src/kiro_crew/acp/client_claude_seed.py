@@ -34,6 +34,7 @@ from kiro_crew.acp.claude_settings_sources import (
     other_sources_define_available_models,
     user_models_a_family_entry_covers,
 )
+from kiro_crew.acp.client_claude_session import _CLAUDE_SCHEDULER_ASK_RULES
 from kiro_crew.acp.runtime_models import DEFAULT_MODEL
 from kiro_crew.acp.session_mcp import session_mcp_deny_rules
 from kiro_crew.acp.spec_tools_allowlists import claude_ask_rules, session_allowlist_spec
@@ -55,20 +56,12 @@ _CLAUDE_WITHHELD_LINK = (
     "Replace it with a regular file, or work in another folder, then start a new session.",
 )
 
-#: The ``permissions.ask`` rules every seed carries for Claude Code's own scheduler
-#: tools. In ``default`` and ``auto`` mode these calls run without asking the host,
-#: so Crew's approval path would never see them. ``CronCreate`` and
-#: ``ScheduleWakeup`` start work later that Crew's cron service has no record of (a
-#: ``durable`` cron can be written to ``<work dir>/.claude/scheduled_tasks.json`` and
-#: later fire in another Claude Code session in that project); ``CronDelete``
-#: removes such work. ``CronList`` only reads Claude's own job list, so it is left out.
-_CLAUDE_SCHEDULER_ASK_RULES: tuple[str, ...] = ("CronCreate", "CronDelete", "ScheduleWakeup")
-
 #: What a session runs without when Crew's seed does not apply to it, named by every
 #: log line that says so.
 _CLAUDE_NO_SEED_LOSSES = (
     "Crew's availableModels allowlist, the permissions.deny rules from the agent spec, "
-    "or the ask rules for Claude's own cron and wake-up tools"
+    "or, on a claude-agent-acp too old to take Crew's session options, the ask rules "
+    "for Claude's own cron and wake-up tools"
 )
 
 
@@ -94,7 +87,8 @@ def _claude_settings_usable(path: Path) -> bool:
     The residual is stated in the caller's warning rather than papered over: a
     session on a refused path runs without Crew's seed, so it gets no
     ``availableModels`` allowlist, no ``permissions.deny`` rules from
-    ``disabledTools`` and no ask rules for Claude's own cron and wake-up tools.
+    ``disabledTools`` and, on an adapter too old to take the session options, no
+    ask rules for Claude's own cron and wake-up tools.
     Replacing the link instead would close that at the cost of deleting a user's
     own configuration, which is not this seam's call to make.
     """
@@ -503,8 +497,9 @@ def _write_claude_local_settings(self: ClaudeAcpClient) -> None:
     out and carry its settings inline instead
     (:meth:`_exclude_foreign_local_settings`), that session runs without the
     ``availableModels`` allowlist, without the ``permissions.deny`` rules
-    derived from ``disabledTools`` and without the ask rules for Claude's own
-    cron and wake-up tools, and an inherited ``bypassPermissions``
+    derived from ``disabledTools`` and, on an adapter too old to take the
+    session options, without the ask rules for Claude's own cron and wake-up
+    tools, and an inherited ``bypassPermissions``
     there is not stripped. Those tool calls still reach the host gate unless
     the user's own file pre-approves them, which is the same disclosed
     boundary the inherited-``~/.claude`` gap already documents. Preserving

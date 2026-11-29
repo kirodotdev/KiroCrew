@@ -242,12 +242,18 @@ def test_a_declined_project_settings_file_still_gets_the_ask_rules(tmp_path, age
     client = _client(tmp_path)
     assert json.loads(local.read_text(encoding="utf-8")) == foreign
     assert not client._claude_local_settings_excluded
-    assert _envelope_asks(client) == [*CLAUDE_SHELL_ASK_RULES, *CLAUDE_WRITE_ASK_RULES]
+    assert _envelope_asks(client) == [
+        *CLAUDE_SHELL_ASK_RULES,
+        *CLAUDE_WRITE_ASK_RULES,
+        *_SCHEDULER_ASK_RULES,
+    ]
 
 
-def test_the_envelope_asks_nothing_without_an_allowlist(tmp_path, agents_dir) -> None:
+def test_the_envelope_asks_only_the_scheduler_rules_without_an_allowlist(
+    tmp_path, agents_dir
+) -> None:
     _write_spec(agents_dir, None)
-    assert _envelope_asks(_client(tmp_path)) == []
+    assert _envelope_asks(_client(tmp_path)) == _SCHEDULER_ASK_RULES
 
 
 def test_a_left_out_project_file_keeps_every_ask_rule_once(tmp_path, agents_dir) -> None:

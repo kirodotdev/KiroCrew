@@ -191,7 +191,7 @@ Claude Code's own scheduler tools would skip that path, so Crew makes them ask.
 without asking, and Crew's cron service has no record of the work they schedule. So
 the settings payload Crew renders, both the seed it writes and the inline settings
 the exclusion path sends, carries a `permissions.ask` rule for each
-(`_CLAUDE_SCHEDULER_ASK_RULES` in `acp/client_claude_seed.py`), merged with any ask
+(`_CLAUDE_SCHEDULER_ASK_RULES` in `acp/client_claude_session.py`), merged with any ask
 rules already there; the call then arrives as `session/request_permission`. A
 rejected `CronCreate` or `ScheduleWakeup` schedules nothing in `default` and in `auto`
 mode, and a rejected `CronDelete` deletes nothing in `default` mode, the only mode it
@@ -200,8 +200,21 @@ was measured in (claude-agent-acp 0.100.0 with Claude Code 2.1.316 and 2.1.318).
 (not measured here): Claude Code documents that file for a task kept across sessions
 with feature-flag fetching off, and a task saved there can later fire in another
 Claude Code session in that project. `CronList` only reads Claude's own job list and
-carries no rule. A session with no seed and no exclusion gets none of these rules,
-the same gap its deny rules have.
+carries no rule. The inline `settings` of every `session/new` and `session/load`
+envelope carry the same three rules (`_claude_session_meta` in
+`acp/client_claude_session.py`), so on an adapter at
+`CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION` or newer, which forwards those options
+(below), every session that mounts these tools asks, whatever became of its settings
+file. The envelope adds none to a zero-tool or Side Chat session, which mounts no
+scheduler tool. On an older adapter, which may ignore those options, a session with no
+seed and no exclusion still gets none of these rules, the same gap its deny rules have.
+A `/loop` re-arm (`ScheduleWakeup`) on a turn nobody answers times out as a reject and
+stops the loop, and under a user-tier `dontAsk` Claude Code refuses these calls outright.
+Crew keeps no record of these jobs: listing and cancelling one stays with Claude's
+`CronList` and `CronDelete`. `Agent` carries no rule, because each permission
+request its sub-agent sends takes the gate (see "Native subagents" below). `Workflow`
+carries none for the same reason (not run live here), and `SendMessage` and
+`TaskStop` only message or stop work that is already running.
 
 **What escapes is a call that was already pre-approved, because it never asks.** The
 SDK evaluates permissions in a fixed order and `allow` rules sit at step 5, ahead of

@@ -8,7 +8,8 @@ carries those rules: the seed on disk for an ordinary chat, for one whose spec a
 gives deny rules and that runs an adopted substitute model, and for a chat that asked
 for ``auto``, the inline settings of the exclusion path (merged with the project's own
 ask rules), a Side Chat session's inline settings, and the re-seed of a seed an older
-build left behind. A session that runs without the seed says it loses these rules.
+build left behind. A session that runs without the seed still carries them in its
+session envelope.
 """
 
 from __future__ import annotations
@@ -166,12 +167,13 @@ class TestSchedulerAskRules:
         assert path.read_text(encoding="utf-8") == older
 
     @pytest.mark.parametrize("cause", ["declined", "link"])
-    def test_a_session_without_the_seed_says_it_loses_the_rules(
+    def test_a_session_without_the_seed_still_asks_through_its_envelope(
         self, tmp_path, monkeypatch, caplog, cause
     ):
         """A project file the session cannot leave out, or a ``.claude`` Crew may not
-        write through, keeps the seed off; the log line names these ask rules among
-        what the session runs without."""
+        write through, keeps the seed off; the session envelope still carries these
+        ask rules, and the log line names them as lost only on an adapter too old to
+        take the session options."""
         _cold_cache(monkeypatch)
         if cause == "declined":
             _project_owned(tmp_path, {"permissions": {}})
@@ -185,8 +187,12 @@ class TestSchedulerAskRules:
 
         assert client._claude_settings_authored is False
         assert client._claude_local_settings_excluded is False
+        options = client._claude_session_meta()["claudeCode"]["options"]
+        assert options["settings"]["permissions"]["ask"] == _SCHEDULER_TOOLS
         lines = [r.getMessage() for r in caplog.records if r.name == client_claude_seed.logger.name]
         assert any(
-            "runs without" in line and "ask rules for Claude's own cron and wake-up tools" in line
+            "runs without" in line
+            and "too old to take Crew's session options, the ask rules for Claude's own cron"
+            in line
             for line in lines
         )
