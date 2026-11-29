@@ -90,6 +90,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_check import _invalidate_update_check  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _judge_install  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _last_update_check  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import _manual_check_task  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _read_feed_manifest  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _release_update_check_task  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import _restart_tree_holds_settled  # noqa: F401
@@ -102,6 +103,12 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.dashboard.handlers.updates_check import note_installed_beside  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import status_update_fields  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_check import unnoted_offer  # noqa: F401
+    from kiro_crew.dashboard.handlers.updates_check import (  # noqa: F401
+        _click_verdict,
+        _manual_check_task_generation,
+        _update_check_response,
+        api_update_check_now,
+    )
     from kiro_crew.dashboard.handlers.updates_step_up import _APPROVE_LANE  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_step_up import _OFFERED_MAX_CHARS  # noqa: F401
     from kiro_crew.dashboard.handlers.updates_step_up import _ONE_CLICK_LANE  # noqa: F401
@@ -250,6 +257,7 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.platform.update_capability import derive_capability  # noqa: F401
     from kiro_crew.platform.update_fetch import fetch_and_pin_upstream  # noqa: F401
     from kiro_crew.platform.update_governance import git_command_env  # noqa: F401
+    from kiro_crew.platform.update_governance import manual_check_operator_transport  # noqa: F401
     from kiro_crew.platform.update_governance import min_version  # noqa: F401
     from kiro_crew.platform.update_governance import repo_exec_config_reason  # noqa: F401
     from kiro_crew.platform.update_governance import update_required  # noqa: F401

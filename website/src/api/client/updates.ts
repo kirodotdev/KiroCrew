@@ -61,7 +61,9 @@ export function createUpdatesEndpoints({ post, del, j, jfetch: fetch }: ClientTr
 
   const lifecycle = {
     // Update
-    checkUpdate: () => fetch('/api/update/check').then(j) as Promise<UpdateCheckResult>,
+    /** `manual` (a click in About) POSTs, so the owner's git config may sign the fetch in. */
+    checkUpdate: (opts?: { manual?: boolean }) =>
+      (opts?.manual ? post('/api/update/check') : fetch('/api/update/check')).then(j) as Promise<UpdateCheckResult>,
     changelog: () => fetch('/api/changelog').then(j),
     releases: () => fetch('/api/releases').then(j),
     /**
