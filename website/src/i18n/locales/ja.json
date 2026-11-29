@@ -6497,7 +6497,8 @@
       "kiro_account_in_settings": "設定の Kiro アカウント",
       "credit_usage_not_ready": "残高はまだ準備できていません。",
       "crew_runs_on_account": "この Crew は、使っている全員に共通で、この Kiro アカウントで動いています。",
-      "owner_check_failed": "これがあなたの Crew か確認できなかったため、この Kiro アカウントはあなた自身のものではない可能性があります。"
+      "owner_check_failed": "これがあなたの Crew か確認できなかったため、この Kiro アカウントはあなた自身のものではない可能性があります。",
+      "teammate_name_failed": "この Crew でのあなたの名前を読み込めなかったため、アカウントアイコンにイニシャルが表示されません。"
     },
     "artifactChatPanel": {
       "agent_chat": "エージェントチャット",

@@ -2004,7 +2004,8 @@
       "kiro_account_in_settings": "Kiro account in Settings",
       "credit_usage_not_ready": "Your balance isn’t ready yet.",
       "crew_runs_on_account": "This Crew runs on this Kiro account for everyone who uses it.",
-      "owner_check_failed": "Couldn't confirm this is your Crew, so this Kiro account may not be your own."
+      "owner_check_failed": "Couldn't confirm this is your Crew, so this Kiro account may not be your own.",
+      "teammate_name_failed": "Couldn't load your name on this Crew, so your account icon shows no initials."
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",

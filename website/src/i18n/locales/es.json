@@ -6367,7 +6367,8 @@
       "kiro_account_in_settings": "Cuenta de Kiro en Configuración",
       "credit_usage_not_ready": "Tu saldo aún no está listo.",
       "crew_runs_on_account": "Esta Crew funciona con esta cuenta de Kiro para todas las personas que la usan.",
-      "owner_check_failed": "No se pudo confirmar que esta es tu Crew, así que puede que esta cuenta de Kiro no sea la tuya."
+      "owner_check_failed": "No se pudo confirmar que esta es tu Crew, así que puede que esta cuenta de Kiro no sea la tuya.",
+      "teammate_name_failed": "No se pudo cargar tu nombre en esta Crew, así que tu icono de cuenta no muestra iniciales."
     },
     "agentDropdownList": {
       "active_in_this_session": "Activo en esta sesión",
