@@ -1,4 +1,4 @@
-"""What the gateway's graceful shutdown records for ``kirocrew resume``, and that no boot replays it."""
+"""What the gateway's graceful shutdown records for ``kirocrew resume``, and that a boot on the same version replays none of it."""
 
 from __future__ import annotations
 

@@ -328,7 +328,9 @@ names its step.
 **A planned restart resumes the chats it cuts** (`dashboard/restart_resume.py`).
 Each planned in-app restart (`_restart_gateway` and the Slack `/kirocrew restart`) calls
 `record_running_slots` right before `close_all()`: it writes the names of the
-slots carrying a turn-in-flight marker to `<data home>/resume-after-restart.json`
+slots carrying a turn-in-flight marker, plus the ones a resume-all run still holds
+behind its bound (`chat_resume_all.waiting_names`: interrupted, not started yet,
+so a second restart during a resume does not drop them), to `<data home>/resume-after-restart.json`
 (off-loop, 5 s bound, a failure logged). It leaves out the session of one
 `POST /v1/responses` request (a `resp-` name that also carries the route's
 card-exempt mark): its caller is gone after the restart, so the turn is not
@@ -343,13 +345,33 @@ restart that never ran and resumes nothing. Otherwise the boot resumes only thos
 and one `resume_all_done` frame. A crash writes no file, so its chats keep the
 interruption row and the manual Resume. Errors are logged, never raised.
 
-**A stop records the chats it cuts and never resumes them on its own.** The
+**A stop records the chats it cuts, and a boot resumes them only after an update.** The
 gateway's graceful shutdown (`_shutdown`: `kirocrew stop`, a service stop or
 restart, Ctrl-C, a desktop quit) calls `record_running_slots(stop=True)` as its
 first awaited step, before the memory stop can fail a turn in flight. It writes
-the same names to `<data home>/resume-after-stop.json`, or removes that file when
-no chat runs, so the file always describes the last stop. No boot reads it; the
-in-app restarts end in an exec or a hard exit, so `_shutdown` never runs for them.
+the same names, with the stopping gateway's build, to
+`<data home>/resume-after-stop.json` (`{"names": [...], "build": ...}`), or
+removes that file when no chat runs, so the file always describes the last stop.
+The build (`running_build`) is `__version__`, plus `+<commit>` on a source
+checkout, where a pull keeps the version; it is read once per process, first by
+the boot's resume step, so a pull while the gateway runs does not change it.
+The in-app restarts end in an exec or a hard exit, so `_shutdown` never runs for them.
+
+An update reaches its new code through such a stop: the desktop app stops the
+gateway before it installs, a service restart follows `kirocrew update`, and the
+boot-time apply re-execs onto the new install. So the first dashboard boot after
+a stop decides once, in the same `resume_after_restart` step as the planned
+restart's record (`take_stop_cut_by_update`): it resumes the stop's chats when it
+runs another build than the record names. A record written as a bare list
+predates the build field, so it reads as another build. The 30-minute bound of
+the planned restart's record applies, counted from the stop (the rewrite keeps
+the file's mtime). Before acting, the boot rewrites the record with `boot_seen`,
+whatever it decides; a seen record is never acted on again, so a crash mid-resume
+or a later update never re-runs those chats, and a mark that cannot be written
+resumes none of the stop's chats. Both records go to one
+`start_resume_all(only=...)` run, with its bound, order and refusals. A stop and
+start on the same build resumes nothing, so a stop that ends runaway turns keeps
+them ended unless an update ran in between.
 `kirocrew resume` (`cli_resume.py`) acts on it through the running gateway,
 signed in as the owner the way `kirocrew chat --headless` is
 (`cli_chat_headless.GatewayClient`):
