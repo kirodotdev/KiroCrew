@@ -255,6 +255,7 @@ _PYTHON_BASE_RE = _processes._PYTHON_BASE_RE
 _norm_path = _processes._norm_path
 _under = _processes._under
 _program_path = _processes._program_path
+_rule_hit = _processes._rule_hit
 SHELL_PROGRAMS = _processes.SHELL_PROGRAMS
 _basename = _processes._basename
 _SHELL_OPTS_WITH_OPERAND = _processes._SHELL_OPTS_WITH_OPERAND
@@ -711,7 +712,7 @@ def _host_lines(cfg: dict[str, Any]) -> tuple[list[str], str]:
             if cmd:
                 hit = None
                 for rx in banned_res:
-                    hit = rx.search(cmd)
+                    hit = _rule_hit(rx, cmd, argv)
                     if hit is not None:
                         break
                 if hit is None:
@@ -788,7 +789,7 @@ def _host_lines(cfg: dict[str, Any]) -> tuple[list[str], str]:
                 # stop a worker that was not the offender -- so the cwd decides
                 # which counter it lands in, and only fleet-owned or unreadable
                 # matches are printed at all.
-                cwd_class = _owner_class(entry, fleet, cmd)
+                cwd_class = _owner_class(entry, fleet, argv)
                 if cwd_class == "foreign":
                     foreign += 1
                     continue

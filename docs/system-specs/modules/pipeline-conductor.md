@@ -259,8 +259,15 @@ The banned-process scan's contract:
 
 - **Built-in rules.** The pytest rule reports a run whose explicit worker count
   (`-n` / `--numprocesses`) is 2 or more; `0`, `1`, `auto` and `logical` are not
-  reported. The vitest rule reports a bare `vitest run`. An operator's
-  `banned_process_res` replaces the built-in regex list.
+  reported. The vitest rule reports a bare `vitest run`. A pytest-rule match
+  inside the program path (`argv[0]`) counts only when that program's basename
+  is the runner, so a folder or file named like it selects nothing. An
+  operator's `banned_process_res` replaces the built-in regex list; its rules
+  are matched against the joined command line, except that a verbatim copy of
+  a built-in pattern is recognised by its text and narrowed like the built-in.
+- **Ownership.** `cwd=` is read from `/proc/<pid>/cwd`. When that link cannot be
+  read, the program path is used instead, taken whole from `argv[0]`, so a path
+  holding a space is not cut short.
 - **`rule=` vocabulary.** The field prints the matching regex verbatim, or an
   `argv:<shape>` label when the argv-side detector fired instead of a joined-line
   regex. The one built-in argv shape is `argv:pytest-runner-uncapped`, which

@@ -338,8 +338,8 @@ class TestFleetProbeCwdScope(FleetProbeHarness):
         monkeypatch.setenv("KIROCREW_PROBE_PROC_ROOT", str(proc))
         # A root that cannot be spelled the way any cwd is spelled: the comparison
         # cannot establish ownership, so the answer must be the non-stopping one.
-        assert mod._owner_class(proc / "8001", ["\0/broken"], "") != "fleet"
-        assert mod._program_class("", [str(tmp_path / "fleet")]) == "unknown"
+        assert mod._owner_class(proc / "8001", ["\0/broken"], []) != "fleet"
+        assert mod._program_class([], [str(tmp_path / "fleet")]) == "unknown"
         out = self._run(mod, cfg, capsys)
         assert "cwd=fleet" not in out
 

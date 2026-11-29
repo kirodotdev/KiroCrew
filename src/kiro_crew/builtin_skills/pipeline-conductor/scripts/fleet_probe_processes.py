@@ -479,8 +479,13 @@ def _under(child: str, root: str) -> bool:
     return child == root or child.startswith(root.rstrip(os.sep) + os.sep)
 
 
-def _program_path(cmd: str) -> str:
-    """The program path out of a joined cmdline, or ``""``.
+def _program_path(argv: list[str]) -> str:
+    """The program path out of a ``/proc`` argv, or ``""``.
+
+    Taken WHOLE from ``argv[0]``, never cut out of the joined cmdline: a folder name
+    can hold a space (``/work/My Projects/.venv/bin/python``), and splitting the
+    joined text at its first space reads a different, shorter path -- one that can sit
+    under a fleet root (``wt-a old`` cut to ``wt-a``) or under no venv at all.
 
     ``/proc/<pid>/cmdline`` is world-readable where the ``cwd`` and ``exe``
     symlinks are not -- both of those need the same access a debugger would, so
@@ -492,7 +497,30 @@ def _program_path(cmd: str) -> str:
     is structural, so it can be compared for a decision and dropped. The next
     reader will otherwise assume argv was excluded from being read at all.
     """
-    return cmd.split(" ", 1)[0] if cmd else ""
+    return argv[0] if argv else ""
+
+
+def _rule_hit(rx: re.Pattern[str], cmd: str, argv: list[str]) -> re.Match[str] | None:
+    """The first match of *rx* in the joined *cmd* that is not inside the program path.
+
+    The built-in pytest rule anchors its runner on a shell-token boundary, and a space
+    inside ``argv[0]`` is one in the joined text: ``/work/a pytest/bin/python w.py -n 4``
+    reads a folder as the runner. A match overlapping ``argv[0]`` counts only when the
+    program itself is the runner -- its whole basename, so ``/work/a pytest`` is not;
+    any other is a fragment of the program's own path and is skipped. Every other rule
+    keeps the plain joined-text search it was written against. The rule is identified
+    by its pattern TEXT, like the scan's other built-in narrowing, so a verbatim copy
+    of the built-in pattern in ``banned_process_res`` is narrowed with it.
+    """
+    if rx.pattern != DEFAULT_BANNED_RES[0] or not argv:
+        return rx.search(cmd)
+    joined = " ".join(argv)
+    program_end = len(argv[0]) - (len(joined) - len(joined.lstrip()))
+    program_is_runner = _is_runner_base(_token_base(argv[0]))
+    for hit in rx.finditer(cmd):
+        if hit.start() >= program_end or (hit.end() == program_end and program_is_runner):
+            return hit
+    return None
 
 
 #: Shells that take the program to run as a command STRING in an argument. A
@@ -1262,7 +1290,7 @@ def _venv_root(program: str) -> str | None:
     return parent if os.path.isfile(os.path.join(parent, "pyvenv.cfg")) else None
 
 
-def _program_class(cmd: str, fleet: list[str]) -> str:
+def _program_class(argv: list[str], fleet: list[str]) -> str:
     """The ownership class implied by the program path alone, for use when the
     cwd could not be read. See ``_owner_class`` for why the two directions of
     this comparison do not carry the same weight.
@@ -1275,7 +1303,7 @@ def _program_class(cmd: str, fleet: list[str]) -> str:
     """
     if not fleet:
         return "unknown"
-    program = _program_path(cmd)
+    program = _program_path(argv)
     if not program:
         return "unknown"
     try:
@@ -1298,7 +1326,7 @@ def _program_class(cmd: str, fleet: list[str]) -> str:
     return "foreign"
 
 
-def _owner_class(proc_entry: Path, fleet: list[str], cmd: str = "") -> str:
+def _owner_class(proc_entry: Path, fleet: list[str], argv: list[str] | None = None) -> str:
     """``fleet``, ``foreign`` or ``unknown`` for the process at *proc_entry*.
 
     ``/proc/<pid>/cwd`` is a symlink to the working directory, so the link TARGET
@@ -1348,7 +1376,7 @@ def _owner_class(proc_entry: Path, fleet: list[str], cmd: str = "") -> str:
         # to buy quieter output on a path that is already correct. The PROGRAM
         # path is a different trade: cmdline is world-readable, so it costs no
         # new primitive and no portability risk, and it is asked below.
-        return _program_class(cmd, fleet)
+        return _program_class(argv or [], fleet)
     if not fleet:
         return "unknown"
     try:

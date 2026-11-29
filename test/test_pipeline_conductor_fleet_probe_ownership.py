@@ -32,9 +32,52 @@ def test_under_uses_a_separator_boundary(mod):
     assert mod._under(os.path.normpath("/oss/wt-a-old"), root) is False
 
 
-def test_program_path_takes_the_first_token(mod):
-    assert mod._program_path("/usr/bin/python3 -m pytest") == "/usr/bin/python3"
-    assert mod._program_path("") == ""
+def test_program_path_takes_the_first_argument_whole(mod):
+    assert mod._program_path(["/usr/bin/python3", "-m", "pytest"]) == "/usr/bin/python3"
+    assert mod._program_path(["/work/My Projects/.venv/bin/python", "-m"]) == (
+        "/work/My Projects/.venv/bin/python"
+    )
+    assert mod._program_path([]) == ""
+
+
+def _venv_python(root):
+    (root / ".venv" / "bin").mkdir(parents=True)
+    (root / ".venv" / "pyvenv.cfg").write_text("home = /usr\n", encoding="utf-8")
+    return str(root / ".venv" / "bin" / "python")
+
+
+def test_program_class_reads_a_program_path_holding_a_space(mod, tmp_path):
+    fleet = tmp_path / "My Projects" / "wt-a"
+    fleet_python = _venv_python(fleet)
+    other_python = _venv_python(tmp_path / "Their Work" / "repo")
+    sibling_python = _venv_python(tmp_path / "My Projects" / "wt-a old")
+    assert mod._program_class([fleet_python, "-m", "pytest"], [str(fleet)]) == "fleet"
+    assert mod._program_class([other_python, "-m", "pytest"], [str(fleet)]) == "foreign"
+    assert mod._program_class([sibling_python, "-m", "pytest"], [str(fleet)]) == "foreign"
+
+
+@pytest.mark.parametrize(
+    ("argv", "selected"),
+    [
+        (["/work/a pytest/bin/python", "worker.py", "-n", "4"], False),
+        (["/work/a pytest", "worker.py", "-n", "4"], False),
+        (["pytest", "-n", "4"], True),
+        (["/work/a b/bin/pytest", "-n", "4"], True),
+        (["/work/a pytest/bin/python", "-m", "pytest", "-n", "4"], True),
+    ],
+)
+def test_the_pytest_rule_skips_a_runner_name_inside_the_program_path(mod, argv, selected):
+    rx = mod.re.compile(mod.DEFAULT_BANNED_RES[0])
+    assert (mod._rule_hit(rx, " ".join(argv), argv) is not None) is selected
+
+
+def test_a_custom_rule_keeps_the_joined_text_search(mod):
+    argv = ["/work/a pytest/bin/python", "worker.py", "-n", "4"]
+    cmd = " ".join(argv)
+    assert mod._rule_hit(mod.re.compile(r"\bpytest\b"), cmd, argv) is not None
+    # A verbatim copy of the built-in pattern is identified by its text, as the scan's
+    # other built-in narrowing is, so it is narrowed the same way.
+    assert mod._rule_hit(mod.re.compile(mod.DEFAULT_BANNED_RES[0]), cmd, argv) is None
 
 
 @pytest.mark.parametrize(
@@ -119,10 +162,10 @@ def test_a_real_tool_is_not_treated_as_a_wrapper(mod, argv, exe_base):
 def test_program_class_never_guesses_fleet(mod, tmp_path):
     wt = tmp_path / "wt"
     (wt / "bin").mkdir(parents=True)
-    assert mod._program_class("/usr/bin/python3 -m pytest", []) == "unknown"
-    assert mod._program_class("", [str(wt)]) == "unknown"
-    assert mod._program_class(f"{wt}/bin/python -m pytest", [str(wt)]) == "fleet"
-    assert mod._program_class("/usr/bin/python3 -m pytest", [str(wt)]) == "unknown"
+    assert mod._program_class(["/usr/bin/python3", "-m", "pytest"], []) == "unknown"
+    assert mod._program_class([], [str(wt)]) == "unknown"
+    assert mod._program_class([f"{wt}/bin/python", "-m", "pytest"], [str(wt)]) == "fleet"
+    assert mod._program_class(["/usr/bin/python3", "-m", "pytest"], [str(wt)]) == "unknown"
 
 
 def test_program_class_attributes_a_venv_interpreter_elsewhere(mod, tmp_path):
@@ -131,7 +174,7 @@ def test_program_class_attributes_a_venv_interpreter_elsewhere(mod, tmp_path):
     (other / "pyvenv.cfg").write_text("home = /usr\n", encoding="utf-8")
     fleet = tmp_path / "wt"
     fleet.mkdir()
-    assert mod._program_class(f"{other}/bin/python -m pytest", [str(fleet)]) == "foreign"
+    assert mod._program_class([f"{other}/bin/python", "-m", "pytest"], [str(fleet)]) == "foreign"
 
 
 def test_owner_class_reads_the_working_directory(mod, tmp_path):
@@ -161,8 +204,8 @@ def test_owner_class_falls_back_to_the_program_when_the_cwd_is_unreadable(mod, t
     (fleet / "bin").mkdir(parents=True)
     entry = tmp_path / "203"
     entry.mkdir()
-    assert mod._owner_class(entry, [str(fleet)], f"{fleet}/bin/python -m pytest") == "fleet"
-    assert mod._owner_class(entry, [str(fleet)], "/usr/bin/python3 -m pytest") == "unknown"
+    assert mod._owner_class(entry, [str(fleet)], [f"{fleet}/bin/python", "-m"]) == "fleet"
+    assert mod._owner_class(entry, [str(fleet)], ["/usr/bin/python3", "-m"]) == "unknown"
 
 
 def test_a_root_that_cannot_be_resolved_reads_as_unknown_not_as_fleet(mod, tmp_path, monkeypatch):
@@ -184,7 +227,7 @@ def test_a_root_that_cannot_be_resolved_reads_as_unknown_not_as_fleet(mod, tmp_p
 
     monkeypatch.setattr(mod.os.path, "realpath", refuse)
     assert mod._owner_class(entry, [elsewhere]) == "unknown"
-    assert mod._program_class("/usr/bin/python3 -m pytest", [elsewhere]) == "unknown"
+    assert mod._program_class(["/usr/bin/python3", "-m", "pytest"], [elsewhere]) == "unknown"
 
 
 # Process age, bound to one incarnation of a pid
