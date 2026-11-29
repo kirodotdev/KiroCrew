@@ -112,9 +112,11 @@ def _doctor_unresolved_mcp_refs() -> None:
         if backend == ACP_BACKEND_PI:
             print(f"  mcp tool refs: {label} needs a live session to check: {refs}")
             render._print_wrapped(
-                "Kiro Crew mounts MCP servers directly from the agent spec only in "
+                "Kiro Crew mounts the agent spec's own MCP servers directly only in "
                 "crewmate DMs and crewmate worker sessions on Pi. Other Pi sessions "
-                "can receive pooled broker stubs "
+                "get only Kiro Crew's own core and cron servers from the spec, when "
+                "its tools list names them or the agent has no spec file Kiro Crew can "
+                "use, and can receive pooled broker stubs "
                 "and Crew-owned Connections. A switched-off tool can withhold its entire "
                 "server from Crew's handoff. Pi may load the same name from its own "
                 "mcp.json. This default-spec check cannot tell which servers a live "

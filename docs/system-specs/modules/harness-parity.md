@@ -123,7 +123,11 @@ come from (`AcpClient._mirrorless_member_mounts`). A pi crewmate DM session
 carries its spec's own MCP servers too, the same set a mirrored harness builds
 from the same spec, held to the spec's `tools` allowlist; a server with a
 switched-off tool is withheld whole, because pi has no per-call deny channel to
-refuse the switched-off tool while keeping the server. On a member session pi's
+refuse the switched-off tool while keeping the server. Any other pi session (the
+main chat, a worker it opens) carries only Crew's own control plane (`kirocrew-core`,
+`kirocrew-cron`) from that set, when its spec's `tools` names them or the agent has no
+spec file Crew can use (missing or refused), with its own identity and under the same
+whole-server withhold. On a member session pi's
 pooled stubs pass the spec's `tools` allowlist, as a mirror's do. strands is outside every
 member-facing set (`ACP_BACKENDS_MEMBER_CAPABILITIES`, `ACP_BACKENDS_MEMBER_DISPATCH`,
 `ACP_BACKENDS_MEMBER_PANEL`, `ACP_BACKENDS_MATE_WORKER_KIT`): a member or worker
