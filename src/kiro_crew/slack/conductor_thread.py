@@ -56,10 +56,11 @@ THREAD_SWITCH_COMMANDS: frozenset[str] = frozenset({"!bot", "!conductor"})
 #: The agent switches a Conductor thread refuses besides those.
 _AGENT_SWITCH_WORDS: frozenset[str] = frozenset({"!ta", "!agent"})
 
-OFF_TEXT = "Conductor threads are off."
-NOT_IN_THREAD_TEXT = (
-    "Use `!conductor` inside a thread, or `/kirocrew conductor <goal>` to start one."
+OFF_TEXT = (
+    "Conductor threads are off. The owner turns them on with "
+    "`kirocrew config set slack.thread_conductor true`."
 )
+NOT_IN_THREAD_TEXT = "`!conductor` works inside a thread. Send it again as a reply here."
 CODE_CHANNEL_TEXT = "This channel already runs a conductor."
 ALREADY_TEXT = "This thread is already a Conductor thread."
 LINKED_TEXT = "This thread is linked to a dashboard chat. Start a Conductor in a new thread."
@@ -70,6 +71,7 @@ OWNER_ONLY_TEXT = (
     "This thread is a Conductor thread; only its starter's and the owner's messages reach it."
 )
 NOT_HERE_TEXT = "Conductor threads are not available here: {why}."
+NO_CONDUCTOR_MODE_TEXT = NOT_HERE_TEXT.format(why="this build has no conductor mode")
 STARTED_TEXT = (
     "This thread is now a Conductor thread. It stays one, and only your messages reach it."
 )
@@ -352,7 +354,9 @@ async def refusal(
     if shared_command_refused(user_id, goal):
         return GOAL_OWNER_ONLY_TEXT, ""
     cfg = live_config()
-    if not thread_conductor_on(cfg) or not conductor_mode_offered():
+    if not conductor_mode_offered():
+        return NO_CONDUCTOR_MODE_TEXT, ""
+    if not thread_conductor_on(cfg):
         return OFF_TEXT, ""
     if channel_wide and channel.startswith("D"):
         return NOT_IN_DM_TEXT, ""

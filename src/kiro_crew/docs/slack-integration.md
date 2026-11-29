@@ -44,8 +44,8 @@ Only the owner (set via `KIROCREW_OWNER_ID`) can use these:
 | `!link-to-dashboard` | Import this thread's history into a dashboard session and link it |
 | `!restart` | Same as `/kirocrew restart` |
 
-`!allowlist` and `/kirocrew @user` are not accepted while access is owner-only, and
-`slack.allowed_users` in config has no effect.
+`slack.allowed_users` in config has no effect. To let another person use the bot,
+see "Access control" below.
 
 The `!` commands still work. `!yolo`, `!agent`, `!dashboard` and `!restart` are
 deprecated in favour of their `/kirocrew` slash commands below, and each use posts a
@@ -99,7 +99,7 @@ Available to all allowed users (no `!` prefix needed):
 | `/kirocrew voice` | Configure TTS voice settings |
 | `/kirocrew yolo` | Toggle auto-approve for all tool calls |
 | `/kirocrew config` | Edit the tracked-channel list (owner only); its user half is inert |
-| `/kirocrew users` | Always refuses — multi-user access is disabled |
+| `/kirocrew users` | One line that says where the owner adds people: the dashboard's sharing page (see "Access control") |
 | `/kirocrew channels` | Manage tracked channels |
 | `/kirocrew sessions` | List recent sessions, ranked like `sessions` and capped by `slack.sessions_limit` (default 10, at most 17) |
 | `/kirocrew status` | Show runtime stats |
@@ -149,8 +149,9 @@ If the thread's dashboard tab is on Trust (from the card's "Trust session" butto
 `!trust off` leaves that tab's Trust alone and says so. Its tools and helper agents
 may still run without asking. Set that tab to Normal in its approval picker.
 
-A Slack Code channel or Conductor thread has its own setting: use
-`/kirocrew approval trust` there. A thread linked to a dashboard chat follows that
+A Slack Code channel has its own setting: use `/kirocrew approval trust` there. A
+Conductor thread has its own too: set it from the conductor's chat in the dashboard.
+A thread linked to a dashboard chat follows that
 chat: set Trust in the chat's approval picker. The same holds in every thread of a
 channel that a Channel Bot or Channel Conductor answers: the command turns nothing
 on there, and its `off` and `status` forms still work.
@@ -347,8 +348,9 @@ a later click on it only gets a private "Already answered".
 ## Access control
 
 By default Kiro Crew on Slack answers the bot owner (`KIROCREW_OWNER_ID`) and nobody
-else. `!allowlist`, `/kirocrew @user`, `slack.allowed_users` and
-`slack.open_channels` stay inert, and stale allowlist entries are pruned at startup.
+else. Anyone else who writes to it is told, in a message only they see, who the owner
+is and where the owner adds people. `slack.allowed_users` and `slack.open_channels`
+stay inert, and stale allowlist entries are pruned at startup.
 
 ### Sharing Slack access
 
