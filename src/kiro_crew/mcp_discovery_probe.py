@@ -607,7 +607,7 @@ async def probe_server(
         if (
             os.path.isabs(_command)
             and await asyncio.to_thread(os.path.isfile, _command)
-            and os.access(_command, os.X_OK)
+            and await asyncio.to_thread(os.access, _command, os.X_OK)
         ):
             resolved = saved_command_casing(_command)
         else:

@@ -27,7 +27,7 @@ import signal
 import time
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Optional
+from typing import Any, BinaryIO, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.code_fingerprint import code_fingerprint, warm_code_fingerprint
@@ -983,19 +983,26 @@ class GatewayManager:
         # 0600 from creation: this log captures every pooled backend's
         # stdout/stderr, which routinely includes tokens / API keys in error
         # output — never world-readable on a multi-user host. fchmod also
-        # tightens a pre-existing looser file.
-        _log_fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
-        # os.fchmod is a silent no-op on Windows, where mode bits carry no
-        # access meaning -- the real carrier is the DACL. restrict_to_owner is
-        # the fail-loud owner-only variant and is called by attribute so the
-        # hermetic-test stub in conftest can intercept it. It does blocking
-        # filesystem work, so it runs off the event loop.
+        # tightens a pre-existing looser file. Opened off the loop, and wrapped in
+        # the same hop: a cancellation that abandons the thread's result then
+        # drops a file object, which closes its descriptor, not a bare int that
+        # would leak it.
+
+        def _open_log() -> BinaryIO:
+            fd = os.open(str(log_path), os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+            return os.fdopen(fd, "ab", buffering=0)
+
+        log_fh = await asyncio.to_thread(_open_log)
         try:
-            await asyncio.to_thread(platform_compat.restrict_to_owner, log_path)
-        except OSError as exc:
-            logger.warning("could not restrict gatewayd log %s: %s", log_path, exc)
-        log_fh = os.fdopen(_log_fd, "ab", buffering=0)
-        try:
+            # os.fchmod is a silent no-op on Windows, where mode bits carry no
+            # access meaning -- the real carrier is the DACL. restrict_to_owner
+            # is the fail-loud owner-only variant and is called by attribute so
+            # the hermetic-test stub in conftest can intercept it. It does
+            # blocking filesystem work, so it runs off the event loop.
+            try:
+                await asyncio.to_thread(platform_compat.restrict_to_owner, log_path)
+            except OSError as exc:
+                logger.warning("could not restrict gatewayd log %s: %s", log_path, exc)
             self._process = await asyncio.create_subprocess_exec(
                 *argv,
                 stdin=asyncio.subprocess.DEVNULL,

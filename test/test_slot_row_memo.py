@@ -21,7 +21,7 @@ from kiro_crew.dashboard import slot_row_memo
 from kiro_crew.dashboard.chat_utils_display import _clear_display_redaction_cache
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.dashboard.state_parts import slots_frame
-from kiro_crew.dashboard.system_notices import is_system_notice
+from kiro_crew.dashboard.system_notices import is_speech_row, is_system_notice
 from kiro_crew.messaging.link import ChannelLink
 from kiro_crew.session_map import SessionMap
 from kiro_crew.session_parts import links as session_links
@@ -578,3 +578,67 @@ def test_a_stored_placeholder_row_gives_the_sidebar_the_older_rows(rows, want) -
     assert got == want
     # The unread watermark the client clears with still covers every row.
     assert summary.last_ts == "4"
+
+
+_USER_TS = "2026-11-28T10:00:01+00:00"
+_REPLY_TS = "2026-11-28T10:00:02+00:00"
+_TAIL_TS = "2026-11-28T10:00:03+00:00"
+
+#: Assistant rows a Bot's chat does not draw, as (content, meta).
+_HIDDEN_TAILS: dict[str, tuple[str, dict | None]] = {
+    # The content-less row that carries the file chips of a turn with no reply.
+    "file-chips-only": (
+        "",
+        {
+            "file_changes": [
+                {
+                    "path": "notes.md",
+                    "canonical_path": "notes.md",
+                    "content": "",
+                    "truncated": False,
+                }
+            ]
+        },
+    ),
+    # The say-nothing reply a quiet patrol ends on.
+    "zero-width-say-nothing": ("\u200b", None),
+    # A reply that is only the steering acknowledgement.
+    "steer-ack-only": ("[STEERING steer-1a2b3c: Focusing on the README instead]", None),
+    # The injected workflow-completion envelope.
+    "workflow-envelope": (
+        "[Workflow completion event]\nWorkflow `x` (wf_000001) \u2192 **ok**",
+        None,
+    ),
+}
+
+
+def _row_after_tail(
+    state: DashboardState, key: str, content: str, meta: dict | None, *, mode: str = ""
+) -> dict:
+    slot = state.get_or_create_slot(key, agent="mate", mode=mode)
+    slot.append("user", "hi", "msg", _USER_TS, broadcast=False)
+    slot.append("assistant", "Here is the summary", "msg", _REPLY_TS, broadcast=False)
+    slot.append("assistant", content, "msg msg-a", _TAIL_TS, broadcast=False, meta=meta)
+    # Pin every stamp, so nothing reads the wall clock.
+    for row, ts in zip(slot.messages[-3:], (_USER_TS, _REPLY_TS, _TAIL_TS), strict=True):
+        row["ts"] = ts
+    return next(row for row in state.serialize_slots() if row["key"] == key)
+
+
+@pytest.mark.parametrize("case", list(_HIDDEN_TAILS))
+def test_a_bot_thread_is_unread_only_for_a_row_its_chat_draws(
+    state: DashboardState, case: str
+) -> None:
+    content, meta = _HIDDEN_TAILS[case]
+    # The backend twin of what the Bot's chat draws rejects the tail.
+    assert is_speech_row("assistant", content, meta) is False
+    member = _row_after_tail(state, "member-mate", content, meta, mode="member")
+    assert member["mode"] == "member"
+    assert member["unread_ts"] == _REPLY_TS
+    # Any other chat badges on every durable agent row, this tail included.
+    assert _row_after_tail(state, "chat-plain", content, meta)["unread_ts"] == _TAIL_TS
+
+
+def test_a_visible_reply_still_marks_a_bot_thread_unread(state: DashboardState) -> None:
+    row = _row_after_tail(state, "member-mate", "More news", None, mode="member")
+    assert row["unread_ts"] == _TAIL_TS

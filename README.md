@@ -213,7 +213,10 @@ credential guards, denied-operation rules, audit records, and an optional
 policy/profile ceiling at the runtime boundary. The dashboard binds to loopback
 by default; any remote exposure requires authenticated configuration.
 
-Read the canonical [security model](docs/system-specs/modules/security.md) and
+The [security model](src/kiro_crew/docs/security-model.md) explains each layer,
+what it protects against and where it stops, so you can decide what is safe to
+run Kiro Crew against. Read the canonical
+[security module spec](docs/system-specs/modules/security.md) and
 [security architecture](docs/architecture/security-deep-dive.md) before changing
 or widening those controls. Protect credentials, review high-impact actions, and
 use [SECURITY.md](SECURITY.md) for private vulnerability reporting.
@@ -379,7 +382,7 @@ and [docs/system-specs/modules/metrics.md](docs/system-specs/modules/metrics.md)
 | All documentation | [docs/](docs/README.md) for contributor and architecture docs |
 | Channels | [Slack](docs/guides/slack-setup.md), [Discord](src/kiro_crew/docs/discord-integration.md), [Telegram](src/kiro_crew/docs/telegram-integration.md), [Teams](src/kiro_crew/docs/teams-integration.md), [Webex](src/kiro_crew/docs/webex-integration.md), [WeCom](src/kiro_crew/docs/wecom-integration.md), [WeChat (Weixin)](src/kiro_crew/docs/weixin-integration.md), [WhatsApp](src/kiro_crew/docs/whatsapp-integration.md), [Feishu (Lark)](src/kiro_crew/docs/feishu-integration.md), [iMessage](src/kiro_crew/docs/imessage-integration.md) |
 | Architecture | [System architecture](docs/architecture/overview.md), [Memory](docs/system-specs/modules/memory-skills-hooks.md), [MCP](docs/architecture/mcp.md), [App Kit](docs/app-kit/getting-started.md) |
-| Trust and dependencies | [Security](docs/architecture/security-deep-dive.md), [Security policy](SECURITY.md) |
+| Trust and dependencies | [Security model](src/kiro_crew/docs/security-model.md), [Security](docs/architecture/security-deep-dive.md), [Security policy](SECURITY.md) |
 | Project work | [Contributing](CONTRIBUTING.md), [Tenets](TENETS.md), [Governance](GOVERNANCE.md), [Maintainers](MAINTAINERS.md), [AI assistant rules](AGENTS.md), [Changelog](CHANGELOG.md) |
 
 Contributions are welcome. Follow [CONTRIBUTING.md](CONTRIBUTING.md) for setup,

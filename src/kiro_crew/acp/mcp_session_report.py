@@ -56,7 +56,11 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew.acp._dispatch import classify_notification
-from kiro_crew.acp.mcp_reattempt import is_recoverable_auth_failure, is_start_timeout_failure
+from kiro_crew.acp.mcp_reattempt import (
+    is_recoverable_auth_failure,
+    is_start_timeout_failure,
+    sandbox_refusal_hint,
+)
 from kiro_crew.acp.mcp_report_bound import keep, read_status_snapshot
 from kiro_crew.acp.types import (
     EVENT_MCP_OAUTH_REQUEST,
@@ -493,7 +497,8 @@ class KasMcpReadiness:
         if not name:
             return ""
         detail = self.errors.get(name)
-        return f"{name}: {self.states[name]}" + (f" ({detail})" if detail else "")
+        failure = f"{name}: {self.states[name]}" + (f" ({detail})" if detail else "")
+        return failure + sandbox_refusal_hint(self.states[name], detail)
 
     @property
     def pending_names(self) -> tuple[str, ...]:

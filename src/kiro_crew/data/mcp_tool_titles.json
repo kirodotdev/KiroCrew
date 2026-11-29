@@ -105,7 +105,8 @@
     "code_channel_wrap_up": "Post code channel wrap-up",
     "resource_subscribe": "Subscribe to resource",
     "resource_subscriptions": "List resource subscriptions",
-    "resource_unsubscribe": "Unsubscribe from resource"
+    "resource_unsubscribe": "Unsubscribe from resource",
+    "aws_access": "Ask for AWS access"
   },
   "kirocrew-dashboard": {
     "chat_folder_tree": "Read folder tree",
@@ -150,6 +151,7 @@
     "work_dispatch": "Dispatch work item",
     "session_queue": "Manage session queue",
     "crew_list": "List remote crews",
+    "worker_capabilities": "Check worker tools",
     "session_run_queued": "Run queued message now"
   },
   "kirocrew-cron": {

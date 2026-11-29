@@ -43,6 +43,7 @@ from kiro_crew.mcp_dashboard_session_runs import (
     _run_work_dispatch,
 )
 from kiro_crew.mcp_tools.table import Tool
+from kiro_crew.mcp_worker_capabilities import worker_capabilities_tool
 from kiro_crew.validation_parts.input_bounds import MAX_TRIGGER_SKILL_KEY_LEN, MAX_TRIGGER_SKILLS
 
 #: ``session_create``'s ``skills``, which ``work_dispatch`` passes on.
@@ -1216,6 +1217,7 @@ def _session_tools() -> tuple[Tool, ...]:
             routes=("POST /api/session-control/queue",),
         ),
         crew_list_tool(),
+        worker_capabilities_tool(),
         Tool(
             name="session_run_queued",
             description=(

@@ -233,6 +233,12 @@ def bind_session_key(self: AcpSessionHandle, session_key: str) -> None:
     claim are unreachable from the new key, and its next list answer replaces
     them.
     """
+    from kiro_crew.aws_vend import state as aws_state
+
+    # A process handed from one chat to another loses its AWS hand-out bearer
+    # (see ``AcpClient.rekey``). A first claim, from no key, keeps it.
+    if self._session_key and self._session_key != session_key:
+        aws_state.forget_host(self._runtime)
     self._session_key = session_key
 
 

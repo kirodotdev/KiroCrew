@@ -1405,12 +1405,6 @@ async def _republish_pi_mcp_handoff(self: AcpClient) -> None:
     fails falls through to a new session on the same adapter, so the file has to
     be present for each. The extension removes it after reading where its
     sandbox lets it. Off-loop: a file write.
-
-    The same request starts the session's broker stubs, which list their tools at
-    once. A pooled backend can read their session's tool policy only after a claim
-    binds their token and the token's signed mapping names the session, so both are
-    done here and awaited, as the shared runtime does before ``session/new``. Left
-    to the first turn, they land after the listing, which then goes out unfiltered.
     """
     from kiro_crew.acp.harness.pi import publish_pi_mcp_handoff
 
@@ -1418,6 +1412,21 @@ async def _republish_pi_mcp_handoff(self: AcpClient) -> None:
     if path and self._pi_gate_nonce:
         await asyncio.to_thread(discard_registration, self.work_scratch_dir, self._pi_gate_nonce)
         await asyncio.to_thread(publish_pi_mcp_handoff, self._pi_gate_nonce, payload)
+
+
+async def _claim_stubs_before_session(self: AcpClient) -> None:
+    """Bind this session's stub token before a request that starts its stubs.
+
+    ``session/new`` and ``session/load`` start the session's broker stubs, and a
+    harness lists their tools while it serves that request. A pooled backend can
+    read the session's tool policy only after a claim binds the stubs' token and
+    the token's signed mapping names the session, so both are done here and
+    awaited, as the shared runtime does before ``session/new``. Left to the first
+    turn, they land after the listing, which then goes out unfiltered.
+
+    A warm-pool worker has no session key yet, so its first claim is ``rekey()``'s,
+    as on the shared runtime.
+    """
     if self._mcp_gateway_socket and self._session_key and self._process is not None:
         await asyncio.to_thread(publish_session_token, self._stub_session_token, self._session_key)
         await send_claim(

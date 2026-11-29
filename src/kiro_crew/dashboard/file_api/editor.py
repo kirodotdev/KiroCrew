@@ -551,7 +551,8 @@ async def api_file_diff(request: web.Request) -> web.Response:
                 timeout=5,
                 env=_env,
             ).stdout.strip()
-            rel = os.path.relpath(raw_path, root)
+            # `HEAD:<path>` takes forward slashes only; Windows' relpath gives backslashes.
+            rel = os.path.relpath(raw_path, root).replace(os.sep, "/")
             # `diff HEAD` and `status` run a repo-named `filter.<name>.clean` on
             # the file, and `diff.textconv=` does not reach `diff.<name>.command`
             # or a config-defined hook. None has a key to pin, so such a repo

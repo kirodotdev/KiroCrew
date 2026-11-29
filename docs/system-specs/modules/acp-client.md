@@ -4043,6 +4043,8 @@ Right after a restart every session cold-starts its private managed backends at 
 
 The reset goes out in the background, so a snapshot the host sent before processing it still lists the old failure. Until a snapshot shows the server in another state (`connecting`, as the reset starts it), a `failed` entry for it, or a snapshot that does not list it, keeps it pending as `re-attempting`; from then on a `failed` entry is the re-attempt's own result and ends the start with `AcpRuntimeError`. A host that never acts on the reset leaves the server `re-attempting` until `AcpRequestTimeout`, which names it so. With no reset request on the host (`reattempts_mcp_servers` false), a refused re-attempt (a sign-in holds the slot, the session is not registered), or a second failure, the start fails exactly as it does without the re-attempt.
 
+A host can refuse every server it would start itself under an organization's sandbox rule. Each refused server is then `failed` with the `errorMessage` `Your organization requires the sandbox for MCP servers, and it is not running.`, and the start error names only the first required one. For exactly that state and text, the error adds (`acp/mcp_reattempt.sandbox_refusal_hint`, through `KasMcpReadiness.failure`) that this is the organization's sandbox rule, that every Crew tool server is refused and not only the one named, and that turning the named server off will not help. It points at the organization's admin and advises no step that drops the rule. Any other wording adds nothing.
+
 ### Idle reader and agent-started turns (`AcpClient`)
 
 On a backend in `ACP_BACKENDS_AGENT_STARTED_TURNS` (claude), Claude Code can

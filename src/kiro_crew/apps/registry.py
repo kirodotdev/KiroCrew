@@ -154,7 +154,9 @@ async def _run_app_build(
         if npm:
             build_cmds.append([npm, "install"])
             try:
-                pkg = json.loads((build_dir / "package.json").read_text("utf-8"))
+                pkg = json.loads(
+                    await asyncio.to_thread((build_dir / "package.json").read_text, "utf-8")
+                )
                 if (pkg.get("scripts") or {}).get("build"):
                     build_cmds.append([npm, "run", "build"])
             except (json.JSONDecodeError, OSError, UnicodeDecodeError):

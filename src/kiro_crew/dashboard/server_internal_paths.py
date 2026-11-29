@@ -77,6 +77,10 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         # Crew-owned Connection proxy: its only caller is the in-session stdio
         # bridge over the Unix socket, which adds no token; the gateway injects it.
         "/api/connection-proxy",
+        # The ``aws_access`` tool's gateway leg (``aws_vend.access``). MCP-only: it
+        # marks an AWS identity confirmed for the caller's attested session, so a
+        # dashboard cookie must not reach it. No browser caller.
+        "/api/aws-access",
         # Computer use: the live-view (PiP) frame ingress. STRICT for the same
         # reason as ``invoke`` — its body is a frame of the operator's own desktop
         # and its only caller is this gateway's own capture thread, so no browser
@@ -263,6 +267,7 @@ _STRICT_INTERNAL_API_PATHS = frozenset(
         "/api/session-control/summary",
         "/api/session-control/queue",
         "/api/session-control/crews",
+        "/api/session-control/worker-capabilities",
         "/api/session-control/run-queued",
         # MCP-only structured monitor inspection. The caller selects its
         # session identity through X-Session-Key, so cookie authentication can

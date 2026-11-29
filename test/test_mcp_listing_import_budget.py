@@ -144,8 +144,11 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: Raised by 1 for each server: config validation checks the schema with the in-house
 #: ``kiro_crew.config.schema_check`` instead of importing ``jsonschema`` (66 modules,
 #: none of them ``kiro_crew``); that one file is the whole rise.
+#: Raised by 1 for ``mcp-core`` (507 to 508): the AWS access tool's declaration lives in
+#: its own ``kiro_crew.mcp_tools.catalog.aws_access``, which the core listing loads from
+#: ``mcp_tools.DOMAIN_MODULES`` like every other domain.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 507,
+    "mcp-core": 508,
     "mcp-cron": 373,
     "mcp-guide": 367,
     "mcp-mate": 370,

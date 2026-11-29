@@ -35,11 +35,23 @@ Whether your setup reaches the agent depends on what its chat can see:
 from such a floor, and your settings do not lower a floor. Something outside
 Kiro Crew can hide your AWS files too, such as a sandbox the host runs agents
 in. When `aws` in a chat finds no credentials, or says a profile could not be
-found, the agent is told to say so once and not to retry that command: a
+found, the agent is told not to retry that command: a
 profile flag does not help there, and neither does a credential command run in
 the chat's shell (such as `ada`), which cannot reach your files or sign-in from
-there. Kiro Crew has no
-route of its own that hands a chat credentials.
+there.
+
+The agent can then ask Kiro Crew for access instead, with the `aws_access`
+tool. It does not matter what hides the files: a sandbox tier of Kiro Crew's,
+or a sandbox the host runs agents in. You are shown the account and the role
+your own AWS setup resolves to, and you answer once or no. After a yes, each
+`aws` command in that chat is handed credentials from your setup as it runs,
+until the chat ends. The agent is told the account and the role, never a
+credential, and a credential with no end time is not handed out.
+
+Every such request asks a person. No approval mode answers it, so a chat with
+nobody to ask (a scheduled run, for example) gets no AWS access. If your setup
+does not resolve, for example because a sign-in ran out, the agent is told to
+report the step you take in your own terminal.
 
 Each chat is also told this once, before any refusal, in an `[AWS ACCESS]` note
 on its first turn and again after a compaction. A Bot's own chat is told that

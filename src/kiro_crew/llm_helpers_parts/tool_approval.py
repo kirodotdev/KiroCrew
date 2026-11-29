@@ -900,7 +900,7 @@ async def _resolve_permission(
     # A READ_ONLY turn has no approver, so a held read is refused there.
     # An organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the same
     # way under every policy: KAS asks so a person answers.
-    from kiro_crew import mate_held_rules, web_ask_rule
+    from kiro_crew import mate_held_rules, person_ask
 
     _bot_held = (
         await asyncio.to_thread(
@@ -914,7 +914,7 @@ async def _resolve_permission(
         )
         else []
     )
-    _web_held = web_ask_rule.held_phrases(event)
+    _web_held = await person_ask.held_phrases(event)
     _held = list(_bot_held) + _web_held
 
     if policy in (ToolApprovalPolicy.HOOK_BASED, ToolApprovalPolicy.READ_ONLY) and hooks:
@@ -1077,7 +1077,7 @@ async def _resolve_permission(
                 + "), so a person must approve it, and this surface has no approver"
             )
         else:
-            _log("rejected", metadata={"reason": "web_ask_rule_headless"})
+            _log("rejected", metadata={"reason": person_ask.headless_reason(_web_held)})
             _why = (
                 "; ".join(_web_held)
                 + ", so a person must approve it, and this surface has no approver"

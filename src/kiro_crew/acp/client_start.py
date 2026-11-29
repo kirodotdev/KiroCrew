@@ -752,6 +752,7 @@ async def _new_session_following_substitution(self: AcpClient) -> dict:
     self._last_substitution_model = None
     if self._is_pi:
         await self._republish_pi_mcp_handoff()
+    await self._claim_stubs_before_session()
     session_id = await self._send_request(METHOD_SESSION_NEW, new_params)
     session_resp = await self._wait_for_response(
         session_id,
@@ -1038,6 +1039,7 @@ async def _initialize_session(self: AcpClient) -> None:
                 self._guard_unresolved_mcp_refs(_roster_of(self, load_params.get("mcpServers")))
                 if self._is_pi:
                     await self._republish_pi_mcp_handoff()
+                await self._claim_stubs_before_session()
                 load_id = await self._send_request(restore_method, load_params)
                 load_resp = await self._wait_for_response(
                     load_id,
