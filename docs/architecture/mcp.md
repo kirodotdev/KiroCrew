@@ -6412,11 +6412,13 @@ would hand a subagent its parent's session. What repairs a deferred identity is
 the owning session's own claim — pushed before `session/new` where the owner is
 known, at `rekey()` on a pooled claim, and after `new_conversation` re-launches a
 worker's stubs. Before `session/new` means the shared runtime
-(`runtime_session_setup._own_stub_session`) and a pi session
-(`client_mcp_array._republish_pi_mcp_handoff`), whose harness starts the stubs and
-lists their tools while it serves that request; both publish the token's signed
-mapping first, or the pooled backend's policy read is refused as unattested and the
-listing goes out unfiltered.
+(`runtime_session_setup._own_stub_session`) and every session on the per-session
+client (`client_mcp_array._claim_stubs_before_session`, before `session/new` and the
+restore request), whose harness starts the stubs and lists their tools while it
+serves that request; both publish the token's signed mapping first, or the pooled
+backend's policy read is refused as unattested and the listing goes out unfiltered.
+A warm-pool worker has no key at that point on either path, so its first claim is
+`rekey()`'s, and a list its harness took before that claim is unfiltered.
 
 **And re-pushed at the start of every turn**, which is what re-binds a token whose
 daemon restarted under it and bounds that outage to the turn it happened in. Two
