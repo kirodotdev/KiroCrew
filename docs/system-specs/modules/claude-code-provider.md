@@ -515,7 +515,8 @@ the primary spawn (not only on the model-substitution retry) with
 the spec's `disabledTools`, and the `permissions.ask` rules a `toolsSettings` shell
 or write allowlist needs (above). Project-server holds belong only to the inline
 settings on `session/new`, `session/load` and `session/fork`, not this shared seed:
-`disabledMcpjsonServers` names each server of the folder's `.mcp.json` the person
+`disabledMcpjsonServers` names each server of the folder's `.mcp.json`, and of each
+parent folder's that Claude Code also reads (the home folder's excepted), the person
 has not approved there (see the project MCP check in [security](security.md)).
 Claude Code reads those names as rejected regardless of the session's setting
 sources. Once the provider-advertised model cache is warm it

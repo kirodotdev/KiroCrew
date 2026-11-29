@@ -271,7 +271,8 @@ The reset defers busy chats until their turn ends and reports `sessions_reset`.
 A project's own MCP files are sealed under the same decision
 (`project_mcp_files`): kiro-cli and KAS read `<folder>/.kiro/settings/mcp.json`
 when a session starts in that folder on a spec with `includeMcpJson`, and Claude
-Code reads `<folder>/.mcp.json`. The file-edit tool is refused on either name in any folder
+Code reads `<folder>/.mcp.json` and the `.mcp.json` of each folder above it. The
+file-edit tool is refused on either name in any folder
 (`project_mcp_write`, matched by name on every candidate spelling, inside
 `sensitive_write_path_refusal`), with the same remedy. The sandbox seals both
 names in the session's own folder read-only (`project_mcp_targets`, passed as the
@@ -325,7 +326,20 @@ entry; a name the spec defines itself is the spec's and is not held. KAS also
 counts every registered helper agent that reads the file. Claude Code
 gets the name in `disabledMcpjsonServers` only in the session's inline settings,
 which it reads as rejected even when Crew leaves the folder's settings file
-untouched. The shared settings seed carries no project-server holds. The chat then
+untouched. The shared settings seed carries no project-server holds. Claude Code
+also merges the `.mcp.json` of every folder above the session folder, up to but not
+including the filesystem root, into the session's project servers, so its check covers
+each of those files too (`project_mcp_approvals.claude_mcp_json_folders`), each
+recorded, carded and approved in its own folder; the first record covers only the
+known folders' own files, so a parent's server asks once. Holds go by name, so a
+name two of these files define is held while either entry is unapproved, even when
+Claude Code would run the other one. A parent's file with an unapproved server Kiro
+Crew cannot pass is held whole (`strictMcpConfig`, which also leaves out the
+person's own user servers and plugins for that session) rather than refusing the
+session: only the session folder's own file refuses. The person's home folder's
+`.mcp.json` is left out unless it is the session folder: it is the person's own
+config, where Kiro Crew writes its discovered servers
+(`mcp_discovery.register_servers_for_cc`). The chat then
 raises one `mcp.project_server` card per held server
 (`dashboard.project_mcp_cards`, a gateway-resolved kind no agent can propose). It
 shows the file, the launch and, for a changed server, the change; Apply posts

@@ -799,8 +799,8 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         # an allow rule there may pre-approve, would run unasked beside them.
         options["strictMcpConfig"] = True
     if getattr(self, "_claude_project_mcp_unreadable", False):
-        # The folder's ``.mcp.json`` cannot be read, so no server in it can be
-        # checked: the whole file is held.
+        # A ``.mcp.json`` Claude Code reads for the folder cannot be read or names
+        # a server Crew cannot hold by name: the whole file is held.
         options["strictMcpConfig"] = True
     # Read off the loop before the envelope is built (_prepare_claude_held_asks).
     held_asks = getattr(self, "_claude_held_asks", ())
