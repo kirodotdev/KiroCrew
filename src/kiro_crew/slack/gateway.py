@@ -658,6 +658,7 @@ from kiro_crew.slack.handler import (
     is_thread_temporary,
     is_tracked_channel,
 )
+from kiro_crew.slack.no_stream_reply import post_reply_text
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.slack.retry import open_dm_with_retry
 from kiro_crew.slack.scope_probe import log_probe_failure, warn_unreadable_tracked_channels
