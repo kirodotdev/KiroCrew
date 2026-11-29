@@ -1326,6 +1326,8 @@ async def api_crew_worker_steer(request: web.Request) -> web.Response:
     if not isinstance(message, str) or not message.strip():
         return _bad("message_empty", "message is empty")
     from kiro_crew.dashboard.session_control_parts.session_messaging import MAX_SEND_MESSAGE_CHARS
+    from kiro_crew.shared_crew.attribution import author_meta
+    from kiro_crew.shared_crew.identity import actor_of
 
     if len(message) > MAX_SEND_MESSAGE_CHARS:
         return _bad("message_too_long", f"message exceeds {MAX_SEND_MESSAGE_CHARS} characters")
@@ -1354,7 +1356,9 @@ async def api_crew_worker_steer(request: web.Request) -> web.Response:
     refused = await _load_worker_window(state, root, worker, slot, rows)
     if refused is not None:
         return refused
-    delivered = await _deliver_as_person(state, slot, message, root=root, worker=worker)
+    delivered = await _deliver_as_person(
+        state, slot, message, root=root, worker=worker, author=author_meta(actor_of(request))
+    )
     queue_id = delivered.pop("queue_id", "")
     if delivered.pop("requeued", False):
         # Requeued by the turn's teardown: its hold is on the entry, recorded at delivery.
@@ -1505,15 +1509,21 @@ async def person_steer(
 
 
 async def _deliver_as_person(
-    state: Any, slot: Any, message: str, *, root: str = "", worker: str = ""
+    state: Any,
+    slot: Any,
+    message: str,
+    *,
+    root: str = "",
+    worker: str = "",
+    author: dict | None = None,
 ) -> dict[str, Any]:
     """Steer *message* into *slot*'s running turn, else queue it; the composer's helpers.
 
     ``user_origin=True`` and ``directive_user_origin=True`` are what the composer
-    passes for its own human: this text is the dashboard owner's, typed into the side
-    panel's view of the worker. The containment stamp is taken before any await, as
-    the composer takes it, so the queue drain re-checks the audience it was admitted
-    under.
+    passes for its own human: this text is *author*'s (the owner or a teammate the
+    route's gate admits), typed into the side panel's view of the worker, and its row,
+    ``steer_push`` frame and queue entry name them as a composer send's do. The
+    containment stamp is taken before any await, so the drain re-checks its audience.
     """
     from kiro_crew.dashboard.chat_delivery import (
         STEER_REQUEUED,
@@ -1539,6 +1549,7 @@ async def _deliver_as_person(
             message,
             user_origin=True,
             admission=containment_meta(state, slot),
+            author=author,
         )
         if owns_hold and outcome not in (STEER_STEERED, STEER_REQUEUED):
             # Refused outright. A requeued steer keeps its hold for the teardown's
@@ -1560,7 +1571,7 @@ async def _deliver_as_person(
                 "requeued": True,
             }
     queue_id = queue_for_next_turn(
-        state, slot, message, directive_user_origin=True, composer_send=True
+        state, slot, message, directive_user_origin=True, composer_send=True, author=author
     )
     started = False
     if not slot.running:
