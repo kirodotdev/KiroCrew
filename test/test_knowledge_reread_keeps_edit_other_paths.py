@@ -1,17 +1,18 @@
 """A document read again on any non-folder path keeps a chunk the user archived meanwhile.
 
 The folder path's rule (``test_knowledge_folder_reread_keeps_edit.py``) on the
-other reads that replace a source's whole item group: a watched or synced
-single local file, a URL sync, an agent's text submission, a re-upload, and the
-scheduled remote sync. A chunk archived through the item PATCH route while the
-read extracts is the newer act, so the old group stays as the user left it, is
-not handed to the post-ingest de-duplication, and the new text waits for the
-next read.
+other reads that replace a document's item group: a watched or synced single
+local file, a URL sync, an agent's text submission, a re-upload, the scheduled
+remote sync, an artifact re-ingest and an agent's re-add of its own document. A
+chunk archived through the item PATCH route while the read extracts is the newer
+act, so the old group stays as the user left it, is not handed to the
+post-ingest de-duplication, and the new text waits for the next read.
 """
 
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 from unittest.mock import AsyncMock, MagicMock
@@ -20,8 +21,16 @@ import pytest
 from aiohttp import FormData, web
 from aiohttp.test_utils import TestClient, TestServer
 
+from kiro_crew.artifacts import ArtifactStore
 from kiro_crew.dashboard.handlers import knowledge as kh
+from kiro_crew.knowledge.agent_source import add_agent_document
+from kiro_crew.knowledge.artifact_ingest import (
+    ensure_artifact_source,
+    ingest_artifact,
+    remove_artifact,
+)
 from kiro_crew.knowledge.chunker import HeadingAwareChunker
+from kiro_crew.knowledge.dedup import DocRef, _collapse_doc
 from kiro_crew.knowledge.extractor import EntityExtractor
 from kiro_crew.knowledge.ingestion import IngestionPipeline
 from kiro_crew.knowledge.readers import FileReader
@@ -35,6 +44,7 @@ REPLY = json.dumps(
 )
 FIRST = "# Doc\n\nFIRST-VERSION text.\n"
 SECOND = "# Doc\n\nSECOND-VERSION text.\n"
+THIRD = "# Doc\n\nTHIRD-VERSION text.\n"
 URL = "https://example.com/page"
 
 
@@ -150,15 +160,25 @@ async def _remote_sync(env: dict, text: str) -> str:
     return sid
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "read",
-    [_watched_file, _local_file_sync, _url_sync, _agent_text, _upload, _remote_sync],
-    ids=["watched-file", "local-file-sync", "url-sync", "agent-text", "upload", "remote-sync"],
-)
-async def test_a_chunk_archived_during_a_reread_keeps_the_old_group(
-    store, tmp_path, monkeypatch, read
-):
+async def _artifact(env: dict, text: str) -> str:
+    art_store = env.setdefault("art_store", ArtifactStore(root=env["file"].parent / "artifacts"))
+    if "slug" in env:
+        art_store.update(env["slug"], content=text, snapshot=True)
+    else:
+        env["slug"] = art_store.create(name="Doc", content=text, kind="markdown").slug
+    sid, _ = ensure_artifact_source(env["store"])
+    await ingest_artifact(env["pipeline"], art_store, env["slug"], sid, {"markdown"})
+    return sid
+
+
+async def _agent_document(env: dict, text: str) -> str:
+    env["result"] = await add_agent_document(
+        env["pipeline"], title="Doc", content=text, source_uri="test://doc"
+    )
+    return env["result"]["source_id"]
+
+
+def _env(store: KnowledgeStore, tmp_path, monkeypatch) -> tuple[dict, _EditingPool]:
     pool = _EditingPool(store)
     pipeline = IngestionPipeline(
         store=store,
@@ -172,6 +192,12 @@ async def test_a_chunk_archived_during_a_reread_keeps_the_old_group(
         "file": tmp_path / "doc.md",
         "monkeypatch": monkeypatch,
     }
+    return env, pool
+
+
+async def _read_twice_archiving(env: dict, pool: _EditingPool, read) -> tuple[str, list[str]]:
+    """Read FIRST, then SECOND while one of FIRST's items is archived; return the source and ids."""
+    store = env["store"]
     sid = await read(env, FIRST)
     old_ids = [
         r["id"] for r in store.db.execute("SELECT id FROM items WHERE source_id = ?", (sid,))
@@ -186,8 +212,41 @@ async def test_a_chunk_archived_during_a_reread_keeps_the_old_group(
     store.db.commit()
 
     pool.edit_id, pool.extracted = old_ids[0], 0
-    pipeline._maybe_dedup = MagicMock(wraps=pipeline._maybe_dedup)  # type: ignore[method-assign]
+    env["pipeline"]._maybe_dedup = MagicMock(wraps=env["pipeline"]._maybe_dedup)
     assert await read(env, SECOND) == sid
+    return sid, old_ids
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "read",
+    [
+        _watched_file,
+        _local_file_sync,
+        _url_sync,
+        _agent_text,
+        _upload,
+        _remote_sync,
+        _artifact,
+        _agent_document,
+    ],
+    ids=[
+        "watched-file",
+        "local-file-sync",
+        "url-sync",
+        "agent-text",
+        "upload",
+        "remote-sync",
+        "artifact",
+        "agent-document",
+    ],
+)
+async def test_a_chunk_archived_during_a_reread_keeps_the_old_group(
+    store, tmp_path, monkeypatch, read
+):
+    env, pool = _env(store, tmp_path, monkeypatch)
+    pipeline = env["pipeline"]
+    sid, old_ids = await _read_twice_archiving(env, pool, read)
 
     assert pool.extracted and pool.edit_id is None, "the second read extracted nothing"
     archived = store.get_item(old_ids[0])
@@ -197,3 +256,73 @@ async def test_a_chunk_archived_during_a_reread_keeps_the_old_group(
     assert sorted(r["id"] for r in rows) == sorted(old_ids)
     assert not any("SECOND-VERSION" in r["content"] for r in rows)
     pipeline._maybe_dedup.assert_not_called()  # a collapse could delete the kept edit
+
+
+@pytest.mark.asyncio
+async def test_a_kept_artifact_is_read_again_only_once_it_changes(store, tmp_path, monkeypatch):
+    env, pool = _env(store, tmp_path, monkeypatch)
+    sid, old_ids = await _read_twice_archiving(env, pool, _artifact)
+    row = store.db.execute(
+        "SELECT content_hash, item_ids FROM artifact_item_state WHERE slug = ?", (env["slug"],)
+    ).fetchone()
+    assert row["content_hash"] == hashlib.sha256(SECOND.encode()).hexdigest()
+    assert sorted(json.loads(row["item_ids"])) == sorted(old_ids)
+
+    pool.extracted = 0
+    await ingest_artifact(env["pipeline"], env["art_store"], env["slug"], sid, {"markdown"})
+    assert pool.extracted == 0, "the unchanged artifact was read again"
+    await _artifact(env, THIRD)
+    assert store.get_item(old_ids[0]) is None, "the artifact's next change kept the old group"
+
+
+@pytest.mark.asyncio
+async def test_a_collapsed_kept_artifact_gives_up_its_claim_when_removed(
+    store, tmp_path, monkeypatch
+):
+    env, pool = _env(store, tmp_path, monkeypatch)
+    sid, old_ids = await _read_twice_archiving(env, pool, _artifact)
+    kept_hash = store.db.execute(
+        "SELECT content_hash FROM items WHERE id = ?", (old_ids[0],)
+    ).fetchone()["content_hash"]
+    other = store.add_source("copy", "web", "https://example.com/copy")
+    twin = store.add_item("Doc", FIRST, "document", source_id=other, content_hash=kept_hash)
+    store.add_source_location(twin, other)
+    store.db.commit()
+
+    def doc(source_id: str, item_ids: list[str], recency: float) -> DocRef:
+        return DocRef(
+            source_id=source_id,
+            source_type="web",
+            filename="Doc",
+            item_ids=item_ids,
+            content_hash=kept_hash,
+            embedding_sig=None,
+            recency=recency,
+            resident_since=1.0,
+        )
+
+    _collapse_doc(store, doc(sid, old_ids, 1.0), doc(other, [twin], 2.0))
+    assert sid in store.sources_holding_item(twin)
+    remove_artifact(store, sid, env["slug"])
+    assert sid not in store.sources_holding_item(twin), "the removed artifact kept its claim"
+
+
+@pytest.mark.asyncio
+async def test_a_kept_agent_add_is_not_reported_added_and_the_next_add_reads_again(
+    store, tmp_path, monkeypatch
+):
+    env, pool = _env(store, tmp_path, monkeypatch)
+    _, old_ids = await _read_twice_archiving(env, pool, _agent_document)
+    assert env["result"]["status"] == "duplicate"
+    slug = env["result"]["slug"]
+    row = store.db.execute(
+        "SELECT content_hash, item_ids FROM agent_item_state WHERE slug = ?", (slug,)
+    ).fetchone()
+    assert row["content_hash"] == hashlib.sha256(FIRST.encode()).hexdigest()
+    assert sorted(json.loads(row["item_ids"])) == sorted(old_ids)
+    intent = store.db.execute("SELECT 1 FROM agent_ingest_intent WHERE slug = ?", (slug,))
+    assert not intent.fetchall()
+
+    await _agent_document(env, SECOND)
+    assert env["result"]["status"] == "added"
+    assert store.get_item(old_ids[0]) is None, "the agent's next add kept the old group"
