@@ -97,6 +97,7 @@ from kiro_crew.slack.handler import (
 from kiro_crew.slack.no_stream_reply import markdown_blocks, post_markdown, seal_placeholder
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.slack.renderer_session_status import ApprovalSessionStatus
+from kiro_crew.slack.renderer_steer_note import SteerNote, without_steer_notes
 from kiro_crew.slack.renderer_stream_debt import StreamDebtNotice
 from kiro_crew.slack.renderer_stream_renewal import StreamRenewal
 from kiro_crew.slack.renderer_thinking import ThinkingReply
@@ -515,7 +516,7 @@ class SlackApprovalDecider:
 
 
 class SlackRenderer(
-    ApprovalSessionStatus, StreamDebtNotice, StreamRenewal, ThinkingReply, Renderer
+    ApprovalSessionStatus, SteerNote, StreamDebtNotice, StreamRenewal, ThinkingReply, Renderer
 ):
     """Renders abstract output events onto a Slack thread.
 
@@ -561,6 +562,8 @@ class SlackRenderer(
         # Message ts to react to (the user's triggering message). Falls back
         # to thread_ts so reactions still attach when not supplied separately.
         self._react_ts = react_ts or thread_ts or ""
+        # The message answered is the root of a 1:1 DM thread: the footer says how to go on.
+        self._dm_root = channel.startswith("D") and bool(thread_ts) and react_ts == thread_ts
         self._reactions_enabled = reactions_enabled and not code_channel_quiet(channel)
         # When slack.show_thinking is on, surface the model's reasoning as a Thinking
         # thread reply above the answer (``ThinkingReply``). Off => reasoning stays
@@ -1288,7 +1291,7 @@ class SlackRenderer(
           leaves this empty, because that sink cannot confirm delivery. The
           rescue then does nothing, which is correct.
         * It holds the text as SHOWN: thinking tags, ``[OPTIONS:…]`` markup,
-          control tags and local image paths removed, redacted. Narration folded
+          control tags, local image paths and steer notes removed, redacted. Narration folded
           into a step is not on it: it was never reply text.
 
         Slack is the only renderer this exists on because Slack is the only
@@ -1299,7 +1302,7 @@ class SlackRenderer(
         frames is throttled, replaced wholesale, or truncated, so none yields a
         per-append record of acknowledged output to rescue from.
         """
-        return self._delivered
+        return without_steer_notes(self._delivered)
 
     @property
     def turn_finalized(self) -> bool:
@@ -1357,9 +1360,8 @@ class SlackRenderer(
                 text = text[1:]
             if not text:
                 return
-        # Accumulate the FULL raw text (incl. any [OPTIONS:...]); everything
-        # the reader sees is derived from it once the turn's text is known.
-        self._accumulated += text
+        # Accumulate the FULL raw text (incl. any [OPTIONS:...]); the reader's view derives from it.
+        self._add_reply_text(text)
 
     async def on_text_continuation(self, text: str) -> None:
         """The held end of the text before the last tool call: finish its step.
@@ -1826,7 +1828,7 @@ class SlackRenderer(
                     self.channel,
                     self._stream_ts,
                     clean_text or None,
-                    None if options else build_timing_footer(turn_elapsed, None)[0],
+                    None if options else build_timing_footer(turn_elapsed, None, self._dm_root)[0],
                     self.thread_ts,
                 )
             else:
@@ -1894,7 +1896,7 @@ class SlackRenderer(
         # Timing footer, mirroring native (unless the stream's seal carried it); no
         # blocks when slack.show_timing_footer is off.
         turn_elapsed = (self._now() - self._t0) if self._t0 else 0.0
-        footer_blocks, footer_text = build_timing_footer(turn_elapsed, None)
+        footer_blocks, footer_text = build_timing_footer(turn_elapsed, None, self._dm_root)
         # Make the turn durable and stamp the control BEFORE it goes out. This is
         # the canonical Slack path, so a control posted from here with no stamp is
         # a control whose clicks can never be judged: the check abstains and

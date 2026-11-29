@@ -230,6 +230,8 @@ cron_add(
 | `persistent_session: true` (default) | `cron:{id}` (stable) | Accumulates across runs; `last_result` is carried as fenced reference data ahead of the request | Digests, trend tracking |
 | `persistent_session: false` | `cron:{id}:{uuid}` (fresh each run) | Clean slate, no `last_result` | Polling, scanners, alerting |
 
+A multi-agent job (an app cron's `agent_sequence`) gives each agent its own session: `cron:{id}:{agent}` when persistent, and a fresh `cron:{id}:{uuid}` for each agent on every run when `persistent_session` is false.
+
 The reaper tracks per-run session keys so it can still SIGKILL stuck ephemeral sessions.
 
 ### A Reminder Only (`notify_only`)

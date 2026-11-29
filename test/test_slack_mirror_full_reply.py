@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from turn_harness import Do, TurnContext, TurnScript, run_turn
+from turn_harness import Do, TurnContext, TurnRecord, TurnScript, run_turn
 
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
@@ -28,6 +28,8 @@ from kiro_crew.acp.types import (
     STOP_REASON_END_TURN,
     AcpEvent,
 )
+from kiro_crew.dashboard.chat_turn.recipient import _MIRROR_THINKING
+from kiro_crew.messaging.renderer import MIRROR_ECHO_LABEL
 from kiro_crew.slack.client import SlackClientOps
 
 _DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
@@ -297,3 +299,106 @@ class TestMirrorReplyOptionsFromNewestRowEvenWhenFlushed:
         posted = slack.thread_text()
         assert "[OPTIONS:" not in posted
         assert "Which target?" in posted
+
+
+# kiro-cli's receipt for a message folded into the running turn, as the model writes it.
+_ACK = "[STEERING steer-1a2b3c4d-0e5f: Posted both comments on the PR.]"
+_ACK_2 = "[STEERING steer-5e6f7a8b-9c0d: Left the second task alone.]"
+
+
+def _text(text: str) -> AcpEvent:
+    return AcpEvent(kind=EVENT_TEXT_CHUNK, text=text)
+
+
+async def _run_linked_reply(*events: AcpEvent) -> tuple[_NoRecipientSlack, TurnRecord]:
+    """One linked turn made of *events*: what reached the thread, and what was stored."""
+    slack = _NoRecipientSlack()
+
+    def _linked(ctx: TurnContext) -> None:
+        ctx.state.slack_client = slack
+        ctx.state.sessions.set_slack_link("dashboard:chat-1", "thread-1", "C-1")
+
+    record = await run_turn(TurnScript(events=[*events, _DONE], setup=_linked))
+    return slack, record
+
+
+def _reply_posts(slack: _NoRecipientSlack) -> list[str]:
+    """What the reply leg posted: the thread's posts but the user echo and the placeholder."""
+    posts = [a.get("text", "") for n, a in slack.calls if n == "post_message"]
+    return [p for p in posts if MIRROR_ECHO_LABEL not in p and p != _MIRROR_THINKING]
+
+
+def _stored_reply(record: TurnRecord) -> str:
+    return "\n".join(str(row.get("content", "")) for row in record.rows("assistant"))
+
+
+class TestMirrorReplyDropsTheSteerAck:
+    """The thread gets the answer without the ack; the stored row keeps it for the chip."""
+
+    @pytest.mark.asyncio
+    async def test_an_ack_on_the_last_line_is_not_posted_and_the_row_keeps_it(self) -> None:
+        slack, record = await _run_linked_reply(_text("Both are started.\n\n" + _ACK))
+        assert _reply_posts(slack) == ["Both are started."]
+        assert _ACK in _stored_reply(record)
+
+    @pytest.mark.asyncio
+    async def test_an_ack_above_the_options_is_dropped_and_the_buttons_still_post(self) -> None:
+        slack, _record = await _run_linked_reply(
+            _text("No worker is on it.\n\n" + _ACK + "\n\n[OPTIONS: Start one | Leave it]")
+        )
+        assert _reply_posts(slack) == ["No worker is on it."]
+        blocks = slack.posted_blocks_json()
+        assert "Start one" in blocks and "Leave it" in blocks
+
+    @pytest.mark.asyncio
+    async def test_a_reply_that_is_only_the_ack_posts_nothing(self) -> None:
+        slack, record = await _run_linked_reply(_text(_ACK))
+        assert _reply_posts(slack) == []
+        assert "post_blocks" not in [n for n, _ in slack.calls]
+        assert _ACK in _stored_reply(record)
+
+    @pytest.mark.asyncio
+    async def test_two_acks_in_one_reply_are_both_dropped(self) -> None:
+        slack, _record = await _run_linked_reply(
+            _text("Both are started.\n\n" + _ACK + "\n\n" + _ACK_2)
+        )
+        assert _reply_posts(slack) == ["Both are started."]
+
+    @pytest.mark.asyncio
+    async def test_an_ack_in_the_middle_leaves_the_text_on_both_sides(self) -> None:
+        slack, _record = await _run_linked_reply(
+            _text("Before the note.\n\n" + _ACK + "\n\nAfter the note.")
+        )
+        (posted,) = _reply_posts(slack)
+        assert "[STEERING" not in posted
+        assert posted.startswith("Before the note.") and posted.endswith("After the note.")
+
+    @pytest.mark.asyncio
+    async def test_an_ack_flushed_before_a_textless_last_tool_is_dropped(self) -> None:
+        # The tool boundary flushes the answer and its ack to a reply row and
+        # empties the accumulator, so the mirror reads both back from the row.
+        slack, _record = await _run_linked_reply(
+            _text("Which target?\n\n" + _ACK + "\n\n[OPTIONS: Staging | Production]"),
+            _tool(1),
+        )
+        assert _reply_posts(slack) == ["Which target?"]
+        assert "Staging" in slack.posted_blocks_json()
+
+    @pytest.mark.asyncio
+    async def test_a_reply_keeps_the_indentation_of_its_first_line(self) -> None:
+        slack, _record = await _run_linked_reply(_text("    indented = True\n\n" + _ACK))
+        assert _reply_posts(slack) == ["    indented = True"]
+
+    @pytest.mark.asyncio
+    async def test_a_complete_ack_quoted_in_a_code_block_is_dropped_too(self) -> None:
+        # The shared remover reads frames, not fences, on every channel that uses it.
+        slack, _record = await _run_linked_reply(_text("Look:\n\n```\n" + _ACK + "\n```\n\nDone."))
+        (posted,) = _reply_posts(slack)
+        assert "[STEERING" not in posted
+        assert posted.startswith("Look:") and posted.endswith("Done.")
+
+    @pytest.mark.asyncio
+    async def test_a_bracket_line_that_is_no_ack_is_posted_as_written(self) -> None:
+        # No ``steer-<id>``, so the remover does not read it as a frame.
+        slack, _record = await _run_linked_reply(_text("The tag [STEERING notes] is my own."))
+        assert _reply_posts(slack) == ["The tag [STEERING notes] is my own."]

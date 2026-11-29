@@ -431,7 +431,9 @@ async def create_session(
             worker_stubs = _kas_worker_stub_names(
                 self.acp_backend, pool_agent, session_key or "", pooled
             )
-            mcp_servers, stub_token = await self._own_stub_session(mcp_servers, session_key)
+            mcp_servers, stub_token = await self._own_stub_session(
+                mcp_servers, session_key, session_work_dir
+            )
             # After the token stamp, so a label element never carries the token.
             mcp_servers = await self._session_label_elements(
                 mcp_servers, agent or self._agent, session_work_dir, session_key
@@ -542,8 +544,9 @@ async def create_session(
     # global/workspace entry and 2.20.0 reports as the client's own (see
     # ``hoist_servers_for_session``). The kiro path returns None here and is
     # untouched.
-    # Read BEFORE the hoist: it moves app launcher entries out of the batch, and
-    # the recorded batch then lacks the snapshots this projection wrote.
+    # Read BEFORE the hoist: it moves launcher entries (app servers, the agent's own
+    # moved ones) out of the batch, and the recorded batch then lacks the snapshots
+    # this projection wrote.
     # shortcut: a create that fails before the handle records these leaves them to the
     # boot sweep, as a failed KAS create leaves its batch.
     launch_snapshots = kas_env_launch.batch_snapshot_names(kas_agents) + crew_bridged
@@ -561,6 +564,7 @@ async def create_session(
         session_token=stub_token,
         managed_entries=kas_extras.managed_entries,
         app_launches=kas_extras.app_launches,
+        user_servers=kas_extras.hoist_user_servers,
     )
     # The host's last word on its own tool surface. A host that reads an
     # agent spec passes the list straight back; one that has nothing else
@@ -1210,9 +1214,10 @@ async def _finish_create_session(
     # registered one; a host that took its agent at spawn time records nothing.
     self._harness.record_session_projection(handle, kas_agents, active_agent, shipped_helper_parent)
     # The snapshot names this projection wrote, for shutdown. session/new hoists
-    # builtin app servers, which do start through the launcher, so the names are
-    # read from the batch before that hoist (``create_session``); a caller that
-    # passes none falls back to the batch as registered.
+    # builtin app servers, which do start through the launcher, and may hoist the
+    # agent's own, any of which may too, so the names are read from the batch
+    # before that hoist (``create_session``); a caller that passes none falls back
+    # to the batch as registered.
     if launch_snapshots is None:
         launch_snapshots = kas_env_launch.batch_snapshot_names(kas_agents)
     handle.kas_launch_snapshots.extend(launch_snapshots)

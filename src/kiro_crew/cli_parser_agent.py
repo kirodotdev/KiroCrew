@@ -1018,14 +1018,23 @@ def register_memory_parser(sub: _Commands) -> None:
     )
     mem_forget = mem_sub.add_parser(
         "forget",
-        help="Delete one semantic memory key after you confirm it (owner only; "
-        "needs a terminal and the running gateway; not on native Windows)",
-        description="Delete one semantic memory key after you confirm it. Owner only: "
-        "it needs an interactive terminal and the running gateway, and it is not "
-        "available on native Windows, which has no dashboard Unix socket. There, "
-        "delete the key from the dashboard Memory page.",
+        help="Delete one semantic memory key, or every key a file lists, after you "
+        "confirm (owner only; needs a terminal and the running gateway; not on native Windows)",
+        description="Delete one semantic memory key, or every key a file lists, after you "
+        "confirm. Owner only: it needs an interactive terminal and the running gateway, "
+        "and it is not available on native Windows, which has no dashboard Unix socket. "
+        "There, delete the key from the dashboard Memory page.",
     )
-    mem_forget.add_argument("key", help="Semantic memory key to forget")
+    forget_target = mem_forget.add_mutually_exclusive_group(required=True)
+    forget_target.add_argument("key", nargs="?", help="Semantic memory key to forget")
+    forget_target.add_argument(
+        "--file",
+        dest="key_file",
+        default=None,
+        metavar="PATH",
+        help="File with one key per line (pref.* and lesson.* alike); shown once, "
+        "confirmed once by typing how many there are",
+    )
     mem_forget.add_argument(
         "--superseded-by",
         dest="superseded_by",
@@ -1033,7 +1042,13 @@ def register_memory_parser(sub: _Commands) -> None:
         help="Live key that replaces this one; recorded on the tombstone",
     )
     mem_import = mem_sub.add_parser("import", help="Import memory from JSON file")
-    mem_import.add_argument("file", help="Path to JSON file (export format)")
+    mem_import.add_argument(
+        "file",
+        help=(
+            "Path to a JSON file written by `kirocrew memory export`: an object with "
+            "'semantic' and/or 'episodic' lists"
+        ),
+    )
     mem_import.add_argument(
         "--store", default=None, help="Store to import into (default: the default store)"
     )

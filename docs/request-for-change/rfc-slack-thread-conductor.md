@@ -24,6 +24,11 @@ revision: 2
   own replies show normally, public channels need an explicit opt-in, closing
   the chat in the dashboard ends the thread, and the work ships as four PRs
   (A to D) with D landing before the switch can be turned on.
+- Amended 2026-11-28 by the owner's ruling
+  ([#44128](https://github.com/kirodotdev/KiroCrew/issues/44128), recorded in
+  [`docs/decisions/2026-11-28-a-conductor-thread-admits-every-shared-slack-user.md`](../decisions/2026-11-28-a-conductor-thread-admits-every-shared-slack-user.md)):
+  every shared user (`slack.shared_access`) may write in a Conductor thread.
+  Sections 4 and 8 carry it; a Channel Conductor and a code channel are unchanged.
 - Related: [rfc-slack-code-channels.md](rfc-slack-code-channels.md) owns the
   code-channel dispatch exemption and the work board this document reuses.
   [#41222](https://github.com/kirodotdev/KiroCrew/pull/41222) adds the
@@ -128,9 +133,10 @@ One switch, `slack.thread_conductor`, default off, turns it on.
 ## Non-goals
 
 - The per-thread Bot command (`!bot <name>`), which #41222 builds.
-- Letting shared users (`slack.shared_access`) start or drive a Conductor
-  thread. Section 4 keeps them out, as code channels do; #40210 and #23362 are
-  where that changes.
+- Giving shared users (`slack.shared_access`) the owner's controls in a
+  Conductor thread: Trust, the approval and agent pickers and worker cards.
+  Section 4 admits their messages and keeps those the owner's; `!stop` is the
+  owner's and the thread starter's.
 - Group DMs (`mpim`). The app holds no `mpim:*` scope.
 - Channels shared outside the workspace (Slack Connect). They stay excluded, as
   for code channels.
@@ -161,19 +167,27 @@ fall-through test, so both words always reach their handlers, which answer with
 section 3's table. #41222 adds `!bot`; this set is shared with it, not copied
 (section 9, PR B).
 
-The owner gate is the one every `!` command already passes in
-`_route_bang_command` ("All other ! commands are owner-only"), so a shared user
-gets "Owner-only command." and an SEL `slack.owner_command` denial.
+`!conductor` is one of the words `_route_bang_command` passes for any allowed
+or confirmed shared user ("!stop, !title, !bot and !conductor are available to
+any allowed user"). `conductor_thread.start` then answers "Owner-only command."
+to anyone who is neither the owner nor a shared user Slack confirms
+(`opener_for`), and to a shared user's channel-wide `!conductor`. A shared
+user's other `!` words get `shared_channel_agent.OTHER_WORD_TEXT` ("⛔ Only the
+owner can use that. You can use `!bot`, `!trust`, `!title`, `!compact`,
+`!stop`, `!conductor` and `!channel agent <Bot>`.") and an SEL
+`slack.owner_command` denial.
 
 What it does, in order:
 
 1. **Refuse when it cannot apply** (fixed text, one SEL row each, nothing
    changes):
-   - `slack.thread_conductor` is off: "Conductor threads are off. Turn on
-     `slack.thread_conductor`."
+   - The build has no conductor mode: "Conductor threads are not available
+     here: this build has no conductor mode."
+   - `slack.thread_conductor` is off: "Conductor threads are off. The owner
+     turns them on with `kirocrew config set slack.thread_conductor true`."
    - Not in a thread (`reply_ts == msg_ts`, the same test
-     `_bang_link_to_dashboard` uses): "Use `!conductor` inside a thread, or
-     `/kirocrew conductor <goal>` to start one."
+     `_bang_link_to_dashboard` uses): "`!conductor` works inside a thread.
+     Send it again as a reply here."
    - The channel is a code channel (`active_binding` in
      `src/kiro_crew/slack/code_channels/binding.py`): "This channel already
      runs a conductor."
@@ -433,20 +447,27 @@ with none (`code_channel_folder`). The conductor's slot is filed at start
 anyone but the owner, but it refuses `create` for the whole turn, so one
 non-owner message would block the owner's dispatch until the next turn. A code
 channel avoids this by dropping non-owner text at `inbound_gate` before it is
-routed. A Conductor thread gets the same owner-only gate in
+routed. A Conductor thread gets the same gate in
 `route_linked_thread`: for a slot with a thread binding, a message whose author
-is not `is_owner` is not routed, gets one notice per author ("This thread is the
-owner's Conductor thread."), and writes one SEL row. `is_allowed_user` is
-`is_owner` on main today, so the people this stops are shared users
-(`is_shared_user`, which `route_linked_thread` admits) and anyone the allow-list
-admits if it ever widens. Bots and the app's own echo stay dropped as today.
+is neither `is_owner` nor a confirmed shared user is not routed, gets one notice
+per author, and writes one SEL row. `is_allowed_user` is `is_owner` on main
+today, so the people this stops are a listed person Slack does not confirm and
+anyone the allow-list admits if it ever widens. Bots and the app's own echo stay
+dropped as today.
 
-**Shared users** (`slack.shared_access`): refused, as in a code channel, by the
-gate above and by `shared_user_refused_in` / `shared_user_refused_for_slot`
-reading both maps (section 2). Their `!stop`, `!compact` and `!title` are
-refused by the existing `shared_user_refused_for_session` check in
-`_route_bang_command`. The rest of the channel is unchanged for them. If
-#40210 lands, Conductor threads can follow it in a later RFC.
+**Shared users** (`slack.shared_access`): admitted, by the owner's ruling of
+2026-11-28. A confirmed shared user's message is routed like the owner's and
+recorded as that person's turn, and the exemption's sender clause admits them as
+an author (`opener_admitted`), so the conductor can still dispatch. They answer
+only the tool prompts their own turns post. Trust, `/kirocrew approval`, the
+pickers and worker cards stay the owner's, `!stop` stays the owner's and the
+thread starter's, and the words that change what the thread is are refused for
+everyone. With Trust on, their turns in the
+thread run without asking, as in any thread linked to a dashboard chat.
+`shared_user_refused_in` / `shared_user_refused_for_slot` read both maps
+(section 2) and still refuse them a thread whose row does not read back whole,
+the thread's session reached from another channel, a Channel Conductor and a
+code channel.
 
 **Where: rooms that are admitted.** A code channel is a channel the bot made
 for the work; a thread sits where other people read. The status message, worker
@@ -583,7 +604,8 @@ for a code-channel scope.
 
 ### 8. Limits
 
-1. Owner only. Shared users cannot start, write in or drive one.
+1. The owner and shared users start one and write in it. Trust, the pickers
+   and worker cards are the owner's; `!stop` is the owner's and the starter's.
 2. By default only the app's DM and private channels. Public channels need
    `slack.thread_conductor_public_channels`. Never group DMs, channels shared
    outside the workspace, code channels, or threads already linked to a
@@ -622,7 +644,8 @@ Exit criteria:
 - The same binding with the switch off, an unknown share or privacy state, a
   public channel without the opt-in, or an `ended_at` stamp is refused.
 - `shared_user_refused_in(channel, thread_ts)` and
-  `shared_user_refused_for_slot` refuse a shared user in a Conductor thread.
+  `shared_user_refused_for_slot` refuse a shared user a Conductor thread that
+  does not admit them (section 4).
 - A slot with no folder is refused `code_channel_folder`, as for a code channel.
 
 **B. Commands and locks** (findings 1, 5, 8; needs A; lands after #41222).
@@ -641,8 +664,9 @@ Exit criteria:
 - In a Conductor thread, `!conductor`, `!bot`, `!ta`, `/agent`, `!agent`,
   `!link-to-dashboard` and a dashboard agent switch each get section 3's
   answer and change nothing; none reaches the model.
-- A shared user's message in a Conductor thread is not routed and gets one
-  notice; the owner's next turn can still dispatch.
+- A shared user's message in a Conductor thread is routed as that person's
+  turn. Anyone else's is not routed and gets one notice; the owner's next turn
+  can still dispatch.
 - Closing the conductor's chat stamps `ended_at`, posts the notice once, and
   the thread's next message gets the notice and no turn.
 
@@ -694,7 +718,7 @@ gateways.
   approvals, Stop and resume work for a thread binding.
 - **Integration (after D):** a fake Slack client drives owner `!conductor` →
   conductor `session_create` → worker approval card → worker report → one
-  edited status message; a shared user's message mid-turn is dropped and the
+  edited status message; a shared user's message mid-turn is queued and the
   owner's dispatch still works; closing the chat ends the thread.
 - **Manual, real Slack workspace** with the app as installed today (no
   manifest change): the app's DM, a private channel thread, a public channel

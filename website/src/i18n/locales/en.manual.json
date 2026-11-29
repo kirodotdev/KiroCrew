@@ -302,7 +302,9 @@
       "server_refused_with_status": "The server rejected it (HTTP {{status}}) — try again in a moment.",
       "message": "Message...",
       "stop_restarts_session": "Stop will restart this session: the chat history stays, but work in progress and queued messages are dropped.",
-      "stop_did_not_go_through": "That Stop didn't go through."
+      "stop_did_not_go_through": "That Stop didn't go through.",
+      "waits_on_full_chat": "This session is waiting on something this view can't show or answer. Open it in {{page}} to respond.",
+      "question_waits_on_full_chat": "This question can't be answered here. Answer it in {{page}}."
     },
     "chatMessageList": {
       "copied": "Copied!",
@@ -2877,6 +2879,7 @@
       "could_not_load_this_issue": "Could not load this issue",
       "description": "Description",
       "due": "Due {{time}}",
+      "fields": "Fields",
       "issue_sections": "Issue sections",
       "issues": "Issues",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "{{productName}} uses your local provider CLI to load issues.",
@@ -4454,7 +4457,17 @@
       "clear_monitor": "Clear stopped monitor",
       "confirm_clear": "Clear monitor for good",
       "terminal_exits": "Restart watches the same pull request again. Clear stopped monitor removes this monitor for good and lets this session watch something else.",
-      "clear_monitor_question": "Remove this monitor for good?"
+      "restart_skips_also_wake": "Restart does not watch the other pull requests listed above.",
+      "clear_monitor_question": "Remove this monitor for good?",
+      "also_wakes_on": "Also wakes on",
+      "also_wake_states": {
+        "open": "Waiting",
+        "merged": "Merged",
+        "closed": "Closed",
+        "unreadable": "Can't be read",
+        "stopped": "Stopped with the watch"
+      },
+      "also_wake_not_delivered": "Not delivered"
     },
     "agentTemplateDetail": {
       "changes_count_one": "{{count}} change",
@@ -7080,6 +7093,7 @@
         "feed_lost": "Lost live updates from {{name}}.",
         "feed_lost_hint": "Updates stopped. Retry to catch up.",
         "approval_hint": "Approve runs this one command. Reject skips it; the agent continues without it.",
+        "override_hint": "A security rule blocked this command. Reject it here, or allow it on {{name}}'s own dashboard.",
         "file_on_crew": "The agent on {{name}} sent {{file}}. The file stays on {{name}}.",
         "retry": "Retry",
         "running_on_header": "On {{name}}",
@@ -11675,6 +11689,7 @@
       "kiroSignInCard": {
         "checking": "Checking sign-in…",
         "signed_in_with": "Signed in with {{provider}}",
+        "profile_location": "Kiro is set up in AWS account {{account}}, Region {{region}}.",
         "access_token_expires": "Access token expires {{when}} ({{at}}).",
         "sign_in_expired": "Sign-in expired.",
         "sign_in_expired_body": "Sign in again to resume sessions and agent work.",
@@ -11686,6 +11701,10 @@
         "signed_in_body_no_refresh": "Agents run as this Kiro account. This sign-in has no refresh token, so it cannot renew itself — sign in again before it expires.",
         "search_label": "Sign out or switch Kiro account",
         "search_description": "Log out of the Kiro sign-in your agents use, or sign in with another account.",
+        "api_key_ignored": "KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set <settingRef/> to true and restart {{productName}}.",
+        "api_key_sign_in_wins": "Your Kiro sign-in is used instead of KIRO_API_KEY.",
+        "api_key_in_use_title": "Running on KIRO_API_KEY",
+        "api_key_in_use_body": "Kiro Agent signs in with the KIRO_API_KEY set on this machine. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead.",
         "using_kiro_cli_title": "Using your Kiro CLI sign-in",
         "using_kiro_cli_body": "Kiro Agent runs as the account Kiro CLI is signed in to: {{account}}. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead.",
         "using_kiro_cli_body_moves": "Kiro Agent runs as the account Kiro CLI is signed in to: {{account}}. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead, and new chats move to the built-in engine.",

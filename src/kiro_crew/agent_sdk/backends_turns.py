@@ -403,7 +403,7 @@ ACP_BACKENDS_COMPACT = frozenset(
 # show no compaction on its ACP surface: no ``available_commands_update``,
 # ``session/load`` answers ``"Method not found"``, and no compaction capability is
 # advertised. Whether it summarizes for itself behind that surface is claimed in
-# neither direction (the capture stops at ``used`` 7695 of ``size`` 8192); the
+# neither direction (the capture stops at ``used`` 5620 of ``size`` 1000000); the
 # membership rests on what Crew can act on, which is no status to wait for and no
 # command to send. Because this is an ABSENCE, the frames are enough; a positive
 # claim in ``ACP_BACKENDS_COMPACT`` needs a harness DRIVEN.
@@ -428,8 +428,8 @@ ACP_BACKENDS_HARNESS_MANAGED_COMPACTION = frozenset({ACP_BACKEND_KAS})
 # deepseek is the one member. Its ACP surface emits no
 # ``available_commands_update`` at all (``session/load`` is already
 # ``Method not found``) and its ``session/update`` vocabulary carries no compaction
-# status, while its ``usage_update`` reports a real meter (``used`` 7554 -> 7695 of
-# ``size`` 8192 in one captured turn) — a reading with nowhere to go.
+# status, while its ``usage_update`` reports a real meter (``used`` 5487 -> 5620 of
+# ``size`` 1000000 in one captured turn) — a reading with nowhere to go.
 #
 # A harness in NONE of the three sets is not a member: granting this by exclusion
 # would hand a conversation-ending behaviour to every harness added later without

@@ -651,7 +651,9 @@ async def ingest_attachments(
                             "no_text_extracted",
                         )
                         continue
-                    body, whole = _clean_text(raw, lim.max_text_inject)
+                    # A parsed document can yield megabytes of text, so it is
+                    # redacted in a worker thread, as the TEXT branch's is.
+                    body, whole = await asyncio.to_thread(_clean_text, raw, lim.max_text_inject)
                     body = await _hand_over_whole_text(out, body, whole)
                     out.text_blocks.append(f"[Document: {att.name}]\n{body}\n[End of document]")
                     _audit(source, f"{source}.attachment_download", "success", att.name)

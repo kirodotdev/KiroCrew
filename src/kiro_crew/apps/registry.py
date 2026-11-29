@@ -952,6 +952,7 @@ if _typing.TYPE_CHECKING:
         Iterable,
         PlatformCompositionError,
         _configured_registry_hosts,
+        _configured_rows,
         _context_clone_sandbox_mode,
         _edition_registry_rows,
         _effective_registries,
@@ -973,6 +974,7 @@ if _typing.TYPE_CHECKING:
         _sel_credential_decision,
         _sel_credential_grant,
         _sel_fn,
+        copy,
         current_context,
         is_clone_host_trusted,
     )

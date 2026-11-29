@@ -44,8 +44,8 @@ Only the owner (set via `KIROCREW_OWNER_ID`) can use these:
 | `!link-to-dashboard` | Import this thread's history into a dashboard session and link it |
 | `!restart` | Same as `/kirocrew restart` |
 
-`!allowlist` and `/kirocrew @user` are not accepted while access is owner-only, and
-`slack.allowed_users` in config has no effect.
+`slack.allowed_users` in config has no effect. To let another person use the bot,
+see "Access control" below.
 
 The `!` commands still work. `!yolo`, `!agent`, `!dashboard` and `!restart` are
 deprecated in favour of their `/kirocrew` slash commands below, and each use posts a
@@ -83,7 +83,7 @@ Available to all allowed users (no `!` prefix needed):
 | `task run <path>` | Run an autonomous task from a spec file (`project run` is an alias; a bare `run <path>` is not a command) |
 | `task run status` | Check task runner status |
 | `task run cancel` | Cancel the running task |
-| `sessions` | List recent dashboard sessions with resume buttons, newest by your last message; `slack.sessions_limit` rows (default 10, at most 17) |
+| `sessions` | In a DM with the bot: list recent dashboard sessions with resume buttons, newest by your last message; `slack.sessions_limit` rows (default 10, at most 17). Anywhere else the bot answers "Type `sessions` in a DM with me." and posts no list |
 | `!compact` | Manually trigger context compaction |
 | `!incognito <msg>` | Send message in incognito mode (reads memory, blocks writes) |
 | `!temporary <msg>` | Send message in temporary mode (blocks both reads and writes) |
@@ -95,11 +95,11 @@ Available to all allowed users (no `!` prefix needed):
 | `/kirocrew dashboard` | Same as `!dashboard` |
 | `/kirocrew agent` | Switch the active agent |
 | `/kirocrew bot` | List Crew Bots, each by the key you type and the name the dashboard's Bots page shows (the first Bot reads `` `mate` (Bot) `` until you rename it); either one names it. The reserved `default` agent is not in the list. Slack runs no slash command in a thread, so send `!bot <name>` as a thread's first message to run that thread as a Bot |
-| `/kirocrew conductor <goal>` | The owner, or a shared user (`slack.shared_access`). Post the goal as a new message here and make its thread a Conductor thread: one way, only the owner's and the starter's messages reach it, workers show as status. In an existing thread, send `!conductor [goal]` instead. Off until Conductor threads are turned on |
+| `/kirocrew conductor <goal>` | The owner, or a shared user (`slack.shared_access`). Post the goal as a new message here and make its thread a Conductor thread: one way, only the owner's and shared users' messages reach it, workers show as status. In an existing thread, send `!conductor [goal]` instead. Off until Conductor threads are turned on |
 | `/kirocrew voice` | Configure TTS voice settings |
 | `/kirocrew yolo` | Toggle auto-approve for all tool calls |
 | `/kirocrew config` | Edit the tracked-channel list (owner only); its user half is inert |
-| `/kirocrew users` | Always refuses — multi-user access is disabled |
+| `/kirocrew users` | One line that says where the owner adds people: the dashboard's sharing page (see "Access control") |
 | `/kirocrew channels` | Manage tracked channels |
 | `/kirocrew sessions` | List recent sessions, ranked like `sessions` and capped by `slack.sessions_limit` (default 10, at most 17) |
 | `/kirocrew status` | Show runtime stats |
@@ -149,8 +149,10 @@ If the thread's dashboard tab is on Trust (from the card's "Trust session" butto
 `!trust off` leaves that tab's Trust alone and says so. Its tools and helper agents
 may still run without asking. Set that tab to Normal in its approval picker.
 
-A Slack Code channel or Conductor thread has its own setting: use
-`/kirocrew approval trust` there. A thread linked to a dashboard chat follows that
+A Slack Code channel has its own setting: use `/kirocrew approval trust` there. A
+Conductor thread has its own too: set it from the conductor's chat in the dashboard.
+With Trust on, a shared user's turn in a Conductor thread asks for no approval.
+A thread linked to a dashboard chat follows that
 chat: set Trust in the chat's approval picker. The same holds in every thread of a
 channel that a Channel Bot or Channel Conductor answers: the command turns nothing
 on there, and its `off` and `status` forms still work.
@@ -232,6 +234,12 @@ A failed turn gets 😱.
 After each reply a small "Finished in 23s · ctx 8%" line shows how long the turn
 took and how full the context is. Set `slack.show_timing_footer` to `false` to hide
 it from the next reply on; choice buttons and the Link to Dashboard button still post.
+
+In a DM, each top-level message starts a new chat, answered in a thread under it.
+The first answer of that thread ends with "Reply in this thread to continue. A new
+message starts a new chat.", also with the timing line hidden. With
+`slack.dm_single_session` on the whole DM is one chat and the line is not shown.
+The line needs `messaging.use_transport` (on by default).
 
 ## File attachments
 
@@ -341,8 +349,9 @@ a later click on it only gets a private "Already answered".
 ## Access control
 
 By default Kiro Crew on Slack answers the bot owner (`KIROCREW_OWNER_ID`) and nobody
-else. `!allowlist`, `/kirocrew @user`, `slack.allowed_users` and
-`slack.open_channels` stay inert, and stale allowlist entries are pruned at startup.
+else. Anyone else who writes to it is told, in a message only they see, who the owner
+is and where the owner adds people. `slack.allowed_users` and `slack.open_channels`
+stay inert, and stale allowlist entries are pruned at startup.
 
 ### Sharing Slack access
 
@@ -391,9 +400,11 @@ confirmed by Slack: remove them, or fix what their row says, first.
   counts.
 - **What they can do.** Talk to the bot in DMs, mentions and threads, `!stop`,
   `!title`, `!compact`, `!bot`, `!trust` (their own messages only),
-  `!conductor` and `/kirocrew conductor` (a Conductor
-  thread they start admits them and the owner only; its goal cannot be a `/`
-  command; `!stop`, Trust and worker cards there stay the owner's), answer
+  `!conductor` and `/kirocrew conductor`, write in any Conductor thread, whoever
+  started it (a goal they give cannot be a `/` command; they may `!stop` one they
+  started, which stops whatever it is running, the owner's turn and its workers
+  included; Trust and worker cards there stay the owner's; their turns in it
+  follow the approval setting you gave that thread), answer
   question cards, answer the tool-approval
   prompts their own turns post (Approve, Reject, and **Trust session** where
   the card offers it; the audit log names who clicked), and send or edit the review-mode draft of their own

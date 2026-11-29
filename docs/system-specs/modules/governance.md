@@ -796,6 +796,9 @@ remembers the document it resolved in `_TierProcessState.last_bundled` and
 `compose_installed_ceiling` reads it from there. Without that, the bundled tier would silently drop out of the
 ladder at the first refresh, loosening a ceiling an edition tightened. The packaged
 resource is static for the process lifetime, so caching it is sound.
+`bundled_tier_loaded()` reports whether a load resolved one; the gateway sends it to
+gatewayd, which never composes that tier, as `ceiling_bundled` on the owner-port
+announce (see [mcp-shareability](mcp-shareability.md)).
 
 `apply_ceiling` then validates that **composed** result the way boot does — so the
 floor gates judge what will actually govern rather than one rung of it — and installs
@@ -4689,6 +4692,31 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   withholds both, since it names `kirocrew-core`'s `delete_message`. A pattern that
   names one tool keeps an exact grant of another (`read_private` keeps
   `@server/other_tool`).
+- `platform/operator_deny_grants.py` — `sibling_tool_grants`: when only the
+  operator's `hooks.auto_deny_tools` withholds a plain `@server` grant (the ceiling
+  and profiles permit it, `hooks.confirm_tools` does not name it), the `allowedTools`
+  writers (`mcp_sources.sync_shared_server_refs`, which grants the user's own
+  `mcp.json` servers, and `auto_approve._apply_allowed_tools_ceiling` and
+  `auto_approve.final_ceiling_pass`, which a rebuild of an existing spec meets, for the
+  spec on disk; `kas_agents._ceiling_permitted` for the KAS projection) put back one exact
+  `@server/<tool>` grant for each tool the probe cache lists
+  (`kas_hook_mcp.cached_mcp_tool_names`) that the filter's own predicate permits.
+  A tool any deny pattern can name stays without a grant and is refused at the
+  gate; a tool the cache does not list, a cached name with any character outside
+  `A-Z a-z 0-9 _ . -` (a glob, brace or backslash escape kiro-cli would read, `/`,
+  whitespace), and a wildcard grant get none, so they ask. Never wider than the
+  `@server` grant it replaces. Without it, `["@playwright/browser_tabs"]` made
+  every other playwright tool ask on each call. The probe cache is in memory and the
+  spec is built at boot, before the first probe, so a server found with no list is
+  remembered and `ensure_agent_materialized` rebuilds the spec at the next start
+  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. A
+  `@server` grant the spec held only in its own `allowedTools` is gone from the list
+  that rebuild reads, so its other tools still ask after a cold boot (deferred,
+  [#44187](https://github.com/kirodotdev/KiroCrew/issues/44187)). The
+  `mcp_auto_approve_withheld` record each of them emits names the exact grants put
+  back (`stand_in_note`), so the trail matches what was written. The other
+  `allowedTools` writers (`mcp_agent_sync`, app agents, doctor's auto-fix) still drop
+  the whole server.
 - `platform/governance_profiles.py` — `ProfileStore` (hot-reload),
   `resolve_active_scope`, `governance_permits`, `governance_floor_ordinal`,
   `GOVERNANCE_ERROR_REASON` (the eval-error marker consumers match on),

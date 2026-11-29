@@ -644,9 +644,11 @@ async def _prompt_loop(
                     # stdin close, so kiro-cli gets the same bounded chance to
                     # exit on it that a shutdown gives.
                     if self._is_kiro:
-                        await self._kill_process(force=True, exit_grace=_EOF_EXIT_GRACE_SECS)
+                        await self._kill_process_ending_leftovers(
+                            force=True, exit_grace=_EOF_EXIT_GRACE_SECS
+                        )
                     else:
-                        await self._kill_process(force=True)
+                        await self._kill_process_ending_leftovers(force=True)
                     raise AcpProcessDied(
                         f"tool stalled — no data for {_stall_idle:.0f}s; agent killed to recover"
                     )

@@ -6402,7 +6402,12 @@ a respawn and an evicted binding all share, and in each of those the tree answer
 would hand a subagent its parent's session. What repairs a deferred identity is
 the owning session's own claim — pushed before `session/new` where the owner is
 known, at `rekey()` on a pooled claim, and after `new_conversation` re-launches a
-worker's stubs.
+worker's stubs. Before `session/new` means the shared runtime
+(`runtime_session_setup._own_stub_session`) and a pi session
+(`client_mcp_array._republish_pi_mcp_handoff`), whose harness starts the stubs and
+lists their tools while it serves that request; both publish the token's signed
+mapping first, or the pooled backend's policy read is refused as unattested and the
+listing goes out unfiltered.
 
 **And re-pushed at the start of every turn**, which is what re-binds a token whose
 daemon restarted under it and bounds that outage to the turn it happened in. Two
@@ -7234,6 +7239,13 @@ blocking one. The loop itself is the same on every platform. Windows
 a daemon thread into a queue the loop waits on with the same short timeout; the
 worker, the parked-call timer, cancels and ping answers do not depend on how a
 frame was read.
+
+**A call still running at EOF.** At stdin EOF the loop waits `_EOF_JOIN_SECS`
+(5 s) for the call on the worker, then exits. A call still running then never
+gets its answer, so the loop logs one WARNING, `stdio EOF: tool call abandoned;
+tool=<name> age_s=<run time> join_s=<wait>`, with no arguments, request id or
+result; a call that ends inside the wait is settled as any finished call is
+and logs nothing new.
 
 **The progress heartbeat.** A parked call whose `tools/call` carried a
 `_meta.progressToken` (a string or an integer; `request_progress_token`) gets an

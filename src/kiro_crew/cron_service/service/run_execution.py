@@ -140,6 +140,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # when a result is produced; comparing strings cannot, because a run
         # may reproduce the previous text.
         job.result_produced = False
+        # Before the jitter wait, so a run stopped in it files no earlier output.
+        job.run_output = ""
         # Likewise the failure marker: a run stopped in its jitter wait counted
         # no failure, so the merge must not judge the last run's against the limit.
         job.failure_recorded = False
@@ -301,7 +303,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     # Uncut: CronHistoryStore.append truncates once, keeping URLs
                     # and the outcome line.
                     summary=run_result or row_error,
-                    trace=run_result or "",
+                    # A script's printed output leads, then the result it returned.
+                    trace="\n\n".join(t for t in (terminal.run_output, run_result) if t),
                     error=row_error,
                     last_error_kind="" if interrupted else terminal.last_error_kind,
                     idle=terminal.idle_run and status == "success",

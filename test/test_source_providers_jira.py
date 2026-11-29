@@ -12,8 +12,10 @@ from source_providers_helpers import _mock_source_sel_fixture  # noqa: F401
 from source_providers_helpers import _no_visibility_refresh_side_task  # noqa: F401
 
 from kiro_crew import platform_compat
+from kiro_crew.config import sections
 from kiro_crew.config.loader import read_env_file_credential
 from kiro_crew.dashboard.handlers import source_providers as source
+from kiro_crew.dashboard.source_providers import jira
 
 
 class TestGetJiraAuth:
@@ -970,20 +972,45 @@ class _JiraRecordingSession:
         return _JiraFakeResponse(self._body)
 
 
-def _jira_recording_session(monkeypatch, fields: dict) -> list[str]:
-    """Arm a fake Jira endpoint serving *fields*; return the recorded URL list."""
-    body = json.dumps({"fields": fields}).encode("utf-8")
+def _jira_recording_session(
+    monkeypatch, response: dict, entries: list[sections.JiraAuthEntry]
+) -> list[str]:
+    """Arm a fake Jira endpoint serving *response*; return the recorded URL list.
+
+    *entries* is the ``dashboard.jira_auth`` the fetch reads its custom field
+    ids from; the credential lookup is stubbed separately.
+    """
+    body = json.dumps(response).encode("utf-8")
     seen: list[str] = []
     monkeypatch.setattr(
         source.aiohttp, "ClientSession", lambda *a, **kw: _JiraRecordingSession(body, seen)
     )
     monkeypatch.setattr(source, "_get_jira_auth", lambda host: ("e@example.com", "tok"))
+
+    class FakeDashboard:
+        jira_auth = entries
+
+    class FakeConfig:
+        dashboard = FakeDashboard()
+
+        @classmethod
+        def load(cls):
+            return cls()
+
+    monkeypatch.setattr(source, "KiroCrewConfig", FakeConfig)
     return seen
 
 
-async def _jira_fetch(monkeypatch, fields: dict) -> tuple[dict, list[str]]:
+async def _jira_fetch(
+    monkeypatch,
+    fields: dict,
+    names: dict | None = None,
+    schema: dict | None = None,
+    entries: list[sections.JiraAuthEntry] | None = None,
+) -> tuple[dict, list[str]]:
     """Drive ``_fetch_jira_issue`` over a canned payload; return it and the URLs."""
-    seen = _jira_recording_session(monkeypatch, fields)
+    response = {"fields": fields, "names": names or {}, "schema": schema or {}}
+    seen = _jira_recording_session(monkeypatch, response, entries or [])
     ref = source.parse_source_url("https://acme.atlassian.net/browse/PROJ-123")
     return await source._fetch_jira_issue(ref), seen
 
@@ -1054,3 +1081,105 @@ class TestJiraFixVersionInPayload:
         issue, _seen = await _jira_fetch(monkeypatch, {"summary": "Unscheduled"})
         assert issue["milestone"] is None
         assert "fix versions" not in issue["partialSections"]
+
+
+_STANDARD = "com.atlassian.jira.plugin.system.customfieldtypes:"
+_ACCEPTANCE_ADF = {
+    "type": "doc",
+    "version": 1,
+    "content": [
+        {"type": "paragraph", "content": [{"type": "text", "text": "The panel lists it."}]}
+    ],
+}
+
+
+class TestJiraCustomFields:
+    """Custom fields load by default, by display name, and per host on request."""
+
+    @pytest.mark.asyncio
+    async def test_default_custom_fields_with_a_value_load_by_display_name(
+        self, monkeypatch
+    ) -> None:
+        issue, seen = await _jira_fetch(
+            monkeypatch,
+            {
+                "summary": "x",
+                "customfield_10050": _ACCEPTANCE_ADF,
+                "customfield_10016": 3.0,
+                "customfield_10020": None,
+                "customfield_10030": [{"value": "Mobile"}, {"value": "Web"}],
+                "customfield_10019": "0|i0000b:",
+                "customfield_10060": "3_*:*_1_*:*_86400000",
+                "customfield_10070": "no schema entry",
+            },
+            names={
+                "customfield_10050": "Acceptance Criteria",
+                "customfield_10016": "Story Points",
+                "customfield_10030": "Platforms",
+                "customfield_10019": "Rank",
+                "customfield_10060": "[CHART] Time in Status",
+            },
+            schema={
+                "customfield_10050": {"custom": f"{_STANDARD}textarea"},
+                "customfield_10016": {"custom": "com.pyxis.greenhopper.jira:jsw-story-points"},
+                "customfield_10020": {"custom": f"{_STANDARD}float"},
+                "customfield_10030": {"custom": f"{_STANDARD}multiselect"},
+                "customfield_10019": {"custom": "com.pyxis.greenhopper.jira:gh-lexo-rank"},
+                "customfield_10060": {"custom": "com.atlassian.jira.ext.charting:timeinstatus"},
+            },
+        )
+        assert "fields=summary," in seen[0]
+        assert ",fixVersions,*all&expand=names,schema" in seen[0]
+        assert issue["customFields"] == [
+            {
+                "id": "customfield_10050",
+                "name": "Acceptance Criteria",
+                "value": "The panel lists it.",
+            },
+            {"id": "customfield_10016", "name": "Story Points", "value": "3"},
+            {"id": "customfield_10030", "name": "Platforms", "value": "Mobile, Web"},
+        ]
+
+    @pytest.mark.asyncio
+    async def test_a_host_list_requests_and_returns_only_those_fields_in_its_order(
+        self, monkeypatch
+    ) -> None:
+        entry = sections.JiraAuthEntry(
+            host="ACME.atlassian.net", custom_fields=["customfield_2", "customfield_1"]
+        )
+        issue, seen = await _jira_fetch(
+            monkeypatch,
+            {"customfield_1": "0|i0000b:", "customfield_2": "two", "customfield_3": "three"},
+            schema={"customfield_1": {"custom": "com.pyxis.greenhopper.jira:gh-lexo-rank"}},
+            entries=[entry],
+        )
+        assert ",fixVersions,customfield_2,customfield_1&expand=names,schema" in seen[0]
+        assert "*all" not in seen[0]
+        # A listed field shows even when its type is one the default leaves out.
+        assert [f["value"] for f in issue["customFields"]] == ["two", "0|i0000b:"]
+
+    @pytest.mark.asyncio
+    async def test_an_empty_host_list_loads_no_custom_field(self, monkeypatch) -> None:
+        entry = sections.JiraAuthEntry(host="acme.atlassian.net", custom_fields=[])
+        issue, seen = await _jira_fetch(monkeypatch, {"customfield_1": "one"}, entries=[entry])
+        assert ",fixVersions&expand=names,schema" in seen[0]
+        assert issue["customFields"] == []
+
+    @pytest.mark.parametrize(
+        ("value", "text"),
+        [
+            ({"displayName": "Ada Lovelace", "name": "ada"}, "Ada Lovelace"),
+            ({"name": "2.4.0"}, "2\\.4.0"),
+            ({"value": "Hardware", "child": {"value": "Keyboard"}}, "Hardware \u203a Keyboard"),
+            ({"value": "1. High"}, "1\\. High"),
+            ("*kept as sent*", "*kept as sent*"),
+            (2.5, "2.5"),
+            (7, "7"),
+            (True, ""),
+            ({"ongoingCycle": {"breached": False}}, ""),
+            ([["nested"]], ""),
+            ("  ", ""),
+        ],
+    )
+    def test_a_value_becomes_its_label_or_nothing(self, value, text) -> None:
+        assert jira._jira_field_text(value) == text

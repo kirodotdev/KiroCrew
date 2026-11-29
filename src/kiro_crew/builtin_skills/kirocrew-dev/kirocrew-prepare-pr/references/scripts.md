@@ -37,4 +37,10 @@ entry point. `local_review.py` needs the siblings `_review_base_files.py` and
 review's base-side files through one `git cat-file --batch` process, and leaves to
 `git show` whatever is not a file of the base commit. `pre_push_gate.py` asks git for
 the work tree's root once a run. Its `rev-parse --absolute-git-dir` needs git 2.13;
-the batch read needs nothing newer.
+the batch read needs nothing newer. `prove.py` locks its throwaway worktree for the
+run, so a `git worktree prune` from another checkout cannot drop it. The lock names the
+run's PID, and the next run clears the worktree of a run that was killed. Naming it
+needs git 2.33 and, on Linux, a readable `/proc/self/ns/pid`; without either, the lock
+carries only git's own reason. Clearing asks `kiro_crew.platform_compat` whether the
+PID is gone, so a run under a `python3` that cannot import `kiro_crew` clears nothing.
+A leftover no run clears waits for `git worktree unlock`.

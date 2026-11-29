@@ -113,7 +113,9 @@ TOUCH_EVERY_SECS = 60.0
 #: Chat files kept open at once.
 OPEN_MAX = 8
 #: Bump when the stored shape changes; a file of another version is rebuilt.
-FORMAT_VERSION = 2
+#: 3: a row's body is folded with NFKC before the case fold (``fold_text``), and a
+#: query is folded the same way, so rows written under 2 are rebuilt.
+FORMAT_VERSION = 3
 #: The steer states a row can still leave for ``superseded`` (``chat_delivery``).
 _OPEN_STEER_STATES = frozenset({"written", "requeued"})
 #: Watched rows at most this far apart are read in one page.

@@ -892,7 +892,8 @@ async def _route_linked_thread(
             tell_owner_only,
         )
 
-        # *reply_ts* too: a Conductor thread is the owner's in any channel or DM.
+        # *reply_ts* too: a Conductor thread admits only a shared user still
+        # confirmed, in any channel or DM.
         if await asyncio.to_thread(
             shared_user_refused_in, channel, reply_ts, sender=user_id
         ) or await shared_user_refused_unbound(slack, channel):
@@ -930,8 +931,8 @@ async def _route_linked_thread(
 
             await _tell(slack, channel, user_id, reply_ts)
             return LinkedRoute.REFUSED
-    # A Conductor thread (``kiro_crew.slack.conductor_thread``): only the owner's
-    # messages reach its session, an ended one runs nothing and never falls back to
+    # A Conductor thread (``kiro_crew.slack.conductor_thread``): only the owner's and
+    # shared users' messages reach its session, an ended one runs nothing and never falls back to
     # plain routing, and the words that would change what it is are answered here.
     from kiro_crew.slack import conductor_thread
 

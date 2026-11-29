@@ -38,9 +38,12 @@ way kiro-cli does: a relative glob such as the shipped
 bound), `~/` at `$HOME`, and an absolute path at its own glob-free prefix. They
 add what kiro-cli inherits by default: the global root `~/.kiro/steering`
 always (the host tree, which is the one folder steering skips as delivered),
-and the project's steering root and `AGENTS.md` when a project is bound. Codex
-reads the project's `AGENTS.md` itself from its working directory, so on Codex
-the gateway leaves that file out. A hit is
+and the project's steering root and `AGENTS.md` when a project is bound. Codex,
+OpenCode and Pi read the project's `AGENTS.md` themselves from their working
+directory, so there the gateway leaves that file out. On Claude Code it leaves it
+out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
+directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
+which a project that owns its `.claude/settings.local.json` turns off. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
 cannot be globbed skips only itself.
@@ -537,7 +540,9 @@ An agent spec's hook is named `<agent>/<Event>/<n>`, where `n` is the `#n` in
 the name the log gives it (`my-agent spec hook (PreToolUse #2)`). A Hooks-page
 hook is named by its name. The refusal prints the exact name to copy. A hook
 the list leaves out is refused, and a refused `preToolUse` hook blocks the
-call. With no `hooks` list every hook runs. The list only decides whether a
+call. While the row is off, every hook is refused, and the refusal the agent
+reads names the row and the hook; for any event but `preToolUse` it also says
+tools are not affected. With no `hooks` list every hook runs. The list only decides whether a
 hook runs: a listed hook still meets the blocked-commands list and the sandbox,
 as in a chat. The number is the hook's place in the spec, so reordering the
 spec's hooks changes which one a name means. A `PreCompact` or `PostCompact`

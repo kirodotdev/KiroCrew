@@ -119,3 +119,53 @@ def _fresh_backend_tmp_socket_room_warnings(_floor_monkeypatch):
 
     _floor_monkeypatch.setattr(backend_tmp, "_warned_roots", set(), raising=False)
     _floor_monkeypatch.setattr(backend_tmp, "_SUN_PATH_BYTES", sys.maxsize, raising=False)
+
+
+@per_test_guard
+def _reset_operator_deny_unlisted_servers():
+    """Start each test with no server waiting for a tool list to get its grants.
+
+    ``platform.operator_deny_grants`` remembers, process-wide, each server a grant
+    writer found withheld by a deny rule with no cached tool list, so the rebuild
+    runs again once the list arrives. One test's server would otherwise make a later
+    test's session start rebuild a spec it never scheduled.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.platform.operator_deny_grants")
+        if module is not None:
+            with module._UNLISTED_LOCK:
+                module._UNLISTED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_mcp_folder_scope_folders():
+    """Start each test with no chat folders recorded by the MCP gateway.
+
+    ``mcp_gateway.folder_scope`` keeps each session's folder from its claim
+    frame. Tests reuse session keys with their own ``tmp_path`` folders, so a
+    folder one test left would scope the next test's calls to the wrong place.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_gateway.folder_scope")
+        if module is not None:
+            module.forget_session_folders()
+        scope = sys.modules.get("kiro_crew.mcp_gateway.backend_caller_scope")
+        if scope is not None:
+            # The owner's Shared Crew answer is daemon-wide: a test that set it
+            # would otherwise open roots sharing for the next.
+            scope.set_shared_roots(False)
+            scope.set_tab_tenancy(False)
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

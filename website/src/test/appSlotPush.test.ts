@@ -224,6 +224,17 @@ describe('appSlotPush', () => {
     expect(w.onChange).toHaveBeenCalledTimes(1)
   })
 
+  it('signals when needs_full_chat turns on and when it turns off', () => {
+    owners.set('s1', 'spec-builder')
+    listed.set('s1', { key: 's1', messages: 2, running: false, needs_full_chat: false })
+    const w = watcher()
+    createAppSlotPush('spec-builder').watch('s1', w)
+    noteAppSlotRows([{ key: 's1', messages: 2, running: false, needs_full_chat: true }])
+    expect(w.onChange).toHaveBeenCalledTimes(1)
+    noteAppSlotRows([{ key: 's1', messages: 2, running: false, needs_full_chat: false }])
+    expect(w.onChange).toHaveBeenCalledTimes(2)
+  })
+
   it('reads a slot_patch row as stating only the fields it carries', () => {
     owners.set('s1', 'spec-builder')
     listed.set('s1', { key: 's1', messages: 3, running: false })

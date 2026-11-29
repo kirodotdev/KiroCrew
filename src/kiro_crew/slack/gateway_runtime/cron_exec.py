@@ -706,6 +706,9 @@ async def _cron_run_script(self: GatewayOrchestrator, job: CronJob) -> str | Non
             job.last_error = "Another run of this job was already starting or running"
             job.run_never_started = True
             return None
+        # What the script printed, for its history row's trace on every outcome below.
+        output = result.get("output")
+        job.run_output = output if isinstance(output, str) else ""
         if status == "ok":
             job.clear_carried_result()
             job.last_error = ""

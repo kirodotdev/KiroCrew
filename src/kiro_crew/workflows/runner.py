@@ -895,7 +895,10 @@ class _RunContext:
             tool = shown
             if timer is not None:
                 return  # the pending send carries this call
-            wait = 0.0 if sent_at is None else sent_at + PROGRESS_EVERY_SECS - time.monotonic()
+            wait = 0.0
+            if sent_at is not None:
+                # Capped: on a clock that did not tick since the send, the sum rounds past it.
+                wait = min(sent_at + PROGRESS_EVERY_SECS - time.monotonic(), PROGRESS_EVERY_SECS)
             if wait <= 0:
                 send()
             else:

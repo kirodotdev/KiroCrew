@@ -10,6 +10,7 @@ The MCP Tools repair and probe and the MCP Governance read stay in
 from __future__ import annotations
 
 import contextlib
+import json
 import logging
 import platform as _plat
 from collections.abc import Iterator, Mapping
@@ -279,6 +280,127 @@ def _doctor_template_mcp_additions() -> None:
             for name, add in servers.items()
         )
         print(f"  mcp additions: {render._safe_display(template)} \u2014 {listed}")
+
+
+def _doctor_fork_edition_refs(cfg: KiroCrewConfig) -> None:
+    """One row per fork of the default agent that mounts an edition server it cannot call.
+
+    A crew's copy of the default spec made before the edition supplied a server is
+    refreshed with that server in its ``mcpServers``, but no ``@<server>`` ref is
+    written into its ``tools``: the one-time grant
+    (``grant_edition_refs_once``) runs on the default spec only, and
+    the fork is the user's file. So the copy lists the server while its sessions
+    cannot call it. Reported only while the default spec still holds the ref, so a
+    ref the user removed there is not pressed onto its forks, and only for a direct
+    fork its crew is still bound to (the fork refresh's own corroboration).
+
+    The fix differs by fork. One with no saved capabilities is the user's to edit,
+    and no dashboard writer edits a private copy's ``tools``, so the row says to
+    add the ref in its file. One that follows its parent through saved
+    capabilities changes ``tools`` only through the owner's review: an edit to its
+    file breaks the reviewed digest and the fork refresh then blocks its sessions,
+    so the row names the capability route's ``inherit`` operation instead. Reports
+    only, writes nothing and appends no issue, like the authored-agent rows. Silent
+    on the public build, whose edition supplies no server. Names come off
+    hand-editable files, so every one goes through ``_safe_display``.
+    """
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import agent_state, user_json
+    from kiro_crew.mcp_utils import mcp_server_alias
+
+    def _spec(name: str) -> dict[str, Any] | None:
+        path = agent_mod.agent_spec_path(name)
+        if path is None or path.suffix != ".json":
+            return None
+        spec = user_json.loads_user_json(path.read_text(encoding="utf-8"))
+        return spec if isinstance(spec, dict) else None
+
+    def _reaches(spec: Mapping[str, Any], alias: str) -> bool:
+        # The grant's own test for a ref the user keeps, plus ``*``, which selects
+        # every declared server.
+        tools = spec.get("tools")
+        return isinstance(tools, list) and any(
+            isinstance(t, str) and (t in ("*", f"@{alias}") or t.startswith(f"@{alias}/"))
+            for t in tools
+        )
+
+    try:
+        # Each edition server under its slash-free alias.
+        aliases = [
+            mcp_server_alias(name)
+            for name, spec in agent_mod._extra_mcp_servers().items()
+            if name not in agent_mod._MANAGED_MCP_SERVERS
+            and agent_mod._mcp_server_emission_eligible(name, spec)
+        ]
+        default = _spec(_MAIN_AGENT_NAME) if aliases else None
+        aliases = [alias for alias in aliases if default and _reaches(default, alias)]
+        forks = agent_state.all_fork_info() if aliases else {}
+    except Exception:
+        # Triage must survive an unreadable spec or lineage record; the rows are advisory.
+        return
+
+    plain: list[str] = []
+    following: list[str] = []
+    for name in sorted(forks):
+        if forks[name]["forked_from"] != _MAIN_AGENT_NAME:
+            continue
+        crew = forks[name]["private_to"]
+        binding = cfg.agents.get(crew)
+        if binding is None or binding.kiro_agent != name:
+            continue
+        try:
+            spec = _spec(name)
+            follows = agent_state.get_capabilities(name) is not None
+        except Exception:
+            continue
+        if spec is None or not isinstance(spec.get("mcpServers"), dict):
+            continue
+        servers = spec["mcpServers"]
+        missing = [
+            f"@{alias}"
+            for alias in aliases
+            if isinstance(servers.get(alias), dict)
+            and servers[alias].get("disabled") is not True
+            and not _reaches(spec, alias)
+        ]
+        if not missing:
+            continue
+        kind = "follows the default agent" if follows else "a copy of the default agent"
+        (following if follows else plain).append(missing[0])
+        refs = ", ".join(render._safe_display(ref) for ref in missing)
+        print(
+            f"  mcp tool refs: \u26a0 agent {render._safe_display(name)} ({kind}, crew "
+            f"{render._safe_display(crew)}) cannot call {refs}"
+        )
+    if not (plain or following):
+        return
+    render._print_wrapped(
+        "Each of these crews' copies of the default agent lists these servers in its "
+        "mcpServers but holds no tool reference to them, so its sessions cannot call "
+        "them while the default agent can; Kiro Crew adds no tool reference to a copy. "
+        "If you removed a ref on purpose, nothing needs fixing."
+    )
+    if plain:
+        directory = render._safe_display(str(agent_mod.kiro_agents_dir_path()))
+        render._print_wrapped(
+            "For a copy of the default agent: add each listed ref (for example "
+            f"{json.dumps(plain[0])}) to the tools list in that agent's file in "
+            f"{directory}; later rebuilds keep it.",
+            keep=(directory,),
+        )
+    if following:
+        # Kept on one line: the body is pasted whole.
+        operation = json.dumps({"section": "tools", "id": following[0], "action": "inherit"})
+        body = f'{{"revision": <revision>, "operations": [{operation}]}}'
+        render._print_wrapped(
+            "For an agent that follows the default agent: do not edit its file, which "
+            "makes its sessions refuse to start; its tools change only through the "
+            "owner's review. As the owner, with the crew named in its row: GET "
+            "/api/agents/<crew>/capabilities for its revision, POST "
+            f"{body} to /api/agents/<crew>/capabilities/preview, then PUT the same body "
+            "with the returned preview_token to /api/agents/<crew>/capabilities.",
+            keep=(body,),
+        )
 
 
 def _doctor_selected_backend_projection(cfg: KiroCrewConfig) -> None:

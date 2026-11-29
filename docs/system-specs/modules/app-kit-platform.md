@@ -32,8 +32,8 @@ unknown-key warnings. Install, update and uninstall republish the declarations a
 they finish, and so do both callers of `register_external_app` (the
 `POST /api/apps/register` route and the registry pipeline's self-managed
 install), off the event loop, so a running gateway sees a newly declared key
-without a restart. Non-gateway CLI commands
-and slim MCP startup prime
+without a restart. Non-gateway CLI commands,
+slim MCP startup and the MCP gateway helper (`mcp_gateway.gatewayd`) prime
 installed app and admissible companion declarations before their first config
 load and before an event loop starts. This priming reads the admission policy
 without side effects: it seeds no policy file and writes no SEL record.
@@ -681,8 +681,8 @@ send without `meta.sendId`, because its sender may have drawn the row. The
 `slots` frame that follows still restates the slot's row. `useSlotListSync`
 (`hooks/websocket/slotList.ts`) hands each list it applies, a full `slots` frame
 or the partial rows of a `slot_patch`, to `noteAppSlotRows`. For a watched slot
-it compares `messages`, `running`, `stopping`, `queue_depth` and
-`pending_approval` (`SLOT_ROW_FIELDS`) with the values it last saw, and a change
+it compares `messages`, `running`, `stopping`, `queue_depth`,
+`pending_approval` and `needs_full_chat` (`SLOT_ROW_FIELDS`) with the values it last saw, and a change
 signals the owning app as a frame does. A field a `slot_patch` row omits keeps
 its last value. The first values are the row this tab lists when the watch
 starts, because the embed reads at mount. A slot not listed then signals on its
@@ -730,6 +730,33 @@ Writers: `website/src/app-sdk/slotPush.ts`, `website/src/app-sdk/ChatEmbed.tsx`,
 Tests: `website/src/test/ChatEmbed.pushRead.test.tsx`,
 `website/src/test/appSlotPush.test.ts`,
 `website/src/test/useWebSocket.appSlotRows.test.ts`, `test/test_app_slot_push_frames.py`.
+
+## ChatEmbed full-chat notice
+
+`ChatEmbed` cannot draw a change card or a guide offer (the `card` row is
+undrawn), has no browser card, and draws an MCP server's question read-only. So
+it shows one text notice above its composer, naming Sessions, while either holds:
+
+- the newest read, not stalled, carries `needs_full_chat: true`. The slot-detail
+  handler reads it on the event loop, before its off-loop render, from the same
+  `slot._full_chat_waits` the slot list reads (`full_chat_waits.py`: a change
+  card the person can still act on, a live guide offer, or a parked browser
+  `ask`), so it comes from the stores that own these waits, never from rows;
+- the session's turn is running and a read row has role `elicitation` with no
+  `meta.resolved`.
+
+When the first holds, the notice says the session waits on something this view
+can't show or answer. When only the second holds, the question is on screen, so
+it says the question can't be answered here.
+
+The notice has no button or link: navigating away would drop the unsent draft
+and staged files. Rows draw as before and applying a change stays owner-only.
+Sessions does not list a chat an app keeps out of the session lists
+(`permissions.hiddenSessions`), so such an app shows those chats with `ChatPanel`.
+Writers: `src/kiro_crew/dashboard/chat_api/slot_detail.py`,
+`website/src/app-sdk/ChatEmbed.tsx`.
+Tests: `test/test_slot_detail_needs_full_chat.py`,
+`website/src/test/ChatEmbed.fullChatNotice.test.tsx`.
 
 ## ChatEmbed read relay
 
@@ -6781,7 +6808,7 @@ change lands in its owner.
 |---|---|
 | `registry.py` | The facade: the only import path and patch surface, plus the build step (`_run_app_build`) and the two index-entry name gates (`_admit_cached_index_entries`, `_admit_fetched_index_entries`) |
 | `registry_pipeline/subprocess_env.py` | The environments registry children start with: `minimal_env`, the credential-free `anonymous_git_env`, the `detectInstalled` probe env, and `_git_network_env`, which adds the operator's proxy and CA-bundle variables (`_GIT_NETWORK_ENV_KEYS`) to the git clone/fetch/pull spawn only, never to an install, build or app child, because a proxy URL can carry credentials. `_git_network_step_env` builds that environment for one network step from the ssh-agent forward the step's own `wrap_argv` applied (`forward_ssh_auth_sock_out`), not the one it asked for. Kept, it repairs a stale `SSH_AUTH_SOCK` off the event loop (`resolve_ssh_auth_sock`, the agent-session spawn's repair): the gateway's own value names the agent socket of the login session it was started in. A socket the repair finds is used only when it is the operator's own (`_found_agent_socket`, through `agent_socket_refusal`). Not kept, it runs no repair and removes `SSH_AUTH_SOCK` and `SSH_AGENT_PID`. A fetch, pull or clone that cannot reach the remote appends the fixed `_GIT_NETWORK_FAILURE_HINT` (`git_targets.py`), which names the variables and never their values. The `_SAFE_ENV_KEYS` allowlist that `minimal_env` and `anonymous_git_env` share carries `ProgramData`, a path rather than a credential, because Win32-OpenSSH exits 255 with no output when it is unset and every ssh:// clone on Windows then fails |
-| `registry_pipeline/git_targets.py` | Clone-target text: the target an entry names, host and SSH parsing, the unsupported query, fragment and ambiguous SSH/SCP forms, userinfo stripping, normalization and comparison, the one-shot credential environment, the fixed classes credentialed git output is reduced to, and the fixed cause a failed registry index fetch is classified into (`_classify_registry_fetch_failure`) |
+| `registry_pipeline/git_targets.py` | Clone-target text: the target an entry names, host and SSH parsing, the unsupported query, fragment and ambiguous SSH/SCP forms, userinfo stripping, normalization and comparison, the one-shot credential environment, the fixed classes credentialed git output is reduced to, and the fixed cause a failed registry index fetch is classified into (`_classify_registry_fetch_failure`). ssh's `Permission denied (<methods>)` is matched by `kiro_crew/ssh_auth_refusal.py`, which the remote crew token mint shares. This owner binds its names (`_is_ssh_auth_refusal`, `_ssh_method_list_closes`, `_SSH_REFUSAL_PREFIX`, `_SSH_METHOD_CHARS`) for the facade and `manifests.py` |
 | `registry_pipeline/gh_credential.py` | The second attempt at a private `https://github.com/<owner>/<repo>` source: the URL check that is the only repository text reaching a `gh` argv (`_github_https_repo`), the output shape that reads like a private repository (`_private_github_shaped`), the argv-only access check through the hardened `github_runner` (`_gh_access`, causes `gh_missing`, `gh_signed_out`, `gh_no_access`, and `gh_strict_mode` when strict provider-binary mode is on), the network-step env that makes `gh` git's only credential helper (`_gh_credential_env`), and the install banner sentence. Kiro Crew never reads the token; an index-originated fetch never reaches it |
 | `registry_pipeline/caches.py` | Everything under `cache/app-manifests`: manifest-cache and index-cache identity, paths, TTLs, reads and writes, expiry, garbage collection, and the legacy-filename migration |
 | `registry_pipeline/sources.py` | Which registries are in force: the bundled seed and edition rows, pinned and effective registries, identity keys, trust tiers, clone-host trust and sandbox mode, and the owner-designated same-repo carve-out with its SEL records |

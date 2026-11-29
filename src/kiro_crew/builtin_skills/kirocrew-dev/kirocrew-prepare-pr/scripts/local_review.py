@@ -1852,12 +1852,13 @@ def stale_copy_hint(worktree: str, base_sha: str, base_ref: str) -> Optional[lis
     # them from the base commit. Its directory is created here, empty, private
     # and unpredictable (mkdtemp), because a fixed name under a shared temp dir
     # lets another local user plant the code the printed command then runs.
-    # `git worktree add` accepts an existing empty directory.
+    # `git worktree add` accepts an existing empty directory; --lock keeps a prune off it.
     detached = tempfile.mkdtemp(prefix="kirocrew-prepare-pr-base-")
     commands = [
-        ["git", "-C", worktree, "worktree", "add", "--detach", detached, base_sha],
+        ["git", "-C", worktree, "worktree", "add", "--lock", "--detach", detached, base_sha],
         [sys.executable, os.path.join(detached, *_SCRIPT_PARTS),
          "--worktree", worktree, "--base", base_ref],
+        ["git", "-C", worktree, "worktree", "unlock", detached],
         ["git", "-C", worktree, "worktree", "remove", detached],
     ]
     return [

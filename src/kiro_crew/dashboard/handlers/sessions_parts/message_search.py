@@ -165,7 +165,7 @@ def message_hits(
         # message read again is not redacted again.
         text = shown_text(content)
         if not history_search.needles_match_text(
-            query.needles, text.casefold(), query.adjacency_floor
+            query.needles, history_search.fold_text(text), query.adjacency_floor
         ):
             continue
         count += 1

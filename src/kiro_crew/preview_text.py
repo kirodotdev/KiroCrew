@@ -77,9 +77,9 @@ _HEADER_RE = re.compile(r"^#{1,6}\s+", re.MULTILINE)
 _BLOCKQUOTE_RE = re.compile(r"^[^\S\n]*>\s?", re.MULTILINE)
 _BULLET_RE = re.compile(r"^[^\S\n]*(?:[-*+]|\d+\.)\s+", re.MULTILINE)
 _HR_RE = re.compile(r"^[^\S\n]*([-*_])\1{2,}[^\S\n]*$", re.MULTILINE)
-_BOLD_RE = re.compile(r"(\*\*|__)(.+?)\1", re.DOTALL)
-_ITALIC_STAR_RE = re.compile(r"\*([^*\n]+)\*")
-_STRIKE_RE = re.compile(r"~~(.+?)~~", re.DOTALL)
+_BOLD_RE = re.compile(r"(\*\*|__)(?!\s)(.(?:(?!\1).)*?)(?<!\s)\1", re.DOTALL)
+_ITALIC_STAR_RE = re.compile(r"(?<!\*)\*(?![\s*])([^*\n]+?)(?<!\s)\*(?!\*)")
+_STRIKE_RE = re.compile(r"~~(?!\s)(.(?:(?!~~).)*?)(?<!\s)~~", re.DOTALL)
 
 
 def _fence_placeholder(m: re.Match) -> str:

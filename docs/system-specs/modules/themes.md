@@ -236,7 +236,14 @@ cannot reach the hardcoded shadow value.
    allowlist, filename allowlist, per-file/total size caps, symlink rejection,
    path-traversal rejection (`_safe_theme_slug`), CSS/HTML denylists, audio
    magic-byte sniff, and persona bounds. Validating the snapshot (not the
-   source) closes the validate/copy TOCTOU class.
+   source) closes the validate/copy TOCTOU class. Layout and manifest-schema
+   problems (a missing or non-positive `formatVersion`, a bad `level`/`name`/`emoji`/
+   `loaderIcons`/font role, a refused or level-gated folder or file, a missing
+   `variables.json`) do not stop the walk, nor does a content error (only the
+   first is kept): the error lists every one, joined with `; `; each refused part
+   carries `_theme_entry_hint`'s note on where it belongs (`sounds/` → `audio/`,
+   `branding/loader.svg` → `loader/`; none when it is already there); the allowed
+   layout ends the error once. A refused folder's contents still count.
 4. **Promote** — the validated snapshot is atomically renamed into
    `~/.kiro/crew/themes/<slug>/`. Concurrent installs of the same slug are
    serialized so staging never clobbers a live pack. **Re-install overwrites**

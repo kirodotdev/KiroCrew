@@ -171,6 +171,43 @@ class TestTheClientLifecycle:
         asyncio.run(client._republish_pi_mcp_handoff())
         assert calls == [("publish", NONCE, b"{}")]
 
+    def test_the_stub_claim_is_pushed_before_pi_lists_its_tools(self, tmp_path, monkeypatch):
+        # pi starts the session's broker stubs while it serves session/new; a pooled
+        # backend lists a stub unfiltered until its token is mapped and claimed.
+        from kiro_crew.acp import client_mcp_array
+
+        calls: list = []
+        client, _path = self._client(tmp_path, monkeypatch, calls)
+
+        async def _send_claim(*args):
+            calls.append(("claim", *args))
+            return True
+
+        monkeypatch.setattr(client_mcp_array, "send_claim", _send_claim, raising=False)
+        monkeypatch.setattr(
+            client_mcp_array,
+            "publish_session_token",
+            lambda token, key: calls.append(("mapping", token, key)),
+            raising=False,
+        )
+        client._mcp_gateway_socket = str(tmp_path / "gw.sock")
+        client._session_key = "dashboard:chat-1"
+        client._channel_id = None
+        client._process = type("_Proc", (), {"pid": 4242})()
+        asyncio.run(client._republish_pi_mcp_handoff())
+        assert calls == [
+            ("publish", NONCE, b"{}"),
+            ("mapping", client._stub_session_token, "dashboard:chat-1"),
+            (
+                "claim",
+                str(tmp_path / "gw.sock"),
+                4242,
+                "dashboard:chat-1",
+                None,
+                client._stub_session_token,
+            ),
+        ]
+
     def test_it_is_removed_once_and_forgotten(self, tmp_path, monkeypatch):
         calls: list = []
         client, path = self._client(tmp_path, monkeypatch, calls)

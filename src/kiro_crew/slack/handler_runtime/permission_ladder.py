@@ -759,8 +759,8 @@ async def handle_interaction(
             from kiro_crew.slack.turn_requester import live_card_requester
 
             _asker = live_card_requester(_linked)
-            # A code channel's or Conductor thread's session is reached as a
-            # requester only by its opener, in its own channel: a session relinked
+            # A code channel's session is reached as a requester only by its opener,
+            # a Conductor thread's by a shared user, in its own channel: a session relinked
             # to another thread keeps its requester, so the card it posts there is
             # not theirs.
             _cc_slots = tuple(s for s in (_linked.slot_key, _linked.session_key) if s)
@@ -776,8 +776,8 @@ async def handle_interaction(
             if not is_shared_user(user_id)
             else (
                 "code channel is owner-only"
-                # The opener of the Conductor thread or code channel this card is
-                # in still reaches its own session (requester rule below). Trust
+                # The opener of the code channel this card is in, or a shared user
+                # in a Conductor thread, still reaches its session (requester rule below). Trust
                 # there stays the owner's: no sender, so no opener is admitted.
                 if any(
                     shared_user_refused_for_slot(

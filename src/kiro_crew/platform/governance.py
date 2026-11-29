@@ -1557,6 +1557,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _with_baseline_controls,
         _with_lts_baseline,
         _with_lts_value_floors,
+        bundled_tier_loaded,
         compose_installed_ceiling,
         compose_tier_ladder,
         last_composed_ceiling,

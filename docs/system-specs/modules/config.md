@@ -2063,8 +2063,12 @@ defaults under an unchanged fingerprint, so that answer must not outlive the fau
 config files belong there. Users: the turn ceiling and the cancel-ack budget in
 `dashboard.turn_dispatch` (read on the event loop at every turn dispatch), the
 transport's prompt-timeout inputs in `acp.client_timeouts.resolve_prompt_timeout`
-(the turn's own limit stays live), and `skills.project_skills_enabled` in
-`skill_trust`. Pinned by `test_turn_path_memos.py`.
+(the turn's own limit stays live), `skills.project_skills_enabled` in
+`skill_trust`, and two reads gateway boot repeats: the effective half of the
+builtin-app adoption markers (`apps.builtin_adoption_state.read_adoption_markers`,
+asked once per builtin app) and the operator's `registries` rows in
+`apps.registry_pipeline.sources._effective_registries` (asked once per clone-host
+check). Both hand each caller its own copies. Pinned by `test_turn_path_memos.py`.
 
 **Content provenance on the cache entry.** Beside the `data` dict and its sidecar, each
 cache entry carries a third fact: the digest of the bytes that data was parsed from.
@@ -3547,12 +3551,17 @@ process-wide registry state
 live in `dashboard/server_runtime/config_watch.py::_register_config_watch` —
 `agents` (→ `dashboard/bot_chat_follow.py::follow_config_change`: a Bot's changed `model` or
 `reasoning_effort` clears its own chat's pick, after the session manager's applier),
+`agents`, `agent.acp_backend`, `agent.member_acp_backend` and `agent.default_agent` (→ an
+`agents` refresh frame: the agent catalog lists the crewmates and reads those keys, no writer of
+them announces itself, and a `turn_end` refresh does not re-read the catalog; `agent.kas_bundle`
+takes a restart, and a dashboard re-reads the catalog when its socket reconnects),
 `agent.provider`,
 `agent.model`, `agent.role_models.background`, `agent.log_level`
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
-`dashboard.command_bar_enabled` and `dashboard.channels_enabled` (→ a `config` refresh frame,
-since the shell reads each from the shared config query, which never goes stale on its own),
+`dashboard.command_bar_enabled`, `dashboard.channels_enabled` and `auto_update` (→ a `config`
+refresh frame, since the shell and Settings → About read each from the shared config query,
+which never goes stale on its own),
 `voice_reply` (→ `slack/handler_runtime/voice.py::apply_voice_reply_change`, which reads
 config.json once, strictly, off the loop and applies it with config.local.json merged over it
 through `_adopt_voice_reply`, the step `load_voice_reply_config` also ends in;
@@ -3686,7 +3695,8 @@ Consequences, and they are the point:
 
 The schema is the source of truth: a key needs a restart exactly when
 `requires_restart()` over `SCHEMA_REGISTRY` says so. Regenerated from that call:
-`agent.approval_mode`, `agent.kas_bundle`, `agent.kas_persist_mcp_sign_in`,
+`agent.approval_mode`, `agent.kas_bundle`, `agent.kas_api_key_sign_in`,
+`agent.kas_persist_mcp_sign_in`,
 `agent.native_skill_projection`, `agent.jail`, `agent.dangerously_skip_permissions`,
 `agent.task_dispatch_window`, `agent.task_store_journal_mode`,
 `agent.admit_wait_secs`, `agent.start_collect_timeout_secs`,

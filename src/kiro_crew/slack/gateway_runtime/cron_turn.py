@@ -56,6 +56,7 @@ if TYPE_CHECKING:
         configured_fallback_chain,
         consume_reinjection,
         context_meter_reading,
+        cron_sequence_step_keys,
         cron_tab_name,
         dataclass,
         declared_mcp_not_ready_note,
@@ -91,8 +92,10 @@ async def _cron_run_sequence(
 ) -> str | None:
     """Run an agent-sequence message job, one step after another.
 
-    Each step runs on its own stable session key and hands back, releases and
-    resets that key in its own ``finally``; a step's failure propagates.
+    Each step runs on its own session key (``cron_sequence_step_keys``: stable for a
+    persistent job, fresh on every run for a stateless one) and hands back,
+    releases and resets that key in its own ``finally``; a step's failure
+    propagates.
     """
     msg, cron_execution = cap.msg, cap.cron_execution
     cron_memory_store = cap.cron_memory_store
@@ -111,13 +114,16 @@ async def _cron_run_sequence(
 
     # Resolve once per fire so the pre-loop comparison and dispatch
     # use one runtime identity. Keep a list parallel to ``agents``:
-    # duplicate aliases are separate steps sharing one stable key.
+    # duplicate aliases are separate steps sharing one key.
     steps: list[_SequenceStep] = []
     # The job's own project directory is one per job, so every
     # step runs in it; a job without one keeps each step's own workspace.
     from kiro_crew.cron_service.fields import cron_session_cwd
 
-    for agent in agents:
+    # Read with the keys and kept for the whole run: the flag can be changed while
+    # the run is in flight, and every step follows the key it was given.
+    persistent = job.persistent_session
+    for agent, step_key in zip(agents, cron_sequence_step_keys(job, agents)):
         # Off the loop: the workspace folder is resolved and judged on the filesystem.
         _seq_kagent, _seq_cwd, _seq_crew = await asyncio.to_thread(
             self._resolve_cron_agent,
@@ -136,11 +142,11 @@ async def _cron_run_sequence(
                 cwd=_seq_cwd,
                 crew=_seq_crew,
                 dispatch_agent=_seq_kagent or agent,
-                session_key=f"cron:{job.id}:{agent}",
+                session_key=step_key,
             )
         )
 
-    # Sweep every stable per-step key before dispatching anything.
+    # Sweep every per-step key before dispatching anything.
     # Deferring mid-loop would replay completed steps on the next
     # fire, so one mismatch defers the whole sequence instead.
     for step in steps:
@@ -201,8 +207,17 @@ async def _cron_run_sequence(
     # Run-scoped: a sequence where one agent got a tool through has
     # done work, even if a later agent was blocked outright.
     _gate = _GateTally()
+    # The run's result is the last agent's reply: whether that reply was empty
+    # (for the duplicate check, as on the single-agent site), the session and
+    # client that wrote it, which deliver it, and that session's MCP report,
+    # read before the step's own reset clears it.
+    _seq_empty_reply = False
+    _seq_reply_key = ""
+    _seq_reply_client: Any = None
+    _seq_reply_mcp: dict[str, Any] | None = None
     # Imported here: this module's functions run on the gateway's globals.
     from kiro_crew.apps.own_agent_tools import app_run_of
+    from kiro_crew.dashboard.mate_thread_wakes import provider_mcp_payload
     from kiro_crew.tracing import turns as trace_turns
 
     for step in steps:
@@ -220,6 +235,17 @@ async def _cron_run_sequence(
             agent_session_key = step.session_key
             if self.cron_svc is not None:
                 self.cron_svc.register_active_session_key(job.id, agent_session_key)
+            if not persistent:
+                # As on the single-agent site: a stateless step's key is new on
+                # every fire, so its transcript is tagged for the residue prune
+                # once the key is active.
+
+                def tag_step_transcript(key: str = agent_session_key) -> None:
+                    from kiro_crew.history import ConversationLog
+
+                    ConversationLog().update_metadata(key, {"cron_run": "ephemeral"})
+
+                await asyncio.to_thread(tag_step_transcript)
             _acq = False
             # Whether a re-projection left this step holding the replay gap.
             _seq_reprojected = False
@@ -346,16 +372,18 @@ async def _cron_run_sequence(
                 # empty parent ("notification only (parent=)") unless an
                 # unrelated surface happened to be mid-turn.
                 await publish_turn_identity(self.sessions, agent_session_key)
-                # The step's crew log, which its ledger records into, filed under the
-                # key's tab name: the name the ledger's ``canonical_slot`` folds a
-                # session-less read of the key to.
-                open_turn_crew_log(
-                    client,
-                    session_key=agent_session_key,
-                    agent=step.dispatch_agent or "",
-                    resumed=_resumed,
-                    slot=_normalize_slot_key(cron_tab_name(agent_session_key)),
-                )
+                if persistent:
+                    # The step's crew log, which its ledger records into, filed
+                    # under the key's tab name: the name the ledger's
+                    # ``canonical_slot`` folds a session-less read of the key to. A
+                    # stateless step opens none, as on the single-agent site.
+                    open_turn_crew_log(
+                        client,
+                        session_key=agent_session_key,
+                        agent=step.dispatch_agent or "",
+                        resumed=_resumed,
+                        slot=_normalize_slot_key(cron_tab_name(agent_session_key)),
+                    )
                 if is_new:
                     # Unattended: hold the first prompt (bounded) for the
                     # agent spec's MCP servers, which nobody can reconnect.
@@ -457,11 +485,14 @@ async def _cron_run_sequence(
                     # reports it: one event per step that landed.
                     record_interaction_event(client, agent_session_key, "cron")
                     await _seq_hooks.stop(result_text)
-                if not result_text:
+                _seq_empty_reply = not result_text
+                if _seq_empty_reply:
                     result_text = _gate.empty_reply_placeholder()
                 result_text = _annotate_model_fallback(
                     result_text, client, stop_reason=_seq_stop["reason"]
                 )
+                _seq_reply_key, _seq_reply_client = agent_session_key, client
+                _seq_reply_mcp = provider_mcp_payload(client)
                 _seq_step_notes.append((agent, declared_mcp_not_ready_note(client)))
                 # The spec notices for this step's session, once per agent.
                 _seq_notices = _seq_hooks.notices()
@@ -647,20 +678,43 @@ async def _cron_run_sequence(
     _seq_missing = declared_mcp_note_change(f"cron:{job.id}", _seq_note, record=False)
     if _seq_missing:
         _seq_mcp_notes.insert(0, _seq_missing)
-    if _seq_mcp_notes:
-        result_text = "\n".join(_seq_mcp_notes) + "\n\n" + result_text
-    if _seq_directive_refusals:
-        result_text = "\n\n".join([*_seq_directive_refusals, result_text])
-    if _seq_downgraded:
-        result_text = _annotate_model_downgrade(job, result_text)
-    result_text = _annotate_partial_block(result_text, _gate)
+
+    def _seq_annotated(text: str) -> str:
+        if _seq_directive_refusals:
+            text = "\n\n".join([*_seq_directive_refusals, text])
+        if _seq_downgraded:
+            text = _annotate_model_downgrade(job, text)
+        return _annotate_partial_block(text, _gate)
+
+    _seq_reply = result_text
+    result_text = _seq_annotated(
+        "\n".join(_seq_mcp_notes) + "\n\n" + _seq_reply if _seq_mcp_notes else _seq_reply
+    )
+    # As on the single-agent site, the duplicate check carries the run's full
+    # missing-server note rather than the warning printed only when that set
+    # changes, and leaves out the spec notices that lead every run.
+    _seq_dedup = _seq_annotated(f"{_seq_note}\n\n{_seq_reply}" if _seq_note else _seq_reply)
+    rh = _result_hash(_dedup_text(_seq_dedup, _gate, empty_reply=_seq_empty_reply))
     job.set_run_result(result_text)
     declared_mcp_note_change(f"cron:{job.id}", _seq_note)
     # This path owns the same verdict as the single-agent one, so a
     # multi-agent job's failure counter moves in both directions —
     # which is what keeps auto-pause both reachable and clearable.
     _apply_gate_verdict(job, _gate)
-    return result_text
+    # The result reaches the job's tab, the bell, Slack and a channel as a
+    # single-agent run's does, from the session of the agent that wrote it. No
+    # context meter or turn footer goes with it: the tab runs on the job's own
+    # key, which is none of the agents' sessions, and the run was several turns.
+    return await self._deliver_cron_agent_result(
+        job,
+        _seq_reply_key,
+        _seq_reply_client,
+        result_text,
+        rh,
+        None,
+        None,
+        mcp_report=_seq_reply_mcp,
+    )
 
 
 async def _cron_run_single(

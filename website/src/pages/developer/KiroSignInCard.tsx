@@ -30,6 +30,7 @@ import { fmtDateTime, fmtRelative } from '../../i18n/format'
 import { signInLapsed } from './kiroSignInState'
 import { KiroAccountUnlocksList } from './KiroAccountUnlocks'
 import {
+  ApiKeyIgnoredText,
   SignInStoreUnreadableErrors,
   KiroSignInSourcesNotice,
   noticeLeadsCard,
@@ -37,6 +38,7 @@ import {
   sourcesNotice,
   useKiroSignInSources,
   useKiroSignOut,
+  useObservedEngineStatus,
 } from './KiroSignInSources'
 
 // Same cache key the embedded flow reads status under (KasLoginGate.QUERY_KEY):
@@ -207,6 +209,16 @@ function SignedInSummary({ status, onReauth, secondary = false }: { status: KasL
           <CheckCircle2 className="lucide-inline text-ok-text" aria-hidden="true" />
           {i18nT('app.signed_in_with', { provider })}
         </div>
+      ) : null}
+      {/* A company sign-in: where its Kiro profile lives. The gateway sends it
+          for Identity Center and External IdP sign-ins only. */}
+      {!secondary && status.profile ? (
+        <p className="mt-2 max-w-full text-[13px] text-muted" data-testid="kiro-sign-in-profile">
+          {i18nT('pages.developer.kiroSignInCard.profile_location', {
+            account: status.profile.account,
+            region: status.profile.region,
+          })}
+        </p>
       ) : null}
       {/* A live sign-in with nothing to renew it: the only signal that it will
           lapse on its own, so it is the one expiry note this header keeps. */}
@@ -381,6 +393,17 @@ export function KiroSignInCard() {
   // The code step keeps the normal header, which names the step.
   const cliAccount = useKiroCliAccountName(sources)
   const cliHeader = signedOut && (notice === 'using_kiro_cli' || notice === 'kiro_cli_harness') && !back
+  const engine = useObservedEngineStatus()
+  // The engine signs in with the key: the header says so in place of "Sign in to
+  // Kiro", and the sign-in choices under it stay, as an option.
+  const keyHeader = signedOut && engine?.api_key_in_use === true && !back
+  // A key that is set but not used, under the header when signed out and under the
+  // account when signed in.
+  const keyIgnoredLine = (spacing: string, signedIn: boolean) => (engine?.api_key_ignored === true && !back ? (
+    <p className={`${spacing} mx-auto max-w-sm text-center text-[13px] leading-relaxed text-muted`} role="status" data-testid="kiro-sign-in-api-key-ignored">
+      <ApiKeyIgnoredText signedIn={signedIn} />
+    </p>
+  ) : null)
   return (
     <section
       data-setting-key={KIRO_SIGN_IN_HIGHLIGHT_ANCHOR}
@@ -389,7 +412,17 @@ export function KiroSignInCard() {
       data-testid="kiro-sign-in-card"
       className="flex flex-col items-center"
     >
-      {cliHeader ? (
+      {keyHeader ? (
+        <div className="mb-6 flex flex-col items-center text-center" data-testid="kiro-sign-in-hero" data-hero="api-key">
+          <LookingGhost size={72} />
+          <h2 className="mt-4 text-2xl font-bold tracking-tight text-text-strong" data-testid="kiro-sign-in-state">
+            {i18nT('pages.developer.kiroSignInCard.api_key_in_use_title')}
+          </h2>
+          <p className="mt-1 max-w-sm text-sm text-muted">
+            {i18nT('pages.developer.kiroSignInCard.api_key_in_use_body')}
+          </p>
+        </div>
+      ) : cliHeader ? (
         <KiroCliSignedInHeader name={cliAccount.name} isEmail={cliAccount.isEmail} />
       ) : signedOut ? (
         <div className="mb-6 flex flex-col items-center text-center" data-testid="kiro-sign-in-hero">
@@ -406,6 +439,7 @@ export function KiroSignInCard() {
         // The header already says "Using your Kiro CLI sign-in" when it has no name.
         <KiroSignInSourcesNotice sources={sources} identity="" hideTitle={cliHeader && !cliAccount.name} />
       ) : null}
+      {signedOut ? keyIgnoredLine('mb-3', false) : null}
       {/* No hand-off: the embedded Company SSO form can hold an unsaved portal URL and region. */}
       <ErrorNotice
         className="mb-3 w-full"
@@ -438,6 +472,7 @@ export function KiroSignInCard() {
                   <KiroSignInSourcesNotice sources={sources} identity={status.identity ?? ''} />
                 ) : null}
                 <SignedInSummary status={status} onReauth={reauth} secondary={sources?.kiro_cli_harness === true} />
+                {keyIgnoredLine('mt-4', true)}
               </>
             )}
           />

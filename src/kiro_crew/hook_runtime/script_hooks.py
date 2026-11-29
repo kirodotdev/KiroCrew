@@ -232,7 +232,8 @@ async def run_script_hook(
     timing = CURRENT_FIRE_TIMING.get() or HookFireTiming(hook.name or hook.id, firing_event)
     # Offloaded: resolving the governance scope can walk the profile store, which
     # must not run on the gateway's shared event loop.
-    gov_denied = await timing.hop("gov_capability", _script_hooks_capability_denied, sk)
+    capability_denied = await timing.hop("gov_capability", _script_hooks_capability_denied, sk)
+    gov_denied = capability_denied
     if not gov_denied:
         from kiro_crew.hook_event_governance import event_refusal
 
@@ -251,11 +252,22 @@ async def run_script_hook(
         _audit_governance_hook_decision(
             sk, f"run_script_hook:{hook.name or hook.id}", "denied", gov_denied
         )
+        refusal = f"Blocked by governance policy: {gov_denied}"
+        if capability_denied:
+            from kiro_crew.hook_event_governance import SCRIPT_HOOKS_SCOPE, hook_policy_name
+
+            # The reason alone reads as if every tool were refused. Only a refused
+            # PreToolUse hook blocks something: the call it guards.
+            tools = "" if firing_event == HOOK_EVENT_PRE_TOOL_USE else "; tools are not affected"
+            refusal = (
+                f"Blocked by governance policy: {SCRIPT_HOOKS_SCOPE} refused hook "
+                f"{hook_policy_name(hook)!r}, so it was not run{tools} ({gov_denied})"
+            )
         return ScriptHookResult(
             hook_id=hook.id,
             hook_name=hook.name,
             event=hook.event,
-            error=f"Blocked by governance policy: {gov_denied}",
+            error=refusal,
             exit_code=2,  # PreToolUse "block tool" convention
             refused=True,
             duration_ms=int((time.monotonic() - start) * 1000),

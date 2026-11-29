@@ -2689,7 +2689,14 @@ The envelope is split into a core -- identity, the template persona prompt,
 `SOUL.md`, the template context settings, a guide-not-loaded note,
 `preferences.md`, `projects.md` and the on-demand memory note -- and guides:
 `AGENTS.md`, global and project always-steering, the conditional-guide index and
-declared `file://` resources. An over-budget envelope drops whole guides from the
+declared `file://` resources. The context-settings document is descriptive, not
+authorization: it carries the template's `name`, `description`, `model` and
+`includeCrewContext`, and counts its `resources` by URI scheme (`file`, `skill`,
+`object` for object-form declarations, `other` for anything else, so the count
+is bounded whatever a spec spells) rather than listing them, so a template
+declaring hundreds of `skill://` paths keeps a core that fits; the skills reach
+the agent through the skill index and the `file://` guides are documents of
+their own. An over-budget envelope drops whole guides from the
 tail of declaration order, gives back (in declaration order) each one that still
 fits, and names each one left out, with its size, in one in-band
 `essential-context#omitted` notice whose cost is reserved (a count-only notice
@@ -7078,7 +7085,19 @@ alias was deleted or a symlink retargeted. Repeat calls avoid a re-walk only thr
     removes it (see [learn-cron-dashboard.md](learn-cron-dashboard.md)).
 - `delete_skill(name)` — removes entire skill directory; a directory with no
   `SKILL.md` entry of its own (a folder of nested skills such as `auto`) is not a skill
-  and is refused (`False`, so the DELETE route answers 404 as GET does). The removal is
+  and is refused (`False`, so the DELETE route answers 404 as GET does). A delete
+  removes exactly the skill it names: a skill with other skills installed under it
+  (`utils` holding `utils/tree`: a real folder whose `SKILL.md` is not a folder;
+  dot-named and vendored folders do not count, and a link or junction is neither
+  counted nor searched, as the rmtree only unlinks it and leaves its target in
+  place; the linked child's catalog key can leave the listing, its target listed
+  under its own key afterwards and an app link back at the next reconcile) raises `SkillHasNestedSkills` and removes nothing, and the DELETE
+  route answers 409 `skill_has_nested_skills` with the `nested` keys, whose message
+  the Skills tab's delete banner shows. A folder under it the scan cannot read
+  raises its `OSError` before anything is removed. The family goes by deleting the
+  nested skills first, each by its own name; a nested skill whose name the route
+  refuses (`utils/v1..v2`) still counts, and the message says to remove it on
+  disk. The removal is
   `platform_compat.rmtree_force`, so a read-only entry inside the skill (a Windows
   read-only file, a POSIX `0555` directory) does not keep it, and a folder that still
   stays raises `OSError` naming what is left: a delete never returns `True` over a
@@ -8361,7 +8380,7 @@ Merge rules (implemented in `_merge_kiro_hooks()` in `agent_materialization/kiro
   to the shipped hooks before tagging rows, so the Hooks page labels the
   Windows form "bundled"
 - User hooks are appended per event type after bundled hooks
-- Deduped by `(command, matcher)` tuple — same hook won't fire twice
+- Deduped by `(command, matcher)` tuple — same hook won't fire twice. `command` is the form written into the spec: the validated path, shell-quoted on POSIX because kiro-cli runs it through `$SHELL -c`, and as is on Windows
 - Malformed entries (missing `command`, non-dict, non-list) are skipped with warning
 - Commands are validated via allowlist regex (`[a-zA-Z0-9/_.-]`), must be absolute paths to existing files, not in sensitive locations (`is_sensitive_path`); symlinks and path traversal are resolved before the sensitive-path check
 - Matcher values must be strings; non-string matchers are skipped
@@ -8760,7 +8779,7 @@ A spawning parent decides which of three groups its sub-agent inherits, via `inc
 
 The steering row carries a backend caveat: the steering block is injected only on the Claude Code, Codex, OpenCode and Pi backends (`ACP_BACKENDS_CREW_LOADS_SPEC_STEERING`, asked by provider label through `crew_loads_spec_steering`), because on the ACP/kiro backend `kiro-cli --agent` loads the agent's own `resources` natively. `include_project=false` therefore suppresses steering on CC, Codex, OpenCode and Pi only. An ACP sub-agent still receives it, and nothing in Kiro Crew can prevent that from this call site.
 
-On CC, Codex, OpenCode and Pi the block mirrors what kiro-cli would load for the same project: `_load_steering_resources(project)` anchors each `file://` entry as kiro-cli does (relative at the project, else `$HOME`; `~/` at `$HOME`; absolute at its glob-free prefix), adds kiro-cli's inherited defaults (global steering under the host `~/.kiro`, the same root `_double_load_roots` skips as delivered, so a relocated `KIRO_HOME` cannot leave a folder-selected global document on neither path; the project's steering and `AGENTS.md` when a project is bound), admits each hit against its own entry's anchor, reads a document two entries match once, and skips only an entry it cannot glob. On Codex, OpenCode and Pi the load leaves out `<project>/AGENTS.md`, also when the spec lists it, because each reads that file from its working directory (`ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD`). That is what keeps the `crew_loads_spec_steering` disjunct of `_project_steering_delivered` true for the project root the folder dedup skips.
+On CC, Codex, OpenCode and Pi the block mirrors what kiro-cli would load for the same project: `_load_steering_resources(project)` anchors each `file://` entry as kiro-cli does (relative at the project, else `$HOME`; `~/` at `$HOME`; absolute at its glob-free prefix), adds kiro-cli's inherited defaults (global steering under the host `~/.kiro`, the same root `_double_load_roots` skips as delivered, so a relocated `KIRO_HOME` cannot leave a folder-selected global document on neither path; the project's steering and `AGENTS.md` when a project is bound), admits each hit against its own entry's anchor, reads a document two entries match once, and skips only an entry it cannot glob. On Codex, OpenCode and Pi the load leaves out `<project>/AGENTS.md`, also when the spec lists it, because each reads that file from its working directory (`ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD`). On Claude Code it leaves the file out only when both hold (`context_assembly.agent_spec.harness_reads_agents_md`): the live provider reports that this session loads the project's memory files (`LLMProvider.loads_project_memory`, True only when the claude client's last `session/new` or `session/load` envelope carried no `settingSources`), and `<project>/CLAUDE.md` or `<project>/.claude/CLAUDE.md` is a link to it or directly `@`-imports it, read from disk each time (`steering_plan.claude_memory_imports_agents_md`, the same import scan as the steering list's, which skips fenced blocks and inline code spans). A chain of imports, a parent folder's memory file, `CLAUDE.local.md` and the user's `~/.claude/CLAUDE.md` are not counted, so a miss only keeps Crew's copy. Session start, the post-compaction re-injection and the dashboard steering list all take that one answer. That is what keeps the `crew_loads_spec_steering` disjunct of `_project_steering_delivered` true for the project root the folder dedup skips.
 
 conduct is not switchable because it supplies the output contract and capability
 entry points. Default skill discovery is a small name/purpose list plus

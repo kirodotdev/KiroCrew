@@ -8,6 +8,8 @@ import { AGENT_PAGE_SANDBOX, buildSrcdoc, popoutLinkBridgeScript, readThemeVars 
 import { analyzeWidgetComplexity } from '../lib/widgetComplexity'
 import { useWidgetArtifact, WidgetArtifactTitle, WidgetStarButton } from './WidgetArtifact'
 import ErrorNotice from './ErrorNotice'
+import { isDesktopAppPane } from '../lib/hostRelay'
+import { openPopout as openArtifactPopout } from '../utils/artifactPopout'
 
 import { i18nT } from '../i18n/t'
 import { useSandboxDoc } from '../hooks/useSandboxDoc'
@@ -309,7 +311,24 @@ export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, s
     }
   }, [key, policy])
 
-  const openInNewTab = useCallback(() => {
+  // The artifact this widget is: its slug, whether it exists and is starred, and
+  // the star action. Shared with the markdown-bodied widget (`WidgetArtifact`).
+  const artifact = useWidgetArtifact({ body: html, title, slug, messageTs, slotKey })
+
+  const { existingSlug, recheckExisting } = artifact
+  const openInNewTab = useCallback(async () => {
+    // A crew's pane in the desktop app runs on the crew's port, and the desktop
+    // app refuses a window for a blob that port made. So open the widget's own
+    // artifact in the artifact pop-out, which the hub frames. Only a derived slug
+    // proves that artifact holds this body; a welcome widget is never shown on an
+    // artifact page. With no such artifact the refusal below still says so.
+    if (isDesktopAppPane() && policy.saveAsArtifact && !slug) {
+      const artifactSlug = existingSlug ?? await recheckExisting()
+      if (artifactSlug) {
+        openArtifactPopout(artifactSlug)
+        return
+      }
+    }
     // Build the wrapper via DOM API instead of template literals: the browser
     // handles attribute escaping and HTML serialization, so LLM-generated
     // srcdoc/title can't break out of the document. The blob page sandboxes
@@ -350,7 +369,7 @@ export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, s
     // that denies the window): without this the click does nothing visible.
     setPopoutBlocked(window.open(url, '_blank') === null)
     setTimeout(() => URL.revokeObjectURL(url), 60_000)
-  }, [srcdoc, title, policy])
+  }, [srcdoc, title, policy, slug, existingSlug, recheckExisting])
 
   const downloadAsHtml = useCallback(() => {
     // Note: downloaded HTML runs with file:// origin when opened locally.
@@ -366,10 +385,6 @@ export default function WidgetFrame({ html, title = 'Widget', slug, messageTs, s
     document.body.removeChild(a)
     setTimeout(() => URL.revokeObjectURL(a.href), 60_000)
   }, [srcdoc, title])
-
-  // The artifact this widget is: its slug, whether it exists and is starred, and
-  // the star action. Shared with the markdown-bodied widget (`WidgetArtifact`).
-  const artifact = useWidgetArtifact({ body: html, title, slug, messageTs, slotKey })
 
   return (
     <div

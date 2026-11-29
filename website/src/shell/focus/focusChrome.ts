@@ -1,5 +1,5 @@
 import { useEffect, useLayoutEffect, useRef, useState, type HTMLAttributes } from 'react'
-import { useFocusMode, useFocusChromeVisible, setFocusChromeVisible, setFocusModeEnabled, focusModeEnabled } from '../../hooks/useFocusMode'
+import { useFocusMode, useFocusModeOffered, useFocusChromeVisible, setFocusChromeVisible, setFocusModeEnabled, focusModeEnabled } from '../../hooks/useFocusMode'
 import { useHoverIntent } from '../../hooks/useHoverIntent'
 import { railWidthFor } from '../../hooks/useRailWidth'
 import { computeTitleBandDragGaps, observeDocumentLayout, observeHeaderLayout, type DragGap } from '../../lib/dragGaps'
@@ -47,9 +47,13 @@ export function useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topRe
   // Focus mode: the top bar and nav rail leave the shell grid and become
   // edge-triggered hover overlays, so the active surface fills the window.
   // Desktop only — on mobile the top bar carries the ONLY route back to
-  // navigation (the hamburger), so hiding it there strands the user.
+  // navigation (the hamburger), so hiding it there strands the user. A touch
+  // screen at desktop width (a tablet in landscape) strands them the same way:
+  // the peeks answer hover. `useFocusModeOffered` holds both rules, and
+  // `focusModeOffered` also gates the top-bar toggle.
   const { enabled: focusMode, toggle: toggleFocusMode } = useFocusMode()
-  const focusActive = focusMode && !isMobile
+  const focusModeOffered = useFocusModeOffered(isMobile)
+  const focusActive = focusMode && focusModeOffered
   // Peek overlays. Edge strips are deliberate targets (the pointer has to reach
   // the very edge), so the open delay is much shorter than the hover-card
   // default — a 320ms wait on an intentional gesture reads as lag.
@@ -302,7 +306,7 @@ export function useFocusChrome({ isMobile, navCollapsed, activeInstanceId, topRe
   // the top bar, and its own toggle, are hidden.
   useEffect(() => subscribeNativeFocusModeToggle(() => setFocusModeEnabled(!focusModeEnabled())), [])
   return {
-    focusMode, toggleFocusMode, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
+    focusMode, toggleFocusMode, focusModeOffered, focusActive, topPeek, railPeek, topPeekTrigger, topPeekSurface,
     railPeekTrigger, railPeekSurface, topChromeShown, localHeaderDragGaps,
   }
 }
