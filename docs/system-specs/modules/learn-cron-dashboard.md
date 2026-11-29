@@ -4980,7 +4980,7 @@ Pinned by `test_api_tasks.py::test_task_routes_redact_store_prose`
   `test_taskq_runner_adapter.py::test_an_operator_action_from_a_worker_thread_releases_the_parked_run`.
 
 Panel (`TasksCapacityCard`): polls `api.tasksSummary()` every 5s (the
-spawn-panel cadence) and renders three columns in the Services plane's own
+spawn-panel cadence) and renders three sections in the Services plane's own
 label/value shape — Queue ("Waiting for a slot" = `depth.queued` LESS the
 `retry_wait` rows `by_state` reports, running, "Paused mid-run", "Tasks
 retrying" = `depth.recovering` (task rows re-dispatched after a stall plus rows
@@ -4998,6 +4998,17 @@ and every other non-running live slot with its state badge, id, reason, attempts
 more" / "Show fewer" button carrying `aria-expanded` and `aria-controls` on the
 list): a count of rows the reader cannot reach is a dead end, and the bounded
 default is what keeps a 2000-row queue from becoming the whole card.
+
+**Column layout follows the card, not the viewport** (this card and the
+Services plane's Gateway process card, `ServicesTab.tsx`). The grouped settings
+frame caps a card at 720px, so the column count is a container query on the
+card's own width: one column below 480px, two from 480px.
+Each label/value row wraps: a value too wide to sit beside its label drops
+under it, right-aligned, and shrinks to its column (`ml-auto min-w-0`) rather
+than printing over the column beside it. The MCP Processes value breaks only
+after its ` · ` separators (each part is unbreakable). Pinned by
+`systemCardColumns.test.ts`, `ServicesTab.mcpBreakdown.test.tsx` and
+`TasksCapacityCard.test.tsx`.
 
 **The capacity column states a relationship, never two numbers.** Two maxima
 printed as two labelled facts are read as two unrelated answers, and this column
@@ -5020,8 +5031,8 @@ every locale that can break there: a wrapped line leaving a bare "14" under
 "lowered from your" puts back the loose second number this line exists to remove.
 The bare "Up to N at once" is the ONE line this column keeps from wrapping, since
 it is short; every line that says more than the number is prose, set in the UI
-font and free to wrap, because a phrase that cannot wrap at the ~230px a column
-gets lands on top of the column beside it. The lead line is never muted whichever
+font and free to wrap, because a phrase that cannot wrap in a narrow column
+lands on top of the column beside it. The lead line is never muted whichever
 shape it takes — it is the answer the column exists for.
 
 **The reason has ONE home, the closest to the number it explains**: the lane line
