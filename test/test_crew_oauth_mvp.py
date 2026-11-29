@@ -1110,6 +1110,8 @@ def test_a_bridged_entry_header_placeholder_is_expanded_in_the_gateway(home, mon
     monkeypatch.setattr(crew_oauth, "_chat_backend_bridged", lambda: True)
     monkeypatch.setenv("KIROCREW_BOUND_PORT", "8123")
     monkeypatch.setattr(rewriter_env, "_placeholder_source_env", lambda: {"UA": "ua-1"})
+    # A random bridge token could contain "ua-1"; pin it so the check below is deterministic.
+    monkeypatch.setattr(crew_oauth_proxy, "new_bridge_token", lambda: "fixed-bridge-token")
     spec = _github_spec()
     spec["mcpServers"]["github"]["headers"] = {"User-Agent": "client ${UA}"}
     out = kas_agents.to_client_custom_agent("kirocrew", spec, "p", session_key=SESSION)
