@@ -12,6 +12,7 @@ from urllib.parse import quote
 
 from kiro_crew.constants import reflow_and_label_glued_option_marker
 from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, chunk_generation, slot_history_key
+from kiro_crew.dashboard.slot_persistence.message_entries import text_as_written
 from kiro_crew.dashboard.state import row_mid
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
 from kiro_crew.security import redact
@@ -718,8 +719,11 @@ def _turn_reply_segments(turn: "_ChatTurn") -> list[str]:
     if not isinstance(mids, list) or not mids:
         return []
     wanted = set(mids)
+    # A saved row names the session's stored copy of each picture. The mirror may
+    # send a picture only from where the agent works, so it reads the paths the
+    # agent wrote; its gates then judge those.
     parts = [
-        row.get("content", "")
+        text_as_written(row_mid(row), row.get("content", ""))
         for row in slot.messages
         if row_mid(row) in wanted and row.get("role") == "assistant"
     ]
