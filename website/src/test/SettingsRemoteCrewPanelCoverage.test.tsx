@@ -780,7 +780,7 @@ describe('RemoteCrewPanel — AWS prerequisites', () => {
       detail: 'Credentials for this profile have expired.',
     })
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await openSetupTab(u)
 
     expect(await screen.findByText('Credentials for this profile have expired.')).toBeInTheDocument()
@@ -828,7 +828,7 @@ describe('RemoteCrewPanel — launching', () => {
     vi.mocked(api.listInstances).mockResolvedValue(list([]))
     vi.mocked(api.cloudLaunch).mockRejectedValue(new ApiError(500, 'no capacity for m7g.2xlarge'))
     const u = setup()
-    renderWithProviders(<RemoteCrewPanel />)
+    renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
     await openSetupTab(u)
 
     const launch = await screen.findByRole('button', { name: 'Launch' })
