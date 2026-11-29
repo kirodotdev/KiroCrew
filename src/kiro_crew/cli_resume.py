@@ -37,6 +37,9 @@ RESUME_ALL_PATH = "/api/chat/slots/resume-all"
 _SIGN_IN_POLL_SECS = 0.5
 #: How long ``kirocrew resume`` waits for a booting gateway to report ready.
 _RESUME_READY_WAIT_SECS = 15.0
+#: What :func:`_ready_status` returns when ``/api/ready`` did not answer within the
+#: probe's own timeout: a gateway is listening, so the wait goes on.
+_READY_TIMED_OUT = -1
 _HTTP_REFUSAL = re.compile(r"HTTP (\d+) (.*)", re.DOTALL)
 _clock = time.monotonic
 _sleep = time.sleep
@@ -54,14 +57,15 @@ def continue_path(session: str) -> str:
 def _ready_status(port: int) -> int:
     from kiro_crew.cli_server_restart import _probe_gateway_ready
 
-    return _probe_gateway_ready(port)
+    return _probe_gateway_ready(port, timed_out=_READY_TIMED_OUT)
 
 
 def _wait_ready(port: int, deadline: float) -> None:
-    """Return once ``/api/ready`` answers 200; raise past *deadline*, or at once when unreachable.
+    """Return once ``/api/ready`` answers 200; raise past *deadline*, or at once when nothing listens.
 
     The route answers as soon as the socket serves, before the boot restores the
-    chat tabs, so a press before ready finds nothing to resume.
+    chat tabs, so a press before ready finds nothing to resume. A probe that
+    timed out reached a busy gateway, so it waits like a not-ready answer.
     """
     while True:
         status = _ready_status(port)
@@ -70,7 +74,8 @@ def _wait_ready(port: int, deadline: float) -> None:
         if status == 0:
             raise NoGateway(f"gateway on port {port} not reachable")
         if _clock() >= deadline:
-            raise GatewayNotReady(f"gateway on port {port} not ready (HTTP {status})")
+            answer = "did not answer in time" if status == _READY_TIMED_OUT else f"HTTP {status}"
+            raise GatewayNotReady(f"gateway on port {port} not ready ({answer})")
         _sleep(_SIGN_IN_POLL_SECS)
 
 

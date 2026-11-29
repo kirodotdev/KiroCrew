@@ -414,7 +414,8 @@ were left alone; each chat's own refusal shows in its tab. Every form presses
 only once `GET /api/ready` answers 200: the route serves from `site.start()`, before
 `_restore_dashboard_sessions` has rebuilt the tabs, so an earlier press finds
 nothing to resume. `kirocrew resume` waits up to 15 s for a gateway that answers
-but is not ready, and fails at once when nothing listens. It exits 1 when no
+but is not ready, or whose ready probe times out, and fails at once when nothing
+listens. It exits 1 when no
 gateway answers, it never becomes ready (it does not press then), or Resume-all
 refuses; with `SESSION...` a per-session refusal exits 0 and a request the
 gateway never answered exits 1. `kirocrew restart`
