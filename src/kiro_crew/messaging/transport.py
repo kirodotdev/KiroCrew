@@ -161,8 +161,7 @@ class TransportCapabilities:
       channel declaring ``False`` keeps printing the markdown path (the honest
       degradation) instead of silently dropping the picture. Split from
       ``files_inbound`` because one boolean was undecidable: the two directions
-      land per channel and in different changes — Weixin ingests CDN media
-      today with no upload half written.
+      land per channel and in different changes.
 
     * ``table_mode`` — the per-target table presentation policy: ``off`` /
       ``cards`` / ``grid`` / ``native`` / ``auto``. Renderers read this field

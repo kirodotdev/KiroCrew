@@ -154,7 +154,12 @@ default-patrol grant, not a self-arm: the fire-time guard admits its wakes only
 while the stored row still carries the fixed patrol
 (`conductor_patrol.is_fixed_patrol_payload`). The default patrol tells the conductor
 to send next steps and answers to `question` or `blocked` workers with
-`session_send` and `steer: true`. `SHIPPED_PATROL_MESSAGES` retains each shipped
+`session_send` and `steer: true`, except an item that waits on a person: one whose
+`reason` is `approval`, or `needs_human` unless the conductor's own rules let it
+decide. The conductor does not answer that item itself: it records the ask with
+`work_ask_record`, which the person-wait hold below requires, and puts the
+question in its reply rather than in a blocking `ask_question` card.
+`SHIPPED_PATROL_MESSAGES` retains each shipped
 text verbatim so persisted loops still pass the fixed-payload check. The grant
 vouches for no conversation reset (rfc-conductor-default-patrol.md section 10). An
 active record is left alone, so a bind never stacks a second loop. An inactive
@@ -214,7 +219,9 @@ errored (`consecutive_start_failures`, `consecutive_failed_cycles`), or when the
 revision is unknown (empty, or unreadable on load). A `gh-pr` watch waits
 `_REVIEW_WAIT_QUIET_FLOOR` (40) ticks while its whole reading only waits on a reviewer: open, not a
 draft, `MERGEABLE`, every check finished with none failed, and
-`REVIEW_REQUIRED` (`gate._pr_waits_only_on_review`). An unchanged reading then
+`REVIEW_REQUIRED` (`gate._pr_waits_only_on_review`). A mergeability GitHub is still
+computing (`UNKNOWN`) reads as its last settled value there, as in the reading
+digest, so a recompute does not cut the wait short. An unchanged reading then
 still skips the judge, because `_unchanged_reading_skips_judge` compares the
 judge's knob with the shipped floor, not with this loop's. Other cases keep
 the shipped floor.
@@ -416,6 +423,17 @@ stored one and is not re-checked. API creation caps the shipped runtime default
 to the ceiling and bound-checks only a budget the caller supplied.
 Explicit stops remain available.
 Quarantine remains inspectable even below the ordinary four-hour default.
+
+`monitoring.budget_notice_pct` (0, the default, is off; 1 to 99 turns it on, and
+any other value reads as 0 through `coerce_budget_notice_pct`) lets a structured
+watch's wake name its spend before a budget stops it. `budget_notice_pct()` reads
+only the live config snapshot, on every wake, so no restart is needed. When the
+agent turns, tokens or runtime have reached that share,
+`decision.monitor_budget_note` builds one `Budget:` line with each bound's used and
+total (the runtime as time left, the tokens as `at least` when a turn's usage went
+unreported), and `format_monitor_wake` places it above the next action. Below the
+share, or with the setting off, the envelope is unchanged. The line format is in
+[injected-messages](../common/injected-messages.md).
 
 `_timer` stops a prompt loop on a spent runtime budget only when it wakes, so
 `_arm_from_deadline` wakes it just after (`_BUDGET_WAKE_SLACK_SECS`) a budget that
@@ -954,8 +972,12 @@ own extra and end state, and it bumps `config_generation` so a probe that raced 
 is declined. A retarget onto a listed extra removes that entry. A dashboard restart
 of a stopped watch re-arms no extras: the restart route's copy clears the list,
 the records and the claim together, and the shared arming path forwards the field
-only when set. The dashboard monitor row does not draw extras yet; they are listed
-by `monitor_inspect` and `/api/monitors`.
+only when set. The chat composer's monitor popover lists each extra under the
+target with its state: waiting, merged, closed or can't be read, an ended one with
+the time it ended. On a stopped watch an open extra reads as stopped with the watch
+and an end state never delivered reads as not delivered, and one sentence after the
+exits text says Restart does not watch the extras. `monitor_inspect` and
+`/api/monitors` list them too.
 
 ### A pull request that waits on people
 

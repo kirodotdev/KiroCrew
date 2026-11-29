@@ -140,6 +140,7 @@ class AcpRuntime:
     _session_work_dir = _rt_setup._session_work_dir
     _refuse_if_loader_unreachable = _rt_setup._refuse_if_loader_unreachable
     _refuse_over_ceiling_start = _rt_setup._refuse_over_ceiling_start
+    _hold_project_servers = _rt_setup._hold_project_servers
     _start_launch_name = _rt_setup._start_launch_name
     _kas_custom_agents = _rt_setup._kas_custom_agents
     _mount_member_panel = _rt_setup._mount_member_panel
@@ -260,6 +261,7 @@ class AcpRuntime:
     mcp_sign_in_holds = _rt_host.mcp_sign_in_holds
     begin_mcp_sign_in = _rt_host.begin_mcp_sign_in
     set_mcp_sign_in_ended_hook = _rt_host.set_mcp_sign_in_ended_hook
+    set_mcp_consent_hook = _rt_host.set_mcp_consent_hook
     _run_mcp_sign_in = _rt_host._run_mcp_sign_in
     begin_mcp_reattempt = _rt_host.begin_mcp_reattempt
     _run_mcp_reattempt = _rt_host._run_mcp_reattempt
@@ -439,8 +441,11 @@ class AcpRuntime:
         # Per session, the hook told when one of its sign-ins ends unconnected,
         # so the chat withdraws the dead link -- see set_mcp_sign_in_ended_hook.
         self._mcp_sign_in_ended_hooks: dict[str, Callable[[str], None]] = {}
+        # Per session, the hook offered its consent frame before it is queued, so
+        # a link that lands between turns reaches the chat -- see set_mcp_consent_hook.
+        self._mcp_consent_hooks: dict[str, Callable[[JsonRpcMessage], bool]] = {}
         if model is not None:
-            if not MODEL_ID_RE.match(model):
+            if not MODEL_ID_RE.fullmatch(model):
                 raise ValueError(
                     f"Invalid model identifier: {model!r} — must match "
                     f"^[a-zA-Z0-9][a-zA-Z0-9._-]{{0,127}}$"
@@ -523,6 +528,8 @@ class AcpRuntime:
         # while any of them runs.
         self._shared_scratch: Path | None = Path(shared_scratch) if shared_scratch else None
         self._scratch_dir: Path | None = None
+        # A Codex spawn's private-state scratch dir, until the kill that reclaims it.
+        self._private_state_dir: Path | None = None
         # What the pre-spawn freshness check verified, for the post-handshake half of
         # the bracket. ``None`` until a spawn takes it, and ``None`` for every agent
         # that mirrors no other spec.

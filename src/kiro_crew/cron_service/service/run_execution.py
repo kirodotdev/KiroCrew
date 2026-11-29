@@ -140,6 +140,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # when a result is produced; comparing strings cannot, because a run
         # may reproduce the previous text.
         job.result_produced = False
+        # Before the jitter wait, so a run stopped in it files no earlier output.
+        job.run_output = ""
         # Likewise the failure marker: a run stopped in its jitter wait counted
         # no failure, so the merge must not judge the last run's against the limit.
         job.failure_recorded = False
@@ -147,6 +149,14 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
         # must still reach the finally.
         if jitter > 0:
             logger.debug("Cron: applying %.0fs jitter to job '%s'", jitter, job.name)
+            # Read by the Schedule page, which shows this run as waiting until
+            # then; the refresh shows it without a reload.
+            claim.waiting_until = seams.time.time() + jitter
+            try:
+                if self._push_refresh:
+                    self._push_refresh("crons")
+            except Exception:
+                logger.debug("push_refresh failed on jitter wait start", exc_info=True)
             # The same marker, written before the wait so a hard exit in it
             # still leaves the claimed run on disk; the write below replaces it.
             marker_write = asyncio.ensure_future(
@@ -162,6 +172,7 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
             )
             await asyncio.shield(marker_write)
             await seams._sleep_out_jitter(jitter)
+            claim.waiting_until = None
         exec_started_at = seams.time.time()
         # The record a hard exit leaves behind: an os._exit from the loop-stall
         # watchdog skips the finally, so without it the job would look never
@@ -292,7 +303,8 @@ async def _run_job_isolated(self: CronService, job: CronJob, claim: _RunClaim) -
                     # Uncut: CronHistoryStore.append truncates once, keeping URLs
                     # and the outcome line.
                     summary=run_result or row_error,
-                    trace=run_result or "",
+                    # A script's printed output leads, then the result it returned.
+                    trace="\n\n".join(t for t in (terminal.run_output, run_result) if t),
                     error=row_error,
                     last_error_kind="" if interrupted else terminal.last_error_kind,
                     idle=terminal.idle_run and status == "success",

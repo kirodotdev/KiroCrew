@@ -17,6 +17,7 @@ each section takes are the section tests' subject.
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 import sys
 import urllib.error
@@ -29,7 +30,7 @@ import pytest
 from kiro_crew import _llama_lib_path, cli_doctor, loopback_http
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.config.loader import KiroCrewConfig
-from kiro_crew.doctor_checks import access, agents, install, services
+from kiro_crew.doctor_checks import access, agents, install, mcp, services
 from kiro_crew.platform import PlatformCompositionError
 from kiro_crew.service import live_target
 
@@ -63,6 +64,7 @@ _SECTIONS = (
     "_doctor_strict_identity",
     "_doctor_mcp_gateway_daemon",
     "_doctor_mcp_share_refused",
+    "_doctor_dropped_mcp_servers",
     "_doctor_unresolved_mcp_refs",
     "_doctor_backend_ability_cards",
     "_doctor_selected_backend_projection",
@@ -115,6 +117,7 @@ _FAMILY_ONLY = {
     "_doctor_signing_key": access,
     "_doctor_kiro_chat_delegate": services,
     "_doctor_service_launch": install,
+    "_doctor_dropped_mcp_servers": mcp,
 }
 
 _GATED_OFF = frozenset({"kirocrew-computer"})
@@ -359,6 +362,10 @@ class _Host:
         except SystemExit as exc:
             code = exc.code
         out = capsys.readouterr().out
+        # The project_dir remedy lines shell-quote the file they name, which adds quotes
+        # once the run root holds a character the shell reads, such as "(".
+        project_dir_file = str(self.home / "project_dir")
+        out = out.replace(shlex.quote(project_dir_file), project_dir_file)
         out = out.replace(str(self.tmp), "<TMP>")
         out = out.replace(sys.executable, "<PYTHON>").replace(sys.version.split()[0], "<PYVER>")
         return out, code
@@ -437,6 +444,7 @@ Configuration
   <<_doctor_strict_identity>>
   <<_doctor_mcp_gateway_daemon>>
   <<_doctor_mcp_share_refused>>
+  <<_doctor_dropped_mcp_servers>>
   <<_doctor_unresolved_mcp_refs>>
   <<_doctor_backend_ability_cards>>
   <<_doctor_selected_backend_projection>>
@@ -735,6 +743,7 @@ Configuration
   <<_doctor_strict_identity>>
   <<_doctor_mcp_gateway_daemon>>
   <<_doctor_mcp_share_refused>>
+  <<_doctor_dropped_mcp_servers>>
   <<_doctor_unresolved_mcp_refs>>
   <<_doctor_backend_ability_cards>>
   <<_doctor_selected_backend_projection>>
@@ -828,7 +837,14 @@ Connectivity
 """
 
 
-def test_a_broken_host_reports_every_issue_in_order_and_exits_one(host, capsys) -> None:
+@pytest.mark.parametrize("root_name", ["plain", "tmp.d+x(y"])
+def test_a_broken_host_reports_every_issue_in_order_and_exits_one(
+    root_name, tmp_path, monkeypatch, capsys
+) -> None:
+    """The second root holds a ``(``, as a ``$TMPDIR`` can, so a remedy line shell-quotes it."""
+    root = tmp_path / root_name
+    root.mkdir()
+    host = _Host(root, monkeypatch)
     host.kiro = None
     # A git checkout without git, and a running gateway without its agent spec:
     # both are real faults, so both rows stay red.
@@ -1113,6 +1129,7 @@ def test_bundle_mode_prints_only_the_bundle(host, capsys, monkeypatch) -> None:
         included=["a", "b"],
         total_redactions=3,
         skipped=["gateway.log"],
+        login_residuals={},
     )
     collected: list[dict] = []
     _pin_bundle_alignment(monkeypatch)
@@ -1131,6 +1148,26 @@ def test_bundle_mode_prints_only_the_bundle(host, capsys, monkeypatch) -> None:
     assert code is None
     assert host.calls == []
     assert collected == [{"version_alignment": "aligned (1.2.3)", "outside_gateway": True}]
+
+
+def test_bundle_mode_warns_about_a_login_the_scrub_left(host, capsys, monkeypatch) -> None:
+    result = cli_doctor.diagnostics.BundleResult(
+        zip_path=host.tmp / "diag.zip", filename="diag.zip", login_residuals={"gateway.log": 1}
+    )
+    _pin_bundle_alignment(monkeypatch)
+    monkeypatch.setattr(cli_doctor.diagnostics, "collect_bundle", lambda **_: result)
+    monkeypatch.setattr(
+        cli_doctor.diagnostics, "terminal_issue_url", lambda r: "https://example.invalid/issues/new"
+    )
+
+    out, _ = host.run(capsys, bundle=True)
+
+    assert (
+        "     0 file(s) · 0 secret(s) redacted\n"
+        "  ⚠️  1 login occurrence(s) left in 1 file(s) (gateway.log):"
+        " search the zip for your login before posting it.\n"
+        "\n  Open a GitHub issue (then drag the zip in):\n"
+    ) in out
 
 
 def test_bundle_mode_prints_the_bundle_when_the_companion_does_not_compose(

@@ -606,6 +606,7 @@ def main() -> None:
     cli_parser_gateway.register_update_parser(sub)
     cli_parser_gateway.register_stop_parser(sub)
     cli_parser_gateway.register_restart_parser(sub)
+    cli_parser_gateway.register_resume_parser(sub)
     cli_parser_gateway.register_gateway_pid_parser(sub)
     cli_parser_gateway.register_mcp_parser(sub)
     cli_parser_gateway.register_service_parser(sub)
@@ -716,6 +717,12 @@ def main() -> None:
     arena_cap = platform_compat.MallocArenaCap()
     if args.command == "gateway":
         arena_cap = platform_compat.limit_malloc_arenas()
+        # Only the gateway keeps the full path-resolver pool, and before anything
+        # below can build it. A module setting, not an environment variable, so
+        # the processes the gateway starts keep the floor.
+        from kiro_crew.executors import size_path_resolver_for_gateway
+
+        size_path_resolver_for_gateway()
 
     # The mcp-* stdio servers run one per agent session, so a gateway hosts
     # dozens. If any import reaches numpy, OpenBLAS/OpenMP start one spinning
@@ -760,9 +767,10 @@ def main() -> None:
     # whenever there is no usable target, so a bad pointer can never leave the
     # host with no gateway. Gateway only: a plain CLI invocation must keep running
     # the install the user typed, not a worktree someone made live.
+    live_target_exec = False
     if args.command == "gateway":
         _refuse_unpersistable_data_home()
-        maybe_reexec(sys.argv[1:])
+        live_target_exec = maybe_reexec(sys.argv[1:])
 
     # ``gateway --seed <fixture>`` runs BEFORE ``KiroCrewConfig.load()`` and the
     # file-log handler: both call ``config_dir()``, which ``mkdir``s $KIROCREW_HOME
@@ -931,8 +939,8 @@ def main() -> None:
         # they surface at exit, stamped with the stop time, or never after a
         # kill or an in-app os.execv. One reconfigure here, before the first
         # status print, covers every launcher; a terminal is already
-        # line-buffered and is left alone. Gateway-only: no other subcommand
-        # is long-lived under a service manager.
+        # line-buffered and is left alone. The gateway and `doctor` are the
+        # only subcommands that take it (doctor's reason is at its branch).
         platform_compat.ensure_line_buffered_stdout()
         # Seam-supplied pre-launch checks (CPP IdentityProvider seam). Runs
         # HERE in the gateway dispatch — not in boot_platform (which runs for
@@ -1024,6 +1032,8 @@ def main() -> None:
             # Only now, holding the lock, move the previous run's log aside: a
             # start refused above must never rotate a running gateway's log.
             _start_gateway_log_after_lock()
+            if live_target_exec:
+                logger.info("live target in use; handed over by exec")
             # Windows: every spawn on this loop builds its child off-loop.
             asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())
         finally:
@@ -1037,6 +1047,11 @@ def main() -> None:
             whatsapp=getattr(args, "whatsapp", False),
         )
     elif args.command == "doctor":
+        # Doctor's rows are print() calls and its probes log WARNING records to
+        # stderr, which CPython writes at once. Captured (a pipe or a file),
+        # stdout is block-buffered, so a record lands inside a half-written
+        # row; written line by line, a record can fall only between rows.
+        platform_compat.ensure_line_buffered_stdout()
         _doctor(
             platform_boot_error=_platform_boot_error,
             bundle=getattr(args, "bundle", False),
@@ -1255,6 +1270,11 @@ def main() -> None:
             kept_grants.run_user_stop(
                 lambda: _stop(args.port, expect_pid=args.expect_pid), via="cli"
             )
+            # A headless Windows desktop install installs an update armed for it
+            # once a person stops the gateway; on every other install this is a no-op.
+            from kiro_crew.cli_desktop_update import apply_after_stop
+
+            apply_after_stop()
     elif args.command == "restart":
         if args.max_wait is not None and not args.when_idle:
             print("❌ --max-wait applies only with --when-idle.", file=sys.stderr)
@@ -1267,6 +1287,10 @@ def main() -> None:
             from kiro_crew.cli_server import _restart
 
             _restart(args.port)
+    elif args.command == "resume":
+        from kiro_crew.cli_resume import resume_cmd
+
+        resume_cmd(args)
     elif args.command == "gateway-pid":
         from kiro_crew.cli_server import _gateway_pid
 

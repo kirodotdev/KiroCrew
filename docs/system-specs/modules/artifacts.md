@@ -161,6 +161,14 @@ owner-only and denies app callers, like the member route. Root is
 `not_root_session`, and the panel drops the Overview segment for it (mirroring
 `created_by` and `parent`) and opens on Questions.
 
+Before any write, `instance._refuse_linked_session_dir` refuses a session page
+directory reached through a link or junction: the `lstat` walk of
+`refuse_linked_parent`, then the resolved directory must sit directly under the
+resolved `session-dashboards/` root with its own name. That compare folds Windows'
+`\\?\` prefix off both sides (`strip_extended_length_prefix`), since a resolve
+racing a concurrent first save can keep it on one side only; the fold is lexical,
+so a link to another folder still resolves elsewhere and is refused.
+
 The dashboard MCP tools (`/api/agent-panel/dashboard/*`) accept a caller bound to
 no crew when it is a root session writing its own page: `_resolve_publishing_crew`
 with `root_session=True` returns the caller's own session store key after every
@@ -557,7 +565,7 @@ caps.
 
 ```
 kirocrew artifact list [--tag T] [--kind K] [--q SUBSTR]
-kirocrew artifact show <slug> [--version N] [--meta | --docx FILE]
+kirocrew artifact show <slug> [--version N] [--meta | --docx FILE | --xlsx FILE]
 kirocrew artifact save --name N [--slug S] [--kind K] [--content C | --content-file F] [--tags A,B] [--description D]
 kirocrew artifact update <slug> [--content C | --content-file F] [--name N] [--description D] [--tags A,B]
 kirocrew artifact versions <slug>
@@ -565,6 +573,8 @@ kirocrew artifact delete <slug>
 ```
 
 `show --docx FILE` writes a markdown or text artifact to a new Word file, one paragraph per source line. An empty name or a sensitive path is refused before any request; an existing file is refused when the write begins, after the artifact is fetched. The file is created owner-only where the filesystem keeps modes (a FAT or exFAT drive keeps its own). Only headings are styled; lists, tables, quotes and inline marks stay as typed text. Over 20,000 lines or 1,000,000 characters it writes nothing, and a failed write, flush or close removes the file it created.
+
+`show --xlsx FILE` writes the pipe tables of a markdown or text artifact to a new workbook, one sheet per table, named after the heading above it (cut to 31 characters, the characters a sheet name cannot hold replaced by a space, `Table N` when there is none or the heading is `History`, a number added when the name is taken in any case). Every cell is stored as text, so a cell that starts with `=`, `+`, `-` or `@` is never a formula and `007` keeps its zeros; the rest of the artifact is not written. It shares the path, kind and create rules of `--docx`. An artifact with no table, over 50 tables, 65,536 cells or 1,000,000 characters, or with a cell over 32,767 characters, writes nothing.
 
 The CLI proxies through the gateway HTTP API (matches `kirocrew learn`).
 `show --version N` takes N of 1 or more; a lower value or a non-number exits 2
@@ -584,6 +594,7 @@ with a message before any request, and a given N always reads that version.
 | `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`. Registered before the `/{slug}` dynamic route |
 | `POST` | `/api/artifacts/materialize` | Turn a recorded chat document into a real, pinned file-backed artifact — body `{path}`. The path MUST be a document recorded in chat `file_changes` (authorization allowlist); the read goes through `hooks.safe_read_file_bytes` (is_sensitive_path + `O_NOFOLLOW` + `MAX_FILE_BYTES` cap). Idempotent by `source_path` |
 | `GET` | `/api/artifacts/{slug}/versions` | `{slug, versions: [int]}` |
+| `GET` | `/api/artifacts/{slug}/docx` | A `markdown` or `text` artifact as a Word file attachment (`artifact_docx.build`), the live text or `?version=N`; the text is the detail route's redacted text. Coded errors: `bad_version` and `bad_slug` and `unsupported_kind` 400, `not_found` 404, `too_large` 413, `read_failed` 500. The redaction and the build run off the event loop. Same headers as `/api/artifact-downloads/{id}` |
 | `GET` | `/api/artifacts/{slug}/versions/{n}` | Specific version content |
 | `POST` | `/api/artifacts/{slug}/settle` | Resolve a just-created blank document the user is leaving, under the store's lock — body `{untitled_name, draft}`; returns `{outcome: "kept" \| "saved" \| "deleted"}` |
 | `GET` | `/api/artifacts/{slug}/events` | `{slug, events}`, the lifecycle event log |
@@ -731,7 +742,11 @@ destinations:<provider>`, an alias in
 `publish_governance.publish_denied_reason` — the same decision the public-web
 deploy path uses, see `governance.md`) BEFORE dispatch — `overwrite-remote` on the resolved
 `publication.provider`, and `clone` on the routed provider (a clone sets
-`auto_sync=True`, arming every future snapshot push). The four remote comment
+`auto_sync=True`, arming every future snapshot push). The publish route gates the
+destination it reads for the request (the existing publication's, else the requested or
+default one) and passes that same destination to `publish_sync.publish`, so a publication
+cleared before the publish takes its lock cannot send the upload to another one. The four
+remote comment
 WRITE routes (post / reply / review / delete) are outbound egress too, so each
 goes through the same `_publish_governance_denied` gate BEFORE the provider call
 — a denial is an audited 403 and no bytes leave the box (there is no local
@@ -1090,12 +1105,51 @@ with a 400 before anything is uploaded, and passes the period to `PublishProvide
 as `expires_in_days`. It passes the keyword only to a destination that declares choices,
 so a provider that declares no choices keeps its signature; a request naming an expiry for such a
 destination is a 400. The destination fixes the lifetime when the publication is created,
-so a re-publish that names an expiry is a 409: it comes from a panel that saw the artifact
-unpublished, and reporting success would claim a lifetime that was never applied. The
+so a re-publish that names an expiry is a 409 (unless the publication has expired, below): it
+comes from a panel that saw the artifact unpublished, and reporting success would claim a
+lifetime that was never applied. The
 panel sends no expiry on a re-publish. A core row never shows the deploy surface's TTL
 control, because the core publish carries no `ttl_hours`. `supports_expiration` follows
 `expiration_choices_days` unless a provider sets it; an explicit `False` beside declared
 choices is refused.
+
+**A recorded expiry.** That first publish records `publication.expires_at` (ISO 8601,
+UTC): the time the provider's `publish()` returned plus the resolved period, or empty for
+"no expiry". Nothing else writes it, so a clone, a destination without choices and a record
+written before the field have none and behave as before. The gateway's clock decides
+whether it has passed (`ArtifactPublication.is_expired()`), and the serialized artifact and
+the publication summary a publish or sharing change returns carry `expires_at` and the answer
+as `expired`, computed on every read and never stored. An
+expired publication is no longer treated as live:
+
+- the auto-sync push skips it (no call to the destination, no `last_error`); a forced push
+  such as an overwrite still runs and reports its own outcome;
+- a publish that names an expiry is validated and rendered first, then, right before the
+  upload, withdraws the old copy by calling `unpublish` (it continues only on a confirmed
+  removal or a `DriveNotFound`, which clears the record, and otherwise fails and keeps the
+  record), then uploads on the same destination and records the new publication; if that
+  upload fails, the artifact is left unpublished and a retry is an ordinary first publish;
+- a publish that names no expiry is a 409, because it comes from a panel or caller that
+  still saw the old publication as live, and a first publish needs a chosen lifetime.
+
+A provider that declares expiry choices answers `unpublish` normally when the destination
+itself reports the id no longer exists (expired, or already removed, for example by an
+Unpublish from another panel); an unreachable, unauthorized or throttled reply still raises,
+and the stored date is never the evidence. So an expired record can be replaced, unpublished
+or deleted. The artifact page, a fork's included, shows "Expires on <date>", "Expires soon,
+on <date>" in a warning style in the last 7 days (by the browser's clock; a period of 7 days
+or less shows it throughout), and "Publication on <destination> expired on <date>" once the
+gateway says so, without offering the link as live or showing its stored sync error or
+notice; that expired line offers a Publish button that opens the Publish panel, on a page
+that has one. The dated line also shows on the fork or remote-ahead banner (on a fork it
+names the destination too), and the expired line with its Publish button replaces that
+banner, so the page offers no Pull or Overwrite to the deleted copy. The library
+table and gallery badges say "Expired" (label, tooltip and a muted tone, over any sync issue
+or notice), and the row or card shows no stored sync error. The Publish panel treats an expired publication as not yet published:
+it opens on that publication's own destination, says the previous link expired, and offers a
+first publish's visibility and expiry choices, so its request carries `expires_in_days`.
+The dashboard has no Unpublish control; `DELETE /api/artifacts/{slug}/publish` still
+withdraws an expired record.
 
 ## Widget auto-registration
 
@@ -1596,6 +1650,11 @@ does there. When the filter changed the page, a note in `verification.notes` say
 places and on which line of `view.html` the first is (`dashboard_verify.rewrite_note`),
 and never what was replaced. What the check returns crosses `member_dashboard._page_safe`,
 the redaction the tab's values cross, because a page chooses the text of its own errors.
+Each error message and the browser's last line when it exits (read from the last 2,000
+bytes of its stderr; `MAX_MESSAGE_CHARS`, 300), and each refused URL a note or a picture's
+reason lists (120), is redacted whole before it is cut, since a cut first can keep part of
+a secret. A refused URL is stored with its query cut and redacted, so requests that differ
+only in their query are listed once.
 
 It runs in a Chrome or Chromium an administrator installed on the gateway host, started
 by a system Python (each root-owned, not a link, not writable by the gateway's account: a
@@ -1951,6 +2010,24 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   right-aligns panels that would cross the right edge, clamping them at the left
   edge when needed; in a pane narrower than a panel it caps the panel's width so
   its rows wrap.
+- **The selection toolbar acts on one kind.** It shows for a single shape and for
+  a selection of several shapes of the same kind, centred over the whole group,
+  and every pick (colour, fill, outline, kind, text size, alignment, bold) applies
+  to all of them as one undo step; a value they do not share shows as mixed. A
+  selection that mixes kinds has no shared controls and gets no toolbar; it still
+  moves, deletes and copies as one. Resize handles and connect dots stay with a
+  single shape.
+- **A text box is as tall as its text.** Its height grows as text wraps or lines
+  are added and shrinks as text goes, so its handles set only its width; the
+  selection ring, hit area, connectors and toolbar follow the fitted height.
+  The file's stored height is a hint (JSON Canvas requires one on every node):
+  the editor measures the real height once the canvas is laid out
+  (`textFit.ts`; a canvas mounted hidden, such as a background tab, shows stored
+  heights until it is shown) and shows it without an edit, so opening a canvas
+  never autosaves or adds an undo step. A box is written at its fitted height
+  when it is next edited, and an edit leaves every box it did not touch at its
+  stored height. Shapes and stickies keep their
+  fixed size. The backend still reads the stored height.
 - **Zoom is one menu.** Its trigger shows the zoom; zoom in, zoom out, 100% and
   fit are its items, as in FigJam's corner control.
 - **Read-only where a save could do harm.** A past version opens pan-and-zoom
@@ -2052,6 +2129,11 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   loaded companion's extra credential/cookie regexes apply to the audit trail.
 - **Atomic writes** — `_write_text()` writes to a `.tmp` sibling and renames,
   so a crash mid-write cannot corrupt `current.html` or `meta.json`.
+  The by-name (Windows) branch renames through `atomic_write.replace_with_retry`,
+  so a scanner or reader briefly holding the destination is waited out; a
+  `PermissionError` that outlasts the retry is raised as `ArtifactFileHeldError`
+  (an `ArtifactError` that is still a `PermissionError`, so `get`'s token
+  fallback on `OSError` keeps serving the artifact) and the staging file is removed. The pinned POSIX `dir_fd` branch renames once.
   Cleanup of a leftover legacy staging file is best-effort: an `OSError` is logged
   at debug level and does not fail a save whose replacement already published.
 - **Tolerant load** — `ArtifactStore._read_meta_file()` hands the parsed file to
@@ -2084,7 +2166,21 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   and `window.open`, into a `kirocrew-dashboard:open` message, and
   `useFrameLinkBridge` opens an `http(s)` URL, or a dashboard path resolved
   against its origin, only on a real click in
-  that frame, once per click, with no dialog. A page of this dashboard that
+  that frame, once per click, with no dialog. A host may claim a link first
+  (`useFrameLinkBridge`'s `claim`, default none), before the in-app and
+  new-tab opens below. A Bot's Dashboard tab on the Bots page claims through
+  `useDashboardPanelLinkOpener` (`pages/members/dashboardPanelLinks.ts`): a
+  same-origin `/artifacts/<slug>` whose slug the library holds opens in the
+  Bot's side panel (`openArtifactInPanel`); a same-origin absolute path inside
+  the Bot's workspace (the panel's Workspace root, the slot's `project`), with
+  no `.`, `..` or empty segment and no query or fragment, opens through the
+  panel's `openFile(path)`, the same viewer a chat file link opens (the
+  workspace check is lexical, on whole segments, in the page); a path on
+  the workspace's first segment that fails that check, or an unknown slug,
+  opens nothing and shows the panel's notice. It claims nothing else (a
+  staged-dashboard reference and a deeper `/artifacts/...` route included) and
+  nothing on a click that asked for a new tab; a path needs the full tie
+  (`tiedToFrame`). Nothing goes back to the frame. A page of this dashboard that
   `utils/internalNav.ts` accepts (an explicit list of destinations, each with
   the query parameters it may carry, on the dashboard's own origin or the exact
   origin of `dashboard.url` or the tunnel) opens in place through the main
@@ -2108,7 +2204,8 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   (`FrameLinkChip`), with the full URL as its title, appears at the frame's top
   right corner and takes focus, and the person's click on it opens the link.
   It has no timer, so a slow reader does not lose it. It goes on the next click
-  or key elsewhere, on a scroll or resize, or on Escape. So a page that focuses its own frame cannot open a web URL or a new tab on a click
+  or key elsewhere, on a scroll that moves the frame (a chat transcript
+  scrolling beside it does not count), on a resize, or on Escape. So a page that focuses its own frame cannot open a web URL or a new tab on a click
   made in the dashboard or in another frame. Under the pointer tie it can, right after a dashboard click and with no click in the
   frame, move this window to a listed dashboard page, behind that page's leave check and within the activation's lifespan: the
   residual `rfc-in-app-dashboard-links.md` §3.4 and §4 accept. Each web link gets its resolved URL
@@ -2205,20 +2302,28 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
     fixed-height frame scrolls itself and ignores the message. A
     `position: sticky` element inside the artifact still scrolls away here: it
     sticks to the frame's viewport, which is the whole document.
-- **A frame showing something that is not ours offers a retry.** The document URL
-  is single-use, so a navigation the ENGINE starts on its own (memory pressure, a
-  back/forward cache eviction) re-requests a spent URL and lands the frame on a
-  404 page — which fires `load` like any other navigation and leaves a silent
-  empty box, while the failure notice stays hidden because the mint itself
-  succeeded. Every document this surface builds carries the height reporter, so
-  silence past a grace window is the signal to surface the existing retry (which
-  re-mints; re-pointing at the spent URL recovers nothing). Deliberately not an
-  automatic re-mint: a second `load` also happens when a link inside an artifact
-  navigates the frame, and silently pulling the reader back would fight them.
-  The crewmate Dashboard tab differs and re-mints by itself
-  (`useFrameAliveRecovery`): its links go through the host's link bridge, so its
-  frame has no navigation of its own to fight, and a document that does not
-  answer the host's ping after a `load` is re-minted, at most three times in a row.
+- **A frame showing something that is not ours re-mints itself, and offers a
+  retry.** The document URL is single-use, so a navigation the ENGINE starts on
+  its own (memory pressure, a back/forward cache eviction, a gateway restart)
+  re-requests a spent URL and lands the frame on a 404 page — which fires `load`
+  like any other navigation and leaves a silent empty box, while the failure
+  notice stays hidden because the mint itself succeeded. Every visible frame
+  that runs script (this surface, the library thumbnail, a teammate's shared
+  artifact, a chat widget and the crewmate Dashboard tab) is built with
+  `buildSrcdoc({ aliveReply: true })`, and `useFrameAliveRecovery` re-mints a
+  document that does not answer the host's ping after a `load`, at most three
+  times in a row. Their web links go through the host's link bridge, a report's
+  links are inert and no click reaches a thumbnail, so little else moves them:
+  a `_self` or relative link, the page's own script, or a link in a
+  welcome-brief widget (it has no bridge) to a site the dashboard's `frame-src`
+  admits. Such a page cannot answer the
+  ping either, so it is re-minted back to the document, as on the crewmate
+  Dashboard tab. This surface also carries the height reporter, so silence past
+  a grace window longer than the ping's deadline surfaces the existing retry
+  (which re-mints; re-pointing at the spent URL recovers nothing), the reader's
+  way back once the automatic tries stop; while the re-mint is still in flight
+  it reads "Rendering…". The command-center session card frame grants no
+  script, so it cannot answer the ping and is not recovered.
   `/sandbox-doc/` is on the service worker's skip list for the same single-use
   reason, and because an iframe navigation has `mode === 'navigate'`, so the
   worker's offline fallback would otherwise serve the SPA shell INTO the widget
@@ -2732,8 +2837,20 @@ hand-off asks about it before navigating. If the create then fails, the
 discarded draft is already gone. If the user starts editing while the create is
 in flight, the hand-off is abandoned. In a popout the guard is skipped: `sendNav` forwards the
 intent to a main window and the popout stays on the artifact, so no draft is
-lost. The sidebar check covers send-to-session only, not Back or the other
-`sendNav` exits. A failed create shows as an `ErrorNotice` on the
+lost. The exits wired to the shell's leave guard (the global sidebar, the
+command palette, in-app links, the browser's Back button, the other `sendNav`
+exits; opening another artifact is one of them) ask about the sidebar's and the
+popover's drafts the same way: the guard refuses the exit and shows the same
+prompt, and after a discard the user repeats it. A click outside the popover
+closes it first, so only an exit that leaves it open (the palette, a keyboard
+shortcut, Back) asks about its text. The page's own Back button does not ask
+the shell and still drops a sidebar draft without asking. The selection
+composer's draft is not asked about: it waits under its artifact's key. The
+comments sidebar on the generic, canvas and remote detail pages, and the
+generic page's thread popover, are keyed per artifact, so a box left open on
+one artifact never shows on, or posts to, the next one, even when that artifact
+is already cached and the page skips its loading state. The remote page only
+remounts its sidebar; it does not ask. A failed create shows as an `ErrorNotice` on the
 page, since the menu has already closed. From a popout, a hand-off to the session
 the main window already shows on `/chat` is appended to that live composer
 (the intent's `prefill.append`, staged by `applyNavIntentInMain` in
@@ -2926,6 +3043,13 @@ Mutating routes fall into two categories:
   even after an expiry has emptied the list.
 
 All mutating routes require an unrestricted (non-restricted) session.
+
+Every mutating route also answers a dashboard session that is neither the owner nor
+a Shared Crew teammate (a messaging allowlist link session) with 403 `owner_only`
+(`require_owner_for_dashboard_caller`, applied by `_owner_gated` where the route is
+registered, before the cloud-deployment gate). Withdrawal (recall, destroy,
+teardown) is owner-gated but not cloud-gated. An internal-secret caller keeps its
+`@_internal_denied` and allowlist judgement. The `GET` routes are unchanged.
 
 #### Deploy handler owners
 

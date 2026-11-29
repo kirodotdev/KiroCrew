@@ -73,6 +73,7 @@ class _ChatSlot:
         "agent",
         "agent_kind",
         "backend",
+        "trigger_skills",
         "crew_mode_agent",
         "app_agent_owner",
         "model",
@@ -89,6 +90,7 @@ class _ChatSlot:
         "_crew_log_pending_channel",
         "_reasoning_effort",
         "_effort_pick_gen",
+        "_effort_overlay_clear",
         "mode",
         "workspace",
         "memory_store",
@@ -465,6 +467,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_session.py.
     agent_kind: str
     backend: str
+    trigger_skills: tuple[str, ...] | None
     crew_mode_agent: str
     app_agent_owner: str
     _welcomed_agent: str
@@ -481,6 +484,7 @@ class _ChatSlot:
     served_model: str
     _engine_promoted_model: str
     _effort_pick_gen: int
+    _effort_overlay_clear: bool
     _reasoning_effort: str
     memory_store: str
     _memory_assignment_from_history: bool

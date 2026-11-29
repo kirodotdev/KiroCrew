@@ -15,9 +15,9 @@ Instance fields written: ``_background_launches``, ``_between_turn_credits``,
 ``_crew_bridge_snapshots``, ``_fork_request``, ``_kill_sent``, ``_last_activity``,
 ``_last_stop_reason``, ``_liveness_oracle``, ``_loaded_capability_template``,
 ``_mcp_json_names``, ``_mcp_ref_spec``, ``_mcp_report``, ``_mcp_report_frame_floor``,
-``_member_stub_allowlist``, ``_mimocode_governed_stop``, ``_oauth_emitted_servers``,
-``_pending_oauth_requests``, ``_pi_mcp_handoff``, ``_pi_mcp_server_names``,
-``_pi_worker_stub_names``, ``_pid``,
+``_mcp_spec_dropped``, ``_member_stub_allowlist``, ``_mimocode_governed_stop``,
+``_oauth_emitted_servers``, ``_pending_oauth_requests``, ``_pi_mcp_handoff``,
+``_pi_mcp_server_names``, ``_pi_worker_stub_names``, ``_pid``,
 ``_process``, ``_process_adapter``, ``_process_instance``, ``_process_tree_confirmed_dead``,
 ``_prompt_or_tool_seen``, ``_resume_session_id``, ``_resumed``, ``_sandbox_cleanup``,
 ``_scope_unit``, ``_session_agent_spec``, ``_session_harness_deny_rules``, ``_session_id``,
@@ -69,7 +69,7 @@ from kiro_crew.acp.transport_errors import (
 )
 from kiro_crew.acp.transport_framing import settle_drain
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.mcp_gateway.claim import schedule_claim
+from kiro_crew.mcp_gateway.claim import forget_agent_binding, schedule_claim
 from kiro_crew.sandbox import (
     BoundWorkspaceMismatch,
     release_bound_agent_workspace,
@@ -276,7 +276,7 @@ async def _session_work_dir(self: AcpClient) -> str:
 async def _cleanup_failed_live_spawn(self: AcpClient) -> None:
     """Kill a failed live child and always release its workspace binding."""
     try:
-        await self._kill_process(force=True)
+        await self._kill_process_ending_leftovers(force=True)
     finally:
         await self._discard_bound_workspace()
         # A failed startup that already wrote the seed owns one too, and the
@@ -700,6 +700,7 @@ def _reset_state(self: AcpClient) -> None:
     # what the next session's guard judges, not this one's.
     self._mcp_ref_spec = None
     self._mcp_json_names = ()
+    self._mcp_spec_dropped = ()
     self._spec_denied_tools = frozenset()
     self._spec_shell_allowlist = None
     self._spec_write_allowlist = None
@@ -989,8 +990,32 @@ async def _registration_throttle_line(self: AcpClient) -> str | None:
     return line
 
 
+async def _kill_process_ending_leftovers(self: AcpClient, **kill_kwargs: Any) -> None:
+    """Run ``_kill_process(**kill_kwargs)`` and end the jobs the root left in its session.
+
+    Every stop of a live agent goes through here: ``shutdown``, a failed start or fresh
+    conversation, and the stops that end one mid-session (a gate tripwire, a stalled tool
+    or stdin, a steer loop that ignored its cancel). A job the agent's shell left running
+    sits in the root's session but outside its tree: no walk from the root finds it and
+    no group signal reaches it, so the kill alone leaves it running after the session.
+    ``kill_ending_session_leftovers`` ends it once the root is gone. The keywords pass
+    through unchanged, because the claude idle reader wraps ``_kill_process`` in a
+    function that takes only ``force``.
+    """
+    process = getattr(self, "_process", None)
+    await kill_ending_session_leftovers(
+        process.pid if process is not None and process.returncode is None else None,
+        getattr(self, "_start_time", None),
+        functools.partial(self._kill_process, **kill_kwargs),
+    )
+
+
 async def shutdown(self: AcpClient) -> None:
     """Gracefully stop the ACP process."""
+    # This session is ending for good (a rekey reuses the runtime and never
+    # calls shutdown), so drop its agent binding: the cache then holds only
+    # live sessions and a long-lived one is never pushed out by newer ones.
+    forget_agent_binding(getattr(self, "_stub_session_token", ""))
     if self._process is not None:
         self._process_tree_confirmed_dead = False
     # Tear down an in-flight entitlement probe first: its throwaway client
@@ -1039,20 +1064,12 @@ async def shutdown(self: AcpClient) -> None:
     # wait per session could leave the later ones unclosed.
     #
     # What the root left in its session outside its tree is ended once the kill
-    # has returned or raised (`kill_ending_session_leftovers`).
+    # has returned or raised (`_kill_process_ending_leftovers`).
     try:
-        process = self._process
         if self._is_kiro:
-            kill = functools.partial(
-                self._kill_process, force=True, exit_grace=_EOF_EXIT_GRACE_SECS
-            )
+            await self._kill_process_ending_leftovers(force=True, exit_grace=_EOF_EXIT_GRACE_SECS)
         else:
-            kill = functools.partial(self._kill_process, force=True)
-        await kill_ending_session_leftovers(
-            process.pid if process is not None and process.returncode is None else None,
-            getattr(self, "_start_time", None),
-            kill,
-        )
+            await self._kill_process_ending_leftovers(force=True)
     finally:
         await self._discard_bound_workspace()
         # `finally` for the same reason the kill above has one: `_reset_state`

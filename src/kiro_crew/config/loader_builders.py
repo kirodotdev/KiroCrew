@@ -822,6 +822,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         ),
         acp_failover=_sections.normalize_acp_failover(section.get("acp_failover")),
         kas_bundle=_resolved_kas_bundle(agent_data),
+        kas_api_key_sign_in=section.read("kas_api_key_sign_in", _safe_bool),
         kas_persist_mcp_sign_in=section.read("kas_persist_mcp_sign_in", _safe_bool),
         kas_repair_kiro_cli_extract=section.read("kas_repair_kiro_cli_extract", _safe_bool),
         kas_refuse_plain_http_mcp_headers=section.read(
@@ -856,6 +857,9 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         strands_model=_strands_str_or_empty(section.get("strands_model")),
         sweep_agents_backups=section.read("sweep_agents_backups", _safe_bool),
         sandbox=section.get("sandbox"),
+        # deepseek_env's type coercion (a str -> str map); the values are judged where
+        # they are read (``tool_gate.harness_sandbox_mode``).
+        harness_sandbox=_sections.coerce_deepseek_env(section.get("harness_sandbox")),
         sandbox_allow_no_isolation=bool(section.get("sandbox_allow_no_isolation")),
         sandbox_allow_unsandboxed_exec=bool(
             agent_data.get(
@@ -1435,6 +1439,8 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         feature_previews=section.read("feature_previews", _feature_previews),
         dynamic_dashboard_cards=section.read("dynamic_dashboard_cards", _safe_bool),
         audit_secret_reads=section.read("audit_secret_reads", _safe_bool),
+        sessionless_internal_calls=section.get("sessionless_internal_calls"),
+        unattested_session_keys=section.get("unattested_session_keys"),
         turn_cache_estimate=section.read("turn_cache_estimate", _safe_bool),
         qr_session_until_restart=section.read("qr_session_until_restart", _safe_bool),
         qr_session_persist_across_restart=section.read(
@@ -1538,6 +1544,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         recent_tint_count=section.read(
             "recent_tint_count", _safe_int, RECENT_TINT_COUNT_MIN, RECENT_TINT_COUNT_MAX
         ),
+        warm_task_brief_away_minutes=_sections.read_warm_task_brief_away_minutes(section),
         show_unread_dot=section.read("show_unread_dot", _safe_bool),
         expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
@@ -1563,10 +1570,9 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             dashboard_data.get("import_onboarded"),
             section.read("onboarded", _safe_bool),
         ),
-        # Falls back to `onboarded`: a user who finished first run before
-        # this chapter existed has already reached the product, and
-        # re-gating their heartbeat on a screen they will never be shown
-        # would suppress it forever.
+        # Falls back to `onboarded`: a user who finished first run before this chapter existed has
+        # already reached the product, and re-gating their heartbeat on a screen they will never be
+        # shown would suppress it forever.
         privacy_acked=_safe_bool(
             dashboard_data.get("privacy_acked"),
             section.read("onboarded", _safe_bool),

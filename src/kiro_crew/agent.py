@@ -176,6 +176,7 @@ from kiro_crew.agent_parts.spec_lookup import (
     _spec_path_is_safe,
     _spec_path_shape_refusal,
     agent_spec_path,
+    is_installed_agents_dir,
     markdown_spec_for_agent,
     session_agent_spec_path,
 )
@@ -221,6 +222,7 @@ from kiro_crew.agent_parts.spec_rebuild import (
     _rebuild_answer_generation,
     _rebuild_incomplete,
     _reproject_holding_the_lock,
+    _set_aside_damaged_main_spec,
     _spec_unresolvable_refusal,
     _stem_claimant_fork,
     _tracks_rebuild_outcome,
@@ -281,6 +283,7 @@ from kiro_crew.config.paths import (
     ambient_agents_dir,
     isolated_agents_dir,
     kiro_agents_dir,
+    project_agents_dir,
     shared_kiro_agents_writable,
 )
 from kiro_crew.env import (
@@ -463,6 +466,7 @@ if TYPE_CHECKING:  # served by ``__getattr__`` at runtime; named here for mypy
         _SOURCE_OWNED_MCP_KEYS,
         MCP_PATH_HINT,
         _app_owned_mcp_keys,
+        _app_owned_mcp_server_apps,
         _collect_app_mcp_servers,
         _declares_server,
         _extra_mcp_scope_globals,
@@ -1065,6 +1069,7 @@ _EXPORTS_BY_OWNER: dict[str, tuple[str, ...]] = {
         "_extra_mcp_scope_globals",
         "_collect_app_mcp_servers",
         "_app_owned_mcp_keys",
+        "_app_owned_mcp_server_apps",
         "_declares_server",
         "_SOURCE_OWNED_MCP_KEYS",
         "_merge_source_owned",

@@ -715,10 +715,9 @@ def _clean_title(s: str) -> str:
     The first-line reduction mirrors the rule ``messaging/auto_title
     .clean_title`` states as "Keeps the first line only": it collapses
     ``SKIP\\n\\n<reason>`` back to the bare control word, and keeps a title the
-    model followed with an unasked-for explanation. One deliberate ordering
-    difference from the sibling: leading whitespace is stripped BEFORE the
-    split, so a reply opening with a blank line keeps its title rather than
-    reducing to the blank line.
+    model followed with an unasked-for explanation. Both strip leading
+    whitespace BEFORE the split, so a reply opening with a blank line keeps its
+    title rather than reducing to the blank line.
     """
     return s.strip().split("\n", 1)[0].strip().strip(_TITLE_WRAP_CHARS).strip()
 
@@ -856,6 +855,7 @@ async def _generate_title_via_kiro(
         crew_log_kind="title",
         crew_log_session_key=session_key,
         memory_gate=memory_gate,
+        sel_source="chat_title",
     )
     title = _validate_title_reply(text)
     if not title:
@@ -891,6 +891,7 @@ async def _generate_refreshed_title(
         timeout=_TITLE_TIMEOUT_SECS,
         crew_log_kind="title",
         crew_log_session_key=session_key,
+        sel_source="chat_title",
     )
     title = _validate_title_reply(text)
     if not title:
@@ -1023,6 +1024,8 @@ async def _persist_title(
             )
             if not persisted:
                 logger.debug("Failed to persist title for slot %s", slot.key)
+                # The title is live but not on disk: the next periodic flush owes it.
+                slot._dirty = True
                 await restore_replacement_if_handover_did_not_land(
                     state, slot.key, tightening, history_key
                 )
@@ -1031,6 +1034,7 @@ async def _persist_title(
             logger.debug("Persisted title %r for slot %s", slot.title, slot.key)
         except Exception:
             logger.debug("Failed to persist title for slot %s", slot.key)
+            slot._dirty = True
             await restore_replacement_if_handover_did_not_land(
                 state, slot.key, tightening, history_key
             )

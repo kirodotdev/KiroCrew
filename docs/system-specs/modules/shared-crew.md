@@ -612,7 +612,10 @@ live on the serve path, and closes their open dashboard sockets and any forwarde
 socket nobody could name (`routes_invites.close_revoked_sockets`). Crew stops no
 work itself. Revoking and `tailscale_invites.sync` commit one at a time
 (`_commit_lock`): `sync` reads the invite state again under the lock, and an invite
-Crew made that was revoked after the list was read admits nobody. Every revoked id
+Crew made that was revoked after the list was read admits nobody. Create, revoke and
+`sync` read the connection (`_api`) under that lock too, so the read never overlaps
+another commit's write of the state file; `sync` drops the lock for its list call
+and takes it again to commit. Every revoked id
 is also kept in the store (`revoked_invite_ids`, the newest 512), so a sync that
 holds a reusable link as accepted by someone new admits nobody by it, even while a
 removed member's row still names that link. A refused read on these owner-only
@@ -730,7 +733,9 @@ for want of an OS sandbox, whatever the switch reads: no backend
 host (the probe's errno, the kernel sysctl, the OS family, the launcher's stderr,
 `kirocrew service install`, the owner's config key), so `_on_error`, the ACP error
 card and the background-start stop row type it: `meta.code` `host_sandbox_unavailable` with the
-failure time `meta.at` (and `meta.retryable` for a momentary refusal), and the
+failure time `meta.at` (and `meta.retryable` for a momentary refusal, which a
+user-namespace cap read as 0 is not: it is reported transient, yet only the owner
+can fix it), and the
 content prefix `host_sandbox_unavailable: `, which the chat SSE stream carries
 since it sends no row meta. An error row a build without that typing stored is
 read as the same row when its content holds either raiser's fixed wording, "Sandbox backend unavailable" (every `SandboxUnavailableError`) or
@@ -770,7 +775,9 @@ their principal, so every audit row and attribution names them, never the owner.
 where the difference is a fact about who is at the machine, not a right:
 `/api/auth/me`'s `owner_ok` (so the host's first-run chapters open only in the
 owner's tab) and the decide-by-id form of a tool approval, which only the owner's
-browser sends (a teammate's card always names its request). A messaging allowlist
+browser sends (a teammate's card always names its request), and the YOLO
+confirmation acknowledgement kept on the gateway (`GET`/`PUT /api/chat/yolo-ack`),
+which is the machine owner's; a teammate keeps the per-browser copy. A messaging allowlist
 link, an app token, an internal caller, a widened-bind tailnet peer (attribution
 only) and an Unknown actor are not teammates. The SSM and Tailscale paths exist only
 while the Shared Crew preview is on; a relay teammate is the team Crew's own access
@@ -796,6 +803,12 @@ once through `POST /api/shared-crew/tailscale/credential` and stored in a dedica
 a response. The status read reports `connected`, the tailnet name, the key's
 `expires` (from `GET /tailnet/-/keys/{keyId}`) and `key_expires_soon` (within 7
 days) or `key_expired`. `DELETE .../credential` removes it.
+
+**State file.** Invites, members and display records live in `invites.json` beside
+the vault. A missing file reads as empty and the first update creates it. A file
+that exists but cannot be read, decoded or parsed still reads as empty for display,
+but `update_state` raises `StateUnreadableError` and writes nothing, so the action
+fails instead of rewriting the file from an empty state.
 
 **This machine's device.** `connect` matches the local daemon's `Self.PublicKey`
 against `devices[].nodeKey`, then `Self.TailscaleIPs` against `devices[].addresses`,
@@ -943,7 +956,10 @@ step (`/api/update/approve`) stays host-local.
 store (`<data home>/.vault/shared-crew-ssm/invites.json`, owner-only, masked from every
 sandbox mode) holds only the id, alias, creation time, first-use time and the SHA-256
 of the secret; the credential is returned once, by the create route. The store is
-read once when the listener starts, so a request answers from memory. At most 64
+read once when the listener starts, so a request answers from memory. A missing file
+reads as empty; a file that exists but cannot be read or is not valid JSON logs one
+warning naming it and admits no invite, and a create reads it again rather than rewrite
+it from the failed read (503 `ssm_invites_unreadable` while it still fails). At most 64
 live invites. The first request carrying `?ssm_invite=` sets the `mc_ssm_<port>` cookie (keyed by the port the browser connects to, so two Crews never share one)
 (`HttpOnly`, `SameSite=Lax`) and redirects to the same URL without it
 (`Referrer-Policy: no-referrer`); that first use sets `joined`. Revoking removes the
@@ -1702,7 +1718,10 @@ read it, never presence or a permission. The slot projection and the owner's
 `participants_dropped`; the roster reads the live slot only, never a transcript.
 The session row draws up to three initials chips after the
 creator byline under the byline's rule, then "+N" counting the rest and the
-dropped; the Bots roster draws the same chips after the Bot's name on a team
+dropped; where that line floats beside the title (agent name off) and is too
+narrow, whole chips drop from
+the end ("+N" first) and at least one stays, while the group's accessible name
+still gives the full count; the Bots roster draws the same chips after the Bot's name on a team
 Crew (`ParticipantChips`). A session written before this field draws none until
 someone writes in it again.
 
@@ -2108,6 +2127,90 @@ The gateway's shared relay session keeps no cookie jar, so no upstream cookie
 reaches another Crew, app or account.
 Only a click connects one: nothing connects when the list loads, when the menu
 opens or when the dashboard reloads.
+
+### A relay Crew tab's top bar (desktop app)
+
+With a relay Crew tab in front, the window shows that Crew's own bell, credit
+and resource readouts, search and navigation, drawn by the Crew's page inside
+its pane. The window's own bar above it keeps to the tab strip. Two rows, and
+three parts that ship apart (the desktop shell, the local dashboard the gateway
+serves into it, and the remote Crew's page), so each is safe beside an older
+copy of the others. Whenever one of the three is older, the window is the one
+from before this section: the local bar whole, and no header in the pane.
+
+| Desktop shell | Local dashboard | Remote Crew's page | What the window shows |
+| --- | --- | --- | --- |
+| new | new | new | the tab strip row, then the Crew's own header |
+| new | new | older | as before |
+| new | older (asks for no header) | new | as before: the shell sends no header token |
+| older (no header token) | new | new | as before |
+
+- **Who asks.** The local dashboard asks on each pane open:
+  `relayCrewAPI.openPane` and `prewarmPane` take a fourth argument, `ownHeader`,
+  and the dashboard always passes `true` (`PANE_OWN_HEADER`,
+  `lib/relayCrewPanes.ts`). The preload and the IPC handler each keep only
+  whether it was the literal `true` (`electron/preload.js`,
+  `electron/ipc-registrar.js`). A dashboard from before this passes nothing, so
+  its panes are never asked for a header and never read for one.
+- **The page's half.** For a dashboard that asked, the shell appends the whole
+  user-agent token `kiroCrewRelayPaneHeader` after `kiroCrewRelayPane` on the
+  pane's page (`electron/relay-crew-window.js`). A page that reads both
+  (`isRelayCrewPaneHeader`, `utils/offlineReason.ts`) draws `ShellHeader` in the
+  pane form: everything its header has in a window of its own except the Crew
+  switcher, since the window's tab strip sits one row above. It marks that header
+  `data-relay-pane-header`, and the header is never a window drag region
+  (`styles/shell-chrome.css`). With the pane token alone the page leaves its
+  header out and its header row takes no height. Both tokens are layout only:
+  any page can claim them, and they decide nothing the page trusts. Each is a
+  fixed string, the same for every user, and the remote host receives it in the
+  `User-Agent` header of every request the pane's page makes. Nothing else is
+  sent to that page or its host: no Crew list, address, notification or figure.
+- **The shell's read.** The pane's page has no preload and is another Crew's, so
+  it is not trusted. Main reads one expression from it with `executeJavaScript`
+  (`PANE_HEADER_READ`: is there a `header[data-relay-pane-header]`) and keeps
+  only whether the answer was the literal `true`; an error, a rejected read or
+  any other value is `false`. It reads after every load (every 100 ms for up to
+  3 s, until true), after an in-page navigation, when the page is first drawn,
+  and once a second while the pane is the tab in front; reads are at least
+  100 ms apart whatever the page does. A new document (`did-navigate`), a failed
+  main-frame load and a lost renderer set it back to `false` at once. One
+  document may take its header back three times; after that the answer stays
+  `false` until the next document, so a page cannot make the local bar's
+  controls come and go. A change goes to the dashboard that opened the pane as
+  `{ type: "header", endpointId, header }`, where `header` is a boolean, and
+  the current answer is sent again each time the pane comes to the front
+  (`relay-crew-open.js`; `preload.js` reads `header` from that event type only).
+  No text and no other value crosses from the pane to the shell or the dashboard.
+- **The local bar's half.** `RelayCrewPaneHost` records the event in
+  `instances.relayHeaders`; `relayHeaderInFront` is true only while the relay tab
+  in front is on that list. Until then, and for Local, an SSH Crew, a relay Crew
+  whose page is older, and a pane that reloaded and has not been read again, the
+  local bar is whole. While it is true `ShellHeader` keeps an allowlist: the Crew
+  tab strip, the window's own application menu (Windows and frameless Linux) and
+  window-controls clearance, the theme's backdrop, and the update pill. The
+  history arrows, search and command bar, focus-mode toggle, readout capsule
+  (connection, resource chip, metrics, Kiro usage and sign-in), offline and
+  metrics notices, Explore, extension widgets, the feedback pill and the phone
+  bar's menu button and chat title slot are left out. The local gateway's state
+  is still spoken, by a visually hidden status region. The flag decides that and
+  nothing else: not which tab is in front, not what a pane may load, no trust.
+  A page that claims a header and draws none costs that tab the local bell's
+  button, and nothing more.
+- **The local bell.** Its button is left out; the rest stays mounted, so the
+  notification sheet's hook, the banner the sheet portals and the dock badge
+  effect keep working for the local Crew. A local note still raises a banner
+  over the relay tab as before (a critical card hides the pane; any other card
+  does not), and a tap on it still brings the local Crew forward and opens its
+  sheet on that note. The update pill does the same before it opens Settings,
+  above any relay tab.
+- **Not covered.** The local side panel that stays open beside a relay tab, and
+  the local nav rail under the pane, are unchanged. While a local menu or dialog
+  hides the pane, the bar stays as it was.
+
+Changing the layout: what the pane form leaves out is `paneForm` and what the
+local bar keeps is `tabStripOnly`, both at the top of `ShellHeader`
+(`shell/topbar/shellHeader.tsx`); the pane header's row is the shell grid's
+ordinary 42 px header row (`App.tsx`).
 
 ## 8. Capabilities
 

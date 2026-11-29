@@ -20,8 +20,9 @@ Instance fields written: ``_capability_projection_gaps``, ``_copilot_mcp_config_
 
 Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``, ``_child_env_names``,
 ``_mcp_gateway_overlay``, ``_mcp_gateway_socket``, ``_mcp_json_names``,
-``_mcp_notifications``, ``_mcp_ref_spec``, ``_mcp_report``, ``_native_skill_projection``,
-``_pi_gate_nonce``, ``_pi_mcp_server_names``, ``_session_id``, ``_session_key``,
+``_mcp_notifications``, ``_mcp_ref_spec``, ``_mcp_report``, ``_mcp_spec_dropped``,
+``_native_skill_projection``,
+``_pi_gate_nonce``, ``_pi_mcp_server_names``, ``_process``, ``_session_id``, ``_session_key``,
 ``_spawn_work_dir``, ``_stub_session_token``, ``_work_dir``,
 ``member_context``.
 """
@@ -77,6 +78,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
 )
+from kiro_crew.mcp_gateway.claim import send_claim
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway.session_servers import (
     attach_stub_session_token,
@@ -85,6 +87,7 @@ from kiro_crew.mcp_gateway.session_servers import (
 )
 from kiro_crew.providers.mirrors import MIRRORS, ProjectionKind, mirror_for, projection_for
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.session_token_sig import publish_session_token
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import AcpClient
@@ -1402,6 +1405,12 @@ async def _republish_pi_mcp_handoff(self: AcpClient) -> None:
     fails falls through to a new session on the same adapter, so the file has to
     be present for each. The extension removes it after reading where its
     sandbox lets it. Off-loop: a file write.
+
+    The same request starts the session's broker stubs, which list their tools at
+    once. A pooled backend can read their session's tool policy only after a claim
+    binds their token and the token's signed mapping names the session, so both are
+    done here and awaited, as the shared runtime does before ``session/new``. Left
+    to the first turn, they land after the listing, which then goes out unfiltered.
     """
     from kiro_crew.acp.harness.pi import publish_pi_mcp_handoff
 
@@ -1409,6 +1418,15 @@ async def _republish_pi_mcp_handoff(self: AcpClient) -> None:
     if path and self._pi_gate_nonce:
         await asyncio.to_thread(discard_registration, self.work_scratch_dir, self._pi_gate_nonce)
         await asyncio.to_thread(publish_pi_mcp_handoff, self._pi_gate_nonce, payload)
+    if self._mcp_gateway_socket and self._session_key and self._process is not None:
+        await asyncio.to_thread(publish_session_token, self._stub_session_token, self._session_key)
+        await send_claim(
+            self._mcp_gateway_socket,
+            self._process.pid,
+            self._session_key,
+            self._channel_id,
+            self._stub_session_token,
+        )
 
 
 async def _discard_pi_mcp_handoff(self: AcpClient) -> None:
@@ -1579,6 +1597,9 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
     # failure, and recording it first would erase it.
     pruned, self._mcp_pruned = getattr(self, "_mcp_pruned", ()), ()
     omitted, self._mcp_pruned_omitted = getattr(self, "_mcp_pruned_omitted", 0), 0
+    # The spec writer's drops are left out of every attempt alike, so they are read,
+    # not consumed. The array never carries one, so none repeats a pruned name.
+    pruned = (*pruned, *getattr(self, "_mcp_spec_dropped", ()))
     # Only a server the report admitted counts as configured for the ref guard:
     # a name the failed bucket refused must get no row anywhere.
     self._mcp_pruned_names = record_pruned(self._mcp_report, pruned, omitted)
@@ -1647,17 +1668,21 @@ def mcp_session_report(self: AcpClient) -> McpSessionReport:
     return self._mcp_report
 
 
-async def wait_for_declared_mcp(self: AcpClient, timeout: float) -> tuple[str, ...]:
+async def wait_for_declared_mcp(
+    self: AcpClient, timeout: float, skip: tuple[str, ...] = ()
+) -> tuple[str, ...]:
     """Hold until every server the agent spec declares has reported; never raises.
 
     The dedicated-transport twin of ``AcpSessionHandle.wait_for_declared_mcp``,
     for an unattended run before its first prompt: the init drain stops a second
-    after it starts, so a slow server can miss it. Returns the declared servers
-    that are not ready, in spec order; empty when all are.
+    after it starts, so a slow server can miss it. A server in *skip* is not
+    waited for. Returns the declared servers that are not ready, in spec order;
+    empty when all are.
     """
-    if self._mcp_report.declared_unreported() and timeout > 0:
+    waited = tuple(name for name in self._mcp_report.declared if name not in skip)
+    if self._mcp_report.still_starting(waited) and timeout > 0:
         try:
-            await self._drain_notifications(duration=timeout, until_declared=True)
+            await self._drain_notifications(duration=timeout, until_declared=waited)
         except Exception:
             logger.debug("declared MCP wait failed", exc_info=True)
     return self._mcp_report.declared_not_ready()

@@ -1,8 +1,10 @@
 import { useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { Trans } from 'react-i18next'
 import { AlertTriangle, Info, Loader2 } from 'lucide-react'
 import { api, type KasBundleStatus, type KasLoginSourceAccount, type KasLoginSources } from '../../api/client'
 import { isPermissionRefusal } from '../../api/apiError'
+import { ACP_BACKEND_KAS, KAS_API_KEY_SETTING, type AcpBackendConfig } from '../../api/acpBackend'
 import { accountProviderLabel } from '../../components/kasProviderLabel'
 import { KIRO_ACCOUNT_EMAIL_HIDDEN_KEY } from '../../components/KiroAccountModal'
 import { usePersistedBool } from '../../hooks/usePersistedBool'
@@ -10,6 +12,7 @@ import { clearCachedModels } from '../../providers/adapters/acp'
 import ErrorNotice from '../../components/ErrorNotice'
 import { Btn } from '../../components/ui'
 import { SettingsLink } from '../../components/SettingsLink'
+import { SettingRef } from '../../components/settingRef/SettingRef'
 import { RELAY_VIEWER_CREWS_KEY, closeRelayCrews } from '../../hooks/useRelayViewerCrews'
 import { i18nT } from '../../i18n/t'
 import { AGENT_HARNESS_SETTINGS_TAB } from './kiroSignInLink'
@@ -38,6 +41,44 @@ export function useKiroSignInSources() {
     refetchInterval: query => (isPermissionRefusal(query.state.error) ? false
       : query.state.data?.name_pending ? NAME_POLL_MS : SOURCES_REREAD_MS),
   })
+}
+
+/**
+ * The built-in engine's status as last read, for what it says a `KIRO_API_KEY` set
+ * on the host does (`api_key_in_use`, `api_key_ignored`). Observed only: the
+ * app-level engine notice owns both reads, and stops this one when the main
+ * harness is no longer Kiro Agent, so an entry left from before a switch of
+ * harness is not shown.
+ */
+export function useObservedEngineStatus(): KasBundleStatus | undefined {
+  const kas = useQuery<AcpBackendConfig>({
+    queryKey: ['kirocrewConfig'],
+    queryFn: () => api.kirocrewConfig(),
+    enabled: false,
+  }).data?.agent?.acp_backend === ACP_BACKEND_KAS
+  const { data } = useQuery<KasBundleStatus>({
+    queryKey: ['kas-bundle'],
+    queryFn: () => api.kasBundleStatus(),
+    enabled: false,
+  })
+  return kas ? data : undefined
+}
+
+/**
+ * What Settings says about a `KIRO_API_KEY` that is set and not used. With a
+ * sign-in stored here, that the sign-in is used instead; with none, the whole
+ * step that makes the key the sign-in: the setting, as a reference that opens the
+ * command to set it, its value, and the restart it needs.
+ */
+export function ApiKeyIgnoredText({ signedIn }: { signedIn: boolean }) {
+  if (signedIn) return <>{i18nT('pages.developer.kiroSignInCard.api_key_sign_in_wins')}</>
+  return (
+    <Trans
+      i18nKey="pages.developer.kiroSignInCard.api_key_ignored"
+      // The command the reference opens carries the value to set, not a blank.
+      components={{ settingRef: <SettingRef configKey={KAS_API_KEY_SETTING} valuePlaceholder="true" /> }}
+    />
+  )
 }
 
 /**
@@ -151,9 +192,11 @@ export function SignInStoreUnreadableErrors({ sources }: { sources: KasLoginSour
   return (
     <>
       {/* No hand-off: the embedded Company SSO form can hold an unsaved portal URL and region. */}
+      {/* The way forward: a sign-in replaces a vault no key opens (auth/store.py keeps the old file). */}
       <ErrorNotice
         className="mb-3"
-        message={sources?.kiro_crew.stored === null ? i18nT('pages.developer.kiroSignInCard.could_not_check_kiro_crew') : null}
+        title={i18nT('pages.developer.kiroSignInCard.could_not_check_kiro_crew')}
+        message={sources?.kiro_crew.stored === null ? i18nT('pages.developer.kiroSignInCard.could_not_check_kiro_crew_hint') : null}
         testId="kiro-sign-in-kiro-crew-unreadable"
       />
       {/* No hand-off: the embedded Company SSO form can hold an unsaved portal URL and region. */}

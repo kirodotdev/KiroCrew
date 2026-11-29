@@ -57,7 +57,7 @@ from kiro_crew.slack.sessions_view import (
     _message_surface_limit,
     sessions_include_ended,
 )
-from kiro_crew.slack.shared_access import prime_shared_user
+from kiro_crew.slack.shared_access import ADD_PEOPLE_TEXT, prime_shared_user
 from kiro_crew.stats import Stats
 
 if TYPE_CHECKING:
@@ -267,11 +267,15 @@ async def _handle_conductor(
     from kiro_crew.dashboard.session_control_parts.code_channel_exemption import published_goal
     from kiro_crew.slack import conductor_thread, slash_context  # local: see its docstring
     from kiro_crew.slack.code_channels.binding import live_config, thread_conductor_on
+    from kiro_crew.slack.features import conductor_mode_offered
 
     goal = args.strip()
     channel, team = slash_context.room.get()
     if not is_owner(caller_id) and not conductor_thread.opener_for(caller_id):
         await respond("⛔ Owner-only command.")
+        return
+    if not conductor_mode_offered():
+        await respond(f"❌ {conductor_thread.NO_CONDUCTOR_MODE_TEXT}")
         return
     if not thread_conductor_on(live_config(orch)):
         await respond(f"❌ {conductor_thread.OFF_TEXT}")
@@ -424,7 +428,7 @@ async def _handle_config(
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": "⚠️ Multi-user access is disabled for security. Only the owner can interact via Slack.",
+                "text": ADD_PEOPLE_TEXT,
             },
         },
         {
@@ -470,10 +474,8 @@ register_slash_command("config", _handle_config, "manage users and channels (own
 async def _handle_allowlist_cmd(
     orch: GatewayOrchestrator, caller_id: str, args: str, respond: Callable
 ) -> None:
-    """Multi-user access disabled — user management is blocked."""
-    await respond(
-        "⛔ Multi-user access is disabled for security. Only the owner can use Kiro Crew via Slack."
-    )
+    """Say where people are added: the dashboard's sharing page."""
+    await respond(ADD_PEOPLE_TEXT)
 
 
 def _get_agent_names() -> list[str]:
@@ -565,7 +567,7 @@ async def _handle_channel_cmd(
         await respond("❌ Failed to open channels modal.")
 
 
-register_slash_command("users", _handle_allowlist_cmd, "manage allowed users")
+register_slash_command("users", _handle_allowlist_cmd, "where to add people")
 register_slash_command("channels", _handle_channel_cmd, "manage tracked channels")
 
 
@@ -835,7 +837,7 @@ def _safe_log(text: str) -> str:
 async def _handle_slash(orch: GatewayOrchestrator, payload: dict) -> None:
     """Route ``/kirocrew <sub-command>`` via :data:`SLASH_REGISTRY`.
 
-    Falls back to @user / #channel mention handling, then help text.
+    Falls back to #channel mention handling, then help text.
     """
     cmd = payload.get("command", "")
     cmd_text = payload.get("text", "").strip()
@@ -920,16 +922,6 @@ async def _handle_slash(orch: GatewayOrchestrator, payload: dict) -> None:
             (str(payload.get("channel_id") or ""), str(payload.get("team_id") or ""))
         )
         _spawn(handler(orch, caller_id, args, _respond))
-        return
-
-    # Fallback: @user mention — multi-user access disabled for security
-    user_match = re.search(r"<@([A-Z0-9]+)(?:\|([^>]+))?>", cmd_text)
-    if user_match:
-        _spawn(
-            _respond(
-                "⛔ Multi-user access is disabled. Only the owner can use Kiro Crew via Slack."
-            )
-        )
         return
 
     # Fallback: #channel mention — Slack sends <#C1234|name> or <#C1234>

@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import json
 import os
+import string
 from datetime import datetime, timezone
 
 import pytest
@@ -17,7 +18,8 @@ import security_helpers
 
 from kiro_crew import security
 from kiro_crew.security import REDACTED_CREDENTIAL_TAG, redact_and_truncate, scan_history
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.security.redaction_structured.stream import TAIL
+from kiro_crew.testing.synthetic_credentials import aws_secret, github_classic, synth
 
 # A synthetic 40-character GitHub token with a valid checksum. AWS key IDs
 # (``AKIA...``) are identifiers the redactor keeps visible, and so is a bare
@@ -815,6 +817,63 @@ class TestStreamRedactor:
         pieces = [r.feed(text), r.flush()]
         assert all(marker not in piece for piece in pieces)
         assert "?token=[REDACTED: credential]" in "".join(pieces)
+
+    @pytest.mark.parametrize("size", [1, 7, 23])
+    @pytest.mark.parametrize("shape", ["token", "labelled", "quoted", "escaped", "xml"])
+    def test_the_floor_keeps_a_whole_credential_in_a_long_run(self, shape, size) -> None:
+        """A run with no blank past the 512-byte floor is cut at the floor; a credential
+        inside it is kept whole there, with the quote or tag that closes it, so the stream
+        writes the batch text. Each chunk size is shorter than the credential, so the floor
+        lands inside it on some feed. A labelled value's label leaves in an earlier window;
+        its unquoted value holds a dash, so it reads as a literal, not as a variable name."""
+        token, value = github_classic(seed=85), synth(24, seed=5)
+        dashed = f"{value[:12]}-{value[12:]}"
+        secret, middle = {
+            "token": (token, token + "."),
+            "labelled": (dashed, f"x&password={dashed}&"),
+            "quoted": (value, f'x&password="{value}"'),
+            "escaped": (value, f'\\"password\\":\\"{value}\\"'),
+            "xml": (value, f"<password>{value}</password>"),
+        }[shape]
+        text = "seg." * 104 + middle + "seg." * 175 + " end"
+        batch = security.redact(text)
+        assert secret not in batch
+        chunks = [text[i : i + size] for i in range(0, len(text), size)]
+        assert "".join(self._run(chunks)) == batch
+
+    @pytest.mark.parametrize("size", [None, 1, 7, 23], ids=["whole", "1", "7", "23"])
+    @pytest.mark.parametrize("split", [False, True], ids=["plain", "zero-width"])
+    def test_a_committed_window_reads_the_key_id_held_after_it(self, split, size) -> None:
+        """In a run with no blank past the 512-byte floor, a standalone AWS secret is
+        masked only because its key ID follows about 100 characters later. A window
+        committed with the secret but not the key ID is read with the text still held
+        after it, so the stream masks the secret as the batch text does, also when a
+        zero-width space splits the key ID."""
+        secret = aws_secret()
+        key_id = "AKIA" + synth(16, string.ascii_uppercase + string.digits, seed=2)
+        if split:
+            key_id = key_id[:10] + "\u200b" + key_id[10:]
+        text = "seg." * 104 + secret + "." + "seg." * 25 + key_id + "." + "seg." * 91
+        batch = security.redact(text)
+        assert secret not in batch
+        chunks = [text] if size is None else [text[i : i + size] for i in range(0, len(text), size)]
+        streamed = "".join(self._run(chunks))
+        assert streamed == batch
+        assert secret[:12] not in streamed and secret[-12:] not in streamed
+
+    @pytest.mark.parametrize("shape", ["escaped", "xml"])
+    def test_a_hold_that_ends_inside_a_closer_keeps_the_value(self, shape) -> None:
+        """In a run with no blank the detectors hold a fixed tail; when that hold ends one
+        character into the closer after a value, the stream holds the value, so it writes
+        the batch text."""
+        value = synth(24, seed=5)
+        middle = {
+            "escaped": f'\\"password\\":\\"{value}\\"',
+            "xml": f"<password>{value}</password>",
+        }[shape]
+        text = "seg." * 200 + middle + "seg." * 30 + " end"
+        cut = text.index(value) + len(value) + 1 + TAIL
+        assert "".join(self._run([text[:cut], text[cut:]])) == security.redact(text)
 
     def test_forced_cut_inside_weak_anchor_clamps_before_question_mark(self, monkeypatch) -> None:
         """A forced cut retains a bounded incomplete token-name anchor."""

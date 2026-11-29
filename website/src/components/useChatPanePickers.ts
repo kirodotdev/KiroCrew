@@ -243,8 +243,9 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
   // not persist — the shared toast is transient feedback, not the error surface.
   const [switchError, setSwitchError] = useState('')
   // Leaving a conductor that is the default agent: a template pick (a bare name
-  // could resolve to a Bot), and the chat's Crew and Dashboard tabs go once it lands.
-  const switchAgent = useCallback(async (name: string, kind?: 'member' | 'template') => {
+  // could resolve to a Bot), and the chat's Board tab goes once it lands.
+  // Resolves `false` on a refused switch, which it reports itself (crewModeSwitch).
+  const switchAgent = useCallback(async (name: string, kind?: 'member' | 'template'): Promise<boolean> => {
     clearSlotWriteFailure(dispatch, setSwitchError)
     try {
       // Same protocol as switchModel below (#4523): the pane must not depend
@@ -254,8 +255,10 @@ export function useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryCli
       if (templatesOnly) dropPanelViews(slotKey, BOARD_VIEWS)
       // The cold effort answer was judged on the previous crew's model.
       void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities', slotKey] })
+      return true
     } catch (e) {
       reportSlotWriteFailure(agentSwitchFailureNotice(e, name), dispatch, setSwitchError)
+      return false
     }
   }, [dispatch, queryClient, slotKey, templatesOnly])
   // Counted per slot, as the main chat's are, so overlapping picks clear the

@@ -185,7 +185,8 @@ def dashboard_slot_key(session_key: str) -> str:
         # results reached the bell icon but never the conversation.
         #
         # Per-run execution keys carry extra segments — ``cron:<job_id>:<run_id>``
-        # for stateless jobs, ``cron:<job_id>:<agent>`` for agent sequences —
+        # for stateless jobs (each step of a sequence too), ``cron:<job_id>:<agent>``
+        # for the steps of a persistent agent sequence —
         # while the surface registry only ever holds the slot's linked key
         # (``cron:<job_id>``), so the surface gate is checked against both
         # spellings. Whichever matched, the displaying tab is the job's own --

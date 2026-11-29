@@ -97,6 +97,7 @@ from kiro_crew.slack.handler import (
 from kiro_crew.slack.no_stream_reply import markdown_blocks, post_markdown, seal_placeholder
 from kiro_crew.slack.outbound import PostedOptions
 from kiro_crew.slack.renderer_session_status import ApprovalSessionStatus
+from kiro_crew.slack.renderer_steer_note import SteerNote, without_steer_notes
 from kiro_crew.slack.renderer_stream_debt import StreamDebtNotice
 from kiro_crew.slack.renderer_stream_renewal import StreamRenewal
 from kiro_crew.slack.renderer_thinking import ThinkingReply
@@ -109,7 +110,7 @@ from kiro_crew.slack.reply_pieces import (  # noqa: F401 -- re-exported
     _reply_construct_open,
 )
 from kiro_crew.slack.step_labels import slack_step_label
-from kiro_crew.slack.stream_window import stream_clock
+from kiro_crew.slack.stream_window import messages_noted, stream_clock
 from kiro_crew.slack.transport import SLACK_CAPABILITIES
 from kiro_crew.tool_call_title import format_raw_command
 
@@ -515,7 +516,7 @@ class SlackApprovalDecider:
 
 
 class SlackRenderer(
-    ApprovalSessionStatus, StreamDebtNotice, StreamRenewal, ThinkingReply, Renderer
+    ApprovalSessionStatus, SteerNote, StreamDebtNotice, StreamRenewal, ThinkingReply, Renderer
 ):
     """Renders abstract output events onto a Slack thread.
 
@@ -561,6 +562,8 @@ class SlackRenderer(
         # Message ts to react to (the user's triggering message). Falls back
         # to thread_ts so reactions still attach when not supplied separately.
         self._react_ts = react_ts or thread_ts or ""
+        # The message answered is the root of a 1:1 DM thread: the footer says how to go on.
+        self._dm_root = channel.startswith("D") and bool(thread_ts) and react_ts == thread_ts
         self._reactions_enabled = reactions_enabled and not code_channel_quiet(channel)
         # When slack.show_thinking is on, surface the model's reasoning as a Thinking
         # thread reply above the answer (``ThinkingReply``). Off => reasoning stays
@@ -576,6 +579,8 @@ class SlackRenderer(
         # ``stream_clock()`` reading when the live stream was opened; 0 when none is
         # open. Slack ends a stream 10 minutes after it starts (``stream_window``).
         self._stream_started_at = 0.0
+        # ``messages_noted()`` count when the live stream was opened; None with none open.
+        self._stream_messages_noted: int | None = None
         self._renewal: asyncio.Task | None = None  # the ``_renew_stream_if_due`` in flight
         self._use_slack_stream = True  # False => chat.update cursor fallback
         # Set at turn end when this turn's footer carried an OPTIONS control, so
@@ -727,10 +732,12 @@ class SlackRenderer(
         if self._stream_ts is None:
             # The answer's message opens here, so the Thinking reply goes first.
             await self._reserve_thinking(opening_answer=True)
+            noted = messages_noted()  # before the request: one landing meanwhile is below it
             ts = await self._start_stream_if_threaded()
             if ts:
                 self._stream_ts = ts
                 self._stream_started_at = stream_clock()
+                self._stream_messages_noted = noted
                 self._use_slack_stream = True
             else:
                 # No streaming surface — fall back to chat.update on a posted
@@ -792,12 +799,15 @@ class SlackRenderer(
                     "Slack stop_stream failed during rotation — abandoning old stream",
                     exc_info=True,
                 )
+        noted = messages_noted()  # before the request, as in ``_ensure_stream``
         new_ts = await self._start_stream_if_threaded(initial_text=_STREAM_CONTINUED)
         if new_ts:
             self._stream_ts = new_ts
             self._stream_started_at = stream_clock()
+            self._stream_messages_noted = noted
         else:
             self._stream_started_at = 0.0
+            self._stream_messages_noted = None
             self._use_slack_stream = False
         return new_ts
 
@@ -809,6 +819,7 @@ class SlackRenderer(
         # appended text on this path is FINAL (chat.stopStream does not replace
         # it), which makes an unscanned append unrecoverable.
         text = _display_safe(text)
+        self._text_since_step = True
         await self._renew_stream_if_due()
         # Best-effort: MUST NOT raise. A raising append is the same event as a
         # refused append — the text is not on the stream — and the refusal
@@ -1037,7 +1048,8 @@ class SlackRenderer(
         """
         # Renewed before this card's state is recorded: the renewal redraws the
         # running step as it last stood, and a renewed step's details start clean.
-        await self._renew_stream_if_due()
+        # Only a running step moves below a newer message; a closing card stays put.
+        await self._renew_stream_if_due(step=status == "in_progress")
         if not self._stream_ts:
             return False
         # Model-authored (a purpose, a narration), so it meets the same display
@@ -1279,7 +1291,7 @@ class SlackRenderer(
           leaves this empty, because that sink cannot confirm delivery. The
           rescue then does nothing, which is correct.
         * It holds the text as SHOWN: thinking tags, ``[OPTIONS:…]`` markup,
-          control tags and local image paths removed, redacted. Narration folded
+          control tags, local image paths and steer notes removed, redacted. Narration folded
           into a step is not on it: it was never reply text.
 
         Slack is the only renderer this exists on because Slack is the only
@@ -1290,7 +1302,7 @@ class SlackRenderer(
         frames is throttled, replaced wholesale, or truncated, so none yields a
         per-append record of acknowledged output to rescue from.
         """
-        return self._delivered
+        return without_steer_notes(self._delivered)
 
     @property
     def turn_finalized(self) -> bool:
@@ -1348,9 +1360,8 @@ class SlackRenderer(
                 text = text[1:]
             if not text:
                 return
-        # Accumulate the FULL raw text (incl. any [OPTIONS:...]); everything
-        # the reader sees is derived from it once the turn's text is known.
-        self._accumulated += text
+        # Accumulate the FULL raw text (incl. any [OPTIONS:...]); the reader's view derives from it.
+        self._add_reply_text(text)
 
     async def on_text_continuation(self, text: str) -> None:
         """The held end of the text before the last tool call: finish its step.
@@ -1493,6 +1504,7 @@ class SlackRenderer(
         if self._active_task_id:
             self._cancel_tool_timer()
             await self._finalize_active_task()
+        self._text_since_step = False
         self._task_counter += 1
         self._active_task_id = f"tool_{self._task_counter}"
         self._active_tool_call_id = tool_call_id or ""
@@ -1816,7 +1828,7 @@ class SlackRenderer(
                     self.channel,
                     self._stream_ts,
                     clean_text or None,
-                    None if options else build_timing_footer(turn_elapsed, None)[0],
+                    None if options else build_timing_footer(turn_elapsed, None, self._dm_root)[0],
                     self.thread_ts,
                 )
             else:
@@ -1884,7 +1896,7 @@ class SlackRenderer(
         # Timing footer, mirroring native (unless the stream's seal carried it); no
         # blocks when slack.show_timing_footer is off.
         turn_elapsed = (self._now() - self._t0) if self._t0 else 0.0
-        footer_blocks, footer_text = build_timing_footer(turn_elapsed, None)
+        footer_blocks, footer_text = build_timing_footer(turn_elapsed, None, self._dm_root)
         # Make the turn durable and stamp the control BEFORE it goes out. This is
         # the canonical Slack path, so a control posted from here with no stamp is
         # a control whose clicks can never be judged: the check abstains and

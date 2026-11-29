@@ -1,6 +1,6 @@
 # Cooperative stop, with a hard-kill fallback
 
-A user-initiated Stop (the dashboard button, Slack `!stop`, `/kirocrew stop`)
+A user-initiated Stop (the dashboard button, Slack `!stop`)
 first asks kiro-cli to cancel the turn cooperatively and escalates to a hard
 process kill only when it does not acknowledge within a budget. This note records
 why the escalation exists, why each surface behaves as it does, and the races the
@@ -235,17 +235,23 @@ provider reports `"idle"`, the orphaned card is resolved immediately. When that
 `"idle"` lands on a slot that still reads `running` — the turn reached its done
 boundary at the provider but the slot has not seen the terminal event settle it —
 the reply carries `info: "no active turn"` so it does not read as "stopped a
-running turn". Two cases answer `{"ok": true}` instead, because the press ends a
-turn that has no provider turn yet (session.md): a runner still preparing its turn
-(`turn_stop._cancel_preparing_runner`), and a dashboard send still waiting in Shared
-Crew fair admission before its runner starts (`admission_entry.cancel_waiting_send`).
+running turn". Three cases answer `{"ok": true}` instead, because the press ends a
+turn whose runner holds the slot with no provider turn (session.md): a runner still
+preparing its turn (`turn_stop._cancel_preparing_runner`), a dashboard send still
+waiting in Shared Crew fair admission before its runner starts
+(`admission_entry.cancel_waiting_send`), and a runner that reached the provider and
+outlives its provider turn. For that last one the press waits the soft-stop budget
+(`agent.soft_stop_budget_secs`) for the runner to end, then cancels it
+(`turn_stop._end_runner_past_its_provider_turn`), so a stuck runner does not leave
+the slot `running` press after press.
 A genuine in-flight turn whose cooperative cancel does not confirm answers
 `stop_turn` with a non-acked outcome instead, which escalates to the hard kill on
 its own (step 2 above); `"idle"` is the signal that there is no provider turn to
 kill, so the handler names the state rather than forcing a reset.
 That settle, and the `"compacting"` undo, apply only while `_stop_generation`
 still equals the value this press claimed. A turn end can reset the posture
-during the `stop_turn` await and a later press can claim a new generation;
+during the `stop_turn` await and a later press can claim a new generation or
+escalate this card (`_stop_escalated_card_id`);
 the older press's outcome then leaves that press's card and `soft_pending`
 alone, so its next press still escalates. `/interrupt` follows the same rule
 with its `claim_generation`.

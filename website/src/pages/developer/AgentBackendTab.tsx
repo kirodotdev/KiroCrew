@@ -19,9 +19,11 @@ import { useConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
 import { clearCachedModels } from '../../providers/adapters/acp'
 import { KiroAccountStatusLine } from './KiroAccountStatusLine'
+import { CrewmateHarnessLine } from './CrewmateHarnessLine'
 import { KasBundleCard, KasEngineDeepLink } from './KasBundleCard'
 import { OrchestratorMemoryDeepLink, OrchestratorMemoryToggle } from './OrchestratorMemoryToggle'
 import { StrandsSetupCard } from './StrandsSetupCard'
+import { DeepSeekKeyCard } from './DeepSeekKeyCard'
 import { MCP_SERVERS_HREF } from '../connections/connectionsLinks'
 import { KIRO_SIGN_IN_BACKEND } from './kiroSignInLink'
 import { HarnessLogo } from '../../components/HarnessLogo'
@@ -40,6 +42,7 @@ const KIRO = ACP_BACKEND_KIRO
 const CLAUDE = 'claude'
 const KAS = ACP_BACKEND_KAS
 const STRANDS = 'strands'
+const DEEPSEEK = 'deepseek'
 
 
 /**
@@ -1040,8 +1043,8 @@ export function AgentBackendTab() {
     if (row?.installed === 'unknown')
       return (
         <>
-          {/* No hand-off: this detail can also hold the Strands setup card,
-              whose model and sign-in drafts are not saved yet, and the
+          {/* No hand-off: this detail can also hold the Strands setup card or
+              the DeepSeek key card, whose drafts are not saved yet, and the
               hand-off's navigation to the chat would discard them. */}
           <ErrorNotice
             message={i18nT('pages.developer.agentBackendTab.install_check_failed_can_still_switch')}
@@ -1088,12 +1091,15 @@ export function AgentBackendTab() {
   }
 
   /**
-   * What Kiro CLI IS, above its state: it runs with kiro-cli's own sign-in, not
-   * the Kiro account. Shown whatever the install state, because it is the reason
-   * to install it. (Kiro Agent's line is the default sentence in `lead`.)
+   * What the three Kiro-or-Claude choices ARE, one plain line each above the
+   * state, and which sign-in each one uses: the names alone do not tell Kiro
+   * Agent from Kiro CLI. Shown whatever the install state, because it is the
+   * reason to pick one.
    */
   const description = (value: string): string | null => {
+    if (value === KAS) return i18nT('pages.developer.agentBackendTab.kas_kiro_agent_description')
     if (value === KIRO) return i18nT('pages.developer.agentBackendTab.kiro_cli_description')
+    if (value === CLAUDE) return i18nT('pages.developer.agentBackendTab.claude_code_description')
     return null
   }
 
@@ -1376,7 +1382,8 @@ export function AgentBackendTab() {
       )}
       {/* What a Crew bot with no pin of its own runs on, and which setting decided
           it (`crewmate_harness.inherited_harness_source`). A fallback is the alarm:
-          the harness picked here is one Crew bots cannot run on, so they run on KAS. */}
+          the harness picked here is one Crew bots cannot run on, so they run on KAS.
+          It also names the Bots kept on KAS and says when Bots there cannot start for want of a sign-in. */}
       {probeQ.data?.crewmate_harness && (
         <CrewmateHarnessLine readout={probeQ.data.crewmate_harness} nameOf={nameOf} />
       )}
@@ -1528,6 +1535,21 @@ export function AgentBackendTab() {
                       onRecheck={canRecheck ? () => recheckMut.mutate(value) : undefined}
                       rechecking={recheckMut.isPending}
                     />
+                    {/* The switch, in words. The row in use carries no Use button
+                        and no switch line, and the in-use word alone reads as
+                        "nothing happened". Only for a save this panel made that the
+                        config read confirms (`isCurrent`), so never on first load,
+                        after a refused save, or for a pick that loads as another
+                        harness. The callout's save has its own line above. */}
+                    {isCurrent && patchMut.isSuccess && patchMut.variables === value && !savedKiroAgent && (
+                      <p
+                        role="status"
+                        data-testid="agent-harness-saved"
+                        className="text-[13px] leading-relaxed text-text"
+                      >
+                        {i18nT('pages.developer.agentBackendTab.switch_saved', { name: nameOf(value) })}
+                      </p>
+                    )}
                     {/* Inline, inside the detail, because that is where the control
                         that failed is. `askAgent` for the same reason as the notice at
                         the top: nothing here is an unsaved draft, and a failed probe
@@ -1560,6 +1582,11 @@ export function AgentBackendTab() {
                     {value === STRANDS && (
                       <ErrorBoundary scope="developer-strands-setup" fallback={null}>
                         <StrandsSetupCard />
+                      </ErrorBoundary>
+                    )}
+                    {value === DEEPSEEK && (
+                      <ErrorBoundary scope="developer-deepseek-key" fallback={null}>
+                        <DeepSeekKeyCard />
                       </ErrorBoundary>
                     )}
                     {facts(value)}
@@ -1623,38 +1650,5 @@ export function AgentBackendTab() {
         </details>
       </div>
     </>
-  )
-}
-
-/**
- * One line under the Agent Harness picker: what Crew bots run on and where it
- * comes from. A fallback (the picked harness cannot run Crew bots) is shown as a
- * warning so the person sees that Crew bots are not on the harness they chose.
- */
-function CrewmateHarnessLine({
-  readout,
-  nameOf,
-}: {
-  readout: CrewmateHarnessReadout
-  nameOf: (value: string) => string
-}) {
-  const harness = nameOf(readout.harness)
-  const settings = nameOf(readout.settings_harness)
-  const fallback = readout.source === 'fallback'
-  const text =
-    readout.source === 'legacy'
-      ? i18nT('pages.developer.agentBackendTab.crewmate_harness_legacy', { harness })
-      : fallback
-        ? i18nT('pages.developer.agentBackendTab.crewmate_harness_fallback', { harness, settings })
-        : i18nT('pages.developer.agentBackendTab.crewmate_harness_settings', { harness })
-  return (
-    <p
-      data-testid="crewmate-harness"
-      data-source={readout.source}
-      role={fallback ? 'alert' : undefined}
-      className={`m-0 mb-3 text-[13px] leading-relaxed ${fallback ? 'text-warn' : 'text-text'}`}
-    >
-      {text}
-    </p>
   )
 }

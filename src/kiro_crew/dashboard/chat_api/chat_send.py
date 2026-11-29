@@ -28,6 +28,7 @@ if TYPE_CHECKING:
         DashboardState,
         KiroCrewConfig,
         _app_acquisition_conflict,
+        _app_hides_own_mode,
         _app_send_refused,
         _app_slot_acquisition_denial,
         _app_slot_acquisition_recheck,
@@ -334,13 +335,15 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         return body_err
     assert body is not None  # read_bounded_json returns (dict, None) on success
     # Whether a PERSON typed this send: not an app token, nor a hub conductor's send
-    # marked agent-origin (`agent_origin`, the `crew` actor's turn). Every person-only
-    # grant below reads `_person_send`; app-scope checks read `request_app`.
+    # marked agent-origin (`agent_origin`, the `crew` actor's turn), nor a script
+    # cron's `send_to_session`, whose `cron:` key the transport attests. Every
+    # person-only grant below reads `_person_send`; app-scope checks read `request_app`.
     from kiro_crew.dashboard.agent_origin import note_person_send, send_is_agent_origin
     from kiro_crew.dashboard.headless_marker import apply as _headless
 
     _agent_origin = send_is_agent_origin(body)
-    _person_send = not request.get("app", "") and not _agent_origin
+    cron_creator = await cron_slot_creator(request)
+    _person_send = not request.get("app", "") and not _agent_origin and not cron_creator
     note_person_send(state, _person_send)
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon as _warm  # no focus frame
 
@@ -544,13 +547,18 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # above: an app whose worker slot lives only in gateway memory repeats mode
     # on send(), so a slot recreated here after a gateway restart keeps its
     # non-"" surface and stays out of the chat sidebar's surface allowlist.
-    # Only creation-allowlisted values pass; anything else is dropped so
+    # Only a mode POST /api/chat/slots would accept from this same request passes:
+    # a creation-allowlisted one, or the creating app's own id while that app may
+    # hide its chats (the create route's own check). Anything else is dropped so
     # get_or_create_slot uses its default. Unlike memory_mode there is no
     # mismatch error: get_or_create_slot ignores mode for an already-existing
-    # slot.
-    requested_mode = body.get("mode")
-    if not isinstance(requested_mode, str) or requested_mode not in _CREATABLE_MODES:
-        requested_mode = ""
+    # slot, so the app check is asked only when this send would create one.
+    raw_mode = body.get("mode")
+    requested_mode = raw_mode if isinstance(raw_mode, str) else ""
+    if requested_mode not in _CREATABLE_MODES:
+        creates = not _requested_key or _requested_key not in state._slots
+        if not (creates and await _app_hides_own_mode(request, body, requested_mode)):
+            requested_mode = ""
 
     # member-* keys are RESERVED for member DM threads, which are born only
     # through POST /api/members/{slug}/thread. Auto-creating one here (e.g. a
@@ -578,7 +586,6 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             {"error": "the remote turn relay is retired", "code": "remote_relay_retired"},
             status=410,
         )
-    cron_creator = await cron_slot_creator(request)
     if cron_creator:
         refusal, _, _ = await cron_creator_admission(request, state, slot_name, cron_creator)
         if refusal is not None:
@@ -619,7 +626,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
             # Human request-layer path: a person sending a chat message. The
             # origin conjunct in state_parts/slot_directory.py still excludes app-token callers. A
             # slot an attested cron opens is not a person's and is not counted.
-            count_user_session=not cron_creator and _person_send,
+            count_user_session=_person_send,
         )
     except ValueError as exc:
         sel().log_api_access(
@@ -1624,7 +1631,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         elif not card_origin:
             # The queued path stamps the same actor on its entry, which the drain
             # unions onto the row; the title counter reads it off either row.
-            _user_row_meta[TURN_ACTOR_META_KEY] = "app" if request_app else "crew"
+            _user_row_meta[TURN_ACTOR_META_KEY] = (
+                "app" if request_app else ("cron" if cron_creator else "crew")
+            )
         if card_origin:
             # NOT a human turn: the words are a page's, and a page can arm its own
             # send (RFC section 4.1), so the row must not advance the stamp for

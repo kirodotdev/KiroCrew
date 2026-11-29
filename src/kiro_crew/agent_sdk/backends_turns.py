@@ -403,7 +403,7 @@ ACP_BACKENDS_COMPACT = frozenset(
 # show no compaction on its ACP surface: no ``available_commands_update``,
 # ``session/load`` answers ``"Method not found"``, and no compaction capability is
 # advertised. Whether it summarizes for itself behind that surface is claimed in
-# neither direction (the capture stops at ``used`` 7695 of ``size`` 8192); the
+# neither direction (the capture stops at ``used`` 5620 of ``size`` 1000000); the
 # membership rests on what Crew can act on, which is no status to wait for and no
 # command to send. Because this is an ABSENCE, the frames are enough; a positive
 # claim in ``ACP_BACKENDS_COMPACT`` needs a harness DRIVEN.
@@ -428,8 +428,8 @@ ACP_BACKENDS_HARNESS_MANAGED_COMPACTION = frozenset({ACP_BACKEND_KAS})
 # deepseek is the one member. Its ACP surface emits no
 # ``available_commands_update`` at all (``session/load`` is already
 # ``Method not found``) and its ``session/update`` vocabulary carries no compaction
-# status, while its ``usage_update`` reports a real meter (``used`` 7554 -> 7695 of
-# ``size`` 8192 in one captured turn) — a reading with nowhere to go.
+# status, while its ``usage_update`` reports a real meter (``used`` 5487 -> 5620 of
+# ``size`` 1000000 in one captured turn) — a reading with nowhere to go.
 #
 # A harness in NONE of the three sets is not a member: granting this by exclusion
 # would hand a conversation-ending behaviour to every harness added later without
@@ -514,13 +514,14 @@ ACP_BACKENDS_SENT_IMAGE_RECORD = frozenset(
 # ``acp_frames/codex/compact-live.jsonl``, and claude's standard ACP
 # ``compaction_update``).
 #
-# Its one reader is the reply-format rules block (``build_message`` in
-# ``context_assembly.turn_message``, through ``LLMProvider.reports_compaction``):
-# in the set the block is bound as the provider's delivery envelope, so the
-# engine is sent it once per conversation and again after a compaction; outside
-# it, and on a harness that is not known, it is sent on every message, so a
-# compaction the harness ran on its own can never leave a conversation without
-# the rules (harness-parity H6).
+# Its one reader is the send-once binding in ``build_message``
+# (``context_assembly.turn_message``, through ``LLMProvider.reports_compaction``):
+# in the set the reply-format rules block and the ``[RUNTIME]`` and ``[PROJECT]``
+# lines are bound as the provider's delivery envelopes, so the engine is sent
+# each once per conversation and again after a compaction; outside it, and on a
+# harness that is not known, they are sent on every message, so a compaction the
+# harness ran on its own can never leave a conversation without them
+# (harness-parity H6).
 ACP_BACKENDS_COMPACTION_REPORTED = ACP_BACKENDS_SENT_IMAGE_RECORD
 
 # How long each backend's provider keeps a conversation's prompt prefix cached
@@ -747,7 +748,8 @@ ACP_BACKENDS_NATIVE_CHILD_CANCEL = frozenset({ACP_BACKEND_CLAUDE})
 # subagent's Subagents card takes the refined title for that call's row, as the
 # dashboard's own tool row does, and so does a channel turn's task card
 # (``SessionCapabilities.refines_tool_call_titles``, read by
-# ``subagent_manager.card_tool_titles`` and ``messaging.driver``). claude is the member:
+# ``subagent_manager.card_tool_titles``, ``messaging.driver`` and
+# ``slack.handler_runtime.turn``). claude is the member:
 # claude-agent-acp reports each call first at the stream's start, with an empty
 # ``rawInput`` and the tool's generic title ("Terminal", "Edit", "Read File",
 # "Task"), and then as a ``tool_call_update`` with the call's ``title``, ``kind``
@@ -869,7 +871,7 @@ ACP_BACKENDS_LOCAL_CLEAR = frozenset(
 #   session/load, authenticate, session/prompt and session/cancel, and nothing
 #   else. It sends no ``available_commands_update`` and its prompt handler parses
 #   no slash at all, so every command (``/clear``, ``/help``, ``/context``) reaches
-#   the model as text (Strands CLI 0.2.3, ``tui/project/acp.js``).
+#   the model as text (Strands CLI 0.6.0, ``cli/acp-python.js``).
 #
 # kiro is not a member: it runs its commands over ``_kiro.dev/commands/execute``.
 # claude is not a member: its harness owns its own command set. codex, opencode,

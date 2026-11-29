@@ -998,6 +998,62 @@ def test_a_worker_line_is_one_plain_line_cut_to_the_card():
     assert crew_workers._worker_line({"last_message": 3}, "") == ""
 
 
+def _ledger_line(monkeypatch, summary: str) -> str:
+    """The card line ``_ledger_items`` makes of one report *summary*."""
+    from kiro_crew.dashboard.handlers import crew_workers, work_ledger_board
+
+    item = SimpleNamespace(
+        item_id="it_1", worker_session_key="dashboard:w1", title="Write it", summary=summary
+    )
+    monkeypatch.setattr(work_ledger_board, "task_records", lambda slot_key: (None, [item]))
+    return crew_workers._ledger_items("root")["w1"].line
+
+
+def test_a_ledger_line_reads_markdown_instead_of_trimming_its_marks(monkeypatch):
+    assert _ledger_line(monkeypatch, "**Done**: PR opened, CI green") == "Done: PR opened, CI green"
+    assert _ledger_line(monkeypatch, "#44157 merged, CI green") == "#44157 merged, CI green"
+    assert _ledger_line(monkeypatch, "- fixed the crash in `foo`") == "fixed the crash in foo"
+    assert _ledger_line(monkeypatch, "`run_tests.py` now passes") == "run_tests.py now passes"
+
+
+def test_a_ledger_line_keeps_what_it_read_before(monkeypatch):
+    assert _ledger_line(monkeypatch, "Tests are green") == "Tests are green"
+    assert _ledger_line(monkeypatch, "(done)") == "(done)"
+    assert _ledger_line(monkeypatch, "\n  \n> quoted line\nlater") == "quoted line"
+    assert _ledger_line(monkeypatch, "## Done!\nmore") == "Done!"
+    assert _ledger_line(monkeypatch, "**\n#\nDone") == "Done"
+    assert len(_ledger_line(monkeypatch, "x" * 500)) == 160
+
+
+def test_a_ledger_line_reads_links_rules_fences_and_space_runs_like_the_sidebar(monkeypatch):
+    assert _ledger_line(monkeypatch, "a   b") == "a b"
+    assert _ledger_line(monkeypatch, "[PR](http://x/1) merged") == "PR merged"
+    assert _ledger_line(monkeypatch, "---\nnext") == "next"
+    assert _ledger_line(monkeypatch, "```python\nx = 1\n```") == "(code)"
+
+
+def test_markdown_that_splits_a_credential_cannot_join_it_after_the_redaction(monkeypatch):
+    """The strip runs before the redaction: stripping a redacted line would join
+    ``ab**cd**ef`` back into a credential the redactor never saw whole."""
+    secret = github_classic(seed=44)
+    split = f"{secret[:6]}**{secret[6:14]}**{secret[14:]}"
+    line = _ledger_line(monkeypatch, f"Done, key {split}")
+    assert line.startswith("Done") and secret not in line
+
+
+def test_a_card_line_from_the_sidebar_preview_is_not_read_as_markdown_again():
+    """``last_message`` is the sidebar's redacted preview, whose markdown is already
+    stripped and whose code spans are plain text: reading it again would turn
+    ``__init__`` into bold. That path keeps its own first-line pick."""
+    from kiro_crew.dashboard.handlers import crew_workers
+
+    def card(preview: str) -> str:
+        return crew_workers._worker_line({"last_message": preview}, "")
+
+    assert card("fixed __init__ and __del__ now") == "fixed __init__ and __del__ now"
+    assert card("Tests are green") == "Tests are green"
+
+
 def test_a_relayed_seed_is_not_a_worker_line_its_last_reply_is():
     from kiro_crew.dashboard.handlers import crew_workers
 

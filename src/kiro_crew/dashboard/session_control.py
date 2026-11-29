@@ -77,6 +77,7 @@ _OWNERS = (
     "kiro_crew.dashboard.session_control_parts.session_messaging",
     "kiro_crew.dashboard.session_control_parts.crew_filing",
     "kiro_crew.dashboard.session_control_parts.session_create_pins",
+    "kiro_crew.dashboard.session_control_parts.worker_skills",
     "kiro_crew.dashboard.session_control_parts.session_create",
     "kiro_crew.dashboard.session_control_parts.session_tree",
     "kiro_crew.dashboard.session_control_parts.session_handoff",
@@ -160,7 +161,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _ANGLE_BRACKETS,
         _BARE_PINGS,
         _CREDENTIAL_MARKERS,
-        _MAX_SENDERS,
         _MAX_SLOTS,
         _NOT_A_CODE_CHANNEL,
         AUDIENCE_UNREAD_REFUSAL,
@@ -296,7 +296,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _dispatching_crewmate,
         _hands_off_to_own_worker,
         _inherited_project_dir,
-        _model_pin_refusal,
         _record_spawn,
         _refuse_if_crew_paused,
         _register_spawn_pending_edge,
@@ -305,6 +304,7 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
     )
     from kiro_crew.dashboard.session_control_parts.session_create_pins import (  # noqa: F401
         _inherited_pin_foreign_to_child,
+        _model_pin_refusal,
     )
     from kiro_crew.dashboard.session_control_parts.session_handoff import (  # noqa: F401
         _HANDOFF_LOCK,
@@ -477,6 +477,9 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         retry_target,
         stop_target,
     )
+    from kiro_crew.dashboard.session_control_parts.worker_skills import (  # noqa: F401
+        trigger_skills_for_child,
+    )
 
 
 if TYPE_CHECKING:  # names this module re-exported from other modules
@@ -552,11 +555,11 @@ if TYPE_CHECKING:  # names this module re-exported from other modules
     from kiro_crew.dashboard.state import _normalize_slot_key  # noqa: F401
     from kiro_crew.dashboard.state import _safe_folder_tree  # noqa: F401
     from kiro_crew.dashboard.state import append_and_surface  # noqa: F401
+    from kiro_crew.dashboard.state import bot_member  # noqa: F401
     from kiro_crew.dashboard.state import count_restored_workers  # noqa: F401
     from kiro_crew.dashboard.state import creator_slot_cap_refusal  # noqa: F401
     from kiro_crew.dashboard.state import load_window_off_loop  # noqa: F401
     from kiro_crew.dashboard.state import note_new_worker  # noqa: F401
-    from kiro_crew.dashboard.state import own_worker_member  # noqa: F401
     from kiro_crew.dashboard.state import read_worker_execution  # noqa: F401
     from kiro_crew.dashboard.stop_retry import allow_escalation  # noqa: F401
     from kiro_crew.effort import EFFORT_LEVELS  # noqa: F401

@@ -8,8 +8,8 @@ binds it by name, so it reads and writes the runtime's own state on the instance
 of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_announced_children``, ``_announced_overflow``,
-``_mcp_sign_in_ended_hooks``, ``_pending_init_notifications``, ``_routed_requests``,
-``_session_activity_at``, ``_session_cwds``, ``_session_harness_states``,
+``_mcp_consent_hooks``, ``_mcp_sign_in_ended_hooks``, ``_pending_init_notifications``,
+``_routed_requests``, ``_session_activity_at``, ``_session_cwds``, ``_session_harness_states``,
 ``_session_inits_in_flight``, ``_session_mcp_reports``, ``_session_queues``,
 ``_subagent_owner``, ``_subagent_roster_overflow``, ``_subagent_sessions``,
 ``_turn_active_sessions``.
@@ -30,6 +30,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime_start import _split_init_frames
+from kiro_crew.acp.session_frame_queue import set_parked
 from kiro_crew.acp.session_handle import AcpRequestTimeout
 from kiro_crew.acp.types import (
     MCP_ROSTER_COMPLETE_NOTE,
@@ -183,6 +184,7 @@ def unregister_session(self: AcpRuntime, session_id: str) -> None:
     self._switched_model_record().pop(session_id, None)
     self._session_activity_at.pop(session_id, None)
     self._mcp_sign_in_ended_hooks.pop(session_id, None)
+    self._mcp_consent_hooks.pop(session_id, None)
     # Clean up any pending routed requests for this session
     stale = [k for k, v in self._routed_requests.items() if v == session_id]
     for k in stale:
@@ -220,12 +222,15 @@ def mark_turn_active(self: AcpRuntime, session_id: str, active: bool) -> None:
     Called by ``AcpSessionHandle.prompt()`` on entry and (in a finally)
     on every exit path. Child permission requests are routed only while
     the owner is marked active; otherwise they are answered fail-closed
-    immediately, because nothing reads the queue until the next turn.
+    immediately, because nothing reads the queue until the next turn. The
+    session's queue is parked between turns and read during one
+    (``session_frame_queue``).
     """
     if active:
         self._turn_active_sessions.add(session_id)
     else:
         self._turn_active_sessions.discard(session_id)
+    set_parked(self._session_queues.get(session_id), not active)
 
 
 async def terminate_session(

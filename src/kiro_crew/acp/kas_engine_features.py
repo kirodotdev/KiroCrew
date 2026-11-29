@@ -98,6 +98,27 @@ def engine_sends_model_select_late(version: str | None) -> bool:
     return parsed is not None and parsed >= LATE_MODEL_SELECT_MIN_ENGINE_VERSION
 
 
+#: First engine release that copies every ``_meta.kiro`` key of a session-level
+#: ``mcpServers`` element into the server's config, ``timeout`` included; 0.66.102
+#: and older read only ``disabledTools``, ``waitForReady`` and ``versionNegotiation``.
+SESSION_MCP_TIMEOUT_MIN_ENGINE_VERSION: tuple[int, int, int] = (0, 66, 111)
+
+
+def engine_reads_session_mcp_timeout(harness: object) -> bool:
+    """Whether the engine *harness* last spawned is KNOWN to read that ``timeout``.
+
+    The engine is the bundle's or the relay's (``KasHarness.bundle_engine_version``,
+    ``relay_engine_version``). An unknown one, or another backend's harness, is False.
+    """
+    from kiro_crew.mcp_hot_reload import parse_kiro_cli_version  # noqa: PLC0415
+
+    version = getattr(harness, "bundle_engine_version", "") or getattr(
+        harness, "relay_engine_version", ""
+    )
+    parsed = parse_kiro_cli_version(version) if isinstance(version, str) and version else None
+    return parsed is not None and parsed >= SESSION_MCP_TIMEOUT_MIN_ENGINE_VERSION
+
+
 def advertised(agent_capabilities: Any) -> frozenset[str]:
     """The flags of this module that *agent_capabilities* sets to literal ``True``."""
     meta = agent_capabilities.get("_meta") if isinstance(agent_capabilities, Mapping) else None

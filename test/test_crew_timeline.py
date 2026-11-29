@@ -279,6 +279,51 @@ def test_the_header_is_real_elapsed_time_and_summed_credits():
     assert live["elapsed_ms"] == 99_000
 
 
+def _billed(monkeypatch, by_slot: dict[str, list[float]]) -> list[tuple[str, float, Any]]:
+    """Stub the per-turn usage store: *by_slot*'s credits, one row each; returns the reads."""
+    from kiro_crew.dashboard.handlers import usage
+
+    reads: list[tuple[str, float, Any]] = []
+
+    def slot_turn_usage(slot: str, days: float, *, until: Any = None) -> list[dict[str, Any]]:
+        reads.append((slot, days, until))
+        return [{"credits": value} for value in by_slot.get(slot, [])]
+
+    monkeypatch.setattr(usage, "slot_turn_usage", slot_turn_usage)
+    return reads
+
+
+def test_a_turn_that_left_no_reply_still_counts_its_billed_credits(monkeypatch):
+    # The conductor's second turn ends on autonudge_stop: no reply row, no turn_stats.
+    rows = [
+        _row("user", 0, "go"),
+        _row("assistant", 10, "done", turn_stats={"elapsed_ms": 8000, "credits": 0.5}),
+        _row("user", 20, "[auto-nudge cycle 1]"),
+        _row("tool", 22, "🔧 @kirocrew-dashboard/autonudge_stop", tool_call_id="stop"),
+    ]
+    lane = {"key": "root", **_lane(rows)}
+    assert lane["credits"] == 0.5
+    reads = _billed(monkeypatch, {"root": [0.5, 0.25]})
+    now = T0 + timedelta(days=1)
+    crew_timeline.add_billed_credits([lane], now=now)
+    assert lane["credits"] == 0.75
+    # The store is read for the lane's own slot from its first loaded row on, and
+    # the window ends at the caller's clock, not a later one taken at read time.
+    assert reads == [("root", pytest.approx(1.0), now.timestamp())]
+
+
+def test_a_lane_the_store_has_nothing_for_keeps_its_recorded_credits(monkeypatch):
+    lanes = [
+        {"key": "w1", "first_ts": _at(0), "credits": 0.3},
+        {"key": "empty", "first_ts": "", "credits": 0.0},
+    ]
+    reads = _billed(monkeypatch, {})
+    crew_timeline.add_billed_credits(lanes, now=T0 + timedelta(seconds=60))
+    assert [lane["credits"] for lane in lanes] == [0.3, 0.0]
+    # A lane with no timed row has no window to read.
+    assert [slot for slot, _days, _until in reads] == ["w1"]
+
+
 def test_a_finished_timeline_with_no_timed_row_has_no_end():
     # A finished header with no recorded moment has no end; it never takes the request's clock.
     lane = _lane([{"role": "user", "content": "go"}])
@@ -453,6 +498,23 @@ async def test_the_route_draws_the_root_then_its_workers_then_closed_ones(_route
     # The closed lane runs on the default, so the served-model gap is named.
     assert "served_model_unreported" in body["gaps"]
     assert "other" not in {lane["key"] for lane in body["lanes"]}
+
+
+@pytest.mark.asyncio
+async def test_the_route_counts_billed_turns_that_left_no_reply(_route, monkeypatch):
+    rows = [_slot_row("root", agent="kirocrew-conductor")]
+    windows = {
+        "root": [
+            _row("user", 0, "go"),
+            _row("assistant", 4, "ok", turn_stats={"elapsed_ms": 4000, "credits": 0.2}),
+            _row("tool", 8, "🔧 @kirocrew-dashboard/autonudge_stop", tool_call_id="stop"),
+        ]
+    }
+    _billed(monkeypatch, {"root": [0.2, 0.1]})
+    resp = await _route.api_crew_timeline(_get(_state(rows, windows), "root"))
+    body = json.loads(resp.text)
+    assert body["lanes"][0]["credits"] == 0.3
+    assert body["credits"] == 0.3
 
 
 @pytest.mark.asyncio
@@ -759,3 +821,109 @@ def test_two_workers_sharing_a_title_draw_no_dispatch_hand_off():
     first = {"key": "w1", "title": "same", **_lane([_seeded("root", 12, "send")])}
     second = {"key": "w2", "title": "same", **_lane([_seeded("root", 13, "send")])}
     assert crew_timeline.handoffs([root, first, second]) == []
+
+
+# ── bars and hand-offs are ordered by instant, not by their ISO text ─────────
+
+# At the US fall-back 01:50-04:00 is 05:50Z, and the hour that follows reads
+# 01:40-05:00 (06:40Z) and 01:55-05:00 (06:55Z). Text order would put the second
+# call before the first.
+_FALL_BACK = (
+    ("2026-11-01T01:50:00-04:00", "first"),
+    ("2026-11-01T01:40:00-05:00", "second"),
+    ("2026-11-01T01:55:00-05:00", "third"),
+)
+_AFTER_FALL_BACK = datetime(2026, 11, 1, 8, 0, tzinfo=timezone.utc)
+
+
+def _tool_at(ts: str, name: str) -> dict[str, Any]:
+    return {
+        "role": "tool",
+        "content": f"🔧 @x/{name}",
+        "ts": ts,
+        "meta": {"tool_call_id": name},
+    }
+
+
+def _fall_back_lane(rows: list[dict[str, Any]]) -> dict[str, Any]:
+    return crew_timeline.derive_lane(rows, now=_AFTER_FALL_BACK, running=False, waiting_now=False)
+
+
+def test_bars_across_a_clock_change_are_ordered_by_instant():
+    lane = _fall_back_lane([_tool_at(ts, name) for ts, name in _FALL_BACK])
+    assert [bar["label"] for bar in lane["segments"]] == ["@x/first", "@x/second", "@x/third"]
+    assert [bar["start"] for bar in lane["segments"]] == [ts for ts, _ in _FALL_BACK]
+
+
+def test_the_bar_cap_keeps_the_newest_bars_by_instant(monkeypatch):
+    monkeypatch.setattr(crew_timeline, "MAX_SEGMENTS_PER_LANE", 2)
+    lane = _fall_back_lane([_tool_at(ts, name) for ts, name in _FALL_BACK])
+    assert lane["dropped_segments"] == 1
+    assert [bar["label"] for bar in lane["segments"]] == ["@x/second", "@x/third"]
+
+
+def test_bars_that_start_at_one_instant_keep_their_row_order_across_offsets():
+    # 01:30-04:00 and 00:30-05:00 are both 05:30Z, so neither bar is earlier.
+    rows = [
+        _tool_at("2026-11-01T01:30:00-04:00", "a"),
+        _tool_at("2026-11-01T00:30:00-05:00", "b"),
+    ]
+    assert [bar["label"] for bar in _fall_back_lane(rows)["segments"]] == ["@x/a", "@x/b"]
+
+
+def test_hand_offs_across_a_clock_change_come_back_oldest_first():
+    def conductor(sends: list[dict[str, str]]) -> dict[str, Any]:
+        return {"key": "root", "title": "Root", "sends": sends, "seeds": []}
+
+    def worker(key: str, landed: str) -> dict[str, Any]:
+        return {
+            "key": key,
+            "title": key,
+            "sends": [],
+            "seeds": [{"ts": landed, "from": "root"}],
+        }
+
+    lanes = [
+        conductor(
+            [
+                {"ts": "2026-11-01T01:50:00-04:00", "to": "w1"},
+                {"ts": "2026-11-01T01:40:00-05:00", "to": "w2"},
+            ]
+        ),
+        worker("w1", "2026-11-01T01:52:00-04:00"),
+        worker("w2", "2026-11-01T01:45:00-05:00"),
+    ]
+    links = crew_timeline.handoffs(lanes)
+    assert [(link["to"], link["start"]) for link in links] == [
+        ("w1", "2026-11-01T01:50:00-04:00"),
+        ("w2", "2026-11-01T01:40:00-05:00"),
+    ]
+
+
+def test_bars_on_one_offset_keep_every_field_of_the_lane():
+    rows = [
+        _row("user", 0, "go"),
+        _row("tool", 2, "🔧 @x/one", tool_call_id="1"),
+        _row("tool", 5, "🔧 @x/two", tool_call_id="2"),
+        _row("assistant", 9, "done", turn_stats={"elapsed_ms": 8000, "credits": 0.5}),
+    ]
+    lane = _lane(rows)
+    assert [(bar["kind"], bar["start"], bar["end"]) for bar in lane["segments"]] == [
+        ("turn", _at(1), _at(9)),
+        ("tool", _at(2), _at(5)),
+        ("tool", _at(5), _at(9)),
+    ]
+    assert (lane["first_ts"], lane["last_ts"], lane["dropped_segments"]) == (
+        _at(0),
+        _at(9),
+        0,
+    )
+    assert lane["credits"] == 0.5 and lane["marks"] == [] and lane["sends"] == []
+
+
+def test_a_start_that_does_not_parse_sorts_first_instead_of_raising():
+    assert crew_timeline._instant("2026-11-01T01:40:00-05:00") == datetime(
+        2026, 11, 1, 6, 40, tzinfo=timezone.utc
+    )
+    for broken in ("", "nope", "2026-11-01T01:40:00"):
+        assert crew_timeline._instant(broken) < crew_timeline._instant("0001-01-01T00:00:01+00:00")

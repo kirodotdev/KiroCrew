@@ -127,6 +127,24 @@ def test_a_bad_case_json_is_named(tmp_path, over, words):
     assert words in str(err.value)
 
 
+def test_a_case_json_saved_with_a_utf8_bom_loads(tmp_path):
+    case_dir = _case_copy(tmp_path)
+    case_json = case_dir / "case.json"
+    case_json.write_bytes(b"\xef\xbb\xbf" + case_json.read_bytes())
+    try:
+        case = tasks.load_case(case_dir)
+    except tasks.CaseError as exc:
+        pytest.fail(f"a case.json saved with a BOM was refused: {exc}")
+    assert case.id == "S1-image-name-cap"
+
+
+def test_a_case_json_that_is_not_json_is_unreadable(tmp_path):
+    case_dir = _case_copy(tmp_path)
+    (case_dir / "case.json").write_text("{not json", encoding="utf-8")
+    with pytest.raises(tasks.CaseError, match="S1-image-name-cap: unreadable case.json: "):
+        tasks.load_case(case_dir)
+
+
 def test_an_unknown_case_id_is_refused():
     with pytest.raises(tasks.CaseError, match="no such case: nope"):
         tasks.find_cases(SUITE, "all", ["nope"])
@@ -244,6 +262,31 @@ def test_a_run_env_keeps_only_its_homes_base_keys_and_its_arm_sign_in(tmp_path):
         "KIRO_API_KEY": "kiro",
     }
     assert oct(dirs.home.stat().st_mode & 0o777) == "0o700"
+
+
+def test_a_run_kiro_home_is_the_one_its_gateway_writes_agent_specs_into(tmp_path, monkeypatch):
+    """The eval sides run from linked git worktrees; their gateway must still own its specs.
+
+    The shared-agent-home guard lets an instance whose checkout is a linked
+    worktree write only into ``<KIROCREW_HOME>/kiro/agents``. Anywhere else it
+    writes nothing, ``kirocrew-conductor`` never resolves, and every conductor
+    run's chat is refused with 409 ``agent_choice_unavailable``.
+    """
+    from kiro_crew import agent
+
+    dirs = tasks.RunDirs(tmp_path / "r")
+    env = tasks.run_env(dirs, ARMS["crew-conductor"], {"PATH": "/bin"})
+    # The suite's per-test agents dir defers to a KIRO_HOME the test sets.
+    monkeypatch.setattr(agent, "KIRO_AGENTS_DIR", None)
+    # The guard compares against the default data home; never the operator's real one.
+    monkeypatch.setattr(
+        "kiro_crew.config.paths._resolve_default_home", lambda: tmp_path / "default"
+    )
+    for key in ("KIROCREW_HOME", "KIRO_HOME"):
+        monkeypatch.setenv(key, env[key])
+    monkeypatch.setattr(agent, "_in_linked_git_worktree", lambda path: True)
+    assert agent._decline_shared_agent_home(audit=False) is None
+    assert (dirs.kiro / "settings").is_dir()
 
 
 # ---------- scoring ----------
@@ -614,6 +657,24 @@ def test_check_from_the_command_line(monkeypatch, capsys):
     assert "2/2 cases bite and are solvable" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("suite", ["tasks", str(SUITE)])
+def test_check_on_windows_is_refused_before_any_case_builds(suite, monkeypatch, capsys):
+    monkeypatch.chdir(SUITE.parents[1])
+    # Windows for the suite module only, so pathlib keeps building this host's paths.
+    monkeypatch.setattr(tasks, "os", SimpleNamespace(**{**vars(os), "name": "nt"}))
+    started = []
+
+    def no_sh(argv, *args, **kwargs):  # Windows has no ``sh`` on its default PATH
+        started.append(argv)
+        raise FileNotFoundError(2, "The system cannot find the file specified")
+
+    monkeypatch.setattr(tasks.subprocess, "run", no_sh)
+    assert cli_commands_eval._run_eval_tasks(_parse(["run", "--suite", suite, "--check"])) == 3
+    assert started == []
+    err = capsys.readouterr().err
+    assert "Refused: kirocrew eval run --suite tasks runs on Linux and macOS only" in err
+
+
 def test_running_arms_needs_an_eval_home(capsys):
     args = _parse(["run", "--suite", str(SUITE), "--harness", "codex"])
     assert cli_commands_eval._run_eval_tasks(args) == 2
@@ -760,9 +821,12 @@ def test_an_interrupted_arm_is_stopped_before_the_interrupt_propagates(tmp_path,
     dirs = tasks.RunDirs(tmp_path / "r")
     dirs.repo.mkdir()
     pid_file = tmp_path / "arm.pid"
+    # Staged and renamed into place, so ``arm.pid`` only ever appears complete: the
+    # wait below keys on its existence, and a plain write can be seen empty.
     arm = (
         "import os, time\n"
-        f"open({str(pid_file)!r}, 'w').write(str(os.getpid()))\n"
+        f"open({str(pid_file) + '.tmp'!r}, 'w').write(str(os.getpid()))\n"
+        f"os.replace({str(pid_file) + '.tmp'!r}, {str(pid_file)!r})\n"
         "time.sleep(600)\n"
     )
 

@@ -315,6 +315,7 @@ so the panel's effects keep one order.
 | `useChatPaneDraft.ts` | the pane-local composer draft, parked and restored per slot |
 | `useChatPaneUploads.ts` | uploads, drops, and their per-slot notices |
 | `useChatPanePickers.ts`, `ChatPanePickerMenus.tsx` | the agent and model pickers' data and actions, and their two portaled menus |
+| `ChatPaneCrewModeChip.tsx` | the Conductor Mode chip row above the composer on a new session, run through the main chat's `pages/chat/page/crewModeSwitch.ts` (the one module outside `pages/ChatPage.tsx` that imports a page owner) and the pane's own agent switch |
 | `useChatPaneSend.ts` | send, steer, the slash commands the pane intercepts, the message quote, the question card's one-click answer (its 404 fallback, `onFallbackSend`, stays in `ChatPane.tsx`) |
 | `useChatPaneTurnControl.ts` | the Stop press protocol and the run-state reconciliation |
 | `useChatPaneContinue.ts` | the pane's side of Resume: the composer's and the newest error row's offer for the pane's own slot, and the notice when the gateway refuses it. The press and its spinner are `hooks/useContinuePress.ts`, the one ChatPage's `useTurnRecovery` uses too |
@@ -477,6 +478,12 @@ Rules:
   from the page's global chords — but that isolation follows the React tree, so
   an overlay rendered as a *sibling* of `<Modal>` is outside it. See
   [Keyboard isolation](#keyboard-isolation-dialogs-and-the-overlays-above-them).
+- A dialog a Radix menu item opened returns focus to the menu's trigger on
+  close, and does so from its own unmount, never from the close handler: the
+  dialog's focus restore runs at unmount and would undo an earlier move. The
+  menu side is `useMenuOpensDialog`; the dialog side is `onCloseAutoFocus` on a
+  Radix `DialogContent` (`onDialogCloseAutoFocus`) or `returnFocusTo` on a
+  `Modal` (`openerRef`).
 - A virtualized transcript is not a live region. Scrolling mounts and unmounts
   rows, so `aria-live` on the scroller would announce old messages again. New
   messages are spoken through the one stable, offscreen polite live region in
