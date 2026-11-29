@@ -50,10 +50,12 @@ class _Probe:
 
 @pytest.fixture
 def real_gate(monkeypatch):
-    """The real gate on a Linux host outside any sandbox, with nothing cached yet."""
-    monkeypatch.setattr(lp, "enforcement_active", _REAL_ENFORCEMENT_ACTIVE)
-    monkeypatch.setattr(lp, "_host_verdict", None)
-    monkeypatch.setattr(sys, "platform", "linux")
+    """The real gate on a Linux host outside any sandbox, with nothing cached yet.
+
+    The gate goes live only once the test's stub probe is in place: a thread left over
+    from an earlier test that reads config before then would otherwise run the real probe
+    and cache its answer.
+    """
     monkeypatch.delenv("KIROCREW_SANDBOX_ACTIVE", raising=False)
     # The file gate's token fence reads config off-loop, which probes by design; these
     # tests pin the loop-side readers, so it answers as this config does: no machine mode.
@@ -62,6 +64,9 @@ def real_gate(monkeypatch):
     def _install(probe: _Probe) -> _Probe:
         # Through the facade, which forwards the patch to every holder of the name.
         monkeypatch.setattr(sb, "_probe_unshare_once", probe)
+        monkeypatch.setattr(lp, "enforcement_active", _REAL_ENFORCEMENT_ACTIVE)
+        monkeypatch.setattr(lp, "_host_verdict", None)
+        monkeypatch.setattr(sys, "platform", "linux")
         return probe
 
     return _install
