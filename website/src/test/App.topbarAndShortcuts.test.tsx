@@ -1224,14 +1224,19 @@ describe('agent-switch notice host', () => {
     // pickers close on failure, the auto-compact write fires its last one from
     // an unmount, and the keyboard cycle has no anchor at all -- so a layout
     // that renders no banner shows those failures nowhere.
+    // The third copy shows only the fullscreen hint, over a Remote Crew tab,
+    // where the local pane (and the dashboard's copy in it) is hidden.
     const src = readFileSync(join(__dirname, '..', 'App.tsx'), 'utf8')
     const frames = '{(isPopout || isEmbed) && agentSwitchNotice && <AgentSwitchNoticeBanner'
-    expect(src.split('<AgentSwitchNoticeBanner').length - 1).toBe(2)
+    const remoteHint = '{activeInstanceId !== null && isFullScreenExitHint(agentSwitchNotice) && <AgentSwitchNoticeBanner'
+    expect(src.split('<AgentSwitchNoticeBanner').length - 1).toBe(3)
     expect(src.split(frames).length - 1).toBe(1)
+    expect(src.split(remoteHint).length - 1).toBe(1)
     expect(src.indexOf(frames)).toBeGreaterThan(src.indexOf('<WsContext.Provider'))
     expect(src.indexOf(frames)).toBeLessThan(src.indexOf('{appPopoutRoute ? ('))
     const dashboard = src.indexOf('<AgentSwitchNoticeBanner', src.indexOf('<ShellHeader shell={shell} />'))
     expect(dashboard).toBeGreaterThan(src.indexOf(frames))
+    expect(src.indexOf(remoteHint)).toBeGreaterThan(src.indexOf('<InstancesViewport'))
   })
 })
 
