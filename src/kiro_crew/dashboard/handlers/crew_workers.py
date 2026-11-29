@@ -64,6 +64,7 @@ from kiro_crew.dashboard.handlers.members import _deny_app_caller
 from kiro_crew.dashboard.session_activity import session_activity
 from kiro_crew.dashboard.slot_projection import summary_rows
 from kiro_crew.dashboard.slot_row_memo import is_posted_note_row
+from kiro_crew.preview_text import strip_markdown_preview
 
 logger = logging.getLogger(__name__)
 
@@ -569,8 +570,10 @@ def _ledger_items(root: str) -> dict[str, LedgerFacts]:
     from kiro_crew.dashboard.handlers import work_ledger_board
 
     def redacted(text: str) -> str:
-        value = work_ledger_board._redact_deep({"line": text}).get("line")
-        return _one_line(value if isinstance(value, str) else "")
+        # The markdown is stripped before the redaction, as _redacted_preview does, so
+        # marks that split a credential cannot join it back after the redactor ran.
+        value = work_ledger_board._redact_deep({"line": _markdown_line(text)}).get("line")
+        return value[:WORKER_LINE_MAX] if isinstance(value, str) else ""
 
     out: dict[str, LedgerFacts] = {}
     remote: list[Any] = []
@@ -672,6 +675,16 @@ def _one_line(text: str) -> str:
         line = raw.strip().strip("*_`#> ").strip()
         if line:
             return line[:WORKER_LINE_MAX]
+    return ""
+
+
+def _markdown_line(text: str) -> str:
+    """The first line of *text* that reads as text once its markdown is stripped."""
+    for raw in text.splitlines():
+        line = strip_markdown_preview(raw)
+        # A line made only of mark characters says nothing, so the next one is read.
+        if line.strip("*_`#> "):
+            return line
     return ""
 
 
