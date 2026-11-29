@@ -14,12 +14,12 @@ working. An IP literal needs no lookup: the gate already judged it.
 A name that does not resolve here is admitted, as it was before this check: a
 network whose names only resolve elsewhere keeps browsing. Its page is judged
 after it loads instead, by the address the browser connected to
-(:func:`remote_is_inward`, from CDP's ``Network.responseReceived``). For the
-browser no proxy setting of this computer is consulted, since Chrome routes by its
-own; for ``http_get``, a URL urllib sends to a proxy (:func:`_proxy_carries`: one
-named for its scheme, host not bypassed) is not resolved at all
-(:func:`check_fetch_url`), since the proxy, not this computer, reaches the host. ``http_get`` makes its own connection, so it pins the connection to
-the addresses this lookup approved (``helper_worker._local_http_get``).
+(:func:`remote_is_inward`, from CDP's ``Network.responseReceived``). No proxy
+setting of this computer is consulted: Chrome routes by its own, and ``http_get``'s
+worker drops the pin itself when urllib sends a request to a proxy
+(``helper_worker._PinnedOpen``), so nothing here has to guess the route.
+``http_get`` pins its direct connection to the addresses this lookup approved
+(``helper_worker._local_http_get``).
 
 shortcut: a name that answers this lookup with a public address and the browser's
 own lookup moments later with a private one (DNS rebinding) is not seen for a
@@ -36,7 +36,6 @@ from __future__ import annotations
 import asyncio
 import socket
 import time
-import urllib.request
 from collections.abc import Awaitable, Callable, Sequence
 from typing import NamedTuple
 from urllib.parse import urlsplit
@@ -52,6 +51,8 @@ RESOLVE_TIMEOUT_S = 5.0
 CACHE_TTL_S = 30.0
 #: Most hosts remembered; past it the cache starts over.
 CACHE_MAX = 256
+#: Longest host name a DNS lookup can answer (RFC 1035): a longer one is not asked.
+HOST_MAX = 253
 
 
 class HostCheck(NamedTuple):
@@ -70,29 +71,16 @@ async def _getaddrinfo(host: str) -> Sequence[str]:
     return [str(info[4][0]) for info in infos]
 
 
-def _proxy_carries(url: str) -> bool:
-    """Whether *url* goes through an HTTP(S) proxy: one named for its scheme, not bypassed.
-
-    urllib's own reading (the environment and the OS settings, with their bypass
-    list), which is also what ``http_get``'s worker connects by.
-    """
-    try:
-        parts = urlsplit(url)
-        proxy = urllib.request.getproxies().get(parts.scheme.lower())
-        return bool(proxy) and not urllib.request.proxy_bypass(parts.hostname or "")
-    except Exception:  # noqa: BLE001 - an unreadable setting names no proxy
-        return False
-
-
-#: The resolver and the proxy probe; tests replace them.
+#: The resolver; tests replace it.
 resolve: Callable[[str], Awaitable[Sequence[str]]] = _getaddrinfo
-proxied: Callable[[str], bool] = _proxy_carries
 #: host -> (when it was resolved, the addresses).
 _cache: dict[str, tuple[float, tuple[str, ...]]] = {}
 
 
 async def _lookup(host: str, now: Callable[[], float] = time.monotonic) -> tuple[str, ...]:
     """Every address *host* resolves to, deduplicated, or ``()`` when it does not resolve."""
+    if len(host) > HOST_MAX:
+        return ()  # no DNS name is this long; nothing to ask or keep
     stamp = now()
     hit = _cache.get(host)
     if hit is not None and stamp - hit[0] < CACHE_TTL_S:
@@ -113,28 +101,13 @@ async def check_url(url: str) -> HostCheck | None:
 
     ``None`` means there is no name to judge: an IP literal (already judged), a URL
     the gate refuses, or an operator-listed loopback origin. A name that does not
-    resolve is not ``inward`` and has no addresses. Used for what the BROWSER opens,
-    so no proxy setting of this computer is consulted: Chrome routes by its own.
+    resolve is not ``inward`` and has no addresses.
     """
     host = url_gate.public_dns_name(url)
     if host is None:
         return None
     addresses = await _lookup(host)
     return HostCheck(any(address_is_not_public(a) for a in addresses), addresses)
-
-
-async def fetch_proxied(url: str) -> bool:
-    """Whether ``http_get``'s worker sends *url* to a proxy (:func:`_proxy_carries`)."""
-    return await asyncio.to_thread(proxied, url)
-
-
-async def check_fetch_url(url: str) -> HostCheck | None:
-    """:func:`check_url` for ``http_get``: ``None`` for a URL urllib sends to a proxy.
-
-    The worker connects by urllib's own proxy settings, so for ``http_get`` they are
-    the route, and a proxied URL is the proxy's to reach.
-    """
-    return None if await fetch_proxied(url) else await check_url(url)
 
 
 def _port(parts: object) -> int:
@@ -178,11 +151,4 @@ async def landing_inward(
     return remote_is_inward(url, await remote_of(host))
 
 
-__all__ = [
-    "HostCheck",
-    "check_fetch_url",
-    "check_url",
-    "fetch_proxied",
-    "landing_inward",
-    "remote_is_inward",
-]
+__all__ = ["HostCheck", "check_url", "landing_inward", "remote_is_inward"]

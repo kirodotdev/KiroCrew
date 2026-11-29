@@ -3,8 +3,7 @@
 ``url_gate`` admits a DNS name by spelling alone; the gateway resolves it, with a
 scripted resolver here, and refuses it when any answer is not a public address.
 Pinned: each inward answer shape, a mixed answer, a public answer, an unresolved
-name (admitted, then judged by the address its document came from), a configured
-proxy (nothing resolved), the operator's loopback origins (never looked up), and every op path that
+name (admitted, then judged by the address its document came from), the operator's loopback origins (never looked up), and every op path that
 reads the gate: navigate's landing, a redirect, tabs list, ``js`` on a named target,
 ``http_get`` (refused, or pinned to the approved addresses), and the route's check
 before a request.
@@ -52,7 +51,6 @@ def lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return ANSWERS[host]
 
     monkeypatch.setattr(host_vet, "resolve", resolve)
-    monkeypatch.setattr(host_vet, "proxied", lambda _url: False)
     monkeypatch.setattr(host_vet, "_cache", {})
     return asked
 
@@ -93,37 +91,10 @@ def test_an_unresolved_name_is_admitted_and_the_failure_is_cached(lookups: list[
     assert lookups == ["nowhere.example"]
 
 
-def test_a_proxy_stops_only_http_gets_lookup_not_the_browsers(
-    lookups: list[str], monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """This computer's proxy settings are the worker's route, not Chrome's."""
-    monkeypatch.setattr(host_vet, "proxied", lambda _url: True)
-    assert run(host_vet.check_fetch_url("http://loop.example/")) is None
-    assert lookups == []
-    check = run(host_vet.check_url("http://loop.example/"))
-    assert check is not None and check.inward is True
-
-
-@pytest.mark.parametrize(
-    ("url", "bypass", "carried"),
-    [
-        ("https://a.example/", "", True),
-        ("http://a.example/", "", False),  # only HTTPS has a proxy: HTTP connects directly
-        ("https://a.example/", "a.example", False),
-        ("https://a.example/", "*", False),
-    ],
-)
-def test_a_proxy_counts_only_for_its_scheme_and_outside_its_bypass_list(
-    monkeypatch: pytest.MonkeyPatch, url: str, bypass: str, carried: bool
-) -> None:
-    for name in ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY", "http_proxy", "HTTP_PROXY"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("https_proxy", "http://127.0.0.1:3128")
-    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
-    if bypass:
-        monkeypatch.setenv("no_proxy", bypass)
-        monkeypatch.setenv("NO_PROXY", bypass)
-    assert host_vet._proxy_carries(url) is carried
+def test_a_host_too_long_for_dns_is_not_asked_or_kept(lookups: list[str]) -> None:
+    host = ("a" * 60 + ".") * 5 + "example"
+    assert run(host_vet.check_url(f"https://{host}/")) == host_vet.HostCheck(False, ())
+    assert lookups == [] and host_vet._cache == {}
 
 
 def test_a_lookup_that_times_out_counts_as_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -131,7 +102,6 @@ def test_a_lookup_that_times_out_counts_as_unresolved(monkeypatch: pytest.Monkey
         raise asyncio.TimeoutError  # what the lookup's wait_for raises past its budget
 
     monkeypatch.setattr(host_vet, "resolve", timed_out)
-    monkeypatch.setattr(host_vet, "proxied", lambda _url: False)
     monkeypatch.setattr(host_vet, "_cache", {})
     assert run(host_vet.check_url("https://slow.example/")) == host_vet.HostCheck(False, ())
 
@@ -359,15 +329,8 @@ def test_http_get_pins_a_public_name_to_the_approved_addresses(
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://public.example/a"}))
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://nowhere.example/a"}))
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://93.184.215.14/a"}))
-    monkeypatch.setattr(host_vet, "proxied", lambda _url: True)
-    run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://lan.example/a"}))
     sent = [kw.get("addresses") for h, kw in browser.calls if h == "http_get"]
-    assert sent == [
-        ANSWERS["public.example"],
-        None,
-        None,
-        None,
-    ], "unresolved and proxied: as before"
+    assert sent == [ANSWERS["public.example"], None, None], "unresolved and literal: as before"
 
 
 def test_the_relay_keeps_each_tabs_document_remote_address_per_host() -> None:

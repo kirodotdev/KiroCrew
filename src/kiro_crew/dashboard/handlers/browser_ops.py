@@ -1261,13 +1261,7 @@ async def run_browser_op(
     # Off the loop: the gate reads the operator's local-origins setting from disk.
     if isinstance(wanted, str) and (
         not await asyncio.to_thread(committed_url_allowed, wanted.strip(), own)
-        or getattr(
-            await (host_vet.check_fetch_url if op == "http_get" else host_vet.check_url)(
-                wanted.strip()
-            ),
-            "inward",
-            False,
-        )
+        or getattr(await host_vet.check_url(wanted.strip()), "inward", False)
     ):
         _audit(request, "denied", "url_blocked")
         return harness_ops.refusal("url_blocked", URL_BLOCKED_TEXT), 200
