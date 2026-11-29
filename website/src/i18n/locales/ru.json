@@ -6534,7 +6534,9 @@
       "switch_in_settings": "Сменить аккаунт в настройках",
       "bots_sign_in_in_settings": "Вход в Kiro для Bots в настройках",
       "kiro_account_in_settings": "Аккаунт Kiro в настройках",
-      "credit_usage_not_ready": "Баланс пока не готов."
+      "credit_usage_not_ready": "Баланс пока не готов.",
+      "crew_runs_on_account": "Этот Crew работает на этом аккаунте Kiro для всех, кто им пользуется.",
+      "owner_check_failed": "Не удалось подтвердить, что это твой Crew, поэтому этот аккаунт Kiro может быть не твоим."
     },
     "agentDropdownList": {
       "active_in_this_session": "Активен в этой сессии",

@@ -6192,7 +6192,9 @@
       "switch_in_settings": "সেটিংসে অ্যাকাউন্ট বদলাও",
       "bots_sign_in_in_settings": "সেটিংসে Bots-এর Kiro সাইন-ইন",
       "kiro_account_in_settings": "সেটিংসে Kiro অ্যাকাউন্ট",
-      "credit_usage_not_ready": "তোমার ব্যালেন্স এখনো তৈরি হয়নি।"
+      "credit_usage_not_ready": "তোমার ব্যালেন্স এখনো তৈরি হয়নি।",
+      "crew_runs_on_account": "যারা এই Crew ব্যবহার করে, তাদের সবার জন্য এটি এই Kiro অ্যাকাউন্টেই চলে।",
+      "owner_check_failed": "এটি তোমার Crew কি না তা নিশ্চিত করা যায়নি, তাই এই Kiro অ্যাকাউন্টটি তোমার নিজের নাও হতে পারে।"
     },
     "agentDropdownList": {
       "active_in_this_session": "এই সেশনে সক্রিয়",

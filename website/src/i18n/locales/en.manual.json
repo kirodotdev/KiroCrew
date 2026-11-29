@@ -2000,7 +2000,9 @@
       "switch_in_settings": "Switch account in Settings",
       "bots_sign_in_in_settings": "Kiro sign-in for bots in Settings",
       "kiro_account_in_settings": "Kiro account in Settings",
-      "credit_usage_not_ready": "Your balance isn’t ready yet."
+      "credit_usage_not_ready": "Your balance isn’t ready yet.",
+      "crew_runs_on_account": "This Crew runs on this Kiro account for everyone who uses it.",
+      "owner_check_failed": "Couldn't confirm this is your Crew, so this Kiro account may not be your own."
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",

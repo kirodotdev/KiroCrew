@@ -708,7 +708,15 @@ is hidden or replaced by an "Only the Crew's owner can …" notice
 Turn off, remote crew management, Channels' connection forms and `/terminal` show
 the notice; Connect your phone is not offered; Voice drops the host install command;
 Privacy says the data stays on the Crew's computer; People reads "Shared with your
-team" and names an owner known only by machine name "Crew owner".
+team" and names an owner known only by machine name "Crew owner". The Kiro account
+the Crew runs on is the same for every viewer, so wherever Settings > Kiro account or
+the account popup names it (the sign-in header and `AccountIdentity`), a teammate
+reads that the Crew runs on this account for everyone who uses it
+(`CrewAccountNote`); it does not say whose, since a teammate may sign the Crew in too.
+Once `/api/auth/me` says the tab is not the owner's, the nav's account circle
+(`AccountAvatar`) draws the teammate's own initials from its principal, or an empty
+person circle while it names no one. When that owner check fails, those places say
+so with Try again, and the account circle draws the empty person circle.
 
 The managed-environment lane never removes Remote Crew rows; a gone environment's row
 is removed with Remove.

@@ -379,8 +379,10 @@ still reaches it. The capsule's credits segment is also the desktop's door to th
 account modal (balance, sign-in state, `KiroAccountModal`). The phone has no such
 door and no account row: its Settings row, captioned **Account & Settings** and
 drawn as the account's initials (`AccountAvatar`; an empty person circle with no
-reading), leads to **Settings -> Kiro account**, whose **Credits** section
-(`KiroCreditsCard`) renders the modal's body. On a Kiro harness (kiro-cli or KAS)
+reading; a Shared Crew teammate's own initials, see
+[shared-crew](../../docs/system-specs/modules/shared-crew.md)), leads to
+**Settings -> Kiro account**, whose **Credits** section (`KiroCreditsCard`) renders
+the modal's body. On a Kiro harness (kiro-cli or KAS)
 that section is always there (its Refresh fills an empty reading); on any other
 harness only for a reading the desktop segment would show --
 `kiroAccountEntry = kiroCreditSurface || (kiroUsageState !== null && !pillHidden)`, the

@@ -6493,7 +6493,9 @@
       "switch_in_settings": "설정에서 계정 전환",
       "bots_sign_in_in_settings": "설정에서 Bot용 Kiro 로그인",
       "kiro_account_in_settings": "설정의 Kiro 계정",
-      "credit_usage_not_ready": "잔액이 아직 준비되지 않았습니다."
+      "credit_usage_not_ready": "잔액이 아직 준비되지 않았습니다.",
+      "crew_runs_on_account": "이 Crew는 사용하는 모든 사람에게 동일하게 이 Kiro 계정으로 실행됩니다.",
+      "owner_check_failed": "이 Crew가 내 것인지 확인하지 못해, 이 Kiro 계정이 내 계정이 아닐 수도 있어요."
     },
     "artifactChatPanel": {
       "agent_chat": "에이전트 채팅",
