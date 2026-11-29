@@ -11,14 +11,14 @@ Only a name ``url_gate.target_is_public`` admitted is resolved, so an operator-l
 loopback origin (``localhost:5173``, ``127.0.0.1:5173``) is never looked up and keeps
 working. An IP literal needs no lookup: the gate already judged it.
 
-A name that does not resolve here is refused, unless this computer has a proxy
-configured (:func:`proxied`): then the proxy, not this computer, resolves names, and
-a network whose DNS only works through it keeps browsing. Without a proxy an
-unresolved name is one whose addresses were never checked, and the browser may
-still reach it (its own DNS cache, or a server that answers it and not this
-lookup). ``http_get`` makes its own connection, so it pins the connection to the
-addresses this lookup approved (``helper_worker._local_http_get``), and an
-unresolved name gets no direct connection there at all.
+A name that does not resolve here is refused: its addresses were never checked, and
+the browser may still reach it (its own DNS cache, or a server that answers it and
+not this lookup). That holds behind a proxy too, since which proxy Chrome uses, and
+for which hosts, is Chrome's own setting. ``http_get`` makes its own connection, so
+it pins the connection to the addresses this lookup approved
+(``helper_worker._local_http_get``); an unresolved name is fetched only when the
+worker's urllib would send it through a proxy (:func:`proxy_carries`), and then with
+no direct connection at all.
 
 shortcut: a name that answers this lookup with a public address and the browser's
 own lookup moments later with a private one (DNS rebinding) is not seen for a
@@ -34,6 +34,7 @@ from __future__ import annotations
 import asyncio
 import socket
 import time
+import urllib.parse
 import urllib.request
 from collections.abc import Awaitable, Callable, Sequence
 from typing import NamedTuple
@@ -67,18 +68,18 @@ async def _getaddrinfo(host: str) -> Sequence[str]:
     return [str(info[4][0]) for info in infos]
 
 
-def _proxy_configured() -> bool:
-    """Whether this computer names an HTTP(S) proxy (environment, or the OS settings)."""
+def proxy_carries(url: str) -> bool:
+    """Whether urllib sends *url* through an HTTP(S) proxy (its settings and bypass list)."""
     try:
-        found = urllib.request.getproxies()
+        parts = urllib.parse.urlsplit(url)
+        proxy = urllib.request.getproxies().get(parts.scheme.lower())
+        return bool(proxy) and not urllib.request.proxy_bypass(parts.hostname or "")
     except Exception:  # noqa: BLE001 - an unreadable setting names no proxy
         return False
-    return bool(found.get("http") or found.get("https"))
 
 
-#: The resolver and the proxy probe; tests replace them.
+#: The resolver; tests replace it.
 resolve: Callable[[str], Awaitable[Sequence[str]]] = _getaddrinfo
-proxied: Callable[[], bool] = _proxy_configured
 #: host -> (when it was resolved, the addresses).
 _cache: dict[str, tuple[float, tuple[str, ...]]] = {}
 
@@ -106,15 +107,15 @@ async def check_url(url: str) -> HostCheck | None:
 
     ``None`` means there is no name to judge: an IP literal (already judged), a URL
     the gate refuses, or an operator-listed loopback origin. A name that does not
-    resolve is ``inward`` unless a proxy is configured (see the module docstring).
+    resolve is ``inward`` with no addresses (see the module docstring).
     """
     host = url_gate.public_dns_name(url)
     if host is None:
         return None
     addresses = await _lookup(host)
     if not addresses:
-        return HostCheck(not await asyncio.to_thread(proxied), ())
+        return HostCheck(True, ())
     return HostCheck(any(address_is_not_public(a) for a in addresses), addresses)
 
 
-__all__ = ["HostCheck", "check_url"]
+__all__ = ["HostCheck", "check_url", "proxy_carries"]

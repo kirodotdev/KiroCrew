@@ -3,7 +3,7 @@
 ``url_gate`` admits a DNS name by spelling alone; the gateway resolves it, with a
 scripted resolver here, and refuses it when any answer is not a public address.
 Pinned: each inward answer shape, a mixed answer, a public answer, an unresolved
-name (refused, unless a proxy resolves names), the operator's loopback origins (never looked up), and every op path that
+name (refused; ``http_get`` hands it only to a proxy urllib would use), the operator's loopback origins (never looked up), and every op path that
 reads the gate: navigate's landing, a redirect, tabs list, ``js`` on a named target,
 ``http_get`` (refused, or pinned to the approved addresses), and the route's check
 before a request.
@@ -46,7 +46,6 @@ def lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return ANSWERS[host]
 
     monkeypatch.setattr(host_vet, "resolve", resolve)
-    monkeypatch.setattr(host_vet, "proxied", lambda: False)
     monkeypatch.setattr(host_vet, "_cache", {})
     return asked
 
@@ -86,11 +85,21 @@ def test_an_unresolved_name_is_refused_and_not_cached(lookups: list[str]) -> Non
     assert lookups == ["nowhere.example", "nowhere.example"]
 
 
-def test_an_unresolved_name_behind_a_proxy_is_left_to_the_proxy(
-    lookups: list[str], monkeypatch: pytest.MonkeyPatch
+@pytest.mark.parametrize(
+    ("bypass", "carried"), [("", True), ("nowhere.example", False), ("*", False)]
+)
+def test_urllib_proxy_settings_and_bypass_list_decide_proxy_carries(
+    monkeypatch: pytest.MonkeyPatch, bypass: str, carried: bool
 ) -> None:
-    monkeypatch.setattr(host_vet, "proxied", lambda: True)
-    assert run(host_vet.check_url("https://nowhere.example/")) == host_vet.HostCheck(False, ())
+    for name in ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY", "http_proxy", "HTTP_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    if bypass:
+        monkeypatch.setenv("no_proxy", bypass)
+        monkeypatch.setenv("NO_PROXY", bypass)
+    assert host_vet.proxy_carries("https://nowhere.example/a") is carried
+    assert host_vet.proxy_carries("http://nowhere.example/a") is False, "no http proxy named"
 
 
 def test_a_lookup_that_times_out_counts_as_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -98,7 +107,6 @@ def test_a_lookup_that_times_out_counts_as_unresolved(monkeypatch: pytest.Monkey
         raise asyncio.TimeoutError  # what the lookup's wait_for raises past its budget
 
     monkeypatch.setattr(host_vet, "resolve", timed_out)
-    monkeypatch.setattr(host_vet, "proxied", lambda: False)
     monkeypatch.setattr(host_vet, "_cache", {})
     assert run(host_vet.check_url("https://slow.example/")) == host_vet.HostCheck(True, ())
 
@@ -265,11 +273,14 @@ def test_http_get_pins_a_public_name_to_the_approved_addresses(
     monkeypatch.setattr(raw_ops, "_audit", lambda *_a: None)
     browser = _Browser("https://public.example/")
     browser.helpers["http_get"] = "ok"
+    monkeypatch.setattr(host_vet, "proxy_carries", lambda _url: False)
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://public.example/a"}))
     refused = run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://nowhere.example/a"}))
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://93.184.215.14/a"}))
-    monkeypatch.setattr(host_vet, "proxied", lambda: True)
+    monkeypatch.setattr(host_vet, "proxy_carries", lambda _url: True)
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://nowhere.example/a"}))
+    inward = run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://lan.example/a"}))
+    assert inward["code"] == "url_blocked", "a proxy never carries a name that resolved inward"
     assert refused["code"] == "url_blocked"
     sent = [kw.get("addresses") for h, kw in browser.calls if h == "http_get"]
     assert sent == [ANSWERS["public.example"], None, []], "a proxy gets no direct socket"
