@@ -718,3 +718,16 @@ export { APP_SDK_LEVEL } from './sdkLevel'
 // Keep the routed page running, hidden, while the app is busy (level 16).
 export { useKeepAlive } from './keepAlive'
 export type { KeepAliveStatus } from './keepAlive'
+// Ask the owner to change which memory Crew uses (level 10): opens the host's own
+// confirmation sheet; only the owner's press there switches.
+export { requestMemoryProviderChange } from './memoryProviderChange'
+export type { MemoryProviderChangeTarget, MemoryProviderChangeOutcome } from './memoryProviderChange'
+// Ask the owner to move memory between providers (level 10): opens the host's move
+// sheet; an app may plan a move, only the owner's press there runs it.
+export { requestMemoryMove } from './memoryMove'
+export type { MemoryMoveTarget, MemoryMoveOutcome } from './memoryMove'
+// Ask the owner to benchmark memory providers (level 10): opens the host's benchmark
+// sheet; an app may plan a run, only the owner's press there starts it.
+export { requestMemoryBench } from './memoryBench'
+export type { MemoryBenchOutcome } from './memoryBench'
+export type { MemoryBenchRequest } from '../api/client/memory'

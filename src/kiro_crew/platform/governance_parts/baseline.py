@@ -64,6 +64,9 @@ BASELINE_CONTROLS: Dict[str, Mapping[str, object]] = {
     # ``embedding_model_use`` rule.
     "memory.embedding_sources": {"mode": "allow", "allow": ["bundled"]},
     "capabilities.browse": _CAPABILITY_OFF,
+    # A memory provider an app serves may keep memory off the machine, the same
+    # class of egress as ``channels``: off until the remote policy names it.
+    "capabilities.memory_provider": _CAPABILITY_OFF,
     "capabilities.script_hooks": _CAPABILITY_OFF,
     "capabilities.messaging": _CAPABILITY_OFF,
     "capabilities.agentcore": _CAPABILITY_OFF,

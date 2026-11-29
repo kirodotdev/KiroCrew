@@ -185,7 +185,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
     ``permissions.webhookSource`` at level 7, a directory entry in
     ``credentialMasks``, a shortcut's ``platformAccelerators`` and
     ``contributes.memoryProviders`` at level 8, and at level 10
-    ``permissions.chatLaunch`` and any ``credentialMasks`` again, where the agent tool
+    ``permissions.chatLaunch``, ``permissions.memoryAdmin`` and any
+    ``credentialMasks`` again, where the agent tool
     gate fences an installed app's masks as it fences the built-ins'), the context
     seams any non-test ``.py`` file reaches, the backend SDK package (level 7) any of
     them names, and, once one of them names the package, each backend SDK name or
@@ -237,6 +238,8 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         uses["app.json credentialMasks tool gate"] = 10
     if "chatLaunch" in permissions:
         uses["app.json permissions.chatLaunch"] = 10
+    if permissions.get("memoryAdmin") is True:
+        uses["app.json permissions.memoryAdmin"] = 10
     later_sdk_names: set[str] = set()
     for dirpath, dirnames, filenames in os.walk(tree):
         dirnames[:] = sorted(d for d in dirnames if d not in _UNSCANNED_DIRS)

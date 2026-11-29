@@ -285,6 +285,7 @@ export const SETTINGS_KEYWORDS: Record<string, string[]> = {
   'developer.let-agents-control-your-other-sessions': ['agents message other sessions', 'cross session control', 'agents close my chats', 'session control tools'],
   'developer.mark-out-of-date-dashboard-fields': ['stale fields', 'outdated dashboard', 'stale dashboard fields'],
   'developer.mcp-sign-in-by-kiro-crew': ['mcp oauth', 'connect github mcp', 'mcp server login', 'sign in to mcp servers'],
+  'developer.memory-providers': ['memory provider', 'external memory app', 'replace crew memory', 'memory manager app'],
   'developer.model-for-the-small-model-judge': ['judge model', 'small judge model', 'cheap judge'],
   'developer.phone-widgets': ['mobile widgets', 'home screen widgets', 'kiro mobile widgets', 'ios widgets'],
   'developer.quick-worker-check-before-a-hard-choice': ['second opinion', 'worker check', 'hard choice brief', 'quick check workers'],

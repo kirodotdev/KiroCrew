@@ -7,6 +7,7 @@ import json
 import pytest
 from member_memory_helpers import env as _member_env
 from member_memory_helpers import request
+from memory_provider_helpers import memory_provider_preview_on  # noqa: F401 - autouse fixture
 
 from kiro_crew.dashboard.handlers import memory
 
