@@ -21416,6 +21416,7 @@
         "section_group_status": "Status",
         "section_group_your_settings": "Deine Einstellungen",
         "security_deep_dive": "Sicherheit im Detail",
+        "security_model": "Sicherheitsmodell",
         "security_module_spec": "Spezifikation des Sicherheitsmoduls",
         "security_policy_json": "security_policy.json",
         "security_posture_detail_is_temporarily_unavailab": "Details zur Sicherheitslage sind vorübergehend nicht verfügbar. Die Durchsetzung ist davon nicht betroffen — diese Ansicht konnte die Liste der Steuerelemente nicht zur Anzeige auflösen.",

@@ -21978,6 +21978,7 @@
         "section_group_status": "Status",
         "section_group_your_settings": "Suas configurações",
         "security_deep_dive": "Análise detalhada de segurança",
+        "security_model": "Modelo de segurança",
         "security_module_spec": "Especificação do módulo de segurança",
         "security_policy_json": "security_policy.json",
         "security_posture_detail_is_temporarily_unavailab": "O detalhe da postura de segurança está temporariamente indisponível. A aplicação não é afetada — esta visualização não conseguiu resolver a lista de controles para exibição.",

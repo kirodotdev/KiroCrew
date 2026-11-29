@@ -21978,6 +21978,7 @@
         "section_group_status": "Stato",
         "section_group_your_settings": "Le tue impostazioni",
         "security_deep_dive": "Approfondimento sulla sicurezza",
+        "security_model": "Modello di sicurezza",
         "security_module_spec": "Specifica del modulo di sicurezza",
         "security_policy_json": "security_policy.json",
         "security_posture_detail_is_temporarily_unavailab": "I dettagli della postura di sicurezza sono temporaneamente non disponibili. L'applicazione non è compromessa — questa vista non è riuscita a risolvere l'elenco dei controlli per la visualizzazione.",

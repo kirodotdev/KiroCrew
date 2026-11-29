@@ -20854,6 +20854,7 @@
         "section_group_status": "状态",
         "section_group_your_settings": "你的设置",
         "security_deep_dive": "安全深度解析",
+        "security_model": "安全模型",
         "security_module_spec": "安全模块规范",
         "security_policy_json": "security_policy.json",
         "security_posture_detail_is_temporarily_unavailab": "安全态势详情暂时不可用。强制执行不受影响 — 此视图无法解析控制项列表以供显示。",

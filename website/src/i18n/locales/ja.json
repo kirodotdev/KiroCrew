@@ -20851,6 +20851,7 @@
         "section_group_status": "ステータス",
         "section_group_your_settings": "ユーザー設定",
         "security_deep_dive": "セキュリティ詳説",
+        "security_model": "セキュリティモデル",
         "security_module_spec": "セキュリティモジュール仕様",
         "security_policy_json": "security_policy.json",
         "security_posture_detail_is_temporarily_unavailab": "セキュリティ態勢の詳細は一時的に利用できません。強制適用には影響ありません。このビューでは表示用のコントロール一覧を取得できませんでした。",
