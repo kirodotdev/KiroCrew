@@ -45,6 +45,7 @@ from kiro_crew.acp.kas_host_auth import sign_in_refused
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.kas_start_agent import START_AGENT_ID, parking_load
 from kiro_crew.acp.mcp_prune import prune_session_servers, record_pruned
+from kiro_crew.acp.mcp_reattempt import SandboxRuleRefusal, retried_over_loopback
 from kiro_crew.acp.mcp_session_report import (
     active_custom_agent,
     required_managed_servers,
@@ -121,6 +122,7 @@ logger = logging.getLogger("kiro_crew.acp.runtime")
 
 
 @runtime_session_start
+@retried_over_loopback
 async def load_session(
     self: AcpRuntime,
     session_file: str,
@@ -137,6 +139,7 @@ async def load_session(
     focus_resume: bool = False,
     harness_options: Mapping[str, Any] | None = None,
     harness_state: Any = None,
+    crew_web_port: int = 0,
 ) -> AcpSessionHandle:
     """Resume a prior session via session/load — mirrors AcpClient.
 
@@ -204,6 +207,7 @@ async def load_session(
             start_priority=start_priority,
             focus_resume=focus_resume,
             harness_options=harness_options,
+            crew_web_port=crew_web_port,
         )
     if self.acp_backend == ACP_BACKEND_KAS and resume_sid not in getattr(
         self, "_record_keeping_sessions", ()
@@ -233,6 +237,7 @@ async def load_session(
                 focus_resume=focus_resume,
                 harness_options=harness_options,
                 harness_state=harness_state,
+                crew_web_port=crew_web_port,
             )
     if not self._initialized:
         raise AcpRuntimeError("Runtime not initialized — call spawn() first")
@@ -634,6 +639,21 @@ async def load_session(
         started=getattr(self, "_start_time", None),
         channel_id=channel_id,
     )
+    if crew_web_port:
+        # As on session/new: the load the engine's sandbox rule refused, sent
+        # again. Here for the same reason as the record above: after the park.
+        wire_servers = kas_registry_loopback.web_entries(
+            self.pid,
+            wire_servers,
+            str(session_work_dir),
+            crew_web_port,
+            resume_sid,
+            getattr(self, "_start_time", None),
+            channel_id,
+        )
+        load_params["mcpServers"] = wire_servers
+    # Only the frames this load brings decide it, never an earlier start's.
+    kas_registry_loopback._RULE_SEEN.pop(resume_sid, None)
     self._session_inits_in_flight += 1
     loaded_session_id = ""
     if require_replay:
@@ -1158,6 +1178,17 @@ async def _wait_managed_mcp(
                         backend=self.acp_backend,
                     ) from exc
                 raise
+            except AcpRuntimeError as exc:
+                # Not a fault of Crew's servers when the engine refused to start
+                # them itself under the organization's sandbox rule: the start is
+                # run again with them as web entries (``retried_over_loopback``).
+                if type(exc) is AcpRuntimeError and kas_registry_loopback.sandbox_rule_refused(
+                    handle.session_id,
+                    params.get("mcpServers"),
+                    lambda: handle.mcp_session_report(),
+                ):
+                    raise SandboxRuleRefusal(str(exc)) from exc
+                raise
         else:
             # An external-only agent still needs the ordinary OAuth/config
             # drain, even though it has no managed readiness requirement. A
@@ -1203,12 +1234,16 @@ async def _wait_managed_mcp(
         # KAS 0.66.117 and later send the ``model`` select after ``session/new``;
         # read it and run the served-default check on it before any prompt.
         await handle.settle_kas_model_select()
-    except BaseException:
+    except BaseException as failure:
         # No handle escapes on failure. A fresh session/new has no history
         # to preserve, so evict it from the host and reap its MCP children.
         # KAS has no evict-only verb: session/load is therefore unregistered
         # locally so its existing native history survives for a later resume.
-        if "sessionId" in params:
+        if "sessionId" in params and isinstance(failure, SandboxRuleRefusal):
+            # The load is sent again for the same id, and the engine takes a new
+            # array only for a session it does not hold: close it, keep its record.
+            await asyncio.shield(self.evict_session(handle.session_id))
+        elif "sessionId" in params:
             self.unregister_session(handle.session_id)
         else:
             await self.terminate_session(handle.session_id)

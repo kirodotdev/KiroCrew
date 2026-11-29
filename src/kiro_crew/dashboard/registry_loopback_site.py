@@ -8,6 +8,11 @@ included, that the calling session's element named. It is a separate listener,
 not a dashboard route: no dashboard cookie, CSRF or tailnet rule applies to it,
 and none of the dashboard's routes are reachable through it.
 
+A web entry (``kas_registry_loopback.web_entries``) reaches the same routes on
+a second listener, bound to any free port of ``127.0.0.1`` on first use
+(:func:`web_port`). The caller must be an engine process as below; the token
+its request carries then names which of that engine's sessions is calling.
+
 Who gets in. A request is served only when the kernel says its TCP peer socket
 belongs to a KAS engine process this gateway spawned and recorded, and that
 process hosts exactly one session (``platform_compat.get_tcp_peer_pid``,
@@ -162,10 +167,18 @@ class _Bridge:
 _BRIDGES: dict[str, _Bridge] = {}
 _RUNNER: web.AppRunner | None = None
 _SWEEPER: asyncio.Task[None] | None = None
+#: The web entries' listener and the port the kernel gave it; 0 until bound.
+_WEB_RUNNER: web.AppRunner | None = None
+_WEB_PORT = 0
 
 
 def _forbidden() -> web.Response:
     return web.Response(status=403, text="forbidden")
+
+
+def _launch(pid: int, server: str, token: str) -> reg.Launch | None:
+    """The launch for *server*: the session *token* names, else the engine's one session."""
+    return reg.resolve_token(pid, token, server) if token else reg.resolve(pid, server)
 
 
 def _engine_behind(server: tuple[str, int], peer: tuple[str, int]) -> int | None:
@@ -218,6 +231,7 @@ async def _sse(
 
 async def _handle(request: web.Request) -> web.StreamResponse:
     server = request.match_info["server"]
+    token = request.headers.get(reg.TOKEN_HEADER, "")
     pid = await _attest(request)
     if pid is None:
         return _forbidden()
@@ -231,7 +245,7 @@ async def _handle(request: web.Request) -> web.StreamResponse:
         # client start over with initialize, which is attested afresh.
         return web.Response(status=404 if bridge is None else 403)
     if bridge is not None:
-        current = reg.resolve(pid, server)
+        current = _launch(pid, server, token)
         if current is None or current.token != bridge.launch.token:
             # The session is gone, or the engine now hosts more than one: every
             # request is attested against the one-session rule, not only initialize.
@@ -271,7 +285,7 @@ async def _handle(request: web.Request) -> web.StreamResponse:
     if bridge is None:
         if not any(m.get("method") == "initialize" for m in messages):
             return web.Response(status=400, text="missing session")
-        launch = reg.resolve(pid, server)
+        launch = _launch(pid, server, token)
         if launch is None:
             return _forbidden()
         bridge = _Bridge(server=server, pid=pid, launch=launch)
@@ -357,20 +371,51 @@ async def start() -> bool:
         )
         return False
     _RUNNER = runner
-    _SWEEPER = asyncio.create_task(_sweep(), name="registry-loopback-sweep")
+    if _SWEEPER is None:  # the web entries' listener may have started it
+        _SWEEPER = asyncio.create_task(_sweep(), name="registry-loopback-sweep")
     reg.set_listening(True)
     return True
 
 
+async def web_port() -> int:
+    """The port of the web entries' listener, bound on first use; 0 when it cannot bind.
+
+    ``127.0.0.1`` and any free port: only a session's own request names it, so
+    it need not be the fixed port a catalog names, and no other process can hold
+    it first. A web entry is sent only with the port this returns.
+    """
+    global _WEB_RUNNER, _WEB_PORT, _SWEEPER
+    if _WEB_PORT:
+        return _WEB_PORT
+    runner = web.AppRunner(build_app(), access_log=None)
+    await runner.setup()
+    try:
+        await web.TCPSite(runner, reg.LOOPBACK_HOST, 0).start()
+    except OSError as exc:
+        await runner.cleanup()
+        logger.warning("loopback site: no port to bind for web entries (%s)", type(exc).__name__)
+        return 0
+    if _WEB_PORT:
+        # Another start bound it while this one waited.
+        await runner.cleanup()
+        return _WEB_PORT
+    _WEB_RUNNER, _WEB_PORT = runner, int(runner.addresses[0][1])
+    if _SWEEPER is None:
+        _SWEEPER = asyncio.create_task(_sweep(), name="registry-loopback-sweep")
+    return _WEB_PORT
+
+
 async def stop(_app: web.Application | None = None) -> None:
-    """Close the listener and every child. Also the dashboard app's cleanup hook."""
-    global _RUNNER, _SWEEPER
+    """Close both listeners and every child. Also the dashboard app's cleanup hook."""
+    global _RUNNER, _SWEEPER, _WEB_RUNNER, _WEB_PORT
     reg.set_listening(False)
     if _SWEEPER is not None:
         _SWEEPER.cancel()
         _SWEEPER = None
     for sid in list(_BRIDGES):
         await _drop(sid)
-    if _RUNNER is not None:
-        await _RUNNER.cleanup()
-        _RUNNER = None
+    for runner in (_RUNNER, _WEB_RUNNER):
+        if runner is not None:
+            await runner.cleanup()
+    _RUNNER = _WEB_RUNNER = None
+    _WEB_PORT = 0

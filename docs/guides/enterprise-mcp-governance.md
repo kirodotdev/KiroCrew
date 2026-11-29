@@ -496,6 +496,26 @@ naming each one and the setting to declare. A catalog that is empty or has not
 loaded says nothing final, so that start waits a few seconds before it goes on
 without them.
 
+### When the organization requires Kiro's sandbox for MCP servers
+
+Kiro CLI 3.7 and later (engine 0.66.135 and later) refuses to start any stdio
+MCP server while the organization requires Kiro's sandbox and that sandbox is
+not running. Kiro Crew's own servers are stdio entries, so the chat start would
+fail. When the engine's own status frames say the rule is in force and its
+sandbox is not running, Kiro Crew starts that chat once more with its own
+servers as web entries on `127.0.0.1`, on a port the system picks, and logs one
+line saying so. This needs no registry and no setting. The engine starts
+nothing for them and only connects. Each
+request carries that chat's token, and the caller must also be that chat's
+engine process, as in the table above.
+
+Kiro Crew's own servers run in Kiro Crew's gateway, outside the engine's
+sandbox. That is not new: the process the engine starts today is only a pipe to
+the gateway. Every server the engine does start itself, yours included, stays
+under the organization's rule. When the engine could not read the
+organization's rules, nothing changes and the chat stays stopped. It also stays
+stopped on Windows, where Kiro Crew does not look for the engine below kiro-cli.
+
 A muted server is dropped on the same wire for a similar reason: the schema
 accepts `"disabled": true` and then discards it, so Kiro Crew does not declare a
 muted server to that backend at all. The mute is honoured; it is simply honoured
