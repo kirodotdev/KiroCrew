@@ -11,6 +11,7 @@ patch; this module never imports it.
 from __future__ import annotations
 
 import asyncio
+import itertools
 import logging
 from collections.abc import Awaitable, Callable, Sequence
 from typing import TYPE_CHECKING, Any
@@ -33,6 +34,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_REASON_TIMEOUT,
     STOP_RECOVERY_MAX_RETRIES,
     AcpTimeoutError,
+    RefusalHopText,
     timed_out_continuation,
 )
 from kiro_crew.hooks import fire_tool_hooks, get_global_hook_store, unattended_turn
@@ -54,8 +56,8 @@ from kiro_crew.llm_helpers_parts.model_fallback import (
     ActiveModelLine,
     FallbackState,
     advance_fallback_candidate,
-    first_advertised_fallback,
     probe_fallback_restore,
+    reactive_model_candidate,
 )
 from kiro_crew.llm_helpers_parts.tool_approval import ToolApprovalPolicy, _resolve_permission
 from kiro_crew.llm_helpers_parts.turn_results import parse_llm_json
@@ -65,6 +67,7 @@ from kiro_crew.llm_helpers_parts.turn_usage import (
     _billing_stats,
     _sum_usage,
 )
+from kiro_crew.messaging.alternation_echo import could_be_echo, echo_prefix_len, is_echo
 from kiro_crew.sel import sel as _sel
 
 if TYPE_CHECKING:
@@ -103,6 +106,58 @@ def unfinished_turn_error(event: LLMEvent, partial_output: str) -> AcpTimeoutErr
     return error
 
 
+_UNFINGERPRINTED = itertools.count()
+
+
+def _call_fingerprint(event: LLMEvent) -> str:
+    """A digest of what a permission request asks to do, so a retry of the very
+    same call can be told from another call that shares its title."""
+    import hashlib
+
+    raw = getattr(event, "raw_tool_params", None)
+    try:
+        subject = repr(
+            (
+                event.title or "",
+                event.tool_kind or "",
+                event.tool_input or "",
+                getattr(event, "diff_path", "") or "",
+                repr(raw) if raw is not None else "",
+            )
+        )
+    except Exception:
+        # No fingerprint means no retry can match, so a stall stays reported.
+        return f"unfingerprinted:{next(_UNFINGERPRINTED)}"
+    return hashlib.sha256(subject.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _without_retried_stalls(
+    decisions: list[tuple[str, bool, bool, str, bool, str]],
+) -> list[tuple[str, bool, bool, str, bool]]:
+    """The attempt's gate decisions minus each resolver stall a later identical
+    call retried and got approved.
+
+    A stall is the path gate refusing WITHOUT judging the path, and its refusal
+    tells the model to retry the same call. When that retry is approved the work
+    happened, so reporting the stall would count a call the turn did not lose.
+    One approval retires one stall. A stall with no approved identical call after
+    it is reported as before.
+    """
+    from kiro_crew.security import is_unverifiable_path_refusal
+
+    stalls: set[int] = set()
+    retries: set[int] = set()
+    for i, (_title, approved, blocked, reason, _hook_refused, fingerprint) in enumerate(decisions):
+        if approved or not blocked or not is_unverifiable_path_refusal(reason.lstrip()):
+            continue
+        for j in range(i + 1, len(decisions)):
+            if j not in retries and decisions[j][1] and decisions[j][5] == fingerprint:
+                stalls.add(i)
+                retries.add(j)
+                break
+    return [entry[:5] for k, entry in enumerate(decisions) if k not in stalls]
+
+
 def _join_continued(before: str, after: str) -> str:
     """A timed-out prompt's text and its continuation's, as one reply."""
     return f"{before}\n\n{after}" if before and after else before + after
@@ -119,12 +174,13 @@ async def stream_and_collect(
     on_steer_consumed: Callable[[str], None] | None = None,
     on_complete: Callable[[LLMEvent], None] | None = None,
     on_compaction: Callable[[LLMEvent], None] | None = None,
-    on_tool_gate: Callable[[str, bool, bool, str], None] | None = None,
+    on_tool_gate: Callable[[str, bool, bool, str, bool], None] | None = None,
     retry_transient: bool = True,
     max_turns: int | None = None,
     session_key: str = "",
     agent: str = "",
     app: str = "",
+    app_run: tuple[str, str] = ("", ""),
     unattended: bool = False,
     model_fallback: bool = False,
     fallback_models: Sequence[str] = (),
@@ -144,6 +200,11 @@ async def stream_and_collect(
     ``STOP_RECOVERY_MAX_RETRIES`` times, and the turn goes on. Its text follows the
     stalled prompt's, its billing is summed with it, and ``on_complete`` sees only
     the completion the turn ends on.
+
+    A prompt's first text is held while it could still be the backend's alternation
+    placeholder, "(No assistant response was recorded ...)", and dropped when it is,
+    so neither the returned text nor ``on_chunk`` carries it. Words after it, and
+    text that only opens like it, are kept.
 
     Args:
         provider: The LLM provider to stream through.
@@ -170,7 +231,8 @@ async def stream_and_collect(
             prompts carried, and this is how a caller learns of it. Raising from
             the callback is swallowed.
         on_tool_gate: Optional callback invoked once per tool permission
-            decision with ``(tool_title, approved, security_blocked, reason)``. Lets a
+            decision with ``(tool_title, approved, security_blocked, reason,
+            hook_refused)``. Lets a
             caller tell "the model did work" apart from "every tool the model
             attempted was blocked" — a distinction the returned text cannot
             carry, because a model whose tools were all refused still returns
@@ -182,9 +244,15 @@ async def stream_and_collect(
             the refusal text the audit row recorded (for a deny pattern it names
             the rule that matched), empty for an approval: without it an
             unattended caller can only say that a call was refused, not why.
+            ``hook_refused`` is True only for a call *spec_hooks* blocked
+            because a policy refused to run the hook (mechanism
+            ``spec_hook_refused``): the hook never gave a verdict, so the call
+            is lost on every run until the policy names the hook.
             Delivered when the attempt settles, not mid-stream, and decisions
             from an abandoned retry attempt are discarded: they describe work
-            the final turn never did. ``tool_title`` and ``reason`` can echo
+            the final turn never did. A resolver-stall refusal whose identical
+            call is approved later in the attempt is discarded too, since that
+            work did happen. ``tool_title`` and ``reason`` can echo
             LLM-authored text: redact them before display or persistence. Raising
             from the callback is swallowed; observing a gate decision must never
             fail the turn.
@@ -200,6 +268,10 @@ async def stream_and_collect(
         agent: Calling agent name, forwarded to the gate alongside *session_key*.
         app: Owning app name, forwarded to the gate so the app's governance
             PROFILE is resolved — not just the enterprise ceiling.
+        app_run: ``(app, agent)`` of an unattended run with no slot: the app the
+            gateway stamped on it and the agent that ran it, read by the gate's
+            ``app-own-tools`` grant alone (``ToolCall.app_run``). Never a
+            governance input.
 
             All three matter for ``AUTO_APPROVE``, ``HOOK_BASED``, and
             ``READ_ONLY`` callers. The gate resolves ``ceiling ∩ profile``, and
@@ -280,8 +352,30 @@ async def stream_and_collect(
     timed_out_sent = 0
     continued_text = ""
     continuation = ""
+    # One prompt's text and its held opening: reset at the top of each pass below,
+    # bound here so ``settle_echo_hold`` can rebind them.
+    result_text = ""
+    echo_held = ""
+
+    def settle_echo_hold() -> None:
+        """End the placeholder hold where its text ends: a tool call, the prompt's
+        end. The whole placeholder is dropped; anything else is collected."""
+        nonlocal result_text, echo_held
+        held, echo_held = echo_held, ""
+        if held and not is_echo(held):
+            result_text += held
+            if on_chunk:
+                on_chunk(held)
+
     while True:
         result_text = ""
+        # A refusal hop's cut in this prompt's text. What it cut still streamed, so
+        # a guard below that replays only an attempt with no text counts it.
+        refusal = RefusalHopText()
+        # The prompt's first text, held while it could still be the backend's
+        # alternation placeholder (``messaging.alternation_echo``): the model
+        # repeats it at the start of a turn after one that ended on a tool result.
+        echo_held = ""
         # Set when this prompt ended on a call's silence timer and the turn goes
         # on with the continuation: unlike a retry, what it did stands.
         continuing = False
@@ -298,7 +392,9 @@ async def stream_and_collect(
         # abandoned attempt describe work the final turn never did. Committing them
         # would let a refusal from a discarded attempt outvote a clean retry and fail
         # a healthy job.
-        gate_this_attempt: list[tuple[str, bool, bool, str]] = []
+        # Each entry also carries the request's fingerprint, read only to drop a
+        # resolver stall its identical retry got through (``_without_retried_stalls``).
+        gate_this_attempt: list[tuple[str, bool, bool, str, bool, str]] = []
         # Tool calls that reached the gate, and tool calls that actually ran.
         # A tool auto-approved upstream never raises a permission request, so it
         # executes without a gate decision: correlating the two by
@@ -337,10 +433,21 @@ async def stream_and_collect(
                         )
                 if spec_hooks is not None:
                     await spec_hooks.observe(event)
+                result_text = refusal.fold(event, result_text)
                 if event.kind == EVENT_TEXT_CHUNK:
-                    result_text += event.text
+                    text = event.text
+                    if not result_text:
+                        held = echo_held + text
+                        if could_be_echo(held):
+                            echo_held = held
+                            continue
+                        echo_held = ""
+                        # The placeholder, then the model's own words after it.
+                        cut = echo_prefix_len(held)
+                        text = held[cut:].lstrip() if cut else held
+                    result_text += text
                     if on_chunk:
-                        on_chunk(event.text)
+                        on_chunk(text)
                 elif event.kind == EVENT_PERMISSION_REQUEST:
                     # Captures this decision's outcome and mechanism, so a hard
                     # security block is distinguishable from a governance denial
@@ -357,6 +464,7 @@ async def stream_and_collect(
                             session_key=session_key,
                             agent=agent,
                             app=app,
+                            app_run=app_run,
                             on_decision=lambda outcome, mech, why: _decision.append(
                                 (outcome, mech, why)
                             ),
@@ -369,13 +477,21 @@ async def stream_and_collect(
                     if on_tool_gate:
                         _mech, _why = _decision[-1][1:] if _decision else ("", "")
                         gate_this_attempt.append(
-                            (event.title or "", approved, _mech.startswith("always_deny"), _why)
+                            (
+                                event.title or "",
+                                approved,
+                                _mech.startswith("always_deny"),
+                                _why,
+                                _mech == "spec_hook_refused",
+                                _call_fingerprint(event),
+                            )
                         )
                         if event.tool_call_id:
                             gate_decided_ids.add(event.tool_call_id)
                     if not approved:
                         continue
                 elif event.kind == EVENT_TOOL_CALL:
+                    settle_echo_hold()
                     tool_call_count += 1
                     # Sticky across attempts (never reset in the retry loop):
                     # once ANY attempt fired a tool, a transient path must not
@@ -410,6 +526,7 @@ async def stream_and_collect(
                         get_global_hook_store(),
                         event.title,
                         event.tool_input,
+                        raw_tool_params=getattr(event, "raw_tool_params", None),
                     )
                 elif event.kind == EVENT_STEER_CONSUMED:
                     consumed_this_attempt.append(event.text or "")
@@ -420,6 +537,7 @@ async def stream_and_collect(
                         except Exception:
                             logger.debug("on_compaction callback failed", exc_info=True)
                 elif event.kind == EVENT_COMPLETE:
+                    settle_echo_hold()
                     follow_up = (
                         timed_out_continuation(event)
                         if timed_out_sent < STOP_RECOVERY_MAX_RETRIES
@@ -444,6 +562,7 @@ async def stream_and_collect(
                     if unfinished is not None:
                         raise unfinished
                     break
+            settle_echo_hold()
             if continuing:
                 continued_text = _join_continued(continued_text, result_text)
                 continue
@@ -505,14 +624,14 @@ async def stream_and_collect(
             # Guards:
             #   - retry_transient: callers that own an outer transient loop pass
             #     False so the inner arm doesn't compound their attempts.
-            #   - `not result_text`: only retry if NO tokens have streamed yet.
-            #     A partial response must not be retried — the re-run would
-            #     duplicate the already-emitted output.
+            #   - `not (result_text or refusal.kept)`: only retry if NO tokens
+            #     have streamed yet. A partial response must not be retried — the
+            #     re-run would duplicate the already-emitted output.
             #   - `not _turn_tool_activity`: only retry if no attempt fired a
             #     tool call. A textless tool can already have mutated state.
             if (
                 retry_transient
-                and not result_text
+                and not (result_text or refusal.kept)
                 and not _turn_tool_activity
                 and acp_error_is_transient(exc)
                 and transient_attempts < _TRANSIENT_RETRIES
@@ -545,16 +664,20 @@ async def stream_and_collect(
             # directly.
             #
             # ``not _turn_tool_activity`` is load-bearing over and above
-            # ``not result_text``: a tool call can complete an EXTERNAL
+            # the no-text guard: a tool call can complete an EXTERNAL
             # MUTATION before any text streams. Any fired tool across ANY
             # attempt disables every original-prompt replay for this call.
+            #
+            # Kiro's per-user rate limit is shared by every model: a swap cannot
+            # clear it, so it surfaces as its own error instead.
             if (
                 retry_transient
-                and not result_text
+                and not (result_text or refusal.kept)
                 and not _turn_tool_activity
                 and _fb_state is not None
                 and acp_error_is_transient(exc)
                 and transient_attempts >= _TRANSIENT_RETRIES
+                and getattr(exc, "user_rate_limit", False) is not True
             ):
                 if _fb_state.should_retry_active():
                     # Final attempt on the current candidate — the shared
@@ -613,15 +736,13 @@ async def stream_and_collect(
             # turn where the user picked a model must surface the rejection, not
             # swap underneath them (AGENTS.md), so the default is off.
             rejected = getattr(exc, "rejected_model", None)
-            advertised = getattr(exc, "advertised", None) or []
             if (
                 model_fallback
-                and not result_text
+                and not (result_text or refusal.kept)
                 and rejected
-                and advertised
                 and not _model_fallback_attempted
             ):
-                fallback = first_advertised_fallback(advertised, rejected)
+                fallback = reactive_model_candidate(exc, rejected)
                 if fallback:
                     _model_fallback_attempted = True
                     set_model_fn = getattr(provider, "set_model", None)
@@ -676,9 +797,9 @@ async def stream_and_collect(
                 for consumed_text in consumed_this_attempt:
                     on_steer_consumed(consumed_text)
             if not retrying and on_tool_gate:
-                for gate_title, gate_approved, gate_blocked, gate_reason in gate_this_attempt:
+                for gate_decision in _without_retried_stalls(gate_this_attempt):
                     try:
-                        on_tool_gate(gate_title, gate_approved, gate_blocked, gate_reason)
+                        on_tool_gate(*gate_decision)
                     except Exception:
                         # A caller's bookkeeping must never abort the turn.
                         logger.debug("on_tool_gate callback failed", exc_info=True)
@@ -691,7 +812,7 @@ async def stream_and_collect(
                     if _exec_id and _exec_id in gate_decided_ids:
                         continue
                     try:
-                        on_tool_gate(_exec_title, True, False, "")
+                        on_tool_gate(_exec_title, True, False, "", False)
                     except Exception:
                         logger.debug("on_tool_gate callback failed", exc_info=True)
 

@@ -6,6 +6,7 @@ throttle fallback wiring, and the usage row a model-spending cron turn appends.
 
 from __future__ import annotations
 
+import asyncio
 import threading
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -98,7 +99,9 @@ class TestLlmCronAdmission:
         assert job.run_never_started is True
         assert job.last_status == "error"
         assert job.last_error == "gateway admission is closed"
-        assert job.last_result == ""
+        # A message job keeps the previous result: it is the next run's
+        # "do NOT repeat" context.
+        assert job.last_result == "stale result"
         assert job.consecutive_failures == 2
         stream.assert_not_awaited()
 
@@ -160,11 +163,17 @@ class TestLlmCronAdmission:
         (store_dir / "crons.json").write_text(
             json.dumps({"version": 2, "jobs": [record]}), encoding="utf-8"
         )
-        ConversationLog().update_metadata(
-            "cron:lj1", {"memory_store": "member-alice", "agent": legacy_agent}
+        # Both session-record writes run on a worker thread, as the gateway's
+        # memory worker runs the migration: on the loop a transcript rename or
+        # flock gets a single attempt, and the migration swallows the fault as
+        # "left uncaptured" instead of retrying.
+        await asyncio.to_thread(
+            ConversationLog().update_metadata,
+            "cron:lj1",
+            {"memory_store": "member-alice", "agent": legacy_agent},
         )
 
-        assert migrate_legacy_member_schedules(store_dir) == ["lj1"]
+        assert await asyncio.to_thread(migrate_legacy_member_schedules, store_dir) == ["lj1"]
         saved = json.loads((store_dir / "crons.json").read_text(encoding="utf-8"))["jobs"][0]
         job = _job_from_record(saved)
         assert job.agent_id == "named-template"
@@ -295,7 +304,7 @@ class TestModelFallback:
             return (provider_mock, True, False)
 
         result, _ = await _run_llm_callback(gw, job, get_or_create_side_effect=_side_effect)
-        assert result.startswith("⚠️")
+        assert result.startswith("Warning:")
         assert "claude-fancy-model" in result
         assert "Agent response here" in result
 
@@ -486,7 +495,7 @@ class TestThrottleFallbackCronWiring:
         ), f"expected the chain story in a failure alert, got {bodies!r}"
         # The delivered detail stays bounded by the cap even with the story
         # appended (the budget trims the error part). +60 absorbs the fixed
-        # "❌ Job failed:\n" / "❌ Job failed (suppressed — same error):\n"
+        # "Error: Job failed:\n" / "Error: Job failed (suppressed — same error):\n"
         # prefixes around exc_detail — the bound under test is exc_detail's.
         from kiro_crew.slack.gateway import _CRON_FAILURE_DETAIL_CAP
 

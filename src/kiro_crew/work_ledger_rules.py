@@ -17,6 +17,8 @@ from kiro_crew.work_ledger_records import (
     ACCEPTANCE_CHECK_NAME,
     ACCEPTANCE_CHECK_REF,
     ACCEPTANCE_GH_REPO,
+    ACCEPTANCE_GIT_BASE,
+    ACCEPTANCE_GIT_BRANCH,
     ACCEPTANCE_KINDS,
     ACCEPTANCE_PLACEHOLDERS,
     ACCEPTANCE_READ_FIELDS,
@@ -42,7 +44,9 @@ from kiro_crew.work_ledger_records import (
     WorkItem,
     WorkLedgerError,
     _finite_int,
+    _parse_iso,
     logger,
+    parse_stamp,
 )
 from kiro_crew.work_vocab import (
     WORK_MAX_DEPTH_MAX,
@@ -436,7 +440,7 @@ def quiet_since(item: WorkItem, *, wake: bool = True) -> str:
     *wake* False skips ``wake_at`` (the worker's loop is held; see :func:`is_stale`).
     """
     handed_back = _decided_after_report(item) if item.status in WAITING_STATUSES else None
-    since = handed_back or item.last_report_at or item.created_at or ""
+    since = handed_back or _report_clock(item) or item.created_at or ""
     if wake and item.wake_at:
         due = parse_stamp(item.wake_at)
         start = parse_stamp(since) if since else None
@@ -461,6 +465,14 @@ def _worker_owns_next_move(item: WorkItem) -> bool:
     return item.status == "done" and item.verdict == "fail"
 
 
+def _report_clock(item: WorkItem) -> str | None:
+    """*item*'s last report on the HUB's clock: ``received_at`` for a report filed
+    from a remote peer, whose ``last_report_at`` is the peer's own stamp, else
+    ``last_report_at``. Only durations read this; ordering and dedup keep the stamp.
+    """
+    return item.received_at or item.last_report_at
+
+
 def _decided_after_report(item: WorkItem) -> str | None:
     """*item*'s ``decided_at`` when it is at or after its last report, else ``None``.
 
@@ -474,9 +486,10 @@ def _decided_after_report(item: WorkItem) -> str | None:
     decided = parse_stamp(item.decided_at)
     if decided is None:
         return None
-    if not item.last_report_at:
+    last = _report_clock(item)
+    if not last:
         return item.decided_at
-    reported = parse_stamp(item.last_report_at)
+    reported = parse_stamp(last)
     if reported is None:
         return None
     try:
@@ -531,10 +544,15 @@ def is_acceptance_concrete(acceptance: Any) -> bool:
     Non-concrete means: an empty acceptance; a ``kind`` outside :data:`ACCEPTANCE_KINDS`;
     a placeholder STRING (blank, or ``"TBD"`` in any case) in a read field; or a read
     field mistyped: a ``pr_checks`` / ``pr_merged`` ``pr`` that is not a positive
-    integer, a ``pr_merged`` ``repo`` or ``edition_check`` ``check`` / ``ref`` that does
-    not match the evaluator's pattern, a ``file`` ``path`` that is not a string, a
+    integer, a ``pr_merged`` ``repo``, ``edition_check`` ``check`` / ``ref`` or
+    ``git_commit`` ``branch`` / ``base`` that does not match the evaluator's pattern, a
+    ``git_commit`` ``repo`` or ``file`` ``path`` that is not a string, a
     ``file`` ``exists`` that is not a bool. An explicit ``null`` in an OPTIONAL read
-    field is absence, so concrete; in a required one the type rule refuses it.
+    field is absence, so concrete; in a required one the type rule refuses it. The
+    optional pins are held to the evaluator's rules too: a ``pr_merged`` ``head``
+    that is not a hex commit id, and a ``file`` ``min_bytes`` that is not a
+    non-negative integer or ``newer_than`` that is not a zoned ISO-8601 time, or
+    either beside ``"exists": false``.
 
     The type rules mirror ``accept_eval.py``'s error-only guards across a process
     boundary; a test pins them against the script. A ``cmd`` bar stays in the batch,
@@ -564,12 +582,31 @@ def is_acceptance_concrete(acceptance: Any) -> bool:
         repo = acceptance.get("repo")
         if not isinstance(repo, str) or not ACCEPTANCE_GH_REPO.fullmatch(repo):
             return False
+        head = acceptance.get("head")
+        if head is not None and (
+            not isinstance(head, str) or not ACCEPTANCE_GIT_BASE.fullmatch(head)
+        ):
+            return False
     if kind == "edition_check":
         check = acceptance.get("check")
         ref = acceptance.get("ref")
         if not isinstance(check, str) or not ACCEPTANCE_CHECK_NAME.fullmatch(check):
             return False
         if not isinstance(ref, str) or not ACCEPTANCE_CHECK_REF.fullmatch(ref):
+            return False
+    if kind == "git_commit":
+        # A relative ``repo`` stays concrete: the evaluator REFUSES it, and that
+        # refusal must reach the conductor, as for ``cmd``.
+        repo = acceptance.get("repo")
+        if not isinstance(repo, str) or "\x00" in repo:
+            return False
+        branch = acceptance.get("branch")
+        if not isinstance(branch, str) or not ACCEPTANCE_GIT_BRANCH.fullmatch(branch):
+            return False
+        if ".." in branch:
+            return False
+        base = acceptance.get("base")
+        if not isinstance(base, str) or not ACCEPTANCE_GIT_BASE.fullmatch(base):
             return False
     if kind == "file":
         if not isinstance(acceptance.get("path"), str):
@@ -580,7 +617,36 @@ def is_acceptance_concrete(acceptance: Any) -> bool:
         # one — the reason that guard is a type check rather than ``bool()``.
         if not isinstance(acceptance.get("exists", True), bool):
             return False
+        return _file_pins_concrete(acceptance)
     return True
+
+
+def _file_pins_concrete(acceptance: dict[str, Any]) -> bool:
+    """Whether a ``file`` bar's optional pins are ones ``accept_eval.py`` can read."""
+    min_bytes = acceptance.get("min_bytes")
+    newer_than = acceptance.get("newer_than")
+    if min_bytes is None and newer_than is None:
+        return True
+    if acceptance.get("exists", True) is False:
+        return False
+    if min_bytes is not None and (
+        isinstance(min_bytes, bool) or not isinstance(min_bytes, int) or min_bytes < 0
+    ):
+        return False
+    return newer_than is None or _is_zoned_instant(newer_than)
+
+
+def _is_zoned_instant(value: Any) -> bool:
+    """``accept_eval.py``'s ``_parse_instant``: ISO-8601 with a zone, ``Z`` read as UTC."""
+    if not isinstance(value, str):
+        return False
+    text = value.strip()
+    if text[-1:] in ("Z", "z"):
+        text = text[:-1] + "+00:00"
+    try:
+        return datetime.fromisoformat(text).utcoffset() is not None
+    except ValueError:
+        return False
 
 
 def _is_placeholder(value: Any) -> bool:
@@ -592,33 +658,3 @@ def _is_placeholder(value: Any) -> bool:
     field is a wrong type, which the type rules refuse.
     """
     return isinstance(value, str) and value.strip().lower() in ACCEPTANCE_PLACEHOLDERS
-
-
-def _parse_iso(value: str) -> datetime | None:
-    try:
-        return datetime.fromisoformat(value)
-    except (TypeError, ValueError):
-        return None
-
-
-def parse_stamp(value: str) -> datetime | None:
-    """An ISO-8601 stamp as an AWARE datetime, or ``None`` when it is not one.
-
-    :func:`_now_iso` writes local time with an offset; a stamp without one (a caller's
-    ``since``, an older record) is taken as local time, because comparing naive with
-    aware raises and a read filter must never raise.
-
-    A naive stamp at either end of the calendar (``0001-01-01T00:00:00``,
-    ``9999-12-31T23:59:59``) may not shift into the local zone, and the platform raises
-    ``OverflowError`` or ``ValueError`` depending on the host. Such a sentinel is read as
-    UTC, so ``since=0001-01-01T00:00:00`` means "everything", never a failed read.
-    """
-    parsed = _parse_iso(value)
-    if parsed is None:
-        return None
-    if parsed.tzinfo is not None:
-        return parsed
-    try:
-        return parsed.astimezone()
-    except (OverflowError, ValueError, OSError):
-        return parsed.replace(tzinfo=timezone.utc)

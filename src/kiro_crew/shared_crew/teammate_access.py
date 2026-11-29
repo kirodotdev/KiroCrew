@@ -17,7 +17,8 @@ settings and the rest of the owner's dashboard. Three things stay the machine
 owner's (:func:`is_owner_only_for_teammates`):
 
 * the integrated Terminal and the external-terminal launcher
-  (:data:`TERMINAL_PATH_PREFIXES`);
+  (:data:`TERMINAL_PATH_PREFIXES`), and the managed-environment lane's routes
+  (:data:`MANAGED_ENV_PATH_PREFIXES`);
 * every route the relay refuses a remote caller by its path alone
   (``kiro_relay.limits.remote_route_limit``): remote instances, whose routes mint a
   peer's owner token; Crew's local tokens and secrets, the vault, an app secret, a
@@ -27,9 +28,11 @@ owner's (:func:`is_owner_only_for_teammates`):
   token, and a cron job's secret grants (:data:`CRON_SECRET_GRANTS`);
 * managing who may reach the Crew: invites, the access card and the preview switch,
   which ``routes_invites._owner_refusal`` holds to the local operator or this
-  machine's own tailnet user; the mobile setup (``tailnet_mobile``); and the config
-  keys that open a listener or name who is let in (:func:`is_admission_config_key`),
-  which the config PATCH refuses a teammate.
+  machine's own tailnet user; the mobile setup (``tailnet_mobile``); turning Remote
+  Control off (``PUT /api/remote-control``, :data:`REMOTE_ACCESS_WRITES`), which
+  only the host machine can turn back on; and the config keys that open a listener,
+  open tunnels from this machine or name who is let in
+  (:func:`is_admission_config_key`), which the config PATCH refuses a teammate.
 
 A teammate is not the owner for redaction either: what they read stays redacted
 while the owner's switch is off (the recorded credential-redaction decision: the
@@ -54,6 +57,8 @@ from typing import Any
 __all__ = [
     "CHANNEL_CONNECTION_WRITES",
     "CRON_SECRET_GRANTS",
+    "MANAGED_ENV_PATH_PREFIXES",
+    "REMOTE_ACCESS_WRITES",
     "TEAMMATE_WS_FLAG",
     "TERMINAL_PATH_PREFIXES",
     "is_admission_config_key",
@@ -67,6 +72,10 @@ __all__ = [
 #: Every route that opens, drives, lists or launches a host shell.
 TERMINAL_PATH_PREFIXES = ("/api/terminal", "/api/ws/terminal")
 
+#: The managed-environment lane's routes: a session is a root shell on the owner's
+#: environment, and stop or delete act on the owner's account.
+MANAGED_ENV_PATH_PREFIXES = ("/api/managed-environments",)
+
 
 #: Writes that create, change, link or remove a channel connection. Each holds the
 #: channel's token and its allow-list of who may talk to the Crew; reading one, and
@@ -76,7 +85,6 @@ CHANNEL_CONNECTION_WRITES = (
         r"\A/api/(?:slack|telegram|discord|feishu|imessage|teams|webex|wecom|weixin|whatsapp)"
         r"/config/?\Z"
     ),
-    re.compile(r"\A/api/channels(?:/[^/]+)?/?\Z"),
     re.compile(r"\A/api/channels/(?:weixin|whatsapp)/"),
     re.compile(r"\A/api/messaging/teams/?\Z"),
 )
@@ -85,18 +93,30 @@ CHANNEL_CONNECTION_WRITES = (
 #: the teammate can read the output of.
 CRON_SECRET_GRANTS = re.compile(r"\A/api/crons/[^/]+/secrets/?\Z")
 
+#: Writes that turn the Crew's remote access off: turning it back on takes the host
+#: machine, so a teammate could shut every person out and not undo it.
+REMOTE_ACCESS_WRITES = re.compile(r"\A/api/remote-control/?\Z")
+
 #: Set on an owner socket a teammate opened, so the WebSocket redaction treats it as
 #: a non-owner reader while every owner frame still reaches it.
 TEAMMATE_WS_FLAG = "_shared_crew_teammate"
 
-#: Config subtrees that open a listener or name who may reach the Crew.
-_ADMISSION_CONFIG_ROOTS = ("dashboard.shared_crew", "dashboard.tailscale", "tunnel")
+#: Config subtrees that open a listener, open tunnels from this machine to other
+#: machines, or name who may reach the Crew.
+_ADMISSION_CONFIG_ROOTS = (
+    "dashboard.shared_crew",
+    "dashboard.tailscale",
+    "dashboard.entry_port",
+    "instances",
+    "tunnel",
+)
 
 
 def is_admission_config_key(path: str) -> bool:
-    """Whether config key *path* opens a listener or is an allow-list.
+    """Whether config key *path* opens a listener or a tunnel, or is an allow-list.
 
-    The Shared Crew, Tailscale and tunnel subtrees, and any allow-list or DM policy by
+    The Shared Crew, Tailscale, remote-instance (``instances``) and tunnel subtrees,
+    the entry listener (``dashboard.entry_port``), and any allow-list or DM policy by
     its name (a segment starting ``allow``, or ``dm_policy``), so a channel added later
     is covered without a table.
     """
@@ -114,10 +134,14 @@ def is_owner_only_for_teammates(request: Any) -> bool:
     path = str(getattr(request, "path", "") or "")
     if is_terminal_request(request) or remote_route_limit(path) is not None:
         return True
+    if any(path == p or path.startswith(p + "/") for p in MANAGED_ENV_PATH_PREFIXES):
+        return True
     if CRON_SECRET_GRANTS.match(path):
         return True
     method = str(getattr(request, "method", "GET") or "GET").upper()
-    return method not in ("GET", "HEAD") and any(
+    if method in ("GET", "HEAD"):
+        return False
+    return bool(REMOTE_ACCESS_WRITES.match(path)) or any(
         rule.match(path) for rule in CHANNEL_CONNECTION_WRITES
     )
 

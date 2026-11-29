@@ -12,6 +12,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
+import re
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -21,21 +23,30 @@ from acp_runtime_helpers import _bounded, _make_runtime, _register
 from kiro_crew import webhooks
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import runtime as runtime_mod
+from kiro_crew.acp import runtime_session_load
 from kiro_crew.acp.client import AcpClient
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.runtime import AcpSessionHandle
+from kiro_crew.acp.transport_errors import AcpError
 from kiro_crew.acp.types import (
     ACP_BACKEND_KIRO,
     EVENT_COMPLETE,
     EVENT_MCP_SERVER_INIT_FAILURE,
     EVENT_MCP_SERVER_INITIALIZED,
     EVENT_TEXT_CHUNK,
+    METHOD_KAS_MCP_STATUS,
     AcpEvent,
     JsonRpcMessage,
 )
 from kiro_crew.agent_sdk import mcp_problems
 from kiro_crew.dashboard.handlers import hooks as H
-from kiro_crew.testing.wait import await_until
+from kiro_crew.testing.wait import (
+    DEFAULT_PROGRESS_WINDOW_SECS,
+    FALLBACK_TIMEOUT_SECS,
+    async_wait_until,
+    await_until,
+    finished,
+)
 
 _SPEC = {"mcpServers": {"atlassian": {"url": "x"}, "azure-devops": {"command": "node"}}}
 
@@ -241,7 +252,7 @@ def test_the_runtime_waits_for_a_server_only_the_global_mcp_json_defines(tmp_pat
     _global_mcp_json(tmp_path, monkeypatch, {"slow": {"command": "npx"}})
     monkeypatch.setattr(runtime_mod, "agent_spec_snapshot", lambda _a, **_k: dict(_OPTED_IN))
     monkeypatch.setattr(runtime_mod, "pooled_session_servers", lambda *_a, **_k: [])
-    servers, spec, mcp_json = runtime_mod._pooled_session_servers_and_ref_spec(
+    servers, spec, mcp_json, _dropped = runtime_mod._pooled_session_servers_and_ref_spec(
         None, "kirocrew", ACP_BACKEND_KIRO, tmp_path / "work"
     )
     rt, _, _ = _make_runtime()
@@ -372,6 +383,98 @@ async def test_handle_wait_repoisons_a_dead_runtime():
     assert q["sA"].get_nowait() is None, "the next consumer must still see the death"
 
 
+# ── A server the host's MCP registry dropped ────────────────────────────────
+
+#: A spec entry for a catalog server. KAS gets it in the active agent's block as
+#: a registry pointer (``kas_engine_features.registry_pointer``), in either mode.
+_POINTER = {"type": "registry", "command": "npx"}
+_GOVERNED_SPEC = {"mcpServers": {"kirocrew-core": {}, "users-hung": _POINTER, "slow": _POINTER}}
+
+
+def _governed_status(**states: str) -> JsonRpcMessage:
+    """The captured snapshot of a registry-governed host: what it dropped, by name."""
+    return JsonRpcMessage(
+        method=METHOD_KAS_MCP_STATUS,
+        params={
+            "sessionId": "sA",
+            "servers": [{"name": name, "status": status} for name, status in states.items()],
+            "accessMode": "registry",
+            "accessModeFilteredServers": [{"name": "kirocrew-core"}, {"name": "users-hung"}],
+            "unresolvedRegistryServers": [],
+        },
+    )
+
+
+def _governed_session(tmp_path: Path, *own: str) -> tuple[AcpSessionHandle, dict]:
+    """A KAS session set up as its start sets it up, *own* in the agent's block.
+
+    The report opens with the wire roster and the spec guard declares what KAS
+    was handed: Crew's server on the session, the spec's own in the block.
+    """
+    from kiro_crew.acp.runtime import AcpRuntime
+    from kiro_crew.acp.types import ACP_BACKEND_KAS
+
+    rt = AcpRuntime(work_dir=tmp_path, sandbox_mode="off", acp_backend=ACP_BACKEND_KAS)
+    agents = [{"id": "reporter", "mcpServers": {name: _POINTER for name in own}}]
+    wire = [{"name": "kirocrew-core"}]
+    params = {"sessionId": "sA", "mcpServers": wire, "_meta": {"kiro": {"customAgents": agents}}}
+    queue: asyncio.Queue = asyncio.Queue()
+    handle = AcpSessionHandle("sA", queue, rt, mcp_report=rt._open_mcp_report("sA", wire))
+    rt._session_queues["sA"] = queue
+    handle.kas_registered_agents, handle.kas_projected_agent = agents, "reporter"
+    rt._guard_unresolved_mcp_refs(handle, _GOVERNED_SPEC, "reporter", wire)
+    return handle, params
+
+
+def _arrive(handle: AcpSessionHandle, frame: JsonRpcMessage) -> None:
+    """As the runtime's reader hands a frame on: its own fold, then the queue."""
+    handle._runtime._fold_mcp_frame(handle.session_id, frame)
+    handle._queue.put_nowait(frame)
+
+
+@pytest.mark.asyncio
+async def test_a_start_nobody_waits_on_does_not_wait_for_a_server_the_registry_dropped(
+    tmp_path, monkeypatch
+):
+    # Registry mode declared: the host dropped Crew's server and a catalog server.
+    monkeypatch.setattr(runtime_session_load, "_declared_governed", lambda: True)
+    # A cap past the bound below: only the report can end the wait in time.
+    monkeypatch.setattr(runtime_session_load, "MOUNTED_MCP_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+    handle, params = _governed_session(tmp_path, "users-hung")
+    _arrive(handle, _governed_status())
+
+    start = handle._runtime._wait_managed_mcp(handle, params, "reporter", 3600.0, 0)
+    await finished(start, "the start's brief wait", timeout=DEFAULT_PROGRESS_WINDOW_SECS)
+
+    report = handle.mcp_session_report()
+    assert report.not_ready() == {"registry_dropped": ("kirocrew-core", "users-hung")}
+
+
+@pytest.mark.asyncio
+async def test_an_unattended_run_does_not_wait_for_a_server_the_registry_dropped(tmp_path, caplog):
+    handle, _ = _governed_session(tmp_path, "users-hung", "slow")
+    _arrive(handle, _governed_status(slow="connecting"))
+    # The governed start gives up Crew's own dropped server and goes on.
+    await _bounded(
+        handle.wait_mcp_ready(("kirocrew-core",), 3600.0, governed=True), what="the start"
+    )
+    caplog.set_level(logging.WARNING, logger=mcp_problems.__name__)
+
+    waiter = asyncio.ensure_future(mcp_problems.wait_for_declared_mcp(handle, 3600.0))
+    # Parked on the queue: the server still connecting keeps the wait.
+    await async_wait_until(lambda: bool(handle._queue._getters))
+    assert not waiter.done()
+    _arrive(handle, _governed_status(slow="connected"))
+    await _bounded(waiter, what="the unattended wait once the last server connected")
+
+    assert handle.mcp_session_report().declared_not_ready() == ("kirocrew-core", "users-hung")
+    lines = [r.getMessage() for r in caplog.records if r.name == mcp_problems.__name__]
+    assert len(lines) == 1 and lines[0].endswith(": kirocrew-core, users-hung"), lines
+    # The line says how long the run waited, not the bound it was given.
+    waited = re.search(r"after a ([\d.]+)s wait", lines[0])
+    assert waited and float(waited.group(1)) < 3600.0, lines[0]
+
+
 # ── The dedicated-transport client ──────────────────────────────────────────
 
 
@@ -408,6 +511,26 @@ async def test_client_wait_is_bounded(tmp_path):
     missing = await _bounded(client.wait_for_declared_mcp(0.05), what="the bounded client wait")
 
     assert missing == ("azure-devops",)
+
+
+@pytest.mark.asyncio
+async def test_client_wait_ends_once_the_hosts_registry_dropped_the_server(tmp_path):
+    client = AcpClient(work_dir=tmp_path)
+    client._mcp_notifications = []
+    client._mcp_ref_spec = {"mcpServers": {"users-hung": {"command": "npx"}}}
+    client._mcp_report.begin_session([])
+    client._guard_unresolved_mcp_refs([])
+    dropped = JsonRpcMessage(
+        method=METHOD_KAS_MCP_STATUS,
+        params={"servers": [], "accessModeFilteredServers": [{"name": "users-hung"}]},
+    )
+    # Quiet after the drop; a wait that reads on stops at the fourth read.
+    client._read_message = AsyncMock(side_effect=[dropped, None, None, AcpError("read on")])
+
+    missing = await _bounded(client.wait_for_declared_mcp(3600.0), what="the client wait")
+
+    assert missing == ("users-hung",)
+    assert client._read_message.await_count == 1, "the wait should end on the drop"
 
 
 # ── A webhook run ───────────────────────────────────────────────────────────
@@ -556,10 +679,17 @@ def _cron_gateway(client: _FakeClient):
     return gw
 
 
-def _run_cron(client: _FakeClient, *, sequence: list[str] | None = None):
+def _run_cron(
+    client: _FakeClient,
+    *,
+    sequence: list[str] | None = None,
+    persistent: bool = True,
+    fail_call: int | None = None,
+    job=None,
+):
     from kiro_crew.cron import CronJob, CronSchedule
 
-    job = CronJob(
+    job = job or CronJob(
         id="j1",
         name="poller",
         message="go",
@@ -567,6 +697,7 @@ def _run_cron(client: _FakeClient, *, sequence: list[str] | None = None):
         approval_mode="auto",
         channel="C123",
         agent_sequence=sequence or [],
+        persistent_session=persistent,
     )
     gw = _cron_gateway(client)
 
@@ -574,6 +705,8 @@ def _run_cron(client: _FakeClient, *, sequence: list[str] | None = None):
 
     async def fake_stream(provider, msg, **kwargs):
         calls["n"] += 1
+        if calls["n"] == fail_call:
+            raise RuntimeError("the step failed")
         if sequence and calls["n"] == 2:
             # The server is up by the second step: only step 1 lacked it.
             provider.mcp_session_report().record_event(EVENT_MCP_SERVER_INITIALIZED, "azure-devops")
@@ -620,12 +753,75 @@ def test_a_cron_run_still_missing_a_server_names_it_in_the_result():
     assert job.last_result.endswith("the agent answer")
 
 
+def test_the_next_run_of_a_cron_missing_the_same_server_does_not_repeat_the_note():
+    first = _run_cron(_FakeClient(slow_reports=False))
+    second = _run_cron(_FakeClient(slow_reports=False))
+
+    assert "azure-devops" in first.last_result
+    assert second.last_result == "the agent answer"
+
+
+def test_a_cron_whose_note_drops_out_still_treats_the_same_answer_as_a_duplicate():
+    """The warning leads only the first run, so it must not be part of the dedup key."""
+    job = _run_cron(_FakeClient(slow_reports=False))
+    posted = job.last_posted_hash
+    _run_cron(_FakeClient(slow_reports=False), job=job)
+
+    assert posted
+    assert job.last_posted_hash == posted
+    assert job.consecutive_dupes == 1
+
+
+def test_a_cron_whose_server_goes_missing_posts_the_same_answer_with_the_warning():
+    """A changed missing set is news: the same answer is not a duplicate then."""
+    job = _run_cron(_FakeClient(slow_reports=True))
+    posted = job.last_posted_hash
+    _run_cron(_FakeClient(slow_reports=False), job=job)
+
+    assert posted
+    assert job.last_posted_hash != posted
+    assert job.consecutive_dupes == 0
+    assert "azure-devops" in job.last_result
+    assert job.last_result.endswith("the agent answer")
+
+
+def test_a_stateless_cron_missing_the_same_server_does_not_repeat_the_note():
+    """Each fire of a stateless job gets its own session key; the note is the job's."""
+    first = _run_cron(_FakeClient(slow_reports=False), persistent=False)
+    second = _run_cron(_FakeClient(slow_reports=False), persistent=False)
+
+    assert "azure-devops" in first.last_result
+    assert second.last_result == "the agent answer"
+
+
 def test_a_sequence_cron_keeps_an_early_steps_missing_server_note():
     """The next step's reply replaces result_text; the stored result keeps the note."""
     job = _run_cron(_FakeClient(slow_reports=False), sequence=["kirocrew", "kirocrew"])
 
     assert "azure-devops" in job.last_result
     assert job.last_result.endswith("the second answer")
+
+
+def test_a_sequence_cron_whose_later_step_fails_still_names_the_server_next_fire():
+    """A run that stored no result printed no note, so the next fire still prints it."""
+    with pytest.raises(RuntimeError, match="the step failed"):
+        _run_cron(_FakeClient(slow_reports=False), sequence=["kirocrew", "kirocrew"], fail_call=2)
+    job = _run_cron(_FakeClient(slow_reports=False), sequence=["kirocrew", "kirocrew"])
+    again = _run_cron(_FakeClient(slow_reports=False), sequence=["kirocrew", "kirocrew"])
+
+    assert "azure-devops" in job.last_result
+    assert job.last_result.endswith("the second answer")
+    assert again.last_result == "the second answer"
+
+
+def test_a_sequence_cron_repeating_an_agent_does_not_repeat_the_note_next_fire():
+    """Both steps share one session key; the later clean step must not clear the run's note."""
+    first = _run_cron(_FakeClient(slow_reports=False), sequence=["kirocrew", "kirocrew"])
+    second = _run_cron(_FakeClient(slow_reports=False), sequence=["kirocrew", "kirocrew"])
+
+    assert "azure-devops" in first.last_result
+    assert "azure-devops" not in second.last_result
+    assert second.last_result == "the second answer"
 
 
 # ── A workflow agent step ───────────────────────────────────────────────────
@@ -669,6 +865,10 @@ class _WorkflowSessions:
 
     async def destroy(self, key):
         return None
+
+    async def recycle_if_sandbox_tightened(self, key):
+        # The sandbox tier never tightens in these tests.
+        return False
 
 
 @pytest.fixture()
@@ -734,7 +934,14 @@ async def test_an_unpooled_workflow_chain_waits_on_its_new_session_only(workflow
 # ── A heartbeat turn ────────────────────────────────────────────────────────
 
 
-async def _heartbeat_result(client: _FakeClient, monkeypatch, *, is_new: bool = True) -> str:
+async def _heartbeat_result(
+    client: _FakeClient,
+    monkeypatch,
+    *,
+    is_new: bool = True,
+    answer: str = "the agent answer",
+    deliver: str = "",
+) -> str:
     import kiro_crew.slack.gateway as gw_mod
 
     orch = gw_mod.GatewayOrchestrator.__new__(gw_mod.GatewayOrchestrator)
@@ -748,7 +955,7 @@ async def _heartbeat_result(client: _FakeClient, monkeypatch, *, is_new: bool = 
 
     async def fake_stream(provider, _message, **_kw):
         provider.prompted_with_tools = not provider.mcp_session_report().declared_not_ready()
-        return "the agent answer"
+        return answer
 
     started = {}
 
@@ -759,7 +966,7 @@ async def _heartbeat_result(client: _FakeClient, monkeypatch, *, is_new: bool = 
     monkeypatch.setattr(gw_mod, "persist_token_record_async", AsyncMock())
     monkeypatch.setattr(gw_mod.HeartbeatService, "start", fake_start)
     await orch._init_heartbeat()
-    return await started["on_task"]("check the queue", "")
+    return await started["on_task"]("check the queue", deliver)
 
 
 @pytest.mark.asyncio
@@ -774,6 +981,39 @@ async def test_a_heartbeat_turn_waits_for_its_slow_server_before_prompting(monke
 
 @pytest.mark.asyncio
 async def test_a_heartbeat_still_missing_a_server_names_it_in_the_result(monkeypatch):
+    result = await _heartbeat_result(_FakeClient(slow_reports=False), monkeypatch)
+
+    assert "azure-devops" in result
+    assert result.endswith("the agent answer")
+
+
+@pytest.mark.asyncio
+async def test_the_next_heartbeat_missing_the_same_server_does_not_repeat_the_note(monkeypatch):
+    await _heartbeat_result(_FakeClient(slow_reports=False), monkeypatch)
+    result = await _heartbeat_result(_FakeClient(slow_reports=False), monkeypatch)
+
+    assert result == "the agent answer"
+
+
+@pytest.mark.asyncio
+async def test_same_text_heartbeats_for_two_channels_each_carry_the_note(monkeypatch):
+    first = await _heartbeat_result(
+        _FakeClient(slow_reports=False), monkeypatch, deliver="slack:C1"
+    )
+    second = await _heartbeat_result(
+        _FakeClient(slow_reports=False), monkeypatch, deliver="slack:C2"
+    )
+
+    assert "azure-devops" in first
+    assert "azure-devops" in second
+
+
+@pytest.mark.asyncio
+async def test_a_kept_heartbeat_does_not_use_up_the_note_for_the_next_delivered_one(monkeypatch):
+    """A HEARTBEAT_KEEP result is not delivered, so the next result still carries the note."""
+    await _heartbeat_result(
+        _FakeClient(slow_reports=False), monkeypatch, answer="not done yet HEARTBEAT_KEEP"
+    )
     result = await _heartbeat_result(_FakeClient(slow_reports=False), monkeypatch)
 
     assert "azure-devops" in result
@@ -850,3 +1090,29 @@ async def test_a_spawn_on_a_reused_session_does_not_wait_again(spawn_facade):
     await _acquire(client, shared=False, is_new=False)
 
     assert client.waits == []
+
+
+# ── The run's note: printed when it changes, not on every scheduled run ─────
+
+
+def test_a_scheduled_run_names_its_missing_servers_once_until_the_set_changes():
+    """A cron job runs on its own, so the same note led every result it sent."""
+    report = McpSessionReport()
+    provider = MagicMock(mcp_session_report=MagicMock(return_value=report))
+
+    def run(ready: tuple[str, ...], key: str = "cron:job-a") -> str:
+        report.begin_session([])
+        report.record_declared(_SPEC)
+        for name in ready:
+            report.record_event(EVENT_MCP_SERVER_INITIALIZED, name)
+        return mcp_problems.declared_mcp_not_ready_change(provider, key)
+
+    first = run(())
+    assert first.endswith("not ready in this run: atlassian, azure-devops")
+    assert run(()) == ""
+    # Another job is its own run: its first note is printed.
+    assert run((), key="cron:job-b") == first
+    assert run(("atlassian",)).endswith("not ready in this run: azure-devops")
+    assert run(("atlassian", "azure-devops")) == ""
+    # The servers fail again after a clean run: that is news, so it is printed.
+    assert run(()) == first

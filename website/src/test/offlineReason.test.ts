@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { isRelayCrewPane, isRelayCrewWindow, isRelayRetrying, offlineCover, offlineReason } from '../utils/offlineReason'
+import { isRelayCrewPane, isRelayCrewPaneHeader, isRelayCrewWindow, isRelayRetrying, offlineCover, offlineReason } from '../utils/offlineReason'
 import en from '../i18n/locales/en.manual.json'
 
 describe('offlineReason', () => {
@@ -14,6 +14,9 @@ describe('offlineReason', () => {
     expect(en.app.relay_crew_reconnecting).toBe('Reconnecting…')
     expect(offlineReason('session_ended', true)).toBe(en.app.relay_session_ended)
     expect(offlineReason('refused', true)).toBe(en.app.relay_access_refused)
+    // The owner turned Remote Control off: said as that, not as a refusal.
+    expect(offlineReason('remote_off', true)).toBe(en.app.relay_remote_control_off)
+    expect(offlineReason('remote_off', false)).toBe(en.app.relay_remote_control_off)
   })
 
   it('reads the relay Crew window from its user-agent marker only', () => {
@@ -35,10 +38,29 @@ describe('offlineReason', () => {
     expect(isRelayCrewPane()).toBe(false)
   })
 
-  it('treats only a plain drop in a relay Crew window as retrying', () => {
+  it('draws the pane header only for a desktop app that sent both whole tokens (#42922)', () => {
+    const base = 'Mozilla/5.0 Electron/44 kiroCrewRelayWindow'
+    // A desktop app that keeps to its tab strip above the pane.
+    expect(isRelayCrewPaneHeader(`${base} kiroCrewRelayPane kiroCrewRelayPaneHeader`)).toBe(true)
+    // An older desktop app: the pane token alone, so the page leaves its header out as before.
+    expect(isRelayCrewPaneHeader(`${base} kiroCrewRelayPane`)).toBe(false)
+    // The header token is a whole token, and means nothing without the pane token.
+    expect(isRelayCrewPaneHeader(`${base} kiroCrewRelayPaneHeader`)).toBe(false)
+    expect(isRelayCrewPaneHeader(`${base} kiroCrewRelayPane kiroCrewRelayPaneHeaders`)).toBe(false)
+    expect(isRelayCrewPaneHeader(base)).toBe(false)
+    expect(isRelayCrewPaneHeader()).toBe(false)
+    // What an older page runs on the new user agent: the pane token is still a whole
+    // token there, so that page still leaves its header out.
+    expect(isRelayCrewPane(`${base} kiroCrewRelayPane kiroCrewRelayPaneHeader`)).toBe(true)
+    expect(isRelayCrewWindow(`${base} kiroCrewRelayPane kiroCrewRelayPaneHeader`)).toBe(true)
+  })
+
+  it('treats a plain drop and Remote Control off in a relay Crew window as retrying', () => {
     expect(isRelayRetrying(null, true)).toBe(true)
     expect(isRelayRetrying('refused', true)).toBe(false)
     expect(isRelayRetrying('session_ended', true)).toBe(false)
+    // Remote Control off is waited out: the page reconnects once it is back on.
+    expect(isRelayRetrying('remote_off', true)).toBe(true)
     expect(isRelayRetrying(null, false)).toBe(false)
     expect(isRelayRetrying(null)).toBe(false)
   })
@@ -53,6 +75,7 @@ describe('offlineReason', () => {
       expect(offlineCover({ ...down, relayCrewWindow: true })).toBe('relay')
       expect(offlineCover({ ...down, relayCrewWindow: true, cause: 'refused' })).toBeNull()
       expect(offlineCover({ ...down, relayCrewWindow: true, cause: 'session_ended' })).toBeNull()
+      expect(offlineCover({ ...down, relayCrewWindow: true, cause: 'remote_off' })).toBe('relay')
     })
 
     it('covers the owner\'s own dashboard on this machine while its gateway is gone', () => {

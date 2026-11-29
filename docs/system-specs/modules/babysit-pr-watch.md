@@ -5,7 +5,9 @@
 The agent-facing babysit flow prefers `monitor_watch`. It creates a durable,
 typed structured monitor through a session-bound directive. The controller probes
 the provider before invoking the model, persists canonical observations and
-budgets, and wakes the owning session only for a new actionable fingerprint.
+budgets, and wakes the owning session for a new actionable fingerprint, and once
+when a pending pull request's checks finish green outside draft or, on GitHub, a
+person other than its author writes (`monitor-architecture.md`).
 Provider-fact-only GitHub review readiness therefore spends no agent turn while
 the pull request is unchanged.
 
@@ -23,8 +25,8 @@ advisory review text. Its stateless directive is validated by
 `mcp_tools.control.monitor_start`, then applied by
 `dashboard.session_directive_apply._monitor_start` through
 `autonudge_authz.authorize_and_add_nudge`. `AutoNudgeService` persists and
-schedules the loop. Those two `monitor_start` surfaces are the only callers that
-ask for the gate; the chokepoint defaults every other caller UNGATED, the generic
+schedules the loop. Those two `monitor_start` surfaces and the conductor patrol
+(`conductor_patrol`) are the only callers that ask for the gate; the chokepoint defaults every other caller UNGATED, the generic
 REST route included. Gating is the state that can silently stop work, so a caller
 that names no value resolves toward spending a turn per interval rather than toward
 a watch that deactivates itself.
@@ -64,6 +66,12 @@ loop resolves the same instruction against its own monitor's target
 cannot drift as the log grows. The judge's collector cannot re-read the
 transcript, so `parse_targets(..., watched=)` admits the gh-pr monitor's own subject
 for exactly this shape, and only when the instruction's number is the monitor's.
+Where the tick, the terminal recheck and the judge's `pr_observation_is_about` compare
+the stored subject with a re-inferred or requested one, `probes.targets.same_subject`
+compares a gh-pr subject's owner and repository case-folded, because GitHub slugs are
+case-insensitive; the number, and a host wherever one is compared, stay exact, and
+every other kind compares exactly. So a brief spelling `kirodotdev/kirocrew` against a
+stored `kirodotdev/KiroCrew` keeps the loop gated.
 A loop that does resolve to one subject attaches
 `PrWatchProbe`, which FETCHES that pull request every tick and hands the reading to
 the wake judge. A retarget that changes the subject advances `config_generation`, so a
@@ -125,7 +133,16 @@ The judged baseline (`judge_pr_seen`) is committed only after the judge returns 
 verdict (`autonudge_service/gate.py` `_commit_judge_pr_seen`), so a turn spent without
 a verdict cannot move it. A reading that is whole and byte-identical to the previous one
 means no criterion about the subject can have become true while the subject did not
-change. With no judge, that tick is quiet and every other quiet tick delivers. With a
+change. Two facts GitHub computes in the background, `mergeable` and `mergeStateStatus`,
+read `UNKNOWN` for a while after the head or the base moves. The comparison takes each
+as the value it last settled on, which the baseline keeps under `settled` beside its
+digest (`autonudge_service/subject.py` `_pr_facts_as_last_settled`), while the published
+reading still says `UNKNOWN`. A recompute that settles where it was is no change, one
+that settles elsewhere is a change on the tick that reads it, and with nothing settled
+yet the placeholder is compared as read. A pending check and a `PENDING` review are
+states of the subject and stay changes: a re-run of a failed check that fails again must
+still wake its owner. With no judge, an unchanged tick is quiet and every other quiet
+tick delivers. With a
 judge, the same tick asks no judge when every target the judge would read is the watched
 pull request and no judge wake or terminal turn is owed (`gate.py`
 `_unchanged_reading_skips_judge`), so a judge that cannot answer (a timeout is a
@@ -143,7 +160,8 @@ delivery is confirmed (`_record_delivered_reading`, against the reading, instruc
 brief read before the dispatch), so a refused fire, a process that stops before its turn
 lands, or a re-aim while the turn is in flight holds nothing. A later tick whose partial
 reading has that
-same digest is held (`gate.py` `_holds_short_reading`): no judge call, no baseline commit,
+same digest, taken the same way so a still-computing fact reads as its last settled
+value, is held (`gate.py` `_holds_short_reading`): no judge call, no baseline commit,
 no quiet counter, and one notice row on the owning session naming why the reading is
 short and when the next turn is due. `short_reading_held` counts the repeats and is
 written durably before the held tick returns (a refused write delivers instead), and the
@@ -283,7 +301,11 @@ sides of the contract. The `fired` state event carries the cleared deadline, so
 the turn-end re-arm that sets the next one (`_arm_and_announce_deadline`, also
 used when a re-arm was deferred past the fire window) emits `updated`, and the
 dashboard countdown never reads "not yet scheduled" between cycles;
-`test_turn_end_after_fire_announces_the_new_deadline` pins it. Channel-bound loops re-arm after their unattended turn
+`test_turn_end_after_fire_announces_the_new_deadline` pins it. A quiet gated
+tick runs no turn, so no turn end announces the deadline it sets: the quiet
+branch emits `updated` itself when that deadline moved, and a pushed quiet tick
+that keeps the earlier deadline publishes nothing;
+`test_quiet_gated_tick_announces_the_new_deadline` pins both. Channel-bound loops re-arm after their unattended turn
 in `AutoNudgeService._run_fire_cycle` (`autonudge_service/firing.py`) because they do not
 use the dashboard
 turn-lifecycle hooks.
@@ -296,7 +318,10 @@ rejected. The operator ceiling is `monitoring.max_runtime_secs`; setting 2592000
 permits a 30-day request without extending existing loops. The cap is a runaway backstop, not evidence that the watched work
 completed: `AutoNudgeService._timer` (`autonudge_service/firing.py`) deactivates a capped
 loop and emits
-`expired`.
+`expired`. The `expired` notice (`_notify_nudge_expired` in
+`slack/gateway_runtime/nudge_wiring.py`) says which bound or outcome stopped the loop
+and ends with the pull request a gated loop watched (`autonudge_judge.watched_pr_subject`),
+so a person with several loops can tell which watch ended.
 
 `autonudge.runtime_budget_exceeded` (a module function in `autonudge_service/model.py`)
 measures a configured wall-clock
@@ -486,7 +511,7 @@ what reaches the kernel as a failed tick.
 
 The PR watch is driven in-process by the gateway (`monitor_watch` or a
 `monitor_start` loop); no script asset ships for it and the babysit skill
-directory holds only its `SKILL.md`. A registered script job is refused by the
+directory holds only its `SKILL.md` and the `references/github-helper.md` guide. A registered script job is refused by the
 probe and auto-paused, as described under "There is no script-cron driver"
 above, so script-cron `Skip`/`Report`/`Done` delivery is not this watch's path.
 

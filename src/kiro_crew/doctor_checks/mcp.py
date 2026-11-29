@@ -9,8 +9,11 @@ The MCP Tools repair and probe and the MCP Governance read stay in
 
 from __future__ import annotations
 
+import contextlib
+import json
+import logging
 import platform as _plat
-from collections.abc import Mapping
+from collections.abc import Iterator, Mapping
 from typing import TYPE_CHECKING, Any
 
 from kiro_crew.doctor_checks import agents, render
@@ -23,6 +26,25 @@ if TYPE_CHECKING:
 #: Mirrors ``agent._MAIN_AGENT_NAME``, which is private; the doctor row below
 #: reports on that spec because it is the one every default session resolves.
 _MAIN_AGENT_NAME = "kirocrew"
+
+
+@contextlib.contextmanager
+def _dry_projection() -> Iterator[None]:
+    """Silence WARNING records while the doctor projects a spec no session will run.
+
+    Each mirror logs a server it withholds as a starting session would, so without
+    this a stock report opens with one WARNING per mirror and withheld server, for
+    backends nobody selected, and appends the same lines to ``gateway.log``. The
+    ``mcp tool refs`` rows already say what each projection leaves out and why.
+    ``logging.disable`` is process-wide, which is fine in the short-lived
+    ``kirocrew doctor`` process and is why this lives here, not in the projection.
+    """
+    previous = logging.root.manager.disable
+    logging.disable(logging.WARNING)
+    try:
+        yield
+    finally:
+        logging.disable(previous)
 
 
 def _doctor_unresolved_mcp_refs() -> None:
@@ -47,11 +69,13 @@ def _doctor_unresolved_mcp_refs() -> None:
     Crew's own identity-bound servers out on purpose (``mirror_withheld_crew_refs``),
     so those refs get a ⏹ "withholds by design" row, never a dropped ref's ⚠.
     """
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_PI
     from kiro_crew.agent_sdk.drivers.acp import agent_spec_mcp_refs, mirror_withheld_crew_refs
 
     try:
-        spec_found, rows = agent_spec_mcp_refs(_MAIN_AGENT_NAME)
-        by_design = mirror_withheld_crew_refs(_MAIN_AGENT_NAME)
+        with _dry_projection():
+            spec_found, rows = agent_spec_mcp_refs(_MAIN_AGENT_NAME)
+            by_design = mirror_withheld_crew_refs(_MAIN_AGENT_NAME)
     except Exception:
         # Triage must survive an unreadable spec or registry; the rows are advisory.
         return
@@ -85,6 +109,18 @@ def _doctor_unresolved_mcp_refs() -> None:
         # it -- the same reason every other spec-derived value in this report is
         # printed through _safe_display.
         refs = ", ".join(render._safe_display(ref) for ref in unresolved)
+        if backend == ACP_BACKEND_PI:
+            print(f"  mcp tool refs: {label} needs a live session to check: {refs}")
+            render._print_wrapped(
+                "Kiro Crew mounts MCP servers directly from the agent spec only in "
+                "crewmate DMs and crewmate worker sessions on Pi. Other Pi sessions "
+                "can receive pooled broker stubs "
+                "and Crew-owned Connections. A switched-off tool can withhold its entire "
+                "server from Crew's handoff. Pi may load the same name from its own "
+                "mcp.json. This default-spec check cannot tell which servers a live "
+                "session received."
+            )
+            continue
         if not has_mirror:
             print(f"  mcp tool refs: \u23f9 {label} has no mirror; unprojected: {refs}")
             # Same verdict as the runtime line (acp/mcp_ref_guard.py): the harness
@@ -150,10 +186,12 @@ def _doctor_authored_agent_mcp_refs(cfg: KiroCrewConfig) -> None:
     AIM) is just as able to name a server nothing it is handed defines, and its
     sessions then run without that server's tools. Each agent is judged on the
     SELECTED backend only, through the same ``agent_spec_mcp_refs`` seam, with Kiro
-    Crew's default servers modelled as a spawn adds them, so an agent relying on
+    Crew's default servers modelled as a spawn adds them
+    (``acp.default_crew_servers.session_spec_on``), so an agent relying on
     ``@kirocrew-core`` is not reported where its spawn gets the server: on KAS
-    always, and on kiro-cli only while a spawn would project the skill view, the
-    one thing that carries it there. On kiro-cli the global settings file's servers are
+    always, on Claude Code and Codex in their ``session/new`` array, and on kiro-cli
+    only while a spawn would project the skill view, the one thing that carries it
+    there. On kiro-cli the global settings file's servers are
     counted too, for an agent that loads that file. Silent for a backend that
     runs no spec server at all (the selected-backend projection row says so) and
     for agents whose refs resolve.
@@ -166,32 +204,43 @@ def _doctor_authored_agent_mcp_refs(cfg: KiroCrewConfig) -> None:
     install. Agent names and refs come off hand-editable files, so both are
     printed through ``_safe_display``.
     """
-    from kiro_crew.agent_sdk.drivers.acp import agent_spec_mcp_refs, backend_delivers_spec_servers
+    from kiro_crew import crew_mode
+    from kiro_crew.agent_sdk.drivers.acp import (
+        agent_spec_mcp_refs,
+        backend_delivers_spec_servers,
+        default_crew_servers_pass,
+    )
 
     try:
         backend = cfg.agent.acp_backend
         if not backend_delivers_spec_servers(backend):
             return
+        # A spawn gives a Crew Mode conductor no app server; this process knows a
+        # custom ``agent.crew_mode_agent`` only from the config it loaded.
+        crew_mode.remember(cfg)
         names = _authored_agent_names()
     except Exception:
         # Triage must survive an unreadable agents directory; the rows are advisory.
         return
     label = agents._backend_policy_label(backend)
     reported = False
-    for name in names[:_AUTHORED_AGENT_REF_CHECK_CAP]:
-        try:
-            _found, rows = agent_spec_mcp_refs(name, backends=(backend,))
-        except Exception:
-            continue
-        for _backend, unresolved, _has_mirror in rows:
-            if not unresolved:
+    # One read, for every agent, of the host state the default servers depend on.
+    with default_crew_servers_pass():
+        for name in names[:_AUTHORED_AGENT_REF_CHECK_CAP]:
+            try:
+                with _dry_projection():
+                    _found, rows = agent_spec_mcp_refs(name, backends=(backend,))
+            except Exception:
                 continue
-            refs = ", ".join(render._safe_display(ref) for ref in unresolved)
-            print(
-                f"  mcp tool refs: \u26a0 agent {render._safe_display(name)} on {label}: "
-                f"Kiro Crew's projection delivers none of {refs}"
-            )
-            reported = True
+            for _backend, unresolved, _has_mirror in rows:
+                if not unresolved:
+                    continue
+                refs = ", ".join(render._safe_display(ref) for ref in unresolved)
+                print(
+                    f"  mcp tool refs: \u26a0 agent {render._safe_display(name)} on {label}: "
+                    f"Kiro Crew's projection delivers none of {refs}"
+                )
+                reported = True
     unchecked = len(names) - _AUTHORED_AGENT_REF_CHECK_CAP
     if unchecked > 0:
         print(f"  mcp tool refs: \u23f9 {unchecked} more authored agent(s) not checked")
@@ -231,6 +280,127 @@ def _doctor_template_mcp_additions() -> None:
             for name, add in servers.items()
         )
         print(f"  mcp additions: {render._safe_display(template)} \u2014 {listed}")
+
+
+def _doctor_fork_edition_refs(cfg: KiroCrewConfig) -> None:
+    """One row per fork of the default agent that mounts an edition server it cannot call.
+
+    A crew's copy of the default spec made before the edition supplied a server is
+    refreshed with that server in its ``mcpServers``, but no ``@<server>`` ref is
+    written into its ``tools``: the one-time grant
+    (``grant_edition_refs_once``) runs on the default spec only, and
+    the fork is the user's file. So the copy lists the server while its sessions
+    cannot call it. Reported only while the default spec still holds the ref, so a
+    ref the user removed there is not pressed onto its forks, and only for a direct
+    fork its crew is still bound to (the fork refresh's own corroboration).
+
+    The fix differs by fork. One with no saved capabilities is the user's to edit,
+    and no dashboard writer edits a private copy's ``tools``, so the row says to
+    add the ref in its file. One that follows its parent through saved
+    capabilities changes ``tools`` only through the owner's review: an edit to its
+    file breaks the reviewed digest and the fork refresh then blocks its sessions,
+    so the row names the capability route's ``inherit`` operation instead. Reports
+    only, writes nothing and appends no issue, like the authored-agent rows. Silent
+    on the public build, whose edition supplies no server. Names come off
+    hand-editable files, so every one goes through ``_safe_display``.
+    """
+    from kiro_crew import agent as agent_mod
+    from kiro_crew import agent_state, user_json
+    from kiro_crew.mcp_utils import mcp_server_alias
+
+    def _spec(name: str) -> dict[str, Any] | None:
+        path = agent_mod.agent_spec_path(name)
+        if path is None or path.suffix != ".json":
+            return None
+        spec = user_json.loads_user_json(path.read_text(encoding="utf-8"))
+        return spec if isinstance(spec, dict) else None
+
+    def _reaches(spec: Mapping[str, Any], alias: str) -> bool:
+        # The grant's own test for a ref the user keeps, plus ``*``, which selects
+        # every declared server.
+        tools = spec.get("tools")
+        return isinstance(tools, list) and any(
+            isinstance(t, str) and (t in ("*", f"@{alias}") or t.startswith(f"@{alias}/"))
+            for t in tools
+        )
+
+    try:
+        # Each edition server under its slash-free alias.
+        aliases = [
+            mcp_server_alias(name)
+            for name, spec in agent_mod._extra_mcp_servers().items()
+            if name not in agent_mod._MANAGED_MCP_SERVERS
+            and agent_mod._mcp_server_emission_eligible(name, spec)
+        ]
+        default = _spec(_MAIN_AGENT_NAME) if aliases else None
+        aliases = [alias for alias in aliases if default and _reaches(default, alias)]
+        forks = agent_state.all_fork_info() if aliases else {}
+    except Exception:
+        # Triage must survive an unreadable spec or lineage record; the rows are advisory.
+        return
+
+    plain: list[str] = []
+    following: list[str] = []
+    for name in sorted(forks):
+        if forks[name]["forked_from"] != _MAIN_AGENT_NAME:
+            continue
+        crew = forks[name]["private_to"]
+        binding = cfg.agents.get(crew)
+        if binding is None or binding.kiro_agent != name:
+            continue
+        try:
+            spec = _spec(name)
+            follows = agent_state.get_capabilities(name) is not None
+        except Exception:
+            continue
+        if spec is None or not isinstance(spec.get("mcpServers"), dict):
+            continue
+        servers = spec["mcpServers"]
+        missing = [
+            f"@{alias}"
+            for alias in aliases
+            if isinstance(servers.get(alias), dict)
+            and servers[alias].get("disabled") is not True
+            and not _reaches(spec, alias)
+        ]
+        if not missing:
+            continue
+        kind = "follows the default agent" if follows else "a copy of the default agent"
+        (following if follows else plain).append(missing[0])
+        refs = ", ".join(render._safe_display(ref) for ref in missing)
+        print(
+            f"  mcp tool refs: \u26a0 agent {render._safe_display(name)} ({kind}, crew "
+            f"{render._safe_display(crew)}) cannot call {refs}"
+        )
+    if not (plain or following):
+        return
+    render._print_wrapped(
+        "Each of these crews' copies of the default agent lists these servers in its "
+        "mcpServers but holds no tool reference to them, so its sessions cannot call "
+        "them while the default agent can; Kiro Crew adds no tool reference to a copy. "
+        "If you removed a ref on purpose, nothing needs fixing."
+    )
+    if plain:
+        directory = render._safe_display(str(agent_mod.kiro_agents_dir_path()))
+        render._print_wrapped(
+            "For a copy of the default agent: add each listed ref (for example "
+            f"{json.dumps(plain[0])}) to the tools list in that agent's file in "
+            f"{directory}; later rebuilds keep it.",
+            keep=(directory,),
+        )
+    if following:
+        # Kept on one line: the body is pasted whole.
+        operation = json.dumps({"section": "tools", "id": following[0], "action": "inherit"})
+        body = f'{{"revision": <revision>, "operations": [{operation}]}}'
+        render._print_wrapped(
+            "For an agent that follows the default agent: do not edit its file, which "
+            "makes its sessions refuse to start; its tools change only through the "
+            "owner's review. As the owner, with the crew named in its row: GET "
+            "/api/agents/<crew>/capabilities for its revision, POST "
+            f"{body} to /api/agents/<crew>/capabilities/preview, then PUT the same body "
+            "with the returned preview_token to /api/agents/<crew>/capabilities.",
+            keep=(body,),
+        )
 
 
 def _doctor_selected_backend_projection(cfg: KiroCrewConfig) -> None:
@@ -467,6 +637,10 @@ def _doctor_mcp_gateway_daemon(issues: list[str]) -> None:
 _SHARE_REFUSAL_LABELS = {
     "added_outside_dashboard": "not approved yet",
     "changed_needs_reapproval": "command changed since it was approved",
+    "too_many_launches": (
+        "too many agents start it with different settings; take it out of some "
+        "agents, then see its row on MCP Servers"
+    ),
 }
 
 #: A ``changed_needs_reapproval`` refusal that only added a launch: every approved
@@ -577,11 +751,42 @@ def _doctor_mcp_share_refused(cfg: KiroCrewConfig, issues: list[str]) -> None:
     render._print_wrapped(
         "Config asks to share these servers, but the gateway refused their launch "
         "until it is approved on the dashboard. Open MCP Servers, the "
-        "Sharing view (/mcp?view=sharing), approve each one, then run "
-        "`kirocrew restart` so new chats use the shared copy.",
+        "Sharing view (/mcp?view=sharing), approve each one that offers "
+        "Approve, then run `kirocrew restart` so new chats use the shared copy.",
         keep=("`kirocrew restart`",),
     )
     issues.append(f"{len(hits)} MCP server(s) set to share are not shared: launch not approved")
+
+
+def _doctor_dropped_mcp_servers(issues: list[str]) -> None:
+    """Name every server the latest default-agent rebuild dropped for a command not found.
+
+    The spec writer leaves such a server out of the default agent's spec, so no
+    session ever starts it; the record it keeps (``mcp_dropped_servers``) is the
+    only place outside the log that says so. Each is an issue: config lists a
+    server the host cannot run.
+    """
+    from kiro_crew.mcp_dropped_servers import load_dropped
+
+    try:
+        dropped = load_dropped()
+    except Exception:
+        return
+    if not dropped:
+        print("  mcp servers: ✅ the latest default-agent rebuild dropped no server")
+        return
+    for name, rec in sorted(dropped.items()):
+        print(
+            f"  mcp servers: ⚠ {render._safe_display(name)} left out of the default agent: "
+            f"command not found: {render._safe_display(rec['command'])}"
+        )
+    render._print_wrapped(
+        "The default agent's spec leaves these servers out because their command "
+        "was not found on the MCP search path. Install the program or fix the "
+        "command on the MCP Servers page; the next spec rebuild picks it up, and a "
+        "new chat gets its tools."
+    )
+    issues.append(f"{len(dropped)} MCP server(s) left out: command not found")
 
 
 def _doctor_strict_identity(cfg: KiroCrewConfig) -> None:

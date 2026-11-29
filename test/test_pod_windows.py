@@ -9,6 +9,7 @@ this user can supervise a pod at all.
 from __future__ import annotations
 
 import html
+import logging
 import re
 import subprocess
 from pathlib import Path
@@ -794,6 +795,56 @@ def test_a_refused_task_create_means_the_pod_backend_is_absent(monkeypatch):
     assert not isinstance(exc.value, rt.PodBackendAbsent)
 
 
+def _arm_the_real_probe(monkeypatch, raw):
+    monkeypatch.setattr(rt, "IS_MACOS", False)
+    monkeypatch.setattr(rt, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "require_backend", _REAL_REQUIRE_BACKEND)
+    monkeypatch.setattr(win, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "_PROBE_OK", False)
+    monkeypatch.setattr(win, "schtasks_bin", lambda: r"C:\Windows\System32\schtasks.exe")
+    monkeypatch.setattr(win, "_schtasks_raw", raw)
+
+
+@pytest.mark.parametrize("silent_verb", ["/Create", "/Delete"])
+def test_a_probe_call_that_times_out_is_a_pod_error_not_absent(monkeypatch, silent_verb):
+    """A scheduler that did not answer is no proof of none, as with systemctl."""
+
+    def raw(exe, *args):
+        if args[0] == silent_verb:
+            raise subprocess.TimeoutExpired([exe, *args], 30)
+        return _cp()
+
+    _arm_the_real_probe(monkeypatch, raw)
+    with pytest.raises(rt.PodError, match="Task Scheduler did not answer within 30s") as exc:
+        rt.require_backend()
+    assert not isinstance(exc.value, rt.PodBackendAbsent)
+    assert win._PROBE_OK is False
+
+
+@pytest.mark.parametrize("delete_rc, warnings", [(1, 1), (0, 0)])
+def test_a_refused_probe_delete_passes_the_gate_and_names_the_task(
+    monkeypatch, caplog, delete_rc, warnings
+):
+    """The create proved the gate; a task left behind is logged, once."""
+
+    def raw(exe, *args):
+        if args[0] == "/Delete":
+            return _cp(returncode=delete_rc, stderr="Access is denied." if delete_rc else "")
+        return _cp()
+
+    _arm_the_real_probe(monkeypatch, raw)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.pod.windows"):
+        rt.require_backend()
+    assert win._PROBE_OK is True
+    logged = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.pod.windows" and r.levelno == logging.WARNING
+    ]
+    assert len(logged) == warnings
+    assert all(r"\KiroCrew\pods\_probe_" in m and "Access is denied." in m for m in logged)
+
+
 def test_install_backend_writes_nothing_on_windows(cfg, monkeypatch):
     """Task Scheduler has no template concept, so there is nothing to install."""
     monkeypatch.setattr(rt, "IS_MACOS", False)
@@ -981,3 +1032,45 @@ def test_the_wrapper_encoding_is_oem_on_windows_and_utf8_elsewhere(monkeypatch):
     assert win._script_encoding() == "oem"
     monkeypatch.setattr(win, "IS_WINDOWS", False)
     assert win._script_encoding() == "utf-8"
+
+
+def _child_writing(payload: bytes, monkeypatch) -> None:
+    """Make ``_schtasks_raw`` see a child that wrote *payload* to stderr and exited 1.
+
+    The stand-in decodes the bytes with the ``encoding`` / ``errors`` the call asked
+    for, as ``subprocess`` does, so no real child is started.
+    """
+
+    def run(argv, *, encoding, errors, **_kw):
+        return _cp(returncode=1, stderr=payload.decode(encoding, errors))
+
+    monkeypatch.setattr(win.subprocess, "run", run)
+
+
+def test_schtasks_output_is_decoded_in_the_oem_code_page(monkeypatch):
+    """the OEM bytes of ``/Z`` plus three accented letters survive."""
+    _child_writing("/Z \u00e9\u00fc\u00e8".encode("cp437"), monkeypatch)
+    monkeypatch.setattr(win, "_script_encoding", lambda: "cp437")
+    done = win._schtasks_raw("schtasks.exe", "/Query")
+    assert done.stderr == "/Z \u00e9\u00fc\u00e8"
+
+
+def test_a_localized_refusal_reaches_the_operator_unchanged(monkeypatch):
+    """a French cp850 ``/Create`` refusal keeps its accents in the error."""
+    french = "ERREUR\u00a0: Acc\u00e8s refus\u00e9."
+    _child_writing(french.encode("cp850"), monkeypatch)
+    monkeypatch.setattr(win, "_script_encoding", lambda: "cp850")
+    monkeypatch.setattr(win, "require_backend", _REAL_REQUIRE_BACKEND)
+    monkeypatch.setattr(win, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "_PROBE_OK", False)
+    monkeypatch.setattr(win, "schtasks_bin", lambda: r"C:\Windows\System32\schtasks.exe")
+    with pytest.raises(win.WindowsTaskCreateRefused) as exc:
+        win.require_backend()
+    assert french in str(exc.value)
+    assert "\ufffd" not in str(exc.value)
+
+
+def test_an_ascii_refusal_reads_the_same_in_the_oem_page(monkeypatch):
+    _child_writing(b"Access is denied.", monkeypatch)
+    monkeypatch.setattr(win, "_script_encoding", lambda: "cp437")
+    assert win._schtasks_raw("schtasks.exe", "/Query").stderr == "Access is denied."

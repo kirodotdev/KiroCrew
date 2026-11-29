@@ -35,24 +35,30 @@ import fnmatch
 import importlib.util
 import os
 import shlex
-import shutil
 import subprocess
 import sys
 
-# argv[0] resolution and the batch-launcher guard ``run`` applies, from
-# _tool_argv.py beside this script, by path and without writing bytecode.
-_SPEC = importlib.util.spec_from_file_location(
-    "_prepare_pr_regen_tool_argv",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tool_argv.py"),
-)
-if _SPEC is None or _SPEC.loader is None:  # pragma: no cover - defensive
-    raise ImportError("cannot import kirocrew-prepare-pr sibling _tool_argv.py")
-_tool_argv = importlib.util.module_from_spec(_SPEC)
-_WRITES_BYTECODE, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-try:
-    _SPEC.loader.exec_module(_tool_argv)
-finally:
-    sys.dont_write_bytecode = _WRITES_BYTECODE
+
+def _sibling(filename, name):
+    """``filename`` beside this script, loaded by path and without writing bytecode."""
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    )
+    if spec is None or spec.loader is None:  # pragma: no cover - defensive
+        raise ImportError("cannot import kirocrew-prepare-pr sibling " + filename)
+    module = importlib.util.module_from_spec(spec)
+    writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = writes_bytecode
+    return module
+
+
+# argv[0] resolution and the batch-launcher guard ``run`` applies.
+_tool_argv = _sibling("_tool_argv.py", "_prepare_pr_regen_tool_argv")
+# How the base argument is read, the same in every prepare-pr script.
+_base_ref = _sibling("_base_ref.py", "_prepare_pr_regen_base_ref")
 
 # One entry per generator that exists today. ``files`` are the repo-relative paths it
 # writes (and the only ones it may write); ``requires`` are paths that must exist for
@@ -135,6 +141,13 @@ def _git_lines(root, *args):
     return None if rc != 0 else [line for line in out.splitlines() if line.strip()]
 
 
+def _git_paths(root, *args):
+    """Paths from a ``git diff --name-only`` run with ``-z``. Line output C-quotes a
+    non-ASCII name, and the quoted spelling matches no input pattern."""
+    rc, out, _ = run(["git", "-C", root, *args, "-z"])
+    return None if rc != 0 else [path for path in out.split("\0") if path.strip()]
+
+
 def baseline_paths(root, relpath):
     """Paths named by a baseline file: the last token of each non-comment line."""
     try:
@@ -197,15 +210,14 @@ def _argv(entry):
 
 def run_entry(root, entry):
     """Run one generator. Returns (error message or None, files it rewrote)."""
-    argv = _argv(entry)
-    # Launch the path `which` found, not the bare name: with no shell, Windows only
-    # finds `npm.cmd` through the full path (`npm` alone is WinError 2).
-    tool = shutil.which(argv[0])
-    if tool is None and os.path.isfile(argv[0]):
-        tool = argv[0]
-    if tool is None:
+    # Launch the full path PATH's absolute entries give, not the bare name: with no
+    # shell, Windows only finds `npm.cmd` through the full path (`npm` alone is
+    # WinError 2), and a bare `shutil.which` would also search the current directory.
+    argv, refused = _tool_argv.resolve(_argv(entry))
+    if refused and refused[0] == _tool_argv.RC_NOT_FOUND:
         return "{}: tool `{}` not found on PATH".format(entry["name"], entry["argv"][0]), []
-    argv[0] = tool
+    if refused:
+        return "{}: {}".format(entry["name"], refused[2]), []
     before = untracked_or_modified(root)
     if before is None:
         return "git status failed in {}".format(root), []
@@ -254,7 +266,8 @@ def regen(root, base, entries):
     lines = []
     if _git_lines(root, "rev-parse", "--is-inside-work-tree") is None:
         return 2, ["ERROR: not inside a git repository (or git not found)."]
-    if _git_lines(root, "rev-parse", "--verify", "--quiet", "origin/" + base) is None:
+    base_ref = _base_ref.ORIGIN_REFS + base
+    if _git_lines(root, "rev-parse", "--verify", "--quiet", base_ref) is None:
         remote, _, branch = base.partition("/")
         if branch and _git_lines(root, "rev-parse", "--verify", "--quiet", "refs/remotes/" + base):
             # A remote ref (upstream/main from a fork clone): no fetch from origin brings it.
@@ -264,17 +277,17 @@ def regen(root, base, entries):
                 "fork's {2} with upstream first (CONTRIBUTING.md).".format(base, remote, branch)
             ]
         return 2, ["ERROR: origin/{0} not found - run: git fetch origin {0}".format(base)]
-    merge_base = _git_lines(root, "merge-base", "origin/" + base, "HEAD")
+    merge_base = _git_lines(root, "merge-base", base_ref, "HEAD")
     if not merge_base:
         return 2, ["ERROR: no merge base between origin/{} and HEAD".format(base)]
     mb = merge_base[0]
     # --no-renames lists both sides of a rename, so a baseline row for the old path is found.
-    mine = _git_lines(root, "diff", "--name-only", "--no-renames", mb + "..HEAD")
-    theirs = _git_lines(root, "diff", "--name-only", "--no-renames", mb + "..origin/" + base)
+    mine = _git_paths(root, "diff", "--name-only", "--no-renames", mb + "..HEAD")
+    theirs = _git_paths(root, "diff", "--name-only", "--no-renames", mb + ".." + base_ref)
     if mine is None or theirs is None:
         return 2, ["ERROR: git diff failed"]
     # A worktree edit counts as this branch's: the author may regenerate before committing.
-    dirty = _git_lines(root, "diff", "--name-only", "--no-renames", "HEAD") or []
+    dirty = _git_paths(root, "diff", "--name-only", "--no-renames", "HEAD") or []
     mine = sorted(set(mine) | set(dirty))
 
     applicable = []
@@ -350,12 +363,14 @@ def main(argv):
         err("ERROR: not inside a git repository (or git not found).")
         return 2
     root = root_out.strip()
-    base = args[0] if args else ""
+    base = _base_ref.base_branch(args[0]) if args else ""
     if not base:
-        sym = run(
-            ["git", "-C", root, "symbolic-ref", "--quiet", "--short", "refs/remotes/origin/HEAD"]
-        )[1].strip()
-        base = sym[len("origin/") :] if sym.startswith("origin/") else "main"
+        # The full target: ``--short`` prints ``remotes/origin/<base>`` once
+        # another ref named ``origin/<base>`` makes the short name ambiguous.
+        sym = run(["git", "-C", root, "symbolic-ref", "--quiet", "refs/remotes/origin/HEAD"])[
+            1
+        ].strip()
+        base = _base_ref.base_branch(sym) if sym.startswith(_base_ref.ORIGIN_REFS) else "main"
     code, lines = regen(root, base, REGEN)
     print("\n".join(lines))
     return code

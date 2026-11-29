@@ -23,11 +23,11 @@ outside the pooling budget.
   question forever.
 - **Managed followers.** When `kirocrew-core` is stubbed (by the roster or an
   override), Kiro Crew's other caller-aware managed servers are stubbed with it:
-  `MANAGED_STUB_FOLLOWERS` in `config/integration_sections.py` (guide, mate, panel,
-  dashboard, work, crew-log, debug). `_resolve_stub_base` is the roster plus those
-  followers, and it is the layer overrides apply to. `kirocrew-computer` does not
-  follow (tenant-nonce gated), and neither does `kirocrew-cron` (outside what this
-  layer was measured on). The roster on disk never gains the followers. Because
+  `MANAGED_STUB_FOLLOWERS` in `config/integration_sections.py` (cron, guide, mate,
+  panel, dashboard, work, crew-log, debug). `_resolve_stub_base` is the roster plus
+  those followers, and it is the layer overrides apply to. `kirocrew-computer` does
+  not follow (tenant-nonce gated), and neither does `kirocrew-secrets` (opt-in,
+  credential-bearing, outside what this layer was measured on). The roster on disk never gains the followers. Because
   a follower's default moves with the leader, MCP Management always stores a
   follower toggle as an override instead of pruning it, so a later toggle of
   `kirocrew-core` cannot undo it.
@@ -125,7 +125,7 @@ Two paths can emit stubs, and both apply the same explicit
   over the raw same-named global entry at ACP `session/new`
   (`session_servers.py`), which is what keeps a server from being wrapped twice
   under two identities; no settings overlay is written and the real settings
-  file is never modified (#8111). The roster, not poolability, decides the
+  file is never modified. The roster, not poolability, decides the
   injection: a rostered server that is not shared still gets a stub and a
   callback address, and a server off the roster merges raw with no stub. An
   agent whose spec sets `includeMcpJson: false` (or its deprecated alias

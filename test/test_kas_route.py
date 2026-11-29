@@ -363,6 +363,54 @@ class TestCrewEntrySkipsLauncher:
         assert kas_route.crew_entry_skips_launcher("/opt/kiro/my-kiro", {}) is False
 
 
+class TestResolveCrewAuth:
+    """``resolve_kas_route`` marks the relay ``crew_auth`` only where Crew's sign-in alone starts it."""
+
+    @pytest.fixture
+    def host(self, monkeypatch):
+        """A kiro-cli at /opt/kiro, the vault and its chat sibling set per test."""
+        state = {"bin": "/opt/kiro/kiro-cli", "vault": True, "sibling": True, "signed_out": False}
+        monkeypatch.setattr(kas_route.sys, "platform", "linux")
+        monkeypatch.setattr("kiro_crew.acp.client._resolve_kiro_bin", lambda **k: state["bin"])
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.vault_holds_identity", lambda *a, **k: state["vault"]
+        )
+        monkeypatch.setattr(
+            "kiro_crew.kiro_cli.chat_sibling",
+            lambda *a, **k: "/opt/kiro/kiro-cli-chat" if state["sibling"] else None,
+        )
+        monkeypatch.setattr("kiro_crew.kiro_cli.resolved_kiro_cli_version", lambda b: (2, 35, 2))
+        monkeypatch.setattr(kas_route, "kiro_cli_signed_out", lambda **k: state["signed_out"])
+        monkeypatch.setattr(kas_route, "sharing_preview_selects_bundle", lambda **k: False)
+        monkeypatch.setattr(
+            kas_route,
+            "automatic_switch_allowed",
+            lambda pin="": pin != kas_route.STORED_BACKEND_KIRO,
+        )
+        return state
+
+    def test_a_vault_spawn_through_kiro_cli_chat_is_crew_auth(self, tmp_path, host):
+        route = kas_route.resolve_kas_route(environ={}, home=tmp_path)
+        assert route == kas_route.KasRoute(bundle=False, crew_auth=True)
+        assert route.name == "relay" and route.as_dict()["reason"] == ""
+
+    @pytest.mark.parametrize(
+        ("change", "environ", "pin"),
+        [
+            ({"sibling": False}, {}, ""),
+            ({"vault": False}, {}, ""),
+            ({}, {"KIROCREW_KIRO_BIN": "/opt/kiro/kiro-cli"}, ""),
+            ({}, {}, "kiro"),
+        ],
+        ids=["launcher", "no-vault", "operator-override", "kiro-cli-pin"],
+    )
+    def test_every_other_relay_is_not(self, tmp_path, host, change, environ, pin):
+        host.update(change)
+        assert kas_route.resolve_kas_route(environ=environ, home=tmp_path, pin=pin) == (
+            kas_route.RELAY
+        )
+
+
 class TestCrewSignInStartsSpawn:
     @pytest.fixture
     def vault(self, monkeypatch):
@@ -404,6 +452,111 @@ class TestCrewSignInStartsSpawn:
             kas_route, "resolve_kas_route", lambda **k: pytest.fail("route read without a sign-in")
         )
         assert kas_route.crew_sign_in_starts_spawn(environ={}, home=tmp_path) is False
+
+
+class TestBundleRouteLacksSignIn:
+    """The gateway's answer to "would a new chat fail for lack of Crew's sign-in"."""
+
+    @staticmethod
+    def _signed_out(**kwargs):
+        raise lts_sign_in.SignInError(
+            "signed out", lts_sign_in.CAUSE_SIGN_IN_UNUSABLE, lts_sign_in.Source.VAULT
+        )
+
+    def test_a_usable_crew_sign_in_never_asks(self, tmp_path, monkeypatch):
+        selection = lts_sign_in.Selection(lts_sign_in.Source.VAULT, "arn")
+        monkeypatch.setattr(lts_sign_in, "resolve", lambda **k: selection)
+        monkeypatch.setattr(
+            kas_route, "resolve_kas_route", lambda **k: pytest.fail("route read while signed in")
+        )
+        assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is False
+
+    @pytest.mark.parametrize(
+        ("route", "expected"),
+        [
+            (kas_route.KasRoute(bundle=True, reason=kas_route.REASON_NO_KIRO_CLI), True),
+            (kas_route.RELAY, False),
+        ],
+        ids=["bundle", "relay"],
+    )
+    def test_signed_out_it_follows_the_route(self, tmp_path, monkeypatch, route, expected):
+        """On the relay kiro-cli's own sign-in can still start the chat."""
+        monkeypatch.setattr(lts_sign_in, "resolve", self._signed_out)
+        monkeypatch.setattr(kas_route, "resolve_kas_route", lambda **k: route)
+        assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is expected
+
+    @pytest.mark.parametrize("pin", ["", "kas"])
+    def test_a_bot_pin_is_judged_as_its_start_judges_it(self, tmp_path, monkeypatch, pin):
+        """Rule 2 routes a Bot's start by its own pin, so the same pin is asked."""
+        asked: list[str] = []
+        monkeypatch.setattr(lts_sign_in, "resolve", self._signed_out)
+        monkeypatch.setattr(
+            kas_route, "resolve_kas_route", lambda **k: asked.append(k["pin"]) or kas_route.RELAY
+        )
+        assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path, pin=pin) is False
+        assert asked == [pin]
+
+    def test_an_unreadable_store_answers_false(self, tmp_path, monkeypatch):
+        def _broken(**kwargs):
+            raise OSError("store unreadable")
+
+        monkeypatch.setattr(lts_sign_in, "resolve", _broken)
+        assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is False
+
+    def test_machine_mode_never_asks(self, tmp_path, monkeypatch):
+        """In KAS machine mode the host's token file is the engine's sign-in."""
+        monkeypatch.setattr(
+            "kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: object()
+        )
+        monkeypatch.setattr(lts_sign_in, "resolve", lambda **k: pytest.fail("vault read"))
+        monkeypatch.setattr(
+            kas_route, "resolve_kas_route", lambda **k: pytest.fail("route read in machine mode")
+        )
+        assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is False
+
+
+class TestCrewSignInLapsed:
+    """Whether the stored Kiro Crew sign-in a KAS spawn takes has lapsed."""
+
+    @pytest.mark.parametrize(
+        ("machine", "stored", "workload", "vault", "expected"),
+        [
+            (False, True, False, "lapsed", True),
+            (False, False, False, "lapsed", False),
+            (False, True, False, "usable", False),
+            (True, True, False, "lapsed", False),
+            (False, True, True, "lapsed", False),
+            (False, True, False, "unreadable", True),
+        ],
+        ids=[
+            "lapsed",
+            "nothing-stored",
+            "usable",
+            "machine-mode",
+            "workload-identity",
+            "unreadable",
+        ],
+    )
+    def test_only_a_stored_sign_in_the_spawn_takes_can_lapse(
+        self, monkeypatch, machine, stored, workload, vault, expected
+    ):
+        def _resolve(**kwargs):
+            if vault == "usable":
+                return lts_sign_in.Selection(lts_sign_in.Source.VAULT, "arn")
+            raise lts_sign_in.SignInError(
+                "could not be read" if vault == "unreadable" else "expired",
+                lts_sign_in.CAUSE_SIGN_IN_UNUSABLE,
+                lts_sign_in.Source.VAULT,
+            )
+
+        monkeypatch.setattr(
+            "kiro_crew.agent_sdk.kas_machine.configured_machine_auth",
+            lambda: object() if machine else None,
+        )
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda **k: stored)
+        monkeypatch.setattr("kiro_crew.workload_identity.active", lambda env=None: workload)
+        monkeypatch.setattr(lts_sign_in, "resolve", _resolve)
+        assert kas_route.crew_sign_in_lapsed() is expected
 
 
 class TestRouteText:
@@ -468,13 +621,42 @@ class TestHarnessRoute:
         ):
             plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
         assert plan.argv == build_kas_bundle_argv(
-            str(installed.node_bin), str(installed.acp_server)
+            str(installed.node_bin), str(installed.acp_server), environ={}
         )
         assert plan.host_auth is True
+        assert plan.engine_is_child is False
         assert plan.spawn_label == KAS_BUNDLE_SPAWN_LABEL
         assert kas_route.last_spawn_route() == kas_route.KasRoute(
             bundle=True, reason=kas_route.REASON_NO_KIRO_CLI
         )
+
+    @pytest.mark.asyncio
+    async def test_a_runtime_keeps_its_own_route_after_another_chat_spawns(
+        self, tmp_path, switch_open
+    ):
+        """The route a runtime's sign-in message names is the one ITS spawn
+        took, not the process-wide last spawn, which a second chat moves."""
+        from kiro_crew.acp.runtime_class import AcpRuntime
+
+        installed = _installed(tmp_path)
+        harness = KasHarness()
+        runtime = object.__new__(AcpRuntime)
+        # Before any spawn, and before the runtime resolved a harness: no route.
+        assert runtime.kas_spawn_route is None
+        runtime._harness_resolved = harness
+        assert runtime.kas_spawn_route is None
+        with (
+            patch("kiro_crew.acp.harness.kas._bundle_route_selected", return_value=False),
+            patch("kiro_crew.acp.client._resolve_kiro_bin_for_spawn", _no_bin),
+            patch.object(kas_bundle, "installed_bundle", return_value=installed),
+        ):
+            await harness.resolve_spawn(_ctx(tmp_path))
+        own = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_NO_KIRO_CLI)
+        # Another chat's engine spawns on the relay after this one.
+        kas_route.note_spawn_route(kas_route.RELAY)
+        assert kas_route.last_spawn_route() == kas_route.RELAY
+        assert harness.spawn_route == own
+        assert runtime.kas_spawn_route == own
 
     @pytest.mark.asyncio
     async def test_a_signed_out_launcher_with_a_vault_sign_in_spawns_crews_own_engine(
@@ -536,6 +718,14 @@ class TestHarnessRoute:
         else:
             assert plan.argv == build_kas_argv(relay_entry, host_auth=True, client_flag=True)
             assert kas_route.last_spawn_route() == kas_route.RELAY
+        # The predictor agrees: a Crew-owned relay is ``crew_auth``, the launcher is the bundle.
+        monkeypatch.setattr(
+            "kiro_crew.acp.client._resolve_kiro_bin", lambda **k: "/opt/kiro/kiro-cli"
+        )
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda *a, **k: True)
+        predicted = kas_route.resolve_kas_route(environ={}, home=tmp_path)
+        assert predicted.bundle is (relay_entry is None)
+        assert predicted.crew_auth is (relay_entry is not None)
 
     @pytest.mark.asyncio
     async def test_a_working_kiro_cli_keeps_the_relay(self, tmp_path, switch_open, monkeypatch):
@@ -554,6 +744,7 @@ class TestHarnessRoute:
         ):
             plan = await KasHarness().resolve_spawn(_ctx(tmp_path))
         assert plan.argv == build_kas_argv("/opt/kiro/kiro-cli")
+        assert plan.engine_is_child is True
         assert kas_route.last_spawn_route() == kas_route.RELAY
 
     @pytest.mark.asyncio
@@ -589,9 +780,12 @@ class TestHarnessRoute:
             patch("kiro_crew.acp.harness.kas.vault_holds_identity_off_loop", return_value=False),
             patch("kiro_crew.acp.harness.kas.installed_kiro_cli_version", return_value=None),
         ):
-            plan = await KasHarness().resolve_spawn(_ctx(tmp_path, environ))
+            harness = KasHarness()
+            plan = await harness.resolve_spawn(_ctx(tmp_path, environ))
         assert plan.argv[0] == "/opt/kiro/kiro-cli"
         assert kas_route.last_spawn_route().reason == kas_route.REASON_KIRO_CLI_LAUNCHER
+        # The relay arm records the same route on the harness that spawned it.
+        assert harness.spawn_route == kas_route.last_spawn_route()
         text = host_auth.signed_out_message("kas", {"PATH": "/usr/bin"}, "linux")
         assert "`kiro-cli login`" in text
         assert "Kiro sign-in" not in text

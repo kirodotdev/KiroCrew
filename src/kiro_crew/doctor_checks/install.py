@@ -35,18 +35,57 @@ def _legacy_venv_entries(home: Path) -> list[str]:
         return []
 
 
+def _all_owned_by_this_account(paths: tuple[str, ...]) -> bool:
+    """Whether every path in *paths* lstats and belongs to this process's effective uid.
+
+    The same ``lstat().st_uid`` lookup ``data_home_owner`` uses. An owner that
+    cannot be read, or a platform without uids, answers False.
+    """
+    from kiro_crew.platform_compat import effective_uid
+
+    uid = effective_uid()
+    if uid is None or not paths:
+        return False
+    for path in paths:
+        try:
+            if Path(path).lstat().st_uid != uid:
+                return False
+        except OSError:
+            return False
+    return True
+
+
 def _doctor_data_home_owner(issues: list[str]) -> None:
     """Report data-home entries another account owns, and where the docs explain them.
 
     Joins ``issues``: a home this account cannot read fails every config read and
-    every Bot create, which is exactly what the doctor exists to catch.
+    every Bot create, which is exactly what the doctor exists to catch. Entries
+    this account owns but cannot use, seen from a confined shell (an agent's
+    shell is one), are the sandbox's read-only or hidden mounts, so that row is a
+    skip and not an issue; files another account owns, or whose owner cannot be
+    read, still fail there.
     """
     from kiro_crew.data_home_owner import HELP_URL, check_data_home
+    from kiro_crew.doctor_checks import confinement
 
     access = check_data_home(Path(cli_doctor.config_dir()))
     if access.ok:
         print("  owner:       ✅ this account owns its files")
         return
+    if _all_owned_by_this_account(access.foreign):
+        try:
+            confined = confinement._doctor_vantage_confined()
+        except Exception:  # noqa: BLE001 — a broken probe keeps the stricter verdict
+            confined = False
+        if confined:
+            shown = ", ".join(render._safe_display(p) for p in access.foreign)
+            print(f"  owner:       ⏭  skipped — {shown} is not readable from this shell")
+            render._print_wrapped(
+                "This shell runs inside a sandbox (an agent's shell is one), which "
+                "limits part of the Kiro Crew data home. Run `kirocrew doctor` from "
+                "your own terminal to check this row."
+            )
+            return
     whose = f"belong to {access.owner}" if access.owner else "can't be used by this account"
     print(f"  owner:       ❌ some files {whose}, so Kiro Crew can't read them:")
     for path in access.foreign:
@@ -263,14 +302,38 @@ def _doctor_skill_currency(issues: list[str]) -> None:
 _TOOLBOX_DISPATCHER = "toolbox-exec"
 
 
-def _toolbox_launcher_runs_this_version(on_path: str) -> bool:
-    """Whether *on_path* is the Toolbox dispatcher and runs this install's version.
+def _is_toolbox_launcher(on_path: str) -> bool:
+    """Whether *on_path* is a Toolbox launcher rather than an install's own binary.
 
-    A path comparison cannot answer this for Toolbox: ``on_path`` resolves to the
-    one dispatcher every tool shares, never to this install's own binary. So when
-    THIS install is Toolbox-managed and ``on_path`` resolves to that dispatcher,
-    ask it: ``--version`` run through the PATH spelling (the dispatcher reads its
-    argv[0]) must print exactly this install's version line. Any other answer --
+    On POSIX every Toolbox tool name links to the shared ``toolbox-exec``
+    dispatcher. On Windows Toolbox puts a ``<tool>.exe`` launcher per tool in its
+    bin directory (``env._windows_toolbox_bin_dir``), so there it is the directory
+    the PATH entry sits in that identifies it.
+    """
+    from kiro_crew import env, platform_compat
+
+    if os.path.basename(os.path.realpath(on_path)) == _TOOLBOX_DISPATCHER:
+        return True
+    if not platform_compat.IS_WINDOWS:
+        return False
+    bin_dir = env._windows_toolbox_bin_dir(os.path.expanduser("~"), None)
+    if bin_dir is None:
+        return False
+
+    def canonical(path: str) -> str:
+        return os.path.normcase(os.path.realpath(path))
+
+    return canonical(os.path.dirname(os.path.abspath(on_path))) == canonical(bin_dir)
+
+
+def _toolbox_launcher_runs_this_version(on_path: str) -> bool:
+    """Whether *on_path* is a Toolbox launcher and runs this install's version.
+
+    A path comparison cannot answer this for Toolbox: ``on_path`` resolves to a
+    launcher Toolbox owns (:func:`_is_toolbox_launcher`), never to this install's
+    own binary. So when THIS install is Toolbox-managed and ``on_path`` is such a
+    launcher, ask it: ``--version`` run through the PATH spelling (the POSIX
+    dispatcher reads its argv[0]) must print exactly this install's version line. Any other answer --
     another version, a failed or timed-out run, unreadable output, a host that
     cannot build the sandbox -- is False, so the caller keeps its warning.
 
@@ -284,7 +347,7 @@ def _toolbox_launcher_runs_this_version(on_path: str) -> bool:
 
     from kiro_crew import env, version_line
 
-    if os.path.basename(os.path.realpath(on_path)) != _TOOLBOX_DISPATCHER:
+    if not _is_toolbox_launcher(on_path):
         return False
     if not env.is_toolbox_install():
         return False
@@ -326,7 +389,8 @@ def _doctor_path_launcher() -> None:
     from kiro_crew.agent import _resolve_kirocrew_bin
     from kiro_crew.env_own_kirocrew import forwarder_target
 
-    on_path = shutil.which("kirocrew")
+    found = shutil.which("kirocrew")
+    on_path = found
     if on_path:
         # An agent shell on Windows finds the crew home's forwarder first.
         on_path = forwarder_target(on_path) or on_path
@@ -339,22 +403,30 @@ def _doctor_path_launcher() -> None:
     if not os.path.isabs(running) or os.path.realpath(on_path) == os.path.realpath(running):
         # Canonical spelling, matching the Data Home row and the comparison above.
         print(f"  kirocrew CLI: ✅ {os.path.realpath(on_path)}")
-        return
-    if _toolbox_launcher_runs_this_version(on_path):
-        # The realpath is Toolbox's shared dispatcher, so the PATH spelling is the
-        # one that names the tool.
+    elif _toolbox_launcher_runs_this_version(on_path):
+        # The realpath can be Toolbox's shared dispatcher, so the PATH spelling is
+        # the one that names the tool.
         print(f"  kirocrew CLI: ✅ {on_path} (Toolbox launcher, same version)")
-        return
-    print("  ⚠ kirocrew CLI on PATH belongs to a different install than this one.")
-    # Paths are printed UNWRAPPED, one per line: a wrapped path cannot be copied
-    # or pasted into a command, which is the first thing someone does with it.
-    print(f"{render._INDENT}on PATH:      {os.path.realpath(on_path)}")
-    print(f"{render._INDENT}this install: {os.path.realpath(running)}")
-    render._print_wrapped(
-        "Both can coexist — the wheel keeps its own updates — but `kirocrew` in a "
-        "terminal runs the one on PATH, which may be a different version or "
-        "channel. Run `kirocrew setup` from the install you want to own the name."
-    )
+    else:
+        print("  ⚠ kirocrew CLI on PATH belongs to a different install than this one.")
+        # Paths are printed UNWRAPPED, one per line: a wrapped path cannot be copied
+        # or pasted into a command, which is the first thing someone does with it.
+        print(f"{render._INDENT}on PATH:      {os.path.realpath(on_path)}")
+        print(f"{render._INDENT}this install: {os.path.realpath(running)}")
+        render._print_wrapped(
+            "Both can coexist — the wheel keeps its own updates — but `kirocrew` in a "
+            "terminal runs the one on PATH, which may be a different version or "
+            "channel. Run `kirocrew setup` from the install you want to own the name."
+        )
+    if found and found.lower().endswith((".cmd", ".bat")):
+        # cmd.exe parses a batch launcher's arguments before Python sees them, so
+        # a value is cut or rewritten with exit code 0 and nothing else says so.
+        print(f"{render._INDENT}launcher kind: batch file ({os.path.basename(found)})")
+        render._print_wrapped(
+            "cmd.exe reads its arguments first: an unquoted &, | or ^ splits or "
+            "drops one, and %NAME% expands even inside quotes. Pass such a value "
+            "in a file or on standard input."
+        )
 
 
 #: The prefix an earlier version's browser CLI installer wrote under the data
@@ -390,6 +462,10 @@ def _doctor_service_launch() -> None:
         print(f"  service runs: ⚠️  could not read the program the service starts ({unit})")
         return
     real = os.path.realpath(program)
+    # A managed-update launcher resolves to one dispatcher every tool shares, so
+    # its realpath names no install: show the launcher as the definition spells it.
+    if os.path.basename(real) == _TOOLBOX_DISPATCHER:
+        real = program
     checkout = _kirocrew_checkout_of(Path(real))
     # A link target is whatever its writer chose, so a path that carries a
     # control character is shown escaped; an ordinary one stays copyable.

@@ -28,6 +28,8 @@ import { UIModeProvider } from './hooks/useUIMode'
 import ThemeExperienceLayer from './components/ThemeExperienceLayer'
 import { NavigationLeaveGuardProvider, NavigationBackGuard } from './components/NavigationLeaveGuard'
 import { RouteHistoryTracker } from './components/NavHistoryArrows'
+import { StandaloneRouteRecorder } from './components/StandaloneRouteRecorder'
+import { restoreStandaloneLastRoute } from './lib/standaloneLastRoute'
 import { initRum } from './rum'
 import { isEmbeddedPane } from './lib/embedded'
 import { BASE_PATH, appPathname } from './lib/basePath'
@@ -38,6 +40,9 @@ import { desktopWindowBridge, desktopWindowTarget } from './desktopWindow/deskto
 // fetches a non-English catalog on demand; plain `./i18n` has no loader, so
 // importing it here would render English for every user whatever they picked.
 import { ensureCatalog, i18next, initI18n, isCatalogChunkError } from './i18n/lazy'
+import { isSpeculativeTerminalChunkError } from './components/terminalSessions'
+import { isSpeculativeAppRegistryChunkError } from './components/appRegistryPrefetch'
+import { isKatexChunkError } from './components/markdown/lazyKatex'
 import { DEFAULT_LANGUAGE } from './i18n/languages'
 import { LanguageProvider } from './i18n/LanguageProvider'
 import { AppMotionConfig } from './AppMotionConfig'
@@ -58,13 +63,12 @@ import {
   reconcileNewDurableKeys,
   startUiPrefsSync,
 } from './lib/uiPrefs'
-import 'katex/dist/katex.min.css'
 import './index.css'
 import './styles/cli-mode.css'
 import './styles/message-font-size.css'
 import './styles/crew-notes.css'
-// Register shared modules for federated app bundles (must be before any app loads)
-import './app-sdk/shared-modules'
+// The shared-modules registry for app bundles loads with the first app bundle
+// (components/appBundleImport.ts), not here: it holds every lucide icon.
 
 // Initialize RUM as early as possible
 initRum(__APP_VERSION__)
@@ -121,6 +125,13 @@ window.addEventListener('vite:preloadError', (event) => {
   // Suppress only known catalog chunks; URL-less errors keep the normal reload path.
   const preloadError = (event as Event & { payload?: unknown }).payload
   if (isCatalogChunkError(preloadError)) return
+  // A hover or idle preload of the terminal is not worth a reload over unsaved work.
+  if (isSpeculativeTerminalChunkError(preloadError)) return
+  // Nor is a hover or startup-mount load of the app registry (appRegistryPrefetch.ts).
+  // Cancelled so Vite does not rethrow it; the load sees the failure itself.
+  if (isSpeculativeAppRegistryChunkError(preloadError)) { event.preventDefault(); return }
+  // Nor is KaTeX: math stays TeX source and the next math block retries (lazyKatex.ts).
+  if (isKatexChunkError(preloadError)) { event.preventDefault(); return }
   const AT_KEY = 'vite-preload-reloaded-at'
   const N_KEY = 'vite-preload-reload-count'
   const COOLDOWN_MS = 10_000
@@ -204,6 +215,11 @@ startMemoryWatch('main')
 // element enters the tree on a normal load.
 installCommitProfilerConsoleApi()
 
+// The installed web app opens at the manifest's `/`; reopen the page it last
+// showed instead (#29497). Before the router mounts, so it reads the new URL.
+// A browser tab is left alone. See lib/standaloneLastRoute.ts.
+restoreStandaloneLastRoute()
+
 const appTree = (
   <StrictMode>
     <ErrorBoundary root scope="app-shell">
@@ -229,6 +245,7 @@ const appTree = (
                         no route change unmounts it. Feeds the position store the
                         top-bar arrows and the ⌘/Ctrl+←/→ chords read. */}
                     <RouteHistoryTracker />
+                    <StandaloneRouteRecorder />
                     <Routes>
                       <Route path="/worlds-popout" element={<BrandingProvider><ProviderProvider><Suspense fallback={null}><WorldsPopout /></Suspense></ProviderProvider></BrandingProvider>} />
                       <Route
@@ -335,7 +352,8 @@ function boot(startSync: boolean): void {
   // definition for how the language is reconciled first).
   void catalogReady.then(() => {
     announceBoot('render')
-    const root = createRoot(document.getElementById('root')!)
+    const rootEl = document.getElementById('root')!
+    const root = createRoot(rootEl)
     // The first render of the whole app is one long task when it runs
     // synchronously. As a transition React renders it in slices and yields
     // to the browser between them. Nothing is on screen to keep responsive yet,

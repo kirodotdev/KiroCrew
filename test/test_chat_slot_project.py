@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -11,6 +12,7 @@ from aiohttp.test_utils import TestClient, TestServer
 
 from kiro_crew.dashboard.chat import api_chat_slot_project
 from kiro_crew.dashboard.state import DashboardState, _ChatSlot
+from kiro_crew.security import paths
 
 
 def _make_app(state: DashboardState) -> web.Application:
@@ -57,11 +59,76 @@ class TestChatSlotProject:
                 assert data["ok"] is True
                 assert data["project"] == str(tmp_path)
                 assert slot.project == str(tmp_path)
+                # A person's pick, which a Bot worker then keeps.
+                assert slot._project_picked is True
+
+    @pytest.mark.asyncio
+    async def test_picking_the_folder_the_slot_already_has_is_a_pick(self, tmp_path):
+        slot = _ChatSlot("test")
+        slot.project = str(tmp_path)
+        slot._dirty = False
+        state = _mock_state(slot)
+        with patch("kiro_crew.dashboard.chat_handlers._save_recent_project"):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post(
+                    "/api/chat/slots/test/project",
+                    json={"project": str(tmp_path)},
+                )
+                assert resp.status == 200
+                assert (slot.project, slot._project_picked) == (str(tmp_path), True)
+                assert slot._dirty is True
+
+    @pytest.mark.asyncio
+    async def test_a_folder_moved_during_the_save_is_not_marked_picked(self, tmp_path):
+        """An unlocked write (the set_project tool) during the await is not a pick."""
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        other = str(tmp_path / "other")
+
+        def moved(_project):
+            slot.project = other
+
+        with patch("kiro_crew.dashboard.chat_handlers._save_recent_project", side_effect=moved):
+            async with TestClient(TestServer(_make_app(state))) as client:
+                resp = await client.post(
+                    "/api/chat/slots/test/project",
+                    json={"project": str(tmp_path)},
+                )
+                assert resp.status == 200
+                assert (slot.project, slot._project_picked) == (other, False)
+
+    @pytest.mark.asyncio
+    async def test_an_app_resending_the_folder_keeps_the_persons_pick(self, tmp_path):
+        slot = _ChatSlot("test")
+        slot.project = str(tmp_path)
+        slot._project_picked = True
+        state = _mock_state(slot)
+
+        @web.middleware
+        async def as_app(request, handler):
+            request["app"] = "design-tweak"
+            return await handler(request)
+
+        app = _make_app(state)
+        app.middlewares.append(as_app)
+        with (
+            patch("kiro_crew.dashboard.chat_handlers._save_recent_project"),
+            patch("kiro_crew.dashboard.chat_handlers.deny_app_slot_access", return_value=None),
+            patch("kiro_crew.dashboard.chat_handlers._app_cancel_denied", return_value=None),
+        ):
+            async with TestClient(TestServer(app)) as client:
+                resp = await client.post(
+                    "/api/chat/slots/test/project",
+                    json={"project": str(tmp_path)},
+                )
+                assert resp.status == 200
+                assert (slot.project, slot._project_picked) == (str(tmp_path), True)
 
     @pytest.mark.asyncio
     async def test_clear_project(self, tmp_path):
         slot = _ChatSlot("test")
         slot.project = str(tmp_path)
+        slot._project_picked = True
         state = _mock_state(slot)
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post(
@@ -70,6 +137,7 @@ class TestChatSlotProject:
             )
             assert resp.status == 200
             assert slot.project == ""
+            assert slot._project_picked is False
 
     @pytest.mark.asyncio
     async def test_nonexistent_dir_returns_400(self):
@@ -83,16 +151,36 @@ class TestChatSlotProject:
             assert resp.status == 400
 
     @pytest.mark.asyncio
-    async def test_sensitive_path_returns_403(self, tmp_path):
+    async def test_sensitive_path_returns_403(self):
+        # The crew home is a per-test tmp dir here; ``diag`` is on its fence.
+        fenced = os.path.join(os.environ["KIROCREW_HOME"], "diag")
+        os.makedirs(fenced, exist_ok=True)
         slot = _ChatSlot("test")
         state = _mock_state(slot)
-        with patch("kiro_crew.dashboard.chat_handlers.is_sensitive_path", return_value=True):
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/test/project",
+                json={"project": fenced},
+            )
+            assert resp.status == 403
+            assert slot.project != os.path.realpath(fenced)
+
+    @pytest.mark.asyncio
+    async def test_a_stall_cooldown_does_not_refuse_a_healthy_folder(self, tmp_path):
+        """A resolver stall over the folder's prefix is not a sensitive match."""
+        project = tmp_path / "proj"
+        project.mkdir()
+        paths._mark_stalled(paths._stall_prefix(str(project)), 2.0)
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        with patch("kiro_crew.dashboard.chat_handlers._save_recent_project"):
             async with TestClient(TestServer(_make_app(state))) as client:
                 resp = await client.post(
                     "/api/chat/slots/test/project",
-                    json={"project": str(tmp_path)},
+                    json={"project": str(project)},
                 )
-                assert resp.status == 403
+                assert resp.status == 200
+                assert slot.project == os.path.realpath(project)
 
     @pytest.mark.asyncio
     async def test_data_home_overlap_returns_actionable_400(self, tmp_path, monkeypatch):
@@ -109,6 +197,15 @@ class TestChatSlotProject:
             sandbox_mod,
             "_voice_runtime_sandbox_paths",
             lambda: (str(runtime),),
+        )
+        # The guard is the kiro-cli sandbox's, so judge this slot on that backend.
+        import kiro_crew.dashboard.chat_handlers as chat_handlers_mod
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_KIRO
+
+        monkeypatch.setattr(
+            chat_handlers_mod,
+            "_configured_backend_for_slot",
+            AsyncMock(return_value=ACP_BACKEND_KIRO),
         )
         slot = _ChatSlot("test")
         state = _mock_state(slot)
@@ -127,6 +224,62 @@ class TestChatSlotProject:
             assert repr(str(runtime)) in data["error"]
             assert "Pick a project subdirectory" in data["error"]
             assert slot.project != str(tmp_path)
+
+    @pytest.mark.asyncio
+    async def test_data_home_overlap_allowed_on_the_claude_backend(self, tmp_path, monkeypatch):
+        """A Claude chat's launch never runs the voice-runtime guard (it guards
+        kiro-cli's internal sandbox only), so the pre-flight must not refuse the
+        folder either: ``~`` contains the data home, and the launch accepts it."""
+        import kiro_crew.dashboard.chat_handlers as chat_handlers_mod
+        import kiro_crew.sandbox as sandbox_mod
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE
+
+        monkeypatch.setattr(sandbox_mod.sys, "platform", "darwin")
+        runtime = tmp_path / "data" / "run" / "voice-runtime"
+        runtime.mkdir(parents=True)
+        monkeypatch.setattr(sandbox_mod, "_voice_runtime_sandbox_paths", lambda: (str(runtime),))
+        monkeypatch.setattr(
+            chat_handlers_mod,
+            "_configured_backend_for_slot",
+            AsyncMock(return_value=ACP_BACKEND_CLAUDE),
+        )
+        slot = _ChatSlot("test")
+        state = _mock_state(slot)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/test/project", json={"project": str(tmp_path)}
+            )
+            assert resp.status == 200
+            assert slot.project == str(tmp_path.resolve())
+
+    @pytest.mark.asyncio
+    async def test_data_home_overlap_refused_on_a_bot_dm_routed_to_kiro(
+        self, tmp_path, monkeypatch
+    ):
+        """A Bot DM with no pick of its own launches on ``agent.member_acp_backend``,
+        not on ``agent.acp_backend``: judged by the member-aware gate, a Kiro-routed
+        Bot DM on a Claude-default install is still refused at the moment of choice."""
+        import kiro_crew.sandbox as sandbox_mod
+        from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
+        from kiro_crew.config import KiroCrewConfig
+
+        monkeypatch.setattr(sandbox_mod.sys, "platform", "darwin")
+        runtime = tmp_path / "data" / "run" / "voice-runtime"
+        runtime.mkdir(parents=True)
+        monkeypatch.setattr(sandbox_mod, "_voice_runtime_sandbox_paths", lambda: (str(runtime),))
+        cfg = KiroCrewConfig()
+        cfg.agent.acp_backend = ACP_BACKEND_CLAUDE
+        cfg.agent.member_acp_backend = ACP_BACKEND_KIRO
+        monkeypatch.setattr(KiroCrewConfig, "load", classmethod(lambda cls, *a, **k: cfg))
+        slot = _ChatSlot("member-greeter")
+        state = _mock_state(slot)
+        async with TestClient(TestServer(_make_app(state))) as client:
+            resp = await client.post(
+                "/api/chat/slots/member-greeter/project", json={"project": str(tmp_path)}
+            )
+            assert resp.status == 400
+            assert (await resp.json())["code"] == "workspace_overlaps_data_home"
+            assert slot.project != str(tmp_path.resolve())
 
     @pytest.mark.asyncio
     async def test_can_change_mid_session(self, tmp_path):

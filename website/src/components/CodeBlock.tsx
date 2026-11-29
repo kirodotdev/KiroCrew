@@ -10,6 +10,8 @@ import { useMeasuredHeight } from '../hooks/useMeasuredHeight'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { CodeCommentContext, holdCodeBlock, holdCodeChip, type CodeLineAnnotationMeta } from './codeComments'
 import { ProseFencesContext } from './codeBlockProse'
+import ErrorNotice from './ErrorNotice'
+import { setCodeWrap, useCodeWrap } from '../hooks/useCodeWrap'
 
 import { i18nT } from '../i18n/t'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
@@ -298,9 +300,16 @@ export const CodeBlock = memo(function CodeBlock(
   // that defines a fence for a record or a reply, not for source code.
   const hostProse = useContext(ProseFencesContext)
   const prose = isProseLang(lang) || (!!lang && hostProse.has(lang.toLowerCase()))
-  const [wrapOverride, setWrapOverride] = useState<boolean | null>(null)
-  const isWrapped = wrapOverride !== null ? wrapOverride : prose
-  const toggleWrap = () => setWrapOverride(!isWrapped)
+  // One chat setting every code block follows: a press on any block sets it,
+  // and until the first press each block keeps its own default (prose wraps).
+  // A press the storage refused still wraps for this page, and the notice says
+  // the choice will not survive a reload.
+  const codeWrap = useCodeWrap()
+  const isWrapped = codeWrap === 'auto' ? prose : codeWrap === 'wrap'
+  const [wrapSaveFailed, setWrapSaveFailed] = useState(false)
+  const toggleWrap = () => {
+    setWrapSaveFailed(!setCodeWrap(isWrapped ? 'nowrap' : 'wrap'))
+  }
   // Stable file identity per (code, lang): Pierre diffs options/files by
   // reference first, so a fresh object every render would force re-renders.
   const file = useMemo(() => ({ name: `snippet.${lang || 'txt'}`, contents: code }), [code, lang])
@@ -404,7 +413,7 @@ export const CodeBlock = memo(function CodeBlock(
 
   return (
     // 'code-block' is a stable theming hook — see website/docs/theming-contract.md
-    <div ref={nearRef} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-hidden">
+    <div ref={nearRef} className="code-block group/code rounded-xl border border-border bg-bg-elevated overflow-hidden has-[>.pierre-surface:focus-visible]:outline-2 has-[>.pierre-surface:focus-visible]:outline-solid has-[>.pierre-surface:focus-visible]:outline-accent has-[>.pierre-surface:focus-visible]:outline-offset-[-2px]">
       <div className="flex items-center justify-between px-3 py-1">
         <div className="flex items-center gap-1.5 min-w-0">
           <span className="text-muted text-[13px] font-mono">{lang || i18nT('components.codeBlock.code_label')}</span>
@@ -428,6 +437,13 @@ export const CodeBlock = memo(function CodeBlock(
           onCopy={copy}
         />
       </div>
+      {/* No hand-off: code blocks render inside hosts holding unsaved drafts they
+          cannot identify (the editable preview, the job dialog, the chat
+          composer), so navigating to the chat could discard what was typed.
+          Dismissable, as the table notice is. */}
+      {wrapSaveFailed && (
+        <ErrorNotice variant="inline" className="px-3 pb-1" message={i18nT('components.codeBlock.wrap_not_saved')} onDismiss={() => setWrapSaveFailed(false)} />
+      )}
       {/* tabIndex=0 + role/label: a horizontally-scrollable region must be keyboard
           focusable so keyboard-only users can scroll it (axe scrollable-region-focusable).
           The region role is a labelled landmark, so the tabIndex here is intentional.
@@ -435,7 +451,7 @@ export const CodeBlock = memo(function CodeBlock(
           conditioning tabIndex on the tag would move keyboard behavior with content
           type, and a focusable non-scrolling region is harmless. */}
       {/* eslint-disable-next-line jsx-a11y/no-noninteractive-tabindex */}
-      <div ref={contentRef} className="pierre-surface" style={isWrapped ? WRAPPED_SURFACE_STYLE : undefined} tabIndex={0} role="region" aria-label={lang ? i18nT('components.codeBlock.code_region', { lang }) : i18nT('components.codeBlock.code_label')}>
+      <div ref={contentRef} /* focus-cue-ok: the ring is drawn on the .code-block card above, via has-[>.pierre-surface:focus-visible]. */ className="pierre-surface outline-hidden" style={isWrapped ? WRAPPED_SURFACE_STYLE : undefined} tabIndex={0} role="region" aria-label={lang ? i18nT('components.codeBlock.code_region', { lang }) : i18nT('components.codeBlock.code_label')}>
         {/* The fade sits on this inner box, not on the focusable region: a
             mask hides everything outside its box, the focus ring included. */}
         <div data-fade-right={fadeRight ? 'true' : undefined} className="edge-fade-x">

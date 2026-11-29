@@ -1,6 +1,7 @@
 /**
- * The words a worker-kit failure shows. The worker-kit routes refuse with a
- * machine `code` (`stale_revision`, `invalid_spec`, …) that is also their
+ * The words a failure of a Bot's worker-kit or capabilities routes shows (Add
+ * abilities, and the Abilities pane's load and Remove errors). Both refuse with
+ * a machine `code` (`stale_revision`, `invalid_spec`, …) that is also their
  * `error`, so the raw message is an identifier, never a sentence. Each known
  * code reads as a localized sentence saying what to do; any other failure (an
  * owner-only refusal, a dropped connection) keeps the message the transport
@@ -11,15 +12,36 @@ import { i18nT } from '../../i18n/t'
 import { ApiError, apiErrorCode } from '../../api/apiError'
 import { isDeadlineError } from '../../api/queryClient'
 
+// The write tool's `fallbackAction`, under any spelling of the write tool's key
+// (kiro-cli's `write` alias group). A bot keeps it only when it is `deny`, so
+// this refusal can say how to fix the agent instead of only to pick another.
+const WRITE_FALLBACK = /^toolsSettings\.(write|fsWrite|fs_write)\.fallbackAction$/
+
+/**
+ * The write `fallbackAction` field a refusal names when it is the only thing the
+ * bot can't keep, or `''`. The pane then offers to add the agent without it.
+ */
+export function refusedWriteFallback(err: unknown): string {
+  if (apiErrorCode(err) !== 'template_restrictions_uncarried') return ''
+  const detail = refusalField(err, 'detail')
+  return WRITE_FALLBACK.test(detail) ? detail : ''
+}
+
+function uncarriedText(detail: string): string {
+  if (!detail) return i18nT('crewWorkerKit.error_template_restrictions_uncarried')
+  if (WRITE_FALLBACK.test(detail)) {
+    return i18nT('crewWorkerKit.error_template_write_fallback_not_deny')
+  }
+  return i18nT('crewWorkerKit.error_template_restrictions_uncarried_named', { fields: detail })
+}
+
 // Literal keys, so the catalog gates can see each one.
 const CODE_TEXT: Record<string, (detail: string) => string> = {
   stale_revision: () => i18nT('crewWorkerKit.error_stale_revision'),
   revision_required: () => i18nT('crewWorkerKit.error_revision_required'),
   template_required: () => i18nT('crewWorkerKit.error_template_required'),
   template_unreadable: () => i18nT('crewWorkerKit.error_template_unreadable'),
-  template_restrictions_uncarried: detail => detail
-    ? i18nT('crewWorkerKit.error_template_restrictions_uncarried_named', { fields: detail })
-    : i18nT('crewWorkerKit.error_template_restrictions_uncarried'),
+  template_restrictions_uncarried: uncarriedText,
   template_policy_backend_unsupported: detail => i18nT('crewWorkerKit.error_template_policy_backend', { fields: detail }),
   invalid_spec: () => i18nT('crewWorkerKit.error_invalid_spec'),
   not_a_mate_file: () => i18nT('crewWorkerKit.error_not_a_mate_file'),
@@ -30,13 +52,13 @@ const CODE_TEXT: Record<string, (detail: string) => string> = {
   capabilities_unavailable: () => i18nT('crewEditorNext.load_error'),
 }
 
-/** The `detail` a refusal body names, or `''`. */
-function refusalDetail(err: unknown): string {
+/** A string field of a refusal body (`detail`, `reason`), or `''`. */
+function refusalField(err: unknown, field: 'detail' | 'reason'): string {
   if (!(err instanceof ApiError)) return ''
   try {
     const parsed = JSON.parse(err.body) as unknown
-    const detail = parsed && typeof parsed === 'object' ? (parsed as { detail?: unknown }).detail : undefined
-    return typeof detail === 'string' ? detail : ''
+    const value = parsed && typeof parsed === 'object' ? (parsed as Record<string, unknown>)[field] : undefined
+    return typeof value === 'string' ? value : ''
   } catch {
     return ''
   }
@@ -45,10 +67,13 @@ function refusalDetail(err: unknown): string {
 /** The sentence a worker-kit failure shows, or `null` when there is none. */
 export function workerKitErrorText(err: unknown): string | null {
   if (!err) return null
-  // The dashboard's own deadline on the GET: its message is the untranslated
-  // `deadline exceeded`, so it reads as the same load failure.
-  if (isDeadlineError(err)) return i18nT('crewEditorNext.load_error')
+  // A read past either deadline: the dashboard's own (the untranslated
+  // `deadline exceeded`) or the gateway's (`reason: timed_out`). Both read as
+  // the same load failure, with its likely causes.
+  if (isDeadlineError(err) || refusalField(err, 'reason') === 'timed_out') {
+    return i18nT('crewEditorNext.load_error_timed_out')
+  }
   const code = apiErrorCode(err)
-  if (Object.hasOwn(CODE_TEXT, code)) return CODE_TEXT[code](refusalDetail(err))
+  if (Object.hasOwn(CODE_TEXT, code)) return CODE_TEXT[code](refusalField(err, 'detail'))
   return err instanceof Error ? err.message : String(err)
 }

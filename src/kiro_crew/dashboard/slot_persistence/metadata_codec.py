@@ -47,6 +47,7 @@ binders still read a few fields of the line by hand.
 from __future__ import annotations
 
 import logging
+import operator
 import re
 import uuid
 from collections.abc import Callable, Mapping
@@ -217,6 +218,8 @@ class SaveFolds:
     mutes_opened: bool | None = None
     # Staged per-row ``muted`` value; same contract as ``mutes_opened`` above.
     muted: bool | None = None
+    # Staged per-session ``source_links_off`` value; the same contract.
+    source_links_off: bool | None = None
     # Staged ``turn_timeout_secs``, the same shape for the turn-time-limit
     # endpoint. Wrapped in a 1-tuple because ``None`` is a real value there (it
     # clears the session's limit): ``None`` here means "nothing staged, read the
@@ -260,6 +263,9 @@ class Field:
     merge: Writer | None = None
     read: Callable[[_Read], None] | None = None
     why: str = ""
+
+
+_PICKED = operator.attrgetter("_project_picked")
 
 
 def _titled(slot: Any) -> bool:
@@ -520,6 +526,15 @@ def _read_backend(r: _Read) -> None:
         members_mod.note_session_backend_pick(r.slot.key, value)
 
 
+def _read_trigger_skills(r: _Read) -> None:
+    # The worker's conductor-chosen trigger list. A malformed value reads as no
+    # list; the trigger path holds a well-formed one to the session's own scope.
+    # Lazy, as `_read_backend`'s import is: only a restore pays for it.
+    from kiro_crew.worker_trigger_skills import META_KEY, restored_trigger_skills
+
+    r.slot.trigger_skills = restored_trigger_skills(r.meta.get(META_KEY))
+
+
 def _read_crew_mode_agent(r: _Read) -> None:
     # The conductor the chat runs in Crew Mode: it marks the chat as Crew Mode until
     # the migration moves it onto ``agent.crew_mode_agent`` (``crew_mode.runs_crew_mode``).
@@ -539,9 +554,9 @@ def _read_app_agent_owner(r: _Read) -> None:
 
 
 def _read_project(r: _Read) -> None:
-    from kiro_crew.dashboard.transcript_binding import seed_project_from_disk
+    from kiro_crew.dashboard.transcript_binding import seed_project_line
 
-    seed_project_from_disk(r.state, r.slot, r.meta.get("project") or "")
+    seed_project_line(r.state, r.slot, r.meta)
 
 
 def _read_executor(r: _Read) -> None:
@@ -600,6 +615,17 @@ def _read_created_by(r: _Read) -> None:
             claimed.startswith(_CRON_CREATOR_PREFIX) or _creation_parent(r.slot.key) == claimed
         )
         r.slot._created_by = claimed if verified else UNVERIFIED_CREATOR
+        # A fence here is a verdict on what the tree held at THIS moment. The tree can
+        # learn the creation record later in the same process, so the claim is kept for
+        # ``session_revive.reconfirm_restored_creators``, which re-checks it on each tree
+        # change and lifts the fence only when the crew log names this creator.
+        r.slot._unconfirmed_creator = "" if verified else claimed
+        # A worker a Bot's own thread created is thread-born (``members.worker_conducts``);
+        # only the verified creator says so, so an unverified claim marks nothing here,
+        # and ``reconfirm_restored_creators`` marks it if the tree confirms it later.
+        from kiro_crew import members as members_mod  # members imports artifacts: see cp
+
+        members_mod.note_worker_lineage(r.slot.key, r.slot._created_by)
         # A mode a person set on this session lived in memory and did not survive,
         # so the session follows its creator's next mode change again. A raise
         # still needs the crew log's creation record (``approval_inheritance``).
@@ -700,6 +726,11 @@ def _read_mutes_opened(r: _Read) -> None:
 def _read_muted(r: _Read) -> None:
     if r.meta.get("muted"):
         r.slot.muted = True
+
+
+def _read_source_links_off(r: _Read) -> None:
+    if r.meta.get("source_links_off"):
+        r.slot.source_links_off = True
 
 
 def _read_color_index(r: _Read) -> None:
@@ -1011,6 +1042,15 @@ FIELDS: tuple[Field, ...] = (
         merge=_or_cleared(lambda s: s.reasoning_effort, ""),
         why="restored with the model",
     ),
+    # The merge cannot delete a key, so it writes the cleared False.
+    Field(
+        "effort_overlay_clear",
+        _STARTUP,
+        attr="_effort_overlay_clear",
+        line=_flag(lambda s: s._effort_overlay_clear),
+        merge=lambda s, f: bool(s._effort_overlay_clear),
+        why="restored with the model, beside the Default it belongs to",
+    ),
     Field(
         "autocompact_pct",
         _ALL,
@@ -1087,6 +1127,15 @@ FIELDS: tuple[Field, ...] = (
         read=_read_backend,
     ),
     Field(
+        "trigger_skills",
+        _ALL,
+        attr="trigger_skills",
+        # Set once at creation and never cleared, as ``backend`` is: not slot-owned.
+        line=_truthy(lambda s: list(s.trigger_skills or ())),
+        merge=_truthy(lambda s: list(s.trigger_skills or ())),
+        read=_read_trigger_skills,
+    ),
+    Field(
         "crew_mode_agent",
         _ALL,
         attr="crew_mode_agent",
@@ -1110,6 +1159,8 @@ FIELDS: tuple[Field, ...] = (
         merge=_always(lambda s: s.project),
         read=_read_project,
     ),
+    # Restored by ``_read_project``: a pick only ever comes back beside its directory.
+    Field("project_picked", _ALL, "_project_picked", _flag(_PICKED), _always(_PICKED)),
     # Written while a local turn is between admission and teardown and omitted
     # otherwise -- slot ownership makes the omission the durable clear; the merge,
     # which cannot delete a key, writes the cleared ``0`` / ``None``.
@@ -1306,6 +1357,21 @@ FIELDS: tuple[Field, ...] = (
         line=lambda s, f: True if (s.muted if f.muted is None else f.muted) else OMIT,
         merge=lambda s, f: bool(s.muted if f.muted is None else f.muted),
         read=_read_muted,
+    ),
+    Field(
+        "source_links_off",
+        _ALL,
+        attr="source_links_off",
+        # Same staged-override contract as ``mutes_opened`` above.
+        line=lambda s, f: (
+            True
+            if (s.source_links_off if f.source_links_off is None else f.source_links_off)
+            else OMIT
+        ),
+        merge=lambda s, f: bool(
+            s.source_links_off if f.source_links_off is None else f.source_links_off
+        ),
+        read=_read_source_links_off,
     ),
     Field(
         "color_index",
@@ -1556,6 +1622,7 @@ LINE_ORDER: tuple[str, ...] = (
     "agent",
     "model",
     "reasoning_effort",
+    "effort_overlay_clear",
     "autocompact_pct",
     "turn_timeout_secs",
     "dismissed_source_links",
@@ -1564,9 +1631,11 @@ LINE_ORDER: tuple[str, ...] = (
     "memory_store",
     "agent_kind",
     "backend",
+    "trigger_skills",
     "crew_mode_agent",
     "app_agent_owner",
     "project",
+    "project_picked",
     "executor",
     "instance_id",
     "remote_slot",
@@ -1583,6 +1652,7 @@ LINE_ORDER: tuple[str, ...] = (
     "pinned",
     "mutes_opened",
     "muted",
+    "source_links_off",
     "color_index",
     "color_hex",
     "color_theme",
@@ -1611,9 +1681,11 @@ MERGE_ORDER: tuple[str, ...] = (
     "pinned",
     "mutes_opened",
     "muted",
+    "source_links_off",
     "mode",
     "artifact",
     "reasoning_effort",
+    "effort_overlay_clear",
     "color_index",
     "color_hex",
     "color_theme",
@@ -1631,9 +1703,11 @@ MERGE_ORDER: tuple[str, ...] = (
     "memory_store",
     "agent_kind",
     "backend",
+    "trigger_skills",
     "crew_mode_agent",
     "app_agent_owner",
     "project",
+    "project_picked",
     "app",
     "origin",
     "created_by",
@@ -1705,8 +1779,18 @@ def _own_link(meta: Mapping[str, Any], history_key: str, prefix: str | tuple[str
 
 
 def own_cron_link(meta: Mapping[str, Any], history_key: str) -> str:
-    """The line's ``cron:`` link when it names *history_key*'s own file, else ``""``."""
-    return _own_link(meta, history_key, "cron:")
+    """The ``cron:`` key of *history_key*'s own file, else ``""``.
+
+    The line's link when it names that file. An existing ``cron_<job id>``
+    transcript that no tab ever saved carries no link, so it gets the key its
+    job's tab ``cron-<job id>`` restores to (``slot_transcript_key``). No other
+    cron transcript is keyed by its name.
+    """
+    if meta.get("linked_session_key"):
+        return _own_link(meta, history_key, "cron:")
+    stem = transcript_stem(history_key)
+    key = slot_transcript_key("cron-" + stem.removeprefix("cron_"))
+    return key if meta and stem.startswith("cron_") and key.startswith("cron:") else ""
 
 
 def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
@@ -1730,7 +1814,10 @@ def slot_args(meta: dict[str, Any], purpose: Purpose) -> dict[str, Any]:
         # Unbound, the slot of a cron transcript, or of a task-runner review
         # transcript the dashboard user reopens, saves to a second ``dashboard:`` file.
         kinds = ("cron:",) if purpose.app else ("cron:", "taskrunner:")
-        if link := _own_link(meta, purpose.history_key, kinds):
+        link = _own_link(meta, purpose.history_key, kinds)
+        if not link and not purpose.app:
+            link = own_cron_link(meta, purpose.history_key)
+        if link:
             args["linked_session_key"] = link
     else:
         args["app"] = meta.get("app", "")

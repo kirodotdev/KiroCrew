@@ -16,6 +16,7 @@ from kiro_crew.llm_helpers import _extract_json_of_type, _steer_host_deny
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
+from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.sel import sel
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.task_models import (
@@ -40,6 +41,18 @@ _DECOMPOSITION_DENY_REASON = (
     "the planning phase runs no tools: it only decomposes the spec into steps and "
     "has no hook store to gate a tool call, so every call is refused here"
 )
+
+
+class PlanSandboxRefused(ValueError):
+    """A plan the host could not make because it cannot sandbox the planning session.
+
+    Its text is the failed plan's ordinary message; ``refusal`` is the refusal's own text,
+    the machine owner's runbook, which only a caller answering that owner shows.
+    """
+
+    def __init__(self, message: str, refusal: str) -> None:
+        super().__init__(message)
+        self.refusal = refusal
 
 
 # ── Name Resolution ──
@@ -113,9 +126,12 @@ def group_parallel_tasks(
 
 def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
     """Ensure cross-group deps are complete: if a task depends on any task
-    in a prior group, it must depend on ALL tasks in that group.
+    in a prior group, it must depend on ALL tasks in that group that come
+    before it. A member at or after the task's own index is unrelated work the
+    wave only happens to hold (the parser keeps ``0 < d < i``), so it is not
+    added; a declared dependency on a step of the plan is always kept.
 
-    Only used for LLM-generated plans. User edits via update_plan_tasks
+    Used for parsed plans (LLM and YAML). User edits via update_plan_tasks
     bypass this to respect explicit dependency choices."""
     if not tasks:
         return tasks
@@ -150,7 +166,7 @@ def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
                 dep_groups.add(idx_to_group[d])
         full_deps: set[int] = set()
         for gi in dep_groups:
-            full_deps.update(groups[gi])
+            full_deps.update(d for d in groups[gi] if d < task.index or d in task.depends_on)
         task.depends_on = sorted(full_deps)
 
     return tasks
@@ -380,7 +396,10 @@ async def decompose(
                             outcome="denied",
                             request_id=event.request_id,
                             error="hook_deny",
-                            metadata={"phase": "decomposition"},
+                            metadata={
+                                "phase": "decomposition",
+                                **({"rule_id": hook_result.tier} if hook_result.tier else {}),
+                            },
                         )
                         await _steer_host_deny(
                             client,
@@ -416,6 +435,32 @@ async def decompose(
                     )
                     await client.reject_tool(event.request_id)
                     continue
+                # An organisation's ``ask`` on a KAS web call (``web_ask_rule``):
+                # this phase has nobody to ask, so it is refused, never approved.
+                from kiro_crew.web_ask_rule import held_phrases
+
+                _web_held = held_phrases(event)
+                if _web_held:
+                    sel().log_tool_invocation(
+                        session_key=session_key,
+                        agent=agent or "kirocrew",
+                        source="taskrunner",
+                        tool_name=event.title,
+                        tool_kind=event.tool_kind,
+                        outcome="denied",
+                        request_id=event.request_id,
+                        error="web_ask_rule",
+                        metadata={"phase": "decomposition"},
+                    )
+                    await _steer_host_deny(
+                        client,
+                        event,
+                        "; ".join(_web_held)
+                        + ", so a person must approve it, and this phase has no approver",
+                        cause=DENY_CAUSE_SURFACE_POLICY,
+                    )
+                    await client.reject_tool(event.request_id)
+                    continue
                 approval_sent = await client.approve_tool(event.request_id)
                 sel().log_tool_invocation(
                     session_key=session_key,
@@ -435,6 +480,11 @@ async def decompose(
                 break
 
         return parse_tasks(text)
+    except (SandboxCeilingUnsealable, SandboxUnavailableError):
+        # The host cannot sandbox the planning session. The refusal's own text names
+        # the host's remedy, so it reaches the caller instead of becoming an empty plan
+        # behind a stack trace.
+        raise
     except Exception:
         logger.exception("Decomposition failed")
         return []
@@ -712,8 +762,10 @@ def decompose_yaml(yaml_content: str) -> list[Task]:
 # Matches the "Agent: ...\nTimeout: ...\n\n<prompt>" preamble that decompose_yaml
 # packs into Task.description on import, so export can round-trip it back out into
 # the dedicated `agent`/`timeout`/`prompt` YAML keys instead of double-wrapping.
+# The prompt part is optional: an agent with no prompt or shell is stripped down
+# to the bare "Agent: ...\nTimeout: ..." pair on import.
 _YAML_PREAMBLE_RE = re.compile(
-    r"^Agent:\s*(?P<agent>[^\n]*)\nTimeout:\s*(?P<timeout>[^\n]*)\n\n(?P<prompt>.*)$",
+    r"^Agent:[ \t]*(?P<agent>[^\n]*)\nTimeout:[ \t]*(?P<timeout>[^\n]*)(?:\n\n(?P<prompt>.*))?$",
     re.DOTALL,
 )
 
@@ -767,7 +819,7 @@ def plan_to_yaml(tasks: list[Task]) -> str:
                 spec["agent"] = agent_val
             if timeout_val:
                 spec["timeout"] = timeout_val
-            prompt = m.group("prompt")
+            prompt = m.group("prompt") or ""
         else:
             prompt = t.description or ""
         spec["prompt"] = prompt

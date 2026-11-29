@@ -15,6 +15,7 @@ import re
 import subprocess
 import sys
 import tempfile
+import threading
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -1088,7 +1089,14 @@ def script_run(monkeypatch, tmp_path):
     monkeypatch.setattr(cron_script, "cgroup_scope_argv", lambda argv: list(argv))
     monkeypatch.setattr(cron_script, "_resolve_internal_secret", lambda port: "unit-secret")
     restricted: list[str] = []
-    monkeypatch.setattr(cron_script.platform_compat, "restrict_to_owner", restricted.append)
+    test_thread = threading.get_ident()
+
+    def _restrict(path):
+        # This thread only: the SEL writer thread re-locks its non-empty log per append.
+        if threading.get_ident() == test_thread:
+            restricted.append(path)
+
+    monkeypatch.setattr(cron_script.platform_compat, "restrict_to_owner", _restrict)
     state = SimpleNamespace(
         script=script,
         proc=None,
@@ -1226,6 +1234,7 @@ class TestRunScriptSandboxed:
         assert run_script_sandboxed("spec:run", "job-9") == {
             "status": "done",
             "message": "bye",
+            "output": "warming up",
         }
         assert _TAG in script_run.launcher_src
 
@@ -1259,15 +1268,18 @@ class TestRunScriptSandboxed:
 
         result = run_script_sandboxed("spec:run", "job-9")
 
-        assert result == {"status": "error", "error": "Traceback: boom"}
+        assert result["status"] == "error"
+        assert result["exit_code"] == 1
+        assert "The end of its error output:\nTraceback: boom\n" in result["error"]
 
     def test_nonzero_exit_with_no_output_at_all_reports_the_code(self, script_run):
         script_run.proc = _FakeProc(comm_results=[("", "")], returncode=3)
 
-        assert run_script_sandboxed("spec:run", "job-9") == {
-            "status": "error",
-            "error": "exit 3",
-        }
+        result = run_script_sandboxed("spec:run", "job-9")
+
+        assert result["status"] == "error"
+        assert result["exit_code"] == 3
+        assert result["error"].startswith("Script exited with code 3. It wrote no error output.")
 
     def test_unparseable_output_is_reported_as_bad_output(self, script_run):
         script_run.proc = _FakeProc(comm_results=[("not json at all", "")])
@@ -1569,7 +1581,7 @@ class TestRunCommandSandboxed:
 
         assert result == {
             "status": "error",
-            "output": "❌ Command timed out after 3s",
+            "output": "Error: Command timed out after 3s",
             "exit_code": -1,
         }
         assert killed == [command_run.proc]

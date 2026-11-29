@@ -252,7 +252,9 @@ def build_title_prompt(user_msg: str, assistant_msg: str) -> str:
 def clean_title(raw: str) -> str:
     """Reduce a model reply to a storable title, or ``""`` for no title.
 
-    Keeps the first line only, trims quoting and trailing punctuation, drops
+    Keeps the first line only (leading whitespace and blank lines dropped
+    first, so a reply that opens with a blank line still keeps its title),
+    trims quoting, trailing punctuation and a carriage return, drops
     angle brackets (they open a link in Slack's mrkdwn and a tag in Telegram's
     HTML, and a title is rendered as-is on both), then redacts and caps. Returns
     ``""`` for an empty reply or the SKIP verdict, which the caller treats as
@@ -265,8 +267,8 @@ def clean_title(raw: str) -> str:
     written to the Slack thread itself when a ``set_channel_title`` hook is
     passed, so a refusal stored here renames a conversation other people see.
     """
-    first_line = raw.split("\n")[0]
-    title = first_line.strip("\"'. \t")
+    first_line = raw.lstrip().split("\n")[0]
+    title = first_line.strip("\"'. \t\r")
     title = title.replace("<", "").replace(">", "")
     if not title or is_verdict_reply(title, (TITLE_SKIP_VERDICT,)):
         return ""

@@ -715,6 +715,12 @@ class TestMaybeReexec:
         maybe_reexec(["gateway"])
         mock_execve.assert_not_called()
 
+    def test_only_the_exec_d_image_reports_the_hand_over(self, monkeypatch):
+        """True for the image the marker names; False once the marker is gone."""
+        monkeypatch.setenv(EXEC_MARKER, "1")
+        assert maybe_reexec(["gateway"]) is True
+        assert maybe_reexec(["gateway"]) is False  # marker popped, no pointer
+
     def test_marker_is_not_inherited_by_a_restart_replacement(self, tmp_path, monkeypatch):
         """The exec'd gateway drops the marker, so a restart's replacement follows the pointer."""
         checkout = _make_valid_checkout(tmp_path)
@@ -765,7 +771,7 @@ class TestMaybeReexec:
         monkeypatch.delenv(EXEC_MARKER, raising=False)
         mock_execve = MagicMock()
         monkeypatch.setattr(os, "execve", mock_execve)
-        maybe_reexec(["gateway"])
+        assert maybe_reexec(["gateway"]) is False
         mock_execve.assert_not_called()
 
     def test_exec_path_argv_and_env(self, tmp_path, monkeypatch):
@@ -850,7 +856,7 @@ class TestMaybeReexec:
         log = logging.getLogger("test_live_target.reexec")
         # Must NOT raise — the caller keeps booting, and says why.
         with caplog.at_level(logging.WARNING, logger=log.name):
-            maybe_reexec(["gateway"], log=log)
+            assert maybe_reexec(["gateway"], log=log) is False
         messages = [r.getMessage() for r in caplog.records if r.name == log.name]
         failed = [m for m in messages if m.startswith("live-target: could not execute ")]
         assert len(failed) == 1, messages

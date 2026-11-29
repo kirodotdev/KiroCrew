@@ -19,6 +19,7 @@ import pytest
 
 from kiro_crew import cli_kas, cli_kas_login
 from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.whoami import START_URL_EXTRA_KEY
 from kiro_crew.cloud import login_vault
 from kiro_crew.cloud.login import parse_login_output
 from kiro_crew.cloud.login_target import parse_whoami_output
@@ -166,6 +167,16 @@ class TestWhoami:
         assert "SocialGoogle" in out
         assert "atk-secret" not in out and "rtk-secret" not in out
 
+    def test_text_names_the_profile_arn_and_json_carries_none(self, home_store, capsys):
+        token = _token("identity_center", "Enterprise")
+        token.extra[START_URL_EXTRA_KEY] = "https://acme.awsapps.com/start"
+        home_store.save(token)
+        assert cli_kas.kas_cmd(_parse("whoami")) == 0
+        lines = f"  start URL: https://acme.awsapps.com/start\n  profile:   {token.profile_arn}\n"
+        assert lines in capsys.readouterr().out
+        assert cli_kas.kas_cmd(_parse("whoami", "--format", "json")) == 0
+        assert token.profile_arn not in capsys.readouterr().out
+
 
 class TestLogout:
     def test_signed_out_is_a_clean_no_op_that_still_moves_the_generation(self, home_store, capsys):
@@ -214,6 +225,7 @@ class _FakeService:
 
     polls: list[dict] = []
     begun: list[dict] = []
+    picks: list[str | None] = []
     closed = 0
 
     def __init__(self, store):
@@ -237,8 +249,9 @@ class _FakeService:
             "expires_at": "2099-01-01T00:00:00+00:00",
         }
 
-    async def poll_device(self, login_id):
+    async def poll_device(self, login_id, profile_arn=None):
         assert login_id == "lid-1"
+        _FakeService.picks.append(profile_arn)
         return _FakeService.polls.pop(0)
 
     async def close(self):
@@ -251,6 +264,7 @@ def fake_service(monkeypatch):
 
     _FakeService.polls = []
     _FakeService.begun = []
+    _FakeService.picks = []
     _FakeService.closed = 0
     monkeypatch.setattr(service, "KasLoginService", _FakeService)
     # No real waiting between polls: the cadence is the issuer's concern, not this test's.
@@ -276,6 +290,35 @@ class TestLogin:
             {"provider": "builder_id", "start_url": "", "region": "", "replaces": ""}
         ]
 
+    def test_a_profile_choice_uses_the_selected_profile_without_a_prompt(
+        self, home_store, fake_service, capsys, monkeypatch
+    ):
+        """The terminal never asks: it sends ``selected`` back and names the profile."""
+        monkeypatch.setattr("sys.stdin", None)
+        profiles = [
+            {"arn": "arn:p/first", "name": "First", "region": "us-east-1"},
+            {"arn": "arn:p/current", "name": "Team B", "region": "eu-central-1"},
+        ]
+        fake_service.polls = [
+            {"status": "pending"},
+            {"status": "choose_profile", "profiles": profiles, "selected": "arn:p/current"},
+            {"status": "authorized", "provider": "Enterprise"},
+        ]
+        args = _parse("login", "--provider", "idc", "--start-url", "https://acme.awsapps.com/start")
+        assert cli_kas.kas_cmd(args) == 0
+        assert fake_service.picks == [None, None, "arn:p/current"]
+        lines = capsys.readouterr().out.splitlines()
+        code_lines = [i for i, line in enumerate(lines) if line.startswith("code: ")]
+        assert len(code_lines) == 1
+        assert parse_login_output("\n".join(lines)).code == "WXYZ-1234"
+        [used] = [i for i, line in enumerate(lines) if "Kiro profile" in line]
+        assert used > code_lines[0]
+        assert lines[used] == (
+            "Using Kiro profile 'Team B'. To choose another profile, sign out and sign in "
+            "again from the dashboard."
+        )
+        assert "Signed in to Kiro Crew" in lines[-1]
+
     def test_an_idc_login_forwards_its_start_url_and_region(self, home_store, fake_service):
         fake_service.polls = [{"status": "authorized", "provider": "Enterprise"}]
         args = _parse(
@@ -290,6 +333,27 @@ class TestLogin:
         assert cli_kas.kas_cmd(args) == 0
         assert fake_service.begun[0]["start_url"] == "https://acme.awsapps.com/start"
         assert fake_service.begun[0]["region"] == "eu-west-1"
+
+    @pytest.mark.parametrize(
+        "argv, stored, line",
+        [
+            ((), "BuilderId", "Signed in to Kiro Crew with AWS Builder ID."),
+            (
+                ("--provider", "idc", "--start-url", "acme.awsapps.com"),
+                "Enterprise",
+                "Signed in to Kiro Crew with IAM Identity Center (https://acme.awsapps.com/start).",
+            ),
+            (("--provider", "google"), "Google", "Signed in to Kiro Crew with Google."),
+            (("--provider", "github"), "Github", "Signed in to Kiro Crew with GitHub."),
+        ],
+    )
+    def test_the_confirmation_names_the_sign_in_method_in_plain_words(
+        self, home_store, fake_service, capsys, argv, stored, line
+    ):
+        fake_service.polls = [{"status": "authorized", "provider": stored}]
+        assert cli_kas.kas_cmd(_parse("login", *argv)) == 0
+        out = capsys.readouterr().out
+        assert line in out.splitlines()
 
     @pytest.mark.parametrize(
         "start_url, reason",
@@ -370,7 +434,7 @@ class TestLogin:
     ):
         import aiohttp
 
-        async def _drop(self, login_id):
+        async def _drop(self, login_id, profile_arn=None):
             raise aiohttp.ClientConnectionError("connection reset")
 
         monkeypatch.setattr(fake_service, "poll_device", _drop)
@@ -424,7 +488,7 @@ class TestLogin:
     ):
         from kiro_crew.auth.service import UnknownLoginError
 
-        async def _gone(self, login_id):
+        async def _gone(self, login_id, profile_arn=None):
             raise UnknownLoginError(login_id)
 
         monkeypatch.setattr(fake_service, "poll_device", _gone)

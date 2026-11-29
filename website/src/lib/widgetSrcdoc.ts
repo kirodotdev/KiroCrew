@@ -156,16 +156,25 @@ const TW_ERROR_EVENT = 'mc-tw-error'
 const TW_ERROR_INLINE_HANDLER =
   `window.__mcTwError=1;window.dispatchEvent(new Event('${TW_ERROR_EVENT}'))`
 
-/** Tailwind v4 browser build: dark mode is driven by a `.dark` class on <body>
- * (set below) via a custom variant — NOT the v3 `tailwind.config` global, which
- * v4 removed. The @tailwindcss/browser runtime auto-injects preflight + theme +
+/** The attribute that marks the frame's colour scheme on <body>: `data-mode="dark"`
+ * or `data-mode="light"`. An attribute and not a class, because the body shares the
+ * page's class namespace: a page that styles its own `.light` or `.dark` element (a
+ * status dot, a dark chip) would style the body too, in whichever theme matches the
+ * name, and lay the whole page out inside that rule. Mirrored by the gateway's
+ * `dashboard_frame.MODE_ATTRIBUTE`, so an offline run marks its body the same way. */
+export const FRAME_MODE_ATTRIBUTE = 'data-mode'
+
+/** Tailwind v4 browser build: dark mode is driven by the body's `data-mode`
+ * attribute (set below) via a custom variant — NOT the v3 `tailwind.config` global,
+ * which v4 removed. The @tailwindcss/browser runtime auto-injects preflight + theme +
  * utilities on load (verified via headless render: base reset AND utilities apply
  * without an explicit `@import "tailwindcss"`), so this block only registers the
  * dark variant. Injected as a `<style type="text/tailwindcss">` block the runtime
  * compiles on load; it must precede the runtime script so the variant registers
- * before first paint. */
+ * before first paint. Kept a plain literal: the gateway pins its own copy to this
+ * text (`dashboard_snapshot_look.TAILWIND_DIRECTIVES`). */
 const TAILWIND_V4_DIRECTIVES =
-  '@custom-variant dark (&:where(.dark, .dark *));'
+  '@custom-variant dark (&:where([data-mode=dark], [data-mode=dark] *));'
 
 /** Highlight + bubble CSS for anchored comments rendered inside the iframe. */
 const COMMENT_HIGHLIGHT_CSS =
@@ -413,27 +422,36 @@ const FRAME_TOUCH_RELAY_BODY = `(function(){
  * path, so one inside a shadow root (a web component) counts, not just its host.
  * Whether a scroller has room is the host's own rule (`room`, a copy of
  * lib/trackpadGesture `hasScrollRoomX`), right-to-left scrollers included. Every other run is posted, event by event, as
- * `{type: 'mc-frame-wheel', dx, dy, mode, t}`, where `t` is when the wheel
+ * `{type: 'mc-frame-wheel', dx, dy, mode, t, inv}`, where `t` is when the wheel
  * happened, as `performance.timeOrigin + timeStamp` (epoch ms): the host's
  * own receive time would squeeze a burst queued behind a stall into a few
- * ms, and read slow fingers as a flick. A leftward-scrolling event of such
- * a run (`deltaX < 0`, the fingers moving right) is also cancelled here: the
- * host can drive only its panel's close from this frame, which is that
- * direction, and a parent cannot cancel the browser's history swipe for a
- * wheel that landed in a frame.
+ * ms, and read slow fingers as a flick. `inv` is the wheel's own
+ * `webkitDirectionInvertedFromDevice` (WebKit only, else null), which the host
+ * needs to read the raw `dx` as the fingers. An event of such a run whose
+ * fingers move right is also cancelled here: the host can drive only its
+ * panel's close from this frame, which is that direction, and a parent cannot
+ * cancel the browser's history swipe for a wheel that landed in a frame. With
+ * Natural scrolling on that is `deltaX < 0`, with it off `deltaX > 0`
+ * (`sign`, a copy of lib/trackpadGesture `fingerSign`).
  *
  * Disarmed until the host says it is listening: the frame posts
  * `{type: 'mc-frame-wheel-hello'}` when it starts, and relays (and cancels)
- * only after the parent answers `{type: 'mc-frame-wheel-armed', on: true}`. The
+ * only after the parent answers `{type: 'mc-frame-wheel-armed', on: true}`,
+ * which also carries `natural`, the desktop shell's Natural scrolling (or
+ * null) for a wheel that does not say. The
  * host sends `on: false` when its swipe stops listening (a phone-width window,
  * a creation surface), so the frame then leaves every wheel to the browser
  * instead of cancelling a run nobody will act on. Only the parent may arm it. */
 const FRAME_WHEEL_RELAY_BODY = `(function(){
-  var armed=false;
+  var armed=false,natural=null;
   window.addEventListener('message',function(e){
     var d=e.data;
-    if(e.source===parent&&d&&d.type==='mc-frame-wheel-armed')armed=d.on===true;
+    if(e.source===parent&&d&&d.type==='mc-frame-wheel-armed'){armed=d.on===true;natural=typeof d.natural==='boolean'?d.natural:null;}
   });
+  function sign(inv){
+    var on=typeof inv==='boolean'?inv:natural;
+    return on===false?-1:1;
+  }
   parent.postMessage({type:'mc-frame-wheel-hello'},'*');
   function room(sl,m,rtl,dx){
     if(m<=1)return false;
@@ -464,8 +482,9 @@ const FRAME_WHEEL_RELAY_BODY = `(function(){
       else axis=Math.abs(dx)>Math.abs(dy)&&!scrolls(e,dx)?'x':'own';
     }
     if(axis!=='x'||e.ctrlKey)return;
-    parent.postMessage({type:'mc-frame-wheel',dx:dx,dy:dy,mode:e.deltaMode,t:performance.timeOrigin+e.timeStamp},'*');
-    if(dx<0&&Math.abs(dx)>Math.abs(dy))e.preventDefault();
+    var inv=typeof e.webkitDirectionInvertedFromDevice==='boolean'?e.webkitDirectionInvertedFromDevice:null;
+    parent.postMessage({type:'mc-frame-wheel',dx:dx,dy:dy,mode:e.deltaMode,t:performance.timeOrigin+e.timeStamp,inv:inv},'*');
+    if(sign(inv)*dx<0&&Math.abs(dx)>Math.abs(dy))e.preventDefault();
   },{passive:false,capture:true});
 })();`
 
@@ -561,7 +580,9 @@ const EXTERNAL_LINK_TARGET_SHIM_BODY = `(function(){
  * after a real click in this frame, once per click.
  *
  *   - A middle-click on a web link is handled the same way (it asks for a new
- *     tab whatever the target).
+ *     tab whatever the target). A middle or modified click is posted with
+ *     `tab: true`, so the host opens it in a new tab even when it names a page
+ *     of the dashboard, which a plain click opens in place.
  *   - A click on a link that would open a window (`target="_blank"` or any other
  *     target but `_self`) or that would navigate this frame to another site (a
  *     bare absolute `http(s)` link) is cancelled here and, when its href is an
@@ -627,8 +648,12 @@ const LINK_BRIDGE_SHIM_BODY = `(function(){
     if (u.origin !== o || u.pathname.slice(0, 2) === '//') return null;
     return u.pathname + u.search + u.hash;
   }
-  function post(url){
-    try { P.postMessage({ type: T, url: url }, '*'); } catch (_) {}
+  // tab: the click asked for a new tab (middle or modified), so the host does not
+  // open a dashboard page in place for it.
+  function post(url, tab){
+    var m = { type: T, url: url };
+    if (tab) m.tab = true;
+    try { P.postMessage(m, '*'); } catch (_) {}
   }
   function ask(raw){
     var url = web(raw);
@@ -683,14 +708,14 @@ const LINK_BRIDGE_SHIM_BODY = `(function(){
     window.addEventListener(e.type, function(ev){
       if (ev !== e || e.defaultPrevented) return;
       e.preventDefault();
-      if (p.url) post(p.url);
+      if (p.url) post(p.url, true);
     }, { once: true });
   }
   window.addEventListener('click', function(e){
     var p = planOf(e, false);
     if (!p) return;
     if (p.bare) { p.a.setAttribute('target', '_blank'); p.a.setAttribute('rel', 'noopener noreferrer'); }
-    decide(e, p, e.ctrlKey || e.metaKey || e.shiftKey);
+    decide(e, p, e.ctrlKey || e.metaKey || e.shiftKey || e.altKey);
   }, true);
   // Hover shows where a link goes, as in a session: a web link without a title
   // gets its resolved URL as one. Some hosts (the desktop app) show no status
@@ -1376,7 +1401,7 @@ export function buildSrcdoc({
 }: BuildSrcdocOptions): string {
   // A widget hardcoded for a light canvas renders on a light canvas even when
   // the dashboard is dark -- see resolveWidgetTheme. Resolved once here so the
-  // DOM and SSR paths, the :root vars, color-scheme and the body class agree.
+  // DOM and SSR paths, the :root vars, color-scheme and the body's mode attribute agree.
   const { themeVars, mode } = resolveWidgetTheme(html, requestedThemeVars, requestedMode)
 
   // SSR / unit-test fallback: when there's no DOM (Node.js, vitest before
@@ -1500,8 +1525,9 @@ export function buildSrcdoc({
     head.appendChild(overlayStyle)
   }
 
-  // <body class="dark|light">
-  body.className = mode
+  // <body data-mode="dark|light">, the attribute the dark variant above reads. The
+  // body gets no class: see FRAME_MODE_ATTRIBUTE.
+  body.setAttribute(FRAME_MODE_ATTRIBUTE, mode)
 
   // Clipboard write-fallback shim. Installed BEFORE the LLM html below so an
   // on-load attempt sees the wrapper too; without user activation its fallback
@@ -1706,7 +1732,7 @@ function buildSrcdocSSR({ html, themeVars, mode, includeHeightReporter }: BuildS
     // document unthemed — and painted white — until the script lands.
     `<style>${styleCss}</style>` +
     `<script src="${TAILWIND_RUNTIME_PATH}" crossorigin="anonymous" onerror="${TW_ERROR_INLINE_HANDLER}"><\/script>` +
-    `</head><body class="${mode}">` +
+    `</head><body ${FRAME_MODE_ATTRIBUTE}="${mode}">` +
     `<!-- SSR fallback: LLM body omitted -->` +
     // NO clipboard shim here. This SSR builder is unreachable in production
     // (buildSrcdoc only enters it when there is no DOM — i.e. pre-jsdom unit

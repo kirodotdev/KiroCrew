@@ -150,6 +150,15 @@ disconnect. The Secrets routes do not edit it: a write or delete of that name
 returns `409` with code `managed_by_wakatime_oauth`; remove it with
 `POST /api/wakatime/oauth/disconnect`.
 
+Connected computers keeps its own state in two vault entries:
+`CONNECTED_COMPUTERS_LOCAL` (this computer's shares, its install identity and
+the queued remote revokes) and `CONNECTED_COMPUTERS_DEVICES` (the computers
+enrolled with this gateway). Each is one JSON document that feature writes by
+compare-and-swap. The Secrets routes leave both out of the listing and refuse a
+write or delete of either name with `409` and code
+`managed_by_connected_computers`; change sharing under
+**Settings → Connected computers** or with `kirocrew connected-computer`.
+
 When a stored integration name is one the runtime will not read, the response
 also carries an `unused` list of `{name, reason}` entries. The reasons are
 `wakatime_disabled` (`WAKATIME_API_KEY` stored while WakaTime is off),
@@ -365,8 +374,7 @@ kirocrew config set agent.env '{"HTTPS_PROXY": "http://proxy.example:3128", "NO_
 
 ## Where a vault item is used
 
-With the **Secrets vault redesign** preview on, each item's pane in Settings →
-Secrets has a **Used by** card. It lists the places that read the item now:
+Each item's pane in Settings → Secrets has a **Used by** card. It lists the places that read the item now:
 
 - **MCP server**: a `secret://NAME` value in the server's `env`, or the sign-in
   entries Kiro Crew keeps for an owner-added remote server.

@@ -10,7 +10,7 @@ Commands:
     kirocrew update               Update Kiro Crew via git fetch + rebuild
     kirocrew cron list|add|remove Manage scheduled jobs
     kirocrew spawn run "task"     Spawn a background subagent
-    kirocrew spawn list           List subagents
+    kirocrew spawn list           List subagents that no session started
     kirocrew learn add|list|remove Save and manage learned corrections
     kirocrew setup                Interactive setup wizard
     kirocrew doctor               Verify setup
@@ -130,6 +130,11 @@ def _is_sign_in_command(args: argparse.Namespace) -> bool:
     )
 
 
+def _headless_ssh_skips_browser_here() -> bool:
+    """Whether an SSH session with no display skips the browser here (not on macOS)."""
+    return not platform_compat.IS_MACOS
+
+
 def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
     """Gateway boot failed for *exc*: show the sign-in screen if nobody is signed in.
 
@@ -139,9 +144,12 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
     """
     from kiro_crew import lts_signin_gateway as signin
 
-    # A test or scripted start (`--test-mode`, `--json-ready`) waits for a ready
-    # line, not a browser sign-in, so it gets the refusal exit as before.
-    if getattr(args, "test_mode", False) or getattr(args, "json_ready", False):
+    # A scripted or headless start cannot use the browser-only sign-in server.
+    if (
+        getattr(args, "test_mode", False)
+        or getattr(args, "json_ready", False)
+        or getattr(args, "headless", False)
+    ):
         return
     if not signin.applies(exc):
         return
@@ -161,7 +169,7 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
     no_open = (
         bool(gw["no_open"])
         or not cfg.dashboard.auto_open_browser
-        or (is_ssh and not has_display and sys.platform != "darwin")
+        or (is_ssh and not has_display and _headless_ssh_skips_browser_here())
     )
     _host, port = parse_dashboard_url(cfg.dashboard.url)
     override = gw["port_override"]
@@ -179,6 +187,10 @@ def _serve_sign_in_first(args: argparse.Namespace, exc: BaseException) -> None:
         ).acquire()
     except GatewayLockError as lock_err:
         print(f"👻 {lock_err}", file=sys.stderr)
+        # The same refusal as the gateway's own lock below, and the same notice.
+        from kiro_crew.data_home_owner import print_if_data_home_not_owned
+
+        print_if_data_home_not_owned(config_dir())
         sys.exit(LIVE_HOLDER_EXIT_CODE if lock_err.live_holder else 1)
     try:
         _start_gateway_log_after_lock()
@@ -325,6 +337,124 @@ def _exit_on_pending_save(entry: Callable[[], None]) -> Callable[[], None]:
     return run
 
 
+def add_gateway_arguments(gw_parser: argparse.ArgumentParser) -> None:
+    """Add the ``gateway`` command's arguments to *gw_parser*.
+
+    The one definition of them: ``main()`` registers the command with it, and the
+    restart reads the running gateway's command line with it
+    (``cli_restart_headless.gateway_parser``), so the two cannot disagree on a flag.
+    """
+    gw_parser.add_argument(
+        "--slack-only",
+        action="store_true",
+        help="Slack-only mode — skip dashboard web server and SSH tunnel instructions",
+    )
+    gw_parser.add_argument(
+        "--headless",
+        action="store_true",
+        help=(
+            "Serve the gateway's HTTP services with no dashboard: no dashboard pages or "
+            "assets, no browser opened, no sign-in link printed. Listens on loopback "
+            "only. Cannot be combined with --slack-only. "
+            "Get a credential for a Crew API client with `kirocrew token --bearer`."
+        ),
+    )
+    gw_parser.add_argument(
+        "--no-crons",
+        action="store_true",
+        help="Skip cron scheduler — use when another instance handles cron execution",
+    )
+    gw_parser.add_argument(
+        "--no-tunnel",
+        action="store_true",
+        help=(
+            "Never publish a tunnel — this process refuses to start or provision "
+            "one for its whole life, whatever tunnel.enabled says. Scoped to "
+            "TUNNELS: it does not change where the dashboard binds, so a config "
+            "that widens dashboard.url off loopback still does. Use for an "
+            "instance that must not publish a tunnel (a Dev Fleet pod passes "
+            "this); reach it with `ssh -L` instead."
+        ),
+    )
+    gw_parser.add_argument(
+        "--seed",
+        metavar="FIXTURE",
+        help=(
+            "Seed $KIROCREW_HOME from the named fixture BEFORE starting the "
+            "gateway (dev tool). Fixture must exist under "
+            "src/kiro_crew/tests_fixtures/. The gateway then runs normally "
+            "against the populated $KIROCREW_HOME, with --no-tunnel forced "
+            "on. Refuses when "
+            "$KIROCREW_HOME is the main gateway home (~/.kiro/crew) or "
+            "when the target is non-empty (use --seed-replace to wipe + re-seed)."
+        ),
+    )
+    gw_parser.add_argument(
+        "--seed-replace",
+        action="store_true",
+        help=(
+            "When used with --seed, wipe $KIROCREW_HOME (rmtree) before "
+            "copying the fixture. Ignored without --seed. Does NOT "
+            "override the main-gateway-home rail — ~/.kiro/crew is refused "
+            "regardless."
+        ),
+    )
+    gw_parser.add_argument(
+        "--no-open",
+        action="store_true",
+        help="Do not auto-open the dashboard URL in the default browser on startup",
+    )
+    gw_parser.add_argument(
+        "--port",
+        metavar="PORT",
+        help=(
+            "Override the dashboard port. Pass an integer (e.g. --port 9999) "
+            "for a fixed port, or --port auto to bind to an ephemeral port "
+            "(OS-assigned). When omitted, falls back to the value in config "
+            "(dashboard.url)."
+        ),
+    )
+    gw_parser.add_argument(
+        "--json-ready",
+        action="store_true",
+        help=(
+            "Print a single line `KIROCREW_READY:{...}` to stdout once the "
+            "dashboard is bound. Payload includes port, token, pid, and "
+            "KIROCREW_HOME. Used by test harnesses to discover the bound "
+            "ephemeral port and authenticate without polling. NOTE: the "
+            "token grants gateway access for up to 20 hours — treat the "
+            "READY line as sensitive and do not commit captured stdout to "
+            "shared logs."
+        ),
+    )
+    gw_parser.add_argument(
+        "--approval",
+        choices=["reads", "yolo", "interactive"],
+        help=(
+            "Default approval mode for tool invocations. 'reads' auto-approves "
+            "read-only tools (read/list/get/search/* prefixes) on background "
+            "turns (cron jobs, the task runner, subagents); a channel turn "
+            "under 'reads' asks about every tool, as under 'interactive'. "
+            "'yolo' auto-approves all tools (refused unless KIROCREW_HOME is "
+            "explicitly set to a non-default location); 'interactive' uses "
+            "the standard Slack/dashboard prompt flow. When omitted, config "
+            "agent.approval_mode (default: auto) decides; 'auto' approves "
+            "every channel tool call the tool gate allows, without asking."
+        ),
+    )
+    gw_parser.add_argument(
+        "--test-mode",
+        action="store_true",
+        help=(
+            "Convenience alias for --port auto --no-open --json-ready "
+            "--no-tunnel --approval reads. An explicit --port or --approval value "
+            "overrides the bundle's default (e.g. --test-mode --approval "
+            "yolo uses yolo). The boolean flags --no-open, --json-ready and "
+            "--no-tunnel are forced on by --test-mode and cannot be opted out of."
+        ),
+    )
+
+
 @_exit_on_pending_save
 def main() -> None:
     """Entry point — parse args and dispatch to the appropriate subcommand."""
@@ -434,117 +564,21 @@ def main() -> None:
 
     # Each command's arguments come from a registrar, called here in registration order: a
     # ``cli_parser_*`` module's, or for ``perf``, ``bench`` and ``desktop`` their own module's.
-    # The ``gateway`` block stays inline (``pod.runtime_boot.target_supports_flag`` reads its
-    # flags from this file's text), and so do the internal ``mcp-*`` servers.
+    # The ``gateway`` arguments stay in this file (``add_gateway_arguments``;
+    # ``pod.runtime_boot.target_supports_flag`` reads its flags from this file's text),
+    # and so do the internal ``mcp-*`` servers.
     cli_parser_agent.register_chat_parser(sub, _jail_opts)
     cli_parser_gateway.register_doctor_parser(sub)
     cli_parser_gateway.register_ledger_sweep_parser(sub)
     cli_parser_gateway.register_tmp_parser(sub)
 
     # gateway
-    gw_parser = cli_help.add_command(sub, "gateway")
-    gw_parser.add_argument(
-        "--slack-only",
-        action="store_true",
-        help="Slack-only mode — skip dashboard web server and SSH tunnel instructions",
-    )
-    gw_parser.add_argument(
-        "--no-crons",
-        action="store_true",
-        help="Skip cron scheduler — use when another instance handles cron execution",
-    )
-    gw_parser.add_argument(
-        "--no-tunnel",
-        action="store_true",
-        help=(
-            "Never publish a tunnel — this process refuses to start or provision "
-            "one for its whole life, whatever tunnel.enabled says. Scoped to "
-            "TUNNELS: it does not change where the dashboard binds, so a config "
-            "that widens dashboard.url off loopback still does. Use for an "
-            "instance that must not publish a tunnel (a Dev Fleet pod passes "
-            "this); reach it with `ssh -L` instead."
-        ),
-    )
-    gw_parser.add_argument(
-        "--seed",
-        metavar="FIXTURE",
-        help=(
-            "Seed $KIROCREW_HOME from the named fixture BEFORE starting the "
-            "gateway (dev tool). Fixture must exist under "
-            "src/kiro_crew/tests_fixtures/. The gateway then runs normally "
-            "against the populated $KIROCREW_HOME. Refuses when "
-            "$KIROCREW_HOME is the main gateway home (~/.kiro/crew) or "
-            "when the target is non-empty (use --seed-replace to wipe + re-seed)."
-        ),
-    )
-    gw_parser.add_argument(
-        "--seed-replace",
-        action="store_true",
-        help=(
-            "When used with --seed, wipe $KIROCREW_HOME (rmtree) before "
-            "copying the fixture. Ignored without --seed. Does NOT "
-            "override the main-gateway-home rail — ~/.kiro/crew is refused "
-            "regardless."
-        ),
-    )
-    gw_parser.add_argument(
-        "--no-open",
-        action="store_true",
-        help="Do not auto-open the dashboard URL in the default browser on startup",
-    )
-    gw_parser.add_argument(
-        "--port",
-        metavar="PORT",
-        help=(
-            "Override the dashboard port. Pass an integer (e.g. --port 9999) "
-            "for a fixed port, or --port auto to bind to an ephemeral port "
-            "(OS-assigned). When omitted, falls back to the value in config "
-            "(dashboard.url)."
-        ),
-    )
-    gw_parser.add_argument(
-        "--json-ready",
-        action="store_true",
-        help=(
-            "Print a single line `KIROCREW_READY:{...}` to stdout once the "
-            "dashboard is bound. Payload includes port, token, pid, and "
-            "KIROCREW_HOME. Used by test harnesses to discover the bound "
-            "ephemeral port and authenticate without polling. NOTE: the "
-            "token grants gateway access for up to 20 hours — treat the "
-            "READY line as sensitive and do not commit captured stdout to "
-            "shared logs."
-        ),
-    )
-    gw_parser.add_argument(
-        "--approval",
-        choices=["reads", "yolo", "interactive"],
-        help=(
-            "Default approval mode for tool invocations. 'reads' auto-approves "
-            "read-only tools (read/list/get/search/* prefixes) on background "
-            "turns (cron jobs, the task runner, subagents); a channel turn "
-            "under 'reads' asks about every tool, as under 'interactive'. "
-            "'yolo' auto-approves all tools (refused unless KIROCREW_HOME is "
-            "explicitly set to a non-default location); 'interactive' uses "
-            "the standard Slack/dashboard prompt flow. When omitted, config "
-            "agent.approval_mode (default: auto) decides; 'auto' approves "
-            "every channel tool call the tool gate allows, without asking."
-        ),
-    )
-    gw_parser.add_argument(
-        "--test-mode",
-        action="store_true",
-        help=(
-            "Convenience alias for --port auto --no-open --json-ready "
-            "--approval reads. An explicit --port or --approval value "
-            "overrides the bundle's default (e.g. --test-mode --approval "
-            "yolo uses yolo). The boolean flags --no-open and --json-ready "
-            "are forced on by --test-mode and cannot be opted out of."
-        ),
-    )
+    add_gateway_arguments(cli_help.add_command(sub, "gateway"))
 
     cli_parser_gateway.register_setup_parser(sub)
     cli_parser_gateway.register_manifest_parser(sub)
     cli_parser_agent.register_cron_parser(sub)
+    cli_parser_agent.register_resource_subs_parser(sub)
     cli_parser_agent.register_spawn_parser(sub)
     cli_parser_agent.register_models_parser(sub)
     cli_parser_agent.register_run_parser(sub, _jail_opts)
@@ -565,11 +599,16 @@ def main() -> None:
 
     cli_parser_agent.register_knowledge_parser(sub)
     cli_parser_admin.register_secrets_parser(sub)
+    from kiro_crew.connected_computers.cli import register_parser as register_connected_computer
+
+    register_connected_computer(sub)
     cli_parser_admin.register_pod_parser(sub)
     cli_parser_gateway.register_update_parser(sub)
     cli_parser_gateway.register_stop_parser(sub)
     cli_parser_gateway.register_restart_parser(sub)
+    cli_parser_gateway.register_resume_parser(sub)
     cli_parser_gateway.register_gateway_pid_parser(sub)
+    cli_parser_gateway.register_mcp_parser(sub)
     cli_parser_gateway.register_service_parser(sub)
     cli_parser_gateway.register_sandbox_parser(sub)
     cli_parser_gateway.register_kas_parser(sub)
@@ -678,6 +717,12 @@ def main() -> None:
     arena_cap = platform_compat.MallocArenaCap()
     if args.command == "gateway":
         arena_cap = platform_compat.limit_malloc_arenas()
+        # Only the gateway keeps the full path-resolver pool, and before anything
+        # below can build it. A module setting, not an environment variable, so
+        # the processes the gateway starts keep the floor.
+        from kiro_crew.executors import size_path_resolver_for_gateway
+
+        size_path_resolver_for_gateway()
 
     # The mcp-* stdio servers run one per agent session, so a gateway hosts
     # dozens. If any import reaches numpy, OpenBLAS/OpenMP start one spinning
@@ -722,9 +767,10 @@ def main() -> None:
     # whenever there is no usable target, so a bad pointer can never leave the
     # host with no gateway. Gateway only: a plain CLI invocation must keep running
     # the install the user typed, not a worktree someone made live.
+    live_target_exec = False
     if args.command == "gateway":
         _refuse_unpersistable_data_home()
-        maybe_reexec(sys.argv[1:])
+        live_target_exec = maybe_reexec(sys.argv[1:])
 
     # ``gateway --seed <fixture>`` runs BEFORE ``KiroCrewConfig.load()`` and the
     # file-log handler: both call ``config_dir()``, which ``mkdir``s $KIROCREW_HOME
@@ -766,6 +812,8 @@ def main() -> None:
         from kiro_crew.mcp_gateway.agent_socket import record_boot_agent_socket
 
         record_boot_agent_socket()
+        # Before the platform boot below can resolve the Kiro home.
+        _isolate_test_mode_kiro_home(args)
 
     # ── Platform context boot (CPP seam) ──
     # Resolve + install the PlatformContext ONCE, before any subcommand spins up
@@ -852,6 +900,7 @@ def main() -> None:
         _jail_reexec_gate(args.command, getattr(args, "no_jail", False))
 
     if args.command == "chat":
+        from kiro_crew import cli_chat_runs
         from kiro_crew.cli_chat_headless import EXIT_USAGE as _headless_usage
         from kiro_crew.cli_chat_headless import main as _headless_main
         from kiro_crew.cli_chat_headless import (
@@ -859,12 +908,30 @@ def main() -> None:
         )
 
         if getattr(args, "headless", False):
+            if args.list_chats or args.continue_chat:
+                print("Error: --list and --continue are not --headless flags", file=sys.stderr)
+                sys.exit(_headless_usage)
             sys.exit(_headless_main(args))
         stray = _headless_stray(args)
         if stray:
             print(f"Error: {stray} needs --headless", file=sys.stderr)
             sys.exit(_headless_usage)
-        _run_chat(args.message, args.model, agent=getattr(args, "agent", None))
+        if args.list_chats:
+            cli_chat_runs.print_runs()
+            return
+        try:
+            message = resolve_chat_message(args.message)
+        except StdinMessageError as exc:
+            print(f"Error: {exc}", file=sys.stderr)
+            sys.exit(1)
+        run = cli_chat_runs.ChatRun(agent=args.agent or "")
+        try:
+            if args.continue_chat:
+                run.resume = cli_chat_runs.choose_resume(args.agent)
+            _run_chat(message, args.model, agent=args.agent, run=run)
+        except cli_chat_runs.CannotContinue as exc:
+            print(f"\nError: {exc}", file=sys.stderr)
+            sys.exit(1)
     elif args.command == "gateway":
         # The gateway's status lines are plain print() calls. Off a terminal
         # (systemd journal, launchd file, the Desktop supervisor's log fd, a
@@ -872,8 +939,8 @@ def main() -> None:
         # they surface at exit, stamped with the stop time, or never after a
         # kill or an in-app os.execv. One reconfigure here, before the first
         # status print, covers every launcher; a terminal is already
-        # line-buffered and is left alone. Gateway-only: no other subcommand
-        # is long-lived under a service manager.
+        # line-buffered and is left alone. The gateway and `doctor` are the
+        # only subcommands that take it (doctor's reason is at its branch).
         platform_compat.ensure_line_buffered_stdout()
         # Seam-supplied pre-launch checks (CPP IdentityProvider seam). Runs
         # HERE in the gateway dispatch — not in boot_platform (which runs for
@@ -911,6 +978,13 @@ def main() -> None:
         # running. Only while SIGALRM is at its default disposition, the same
         # ownership rule the watchdog applies when it arms.
         disarm_inherited_alarm()
+        # The same rule for children: the ones the predecessor started are still
+        # this pid's after the exec, but nothing in this image owns them, so
+        # each would stay a zombie for the gateway's lifetime. Collect only the
+        # pids the predecessor named (reexec_children).
+        from kiro_crew.reexec_children import adopt_inherited_children
+
+        adopt_inherited_children()
         # Install crash breadcrumbs (atexit + excepthook) before asyncio.run
         # so any fatal exception writes to crash.log.
         # The asyncio loop handler is installed later inside run().
@@ -943,6 +1017,11 @@ def main() -> None:
             ).acquire()
         except GatewayLockError as exc:
             print(f"👻 {exc}", file=sys.stderr)
+            # Files an earlier root run left are named here: this start ends before
+            # the after-ready notice that would name them.
+            from kiro_crew.data_home_owner import print_if_data_home_not_owned
+
+            print_if_data_home_not_owned(config_dir())
             # A live holder is a sibling gateway already serving this home, so
             # retrying can only meet the same refusal: exit the code the systemd
             # unit's RestartPreventExitStatus= names (service/linux_unit.py) and let
@@ -953,6 +1032,8 @@ def main() -> None:
             # Only now, holding the lock, move the previous run's log aside: a
             # start refused above must never rotate a running gateway's log.
             _start_gateway_log_after_lock()
+            if live_target_exec:
+                logger.info("live target in use; handed over by exec")
             # Windows: every spawn on this loop builds its child off-loop.
             asyncio.run(_gateway(**gw_kwargs), loop_factory=gateway_loop_factory())
         finally:
@@ -966,6 +1047,11 @@ def main() -> None:
             whatsapp=getattr(args, "whatsapp", False),
         )
     elif args.command == "doctor":
+        # Doctor's rows are print() calls and its probes log WARNING records to
+        # stderr, which CPython writes at once. Captured (a pipe or a file),
+        # stdout is block-buffered, so a record lands inside a half-written
+        # row; written line by line, a record can fall only between rows.
+        platform_compat.ensure_line_buffered_stdout()
         _doctor(
             platform_boot_error=_platform_boot_error,
             bundle=getattr(args, "bundle", False),
@@ -993,6 +1079,10 @@ def main() -> None:
         from kiro_crew.cli_commands import _cron
 
         _cron(args)
+    elif args.command == "resource-subs":
+        from kiro_crew.cli_resource_subs import resource_subs
+
+        resource_subs(args)
     elif args.command == "spawn":
         from kiro_crew.cli_commands import _spawn
 
@@ -1081,7 +1171,11 @@ def main() -> None:
 
         run_computer(getattr(args, "computer_args", []))
     elif args.command == "eval":
+        from kiro_crew.agent_sdk.drivers.acp_vocab import AcpError, AcpRuntimeError
+        from kiro_crew.agent_sdk.host_auth import for_terminal
         from kiro_crew.cli_commands import _eval_run_flag_refusal, _run_eval, _run_eval_tasks
+        from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
+        from kiro_crew.terminal_safe import safe_terminal_line
 
         _eval_refusal = _eval_run_flag_refusal(args)
         if _eval_refusal:
@@ -1089,7 +1183,21 @@ def main() -> None:
             sys.exit(2)
         if args.scenarios[:1] == ["run"]:
             sys.exit(_run_eval_tasks(args))
-        asyncio.run(_run_eval(args))
+        try:
+            asyncio.run(_run_eval(args))
+        except (
+            AcpError,
+            AcpRuntimeError,
+            SandboxCeilingUnsealable,
+            SandboxUnavailableError,
+        ) as exc:
+            # A scenario or judge session could not start: the backend refused it (a
+            # signed-out kiro-cli, a KAS engine that cannot be installed) or the host
+            # cannot sandbox it. Its text names what failed, so that one line is the
+            # output; the traceback is logged at DEBUG.
+            logger.debug("eval: a session could not start", exc_info=True)
+            print(f"Error: {safe_terminal_line(for_terminal(str(exc)))}", file=sys.stderr)
+            sys.exit(1)
     elif args.command == "security":
         from kiro_crew.cli_commands import _security
 
@@ -1132,7 +1240,7 @@ def main() -> None:
         else:
             from kiro_crew.cli_server import _update
 
-            _update(force=args.force)
+            _update(force=args.force, release=args.release)
             # A manual update that finished is the fix for a failed boot apply.
             from kiro_crew import update_next_start
 
@@ -1141,9 +1249,32 @@ def main() -> None:
             except OSError:
                 pass  # the notice stays; the update itself succeeded
     elif args.command == "stop":
+        from kiro_crew import kept_grants
         from kiro_crew.cli_server import _stop
 
-        _stop(args.port, expect_pid=args.expect_pid)
+        if args.expect_pid is not None or getattr(args, "keeps_grants", False):
+            # The desktop app's pid-pinned stop, which it runs before an update and to
+            # restart a stuck gateway, and its "Stop and restart" of an older gateway
+            # (``--keeps-grants``): not a stop the user chose, so grants are kept.
+            _stop(args.port, expect_pid=args.expect_pid)
+        else:
+            # The mark always lands in this data home: a spurious one ends only this
+            # home's kept grants, the safe direction. A --port gateway this home
+            # cannot prove is its own may use another home, so the user is told.
+            if args.port is not None and not kept_grants.port_in_this_home(args.port):
+                print(
+                    f"Note: could not confirm the gateway on port {args.port} uses this "
+                    "data home. If it uses another one, its kept YOLO and chat trust stay "
+                    "on: run kirocrew stop with its KIROCREW_HOME set to end them."
+                )
+            kept_grants.run_user_stop(
+                lambda: _stop(args.port, expect_pid=args.expect_pid), via="cli"
+            )
+            # A headless Windows desktop install installs an update armed for it
+            # once a person stops the gateway; on every other install this is a no-op.
+            from kiro_crew.cli_desktop_update import apply_after_stop
+
+            apply_after_stop()
     elif args.command == "restart":
         if args.max_wait is not None and not args.when_idle:
             print("❌ --max-wait applies only with --when-idle.", file=sys.stderr)
@@ -1156,10 +1287,20 @@ def main() -> None:
             from kiro_crew.cli_server import _restart
 
             _restart(args.port)
+    elif args.command == "resume":
+        from kiro_crew.cli_resume import resume_cmd
+
+        resume_cmd(args)
     elif args.command == "gateway-pid":
         from kiro_crew.cli_server import _gateway_pid
 
         _gateway_pid(args.port)
+    elif args.command == "mcp":
+        from kiro_crew.cli_commands_mcp import mcp_cmd
+
+        rc = mcp_cmd(args)
+        if rc:
+            raise SystemExit(rc)
     elif args.command == "service":
         from kiro_crew.cli_server import _service_cmd
 
@@ -1182,6 +1323,10 @@ def main() -> None:
         from kiro_crew.cli_server import _token
 
         _token(args)
+    elif args.command == "connected-computer":
+        from kiro_crew.connected_computers.cli import run as connected_computer_cmd
+
+        sys.exit(connected_computer_cmd(args))
     elif args.command == "open":
         from kiro_crew.cli_open import cmd_open
 
@@ -1189,7 +1334,14 @@ def main() -> None:
     elif args.command == "logout":
         from kiro_crew.cli_server import _logout, resolve_client_port
 
-        _logout(resolve_client_port(args.port))
+        # An omitted --link (None) revokes everything and a given one, blank
+        # included, is passed on for `_logout` to judge, so the two stay apart.
+        link = getattr(args, "link", None)
+        port = resolve_client_port(args.port)
+        if link is None:
+            _logout(port)
+        else:
+            _logout(port, link)
     elif args.command == "status":
         from kiro_crew.cli_server import _status
 
@@ -1256,6 +1408,7 @@ def main() -> None:
 from kiro_crew import cli_parser_admin, cli_parser_agent, cli_parser_gateway  # noqa: E402
 from kiro_crew.cli_bench import bench_cmd, register_bench_parser  # noqa: E402
 from kiro_crew.cli_chat import _run_chat  # noqa: E402
+from kiro_crew.cli_chat_stdin import StdinMessageError, resolve_chat_message  # noqa: E402
 from kiro_crew.cli_cloud import add_size_choices as _cloud_size_choices  # noqa: E402, F401
 from kiro_crew.cli_cloud import handle_cloud  # noqa: E402
 from kiro_crew.cli_config import _config_cmd  # noqa: E402
@@ -1265,6 +1418,7 @@ from kiro_crew.cli_gateway_boot import (  # noqa: E402
     _diagnostic_bind_address,
     _diagnostic_port,
     _install_child_watcher,
+    _isolate_test_mode_kiro_home,
     _refuse_unpersistable_data_home,
     _resolve_gateway_args,
 )

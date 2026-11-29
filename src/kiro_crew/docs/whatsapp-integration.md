@@ -176,7 +176,12 @@ them to a family group:
 Here `447700900111` can use the agent in Work only; Family uses the global list.
 An empty list (`"allowed_wa_ids": []`) admits nobody but you in that group, even
 if the global list has numbers, and so does a value that is not a list. Numbers
-are digits only, with the country code and no `+`; anything else is ignored.
+are digits only, with the country code and no `+`; anything else in
+`config.json` is ignored. The Settings panel's save (`PUT /api/whatsapp/config`)
+stores a number typed with its `+`, spaces, dashes or brackets, or as a
+`<number>@s.whatsapp.net` JID, as its digits, in the global list and in any
+group's own list the request carries, and refuses an entry that is still not a
+number (`invalid WhatsApp number: …`).
 Attachments follow the same answer: files are downloaded only for numbers that
 group admits.
 
@@ -242,10 +247,13 @@ and exact, so `/stop the presses` reaches the agent as a sentence.
   `3` (trust this session). No reply within five minutes denies. Only the linked
   account can answer, so an allow-listed peer or a group member cannot approve
   anything.
-- **Photos, voice notes and documents work in both directions**: send one and the
-  agent reads it (a voice note is transcribed); when the agent produces an image
-  it arrives as a picture rather than a file path. Anything that cannot be read
-  (a location, a poll, a contact card) is acknowledged rather than ignored.
+- **Photos, voice notes and documents you send are read** (a voice note is
+  transcribed), and when a reply references a local image it arrives as a picture
+  rather than a file path. The `file_send` tool has no WhatsApp leg: a file it
+  sends does not arrive in the chat, but on the dashboard card and, when Slack is
+  connected, in Slack (the session's linked thread, else your DM with the bot).
+  Anything that cannot be
+  read (a location, a poll, a contact card) is acknowledged rather than ignored.
 - **A voice note can be answered with a voice note**: set
   `whatsapp.auto_reply_to_voice` to `true` and the agent speaks its answer as a
   voice note after the text, using your `voice_reply` settings. It needs

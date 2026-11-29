@@ -228,6 +228,61 @@ def test_a_repeated_proposal_of_a_card_being_applied_writes_no_row(world, tmp_pa
     assert len(rows) == 1
 
 
+def test_a_proposal_already_in_effect_expires_the_callers_waiting_twin(world, tmp_path):
+    """The values were set another way while the card waited: the repeat is
+    answered ``no_change``, and the waiting card stops asking."""
+    store = CardStore(tmp_path / "c.json")
+
+    async def go(c):
+        first = await _propose_setting(c)
+        world.config["chat.verbosity"] = "ultra-brief"
+        again = await c.post(
+            "/api/cards/agent/propose",
+            json={
+                "kind": "setting.change",
+                "params": {"path": "chat.verbosity", "value": "ultra-brief"},
+            },
+            headers=AGENT,
+        )
+        return first, again.status, await again.json(), c.server.app["state"].frames
+
+    first, status, body, frames = _run(world, store, go)
+    assert status == 400 and body["code"] == "no_change"
+    assert store.get(first["id"])["status"] == "expired"
+    assert store.take_unreported(SLOT) == []
+    assert frames[-1][1]["card"]["id"] == first["id"]
+    assert frames[-1][1]["card"]["status"] == "expired"
+
+
+def test_a_proposal_already_in_effect_is_answered_no_change_when_the_store_is_unreadable(
+    world, tmp_path, monkeypatch
+):
+    store = CardStore(tmp_path / "c.json")
+
+    def unreadable(_path):
+        raise OSError("store unreadable")
+
+    monkeypatch.setattr(cards, "_read_store", unreadable)
+    world.config["chat.verbosity"] = "ultra-brief"
+
+    async def go(c):
+        with pytest.raises(cards.CardError) as warm:
+            await store.warm()
+        r = await c.post(
+            "/api/cards/agent/propose",
+            json={
+                "kind": "setting.change",
+                "params": {"path": "chat.verbosity", "value": "ultra-brief"},
+            },
+            headers=AGENT,
+        )
+        return warm.value.code, r.status, await r.json()
+
+    warm_code, status, body = _run(world, store, go)
+    assert warm_code == "store_unavailable"
+    assert status == 400 and body["code"] == "no_change"
+
+
 def test_an_internal_or_app_caller_can_never_apply_a_card(world, tmp_path):
     store = CardStore(tmp_path / "c.json")
 
@@ -899,13 +954,59 @@ def test_crewmate_delete_memory_line_uses_the_display_name():
 
 
 def test_shim_routes_get_member_capabilities(monkeypatch):
-    sent: list[str] = []
+    from kiro_crew.dashboard.handlers import _bounded_read
+
+    sent: list[tuple[str, float]] = []
     monkeypatch.setattr(mcp_guide, "_strict_session_key", lambda: (SK, ""))
     monkeypatch.setattr(
-        mcp_guide, "_get", lambda path, session_key: sent.append(path) or {"rows": []}
+        mcp_guide,
+        "_get",
+        lambda path, session_key, timeout: sent.append((path, timeout)) or {"rows": []},
     )
     json.loads(mcp_guide._call_tool_inner("get_member_capabilities", {"member": "mate"}))
-    assert sent == ["/api/cards/agent/capabilities?member=mate"]
+    assert [path for path, _ in sent] == ["/api/cards/agent/capabilities?member=mate"]
+    # Waits past the route's own deadline, so a slow read reaches the model as the
+    # route's explanation rather than a bare transport timeout.
+    assert sent[0][1] > _bounded_read.GET_TIMEOUT_SECS
+
+
+def test_a_timed_out_capabilities_read_tells_the_model_what_to_say(world, tmp_path, monkeypatch):
+    import threading
+
+    from kiro_crew.dashboard.handlers import _bounded_read
+    from kiro_crew.testing.wait import finished
+
+    release = threading.Event()
+
+    def blocked(app, member):
+        release.wait()
+        return {}
+
+    monkeypatch.setattr(cards, "member_capabilities_view", blocked)
+    monkeypatch.setattr(
+        _bounded_read, "GET_TIMEOUT_SECS", 0.05
+    )  # flake-ok: the read blocks until released, so the deadline always expires first
+
+    async def go(client):
+        try:
+            response = await finished(
+                client.get("/api/cards/agent/capabilities?member=Radar", headers=AGENT),
+                "GET /api/cards/agent/capabilities with its read blocked",
+            )
+            return response.status, await response.json()
+        finally:
+            release.set()
+
+    status, body = _run(world, CardStore(tmp_path / "c.json"), go)
+    assert status == 503
+    assert body["code"] == "capabilities_unavailable"
+    assert body["reason"] == "timed_out"
+    assert "'Radar'" in body["error"]
+    assert "Do not retry" in body["error"]
+    assert "gateway log" in body["error"]
+    assert mcp_guide._error_for("get_member_capabilities", body).startswith(
+        "Error: capabilities_unavailable: reading the abilities of Bot 'Radar'"
+    )
 
 
 # ── manual saves the hook forwards, preview shapes and the card read routes ──

@@ -81,6 +81,52 @@ _FORWARD_LOOKING_DOC_PREFIXES: tuple[str, ...] = (
     "docs/request-for-change/",
     "docs/task-specs/",
 )
+# A doc outside those trees that specifies something not built yet says so on its
+# own ``Status:`` line, the convention module specs already use for
+# ``Status: implemented``. Only the dead-identifier check honours it: a planned
+# schema's field names are absent by design, but a path it cites into today's code
+# is still a claim about this tree, so the path checks keep reading it.
+_PLANNED_STATUS_RE = re.compile(r"^Status:\s*planned\b", re.IGNORECASE)
+# Records of a past state, which keep the names that held when they were written.
+# A decision entry is immutable (``scripts/check_decisions_history.py``) and the
+# decisions index summarises entries, a changelog section describes a shipped
+# release, and the testing sweep findings record each measured pass as it ran. A
+# later rename cannot be followed there, so only the dead-identifier check skips
+# them; their paths are still claims about today's tree.
+_HISTORY_RECORD_DOC_PREFIXES: tuple[str, ...] = (
+    "docs/decisions/",
+    "CHANGELOG.md",
+    "docs/system-specs/common/testing-sweep-findings.md",
+)
+# How far down a doc its Status line may sit: under the title and a short lede.
+_STATUS_HEAD_LINES = 12
+
+# Identifiers defined OUTSIDE this repository (a vendor API, another harness, an
+# OS facility), one per line in this file with a ``#`` comment naming the source.
+# The code index cannot tell an absent vendor name from a renamed local one, so
+# the only honest exemption is a curated list someone checked. A name this repo
+# defines never belongs here: it would hide its own rename.
+EXTERNAL_IDENTIFIERS_FILE = ".github/docs-lint-external-identifiers.txt"
+
+# Doc trees rendered from a spec, each paired with that spec's directory. The
+# spec sits in a forward-looking tree the code index never reads, so every error
+# code and field a planned endpoint names would read as dead on the rendered page.
+# A name the spec defines is live on its own pages only.
+_IDENT_SPEC_RENDERED_DOCS: tuple[tuple[str, str], ...] = (
+    ("docs/reference/crew-api/", "docs/request-for-change/assets/crew-api"),
+)
+
+# Names ONE doc owns: keys of an output schema it defines, fields an agent writes
+# into free-form notes (``defines``), or a name it cites because it is wrong or
+# retired (``wrong-on-purpose``). Declared on its own line as
+# ``<!-- docs-lint: defines a, b -->``, outside fences, so an example of the syntax
+# declares nothing. Only the dead-identifier check reads it, and only for that doc.
+# Two guards keep it honest: a declared name the code defines, or that the doc no
+# longer names in a code span, is a failing finding against the doc.
+_DOC_DECLARATION_RE = re.compile(
+    r"^[ \t]*<!--[ \t]*docs-lint:[ \t]*(?:defines|wrong-on-purpose)[ \t]+(.*?)[ \t]*-->",
+    re.MULTILINE,
+)
 
 # A source path written from the REPO ROOT, so it resolves or it is wrong. Both
 # boundaries are load-bearing. The lookBEHIND keeps the ``docs/`` and ``src/`` arms
@@ -159,10 +205,17 @@ _COUPLING_AMBIGUOUS_NAMES: frozenset[str] = frozenset({"README.md"})
 # `website/integration/` holds the vitest integration suite, so a doc naming one
 # of its test files (`CronNotificationButtons`) cites something real.
 # `website/electron/` holds the desktop shell, so a doc naming one of its symbols
-# (`checkForUpdates`) cites something real.
+# (`checkForUpdates`) cites something real. `website/public/` holds the service
+# worker and the hand-written app shims served as-is (`fetchAssetWithRetry`), and
+# `website/playwright/` the browser E2E specs (`reapplyConfirm`). The files in
+# `_IDENT_CODE_FILES` are first-party code or config that no tree holds: the
+# repo-root Python helpers, `setup.cfg` (flake8's `max_line_length`), and the two
+# website build configs (`vendorRuntimePlugin`, Playwright's `webServer`).
 _IDENT_SNAKE_RE = re.compile(r"\b[a-z][a-z0-9]*(?:_[a-z0-9]+)+\b")
 _IDENT_CAMEL_RE = re.compile(r"\b[A-Za-z][a-z0-9]*(?:[A-Z][a-z0-9]+)+\b")
 _IDENT_TOKEN_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]{2,}")
+# ``<ApplicationName>`` inside a code span is a slot the reader fills in.
+_ANGLE_PLACEHOLDER_RE = re.compile(r"<[A-Za-z_][A-Za-z0-9_]*>")
 # Shorter than this and the token is a word, not a symbol.
 _IDENT_MIN_LEN = 8
 _IDENT_CODE_TREES: tuple[str, ...] = (
@@ -171,12 +224,21 @@ _IDENT_CODE_TREES: tuple[str, ...] = (
     "website/scripts",
     "website/integration",
     "website/electron",
+    "website/public",
+    "website/playwright",
     "scripts",
     "test",
     "packages",
     "packaging",
     "site",
     ".github",
+)
+_IDENT_CODE_FILES: tuple[str, ...] = (
+    "conftest.py",
+    "xdist_budget.py",
+    "setup.cfg",
+    "website/vite.config.ts",
+    "website/playwright.config.ts",
 )
 # Markdown and plain text are deliberately ABSENT. Documentation is what this
 # check is auditing, so counting a doc as a definition lets one stale page keep a
@@ -266,6 +328,44 @@ def _is_forward_looking(rel: str) -> bool:
     return rel.startswith(_FORWARD_LOOKING_DOC_PREFIXES)
 
 
+def _declares_planned(text: str) -> bool:
+    """True for a doc whose own head carries a ``Status: planned`` line."""
+    head = text.splitlines()[:_STATUS_HEAD_LINES]
+    return any(_PLANNED_STATUS_RE.match(line) for line in head)
+
+
+def _doc_declared_names(text: str) -> set[str]:
+    """The names a doc's own ``<!-- docs-lint: ... -->`` lines declare, fences aside."""
+    names: set[str] = set()
+    for match in _DOC_DECLARATION_RE.finditer(_strip_fences(text)):
+        names.update(name for name in re.split(r"[\s,]+", match.group(1)) if name)
+    return names
+
+
+def _external_identifiers(root: Path) -> frozenset[str]:
+    """The curated external names in :data:`EXTERNAL_IDENTIFIERS_FILE`.
+
+    An absent file is an empty list, which is the strict reading: every name is
+    then checked against the code.
+    """
+    path = root / EXTERNAL_IDENTIFIERS_FILE
+    if not _is_regular_file(path):
+        return frozenset()
+    names = (line.split("#", 1)[0].strip() for line in _read(path).splitlines())
+    return frozenset(name for name in names if name)
+
+
+def _spec_identifiers(root: Path, spec_dir: str) -> frozenset[str]:
+    """Every identifier-shaped token in the spec files under ``spec_dir``."""
+    tokens: set[str] = set()
+    base = root / spec_dir
+    if base.is_dir():
+        for path in sorted(base.iterdir()):
+            if path.suffix in _IDENT_CODE_SUFFIXES and _is_regular_file(path):
+                tokens.update(_IDENT_TOKEN_RE.findall(_read(path)))
+    return frozenset(tokens)
+
+
 def _iter_code_spans(text: str):
     """Yield ``(line_number, inline-code content)`` for prose, fenced blocks aside.
 
@@ -321,6 +421,10 @@ def _identifier_index(root: Path) -> frozenset[str]:
                     tokens.update(_IDENT_TOKEN_RE.findall(_read(path)))
                 except OSError:
                     continue
+    for name in _IDENT_CODE_FILES:
+        path = root / name
+        if _is_regular_file(path):
+            tokens.update(_IDENT_TOKEN_RE.findall(_read(path)))
     frozen = frozenset(tokens)
     _identifier_index._cache = (root, frozen)  # type: ignore[attr-defined]
     return frozen
@@ -547,28 +651,75 @@ def check_dead_identifiers(root: Path, docs: list[Path], findings: Findings) -> 
     worth more here than a gate they learn to skip.
 
     Forward-looking genres are skipped for the same reason as the path check, and
-    documentation placeholders (``MyPage``) are meant to be absent.
+    so is a doc whose head says ``Status: planned`` and a record of a past state
+    (:data:`_HISTORY_RECORD_DOC_PREFIXES`). Documentation placeholders (``MyPage``,
+    or a name in angle brackets such as ``<ApplicationName>``) are meant to be
+    absent, and a name in the curated external list
+    is defined somewhere this repo cannot see. A page rendered from a spec
+    (:data:`_IDENT_SPEC_RENDERED_DOCS`) also counts the names its spec defines as
+    live. A name the doc itself declares
+    (:data:`_DOC_DECLARATION_RE`) passes in that doc only, and fails the run once
+    the code defines it or the doc stops naming it.
     """
-    live = _identifier_index(root)
+    code = _identifier_index(root)
+    external = _external_identifiers(root)
+    # A listed name the code now defines is no longer external, and left listed it
+    # would hide that name's next rename. Failing here is what holds the list to
+    # its own rule; the fix is deleting the line.
+    for token in sorted(external & code):
+        findings.facts.append(
+            FactFinding(
+                CHECK_DEAD_IDENTIFIER,
+                EXTERNAL_IDENTIFIERS_FILE,
+                token,
+                "is defined in this repo's code; delete it from the external list",
+            )
+        )
+    live = code | external
+    spec_live = {
+        doc_prefix: live | _spec_identifiers(root, spec_dir)
+        for doc_prefix, spec_dir in _IDENT_SPEC_RENDERED_DOCS
+    }
     for doc in docs:
         rel_doc = _rel(doc, root)
         if _is_forward_looking(rel_doc):
             continue
+        doc_live = next(
+            (names for prefix, names in spec_live.items() if rel_doc.startswith(prefix)), live
+        )
         try:
             text = _read(doc)
         except OSError:
             continue
-        for _lineno, code in _iter_code_spans(text):
+        if _declares_planned(text):
+            continue
+        if rel_doc.startswith(_HISTORY_RECORD_DOC_PREFIXES):
+            continue
+        spans = [span for _lineno, span in _iter_code_spans(text)]
+        declared = _doc_declared_names(text)
+        named = {token for span in spans for token in _IDENT_TOKEN_RE.findall(span)}
+        for token in sorted(declared & code):
+            detail = "is defined in this repo's code; drop it from this doc's docs-lint comment"
+            findings.facts.append(FactFinding(CHECK_DEAD_IDENTIFIER, rel_doc, token, detail))
+        for token in sorted(declared - named):
+            detail = "is declared in this doc's docs-lint comment but no code span names it"
+            findings.facts.append(FactFinding(CHECK_DEAD_IDENTIFIER, rel_doc, token, detail))
+        # One finding per name per doc: the baseline keys on that triple, and a doc
+        # naming one stale symbol eight times has one thing to fix, not eight.
+        reported: set[str] = set()
+        for span in spans:
+            cited = _ANGLE_PLACEHOLDER_RE.sub(" ", span)
             for pattern in (_IDENT_SNAKE_RE, _IDENT_CAMEL_RE):
-                for token in pattern.findall(code):
+                for token in pattern.findall(cited):
                     if len(token) < _IDENT_MIN_LEN:
                         continue
                     if token.lower() in _IDENT_STOPWORDS:
                         continue
                     if token.startswith(_IDENT_PLACEHOLDER_PREFIXES):
                         continue
-                    if token in live:
+                    if token in doc_live or token in declared or token in reported:
                         continue
+                    reported.add(token)
                     findings.advisories.append(FactFinding(CHECK_DEAD_IDENTIFIER, rel_doc, token))
 
 

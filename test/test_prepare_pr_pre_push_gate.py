@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import subprocess
 import sys
 from pathlib import Path
@@ -110,10 +111,20 @@ def _enter(repo: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     return repo
 
 
+@pytest.fixture(scope="module")
+def _repo_template(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """:func:`_make_repo` built once per module; each test gets its own copy."""
+    return _make_repo(tmp_path_factory.mktemp("pre-push-gate-template"), "repo")
+
+
+def _copy_repo(template: Path, parent: Path, name: str) -> Path:
+    return Path(shutil.copytree(template, parent / name, symlinks=True))
+
+
 @pytest.fixture
-def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
+def repo(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _repo_template: Path) -> Path:
     """A branch one commit past a synthetic ``origin/main``, with the cwd set to it."""
-    return _enter(_make_repo(tmp_path, "repo"), monkeypatch)
+    return _enter(_copy_repo(_repo_template, tmp_path, "repo"), monkeypatch)
 
 
 @pytest.fixture
@@ -168,6 +179,38 @@ def test_a_skip_with_a_code_covers_a_gate_that_cannot_run(repo, use_gates) -> No
 def test_the_base_sha_reaches_a_gate_that_asks_for_it(repo, use_gates) -> None:
     use_gates(BASE_GATE)
     assert gate.main(["pre_push_gate.py"]) == 0
+
+
+@pytest.mark.parametrize("base", ["origin/main", "refs/remotes/origin/main"])
+def test_a_remote_qualified_base_finds_the_same_merge_base(repo, use_gates, capsys, base) -> None:
+    # --base origin/main finds the merge base with origin/main, so a gate that
+    # needs the base sha gets one.
+    use_gates(BASE_GATE)
+    assert gate.main(["pre_push_gate.py", "--base", base]) == 0
+    assert "no merge base" not in capsys.readouterr().out
+
+
+def test_a_local_branch_named_like_the_remote_base_does_not_move_the_merge_base(repo) -> None:
+    """The merge base is taken with ``refs/remotes/origin/<base>``. A short
+    ``origin/main`` resolves a local branch of that name first, and one at HEAD
+    would make HEAD the merge base, so no diff-scoped gate would see the change."""
+    remote_base = _git(repo, "rev-parse", "refs/remotes/origin/main")
+    _git(repo, "branch", "origin/main", "HEAD")
+
+    assert gate._base_sha("main") == remote_base
+
+
+def test_the_default_base_is_the_remote_default_branch_beside_a_local_namesake(repo) -> None:
+    """With no --base, the base comes from the full target of
+    ``refs/remotes/origin/HEAD``. Beside a local branch named ``origin/trunk``,
+    git's ``--short`` record of it turns into ``remotes/origin/trunk``; read in
+    full, it still names ``trunk``."""
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", "refs/remotes/origin/main")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    _git(repo, "branch", "origin/trunk", "HEAD")
+
+    assert gate._base_sha("") == _git(repo, "rev-parse", "refs/remotes/origin/trunk")
 
 
 def test_a_gate_whose_paths_match_no_changed_file_does_not_run(repo, use_gates) -> None:
@@ -463,11 +506,11 @@ def test_a_git_that_fails_is_an_error_not_a_clean_tree(repo, use_gates, capsys) 
 
 
 def test_a_repository_directory_with_spaces_and_non_ascii_gets_its_proof(
-    tmp_path, monkeypatch, use_gates
+    tmp_path, monkeypatch, use_gates, _repo_template
 ) -> None:
     # Windows drops a trailing space from a directory name, so the space is only added elsewhere.
     name = "r\u00e9po with spaces" + ("" if sys.platform == "win32" else " ")
-    odd = _enter(_make_repo(tmp_path, name), monkeypatch)
+    odd = _enter(_copy_repo(_repo_template, tmp_path, name), monkeypatch)
     use_gates(OK_GATE)
     assert gate.main(["pre_push_gate.py"]) == 0
     assert (odd / ".git" / gate.PROOF_FILENAME).is_file()
@@ -759,11 +802,44 @@ def _hostile(repo: Path, tmp_path: Path, only: str | None = None) -> None:
             _git(repo, "config", key, value)
 
 
+@pytest.fixture(scope="module")
+def _branch_repo_template(
+    tmp_path_factory: pytest.TempPathFactory, _repo_template: Path
+) -> tuple[Path, str]:
+    """``branch_repo``'s commit made once per module, with its merge base.
+
+    Each test copies it; the base sha is the same object in every copy.
+    """
+    template = _copy_repo(_repo_template, tmp_path_factory.mktemp("pre-push-gate-branch"), "repo")
+    _commit_files(template, ["src/kiro_crew/x.py", "website/y.ts", "docs/guide.md"])
+    return template, _git(template, "merge-base", "HEAD", "origin/main")
+
+
 @pytest.fixture
-def branch_repo(repo: Path) -> Path:
+def branch_repo(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, _branch_repo_template: tuple[Path, str]
+) -> Path:
     """Root, ``src/`` and ``website/`` files changed past ``origin/main``, one commit."""
-    _commit_files(repo, ["src/kiro_crew/x.py", "website/y.ts", "docs/guide.md"])
-    return repo
+    return _enter(_copy_repo(_branch_repo_template[0], tmp_path, "repo"), monkeypatch)
+
+
+@pytest.fixture
+def branch_base(_branch_repo_template: tuple[Path, str]) -> str:
+    """``git merge-base HEAD origin/main`` of ``branch_repo``."""
+    return _branch_repo_template[1]
+
+
+@pytest.fixture(scope="module")
+def branch_expected_gates(_branch_repo_template: tuple[Path, str]) -> list[str]:
+    """The gates the real runner selects for ``branch_repo`` under clean config.
+
+    Asked once per module from the template (the same commit every copy holds),
+    the way ``_enter`` sets up a test: cwd in the repo, host config off.
+    """
+    template, base = _branch_repo_template
+    with pytest.MonkeyPatch.context() as mp:
+        _enter(template, mp)
+        return _selected_ids(base)
 
 
 EXPECTED_CHANGED = sorted(["mine.py", "src/kiro_crew/x.py", "website/y.ts", "docs/guide.md"])
@@ -776,24 +852,27 @@ def _selected_ids(base: str) -> list[str]:
 
 @pytest.mark.parametrize("key", [*HOSTILE_GIT_CONFIG, "core.excludesFile"])
 def test_one_hostile_config_key_changes_nothing_from_a_subdirectory(
-    branch_repo, tmp_path, monkeypatch, key
+    branch_repo, branch_base, tmp_path, monkeypatch, key
 ) -> None:
-    base = _git(branch_repo, "merge-base", "HEAD", "origin/main")
-    expected_gates = _selected_ids(base)
+    """Each key alone, from the root and from a subdirectory two levels down.
+
+    Every runner call but ``toplevel()`` runs ``git -C <toplevel>``, so a shallower
+    subdirectory is no new case. The gates are a pure function of ``_changed``; the
+    selection under hostile config is pinned by the all-keys test below.
+    """
+    base = branch_base
     _hostile(branch_repo, tmp_path, only=key)
-    for where in (branch_repo, branch_repo / "website", branch_repo / "src" / "kiro_crew"):
+    for where in (branch_repo, branch_repo / "src" / "kiro_crew"):
         monkeypatch.chdir(where)
         assert gate._changed(base) == EXPECTED_CHANGED, (key, where)
-        assert _selected_ids(base) == expected_gates, (key, where)
         assert gate._worktree_state()[2] == [], (key, where)
         assert Path(gate.toplevel()) == branch_repo
 
 
 def test_every_hostile_key_at_once_changes_nothing_from_a_subdirectory(
-    branch_repo, tmp_path, monkeypatch
+    branch_repo, branch_base, branch_expected_gates, tmp_path, monkeypatch
 ) -> None:
-    base = _git(branch_repo, "merge-base", "HEAD", "origin/main")
-    expected_gates = _selected_ids(base)
+    base, expected_gates = branch_base, branch_expected_gates
     assert {"mypy", "flake8", "isort", "agent-sdk-boundary", "sync-io-in-async"} <= set(
         expected_gates
     )

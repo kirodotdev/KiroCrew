@@ -86,7 +86,8 @@ from kiro_crew.mcp_guide_tool_list import (  # noqa: F401
 )
 from kiro_crew.mcp_shared import call_tool_with_logging, run_mcp_stdio_loop
 from kiro_crew.platform import redact_via_context as redact
-from kiro_crew.validation import MCP_GUIDE_SCHEMAS, validate_tool_args
+from kiro_crew.validation_parts.field_engine import validate_tool_args
+from kiro_crew.validation_parts.opt_in_server_schemas import MCP_GUIDE_SCHEMAS
 
 logger = logging.getLogger(__name__)
 
@@ -153,8 +154,8 @@ GUIDE_NOT_SHOWN_NOTE = (
 
 
 #: The instruction on every ``find_setting`` result. Some answers are not a
-#: Settings row (auto-approving one MCP tool on KAS is a ``permissions.yaml``
-#: rule), and the packaged docs say so where the registry cannot.
+#: Settings row (always allowing one MCP tool is a switch in MCP Servers and on
+#: its approval card), and the packaged docs say so where the registry cannot.
 _FIND_SETTING_NEXT = (
     "If no row here is what was asked, it may not be a setting: call search_docs "
     "with the same words before answering, and never suggest a config key from memory."
@@ -731,6 +732,9 @@ _LIVE_MAX_TARGETS = 16
 #: How long ``find_ui`` waits for the gateway to say which language the user's
 #: dashboard shows (an in-memory read; no tab is asked).
 _UI_LANG_WAIT_SECONDS = 1.0
+#: How long ``get_member_capabilities`` waits for its route: past the route's
+#: own 20 s deadline on the read (``_bounded_read.GET_TIMEOUT_SECS``).
+_MEMBER_CAPABILITIES_WAIT_SECONDS = 30.0
 
 
 def _dashboard_ui_lang() -> str | None:
@@ -1003,7 +1007,13 @@ def _call_tool_inner(name: str, args: dict[str, Any]) -> str:
 
     if name == "get_member_capabilities":
         query = urllib.parse.urlencode({"member": args.get("member") or ""})
-        d = _get(f"/api/cards/agent/capabilities?{query}", session_key=sk)
+        # Past the route's own deadline on the read, so a slow Bot answers with
+        # the route's timed-out explanation instead of a bare transport timeout.
+        d = _get(
+            f"/api/cards/agent/capabilities?{query}",
+            session_key=sk,
+            timeout=_MEMBER_CAPABILITIES_WAIT_SECONDS,
+        )
         return _error_for(name, d) or _render(d)
 
     if name == "diagnose_settings":

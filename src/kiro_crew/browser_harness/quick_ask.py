@@ -24,8 +24,8 @@ So:
 * A fill is ``DOM.focus`` on the bound node, then one call on that node that
   proves it holds focus and inserts the text, in the gateway. Values are never
   logged, published or put in an exception, and are stored only when the person
-  ticked "Save to Secrets store" on the card (:mod:`kiro_crew.browser_harness.vault_fill`,
-  behind the ``secrets_vault`` preview). A login the person picks from the vault
+  ticked "Save to Secrets store" on the card
+  (:mod:`kiro_crew.browser_harness.vault_fill`). A login the person picks from the vault
   there takes this same fill.
 
 Pure validation (:func:`parse_ask`) and the CDP half (:class:`PageProbe`,
@@ -302,9 +302,9 @@ class QuickAsk:
     #: page showed a username box; ``none``: it showed only a password box;
     #: ``optional``: it showed neither yet).
     username_mode: str = ""
-    #: A credentials ask under the ``secrets_vault`` preview: ``(name, username)``
-    #: of each vault login matching ``origin`` (``[]``: none, the card offers to
-    #: save). ``None``: no vault part, the card is as without the preview.
+    #: A credentials ask: ``(name, username)`` of each vault login matching
+    #: ``origin`` (``[]``: none, the card offers to save). ``None``: no vault
+    #: part (the vault could not be read), the plain card.
     vault: list[tuple[str, str]] | None = None
     #: How many more logins matched than ``vault`` holds (the card says so).
     vault_more: int = 0
@@ -1320,11 +1320,10 @@ async def sign_in(
     :data:`STEP_WAIT_S` (the ask stays open: the person can take over). The values
     are this call's arguments only and never leave it but as the insert's.
     """
-    loop = asyncio.get_running_loop()
     user = values.get("username")
     password = values["password"]
     user_done = user is None
-    deadline = loop.time() + STEP_WAIT_S
+    deadline = time.monotonic() + STEP_WAIT_S
     nudge_at = 0.0
     while True:
         if _spent(ask):
@@ -1343,7 +1342,7 @@ async def sign_in(
             await _write(ask, login, login.password, password)
             await _press_enter(ask, probe, login, login.password)
             return
-        now = loop.time()
+        now = time.monotonic()
         if login is not None and login.user:
             if not user_done:
                 await _write(ask, login, login.user, user)  # type: ignore[arg-type]

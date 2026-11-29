@@ -9,112 +9,13 @@ const {
   openRelayCrewWindow,
   openRelayCrewPane,
   paneChordIndex,
+  PANE_ROOT_PROBE,
+  PANE_DRAWN,
+  shownRelayPane,
 } = require("../relay-crew-window");
-
-const ENDPOINT = "abcdefghij0123456789";
-const DOMAIN = "relay.example.test";
-const CREW_URL = `https://${ENDPOINT}.${DOMAIN}`;
-const ORIGIN = CREW_URL;
-const TOKEN = "tok-SECRET-0123456789abcdef";
-
-function fakeSession() {
-  const ses = {
-    partitions: [],
-    headerRule: null,
-    completedRule: null,
-    errorRule: null,
-    permissionRequest: null,
-    permissionCheck: null,
-    cleared: 0,
-    webRequest: {
-      onBeforeSendHeaders(...args) {
-        const listener = args[args.length - 1];
-        ses.headerRule = listener === null ? null : { args, listener };
-      },
-      onCompleted(filter, listener) {
-        ses.completedRule = filter === null ? null : { filter, listener };
-      },
-      onErrorOccurred(filter, listener) {
-        ses.errorRule = filter === null ? null : { filter, listener };
-      },
-    },
-    userAgent: "Mozilla/5.0 Electron/44",
-    getUserAgent() { return ses.userAgent; },
-    setUserAgent(ua) { ses.userAgent = ua; },
-    setPermissionRequestHandler(fn) { ses.permissionRequest = fn; },
-    setPermissionCheckHandler(fn) { ses.permissionCheck = fn; },
-    clearStorageData() { ses.cleared += 1; return Promise.resolve(); },
-    clearCache() { return Promise.resolve(); },
-  };
-  return ses;
-}
-
-function fakeDeps() {
-  const ses = fakeSession();
-  const logs = [];
-  const opened = [];
-  const views = [];
-  const windows = [];
-  class WebContentsView {
-    constructor(options) {
-      this.options = options;
-      this.webContents = new EventEmitter();
-      this.webContents.loaded = [];
-      this.webContents.reloads = 0;
-      this.webContents.loadURL = (url) => { this.webContents.loaded.push(url); return Promise.resolve(); };
-      this.webContents.files = [];
-      this.webContents.loadFile = (file, opts) => { this.webContents.files.push({ file, opts }); return Promise.resolve(); };
-      this.webContents.closed = false;
-      this.webContents.ipc = new EventEmitter();
-      this.webContents.reload = () => { this.webContents.reloads += 1; };
-      this.webContents.close = () => { this.webContents.closed = true; };
-      this.webContents.setWindowOpenHandler = (fn) => { this.webContents.openHandler = fn; };
-      this.webContents.setUserAgent = (ua) => { this.webContents.userAgent = ua; };
-      this.webContents.hasFocus = false;
-      this.webContents.isFocused = () => this.webContents.hasFocus;
-      this.webContents.focus = () => { this.webContents.hasFocus = true; };
-      this.webContents.isDestroyed = () => this.webContents.closed;
-      this.visible = true;
-      this.setVisible = (v) => { this.visible = v; };
-      this.setBounds = (b) => { this.bounds = b; };
-      views.push(this);
-    }
-  }
-  class BaseWindow extends EventEmitter {
-    constructor(options) {
-      super();
-      this.options = options;
-      this.destroyed = false;
-      this.focused = 0;
-      this.minimized = false;
-      this.calls = [];
-      this.children = [];
-      this.contentView = {
-        addChildView: (v) => { this.child = v; this.children.push(v); },
-        removeChildView: (v) => { this.children = this.children.filter((c) => c !== v); },
-      };
-      windows.push(this);
-    }
-    isDestroyed() { return this.destroyed; }
-    isFocused() { return this.windowFocused !== false; }
-    getContentBounds() { return { width: 1000, height: 700 }; }
-    isMinimized() { return this.minimized; }
-    restore() { this.calls.push("restore"); this.minimized = false; this.emit("restore"); }
-    show() { this.calls.push("show"); this.emit("show"); }
-    focus() { this.calls.push("focus"); this.focused += 1; }
-    close() { this.destroyed = true; this.emit("closed"); }
-  }
-  return {
-    ses, logs, opened, views, windows,
-    deps: {
-      WebContentsView,
-      BaseWindow,
-      session: { fromPartition: (name) => { ses.partitions.push(name); return ses; } },
-      shell: { openExternal: (url) => { opened.push(url); return Promise.resolve(); } },
-      log: (m) => logs.push(m),
-    },
-  };
-}
+const {
+  ENDPOINT, DOMAIN, CREW_URL, ORIGIN, TOKEN, PANE_RECT, fakeSession, fakeDeps, openPane, flush,
+} = require("./relay-crew-window-test-helpers");
 
 function send(ses, url, requestHeaders) {
   let out;
@@ -508,6 +409,72 @@ test("window: a main-frame load the relay answers 5xx or that fails is reported 
   w.handle.close();
 });
 
+test("window: a reload the page's service worker answers with the relay's 503 is reported once", () => {
+  // The worker's own fetch never reaches the network hook as a main frame, so
+  // only did-navigate sees the status the document was served with.
+  const w = openWithClock();
+  const wc = w.crewView.webContents;
+  wc.emit("did-start-navigation", {}, `${ORIGIN}/chat`, false, true);
+  wc.emit("did-navigate", {}, `${ORIGIN}/chat`, 503);
+  assert.strictEqual(w.unreachable.length, 1);
+  assert.strictEqual(w.handle.showsError(), true, "opening it again reloads");
+  w.handle.close();
+
+  // Seen by both: one notice.
+  const both = openWithClock();
+  both.crewView.webContents.emit("did-start-navigation", {}, `${ORIGIN}/`, false, true);
+  both.completed("/", 503, "mainFrame", CREW_NOT_CONNECTED);
+  both.crewView.webContents.emit("did-navigate", {}, `${ORIGIN}/`, 503);
+  assert.strictEqual(both.unreachable.length, 1, "a load the hook already reported is not reported again");
+  both.handle.close();
+
+  // The other order: did-navigate commits before the hook sees the body end.
+  const navFirst = openWithClock();
+  navFirst.crewView.webContents.emit("did-start-navigation", {}, `${ORIGIN}/`, false, true);
+  navFirst.crewView.webContents.emit("did-navigate", {}, `${ORIGIN}/`, 503);
+  navFirst.completed("/", 503, "mainFrame", CREW_NOT_CONNECTED);
+  assert.strictEqual(navFirst.unreachable.length, 1, "did-navigate first, then the hook: one notice");
+  navFirst.handle.close();
+
+  // The notice's own about:blank load does not start a new report, so the
+  // 503 document's did-navigate after it is the same load.
+  const viaNotice = openWithClock();
+  const wcn = viaNotice.crewView.webContents;
+  viaNotice.handle.onUnreachable(() => {
+    viaNotice.handle.showNotice({ title: "t", body: "", check: "Check again", close: "Close window" });
+    wcn.emit("did-start-navigation", {}, "about:blank", false, true);
+  });
+  wcn.emit("did-start-navigation", {}, `${ORIGIN}/`, false, true);
+  viaNotice.completed("/", 503, "mainFrame", CREW_NOT_CONNECTED);
+  wcn.emit("did-navigate", {}, `${ORIGIN}/`, 503);
+  assert.strictEqual(viaNotice.unreachable.length, 1, "a notice raised by the first report is not raised again");
+  // A same-document navigation does not start a new load either.
+  wcn.emit("did-start-navigation", {}, `${ORIGIN}/#x`, true, true);
+  wcn.emit("did-navigate", {}, `${ORIGIN}/`, 503);
+  assert.strictEqual(viaNotice.unreachable.length, 1);
+  viaNotice.handle.close();
+
+  // Another origin, or a healthy page, reports nothing.
+  const ok = openWithClock();
+  ok.crewView.webContents.emit("did-navigate", {}, "https://elsewhere.example.test/", 503);
+  ok.crewView.webContents.emit("did-navigate", {}, `${ORIGIN}/`, 200);
+  assert.deepStrictEqual(ok.unreachable, []);
+  assert.strictEqual(ok.handle.showsError(), false);
+  ok.handle.close();
+});
+
+test("window: a page the relay answered 4xx reads as an error until the Crew loads again", () => {
+  const w = openWithClock();
+  w.completed("/", 403, "mainFrame");
+  assert.deepStrictEqual(w.unreachable, [], "a 4xx is not an outage");
+  assert.strictEqual(w.handle.showsError(), true);
+  w.handle.reload();
+  assert.strictEqual(w.handle.showsError(), false, "a reload starts the page over");
+  w.completed("/", 200, "mainFrame");
+  assert.strictEqual(w.handle.showsError(), false);
+  w.handle.close();
+});
+
 test("window: a notice unloads the Crew's page and shows a local, locked-down view", () => {
   const w = openWithClock();
   const text = { title: "Example Crew is currently unavailable", body: "", check: "Check again", close: "Close window" };
@@ -564,20 +531,7 @@ test("window: reload after a notice removes it and loads the Crew again, with a 
 
 // --- The pane: the same Crew view, inside the main window ---
 
-const PANE_RECT = { x: 0, y: 42, width: 1000, height: 658 };
 const PANE_NOTICE = { title: "t", body: "", check: "Check again", close: "Close" };
-
-function openPane(f, extra = {}) {
-  const parent = extra.parent || new f.deps.BaseWindow({});
-  const dashboard = extra.dashboard || {
-    webContents: Object.assign(new EventEmitter(), { focused: 0, focus() { this.focused += 1; }, isDestroyed: () => false }),
-  };
-  const handle = openRelayCrewPane({
-    endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN,
-    parent, dashboard, bounds: PANE_RECT, platform: "linux",
-  }, f.deps);
-  return { parent, dashboard, handle, view: f.views[f.views.length - 1] };
-}
 
 test("pane: built by the window's own view factory, so its isolation is the window's", () => {
   const probe = (view, ses) => {
@@ -689,6 +643,7 @@ test("pane: leaving the screen while it holds the keyboard hands focus back to t
   p.handle.setInactive(true);
   assert.strictEqual(p.dashboard.webContents.focused, 1);
   p.handle.setInactive(false);
+  await flush();
   wc.hasFocus = false;
   p.handle.setInactive(true);
   assert.strictEqual(p.dashboard.webContents.focused, 1, "no hand-back when the pane did not hold focus");
@@ -696,11 +651,34 @@ test("pane: leaving the screen while it holds the keyboard hands focus back to t
   await new Promise((r) => setImmediate(r));
   assert.strictEqual(p.dashboard.webContents.focused, 2, "focus taken while hidden goes back");
   p.handle.focus();
+  assert.strictEqual(p.view.visible, false, "focus shows nothing: the dashboard picks the tab in front");
+  assert.deepStrictEqual(p.parent.calls, [], "and raises no window");
+  p.handle.setInactive(false);
   assert.strictEqual(p.view.visible, true);
-  assert.strictEqual(wc.hasFocus, true);
-  assert.deepStrictEqual(p.parent.calls, ["show", "focus"]);
+  assert.strictEqual(wc.hasFocus, true, "a pane brought to the front takes the keyboard");
+  p.handle.showNotice(PANE_NOTICE);
+  p.handle.setInactive(true);
+  p.handle.setInactive(false);
+  assert.strictEqual(f.views[f.views.length - 1].webContents.hasFocus, true, "with a notice up, the notice takes it");
   p.handle.close();
-  assert.strictEqual(p.dashboard.webContents.focused, 3, "closing a focused pane hands focus back");
+  assert.strictEqual(p.dashboard.webContents.focused, 4, "closing a focused pane hands focus back");
+});
+
+test("pane: a notice holding the keyboard hands it back when the pane hides or closes", () => {
+  const f = fakeDeps();
+  const p = openPane(f);
+  p.handle.showNotice(PANE_NOTICE);
+  const notice = f.views[f.views.length - 1].webContents;
+  p.view.webContents.hasFocus = false;
+  notice.hasFocus = true;
+  p.handle.setInactive(true);
+  assert.strictEqual(p.dashboard.webContents.focused, 1, "hiding hands it back");
+  p.handle.setInactive(false);
+  p.view.webContents.hasFocus = false;
+  notice.hasFocus = true;
+  const before = p.dashboard.webContents.focused;
+  p.handle.close();
+  assert.strictEqual(p.dashboard.webContents.focused, before + 1, "closing hands it back");
 });
 
 test("pane: a dashboard reload or a gone renderer closes it, and a closed pane leaves no listener behind", () => {
@@ -718,9 +696,13 @@ test("pane: a dashboard reload or a gone renderer closes it, and a closed pane l
   }
 });
 
-test("pane: an overlay and an inactive tab each hide it; it shows once both are off, and focus keeps the overlay", () => {
+test("pane: an overlay and an inactive tab each hide it; it shows once both are off, and focus keeps the overlay", async () => {
   const f = fakeDeps();
   const p = openPane(f);
+  assert.strictEqual(p.view.visible, false, "a pane starts hidden, until the dashboard brings its tab forward");
+  p.handle.setInactive(false);
+  await flush();
+  assert.strictEqual(p.view.visible, true);
   p.handle.setOverlay(true);
   assert.strictEqual(p.view.visible, false);
   p.handle.setInactive(true);
@@ -729,12 +711,30 @@ test("pane: an overlay and an inactive tab each hide it; it shows once both are 
   p.handle.setOverlay(true);
   p.handle.setInactive(false);
   assert.strictEqual(p.view.visible, false, "still under the overlay");
-  p.handle.setInactive(true);
-  p.handle.focus();
-  assert.strictEqual(p.view.visible, false, "focus brings its tab forward, and the overlay still hides it");
+  p.handle.setInactive(false);
+  assert.strictEqual(shownRelayPane(p.parent), p.handle, "the tab in front is Reload's target under an overlay too");
   p.handle.setOverlay(false);
   assert.strictEqual(p.view.visible, true);
+  p.handle.setInactive(true);
+  assert.strictEqual(shownRelayPane(p.parent), null, "no tab in front, no pane target");
+  assert.strictEqual(shownRelayPane(new f.deps.BaseWindow({})), null, "only panes of that window");
   p.handle.close();
+});
+
+test("pane: the menu's Reload goes to the opener's reload, which a closed pane no longer takes", () => {
+  const f = fakeDeps();
+  const asked = [];
+  const parent = new f.deps.BaseWindow({});
+  const dashboard = { webContents: Object.assign(new EventEmitter(), { focus() {}, isDestroyed: () => false }) };
+  const handle = openRelayCrewPane({
+    endpointId: ENDPOINT, crewUrl: CREW_URL, relayDomain: DOMAIN, getToken: () => TOKEN,
+    parent, dashboard, bounds: PANE_RECT, platform: "linux", menuReload: (o) => asked.push(o),
+  }, f.deps);
+  handle.menuReload({ ignoreCache: true });
+  assert.deepStrictEqual(asked, [{ ignoreCache: true }]);
+  handle.close();
+  handle.menuReload({ ignoreCache: false });
+  assert.strictEqual(asked.length, 1);
 });
 
 test("pane: main reads the Crew-switch chord before the page and reports its tab index", () => {
@@ -755,10 +755,357 @@ test("pane: main reads the Crew-switch chord before the page and reports its tab
   assert.strictEqual(press({ meta: true, code: "Digit2" }), false, "Cmd is the macOS chord");
   assert.strictEqual(press({ control: true, code: "KeyR" }), false);
   assert.deepStrictEqual(chords, [0, 5]);
+  p.handle.showNotice(PANE_NOTICE);
+  let noticePrevented = false;
+  f.views[1].webContents.emit("before-input-event", { preventDefault: () => { noticePrevented = true; } }, { type: "keyDown", control: true, code: "Digit2" });
+  assert.strictEqual(noticePrevented, true, "the notice view, which holds the keyboard, reads the chord too");
+  assert.deepStrictEqual(chords, [0, 5, 1]);
   assert.strictEqual(paneChordIndex({ type: "keyDown", meta: true, code: "Digit3" }, "darwin"), 2);
   assert.strictEqual(paneChordIndex({ type: "keyDown", control: true, code: "Digit3" }, "darwin"), -1);
   assert.strictEqual(paneChordIndex({ type: "keyUp", control: true, code: "Digit3" }, "linux"), -1);
   assert.strictEqual(paneChordIndex(null, "linux"), -1);
+  p.handle.close();
+});
+
+test("pane: stays hidden until its page has drawn the app with its theme on, then shows and says so (row 73)", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fakeDeps();
+  const p = openPane(f, { unloaded: true });
+  const told = [];
+  const themes = [];
+  p.handle.onLoaded(() => told.push(p.view.visible));
+  p.handle.onThemeDark((dark) => themes.push(dark));
+  p.handle.setInactive(false);
+  p.view.webContents.emit("dom-ready");
+  p.view.webContents.emit("did-change-theme-color", {}, "#0d0f12");
+  p.view.webContents.emit("did-finish-load");
+  await flush();
+  assert.strictEqual(p.view.visible, false, "a loaded page whose root is empty, or whose theme is not on, stays hidden");
+  p.view.webContents.rootDrawn = "light";
+  t.mock.timers.tick(100);
+  await flush();
+  assert.strictEqual(p.view.visible, true, "the next probe shows it");
+  assert.deepStrictEqual(themes, [false], "the boot page's dark colour is dropped; the theme is the page's own mode");
+  assert.deepStrictEqual(told, [true], "and says so, once");
+  const probes = p.view.webContents.probes;
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.strictEqual(p.view.webContents.probes, probes, "no probe after it showed");
+  p.view.webContents.rootDrawn = "dark";
+  p.view.webContents.emit("did-change-theme-color", {}, "#fafafa");
+  await flush();
+  assert.deepStrictEqual(themes, [false, true], "after it has drawn, a theme change passes on the page's mode");
+  p.handle.close();
+});
+
+test("pane: the probe answers the page's mode only once its root has text and its theme is on", () => {
+  const vm = require("node:vm");
+  const answer = (root, mode) => vm.runInNewContext(PANE_ROOT_PROBE, {
+    document: { getElementById: () => root, documentElement: { dataset: mode ? { mode } : {} } },
+  });
+  const filled = { childElementCount: 1, textContent: " Sessions " };
+  assert.strictEqual(answer(null, "light"), "");
+  assert.strictEqual(answer({ childElementCount: 0, textContent: "" }, "light"), "");
+  assert.strictEqual(answer({ childElementCount: 1, textContent: "  " }, "light"), "");
+  assert.strictEqual(answer(filled, undefined), "", "drawn but on the stylesheet's dark fallback");
+  assert.strictEqual(answer(filled, "light"), "light");
+  assert.strictEqual(answer(filled, "dark"), "dark");
+});
+
+test("pane: a failed load shows it without the probe, and a notice at once", async () => {
+  const f = fakeDeps();
+  const p = openPane(f, { unloaded: true });
+  p.handle.setInactive(false);
+  p.view.webContents.emit("did-fail-load");
+  await flush();
+  assert.strictEqual(p.view.visible, true);
+  p.handle.close();
+  const g = fakeDeps();
+  const q = openPane(g, { unloaded: true });
+  q.handle.setInactive(false);
+  q.handle.showNotice(PANE_NOTICE);
+  assert.strictEqual(g.views[1].visible, true, "a notice in place of the page shows");
+  q.handle.close();
+});
+
+test("pane: a page that never answers shows a while after its load finished", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fakeDeps();
+  const p = openPane(f, { unloaded: true });
+  p.handle.setInactive(false);
+  p.view.webContents.emit("did-finish-load");
+  for (let i = 0; i < 29; i += 1) { t.mock.timers.tick(100); await flush(); }
+  t.mock.timers.tick(99);
+  assert.strictEqual(p.view.visible, false);
+  t.mock.timers.tick(1);
+  await flush();
+  assert.strictEqual(p.view.visible, true);
+  p.handle.close();
+  const g = fakeDeps();
+  const q = openPane(g, { unloaded: true });
+  let told = 0;
+  q.handle.onLoaded(() => { told += 1; });
+  q.view.webContents.emit("did-finish-load");
+  q.handle.close();
+  t.mock.timers.tick(5000);
+  await flush();
+  assert.strictEqual(told, 0, "a closed pane's timers do nothing");
+});
+
+// A pane whose page answers "has it drawn" only when the test says so.
+function stagedPane(f) {
+  const p = openPane(f, { unloaded: true });
+  const drawn = [];
+  const wc = p.view.webContents;
+  wc.asked = 0;
+  wc.executeJavaScript = (src) => {
+    if (src !== PANE_DRAWN) return Promise.resolve("light");
+    wc.asked += 1;
+    return new Promise((resolve) => drawn.push(resolve));
+  };
+  return { ...p, drawn };
+}
+
+test("pane: the first time it shows it draws under the dashboard, and comes up once its page has drawn (#40292)", async () => {
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  const told = [];
+  p.handle.onLoaded(() => told.push(p.view.visible));
+  p.handle.setInactive(false);
+  p.view.webContents.emit("did-fail-load");
+  assert.strictEqual(p.view.set, true, "on screen for its compositor");
+  assert.strictEqual(p.parent.children[0], p.view, "under every other view of the window");
+  assert.strictEqual(p.view.visible, false, "so nobody sees it yet");
+  assert.deepStrictEqual(told, [], "and the dashboard's cover stays");
+  assert.strictEqual(p.view.webContents.hasFocus, false, "nor does it take the keyboard");
+  p.drawn[0](2);
+  await flush();
+  assert.strictEqual(p.view.visible, true, "drawn: it comes to the top");
+  assert.strictEqual(p.parent.children.at(-1), p.view);
+  assert.deepStrictEqual(told, [true], "and only then says it loaded");
+  assert.strictEqual(p.view.webContents.hasFocus, true);
+  p.handle.setInactive(true);
+  p.handle.setInactive(false);
+  assert.strictEqual(p.view.visible, true, "a page that has drawn shows at once from then on");
+  assert.strictEqual(p.view.webContents.asked, 1);
+  p.handle.close();
+});
+
+test("pane: a first show called off before the page drew hides it again, and the next one starts over", async () => {
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  let told = 0;
+  p.handle.onLoaded(() => { told += 1; });
+  p.handle.setInactive(false);
+  p.view.webContents.emit("did-fail-load");
+  p.handle.setInactive(true);
+  assert.strictEqual(p.view.set, false, "another tab was picked: off screen again");
+  assert.strictEqual(p.view.under, false, "and back on top, as a hidden pane is");
+  assert.strictEqual(told, 0, "it was never on top, so the cover is still owed");
+  p.drawn[0](2);
+  await flush();
+  assert.strictEqual(p.view.visible, false, "the late answer shows nothing");
+  p.handle.setInactive(false);
+  assert.strictEqual(p.view.under, true, "picked again: it draws under the dashboard again");
+  p.handle.setOverlay(true);
+  assert.strictEqual(p.view.set, false, "a local menu calls it off too");
+  p.handle.setOverlay(false);
+  p.drawn[2](2);
+  await flush();
+  assert.strictEqual(p.view.visible, true);
+  assert.strictEqual(told, 1, "on top: says so, once");
+  p.handle.close();
+});
+
+test("pane: renewal runs again from the moment a pane loaded behind another tab starts its first show", async () => {
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  const seen = [];
+  p.handle.onVisibilityChange((hidden) => seen.push(hidden));
+  p.view.webContents.emit("did-fail-load");
+  p.handle.setInactive(true);
+  assert.deepStrictEqual(seen, [true], "behind another tab: parked");
+  p.handle.setInactive(false);
+  assert.strictEqual(p.view.under, true);
+  assert.deepStrictEqual(seen, [true, false], "its page is on screen to itself, and asking the Crew again");
+  p.parent.emit("minimize");
+  assert.deepStrictEqual(seen, [true, false, true], "the window away parks it, mid-show too");
+  p.parent.emit("restore");
+  p.drawn[0](2);
+  await flush();
+  assert.strictEqual(p.view.visible, true);
+  assert.deepStrictEqual(seen, [true, false, true, false], "and coming to the top says nothing more");
+  p.handle.setInactive(false);
+  p.handle.setInactive(true);
+  assert.deepStrictEqual(seen, [true, false, true, false, true]);
+  p.handle.close();
+});
+
+test("pane: a notice that comes up while the page is still drawing shows at once, over the page", async () => {
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  let told = 0;
+  p.handle.onLoaded(() => { told += 1; });
+  p.handle.setInactive(false);
+  p.view.webContents.emit("did-fail-load");
+  assert.strictEqual(p.view.under, true);
+  p.handle.showNotice(PANE_NOTICE);
+  const notice = f.views.at(-1);
+  assert.strictEqual(notice.visible, true, "a local page: nothing to wait for");
+  assert.strictEqual(p.view.under, false, "the Crew's page is back on top of the dashboard");
+  assert.deepStrictEqual(p.parent.children.slice(-2), [p.view, notice], "and under its notice");
+  assert.strictEqual(told, 1, "the cover goes");
+  p.drawn[0](2);
+  await flush();
+  assert.deepStrictEqual(p.parent.children.slice(-2), [p.view, notice], "the page's late answer moves nothing");
+  assert.strictEqual(told, 1);
+  p.handle.close();
+});
+
+test("pane: one loaded behind another tab says so when it first shows, not when its page loaded", async () => {
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  let told = 0;
+  p.handle.onLoaded(() => { told += 1; });
+  p.view.webContents.emit("did-fail-load");
+  assert.strictEqual(p.view.set, false, "a prewarmed pane stays off screen");
+  assert.strictEqual(told, 0, "so a click on it later still gets the cover while it draws");
+  p.handle.setInactive(false);
+  assert.strictEqual(p.view.under, true);
+  assert.strictEqual(told, 0);
+  p.drawn[0](2);
+  await flush();
+  assert.strictEqual(p.view.visible, true);
+  assert.strictEqual(told, 1);
+  p.handle.setInactive(true);
+  p.handle.setInactive(false);
+  assert.strictEqual(told, 1, "once");
+  p.handle.close();
+});
+
+test("pane: a page that never says it has drawn comes up after a moment, and a closed pane's wait does nothing", async (t) => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const f = fakeDeps();
+  const p = stagedPane(f);
+  p.handle.setInactive(false);
+  p.view.webContents.emit("did-fail-load");
+  t.mock.timers.tick(2999);
+  assert.strictEqual(p.view.visible, false);
+  t.mock.timers.tick(1);
+  assert.strictEqual(p.view.visible, true, "as long as a page that never answers the probe waits");
+  p.handle.close();
+  const g = fakeDeps();
+  const q = stagedPane(g);
+  q.handle.setInactive(false);
+  q.view.webContents.emit("did-fail-load");
+  q.handle.close();
+  t.mock.timers.tick(5000);
+  q.drawn[0](2);
+  await flush();
+  assert.strictEqual(q.view.visible, false);
+});
+
+test("pane: the page has drawn after two frames in a row whose background is settled", async () => {
+  // A fake page. `bgs[n]` is the body's background on frame n (the last one repeats), frames `step` ms
+  // apart; a running transition holds the background at `held` until the check finishes it. `frameLimit`
+  // frames come at once and then none (the compositor's ration for a page nobody can see); the page's
+  // timers still run. Answers { frames, at } (frames the check counted, ms it took), or null when it gave
+  // no answer within `until` ms.
+  const CLEAR = "rgba(0, 0, 0, 0)";
+  let askedAfter = 0;
+  const run = async (mode, bgs, { rootBgs = [CLEAR], step = 16, until = 200, noBody = false, held = null, frameLimit = Infinity } = {}) => {
+    const queue = [];
+    const timers = [];
+    let n = 0;
+    let now = 0;
+    const body = {};
+    const transition = held === null ? null : { transitionProperty: "background-color", finished: false, finish() { this.finished = true; } };
+    const spinner = { animationName: "spin", finish() { throw new Error("an infinite animation does not end"); } };
+    const stuck = { transitionProperty: "opacity", finish() { throw new Error("InvalidStateError"); } };
+    const at = (list) => list[Math.min(n, list.length - 1)];
+    const answer = require("node:vm").runInNewContext(PANE_DRAWN, {
+      document: {
+        documentElement: { dataset: mode ? { mode } : {} },
+        body: noBody ? null : body,
+        getAnimations: () => (transition && !transition.finished ? [spinner, stuck, transition] : [spinner, stuck]),
+      },
+      getComputedStyle: (el) => {
+        if (!el) throw new TypeError("parameter 1 is not of type 'Element'");
+        if (el === body && transition && !transition.finished) return { backgroundColor: held };
+        return { backgroundColor: el === body ? at(bgs) : at(rootBgs) };
+      },
+      requestAnimationFrame: (cb) => queue.push(cb),
+      setTimeout: (cb, ms) => { timers.push({ cb, due: now + ms }); return timers.length; },
+      clearTimeout: (id) => { if (timers[id - 1]) timers[id - 1].cb = null; },
+    });
+    let out = null;
+    answer.then((frames) => { out = { frames, at: now }; });
+    while (out === null && now <= until) {
+      now += step;
+      for (const t of timers) { if (t.cb && t.due <= now) { const cb = t.cb; t.cb = null; cb(); } }
+      if (queue.length && n < frameLimit) { queue.shift()(now); n += 1; }
+      await flush();
+    }
+    // Run what the check had already asked for, and count what it asks for after its answer.
+    for (const cb of queue.splice(0)) cb(now + step);
+    askedAfter = queue.length;
+    return out;
+  };
+  const frames = async (...args) => (await run(...args))?.frames ?? null;
+  const DARK = "rgb(18, 20, 26)";
+  const WHITE = "rgb(255, 255, 255)";
+  assert.strictEqual(await frames("light", [WHITE]), 2);
+  assert.strictEqual(await frames("dark", [DARK]), 2);
+  assert.strictEqual(await frames("light", [DARK, DARK, DARK, "rgb(251, 249, 255)"]), 5, "a light Crew still on the boot page's dark waits for its palette");
+  assert.strictEqual(await frames("light", [DARK, WHITE, DARK, WHITE]), 5, "two settled frames in a row, not two in all");
+  assert.strictEqual(await frames("light", [DARK]), null, "a background that disagrees is not settled in a few frames");
+  assert.strictEqual(await frames("", [DARK]), 2, "no mode (an error page): nothing to agree with");
+  assert.strictEqual(await frames("light", [CLEAR]), 2, "no background at all is settled");
+  assert.strictEqual(await frames("light", [CLEAR], { rootBgs: [DARK] }), null, "a clear body falls back to the root's");
+  assert.strictEqual(await frames("light", [CLEAR], { rootBgs: [DARK, DARK, WHITE] }), 4, "and follows the root's as it changes");
+  assert.strictEqual(await frames("light", [WHITE], { noBody: true, rootBgs: [WHITE] }), 2, "a page with no body reads the root, and does not throw");
+  // The palette's fade, held at its start while the page was hidden: finished, not waited out.
+  assert.strictEqual(await frames("light", [WHITE], { held: DARK }), 2, "a transition under way is finished on the first frame");
+  assert.deepStrictEqual(await run("light", [WHITE], { held: DARK, frameLimit: 3, until: 5000 }), { frames: 2, at: 32 }, "so the page settles inside the frames it is rationed");
+  // What never agrees comes up on a timer, since frames may have stopped coming.
+  assert.deepStrictEqual(await run("light", [DARK], { frameLimit: 3, until: 5000 }), { frames: 3, at: 624 }, "a palette darker than its mode: 600 ms after its background last changed (first seen at 16, on a 16 ms clock)");
+  assert.deepStrictEqual(await run("light", [DARK, "rgb(40, 42, 48)", "rgb(60, 62, 68)"], { step: 100, until: 5000 }), { frames: 8, at: 300 + 600 }, "counted from the last change");
+  assert.strictEqual(await frames("light", ["oklch(0.97 0 0)"]), null, "a colour this does not read is not taken to agree with a light mode");
+  assert.strictEqual(await frames("dark", ["oklch(0.2 0 0)"]), null, "nor with a dark one");
+  assert.deepStrictEqual(await run("light", ["oklch(0.97 0 0)"], { frameLimit: 3, until: 5000 }), { frames: 3, at: 624 }, "it comes up on the timer");
+  // Answered once: the frame loop stops with the answer.
+  const stops = await run("light", [DARK], { until: 5000 });
+  assert.deepStrictEqual(stops, { frames: 38, at: 624 }, "one frame per 16 ms until the timer answers");
+  assert.strictEqual(askedAfter, 0, "and none asked for after");
+  // A background that never rests (a keyframe animation) and never agrees: the check ends when the shell stops waiting.
+  const restless = Array.from({ length: 400 }, (_, i) => `rgb(${i % 60}, 20, 26)`);
+  assert.deepStrictEqual(await run("light", restless, { until: 9000 }), { frames: 187, at: 3008 }, "after 3 s, as the shell's own wait");
+  assert.strictEqual(askedAfter, 0, "and it asks for no frame after that");
+});
+
+test("pane: on a theme change it passes on the page's own mode, not a guess from the colour, latest read only", async () => {
+  const f = fakeDeps();
+  const p = openPane(f);
+  const seen = [];
+  p.handle.onThemeDark((dark) => seen.push(dark));
+  const wc = p.view.webContents;
+  // A light page on a custom palette whose background is mid grey.
+  wc.rootDrawn = "light";
+  wc.emit("did-change-theme-color", {}, "#777777");
+  await flush();
+  assert.deepStrictEqual(seen, [false]);
+  wc.rootDrawn = "";
+  wc.emit("did-change-theme-color", {}, "#0d0d0d");
+  await flush();
+  assert.deepStrictEqual(seen, [false], "no applied mode, nothing passed on");
+  const answers = [];
+  wc.executeJavaScript = () => new Promise((resolve) => answers.push(resolve));
+  wc.emit("did-change-theme-color", {}, "#0d0d0d");
+  wc.emit("did-change-theme-color", {}, "#fafafa");
+  answers[1]("light");
+  answers[0]("dark");
+  await flush();
+  assert.deepStrictEqual(seen, [false, false], "the earlier read answering late is dropped");
   p.handle.close();
 });
 
@@ -790,7 +1137,7 @@ test("pane: close takes its views off the window, clears the partition, runs onc
   assert.strictEqual(again.handle.isClosed(), true);
 });
 
-test("pane: only main's IPC opens it, and from the dashboard only the key-gated pane helper calls it", () => {
+test("pane: only main's IPC opens it, and from the dashboard only the pane helper calls it", () => {
   const fs = require("node:fs");
   const path = require("node:path");
   const callers = [];
@@ -816,10 +1163,9 @@ test("pane: only main's IPC opens it, and from the dashboard only the key-gated 
     && paneCalls.test(fs.readFileSync(path.join(dashboard, f), "utf8")));
   assert.ok(callers.length > 0, "the scan finds the dashboard's relayCrewAPI users");
   assert.deepStrictEqual(users, [path.join("lib", "relayCrewPanes.ts")]);
-  // That helper hands out the bridge only while the hidden key reads "1".
+  // No hidden key gates that helper any more: a shell with the pane calls gets tabs.
   const helper = fs.readFileSync(path.join(dashboard, "lib", "relayCrewPanes.ts"), "utf8");
-  assert.ok(helper.includes("RELAY_CREW_PANE_KEY = 'mc-relay-crew-pane'"));
-  assert.ok(helper.includes("if (safeGetItem(RELAY_CREW_PANE_KEY) !== '1') return null"));
+  assert.ok(!helper.includes("mc-relay-crew-pane"));
 });
 
 test("window and pane: the handle and the attached Crew's log lines name the Crew", () => {

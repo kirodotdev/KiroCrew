@@ -35,6 +35,8 @@ vi.mock('../../api/client', () => ({
     crewBoard: vi.fn(() => Promise.reject(Object.assign(new Error('no_ledger'), { status: 404 }))),
     // The side panel opens Files only for a slot confirmed to run locally.
     chatSlotEnvironment: vi.fn(() => Promise.resolve({ profile: null, profiles: [] })),
+    // Nothing to connect to and no link: the header shows no channel chip.
+    channelTargets: vi.fn(() => Promise.resolve([])),
     memberThread: vi.fn(),
     // Mate's first greeting: the server decides, so the page only asks.
     memberGreet: vi.fn(() => Promise.resolve({ outcome: 'started' })),
@@ -86,6 +88,7 @@ vi.mock('../../api/client', () => ({
     workflowRuns: vi.fn(() => Promise.resolve({ runs: [] })),
     sessionWorkProjection: vi.fn(() => Promise.resolve({ value: { items: [] } })),
     artifacts: vi.fn(() => Promise.resolve({ artifacts: [] })),
+    fileDiff: vi.fn(() => Promise.resolve({ diff: '', original: '', status: 'clean' })),
     // `dashboard.crewmate_threads` (reply threads) is read from the shared config
     // query; an empty config is the default -- the flag is OFF.
     kirocrewConfig: vi.fn(() => Promise.resolve({})),
@@ -180,13 +183,15 @@ vi.mock('../chat/FolderPanel', () => ({ default: () => null }))
 // (CrewDynamicDashboard.test.tsx); here the stub reports the identity the tab
 // passes it, which is all a page case can claim.
 vi.mock('./CrewDynamicDashboard', () => ({
-  default: ({ target, displayName, preview, onPreviewGone, onAct, onSend }: {
+  default: ({ target, displayName, preview, onPreviewGone, onAct, onSend, onOpenProfileTab, onOpenLink }: {
     target: { slug?: string; member?: string }
     displayName: string
     preview?: boolean
     onPreviewGone?: (gone: boolean) => void
     onAct?: (text: string) => void
     onSend?: (text: string) => Promise<unknown>
+    onOpenProfileTab?: () => void
+    onOpenLink?: (url: string) => boolean
   }) => (
     <div
       data-testid="crew-dashboard-stub"
@@ -205,6 +210,18 @@ vi.mock('./CrewDynamicDashboard', () => ({
         data-testid="crew-dashboard-stub-send"
         onClick={() => { if (onSend) void onSend('Approve the plan'); else onAct?.('Approve the plan') }}
       >send</button>
+      {/* A page link the frame's link bridge accepted, handed to the host. */}
+      {onOpenLink && (
+        <button
+          type="button"
+          data-testid="crew-dashboard-stub-link"
+          onClick={() => { onOpenLink(window.location.origin + '/home/me/repos/oncall-desk/shot.png') }}
+        >link</button>
+      )}
+      {/* The one-click-send badge's "change on Profile" press. */}
+      {onOpenProfileTab && (
+        <button type="button" data-testid="crew-dashboard-stub-profile" onClick={onOpenProfileTab}>profile</button>
+      )}
     </div>
   ),
 }))
@@ -221,8 +238,10 @@ vi.mock('../../components/WebPreviewPanel', () => ({
   ),
 }))
 vi.mock('../../components/McpAppFrame', () => ({ default: () => null }))
-vi.mock('../../components/CliPanel', () => ({
+vi.mock('../../components/LazyCliPanel', () => ({
   default: () => null,
+}))
+vi.mock('../../components/terminalSessions', () => ({
   disposeTerminalSession: vi.fn(),
   useDeleteTerminalSession: () => ({ mutate: vi.fn() }),
 }))
@@ -244,11 +263,19 @@ const CrewComposerRef = vi.hoisted(() => ({ current: null as unknown }))
  * contract is only "mount it with the thread's slot key", so a stub that
  * ECHOES the slot key is the strongest cheap assertion available. */
 const chatPaneMounts = vi.hoisted(() => ({ count: 0 }))
+/** The opener the stub pane hands the page, as ChatPane hands its search's. */
+const paneSearchOpen = vi.hoisted(() => ({ fn: (() => {}) as () => void }))
 vi.mock('../../components/ChatPane', async () => {
   const { useEffect } = await import('react')
   function ChatPaneStub({ slotKey, agentLocked, followContentWidth, busyMode, topInset, composerInput, ...rest }: { slotKey: string; agentLocked?: boolean; followContentWidth?: boolean; busyMode?: string; topInset?: number; composerInput?: unknown } & Record<string, unknown>) {
     // Mount count: the New crewmate card must HIDE the pane, never unmount it.
     useEffect(() => { chatPaneMounts.count += 1 }, [])
+    const register = rest.onHistorySearchOpener as ((fn: (() => void) | null) => void) | undefined
+    useEffect(() => {
+      if (!register) return
+      register(paneSearchOpen.fn)
+      return () => register(null)
+    }, [register])
     return (
       <div data-testid="chat-pane-stub" data-agent-locked={agentLocked ? '1' : '0'} data-follow-content-width={followContentWidth ? '1' : '0'} data-busy-mode={busyMode ?? 'split'} data-top-inset={topInset ?? ''} data-crew-composer={composerInput === CrewComposerRef.current ? '1' : '0'}>
         {slotKey}
@@ -298,6 +325,7 @@ vi.mock('react-router-dom', async (importOriginal) => {
 
 import { api } from '../../api/client'
 import { resetDashboardOnLoad } from './dashboardOnLoad'
+import { CREW_SESSIONS_TAB_ID } from './membersPageModel'
 import { CREW_DASHBOARD_TAB_ID, CREW_PANEL_TAB_IDS, MEMBERS_UNCONFIRMED_WITHHELD_VIEWS, MEMBERS_UNFED_VIEWS, MEMBERS_WITHHELD_VIEWS } from './MembersPage'
 import { resetFirstGreetingRequests } from './useFirstGreeting'
 import { __resetPanelTabs, VIEW_DATA_SOURCE } from '../../hooks/usePanelTabs'
@@ -322,6 +350,8 @@ import {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // A case may hold the channel read pending; every other case wants it answered.
+  vi.mocked(api.channelTargets).mockImplementation(() => Promise.resolve([]))
   resetApiMocks()
   __resetErrorJournalForTests()
   __resetNavSeamForTests()
@@ -404,14 +434,44 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(screen.getByTestId('member-roster')).toHaveClass('hidden')
     expect(screen.getByTestId('crewmate-switcher')).toBeInTheDocument()
     // No count on the chip (issue #19045): the open list says how many. The
-    // unread column hangs from the header's bottom edge, absolutely, so it adds
-    // nothing to the header's measured height: the thread is never pushed down.
+    // unread column hangs from the switcher chip's bottom edge (the header's
+    // py-2 plus the 42px chip), absolutely, so it adds nothing to the header's
+    // measured height: the thread is never pushed down. Not from the header's
+    // bottom: the identity stack makes the header far taller than the chip.
     expect(screen.queryByTestId('crewmate-switcher-count')).toBeNull()
     const header = screen.getByTestId('member-thread-header')
     const slot = screen.getByTestId('crewmate-unread-column-slot')
     expect(header.contains(slot)).toBe(true)
-    expect(slot.className).toContain('absolute')
-    expect(slot.className).toContain('top-full')
+    expect(slot).toHaveClass('absolute', 'top-[calc(0.5rem+42px)]')
+    expect(slot).not.toHaveClass('top-full')
+    expect(screen.getByTestId('crewmate-switcher').className).toContain('h-[42px]')
+  })
+
+  it("the header's Search button opens the bot chat's search and names the shortcut as a hint", async () => {
+    paneSearchOpen.fn = vi.fn()
+    // While the channel read has not answered there is no chip and no set-up
+    // link, so Search is the header's button of its own. Once it answers
+    // "nothing", the set-up link takes that place instead (BotLinkedChannels).
+    vi.mocked(api.channelTargets).mockImplementation(() => new Promise(() => {}))
+    await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    const button = await screen.findByTestId('member-header-search')
+    expect(button).toHaveAccessibleName('Search')
+    expect(button.getAttribute('aria-keyshortcuts')).toBe('Control+F')
+    fireEvent.mouseEnter(button)
+    expect(await screen.findByRole('tooltip')).toHaveTextContent('Search (Ctrl+F)')
+    fireEvent.click(button)
+    expect(paneSearchOpen.fn).toHaveBeenCalledTimes(1)
+  })
+
+  it("the side panel's + menu Search opens the bot chat's search", async () => {
+    paneSearchOpen.fn = vi.fn()
+    await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    const add = await screen.findByRole('button', { name: 'Open side panel tab' }, PANE_READY)
+    act(() => { fireEvent.pointerDown(add, { button: 0, ctrlKey: false, pointerType: 'mouse' }) })
+    fireEvent.click(await screen.findByRole('menuitem', { name: 'Search' }))
+    expect(paneSearchOpen.fn).toHaveBeenCalledTimes(1)
   })
 
   it('the panel opener names itself in an instant tip on hover, not a delayed native title (issue #27335)', async () => {
@@ -639,20 +699,68 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(classes()).not.toContain('md:flex')
   })
 
-  it('the side panel has Dashboard and Workspace as its two standing tabs', async () => {
+  it('the side panel has Dashboard, Sessions and Workspace as its standing tabs', async () => {
     await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
     fireEvent.click(await rosterRow('oncall'))
     await screen.findByTestId('member-dashboard')
 
     const leading = within(screen.getByTestId('side-panel-leading-tabs')).getAllByRole('tab')
-    expect(leading).toHaveLength(1)
-    expect(leading[0]).toHaveAccessibleName('Dashboard')
+    expect(leading.map((t) => t.getAttribute('aria-label'))).toEqual(['Dashboard', 'Sessions'])
+    // Dashboard stays first and is the tab the panel opens on.
+    expect(leading[0]).toHaveAttribute('aria-selected', 'true')
     expect(screen.getByRole('tab', { name: 'Workspace' })).toBeInTheDocument()
     expect(screen.queryByRole('tab', { name: 'Notes' })).toBeNull()
     expect(screen.queryByRole('tab', { name: 'Work log' })).toBeNull()
     expect(screen.queryByRole('tab', { name: 'Schedules' })).toBeNull()
     // Side Chat remains dynamic rather than standing.
     expect(screen.queryByRole('tab', { name: 'Side Chat' })).toBeNull()
+  })
+
+  it('the Sessions tab lists the Bot\'s sessions, opens one to chat in, and keeps it open across Dashboard', async () => {
+    const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByTestId('member-dashboard')
+    act(() => {
+      store.dispatch(sseSlots([
+        { key: 'member-oncall', mode: 'member', running: false, messages: 0 },
+        { key: 'chat-w1', title: 'Fix login bug', mate_root: 'member-oncall', pending_approval: true, running: false, messages: 2 },
+      ] as never))
+    })
+    // The chip counts the one session waiting on the person.
+    expect(await screen.findByTestId(`side-panel-leading-tab-${CREW_SESSIONS_TAB_ID}-badge`)).toHaveTextContent('1')
+    fireEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
+    fireEvent.click(await screen.findByText('Fix login bug'))
+    expect(await screen.findByTestId('bot-session-title')).toHaveTextContent('Fix login bug')
+    // The worker's own pane, beside the Bot's thread pane, which stays put.
+    expect(screen.getAllByTestId('chat-pane-stub').map((p) => p.firstChild?.textContent)).toEqual(['member-oncall', 'chat-w1'])
+
+    fireEvent.click(screen.getByRole('tab', { name: 'Dashboard' }))
+    expect(await screen.findByTestId('member-dashboard')).toBeInTheDocument()
+    fireEvent.click(screen.getByRole('tab', { name: 'Sessions' }))
+    expect(await screen.findByTestId('bot-session-title')).toHaveTextContent('Fix login bug')
+
+    fireEvent.keyDown(screen.getByTestId('bot-session-view'), { key: 'Escape' })
+    expect(await screen.findByTestId('bot-sessions-panel')).toBeInTheDocument()
+    fireEvent.click(screen.getByText('Fix login bug'))
+    fireEvent.click(await screen.findByTestId('bot-session-back'))
+    expect(await screen.findByTestId('bot-sessions-panel')).toBeInTheDocument()
+  })
+
+  it('a click on a Profile > Sessions row opens that session in the side panel', async () => {
+    const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+    fireEvent.click(await rosterRow('oncall'))
+    await screen.findByTestId('member-dashboard')
+    act(() => {
+      store.dispatch(sseSlots([
+        { key: 'member-oncall', mode: 'member', running: false, messages: 0 },
+        { key: 'chat-w1', title: 'Fix login bug', mate_root: 'member-oncall', running: true, messages: 2 },
+      ] as never))
+    })
+    fireEvent.click(await screen.findByTestId('member-identity-pill'))
+    const card = await screen.findByTestId('crew-profile-panel')
+    fireEvent.click(await within(card).findByText('Fix login bug'))
+    expect(await screen.findByTestId('bot-session-title')).toHaveTextContent('Fix login bug')
+    expect(screen.getByTestId(`side-panel-leading-tab-${CREW_SESSIONS_TAB_ID}`)).toHaveAttribute('aria-selected', 'true')
   })
 
   it('the Workspace tab heads its file browser "Workspace" too, not "Files" (issue #28031)', async () => {
@@ -674,6 +782,33 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     const stub = await screen.findByTestId('crew-dashboard-stub', undefined, PANE_READY)
     expect(stub).toHaveAttribute('data-slug', 'oncall')
     expect(screen.queryByTestId('member-identity-row')).toBeNull()
+  })
+
+  it('a Dashboard link to a workspace file opens it in the panel', async () => {
+    // The page wiring, not only the opener: the link reaches the panel's own
+    // file open, which reads the file the way a chat file link does.
+    const urls: string[] = []
+    const realFetch = globalThis.fetch
+    globalThis.fetch = vi.fn((input: RequestInfo | URL) => {
+      urls.push(String(input))
+      return Promise.resolve(new Response('body', { status: 200 }))
+    }) as unknown as typeof fetch
+    try {
+      const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
+      fireEvent.click(await rosterRow('oncall'))
+      await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+      act(() => {
+        store.dispatch(sseSlots([{ key: 'member-oncall', mode: 'member', running: false, messages: 0, project: '/home/me/repos/oncall-desk' }] as never))
+      })
+      const stub = await screen.findByTestId('crew-dashboard-stub', undefined, PANE_READY)
+      fireEvent.click(within(stub).getByTestId('crew-dashboard-stub-link'))
+      await waitFor(() => expect(urls).toContain(
+        '/api/file-read?path=%2Fhome%2Fme%2Frepos%2Foncall-desk%2Fshot.png&slot=member-oncall',
+      ))
+      await waitFor(() => expect(api.fileDiff).toHaveBeenCalledWith('/home/me/repos/oncall-desk/shot.png', 'member-oncall'))
+    } finally {
+      globalThis.fetch = realFetch
+    }
   })
 
   describe('a card reply on the Dashboard tab', () => {
@@ -718,6 +853,36 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       expect(call[1]).toBe('member-oncall')
       expect(call[8]).toBe('dashboard_card')
       expect(readPaneDraft('member-oncall').text).not.toContain('Approve the plan')
+    })
+
+    it('on a phone, the badge press puts the overlay away so the Profile card it opens is on screen', async () => {
+      // The overlay is fixed above the thread column the floating card opens
+      // in; left up, the press opened a card behind it and looked dead.
+      const orig = window.matchMedia
+      try {
+        window.matchMedia = vi.fn().mockImplementation((q: string) => ({
+          matches: /max-width/.test(q),
+          media: q,
+          onchange: null,
+          addListener: vi.fn(),
+          removeListener: vi.fn(),
+          addEventListener: vi.fn(),
+          removeEventListener: vi.fn(),
+          dispatchEvent: vi.fn(),
+        }))
+        setWindowWidth(390)
+        await renderPage([row({ bound: true, slot_key: 'member-oncall', dashboard_card_send: true })], 'kirocrew', { route: '/members?member=oncall' })
+        await screen.findByTestId('chat-pane-stub', undefined, PANE_READY)
+        fireEvent.click(screen.getByTestId('member-panel-toggle'))
+        expect(await screen.findByTestId('member-side-panel', undefined, PANE_READY)).toHaveAttribute('data-placement', 'overlay')
+        fireEvent.click(await screen.findByTestId('crew-dashboard-stub-profile', undefined, PANE_READY))
+        expect(await screen.findByTestId('crew-profile-modal')).toBeInTheDocument()
+        expect(await screen.findByTestId('crew-profile-panel')).toHaveAttribute('data-tab', 'profile')
+        await waitFor(() => expect(screen.queryByTestId('member-side-panel')).toBeNull(), { timeout: 3000 })
+      } finally {
+        window.matchMedia = orig
+        setWindowWidth(WIDE_WINDOW)
+      }
     })
   })
 
@@ -1277,7 +1442,7 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
       [...(Object.keys(VIEW_DATA_SOURCE) as string[]), 'terminal', 'app'].sort(),
     )
     expect(MEMBERS_UNCONFIRMED_WITHHELD_VIEWS).toEqual(expect.arrayContaining([...MEMBERS_WITHHELD_VIEWS]))
-    expect(CREW_PANEL_TAB_IDS).toEqual([CREW_DASHBOARD_TAB_ID])
+    expect(CREW_PANEL_TAB_IDS).toEqual([CREW_DASHBOARD_TAB_ID, CREW_SESSIONS_TAB_ID])
 
     const { store } = await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
     fireEvent.click(await rosterRow('oncall'))
@@ -1286,9 +1451,9 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     act(() => {
       store.dispatch(sseSlots([{ key: 'member-oncall', mode: 'member', running: false, messages: 0 }] as never))
     })
-    // Standing tabs: Dashboard (leading) + Files (pinned, labelled Workspace
-    // here) — no Artifacts, no Changes.
-    expect(screen.getAllByRole('tab').map((t) => t.getAttribute('aria-label'))).toEqual(['Dashboard', 'Workspace'])
+    // Standing tabs: Dashboard and Sessions (leading) + Files (pinned, labelled
+    // Workspace here) — no Artifacts, no Changes.
+    expect(screen.getAllByRole('tab').map((t) => t.getAttribute('aria-label'))).toEqual(['Dashboard', 'Sessions', 'Workspace'])
     fireEvent.pointerDown(
       screen.getByRole('button', { name: 'Open side panel tab' }),
       { button: 0, ctrlKey: false, pointerType: 'mouse' },
@@ -1326,12 +1491,21 @@ describe('MembersPage side panel (Dashboard / Work log / Notes / Schedules) and 
     expect(await screen.findByTestId('crew-profile-workspace')).toHaveTextContent('default')
   })
 
-  it('the identity pill carries a chevron, so it reads as a door and not as a second switcher chip', async () => {
+  it('the identity pill carries a chevron, revealed on hover or focus, so it reads as a door', async () => {
     await renderPage([row({ bound: true, slot_key: 'member-oncall' })])
     fireEvent.click(await rosterRow('oncall'))
     const pill = await screen.findByTestId('member-identity-pill')
     const chevron = within(pill).getByTestId('member-identity-pill-chevron')
     expect(chevron).toHaveAttribute('aria-hidden', 'true')
+    // Hidden at rest; the stack's hover or keyboard focus reveals it.
+    expect(chevron.getAttribute('class')).toContain('opacity-0')
+    expect(chevron.getAttribute('class')).toContain('group-hover:opacity-100')
+    expect(chevron.getAttribute('class')).toContain('group-focus-visible:opacity-100')
+    // Pinned to the chip's right edge, centred on its height, out of the
+    // name row, so it never takes width from the name.
+    expect(chevron).toHaveClass('absolute', 'top-1/2', '-translate-y-1/2')
+    expect(within(pill).getByTestId('member-title-row')).not.toContainElement(chevron)
+    expect(chevron).not.toHaveClass('lucide-inline')
     // Decorative: the pill's name stays the crewmate's.
     expect(pill).toHaveAccessibleName(/oncall/)
   })

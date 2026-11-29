@@ -39,11 +39,17 @@ export type GatewayStatus = {
  * args as the gateway bounded them, env KEY names only.
  */
 export type LaunchRefusal = {
-  reason: 'added_outside_dashboard' | 'changed_needs_reapproval'
+  // `too_many_launches`: more launches than one approval covers, so it is never
+  // approvable; `launch_cap` is that limit.
+  reason: 'added_outside_dashboard' | 'changed_needs_reapproval' | 'too_many_launches'
+  launch_cap?: number
   commands?: string[][]
   envs?: string[][]
   approved_commands?: string[][]
   approved_envs?: string[][]
+  // Env keys set on both sides whose value changed, which the gateway reads
+  // from keyed digests of the real values: names only, never a value.
+  changed_env_keys?: string[]
   // False when the launch could not be read in full, which is also when
   // `expected_launch` is absent: a partial launch cannot be approved.
   complete?: boolean
@@ -71,6 +77,13 @@ export type BulkCandidate = { name: string; preview?: LaunchPreview; error?: unk
  */
 export function launchIsApprovable(launch: { complete?: boolean; expected_launch?: string }): boolean {
   return launch.complete !== false && !!launch.expected_launch
+}
+
+/** Why a refusal with no approvable identity cannot be approved here, as its key (`{{cap}}`: `launch_cap`). */
+export function notApprovableKey(refusal: LaunchRefusal): string {
+  return refusal.reason === 'too_many_launches'
+    ? 'pages.mcpManagement.approval_over_launch_cap'
+    : 'pages.mcpManagement.approval_not_approvable_here'
 }
 
 
@@ -122,7 +135,14 @@ export function withCurrentLaunch(
   const current = Object.hasOwn(currentLaunches, name) ? currentLaunches[name] : undefined
   if (!current || current.refused !== refusal.expected_launch) return refusal
   const { commands, envs, complete, expected_launch } = current.launch
-  return { ...refusal, commands, envs, complete, expected_launch }
+  // The refusal's changed keys describe the launch it refused, not this one.
+  const { changed_env_keys: _stale, ...rest } = refusal
+  return { ...rest, commands, envs, complete, expected_launch }
+}
+
+/** Whether a write was refused until the page shows the launch it would approve. */
+export function asksForLaunch(error: unknown): boolean {
+  return errorCode(error) === 'expected_launch_required'
 }
 
 export function stubErrorKey(error: unknown): string {
@@ -143,6 +163,9 @@ export function stubErrorKey(error: unknown): string {
   if (code === 'launch_over_cap') return 'pages.mcpManagement.stub_error_launch_over_cap'
   if (code === 'approval_write_failed') return 'pages.mcpManagement.stub_error_approval_write_failed'
   if (code === 'cwd_unconfirmed') return 'pages.mcpManagement.stub_error_cwd_unanswered'
+  if (code === 'trust_needs_shared') return 'pages.mcpManagement.stub_error_trust_needs_shared'
+  if (code === 'trust_needs_approved_launch') return 'pages.mcpManagement.stub_error_trust_needs_approved_launch'
+  if (code === 'cwd_roots') return 'pages.mcpManagement.stub_error_cwd_roots'
   return 'pages.mcpManagement.stub_failed'
 }
 
@@ -159,6 +182,25 @@ const CHANGED_HINT_KEY = {
   newLaunch: 'pages.mcpManagement.new_launch_hint',
 } as const
 
+/**
+ * True when a refusal's approved and new launches run the same SET of command
+ * lines. A redaction tag stands for any value, so lines carrying one never
+ * prove the program is the same. The hint and the Details layout both read it.
+ */
+export function commandSetUnchanged(refusal: LaunchRefusal): boolean {
+  const lines = (commands?: string[][]) => new Set((commands ?? []).map(c => JSON.stringify(c)))
+  const before = lines(refusal.approved_commands)
+  const after = lines(refusal.commands)
+  if (commandsRedacted(refusal)) return false
+  return before.size === after.size && [...before].every(line => after.has(line))
+}
+
+/** True when any command line on either side carries a gateway redaction tag. */
+function commandsRedacted(refusal: LaunchRefusal): boolean {
+  const lines = [...(refusal.approved_commands ?? []), ...(refusal.commands ?? [])].map(c => JSON.stringify(c))
+  return lines.some(line => line.includes('[REDACTED'))
+}
+
 export function changedHintKey(refusal?: LaunchRefusal): string {
   const keys = CHANGED_HINT_KEY
   const same = (a?: string[][], b?: string[][]) => JSON.stringify(a ?? []) === JSON.stringify(b ?? [])
@@ -170,13 +212,9 @@ export function changedHintKey(refusal?: LaunchRefusal): string {
   // command. A redaction tag stands for any value, so lines carrying one never
   // prove the program is the same: a differing list keeps the command wording,
   // and an equal one gets the general line instead of the env line's claim.
-  const lines = (commands?: string[][]) => new Set((commands ?? []).map(c => JSON.stringify(c)))
-  const before = lines(refusal.approved_commands)
-  const after = lines(refusal.commands)
-  const redacted = [...before, ...after].some(line => line.includes('[REDACTED'))
+  const redacted = commandsRedacted(refusal)
   const sameList = same(refusal.commands, refusal.approved_commands)
-  const sameSet = before.size === after.size && [...before].every(line => after.has(line))
-  if (!sameList && (!sameSet || redacted)) return keys.command
+  if (!sameList && !commandSetUnchanged(refusal)) return keys.command
   if (!same(refusal.envs, refusal.approved_envs)) return redacted ? keys.any : keys.settings
   return keys.any
 }
@@ -370,6 +408,7 @@ export function detailsWhyKey(
 ): string {
   switch (state) {
     case 'no_stub':
+      if (s.cwd_roots === true) return 'pages.mcpManagement.why_roots'
       return s.denylisted ? 'pages.mcpManagement.why_credentials' : 'pages.mcpManagement.why_no_stdio'
     case 'needs_reapproval':
       if (refusal && !launchIsApprovable(refusal)) return 'pages.mcpManagement.approval_not_approvable_here'
@@ -416,13 +455,24 @@ export function autoShareCandidates(
 }
 
 /**
- * Whether sharing this server first needs the operator to say it does not work
- * on the project's files. Kiro Crew's own servers are never asked. A row from a
+ * Whether sharing this server first needs the operator to say it can be shared
+ * across chats. A server a declared fact clears (`cwd_proven`: Kiro Crew's own,
+ * or one the edition lists) is never asked. A row from a
  * gateway that sends no answer field at all reads as not needing one, since that
  * gateway does not ask.
  */
 export function needsCwdAnswer(s: McpManagedServer): boolean {
   return s.cwd_proven !== true && s.cwd_use !== undefined && s.cwd_use !== 'not_used'
+}
+
+/**
+ * Whether a row kept per chat because the server asked for roots offers the
+ * owner's answer that it does not use the folder. That answer (`not_used`)
+ * disagrees with roots, so once it is saved the gateway reports the row as
+ * shareable again and the offer goes.
+ */
+export function offersRootsAnswer(s: McpManagedServer): boolean {
+  return s.cwd_roots === true && s.cwd_use !== 'not_used'
 }
 
 /** Marked servers whose launch waits for the operator's OK, and can get it here. */

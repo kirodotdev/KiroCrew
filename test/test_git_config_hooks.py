@@ -482,6 +482,28 @@ def test_worktree_run_git_scan_failure_reads_as_git_failure(repo: Path, monkeypa
     assert proc.returncode != 0 and "hook" in proc.stderr
 
 
+def test_code_channel_capped_git_carries_the_disable(
+    repo: Path, tmp_path: Path, monkeypatch
+) -> None:
+    """The code channel's capped diff reader binds the scan itself, not through `_run_git`."""
+    from kiro_crew.slack.code_channels.workspace import git_ops
+
+    _plant(repo, tmp_path / "marker")
+    seen: list[list[str]] = []
+
+    def capture(argv, *a, **kw):
+        seen.append(list(argv))
+        if "diff" in argv:
+            raise RuntimeError("captured")
+        return list(argv), dict(os.environ), None
+
+    monkeypatch.setattr(git_ops, "sandboxed_spawn_argv", capture)
+    with pytest.raises(git_ops.SandboxUnavailable):
+        git_ops.run_git_capped(["diff"], str(repo), cap=10)
+    real_call = next(a for a in seen if "diff" in a)
+    assert "hook.pwn.enabled=false" in real_call
+
+
 # ── update_governance ──
 
 
@@ -539,6 +561,26 @@ def test_sandboxed_scan_produces_flags(tmp_path: Path, monkeypatch) -> None:
         repo, spawn_argv=_passthrough_spawn, mode="standard"
     )
     assert "hook.pwn.enabled=false" in args
+
+
+def test_sandboxed_scan_resolves_a_relative_cwd_once(tmp_path: Path, monkeypatch) -> None:
+    """A relative cwd is the scan's working directory AND its `-C` target. Resolving it in
+    both places would scan `<cwd>/<cwd>`: a nested repository there with another hook shows
+    a scan of the wrong repository, not only a failed one."""
+    outer = tmp_path / "site"
+    outer.mkdir()
+    _git(outer, "init", "-q", "-b", "main")
+    _git(outer, "config", "hook.right.command", "true")
+    nested = outer / "site"
+    nested.mkdir()
+    _git(nested, "init", "-q", "-b", "main")
+    _git(nested, "config", "hook.wrong.command", "true")
+    monkeypatch.chdir(tmp_path)
+    args = gch.config_hook_disable_args_sandboxed(
+        "site", spawn_argv=_passthrough_spawn, mode="strict"
+    )
+    assert "hook.right.enabled=false" in args
+    assert "hook.wrong.enabled=false" not in args
 
 
 def test_sandboxed_scan_fails_closed_when_the_sandbox_is_unavailable(

@@ -9,14 +9,14 @@ import { askUi } from '../pages/chat/quickAsk/askUi'
 import { SHEET_PIN_MIN_PX } from '../pages/chat/quickAsk/QuickAskSheet'
 import { recall, remember } from '../pages/chat/quickAsk/remember'
 import { readQuickAsk } from '../pages/chat/quickAsk/types'
-import { PREVIEW_SECRETS_VAULT, setPreviewFlag } from '../utils/previewFlags'
+import { installInitialResizeObserver } from './initialResizeObserver'
 
 /**
- * The sign-in sheet's Secrets vault part (preview `PREVIEW_SECRETS_VAULT`):
- * matching logins offered by name and filled only on a click, which sends the
- * NAME (the gateway fills the values); with no match an off-by-default "Save
- * to vault" box; a save that did not land said by the card after the sheet is
- * gone; and with the preview off, the sheet exactly as before.
+ * The sign-in sheet's Secrets vault part: matching logins offered by name and
+ * filled only on a click, which sends the NAME (the gateway fills the values);
+ * with no match an off-by-default "Save to vault" box; a save that did not land
+ * said by the card after the sheet is gone; and with no vault part from the
+ * gateway, the plain sheet.
  */
 
 const S = 'slot:qav'
@@ -62,11 +62,9 @@ beforeEach(() => {
     matches: false, media: q, onchange: null,
     addEventListener() {}, removeEventListener() {}, addListener() {}, removeListener() {}, dispatchEvent: () => false,
   }))
-  setPreviewFlag(PREVIEW_SECRETS_VAULT, true)
 })
 afterEach(() => {
   cleanup()
-  setPreviewFlag(PREVIEW_SECRETS_VAULT, false)
   browserLiveStore.__setWritesForTests(restore)
   browserLiveStore.__resetForTests()
   vi.unstubAllGlobals()
@@ -210,6 +208,8 @@ describe('quick ask: logins from the vault', () => {
     // jsdom has no layout: give the sheet a scroll box taller than its window.
     const sh = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(600)
     const ch = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(200)
+    // The sheet's edges are first measured on the observer's first delivery.
+    installInitialResizeObserver()
     show(creds({ items: [] }))
     // A short sheet's row scrolls away, so the fade sits on the sheet's bottom edge.
     expect(screen.getByTestId('quick-ask-more-below')).toBeInTheDocument()
@@ -227,6 +227,7 @@ describe('quick ask: logins from the vault', () => {
   ])('a %ipx sheet pins its answer row while typing: %s', (height, pinned) => {
     const ch = vi.spyOn(HTMLElement.prototype, 'clientHeight', 'get').mockReturnValue(height)
     const sh = vi.spyOn(HTMLElement.prototype, 'scrollHeight', 'get').mockReturnValue(height + 300)
+    installInitialResizeObserver()
     show(creds({ items: [] }))
     const row = screen.getByTestId('quick-ask-actions')
     expect(row.hasAttribute('data-pinned')).toBe(pinned)
@@ -286,21 +287,18 @@ describe('quick ask: logins from the vault', () => {
     expect(recall(ORIGIN, 'username')).toBe('kept-user')
   })
 
-  it('4: Remember is untouched with the preview off and on a text ask', () => {
-    setPreviewFlag(PREVIEW_SECRETS_VAULT, false)
-    const { unmount } = show(creds({ items: [] }))
+  it('4: Remember is untouched with no vault part and on a text ask', () => {
+    const { unmount } = show(creds(undefined))
     expect(screen.getByTestId('quick-ask-remember')).toBeInTheDocument()
     unmount()
     act(() => browserLiveStore.applyEvent(ev(null)))
-    setPreviewFlag(PREVIEW_SECRETS_VAULT, true)
     show({ ...creds(undefined), id: 'v2', kind: 'text', fields: [{ role: 'text', input: 'email', label: 'email', rect }] })
     expect(screen.getByTestId('quick-ask-remember')).toBeInTheDocument()
     expect(screen.queryByTestId('quick-ask-save-to-vault')).toBeNull()
   })
 
-  it('with the preview off the sheet is as before', () => {
-    setPreviewFlag(PREVIEW_SECRETS_VAULT, false)
-    show(creds({ items: [lg('GitHub', 'alice')] }))
+  it('with no vault part from the gateway the sheet is the plain one', () => {
+    show(creds(undefined))
     expect(screen.queryByTestId('quick-ask-vault-login')).toBeNull()
     expect(screen.queryByTestId('quick-ask-other-account')).toBeNull()
     expect(screen.queryByTestId('quick-ask-save-to-vault')).toBeNull()

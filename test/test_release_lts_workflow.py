@@ -140,7 +140,9 @@ class TestLtsReleaseLegs:
         for name in built:
             assert calls[name]["with"]["edition"] == "lts", name
         published = {name for name, job in calls.items() if "channel" in (job.get("with") or {})}
-        assert len(published) == 11  # cli, six linux, windows, three mac legs
+        # cli, six linux, windows, and each of the three mac legs twice
+        # (a `prepare` and a `publish` call of sign-and-notarize.yml)
+        assert len(published) == 14
         for name in published:
             assert calls[name]["with"]["channel"] == "lts", name
             assert not (calls[name]["with"] or {}).get("promote"), name
@@ -162,14 +164,20 @@ class TestLtsReleaseLegs:
         for name in ("build-desktop.yml", "build-windows.yml"):
             assert _workflow(name)["env"]["KIROCREW_BUILD_EDITION"] == _EDITION_ENV, name
 
-    def test_the_candidate_tests_run_the_remote_ceiling_proof(self) -> None:
-        # The tagged commit must pass the end-to-end proof that no local tier widens
+    @pytest.mark.parametrize(
+        "module",
+        [
+            "test/test_lts_remote_ceiling_outranks_local.py",
+            "test/test_lts_batch1_ceiling_outranks_local.py",
+        ],
+    )
+    def test_the_candidate_tests_run_the_remote_ceiling_proof(self, module: str) -> None:
+        # The tagged commit must pass the end-to-end proofs that no local tier widens
         # the organisation's remote policy. The step runs the whole suite split by
-        # file, so the module runs as long as its shard is in the matrix and nothing
+        # file, so each module runs as long as its shard is in the matrix and nothing
         # filters it out.
         from scripts.ci_file_shards import hash_shard
 
-        module = "test/test_lts_remote_ceiling_outranks_local.py"
         assert (ROOT / module).is_file()
         cfg = configparser.ConfigParser()
         cfg.read(ROOT / "setup.cfg", encoding="utf-8")
@@ -190,9 +198,42 @@ class TestLtsReleaseLegs:
         assert "github-release" not in _workflow("release-lts.yml")["jobs"]
 
     def test_nothing_publishes_before_the_tagged_commit_passes_the_tests(self) -> None:
+        """Every publisher waits for the suite and may not relax that with an
+        ``if:`` (``always()`` would run it after a red suite). Only a macOS
+        publish half may skip, and only on its own prepare call's
+        ``notarized`` output, with no status function. The signers and the
+        builds do NOT wait for the suite: they only make this run's artifacts,
+        and holding them put the whole suite in front of the macOS chain."""
         jobs = _workflow("release-lts.yml")["jobs"]
+        shippers = [n for n in jobs if n.startswith("publish-")]
+        assert shippers
+        for name in shippers:
+            needs = jobs[name]["needs"]
+            needs = [needs] if isinstance(needs, str) else needs
+            assert "release-candidate-tests" in needs, name
+            if not jobs[name].get("uses", "").endswith("/sign-and-notarize.yml"):
+                assert "if" not in jobs[name], f"{name}: an `if:` could run it past a red suite"
+        # Signing and notarization publish nothing, so they run beside the
+        # suite; their publish-macos* halves carry it.
+        signers = [n for n in jobs if n.startswith("sign-and-notarize")]
+        assert signers
+        for name in signers:
+            assert jobs[name]["with"]["stage"] == "prepare", name
+            assert "release-candidate-tests" not in jobs[name]["needs"], name
+            assert "if" not in jobs[name], f"{name}: an `if:` could skip its publish half"
+        by_variant = {jobs[n]["with"].get("mac_variant", ""): n for n in signers}
+        for name in shippers:
+            if jobs[name].get("uses", "").endswith("/sign-and-notarize.yml"):
+                assert jobs[name]["with"]["stage"] == "publish", name
+                assert set(jobs[name]["secrets"]) == {"AWS_SIGNING_ROLE_ARN"}, name
+                # It may skip only when its own prepare call notarized nothing.
+                signer = by_variant[jobs[name]["with"].get("mac_variant", "")]
+                assert signer in jobs[name]["needs"], f"{name}: must wait on {signer}"
+                assert jobs[name]["if"] == f"needs.{signer}.outputs.notarized == 'true'", name
+        assert len([n for n in shippers if n.startswith("publish-macos")]) == len(signers)
         for name in ("build-wheel", "build-desktop", "build-windows"):
-            assert "release-candidate-tests" in jobs[name]["needs"], name
+            assert "release-candidate-tests" not in jobs[name]["needs"], name
+            assert "dependency-vulnerability-gate" in jobs[name]["needs"], name
         assert "if" not in jobs["release-candidate-tests"]
 
     @needs_bash

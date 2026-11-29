@@ -73,10 +73,38 @@ def _state_path() -> Path:
 
 
 def read() -> NextStartState:
-    """The record, or an empty one when it is absent or unreadable."""
+    """The record, or an empty one when it is absent or unreadable.
+
+    For display. A change to the record starts from :func:`_read_for_update`.
+    """
     try:
-        raw = json.loads(_state_path().read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        data = _state_path().read_bytes()
+    except OSError:
+        return NextStartState()
+    return _parse(data)
+
+
+def _read_for_update() -> NextStartState:
+    """The record a change starts from: empty only when the file is absent.
+
+    Any other read error propagates, after the Windows sharing-violation retry,
+    so a change is abandoned instead of writing an empty record over the arm.
+    Damaged content still parses as empty, as in :func:`read`: no retry can fix
+    it, and refusing would leave the person unable to arm again.
+    """
+    from kiro_crew.atomic_write import read_bytes_with_retry
+
+    try:
+        data = read_bytes_with_retry(_state_path())
+    except FileNotFoundError:
+        return NextStartState()
+    return _parse(data)
+
+
+def _parse(data: bytes) -> NextStartState:
+    try:
+        raw = json.loads(data.decode("utf-8"))
+    except ValueError:
         return NextStartState()
     if not isinstance(raw, dict):
         return NextStartState()
@@ -126,13 +154,24 @@ def arm(version: str, *, behind: int = 0) -> NextStartState:
     every other route). Every call is a new request and stamps a fresh ``armed_at``,
     including a re-arm of the version already armed; the attempts already spent on
     it carry over. Arming clears the last apply's error: the person asked again.
+
+    A record still unreadable after the sharing-violation retry does not stop the
+    arm: the person asked for it, so it is armed afresh with its attempts at 0.
     """
     version = version.strip()
     if not version:
         raise ValueError("an armed update needs a version")
     behind = max(0, behind)
     with _lock:
-        old = read()
+        try:
+            old = _read_for_update()
+        except OSError:
+            logger.warning(
+                "Update record unreadable; arming %s with its attempt count reset",
+                version,
+                exc_info=True,
+            )
+            old = NextStartState()
         if old.armed and old.armed_version == version:
             state = NextStartState(version, time.time(), old.attempts, "", behind)
         else:
@@ -149,7 +188,7 @@ def disarm(armed_at: float | None = None) -> bool | None:
     since returns ``None`` and stays. Without it the cancel is unconditional.
     """
     with _lock:
-        old = read()
+        old = _read_for_update()
         if not old.armed:
             return False
         if armed_at is not None and old.armed_at != armed_at:
@@ -164,9 +203,12 @@ def disarm(armed_at: float | None = None) -> bool | None:
 
 
 def note_boot_attempt() -> NextStartState:
-    """Count one boot-time apply against the arm, and return the record."""
+    """Count one boot-time apply against the arm, and return the record.
+
+    Raises ``OSError`` when the record cannot be read, leaving it as it was.
+    """
     with _lock:
-        old = read()
+        old = _read_for_update()
         state = NextStartState(
             old.armed_version, old.armed_at, old.attempts + 1, "", old.armed_behind
         )
@@ -255,6 +297,53 @@ def mark_applying() -> None:
         logger.debug("could not record the running apply", exc_info=True)
 
 
+def mark_handed_off(helper_pid: int) -> None:
+    """Record that this process handed its apply to *helper_pid* and is about to exit.
+
+    A Windows desktop install is replaced by its installer, which cannot run while
+    this process holds the install's files, so the starting gateway exits and a
+    detached helper installs and starts the gateway again. A restart waiter reads
+    this to keep waiting for the port instead of reporting that the replacement
+    died. The next start clears it (:func:`clear_applying`).
+    """
+    from kiro_crew.atomic_write import atomic_write
+
+    payload = {"pid": os.getpid(), "started": time.time(), "helper_pid": int(helper_pid)}
+    try:
+        atomic_write(_applying_path(), json.dumps(payload), restrict_to_owner=True)
+    except OSError:
+        logger.debug("could not record the hand-off", exc_info=True)
+
+
+def wall_clock() -> float:
+    """The clock the records here are stamped with, for a caller comparing against them."""
+    return time.time()
+
+
+def handed_off(pid: int | None, *, since: float | None = None, now: float | None = None) -> bool:
+    """Whether a start handed its apply to a helper and exited, within the bound.
+
+    The record names the process that wrote it. A waiter that started the
+    gateway through a launcher shim (``kirocrew.cmd``) holds the shim's pid, not
+    the gateway's, so *since* also accepts a record written after that moment.
+    """
+    try:
+        raw = json.loads(_applying_path().read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return False
+    if not isinstance(raw, dict) or "helper_pid" not in raw:
+        return False
+    started = raw.get("started")
+    if not isinstance(started, (int, float)) or isinstance(started, bool):
+        return False
+    current = time.time() if now is None else now
+    if not 0 <= current - started <= APPLY_BOUND_SECS + 60.0:
+        return False
+    if pid is not None and raw.get("pid") == pid:
+        return True
+    return since is not None and started >= since
+
+
 def clear_applying() -> None:
     """Drop the running-apply record."""
     try:
@@ -263,20 +352,27 @@ def clear_applying() -> None:
         pass
 
 
-def applying_started(pid: int, *, now: float | None = None) -> float | None:
+def applying_started(
+    pid: int | None, *, since: float | None = None, now: float | None = None
+) -> float | None:
     """When *pid* began applying an update, or ``None`` if it is not applying.
 
     A record older than the apply bound is stale: the apply child is killed at
-    that bound, so a process still marked after it is not applying.
+    that bound, so a process still marked after it is not applying. With
+    *since*, a record another pid wrote at or after that moment counts too: a
+    restart waiter that started the gateway through a launcher shim holds the
+    shim's pid, not the gateway's.
     """
     try:
         raw = json.loads(_applying_path().read_text(encoding="utf-8"))
     except (OSError, ValueError):
         return None
-    if not isinstance(raw, dict) or raw.get("pid") != pid:
+    if not isinstance(raw, dict):
         return None
     started = raw.get("started")
     if not isinstance(started, (int, float)) or isinstance(started, bool):
+        return None
+    if raw.get("pid") != pid and (since is None or started < since):
         return None
     current = time.time() if now is None else now
     if current - started > APPLY_BOUND_SECS + 60.0:

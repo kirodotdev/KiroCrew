@@ -6,15 +6,16 @@ and cleanup policy remain separate owner-facade responsibilities.  This module
 never imports :mod:`kiro_crew.session` at runtime; patchable compatibility seams
 are supplied through :class:`AllocationDeps`.
 
-The class keeps its whole interface; the bodies of its two largest member groups
-live in the :mod:`kiro_crew.session_allocation_parts` package: ``get_or_create``
-(claiming or cold-starting the session for a key) and ``companions`` (companion and
-run runtimes). Each member there is a function whose first parameter is ``self``,
-bound on the class by name, and the refusals the class and ``get_or_create`` raise
-live in its ``errors`` module; ``memory_policy`` plans a cold start's KAS memory
-request. Every project name this module bound before the owners existed still
-resolves here, and :mod:`kiro_crew._facade_mirror` carries a patch of one of them
-through this module to every owner that reads it.
+The class keeps its whole interface; the bodies of its largest member groups live in
+the :mod:`kiro_crew.session_allocation_parts` package: ``get_or_create`` (claiming or
+cold-starting the session for a key), ``eviction`` (ending a session a claim cannot
+hand out) and ``companions`` (companion and run runtimes). Each member there is a
+function whose first parameter is ``self``, bound on the class by name, and the
+refusals the class and ``get_or_create`` raise live in its ``errors`` module;
+``memory_policy`` plans a cold start's KAS memory request. Every project name this
+module bound before the owners existed still resolves here, and
+:mod:`kiro_crew._facade_mirror` carries a patch of one of them through this module to
+every owner that reads it.
 """
 
 from __future__ import annotations
@@ -33,6 +34,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol
 
 from kiro_crew import keepalive_route as _keepalive_route
+from kiro_crew.agent_sdk.kas_default_model import serve_kiro_cli_default_model
 from kiro_crew.agent_spec_format import iter_agent_spec_files
 from kiro_crew.aws_project_profiles import configured_project_profiles, resolve_project_profile
 from kiro_crew.messaging.queue_drain import entry_channel, wake_other_drains
@@ -43,6 +45,7 @@ from kiro_crew.session_allocation_parts.errors import (
     SessionClosingError,
     SessionEndingError,
 )
+from kiro_crew.session_idle_clock import turn_was_automated
 from kiro_crew.session_lifecycle import adopt_parked_queue
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
 
@@ -100,7 +103,7 @@ class AllocationDeps:
     first_turn_fresh: object
     first_turn_resumed: object
     runtime_types: Callable[[], tuple[Callable[..., Any], type[BaseException]]]
-    session_provider_type: Callable[[], Callable[[Any, Any], LLMProvider]]
+    session_provider_type: Callable[[], Callable[..., LLMProvider]]
     unlink_session_queue: Callable[[Any], None]
     unlink_queued_temp_paths: Callable[[dict[str, Any]], None]
     # (cfg, agent, crew_agent, *, app_name, session_key, backend_override)
@@ -251,6 +254,10 @@ class SessionRegistryState:
     #: their spawn door and started itself: each stands down at that door
     #: (``SpeculativeResumeRefused``). Removed with the announcement.
     superseded_speculative_starts: set[object] = field(default_factory=set)
+    #: Per key, the sid a resume prefetch saw its KAS ``session/load`` refuse
+    #: (``AcpResumeNotRestored``): a later prefetch of that sid is refused before it
+    #: starts a process. In memory only; registering a session for the key drops it.
+    refused_resume_sids: dict[str, str] = field(default_factory=dict)
     #: Per fenced key, a receipt for every start the fence caught past its spawn
     #: door and whose reservation was then removed WHILE the fence was still up:
     #: the start returned during the ending caller's passes, its registration
@@ -322,6 +329,8 @@ class _AllocationOwner(Protocol):
 
     def retire_turn_permit(self, key: str, session: Any) -> None: ...
 
+    def _lifecycle_boundary(self) -> Any: ...
+
     def get_provider(self, key: str) -> LLMProvider | None: ...
 
     async def get_subagent_runtime(
@@ -350,6 +359,7 @@ class _AllocationOwner(Protocol):
         *,
         wait_if_busy: bool = True,
         reservation: object | None = None,
+        refuse_looser_tier: bool = True,
     ) -> bool: ...
 
     async def _evict_stale_session(self, key: str, session: Any) -> None: ...
@@ -391,6 +401,7 @@ class _AllocationOwner(Protocol):
 # end of this module installs the mirror over them, so they load here.
 from kiro_crew import _facade_mirror  # noqa: E402
 from kiro_crew.session_allocation_parts import companions as _sa_companions  # noqa: E402
+from kiro_crew.session_allocation_parts import eviction as _sa_eviction  # noqa: E402
 from kiro_crew.session_allocation_parts import get_or_create as _sa_get_or_create  # noqa: E402
 
 
@@ -823,11 +834,14 @@ class SessionAllocationService:
     _runtime_pid = staticmethod(_sa_companions._runtime_pid)
     runtime_pids = _sa_companions.runtime_pids
     _append_companion_runtime_rows = _sa_companions._append_companion_runtime_rows
+    # Ending a registered session a claim cannot hand out:
+    # ``kiro_crew.session_allocation_parts.eviction``.
+    _evict_stale_session = _sa_eviction._evict_stale_session
+    _sandbox_tightened = _sa_eviction._sandbox_tightened
     # Claiming the live session for a key or cold-starting one:
     # ``kiro_crew.session_allocation_parts.get_or_create``.
     _reacquire_and_validate = _sa_get_or_create._reacquire_and_validate
     _release_reacquired = _sa_get_or_create._release_reacquired
-    _evict_stale_session = _sa_get_or_create._evict_stale_session
     _is_member_key = staticmethod(_sa_get_or_create._is_member_key)
     _crew_pins_effort = _sa_get_or_create._crew_pins_effort
     _dispatch_hard_kill = _sa_get_or_create._dispatch_hard_kill
@@ -851,12 +865,19 @@ class SessionAllocationService:
         approval_policy: str = "",
         _won_race_retries: int = 0,
         start_priority: StartPriority = StartPriority.BACKGROUND,
+        runtime: Any = None,
     ) -> tuple[LLMProvider, bool, bool]:
         """Open a per-step session on the task run's shared runtime.
 
         A descriptor-bound macOS runtime cannot safely serve a later exact cwd
         through ACP's string-only session request. In that case the facade's
         normal dedicated-provider path binds a runtime at the requested cwd.
+
+        *runtime*, when given, is a live process the caller already chose (a
+        workflow step on its launching chat's KAS process,
+        ``workflows/shared_nodes.py``): the session opens there instead of on a
+        bootstrapped run runtime, and its provider carries *session_key*, so its
+        per-turn tenancy claim binds that key on a pid whose owner holds a lease.
         """
         # Circular import: runtime imports the session provider path indirectly.
         from kiro_crew.acp.runtime import AcpWorkspaceBindingError
@@ -941,9 +962,11 @@ class SessionAllocationService:
                 cwd=cwd,
                 start_priority=start_priority,
             )
-        runtime = await owner._get_or_bootstrap_run_runtime(
-            parent_session_key, agent=agent, cwd=cwd, start_priority=start_priority
-        )
+        host_chosen = runtime is not None
+        if not host_chosen:
+            runtime = await owner._get_or_bootstrap_run_runtime(
+                parent_session_key, agent=agent, cwd=cwd, start_priority=start_priority
+            )
         # Reserve the key for the create-and-register window, as
         # ``get_or_create`` does, so ``has_allocation_reservation`` and
         # ``session_keys`` see a per-step session that is still being created.
@@ -952,6 +975,13 @@ class SessionAllocationService:
             self._refuse_if_ending(key, None)
             self._allocation_reservations.setdefault(key, set()).add(token)
             self.advance_ownership_generation(key)
+        # On a runtime the caller chose (another chat's process), the step states
+        # its own crew identity, "" for none, so it never inherits the host's.
+        identity = (
+            {"crew_agent": prepared.member or "", "member_context": bool(prepared.member)}
+            if host_chosen
+            else {}
+        )
         try:
             handle = await runtime.create_session(
                 cwd=cwd or None,
@@ -963,6 +993,7 @@ class SessionAllocationService:
                 session_key=key,
                 memory_mode=execution.memory_mode if execution is not None else "persistent",
                 start_priority=start_priority,
+                **identity,
             )
         except AcpWorkspaceBindingError:
             self._remove_reservation_now(key, token)
@@ -985,7 +1016,15 @@ class SessionAllocationService:
         if handle.delete_delay_secs > 0:
             owner._ensure_cleanup_task()
         try:
-            provider = self._deps.session_provider_type()(handle, runtime)
+            provider = (
+                # The step's own agent, so a fresh conversation (a pool worker's
+                # reuse) keeps it instead of falling back to the host's.
+                self._deps.session_provider_type()(
+                    handle, runtime, session_key=key, agent=agent or "", **identity
+                )
+                if host_chosen
+                else self._deps.session_provider_type()(handle, runtime)
+            )
             # A live reload re-sends exactly the policy this SID stated.
             setattr(provider, "kas_memory_mode", handle.kas_memory_mode)
             setattr(
@@ -1063,10 +1102,26 @@ class SessionAllocationService:
                 approval_policy=approval_policy,
                 _won_race_retries=_won_race_retries + 1,
                 start_priority=start_priority,
+                runtime=runtime if host_chosen else None,
             )
         assert won_race_session is session
         await session.semaphore.acquire()
         session.turn_owner = asyncio.current_task()
+        try:
+            # On KAS an unpinned step starts on kiro-cli's chat.defaultModel. Under
+            # the turn semaphore, so no other claimant runs a turn before it lands.
+            await serve_kiro_cli_default_model(
+                runtime,
+                handle,
+                cwd,
+                lambda: owner._cfg.acp_effective_model(
+                    agent or getattr(runtime, "_agent", "") or None, None
+                ),
+            )
+        except BaseException:
+            # Gives the permit back unless a teardown during the call already did.
+            self._release_reacquired(key, session)
+            raise
         return session.provider, True, False
 
     def record_success(self, key: str) -> None:
@@ -1280,6 +1335,9 @@ class SessionAllocationService:
                 # acquired. A run that never returns still goes stale and is
                 # reaped; a run working between tasks is not mistaken for one.
                 session.last_used = time.monotonic()
+                # Read in the releasing turn's own context, where its entry point
+                # declared who started it; the idle sweep picks the timeout from it.
+                session.last_turn_automated = turn_was_automated()
                 # Every surface ends a turn here, so this is the one point that
                 # sees a channel turn finish without knowing its transport
                 # (``on_session_released``). The observer only schedules work; a
@@ -1352,6 +1410,11 @@ class SessionAllocationService:
             session.queue.append((msg_ts, text, kwargs))
             return True
         return False
+
+    def has_queued(self, key: str) -> bool:
+        """Read whether a folded session has queued entries without consuming them."""
+        session = self._sessions.get(self._owner._fold_key(key))
+        return bool(session and session.queue)
 
     def dequeue(self, key: str) -> tuple[str, str, dict[str, Any]] | None:
         key = self._owner._fold_key(key)
@@ -1615,8 +1678,11 @@ class SessionAllocationService:
 #: The allocation owner modules, lowest layer first.
 _ALLOCATION_OWNERS: tuple[str, ...] = (
     "kiro_crew.session_allocation_parts.errors",
+    "kiro_crew.session_allocation_parts.cold_start_reads",
     "kiro_crew.session_allocation_parts.companions",
     "kiro_crew.session_allocation_parts.memory_policy",
+    "kiro_crew.session_allocation_parts.eviction",
+    "kiro_crew.session_allocation_parts.pool_claim",
     "kiro_crew.session_allocation_parts.get_or_create",
 )
 #: Project names this module bound before the owners existed that only the owners read.

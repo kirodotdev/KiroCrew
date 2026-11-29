@@ -33,6 +33,9 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         "agent",
         "model",
         "reasoning_effort",
+        # Slot-owned so absence clears it: a carried-forward mark would clear the
+        # model's workspace effort on every later start, not once.
+        "effort_overlay_clear",
         "autocompact_pct",
         "turn_timeout_secs",
         # Source-link dismissals: the slot save is authoritative (it rebuilds the
@@ -60,6 +63,9 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         # session that carries none clears it instead of inheriting a stale one.
         "app_agent_owner",
         "project",
+        # Whether a person picked that project. Slot-owned so absence clears it:
+        # left unowned, a cleared pick would be carried forward forever.
+        "project_picked",
         # Remote-execution binding: owned by the slot, so clearing it in memory
         # clears it on disk. Left unowned, a rebind or an unbind would be undone
         # on the next save by the carried-forward copy.
@@ -97,6 +103,8 @@ SLOT_OWNED_META_KEYS: frozenset[str] = frozenset(
         "mutes_opened",
         # Same reason: an unmute of the per-row mute writes no key.
         "muted",
+        # Same reason: turning a session's chips back on writes no key.
+        "source_links_off",
         "color_index",
         "color_hex",
         "color_theme",

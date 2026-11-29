@@ -21,7 +21,7 @@ from kiro_crew.config.loader import config_dir
 from kiro_crew.hooks import safe_read_file_bytes_nolink
 from kiro_crew.platform_compat import is_link_or_junction
 from kiro_crew.slugs import slug_hash_fallback
-from kiro_crew.user_json import loads_user_json
+from kiro_crew.user_json import loads_user_json, wide_bom_reason
 
 # ── Custom Themes — validation & parsing core ──
 
@@ -102,6 +102,9 @@ _THEME_CSS_VARS = (
     "--term-fg",
     "--term-cursor",
     "--term-selection",
+    # The lit top/bottom band of the Liquid Glass panes. Optional: omitted keeps
+    # the polarity default from liquid-glass.css.
+    "--glass-band-plain",
 )
 
 
@@ -587,6 +590,49 @@ def _classify_theme_file(rel: str) -> tuple[str | None, int]:
     return None, 0
 
 
+_THEME_LAYOUT_HINT = (
+    "a pack may hold theme.json, variables.json, readme.md, persona.md (level 2) and "
+    "the folders styles/, styles/fonts/ (level 1), branding/ (level 1), loader/ "
+    "(level 1), overlays/, topbar/ and audio/ (level 2); see the theme-pack-authoring skill"
+)
+# The folders the optional manifest declaration checks read.
+_DECL_DIRS = frozenset({"overlays", "topbar", "loader", "audio"})
+
+
+def _refused_entry(rel: str, is_dir: bool) -> str:
+    """The problem line for an unexpected pack entry, with where it belongs."""
+    where = _theme_entry_hint(rel, is_dir)
+    kind = "directory" if is_dir else "file"
+    return f"unexpected {kind} in theme: '{rel}'" + (f" ({where})" if where else "")
+
+
+def _theme_entry_hint(rel: str, is_dir: bool) -> str:
+    """Say where a refused pack entry belongs, or ``""`` when no folder fits or it is there."""
+    leaf = rel.rsplit("/", 1)[-1]
+    ext = leaf.rsplit(".", 1)[-1] if "." in leaf else ""
+    where = ""
+    if is_dir:
+        if leaf in ("sounds", "sound", "sfx", "music"):
+            where = "sounds go in audio/ (level 2)"
+        elif leaf in ("assets", "html"):
+            where = "HTML overlays go in overlays/ and images in branding/ or loader/"
+        elif leaf == "fonts":
+            where = "fonts go in styles/fonts/ (level 1)"
+    elif rel.startswith("topbar/"):
+        where = "topbar/ holds only dark.html and light.html"
+    elif ext in ("mp3", "ogg", "wav"):
+        where = "sounds go in audio/ (level 2)"
+    elif ext == "html":
+        where = "HTML overlays go in overlays/ (level 2)"
+    elif ext in ("woff2", "ttf"):
+        where = "fonts go in styles/fonts/ (level 1)"
+    elif leaf.startswith("loader."):
+        where = "loader art goes in loader/ (level 1)"
+    elif rel.startswith("branding/"):
+        where = "branding/ holds logo, favicon, wordmark, welcome, splash and preview images"
+    return "" if f" in {rel.rpartition('/')[0]}/ " in where else where
+
+
 # overrides.css layout denylist (§4.2/§5.1). Decorative full-bleed pseudo-
 # elements are exempt from the interaction/viewport-cover rejections — this is
 # the decorative-scanline idiom (``body::before,body::after{position:fixed;
@@ -961,6 +1007,24 @@ def _validate_overlay_html(text: str, name: str) -> str | None:
     return None
 
 
+def _read_pack_text(entry: Path, rel: str, *, installing: bool) -> tuple[str, str | None]:
+    """A pack text file as ``(text, error)``; *error* is set only when installing.
+
+    A file saved as UTF-16 or UTF-32 (Windows PowerShell 5.1's ``>`` writes
+    UTF-16LE with a mark) decodes as UTF-8 into text with a NUL after every
+    character, which the content validators then judge on its wording. An
+    install is refused naming the file and the encoding instead. A pack that
+    is already installed keeps loading on read, so the refusal is opt-in like
+    the other install-only rules (see ``_validate_theme_dir``).
+    """
+    raw = entry.read_bytes()
+    reason = wide_bom_reason(raw) if installing else None
+    # ``read_text`` translated CRLF and a lone CR to LF, which the persona length
+    # cap counted; keep that so a pack that fit the cap still does.
+    text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n").replace("\r", "\n")
+    return text, (f"{rel}: {reason}" if reason is not None else None)
+
+
 def _validate_persona(text: str) -> str | None:
     """Persona-file bounds (§6.5)."""
     if len(text) > _THEME_PERSONA_MAX_CHARS:
@@ -1051,7 +1115,7 @@ def _validate_overlay_decls(manifest: dict[str, Any], theme_dir: Path) -> str | 
         if rel != f"overlays/{oid}.html":
             return f"overlay '{oid}' 'src' must be overlays/{oid}.html"
         pos = entry.get("position", _THEME_OVERLAY_DEFAULT_POSITION)
-        if pos not in _THEME_OVERLAY_POSITIONS:
+        if not isinstance(pos, str) or pos not in _THEME_OVERLAY_POSITIONS:
             return f"overlay '{oid}' has invalid position: {pos!r}"
         z = entry.get("zIndex", _THEME_OVERLAY_DEFAULT_ZINDEX)
         if not isinstance(z, int) or isinstance(z, bool) or not (0 <= z <= _THEME_OVERLAY_MAX_ZINDEX):
@@ -1065,7 +1129,7 @@ def _validate_overlay_decls(manifest: dict[str, Any], theme_dir: Path) -> str | 
         if layer == "behind" and pe:
             return f"overlay '{oid}' on the behind layer must not set pointerEvents"
         anim = entry.get("animation", _THEME_OVERLAY_DEFAULT_ANIMATION)
-        if anim not in _THEME_OVERLAY_ANIMATIONS:
+        if not isinstance(anim, str) or anim not in _THEME_OVERLAY_ANIMATIONS:
             return f"overlay '{oid}' has invalid animation: {anim!r}"
         trig = entry.get("trigger", _THEME_OVERLAY_DEFAULT_TRIGGER)
         if not isinstance(trig, str) or not _THEME_OVERLAY_TRIGGER_RE.fullmatch(trig):
@@ -1267,13 +1331,56 @@ def _validate_theme_dir(
     per-value CSS sanitisation match editor-created themes.
 
     ``installing`` marks the install path, where a pack may still be REFUSED
-    for pinning the UI font in ``overrides.css``, or for a ``fonts`` entry
-    declaring an unrecognised ``role``. This function also runs when an
-    already-installed pack is re-read (the theme-detail route), and a pack
-    that predates either rule must keep loading there — so both layers are
-    opt-in rather than applied to every read. See ``_validate_overrides_css``
+    for pinning the UI font in ``overrides.css``, for a ``fonts`` entry
+    declaring an unrecognised ``role``, or for a text file saved as UTF-16 or
+    UTF-32. This function also runs when an already-installed pack is re-read
+    (the theme-detail route), and a pack that predates any of these rules must
+    keep loading there — so each layer is opt-in rather than applied to every
+    read. See ``_validate_overrides_css``
     and ``_theme_asset_descriptor``.
+
+    Layout problems (a missing ``formatVersion``, a refused folder or file, a
+    missing ``variables.json``) do not stop the walk: every one found is
+    reported in the same error, joined with ``"; "``, so an author fixes the
+    pack in one pass.
     """
+    problems: list[str] = []
+    summary, err = _check_theme_dir(path, installing=installing, problems=problems)
+    if err:
+        problems.append(err)
+    if problems:
+        if any(p.startswith("unexpected ") for p in problems):
+            problems.append(_THEME_LAYOUT_HINT)
+        return None, "; ".join(dict.fromkeys(problems))
+    return summary, None
+
+
+def _check_pack_file_content(entry: Path, rel: str, category: str, installing: bool) -> str | None:
+    """Run the security-sensitive content check for one classified pack file."""
+    if category in ("overrides", "overlay", "topbar", "persona"):
+        text, c_err = _read_pack_text(entry, rel, installing=installing)
+        if c_err:
+            return c_err
+        if category == "overrides":
+            return _validate_overrides_css(text, enforce_font_pins=installing)
+        if category == "persona":
+            return _validate_persona(text)
+        return _validate_overlay_html(text, rel)
+    if category in ("audio", "audio_ambient"):
+        try:
+            with entry.open("rb") as fh:
+                head = fh.read(16)
+        except OSError:
+            return f"cannot read '{rel}'"
+        if not _sniff_audio(head):
+            return f"'{rel}' is not a valid audio file"
+    return None
+
+
+def _check_theme_dir(
+    path: Path, *, installing: bool, problems: list[str]
+) -> tuple[dict[str, Any] | None, str | None]:
+    """Run ``_validate_theme_dir``'s checks, appending layout problems to ``problems``."""
     if not path.is_dir() or is_link_or_junction(path):
         return None, "theme path is not a directory"
     root = path.resolve()
@@ -1293,33 +1400,35 @@ def _validate_theme_dir(
     # supported one is a forward-incompatible pack.
     fmt = manifest.get("formatVersion")
     if not isinstance(fmt, int) or isinstance(fmt, bool):
-        return None, (
+        problems.append(
             f'theme.json must declare "formatVersion" '
             f"(integer; current version is {_THEME_FORMAT_VERSION})"
         )
-    if fmt > _THEME_FORMAT_VERSION:
+    elif fmt > _THEME_FORMAT_VERSION:
         return None, (
             f"this pack requires a newer version of Kiro Crew "
             f"(pack formatVersion {fmt}, supported {_THEME_FORMAT_VERSION})"
         )
-    if fmt < 1:
-        return None, 'theme.json "formatVersion" must be a positive integer (>= 1)'
+    elif fmt < 1:
+        problems.append('theme.json "formatVersion" must be a positive integer (>= 1)')
     level = manifest.get("level", 0)
     if (
         not isinstance(level, int)
         or isinstance(level, bool)
         or not (0 <= level <= _THEME_MAX_LEVEL)
     ):
-        return None, f"theme.json 'level' must be 0, 1, or 2 (got {level!r})"
+        problems.append(f"theme.json 'level' must be 0, 1, or 2 (got {level!r})")
+        # Walk as the top level, so only the bad value is reported, not every tier gate.
+        level = _THEME_MAX_LEVEL
     name = manifest.get("name", "")
     if not isinstance(name, str) or not name.strip():
-        return None, "theme.json 'name' is required"
+        problems.append("theme.json 'name' is required")
     emoji = manifest.get("emoji", _THEME_DEFAULT_EMOJI)
     if not isinstance(emoji, str):
-        return None, "theme.json 'emoji' must be a string"
+        problems.append("theme.json 'emoji' must be a string")
     loader_err = _validate_loader_icons(manifest, level)
     if loader_err:
-        return None, loader_err
+        problems.append(loader_err)
 
     # Font role: reject an unrecognised value at INSTALL time only. The read
     # path (`_theme_asset_descriptor`, which this function also feeds when an
@@ -1351,7 +1460,7 @@ def _validate_theme_dir(
                     continue
                 fam = f.get("family")
                 fam_label = fam if isinstance(fam, str) and fam else "<unnamed>"
-                return None, (
+                problems.append(
                     f"font entry '{fam_label}' has role {role!r}; "
                     "valid roles are 'sans' and 'mono'"
                 )
@@ -1366,6 +1475,9 @@ def _validate_theme_dir(
     entries = 0
     fonts = 0
     overlays = 0
+    content_err: str | None = None
+    # Refused folders: their contents are not reported again, one by one.
+    refused: list[str] = []
     for entry in _walk_theme_entries(path):
         rel = entry.relative_to(path).as_posix().lower()
         top = rel.split("/", 1)[0]
@@ -1374,6 +1486,9 @@ def _validate_theme_dir(
         entries += 1
         if entries > max_entries:
             return None, f"too many files in theme (max {max_entries})"
+        # Counted above, so a refused folder cannot outrun the entry cap.
+        if any(rel.startswith(f"{d}/") for d in refused):
+            continue
         if is_link_or_junction(entry):
             return None, f"symlinks are not allowed: {entry.name}"
         try:
@@ -1382,80 +1497,47 @@ def _validate_theme_dir(
             return None, "path escapes theme directory"
         if entry.is_dir():
             if rel not in _THEME_ALLOWED_DIRS:
-                return None, f"unexpected directory in theme: '{rel}'"
-            if _THEME_ALLOWED_DIRS[rel] > level:
-                return None, (
+                refused.append(rel)
+                problems.append(_refused_entry(rel, True))
+            elif _THEME_ALLOWED_DIRS[rel] > level:
+                refused.append(rel)
+                problems.append(
                     f"'{rel}/' requires level {_THEME_ALLOWED_DIRS[rel]}; "
                     f"theme declares level {level}"
                 )
             continue
         category, min_level = _classify_theme_file(rel)
         if category is None:
-            return None, f"unexpected file in theme: '{rel}'"
+            problems.append(_refused_entry(rel, False))
+            continue
         if min_level > level:
-            return None, f"'{rel}' is a Level {min_level} asset; theme declares level {level}"
+            problems.append(f"'{rel}' is a Level {min_level} asset; theme declares level {level}")
+            continue
         cap = _THEME_FILE_CAPS.get(category, _THEME_MAX_FILE_BYTES)
         try:
             sz = entry.stat().st_size
         except OSError:
-            return None, f"cannot stat '{rel}'"
+            content_err = content_err or f"cannot stat '{rel}'"
+            continue
         if sz > cap:
-            return None, f"'{rel}' too large (max {cap} bytes)"
+            content_err = content_err or f"'{rel}' too large (max {cap} bytes)"
+            continue
         total += sz
         if category == "font":
             fonts += 1
             if fonts > _THEME_MAX_FONTS:
-                return None, f"too many fonts (max {_THEME_MAX_FONTS})"
+                content_err = content_err or f"too many fonts (max {_THEME_MAX_FONTS})"
         elif category == "overlay":
             overlays += 1
             if overlays > _THEME_MAX_OVERLAYS:
-                return None, f"too many overlays (max {_THEME_MAX_OVERLAYS})"
-        # Security-sensitive content checks.
-        if category == "overrides":
-            c_err = _validate_overrides_css(
-                entry.read_text(encoding="utf-8", errors="replace"),
-                enforce_font_pins=installing,
-            )
-            if c_err:
-                return None, c_err
-        elif category in ("overlay", "topbar"):
-            c_err = _validate_overlay_html(
-                entry.read_text(encoding="utf-8", errors="replace"), rel
-            )
-            if c_err:
-                return None, c_err
-        elif category == "persona":
-            c_err = _validate_persona(entry.read_text(encoding="utf-8", errors="replace"))
-            if c_err:
-                return None, c_err
-        elif category in ("audio", "audio_ambient"):
-            try:
-                with entry.open("rb") as fh:
-                    head = fh.read(16)
-            except OSError:
-                return None, f"cannot read '{rel}'"
-            if not _sniff_audio(head):
-                return None, f"'{rel}' is not a valid audio file"
+                content_err = content_err or f"too many overlays (max {_THEME_MAX_OVERLAYS})"
+        # Only the first content error is kept; the walk goes on for layout problems.
+        if content_err is None:
+            content_err = _check_pack_file_content(entry, rel, category, installing)
     if total > max_total:
-        return None, f"theme too large (max {max_total} bytes total)"
-
-    # OPTIONAL manifest declarations (§3.1/§3.3). Each returns None when its key
-    # is absent, so a pack that declares nothing (e.g. the bikini sample) keeps
-    # validating purely from its on-disk layout.
-    ov_err = _validate_overlay_decls(manifest, path)
-    if ov_err:
-        return None, ov_err
-    tb_err = _validate_topbar_decls(manifest, path)
-    if tb_err:
-        return None, tb_err
-    li_err = _validate_loader_images(path)
-    if li_err:
-        return None, li_err
-    _audio_desc, au_err = _validate_audio_manifest(path)
-    if au_err:
-        return None, au_err
-
-    # Variables (required at every level) — reuse the colour-data validator.
+        content_err = content_err or f"theme too large (max {max_total} bytes total)"
+    # Variables (required at every level), looked up before the declaration
+    # checks so a missing file is reported beside the walk's problems.
     var_path: Path | None = None
     for var_rel in _THEME_VARIABLES_REL:
         cand = path / var_rel
@@ -1463,21 +1545,49 @@ def _validate_theme_dir(
             var_path = cand
             break
     if var_path is None:
-        return None, "missing variables.json (top-level or under styles/)"
-    variables, err = _read_json_file(var_path, _THEME_FILE_CAPS["variables"])
-    if err:
-        return None, err
-    if not isinstance(variables, dict):
-        return None, "variables.json must be a JSON object"
-    theme_data = {
-        "name": name.strip()[:_THEME_NAME_MAX_LEN],
-        "emoji": emoji,
-        "dark": variables.get("dark", {}),
-        "light": variables.get("light", {}),
-    }
-    data_err = _validate_theme_data(theme_data)
-    if data_err:
-        return None, data_err
+        problems.append("missing variables.json (top-level or under styles/)")
+    if content_err:
+        problems.append(content_err)
+
+    # OPTIONAL manifest declarations (§3.1/§3.3). Each returns None when its key
+    # is absent, so a pack that declares nothing (e.g. the bikini sample) keeps
+    # validating purely from its on-disk layout. Skipped when the walk refused a
+    # folder they read or failed a content check: they would read unchecked files.
+    if not content_err and not {d.split("/")[0] for d in refused} & _DECL_DIRS:
+        problems.extend(
+            e
+            for e in (
+                _validate_overlay_decls(manifest, path),
+                _validate_topbar_decls(manifest, path),
+                _validate_loader_images(path),
+                _validate_audio_manifest(path)[1],
+            )
+            if e
+        )
+
+    # Variables — reuse the colour-data validator. A bad name or emoji is
+    # already listed, so a stand-in keeps it from hiding the colour errors.
+    # Not read after a content error: the file may be past its size cap.
+    theme_data: dict[str, Any] = {}
+    if var_path is not None and not content_err:
+        variables, err = _read_json_file(var_path, _THEME_FILE_CAPS["variables"])
+        if err:
+            problems.append(err)
+        elif not isinstance(variables, dict):
+            problems.append("variables.json must be a JSON object")
+        else:
+            theme_data = {
+                "name": (name.strip() if isinstance(name, str) else "")[:_THEME_NAME_MAX_LEN]
+                or "pack",
+                "emoji": emoji if isinstance(emoji, str) else "",
+                "dark": variables.get("dark", {}),
+                "light": variables.get("light", {}),
+            }
+            data_err = _validate_theme_data(theme_data)
+            if data_err:
+                problems.append(data_err)
+    if problems or not theme_data:
+        return None, None
 
     identity = _theme_identity_source(manifest)
     slug = _slugify_theme_name(identity)
@@ -1723,9 +1833,11 @@ def _theme_asset_descriptor(
             _pbytes = safe_read_file_bytes_nolink(
                 str(persona_path), within_root=str(theme_dir)
             )
+            # A UTF-16/UTF-32 file never reaches here from an install (refused
+            # by _read_pack_text); one placed on disk by hand is not surfaced.
             _ptext = (
                 _pbytes.decode("utf-8", errors="replace")
-                if _pbytes is not None
+                if _pbytes is not None and wide_bom_reason(_pbytes) is None
                 else None
             )
             if _ptext is not None and _validate_persona(_ptext) is None:

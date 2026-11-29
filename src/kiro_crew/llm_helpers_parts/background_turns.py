@@ -14,8 +14,10 @@ from __future__ import annotations
 import asyncio
 import logging
 import time
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from contextlib import asynccontextmanager
+from contextvars import ContextVar, Token
+from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
@@ -25,10 +27,11 @@ from kiro_crew.agent_sdk.drivers.acp_turn_vocab import (
     EVENT_TOOL_CALL,
     AcpError,
 )
+from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.image_refs import strip_image_refs
 from kiro_crew.llm_helpers_parts.backend_errors import is_context_overflow_error
-from kiro_crew.llm_helpers_parts.model_fallback import first_advertised_fallback
+from kiro_crew.llm_helpers_parts.model_fallback import reactive_model_candidate
 from kiro_crew.llm_helpers_parts.tool_approval import _steer_host_deny
 from kiro_crew.llm_helpers_parts.turn_usage import (
     _billing_stats,
@@ -53,6 +56,85 @@ _lite_rewrite_tasks: set[asyncio.Task[None]] = set()
 #: Session key -> the lite provider no reset has taken out since it went unvouched; the
 #: clean file does not vouch for it, and only a reset that returns forgets it.
 _lite_resets_failed: dict[str, Any] = {}
+
+
+@dataclass
+class _MemberPassRuntime:
+    """The member consolidation runtime one memory pass keeps between its model calls.
+
+    ``key`` is claimed by the pass's first member call and ``ready`` once its run
+    binding is written; ``client`` is the provider its last call ended on.
+    """
+
+    key: str = ""
+    store: str = ""
+    ready: bool = False
+    log: Any = None
+    client: Any = None
+
+
+#: The pass running on this task, inside :func:`member_consolidation_pass`.
+_member_pass: ContextVar[_MemberPassRuntime | None] = ContextVar(
+    "kirocrew_member_consolidation_pass", default=None
+)
+
+
+def begin_member_consolidation_pass() -> Token[_MemberPassRuntime | None]:
+    """Let one memory pass's member calls share one runtime until the pass ends.
+
+    A pass can make up to three model calls on a member's store (the extraction,
+    then the kind labels or the lesson quotes). Outside a pass each call starts
+    its own engine process and retires it. Inside one, the first call keeps its
+    ``memory-consolidation:<store>:<id>`` key, each later call on the same store
+    starts on a fresh conversation of that runtime (``new_conversation``), and
+    :func:`end_member_consolidation_pass` retires it the way one call's end did.
+    A call that cannot reuse it (another store, a failure, a provider without
+    ``new_conversation``) takes the one-call path.
+    """
+    return _member_pass.set(_MemberPassRuntime())
+
+
+async def end_member_consolidation_pass(
+    sessions: Any, token: Token[_MemberPassRuntime | None]
+) -> None:
+    """Retire the runtime the pass *token* opened kept, if it kept one."""
+    runtime = _member_pass.get()
+    _member_pass.reset(token)
+    if runtime is not None and runtime.key:
+        await _cleanup_memory_consolidation_session(
+            sessions, runtime.key, runtime.store, runtime.log, client=runtime.client
+        )
+
+
+async def _retire_member_call(
+    sessions: Any, key: str, memory_store: str, log: Any, *, client: Any = None
+) -> None:
+    """Retire a member consolidation call's runtime now, and drop it from its pass."""
+    runtime = _member_pass.get()
+    if runtime is not None and runtime.key == key:
+        runtime.key, runtime.ready, runtime.client = "", False, None
+    await _cleanup_memory_consolidation_session(sessions, key, memory_store, log, client=client)
+
+
+async def _fresh_member_conversation(client: Any, key: str) -> bool:
+    """Empty *client*'s conversation for the pass's next call; False when it cannot.
+
+    The conversation it leaves is deleted from the backend's own store, as the
+    retirement of a one-call runtime deletes it: a persistent provider's
+    ``new_conversation`` keeps the old record.
+    """
+    new_conversation = getattr(client, "new_conversation", None)
+    if not callable(new_conversation):
+        return False
+    retired_session_id = str(getattr(client, "session_id", "") or "")
+    try:
+        await new_conversation()
+    except Exception:
+        logger.debug("new_conversation failed for %s", key, exc_info=True)
+        return False
+    if str(getattr(client, "session_id", "") or "") != retired_session_id:
+        await _delete_retired_conversation_record(client, retired_session_id, key)
+    return True
 
 
 def _raise_if_unfinished(event: object, text: str) -> None:
@@ -83,6 +165,15 @@ def _raise_if_unfinished(event: object, text: str) -> None:
     raise error
 
 
+class BackgroundAdmissionRefused(RuntimeError):
+    """A background helper was not started because host memory is critical.
+
+    A ``RuntimeError``, so every caller's existing failure path still catches it;
+    its own type lets a caller that must not record the failure as an ordinary
+    one (the knowledge pool) tell it apart.
+    """
+
+
 async def _refuse_while_memory_critical(what: str) -> None:
     """Raise instead of starting background helper work while host memory is critical.
 
@@ -98,7 +189,9 @@ async def _refuse_while_memory_critical(what: str) -> None:
     decision = await asyncio.to_thread(admission_check)
     if not decision.admitted:
         logger.info("Background helper %s not started: %s", what, decision.reason)
-        raise RuntimeError(f"background helper {what!r} not started: {decision.reason}")
+        raise BackgroundAdmissionRefused(
+            f"background helper {what!r} not started: {decision.reason}"
+        )
 
 
 @trace_surfaces.rooted(trace_surfaces.TRIGGER_BACKGROUND)
@@ -117,9 +210,15 @@ async def run_bg_oneliner(
     retry_rejected_model: bool = True,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     memory_gate: bool = True,
+    confirm_session: Callable[[Any], Awaitable[None]] | None = None,
 ) -> str:
     """Stream a single prompt through an ephemeral background session and return
     the accumulated text.
+
+    ``confirm_session`` is awaited with the acquired session after its model is
+    set and before anything is sent; raising refuses the turn, and the session
+    is destroyed as after any other failure. For a caller that must judge what
+    this session itself consumed, which a check before acquisition cannot see.
 
     ``start_priority`` orders the session's start; FOREGROUND only for a caller a
     person is waiting on (rule: ``kiro_crew.start_priority``). A BACKGROUND call
@@ -187,6 +286,7 @@ async def run_bg_oneliner(
 
     async def _drive(model_to_use: str | None) -> str:
         text = ""
+        refusal = RefusalHopText()
         output_bytes = 0
         set_model = getattr(session, "set_model", None)
         # set_model resolves the preference (often "auto") against the advertised
@@ -220,11 +320,14 @@ async def run_bg_oneliner(
             raise RuntimeError(
                 "run_bg_oneliner(strict_model=True) requires a session with set_model()"
             )
+        if confirm_session is not None:
+            await confirm_session(session)
         # A one-liner's prompt is text ABOUT a session, so an image path in it is
         # quoted history, not an attachment. Inlining it would send image blocks
         # that a text-only background model rejects, so the turn goes out
         # text-only; the scrub only swaps a readable reference for the marker.
         async for event in session.prompt(strip_image_refs(prompt), allow_image=False):
+            text = refusal.fold(event, text)
             if event.kind == EVENT_TEXT_CHUNK:
                 if max_output_bytes is not None:
                     output_bytes += len(event.text.encode("utf-8"))
@@ -287,9 +390,8 @@ async def run_bg_oneliner(
             # neither the rejected id nor "auto", only when the raise-time
             # classifier tagged a rejected model AND named an advertised set.
             rejected = getattr(exc, "rejected_model", None)
-            advertised = getattr(exc, "advertised", None) or []
             fallback = (
-                first_advertised_fallback(advertised, rejected)
+                reactive_model_candidate(exc, rejected)
                 if rejected and not strict_model and retry_rejected_model
                 else None
             )
@@ -458,10 +560,31 @@ def _record_background_crew_log(
         )
 
 
+async def _delete_retired_conversation_record(client: Any, session_id: str, key: str) -> None:
+    """Delete the backend's own record of a retired helper conversation nobody continues.
+
+    The provider's ``cleanup_session`` removes that one session's native record
+    (a Codex rollout, a kiro-cli replay log) and needs no live process. An empty
+    id deletes nothing. Never raises ``Exception``.
+    """
+    cleanup = getattr(client, "cleanup_session", None)
+    if not session_id or not callable(cleanup):
+        return
+    try:
+        await cleanup(session_id)
+    except Exception:
+        logger.debug("deleting %s's retired conversation record failed", key, exc_info=True)
+
+
 async def _cleanup_memory_consolidation_session(
-    sessions: Any, key: str, memory_store: str, log: Any
+    sessions: Any, key: str, memory_store: str, log: Any, *, client: Any = None
 ) -> None:
-    """Retire one generated runtime before removing its private artifacts."""
+    """Retire one generated runtime before removing its private artifacts.
+
+    *client* is the provider the turn ran on, when one was acquired: once the
+    retirement returns, its conversation's native record is deleted too.
+    """
+    session_id = str(getattr(client, "session_id", "") or "")
     try:
         await sessions.remove(key)
     except Exception:
@@ -478,6 +601,7 @@ async def _cleanup_memory_consolidation_session(
         await asyncio.to_thread(log.delete_memory_consolidation_session, key, memory_store)
     except Exception:
         logger.debug("memory consolidation artifact cleanup failed", exc_info=True)
+    await _delete_retired_conversation_record(client, session_id, key)
 
 
 async def _start_fresh_conversation(sessions: Any, key: str, client: Any) -> None:
@@ -491,8 +615,10 @@ async def _start_fresh_conversation(sessions: Any, key: str, client: Any) -> Non
     its own ``AcpClient`` outside ``ACP_BACKENDS_CLIENT_NEW_CONVERSATION`` raises
     ``NotImplementedError``), ``reset`` replaces the process,
     and the key's stateless classification means the next turn starts with no
-    history. The same two steps ``WorkerPool.reset`` uses for a reused pool
-    worker.
+    history; once that reset returns, the old conversation's native record (its id
+    read before either path ran) is deleted through ``cleanup_session``, since a
+    reset of a persistent provider only ends its process. ``WorkerPool.reset``
+    takes the same two paths for a reused pool worker.
 
     Logs at INFO which path ran, once per call. Never raises ``Exception``.
     """
@@ -500,6 +626,7 @@ async def _start_fresh_conversation(sessions: Any, key: str, client: Any) -> Non
         await sessions.end_children_for(key)
     except Exception:
         logger.debug("ending %s's children before a fresh conversation failed", key, exc_info=True)
+    retired_session_id = str(getattr(client, "session_id", "") or "")
     new_conversation = getattr(client, "new_conversation", None)
     if callable(new_conversation):
         try:
@@ -517,6 +644,23 @@ async def _start_fresh_conversation(sessions: Any, key: str, client: Any) -> Non
         )
         return
     logger.info("Background session %s: reset to a new runtime for a fresh conversation", key)
+    await _delete_retired_conversation_record(client, retired_session_id, key)
+
+
+async def repair_lite_spec(sessions: Any) -> None:
+    """Repair the ``kirocrew-lite`` spec and reset the sessions that may have loaded it.
+
+    The one way to repair that file: it counts the rewrite (``_lite_rewrites``), so a
+    ``background_turn`` whose pre-spawn read raced it stops vouching for its session,
+    and it is shielded, so a cancelled caller cannot leave the count open or skip the
+    resets. Raises nothing but a cancellation.
+    """
+    _lite_rewrites["begun"] += 1
+    _lite_rewrites["running"] += 1
+    repair = asyncio.ensure_future(_rewrite_lite_spec(sessions))
+    _lite_rewrite_tasks.add(repair)
+    repair.add_done_callback(_lite_rewrite_tasks.discard)
+    await asyncio.shield(repair)
 
 
 async def _rewrite_lite_spec(sessions: Any) -> None:
@@ -544,8 +688,31 @@ async def _rewrite_lite_spec(sessions: Any) -> None:
         _lite_rewrites["running"] -= 1
 
 
+def _background_spawn_backend(sessions: Any) -> str | None:
+    """The backend a background session on *sessions* starts under, or ``None``.
+
+    ``agent.acp_backend``, read the way the background runtime reads it
+    (``_configured_bg_backend_raw``). ``None`` when it cannot be read, which the
+    pre-spawn check treats as "not KAS", so it judges the file as before.
+    """
+    read = getattr(sessions, "_configured_bg_backend_raw", None)
+    if not callable(read):
+        return None
+    try:
+        backend = read()
+    except Exception:
+        return None
+    return backend if isinstance(backend, str) else None
+
+
 async def _lite_spec_unconfirmed(
-    sessions: Any, key: str, client: Any, *, agent: str, authored_before_spawn: bool
+    sessions: Any,
+    key: str,
+    client: Any,
+    *,
+    agent: str,
+    authored_before_spawn: bool,
+    before_spawn_backend: str | None = None,
 ) -> bool:
     """True when a ``kirocrew-lite`` session's spec cannot be confirmed tool-less.
 
@@ -556,8 +723,11 @@ async def _lite_spec_unconfirmed(
     with the read taken before the spawn and the spec the harness loaded, read
     after it (``effective_spec_declares_zero_tools``). Any other agent, or a
     backend that reads no spec of Crew's, answers False. Never raises.
+
+    The pre-spawn read only vouches for a session on the backend it was taken for
+    (*before_spawn_backend*, when the caller passes it).
     """
-    from kiro_crew.agent_sdk.backends import Routing, routing_for
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, Routing, routing_for
     from kiro_crew.session import BACKGROUND_AGENT  # circular import
 
     try:
@@ -570,6 +740,9 @@ async def _lite_spec_unconfirmed(
     backend = getattr(acp, "backend", None)
     if not isinstance(backend, str) or routing_for(backend) is not Routing.AGENT_SPEC:
         return False
+    read_for_kas = before_spawn_backend == ACP_BACKEND_KAS
+    if before_spawn_backend is not None and read_for_kas != (backend == ACP_BACKEND_KAS):
+        authored_before_spawn = False
     confirm = getattr(acp, "effective_spec_declares_zero_tools", None)
     if not callable(confirm):
         return True
@@ -579,6 +752,17 @@ async def _lite_spec_unconfirmed(
         logger.warning("kirocrew-lite spec confirmation failed", exc_info=True)
         return True
     return confirmed is not True
+
+
+def _lite_spec_refusal(key: str) -> RuntimeError:
+    """The error a background turn raises when its spec mounts something."""
+    from kiro_crew.agent_spec_injections import WRITE_BACK_CAUSE
+    from kiro_crew.session import BACKGROUND_AGENT  # circular import
+
+    return RuntimeError(
+        f"background session {key!r} not acquired: the {BACKGROUND_AGENT} spec "
+        f"could not be confirmed to mount nothing. {WRITE_BACK_CAUSE}"
+    )
 
 
 @asynccontextmanager
@@ -610,7 +794,8 @@ async def background_turn(
     ``fresh_conversation`` ends the turn's conversation before the permit is
     released, so the next caller on the key starts from an empty context (see
     :func:`_start_fresh_conversation`). It replaces the recycle for that key and
-    is ignored with ``memory_store``, whose key already lives for one turn. On the
+    is ignored with ``memory_store``, whose key lives for one turn, or for one pass
+    (:func:`begin_member_consolidation_pass`). On the
     shared ``BACKGROUND_KEY`` it applies only when the provider swaps conversations
     in place (``swaps_conversation_in_place``); otherwise the turn recycles.
 
@@ -638,36 +823,50 @@ async def background_turn(
         await asyncio.to_thread(require_memory_store, memory_store)
         if memory_store_version(memory_store) != 2:
             raise ValueError("Dedicated member consolidation requires private V2 memory")
-        key = f"memory-consolidation:{memory_store}:{uuid4().hex}"
-        log = ConversationLog()
-        try:
-            execution = execution_for_store(memory_store, template_id=agent or "kirocrew")
-            await asyncio.to_thread(bind_session_execution, key, execution)
-        except BaseException:
-            await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
-            raise
+        member_pass = _member_pass.get()
+        if (
+            member_pass is not None
+            and member_pass.ready
+            and member_pass.store == memory_store
+            and member_pass.key
+        ):
+            key, log = member_pass.key, member_pass.log
+        else:
+            key = f"memory-consolidation:{memory_store}:{uuid4().hex}"
+            log = ConversationLog()
+            if member_pass is not None and not member_pass.key:
+                # Claimed before the first await, so a concurrent call cannot claim it too.
+                member_pass.key, member_pass.store, member_pass.log = key, memory_store, log
+            try:
+                execution = execution_for_store(memory_store, template_id=agent or "kirocrew")
+                await asyncio.to_thread(bind_session_execution, key, execution)
+            except BaseException:
+                await _retire_member_call(sessions, key, memory_store, log)
+                raise
+            if member_pass is not None and member_pass.key == key:
+                member_pass.ready = True
     # The pre-spawn read of the background agent's spec, before ``get_or_create``
     # can start the harness on it (see :func:`_lite_spec_unconfirmed`).
     resolved_agent = agent if agent is not None else BACKGROUND_AGENT
     lite_before_spawn = False
     rewrites_begun = _lite_rewrites["begun"]
+    spawn_backend = _background_spawn_backend(sessions)
     if resolved_agent == BACKGROUND_AGENT:
         from kiro_crew.agent_sdk.agent_specs import authored_spec_toolless_verdict
 
-        verdict = await asyncio.to_thread(authored_spec_toolless_verdict, BACKGROUND_AGENT)
+        verdict = await asyncio.to_thread(
+            authored_spec_toolless_verdict, BACKGROUND_AGENT, backend=spawn_backend
+        )
         # Only this first read can vouch for a live session, and not while a rewrite
         # runs: a session started before one may have loaded the old file.
         lite_before_spawn = verdict is True and not _lite_rewrites["running"]
         if verdict is False:
             # Another tool may have written its server into Crew's own file; put the
             # template back and let a second read decide.
-            _lite_rewrites["begun"] += 1
-            _lite_rewrites["running"] += 1
-            repair = asyncio.ensure_future(_rewrite_lite_spec(sessions))
-            _lite_rewrite_tasks.add(repair)
-            repair.add_done_callback(_lite_rewrite_tasks.discard)
-            await asyncio.shield(repair)
-            verdict = await asyncio.to_thread(authored_spec_toolless_verdict, BACKGROUND_AGENT)
+            await repair_lite_spec(sessions)
+            verdict = await asyncio.to_thread(
+                authored_spec_toolless_verdict, BACKGROUND_AGENT, backend=spawn_backend
+            )
         if verdict is False:
             # A spec that mounts something is refused before ``get_or_create``:
             # starting the session would run what it names (an MCP server's startup
@@ -681,11 +880,8 @@ async def background_turn(
                 task,
             )
             if memory_store:
-                await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
-            raise RuntimeError(
-                f"background session {key!r} not acquired: the {BACKGROUND_AGENT} spec "
-                "could not be confirmed to mount nothing"
-            )
+                await _retire_member_call(sessions, key, memory_store, log)
+            raise _lite_spec_refusal(key)
     try:
         if agent is None:
             client, _new, _resumed = await sessions.get_or_create(key)
@@ -693,7 +889,7 @@ async def background_turn(
             client, _new, _resumed = await sessions.get_or_create(key, agent=agent)
     except BaseException:
         if memory_store:
-            await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
+            await _retire_member_call(sessions, key, memory_store, log)
         raise
     # Checked on every turn, not only when ``_new`` says the session is new: a
     # background runtime started by ``_ensure_background`` reports ``_new=False``,
@@ -702,7 +898,12 @@ async def background_turn(
     # provider in ``_lite_resets_failed``, refused on its next turn.
     try:
         unconfirmed = await _lite_spec_unconfirmed(
-            sessions, key, client, agent=resolved_agent, authored_before_spawn=lite_before_spawn
+            sessions,
+            key,
+            client,
+            agent=resolved_agent,
+            authored_before_spawn=lite_before_spawn,
+            before_spawn_backend=spawn_backend,
         )
         if not unconfirmed and lite_before_spawn and _lite_rewrites["begun"] != rewrites_begun:
             # A rewrite begun since the pre-spawn read can hide what this session loaded.
@@ -720,7 +921,7 @@ async def background_turn(
         except Exception:
             logger.debug("background session release failed task=%s", task, exc_info=True)
         if memory_store:
-            await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
+            await _retire_member_call(sessions, key, memory_store, log, client=client)
         raise
     if unconfirmed:
         logger.warning(
@@ -745,11 +946,8 @@ async def background_turn(
             except Exception:
                 logger.debug("background session release failed task=%s", task, exc_info=True)
         if memory_store:
-            await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
-        raise RuntimeError(
-            f"background session {key!r} not acquired: the {BACKGROUND_AGENT} spec "
-            "could not be confirmed to mount nothing"
-        )
+            await _retire_member_call(sessions, key, memory_store, log, client=client)
+        raise _lite_spec_refusal(key)
     # The stats object as it stands BEFORE this turn. The shared session serves
     # many turns, and the runner replaces this object only once a turn actually
     # begins, so identity is what separates a turn that ran from one whose
@@ -840,8 +1038,17 @@ async def background_turn(
                 logger.debug("background turn accounting failed task=%s", task, exc_info=True)
         finally:
             try:
-                if memory_store:
-                    await _cleanup_memory_consolidation_session(sessions, key, memory_store, log)
+                # A member pass keeps its runtime for the pass's next call, on an
+                # empty conversation started only after this turn is accounted
+                # for. The key is the pass's own, so no other caller waits on it.
+                member_pass = _member_pass.get() if memory_store else None
+                if member_pass is not None and member_pass.ready and member_pass.key == key:
+                    # Set first: a cancelled refresh still leaves it to the pass to retire.
+                    member_pass.client = client
+                    if not await _fresh_member_conversation(client, key):
+                        await _retire_member_call(sessions, key, memory_store, log, client=client)
+                elif memory_store:
+                    await _retire_member_call(sessions, key, memory_store, log, client=client)
                 elif fresh:
                     # The fresh conversation above already emptied the context.
                     pass

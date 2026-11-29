@@ -47,6 +47,7 @@ SHARED_BINDINGS_CHECKS = (
 _HOMES: dict[str, str] = {
     "facade": "kiro_crew.session_allocation",
     "companions": "kiro_crew.session_allocation_parts.companions",
+    "eviction": "kiro_crew.session_allocation_parts.eviction",
     "get_or_create": "kiro_crew.session_allocation_parts.get_or_create",
 }
 
@@ -62,7 +63,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_crew_pins_effort": ("function", True, "24de81494340", "get_or_create"),
     "_dispatch_hard_kill": ("function", False, "06546ba55a30", "get_or_create"),
     "_draining_subagent_runtimes": ("property", False, "0624c13b3dee", "facade"),
-    "_evict_stale_session": ("function", True, "a6707a152144", "get_or_create"),
+    "_evict_stale_session": ("function", True, "264b2325abb3", "eviction"),
     "_fold_key": ("function", False, "f1d40e624ae4", "facade"),
     "_generation_key": ("function", False, "f1d40e624ae4", "facade"),
     "_get_or_bootstrap_run_runtime": ("function", True, "dc9735619fc4", "companions"),
@@ -77,7 +78,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_ownership_generations": ("property", False, "d8be45664668", "facade"),
     "_parent_aws_profile": ("function", False, "410e4e9178a1", "companions"),
     "_parent_runtime_kwargs": ("function", False, "f408fa261a2b", "companions"),
-    "_reacquire_and_validate": ("function", True, "c69e8f69c8aa", "get_or_create"),
+    "_reacquire_and_validate": ("function", True, "a7bd750ed9a6", "get_or_create"),
     "_record_scratch_tree": ("function", True, "d224f00b6cd2", "get_or_create"),
     "_refuse_if_ending": ("function", False, "4fa619d0b3bc", "facade"),
     "_release_reacquired": ("function", False, "a6707a152144", "get_or_create"),
@@ -87,6 +88,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_resolve_agent_model": ("function", False, "e7a565bb1ba0", "facade"),
     "_runtime_pid": ("staticmethod", False, "9a018c130ad5", "companions"),
     "_safe_cleanup": ("function", True, "76a7c030508f", "facade"),
+    "_sandbox_tightened": ("function", False, "29a1792fd34b", "eviction"),
     "_sessions": ("property", False, "16d9fe32838b", "facade"),
     "_start_sem": ("property", False, "1f1197566c49", "facade"),
     "_starting_pids": ("property", False, "d657ba783a38", "facade"),
@@ -120,6 +122,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "get_provider": ("function", False, "c66f77f7d253", "facade"),
     "get_subagent_runtime": ("function", True, "23c9947d4e41", "companions"),
     "has_allocation_reservation": ("function", False, "1eda252b53bd", "facade"),
+    "has_queued": ("function", False, "1eda252b53bd", "facade"),
     "has_session": ("function", False, "1eda252b53bd", "facade"),
     "inbound_callback_count": ("property", False, "fa6cfecd5574", "facade"),
     "is_busy": ("function", False, "1eda252b53bd", "facade"),
@@ -131,7 +134,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "mapped_session_keys": ("function", False, "602c14087aa8", "facade"),
     "mapped_sid": ("function", False, "f1d40e624ae4", "facade"),
     "mark_continuable": ("function", False, "958babeb61c8", "facade"),
-    "open_task_session": ("function", True, "79d5142a16be", "facade"),
+    "open_task_session": ("function", True, "b6982a2383ce", "facade"),
     "project_aws_profile": ("function", False, "cb2074e9df23", "companions"),
     "record_failure": ("function", True, "1eda252b53bd", "facade"),
     "record_success": ("function", False, "958babeb61c8", "facade"),
@@ -381,6 +384,7 @@ def _listed(doc: str, label: str) -> set[str]:
     "owner",
     [
         "kiro_crew.session_allocation_parts.companions",
+        "kiro_crew.session_allocation_parts.eviction",
         "kiro_crew.session_allocation_parts.get_or_create",
     ],
 )

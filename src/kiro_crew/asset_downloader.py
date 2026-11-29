@@ -301,11 +301,11 @@ def build_opener(
     The one way the callers of THIS module — the embedding-model transfer, the
     feature-video manifest and clip transfers, the Papyrus (Tectonic) and PPTX
     Maker (engine archive) app installs, the whisper model and ffmpeg decoder
-    fetches (``stt.models.stream_pinned_payload``) and the update engine's
-    manifest and wheel fetch (``wheel_engine_transfer._read_bounded``) — make an
-    outbound request. A caller reaching for ``urllib.request.urlopen`` directly
-    gets urllib's default redirect handler back, which is the SSRF this exists to
-    close.
+    fetches (``stt.models.stream_pinned_payload``), the update engine's
+    manifest and wheel fetch (``wheel_engine_transfer._read_bounded``) and the App
+    Kit verified download (``apps.download_sdk``) — make an outbound request. A
+    caller reaching for ``urllib.request.urlopen`` directly gets urllib's default
+    redirect handler back, which is the SSRF this exists to close.
 
     *allow_cross_host_redirects* selects :class:`_HttpsOnlyRedirectHandler` in
     place of :class:`_SameHostRedirectHandler`. It is for a url the operator set
@@ -349,11 +349,21 @@ def redact_url(url: str) -> str:
         return "<unparseable-url>"
 
 
+#: On Windows these names hold the Winsock numbers a socket error carries (10054 for
+#: a reset), so one table serves every platform.
+_ERRNO_CAUSES = {
+    errno.ECONNRESET: "the connection was reset",
+    errno.ECONNABORTED: "the connection was closed",
+    errno.EHOSTUNREACH: "the host is unreachable",
+    errno.ENETUNREACH: "the network is unreachable",
+}
+
+
 def network_failure_cause(exc: BaseException) -> str:
     """Why a connection failed, in a user's words, or ``""`` for any other failure.
 
-    Read from the exception types, never their text: urllib carries the socket
-    error in ``URLError.reason``, aiohttp in ``ClientConnectorError.os_error``.
+    Read from the exception types and errno, never their text: urllib carries the
+    socket error in ``URLError.reason``, aiohttp in ``ClientConnectorError.os_error``.
     """
     for err in (exc, getattr(exc, "reason", None), getattr(exc, "os_error", None)):
         if isinstance(err, socket.gaierror):
@@ -362,6 +372,8 @@ def network_failure_cause(exc: BaseException) -> str:
             return "connection refused"
         if isinstance(err, TimeoutError):
             return "timed out"
+        if isinstance(err, OSError) and err.errno in _ERRNO_CAUSES:
+            return _ERRNO_CAUSES[err.errno]
     return ""
 
 

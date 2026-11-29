@@ -26,7 +26,10 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { readFileSync } from 'node:fs'
 import { resolve } from 'node:path'
 import { screen, waitFor, fireEvent, within, act } from '@testing-library/react'
-import { Routes, Route } from 'react-router-dom'
+import { i18nT } from '../i18n/t'
+import { fmtDate } from '../i18n/format'
+import { confirmAction } from './confirmAction'
+import { Routes, Route, useNavigate } from 'react-router-dom'
 import ArtifactDetailPage from '../pages/ArtifactDetailPage'
 import { renderWithProviders } from './helpers'
 import { api } from '../api/client'
@@ -141,14 +144,19 @@ const mkComment = (overrides: Partial<ArtifactComment> = {}): ArtifactComment =>
   ...overrides,
 })
 
+function NextArtifact() {
+  const navigate = useNavigate()
+  return <button onClick={() => navigate('/artifacts/other')}>Other artifact</button>
+}
+
 /** Mount on the real route; a sibling route stands in for the library. */
 function renderRoute() {
   return renderWithProviders(
-    <Routes>
+    <><NextArtifact /><Routes>
       <Route path="/artifacts/:slug" element={<ArtifactDetailPage />} />
       <Route path="/artifacts" element={<div>library page</div>} />
       <Route path="/chat" element={<div>chat page</div>} />
-    </Routes>,
+    </Routes></>,
     { route: `/artifacts/${SLUG}` },
   )
 }
@@ -212,6 +220,123 @@ describe('ArtifactDetailPage — mutation paths', () => {
   })
 
   // ── save / snapshot ───────────────────────────────────────────────────────
+  for (const branch of ['loading', 'error', 'not-found'] as const) {
+    it(`keeps the revert confirmation open while the page shows its ${branch} state`, async () => {
+      vi.mocked(api).artifactVersion = vi.fn().mockResolvedValue(mkArtifact({ version: 1, content: '# old' }))
+      const { queryClient } = await mount(mkArtifact({ version: 2 }))
+      await pickVersion('v1')
+      fireEvent.click(await screen.findByRole('button', { description: 'Revert to v1' }))
+      const dialog = await screen.findByRole('dialog', { name: 'Revert' })
+      expect(within(dialog).getByText(i18nT('pages.artifactDetailPage.revert_confirm', { version: 1, newVersion: 3 }), { selector: 'p' })).toBeInTheDocument()
+      expect(within(dialog).getByRole('button', { name: 'Revert' })).not.toHaveClass('text-danger')
+      const key = ['artifact', SLUG, 'version', 1]
+      let finishRead: (() => void) | undefined
+      if (branch === 'not-found') {
+        act(() => { queryClient.setQueryData(key, null) })
+        await screen.findByText('Not found.')
+      } else {
+        let release!: (value: Artifact) => void
+        vi.mocked(api).artifactVersion = branch === 'error'
+          ? vi.fn().mockRejectedValue(new Error('snapshot unavailable'))
+          : vi.fn().mockImplementation(() => new Promise<Artifact>(resolve => { release = resolve }))
+        act(() => { void queryClient.resetQueries({ queryKey: key, exact: true }) })
+        await screen.findByText(branch === 'error' ? 'snapshot unavailable' : 'Loading…')
+        if (branch === 'loading') {
+          expect(screen.getByRole('dialog')).toBeInTheDocument()
+          finishRead = () => release(mkArtifact({ version: 1 }))
+        }
+      }
+      expect(screen.getByRole('dialog')).toBeInTheDocument()
+      fireEvent.click(within(screen.getByRole('dialog')).getByRole('button', { name: 'Cancel' }))
+      await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+      expect(vi.mocked(api).updateArtifact).not.toHaveBeenCalled()
+      if (finishRead) await act(async () => { finishRead() })
+    })
+  }
+
+  it('reverts the version named by the dialog after the selected version changes', async () => {
+    vi.mocked(api).artifactVersion = vi.fn().mockImplementation(async (_slug: string, version: number) =>
+      mkArtifact({ version, content: `# version ${version}` }))
+    await mount(mkArtifact({ version: 2 }))
+    await pickVersion('v1')
+    fireEvent.click(await screen.findByRole('button', { description: 'Revert to v1' }))
+    await screen.findByRole('dialog', { name: 'Revert' })
+    await pickVersion('v2')
+    await screen.findByText('# version 2')
+    const question = screen.getByRole('dialog', { name: 'Revert' })
+    expect(question.querySelector('p')?.textContent).toBe(i18nT('pages.artifactDetailPage.revert_confirm', { version: 1, newVersion: 3 }))
+    await confirmAction('Revert')
+    await waitFor(() => expect(vi.mocked(api).updateArtifact).toHaveBeenCalledWith(SLUG, {
+      content: '# version 1', event_type: 'reverted', from_version: 1,
+    }))
+    await waitFor(() => expect(screen.getByRole('combobox', { name: /Version/i })).toBeEnabled())
+  })
+
+  it.each(['succeeds', 'fails'] as const)('leaves the next artifact untouched when the previous artifact\'s revert %s after navigation', async (outcome) => {
+    let resolveWrite!: (value: object) => void
+    let rejectWrite!: (reason: Error) => void
+    const write = new Promise<object>((resolve, reject) => { resolveWrite = resolve; rejectWrite = reject })
+    const other = mkArtifact({ slug: 'other', name: 'Other document' })
+    vi.mocked(api).artifact = vi.fn().mockImplementation(async (slug: string) => slug === SLUG ? mkArtifact() : other)
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ versions: [1, 2] })
+    vi.mocked(api).artifactVersion = vi.fn().mockImplementation(async (slug: string, version: number) =>
+      mkArtifact({ slug, version, content: `# ${slug} version ${version}` }))
+    vi.mocked(api).updateArtifact = vi.fn().mockImplementation((slug: string) =>
+      slug === SLUG ? write : Promise.reject(new Error('Other write refused')))
+    const { queryClient } = renderRoute()
+    const invalidate = vi.spyOn(queryClient, 'invalidateQueries')
+    await screen.findByText('CR Queue')
+    await pickVersion('v1')
+    fireEvent.click(await screen.findByRole('button', { description: 'Revert to v1' }))
+    await screen.findByRole('dialog', { name: 'Revert' })
+    await confirmAction('Revert')
+    await waitFor(() => expect(vi.mocked(api).updateArtifact).toHaveBeenCalledWith(SLUG, {
+      content: `# ${SLUG} version 1`, event_type: 'reverted', from_version: 1,
+    }))
+    fireEvent.click(screen.getByRole('button', { name: 'Other artifact' }))
+    await screen.findByText('Other document')
+    await pickVersion('v1')
+    await screen.findByText('# other version 1')
+    fireEvent.click(screen.getByLabelText('Remove tag ops'))
+    await screen.findByText('Other write refused')
+    const expectOtherState = () => {
+      expect(screen.getByRole('combobox', { name: /Version/i })).toBeEnabled()
+      expect(screen.getByRole('combobox', { name: /Version/i })).toHaveTextContent('v1')
+      expect(screen.getByText('Other write refused')).toBeInTheDocument()
+      expect(screen.queryByText('Revert refused')).not.toBeInTheDocument()
+    }
+    expectOtherState()
+    await act(async () => {
+      if (outcome === 'succeeds') resolveWrite({})
+      else rejectWrite(new Error('Revert refused'))
+    })
+    if (outcome === 'succeeds') {
+      await waitFor(() => expect(invalidate).toHaveBeenCalledWith({ queryKey: ['artifact-events', SLUG] }))
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['artifact', SLUG] })
+      expect(invalidate).toHaveBeenCalledWith({ queryKey: ['artifact-versions', SLUG] })
+    }
+    expectOtherState()
+  })
+
+  it('withdraws the revert question when the route moves to another artifact', async () => {
+    const other = mkArtifact({ slug: 'other', name: 'Other document' })
+    vi.mocked(api).artifact = vi.fn().mockImplementation(async (slug: string) => slug === SLUG ? mkArtifact() : other)
+    vi.mocked(api).artifactVersions = vi.fn().mockResolvedValue({ versions: [1, 2] })
+    vi.mocked(api).artifactVersion = vi.fn().mockImplementation(async (slug: string, version: number) =>
+      mkArtifact({ slug, version, content: `# ${slug} version ${version}` }))
+    vi.mocked(api).updateArtifact = vi.fn().mockResolvedValue({})
+    renderRoute()
+    await screen.findByText('CR Queue')
+    await pickVersion('v1')
+    fireEvent.click(await screen.findByRole('button', { description: 'Revert to v1' }))
+    await screen.findByRole('dialog', { name: 'Revert' })
+    fireEvent.click(screen.getByRole('button', { name: 'Other artifact' }))
+    await screen.findByText('Other document')
+    await waitFor(() => expect(screen.queryByRole('dialog', { name: 'Revert' })).not.toBeInTheDocument())
+    expect(vi.mocked(api).updateArtifact).not.toHaveBeenCalled()
+    expect(screen.getByRole('combobox', { name: /Version/i })).toBeEnabled()
+  })
+
   it('silent Save posts the buffer without a version bump and stays in the editor', async () => {
     await mount(mkArtifact())
     await typeIntoEditor('# edited body')
@@ -406,9 +531,12 @@ describe('ArtifactDetailPage — mutation paths', () => {
     await mount(mkArtifact({ version: 2 }))
     await pickVersion('v1')
     const revert = await screen.findByRole('button', { description: 'Revert to v1' })
-    const confirmSpy = vi.spyOn(window, 'confirm').mockReturnValue(false)
+    const confirmSpy = vi.spyOn(window, 'confirm')
     fireEvent.click(revert)
-    expect(confirmSpy).toHaveBeenCalled()
+    const dialog = await screen.findByRole('dialog')
+    fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    await waitFor(() => expect(screen.queryByRole('dialog')).not.toBeInTheDocument())
+    expect(confirmSpy).not.toHaveBeenCalled()
     expect(vi.mocked(api).updateArtifact).not.toHaveBeenCalled()
   })
 
@@ -420,8 +548,7 @@ describe('ArtifactDetailPage — mutation paths', () => {
     await mount(mkArtifact({ version: 2 }))
     await pickVersion('v1')
     fireEvent.click(await screen.findByRole('button', { description: 'Revert to v1' }))
-    vi.spyOn(window, 'confirm').mockReturnValue(true)
-    fireEvent.click(screen.getByRole('button', { description: 'Revert to v1' }))
+    await confirmAction('Revert')
     await waitFor(() => expect(screen.getByText('version gone')).toBeInTheDocument())
   })
 
@@ -1398,6 +1525,143 @@ describe('ArtifactDetailPage — upstream sync banner', () => {
     expect(screen.getByText(/Published to Companion Cloud/)).toBeInTheDocument()
   })
 
+  // A dated publication: the gateway's `expired` decides "Expired"; the warning in the
+  // last 7 days reads the browser clock, frozen here so the window is exact.
+  describe('a dated publication', () => {
+    const NOW = '2026-11-25T12:00:00Z'
+    const banner = () => screen.getByTestId('publication-banner')
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ['Date'] })
+      vi.setSystemTime(new Date(NOW))
+      vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue({})
+    })
+    afterEach(() => { vi.useRealTimers() })
+
+    it('shows the date it expires on beside the live link', async () => {
+      const expiresAt = '2026-12-25T12:00:00+00:00'
+      await mount(mkArtifact({ publication: { ...publication, expires_at: expiresAt, expired: false } }))
+      await screen.findByRole('link', { name: /Open published page/i }, PUBLISHED_LINE_WAIT)
+      expect(banner().textContent).toContain(`Expires on ${fmtDate(expiresAt)}`)
+      expect(banner().className).toContain('bg-info-subtle')
+      expect(within(banner()).queryByRole('button')).toBeNull()
+    })
+
+    it('says it expires soon, in words and the warning style, within its last 7 days', async () => {
+      const expiresAt = '2026-12-01T12:00:00+00:00'
+      await mount(mkArtifact({ publication: { ...publication, expires_at: expiresAt, expired: false } }))
+      await screen.findByRole('link', { name: /Open published page/i }, PUBLISHED_LINE_WAIT)
+      expect(banner().textContent).toContain(`Expires soon, on ${fmtDate(expiresAt)}`)
+      expect(banner().className).toContain('bg-warn-subtle')
+      expect(within(banner()).queryByRole('button')).toBeNull()
+    })
+
+    it('says it expired and offers no live link once the gateway says so', async () => {
+      const expiresAt = '2026-11-20T12:00:00+00:00'
+      await mount(mkArtifact({ publication: { ...publication, expires_at: expiresAt, expired: true } }))
+      expect(await screen.findByText(
+        `Publication on Companion Cloud expired on ${fmtDate(expiresAt)}`, {}, PUBLISHED_LINE_WAIT,
+      )).toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: /Open published page/i })).toBeNull()
+      expect(banner().textContent).not.toMatch(/Expires on/)
+      expect(banner().className).toContain('bg-warn-subtle')
+    })
+
+    it('offers Publish on the expired line, opening the Publish panel, only where the page has one', async () => {
+      const expiresAt = '2026-11-20T12:00:00+00:00'
+      const expired = { ...publication, expires_at: expiresAt, expired: true }
+      const expiredLine = `Publication on Companion Cloud expired on ${fmtDate(expiresAt)}`
+      // An image page renders no Publish panel, so it passes no callback.
+      const imagePage = await mount(mkArtifact({
+        kind: 'image', content: undefined, publication: expired,
+        image: { mime: 'image/png', ext: 'png', original_filename: 'chart.png' },
+      }))
+      await screen.findByText(expiredLine, {}, PUBLISHED_LINE_WAIT)
+      expect(within(banner()).queryByRole('button')).toBeNull()
+      imagePage.unmount()
+
+      await mount(mkArtifact({ publication: expired }))
+      await screen.findByText(expiredLine, {}, PUBLISHED_LINE_WAIT)
+      expect(screen.queryByText('publish hub stub')).toBeNull()
+      const publish = within(banner()).getByRole('button', { name: 'Publish' })
+      fireEvent.click(publish)
+      expect(await screen.findByText('publish hub stub')).toBeInTheDocument()
+      // A second press keeps it open: the button opens the panel, never toggles it.
+      fireEvent.click(publish)
+      expect(screen.getByText('publish hub stub')).toBeInTheDocument()
+    })
+
+    it.each([
+      ['outside', '2026-12-25T12:00:00+00:00', 'Expires on'],
+      ['within', '2026-12-01T12:00:00+00:00', 'Expires soon, on'],
+    ])('shows the date it expires on beside the unpublished-edits prompt, %s its last 7 days', async (_label, expiresAt, words) => {
+      vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue({ local_ahead: true })
+      await mount(mkArtifact({ publication: { ...publication, expires_at: expiresAt, expired: false }, live_dirty: true }))
+      const prompt = await screen.findByText(/Local changes not yet published to/, {}, PUBLISHED_LINE_WAIT)
+      expect(prompt.textContent).toContain(`${words} ${fmtDate(expiresAt)}`)
+    })
+
+    it('says it expired, not that local edits await publishing, after an edit', async () => {
+      vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue({ local_ahead: true })
+      const expiresAt = '2026-11-20T12:00:00+00:00'
+      await mount(mkArtifact({ publication: { ...publication, expires_at: expiresAt, expired: true }, live_dirty: true }))
+      expect(await screen.findByText(
+        `Publication on Companion Cloud expired on ${fmtDate(expiresAt)}`, {}, PUBLISHED_LINE_WAIT,
+      )).toBeInTheDocument()
+      expect(screen.queryByText(/Local changes not yet published to/)).toBeNull()
+      expect(screen.queryByTitle(/Snapshot the current content as a new version/i)).toBeNull()
+    })
+
+    it.each([
+      ['a sync error', { last_error: 'sync failed: 404 Not Found' }, /Publication sync issue/],
+      ['a notice', { notice: 'rolling out', notice_code: 'rolling_out' }, /Still rolling out/],
+    ])('shows no stored %s once it expired', async (_label, stored, text) => {
+      const expiresAt = '2026-11-20T12:00:00+00:00'
+      await mount(mkArtifact({ publication: { ...publication, ...stored, expires_at: expiresAt, expired: true } }))
+      await screen.findByText(`Publication on Companion Cloud expired on ${fmtDate(expiresAt)}`, {}, PUBLISHED_LINE_WAIT)
+      expect(screen.queryByText(text)).toBeNull()
+      expect(screen.queryByRole('button', { name: /Re-check this publication's status/i })).toBeNull()
+    })
+
+    it.each([
+      ['a published fork', { fork_metadata: forkMetadata }, {}],
+      ['a publication the remote copy is ahead of', {}, { upstream_ahead: true }],
+    ])('says %s expired and offers Publish, not Pull or Overwrite', async (_label, provenance, upstream) => {
+      vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue(upstream)
+      const expiresAt = '2026-11-20T12:00:00+00:00'
+      const { queryClient } = await mount(mkArtifact({
+        ...provenance, publication: { ...publication, expires_at: expiresAt, expired: true },
+      }))
+      // The remote-ahead branch reads the upstream status, which lands after the line first renders.
+      await waitFor(() => expect(queryClient.getQueryState(['upstream-status', SLUG])?.status).toBe('success'), PUBLISHED_LINE_WAIT)
+      expect(within(banner()).getByText(`Publication on Companion Cloud expired on ${fmtDate(expiresAt)}`)).toBeInTheDocument()
+      expect(within(banner()).getByRole('button', { name: 'Publish' })).toBeInTheDocument()
+      expect(screen.queryByRole('link', { name: /Open published page/i })).toBeNull()
+      expect(screen.queryByTitle(/Pull the latest remote content/i)).toBeNull()
+      expect(screen.queryByTitle(/Push your local version up/i)).toBeNull()
+    })
+
+    it('names the destination and the date a live published fork expires on, in its last 7 days', async () => {
+      const expiresAt = '2026-12-01T12:00:00+00:00'
+      await mount(mkArtifact({
+        fork_metadata: forkMetadata, publication: { ...publication, expires_at: expiresAt, expired: false },
+      }))
+      const pull = await screen.findByTitle(/Pull the latest remote content/i, {}, PUBLISHED_LINE_WAIT)
+      const text = screen.getByText(/Forked from/).closest('span') as HTMLElement
+      expect(text.textContent).toContain(`Published to Companion Cloud · Expires soon, on ${fmtDate(expiresAt)}`)
+      expect(text.parentElement?.className).toContain('bg-warn-subtle')
+      expect(pull).toBeInTheDocument()
+    })
+  })
+
+  it('renders a publication with no expiry fields exactly as before', async () => {
+    vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue({})
+    await mount(mkArtifact({ publication }))
+    await screen.findByRole('link', { name: /Open published page/i }, PUBLISHED_LINE_WAIT)
+    const banner = screen.getByTestId('publication-banner')
+    expect(banner.textContent).toBe('Published to Companion Cloud · Open published page')
+    expect(banner.className).toContain('bg-info-subtle')
+  })
+
   it('links the published copy beside the unpublished-edits prompt', async () => {
     vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue({ live_dirty: true })
     await mount(mkArtifact({ publication, live_dirty: true }))
@@ -1425,6 +1689,15 @@ describe('ArtifactDetailPage — upstream sync banner', () => {
     await mount(mkArtifact({ publication }))
     expect(await screen.findByText('The remote copy is in the trash.', {}, PUBLISHED_LINE_WAIT)).toBeInTheDocument()
     expect(screen.getByText('CR Queue')).toBeInTheDocument()
+  })
+
+  it('gives the publication notice\'s re-check a resting fill and a strong edge on its tint', async () => {
+    vi.mocked(api).upstreamStatus = vi.fn().mockResolvedValue({})
+    await mount(mkArtifact({ publication: { ...publication, notice: 'still rolling out', notice_code: 'rolling_out' } }))
+    const recheck = await screen.findByRole('button', { name: "Re-check this publication's status" }, PUBLISHED_LINE_WAIT)
+    expect(recheck).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(recheck).not.toHaveClass('bg-transparent')
+    expect(recheck).not.toHaveClass('border-border')
   })
 
   it('shows no published link when the publication carries no URL', async () => {

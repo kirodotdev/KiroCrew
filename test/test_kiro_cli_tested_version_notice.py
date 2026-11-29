@@ -9,7 +9,9 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from named_cases_helpers import named_cases
 
+from kiro_crew.acp import chat_runtime_sharing
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import kas_bundle as kas_bundle_install
 from kiro_crew.acp.client_turn_control import KIRO_CLI_TESTED_RANGE, untested_version_issue
@@ -27,13 +29,18 @@ def test_the_range_is_the_one_the_label_names():
     assert KIRO_CLI_TESTED_RANGE == ((2, 27, 0), (4, 0, 0))
 
 
-@pytest.mark.parametrize("version", ["2.27.0", "2.27.1", "2.32.0", "3.1.0", "3.3.0", "3.99.9"])
-def test_the_docker_pin_and_every_3x_release_are_silent(version):
-    assert untested_version_issue(ACP_BACKEND_KIRO, version) == ""
+_TESTED = named_cases(
+    "test_the_docker_pin_and_every_3x_release_are_silent",
+    "version",
+    ["2.27.0", "2.27.1", "2.32.0", "3.1.0", "3.3.0", "3.99.9"],
+)
+_UNREADABLE = named_cases(
+    "test_an_unreadable_version_is_silent", "version", ["", "unknown", "3.3", "v3.3.0", None]
+)
 
 
-@pytest.mark.parametrize("version", ["", "unknown", "3.3", "v3.3.0", None])
-def test_an_unreadable_version_is_silent(version):
+@pytest.mark.parametrize("version", [*_TESTED, *_UNREADABLE])
+def test_a_tested_or_unreadable_version_is_silent(version):
     assert untested_version_issue(ACP_BACKEND_KIRO, version) == ""
 
 
@@ -88,7 +95,7 @@ def test_a_kas_session_shows_its_relays_kiro_cli_notice(monkeypatch):
     assert len(rows) == 1 and "kiro-cli 2.21.4" in rows[0][3]
 
 
-def _relay(monkeypatch, tmp_path, version):
+def _relay(monkeypatch, tmp_path, version, engine=None):
     async def _bin(**_kw):
         return str(tmp_path / "kiro-cli")
 
@@ -98,6 +105,11 @@ def _relay(monkeypatch, tmp_path, version):
     monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: False)
     monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: version)
     monkeypatch.setattr(kas_harness, "resolved_kiro_cli_version", lambda _bin, **_kw: version)
+    monkeypatch.setattr(
+        chat_runtime_sharing,
+        "relay_engine_version",
+        lambda cli: engine if cli == version else "wrong-kiro-cli",
+    )
     monkeypatch.setattr(client_mod, "_resolve_kiro_bin_for_spawn", _bin)
     monkeypatch.setattr(kas_harness, "vault_holds_identity_off_loop", _no_vault)
 
@@ -131,15 +143,65 @@ async def test_the_relay_spawn_records_the_notice_for_its_kiro_cli(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(("engine", "recorded"), [("0.66.91", "0.66.91"), (None, "")])
+async def test_the_relay_spawn_records_the_engine_kiro_cli_unpacked(
+    monkeypatch, tmp_path, engine, recorded
+):
+    harness = kas_harness.KasHarness()
+    _relay(monkeypatch, tmp_path, (3, 1, 0), engine=engine)
+    await harness.resolve_spawn(_ctx(tmp_path))
+    assert harness.relay_engine_version == recorded
+    handle = SimpleNamespace()
+    harness.record_session_projection(handle, None, "a")
+    assert handle.kas_relay_engine_version == recorded
+
+
+@pytest.mark.asyncio
+async def test_a_path_only_relay_records_the_engine_for_its_resolved_kiro_cli(
+    monkeypatch, tmp_path
+):
+    harness = kas_harness.KasHarness()
+    _relay(monkeypatch, tmp_path, (3, 1, 0))
+    monkeypatch.setattr(kas_harness, "installed_kiro_cli_version", lambda: None)
+    seen = []
+
+    def _engine(cli):
+        seen.append(cli)
+        return "0.66.91"
+
+    monkeypatch.setattr(chat_runtime_sharing, "relay_engine_version", _engine)
+    await harness.resolve_spawn(_ctx(tmp_path))
+    assert seen == [(3, 1, 0)]
+    assert harness.relay_engine_version == "0.66.91"
+    handle = SimpleNamespace()
+    harness.record_session_projection(handle, None, "a")
+    assert handle.kas_relay_engine_version == "0.66.91"
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_relay_engine_does_not_fail_the_spawn(monkeypatch, tmp_path):
+    def _boom(_cli):
+        raise OSError("extract unreadable")
+
+    harness = kas_harness.KasHarness()
+    _relay(monkeypatch, tmp_path, (3, 1, 0))
+    monkeypatch.setattr(chat_runtime_sharing, "relay_engine_version", _boom)
+    await harness.resolve_spawn(_ctx(tmp_path))
+    assert harness.relay_engine_version == ""
+
+
+@pytest.mark.asyncio
 async def test_a_bundle_respawn_clears_the_relays_notice(monkeypatch, tmp_path):
     """Crew's own engine is the pinned one, so kiro-cli's release says nothing about it."""
     harness = kas_harness.KasHarness()
-    _relay(monkeypatch, tmp_path, (2, 21, 4))
+    _relay(monkeypatch, tmp_path, (2, 21, 4), engine="0.66.91")
     await harness.resolve_spawn(_ctx(tmp_path))
     assert harness.untested_version_notice
+    assert harness.relay_engine_version == "0.66.91"
     _bundle(monkeypatch, tmp_path)
     await harness.resolve_spawn(_ctx(tmp_path))
     assert harness.untested_version_notice == ""
+    assert harness.relay_engine_version == ""
 
 
 @pytest.mark.asyncio

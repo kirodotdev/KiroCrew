@@ -78,6 +78,21 @@ describe('ComputerUsePanel', () => {
     expect(toggle).toHaveAttribute('aria-describedby', expect.stringContaining(note.id))
   })
 
+  it('keeps the policy wording for a lock a policy can lift', async () => {
+    await renderPanel(snapshot({ locked_by_policy: true, locked_by_edition: false }))
+    const note = await screen.findByTestId('computer-use-locked-note')
+    expect(note).toHaveTextContent('Locked by policy')
+    expect(note).toHaveTextContent(/organization's policy controls this setting/i)
+  })
+
+  it('names the edition when no policy can lift the lock', async () => {
+    await renderPanel(snapshot({ locked_by_policy: true, locked_by_edition: true }))
+    const note = await screen.findByTestId('computer-use-locked-note')
+    expect(note).toHaveTextContent('Not available in this edition')
+    expect(note).toHaveTextContent(/an admin cannot turn it on/i)
+    expect(note).not.toHaveTextContent(/organization's policy/i)
+  })
+
   it('shows no lock note when nothing is locked', async () => {
     await renderPanel()
     expect(await screen.findByRole('switch', { name: ENABLE_LABEL })).not.toHaveAttribute('aria-disabled', 'true')
@@ -287,8 +302,9 @@ describe('ComputerUsePanel', () => {
       }),
     )
     expect(
-      await screen.findByText('the Linux AT-SPI driver is not implemented yet'),
+      await screen.findByText("Computer Use isn't available on Linux in this release."),
     ).toBeInTheDocument()
+    expect(screen.queryByText(/AT-SPI/)).not.toBeInTheDocument()
     expect(screen.queryByRole('switch', { name: ENABLE_LABEL })).not.toBeInTheDocument()
     // **No badge on an unsupported host**, and specifically not "macOS only": on
     // Linux that is a claim about a different platform sitting beside a reason that
@@ -300,6 +316,11 @@ describe('ComputerUsePanel', () => {
   })
 
 
+
+  it('keeps the driver reason on another unsupported platform', async () => {
+    await renderPanel(snapshot({ supported: false, platform: 'windows', reason: 'the Windows UI Automation driver could not be loaded on this host' }))
+    expect(await screen.findByText('the Windows UI Automation driver could not be loaded on this host')).toBeInTheDocument()
+  })
 
   /* ── the real-pointer opt-in ────────────────────────────────────────────── */
 

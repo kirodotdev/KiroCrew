@@ -29,7 +29,7 @@ import { updateInfoQuery } from '../../api/updateInfoQuery'
 import { useUpdateSubscription } from '../../hooks/useUpdateSubscription'
 import { sseStatus } from '../../store/dashboardSlice'
 import type { ResourceProvider } from './types'
-import { PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
+import { PREVIEW_CREW_CLIENT, PREVIEW_DASHBOARD_STALE_FIELDS, PREVIEW_EXPLORE, setPreviewFlag } from '../../utils/previewFlags'
 
 import { createSettingsProvider, useSettingsProvider } from './providers/settingsProvider'
 import { SETTINGS_REGISTRY } from './settingsRegistry.gen'
@@ -41,13 +41,24 @@ import {
   ENABLE_REMOTE_CREWS_SETTING_ID,
   FEATURE_TIPS_SETTING_ID,
   GATEWAY_AUTO_UPDATE_SETTING_ID,
+  REOPEN_LAST_PAGE_SETTING_ID,
+  SLACK_TOOLS_SWITCH_KEY,
   settingEntryOffered,
+  SHOW_CURSOR_MOTION_SETTING_ID,
+  TERMINAL_CTRL_COPY_PASTE_SETTING_ID,
+  TOUCH_LAYOUT_SETTING_ID,
   type SettingsSearchGovernance,
 } from './settingsSearchCore'
 import { extractFromSource } from '../../../scripts/settingsExtract'
 import { turnOffCrewModeAsLts } from '../../test/crewModeOff'
 import { KIRO_SIGN_IN_SETTING_ID } from './kiroSignInSettingId'
 import type { SettingEntry } from './settingsTypes'
+
+const platform = vi.hoisted(() => ({ mac: false }))
+vi.mock('../../utils/platform', async importOriginal => ({
+  ...(await importOriginal<typeof import('../../utils/platform')>()),
+  get isMac() { return platform.mac },
+}))
 
 const decisionsEntry = (): SettingEntry => {
   const entry = SETTINGS_REGISTRY.find(e => e.id === DECISIONS_SETTING_ID)
@@ -74,6 +85,10 @@ const CHANNELS_SETTING_ID = 'display.show-channels'
 const GOVERNED_IDS = new Set([
   ...DECISIONS_SETTING_IDS, FEATURE_TIPS_SETTING_ID, GATEWAY_AUTO_UPDATE_SETTING_ID, APP_AUTO_DOWNLOAD_SETTING_ID,
   KIRO_SIGN_IN_SETTING_ID, ENABLE_REMOTE_CREWS_SETTING_ID, AUTO_CONNECT_CREWS_SETTING_ID, CHANNELS_SETTING_ID,
+  REOPEN_LAST_PAGE_SETTING_ID,
+  TERMINAL_CTRL_COPY_PASTE_SETTING_ID,
+  TOUCH_LAYOUT_SETTING_ID,
+  SHOW_CURSOR_MOTION_SETTING_ID,
 ])
 
 /** Any OTHER entry, as the control: the predicate must gate one card, not the corpus. */
@@ -117,6 +132,30 @@ describe('settingEntryOffered', () => {
     // reader on a page without the toggle.
     expect(settingEntryOffered(tipsEntry(), TIPS_OFF)).toBe(false)
     expect(settingEntryOffered(tipsEntry(), ON)).toBe(true)
+  })
+
+  it('offers Reopen where I left off only in the installed app, where DisplayPanel draws it', () => {
+    const entry = entryById(REOPEN_LAST_PAGE_SETTING_ID)
+    const standalone = (on: boolean) => vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) => ({ matches: on && query === '(display-mode: standalone)', media: query } as unknown as MediaQueryList),
+    )
+    standalone(false)
+    expect(settingEntryOffered(entry, ON)).toBe(false)
+    standalone(true)
+    expect(settingEntryOffered(entry, ON)).toBe(true)
+    vi.restoreAllMocks()
+  })
+
+  it('offers Touch screen layout only on a touch-first device, where DisplayPanel draws it', () => {
+    const entry = entryById(TOUCH_LAYOUT_SETTING_ID)
+    const touch = (on: boolean) => vi.spyOn(window, 'matchMedia').mockImplementation(
+      (query: string) => ({ matches: on && (query === '(pointer: coarse)' || query === '(hover: none)'), media: query } as unknown as MediaQueryList),
+    )
+    touch(false)
+    expect(settingEntryOffered(entry, ON)).toBe(false)
+    touch(true)
+    expect(settingEntryOffered(entry, ON)).toBe(true)
+    vi.restoreAllMocks()
   })
 
   it('offers Start New Chats in conductor mode with no preview on, and not in an LTS build', () => {
@@ -171,6 +210,44 @@ describe('settingEntryOffered', () => {
     expect(settingEntryOffered(otherEntry(), { ...ON, channelsOn: false })).toBe(true)
   })
 
+  it('offers Kiro Managed Environments once the gateway says it is set up or its switch is on', () => {
+    const managedEnv = entryById('developer.kiro-managed-environments')
+    localStorage.removeItem(PREVIEW_CREW_CLIENT)
+    expect(settingEntryOffered(managedEnv, ON)).toBe(false)
+    expect(settingEntryOffered(managedEnv, { ...ON, managedEnvAvailable: false })).toBe(false)
+    expect(settingEntryOffered(managedEnv, { ...ON, managedEnvAvailable: true })).toBe(true)
+    setPreviewFlag(PREVIEW_CREW_CLIENT, true)
+    expect(settingEntryOffered(managedEnv, { ...ON, managedEnvAvailable: false })).toBe(true)
+    localStorage.removeItem(PREVIEW_CREW_CLIENT)
+  })
+
+  it('withholds the Slack tools switch only once Settings > Slack is known not to draw it', () => {
+    const slackTools = SETTINGS_REGISTRY.find(e => e.configKey === SLACK_TOOLS_SWITCH_KEY)!
+    expect(slackTools).toBeDefined()
+    expect(settingEntryOffered(slackTools, ON)).toBe(true)
+    expect(settingEntryOffered(slackTools, { ...ON, slackToolsShown: true })).toBe(true)
+    expect(settingEntryOffered(slackTools, { ...ON, slackToolsShown: false })).toBe(false)
+    expect(settingEntryOffered(otherEntry(), { ...ON, slackToolsShown: false })).toBe(true)
+  })
+
+  it('offers Remote Control only while Remote Crew draws its card (Bug Bash row 60)', () => {
+    // The card is drawn only while the setting is on or the relay runs; a hit
+    // that opens the page without it lands on nothing to highlight.
+    const card = entryById('instances.remote-control')
+    expect(settingEntryOffered(card, ON)).toBe(false)
+    expect(settingEntryOffered(card, { ...ON, remoteControlShown: false })).toBe(false)
+    expect(settingEntryOffered(card, { ...ON, remoteControlShown: true })).toBe(true)
+    expect(settingEntryOffered(otherEntry(), { ...ON, remoteControlShown: false })).toBe(true)
+  })
+
+  it('withholds Show cursor motion only once Computer Use is known not to draw it', () => {
+    const cursor = entryById(SHOW_CURSOR_MOTION_SETTING_ID)
+    expect(settingEntryOffered(cursor, ON)).toBe(true)
+    expect(settingEntryOffered(cursor, { ...ON, cursorMotionShown: true })).toBe(true)
+    expect(settingEntryOffered(cursor, { ...ON, cursorMotionShown: false })).toBe(false)
+    expect(settingEntryOffered(otherEntry(), { ...ON, cursorMotionShown: false })).toBe(true)
+  })
+
   it('offers Display > Explore only while the Explore preview is on', () => {
     const explore = SETTINGS_REGISTRY.find(e => e.configKey === 'dashboard.milestones_enabled')!
     expect(explore).toBeDefined()
@@ -183,6 +260,19 @@ describe('settingEntryOffered', () => {
     } finally {
       setPreviewFlag(PREVIEW_EXPLORE, false)
     }
+  })
+})
+
+describe('the terminal Ctrl+C / Ctrl+V switch follows the platform DisplayPanel draws it on', () => {
+  afterEach(() => { platform.mac = false })
+
+  it('withholds it on macOS and offers it elsewhere', () => {
+    const entry = entryById(TERMINAL_CTRL_COPY_PASTE_SETTING_ID)
+    platform.mac = true
+    expect(settingEntryOffered(entry, ON)).toBe(false)
+    expect(settingEntryOffered(otherEntry(), ON)).toBe(true)
+    platform.mac = false
+    expect(settingEntryOffered(entry, ON)).toBe(true)
   })
 })
 
@@ -506,57 +596,117 @@ describe('DECISIONS_SETTING_IDS covers the whole card', () => {
   })
 })
 
-describe('the Kiro sign-in entry follows the selected harness', () => {
+describe('the Kiro sign-in entry follows whether the build offers Kiro sign-in', () => {
   afterEach(() => {
     vi.restoreAllMocks()
   })
 
-  // The search reads the harness from the cache the shell's boot read fills, so
-  // each case seeds that cache (or leaves it empty) instead of serving a fetch.
-  const renderWithConfig = async (cached: unknown) => {
-    const config = vi.spyOn(api, 'kirocrewConfig')
+  // The search reads the build's harness choices from the `['config-schema']`
+  // cache the Settings page fills, so each case seeds that cache (or leaves it
+  // empty) beside the harness config.
+  const renderWithSchema = async (choices: string[] | undefined, acp_backend = 'kas') => {
     vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ decisions_enabled: true } as never)
     vi.spyOn(api, 'tipsStatus').mockResolvedValue({ enabled_config: true } as never)
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
-    if (cached !== undefined) client.setQueryData(['kirocrewConfig'], cached)
+    client.setQueryData(['kirocrewConfig'], { agent: { acp_backend } })
+    if (choices !== undefined) {
+      client.setQueryData(['config-schema'], new Map([
+        ['agent.acp_backend', { path: 'agent.acp_backend', type: 'enum', enum: choices }],
+      ]))
+    }
     const wrapper = ({ children }: { children: ReactNode }) =>
       createElement(Provider, { store: createTestStore() },
         createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children)))
     const hook = renderHook(() => useSettingsProvider(), { wrapper })
     await waitFor(() => expect(client.getQueryState(['tipsStatus'])?.status).not.toBe('pending'))
-    // Cache only: opening a search never issues a request of its own.
-    expect(config).not.toHaveBeenCalled()
     return hook
   }
-  const harness = (acp_backend: string) => ({ agent: { acp_backend } })
   const offersSignIn = (provider: ResourceProvider) =>
     (provider.search('sign out') as { id?: string }[]).some(r => (r.id ?? '').endsWith(KIRO_SIGN_IN_SETTING_ID))
 
-  it.each(['kas', ''])('offers it on the KAS harness (acp_backend=%j)', async backend => {
-    const { result } = await renderWithConfig(harness(backend))
+  it.each(['kas', 'kiro', 'claude'])('offers it on the %s harness when the build offers KAS', async backend => {
+    const { result } = await renderWithSchema(['kas', 'kiro', 'claude'], backend)
     await waitFor(() => expect(offersSignIn(result.current)).toBe(true))
   })
 
-  it.each(['kiro', 'claude'])('withholds it on the %s harness, whose account the card does not sign out', async backend => {
-    const { result } = await renderWithConfig(harness(backend))
+  it('withholds it on a build whose harness choices do not list KAS', async () => {
+    const { result } = await renderWithSchema(['kiro', 'claude'])
     await waitFor(() => expect(offersSignIn(result.current)).toBe(false))
   })
 
-  it('offers it while the harness is unknown (no answer in the cache)', async () => {
-    const { result } = await renderWithConfig(undefined)
+  it('offers it while the build is unknown (no schema in the cache)', async () => {
+    const { result } = await renderWithSchema(undefined)
     expect(offersSignIn(result.current)).toBe(true)
   })
+})
 
-  // The gateway's `kas_in_use` covers Bots: a Kiro CLI or Claude main harness
-  // whose Bots run on KAS (an unset or KAS Bot harness, or a Bot pinned to KAS).
-  it.each(['kiro', 'claude'])('offers it on the %s harness when Bots run on KAS', async backend => {
-    const { result } = await renderWithConfig({ ...harness(backend), kas_in_use: true })
-    await waitFor(() => expect(offersSignIn(result.current)).toBe(true))
+describe('Kiro Managed Environments follows the cached answer after a failed refetch', () => {
+  afterEach(() => { vi.restoreAllMocks() })
+
+  it.each([undefined, false, true])('keeps the cached availability %s', async available => {
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ decisions_enabled: true } as never)
+    vi.spyOn(api, 'tipsStatus').mockResolvedValue({ enabled_config: true } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    const cached = available === undefined ? undefined : { managed_env_available: available }
+    if (cached) client.setQueryData(['kirocrewConfig'], cached)
+    await client.prefetchQuery({
+      queryKey: ['kirocrewConfig'],
+      queryFn: () => Promise.reject(new Error('offline')),
+    })
+    expect(client.getQueryState(['kirocrewConfig'])?.status).toBe('error')
+    expect(client.getQueryData(['kirocrewConfig'])).toEqual(cached)
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(Provider, { store: createTestStore() },
+        createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children)))
+    const { result } = renderHook(() => useSettingsProvider(), { wrapper })
+    await waitFor(() => expect(client.getQueryState(['tipsStatus'])?.status).not.toBe('pending'))
+    const offered = (result.current.search('Kiro Managed Environments') as { id?: string }[])
+      .some(r => (r.id ?? '').endsWith('developer.kiro-managed-environments'))
+    expect(offered).toBe(available === true)
+  })
+})
+
+describe('the Slack tools switch follows what Settings > Slack draws', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
   })
 
-  it('withholds it on a KAS-named main harness the gateway says nothing runs on', async () => {
-    const { result } = await renderWithConfig({ ...harness('kas'), kas_in_use: false })
-    await waitFor(() => expect(offersSignIn(result.current)).toBe(false))
+  // Settings > Slack draws the switch only while the server says Connections offers
+  // the Slack card (`slack_mcp_card`) or the switch is already on. The search reads
+  // that answer from the cache the Slack page's own `['slack-config']` read fills,
+  // so each case seeds that cache (or leaves it empty) instead of serving a fetch.
+  const renderWithSlackConfig = async (cached: unknown) => {
+    const slack = vi.spyOn(api, 'getSlackConfig')
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ decisions_enabled: true } as never)
+    vi.spyOn(api, 'tipsStatus').mockResolvedValue({ enabled_config: true } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    if (cached !== undefined) client.setQueryData(['slack-config'], cached)
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(Provider, { store: createTestStore() },
+        createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children)))
+    const hook = renderHook(() => useSettingsProvider(), { wrapper })
+    await waitFor(() => expect(client.getQueryState(['tipsStatus'])?.status).not.toBe('pending'))
+    // Cache only: opening a search never asks the gateway for the Slack config.
+    expect(slack).not.toHaveBeenCalled()
+    return hook
+  }
+  const offersSlackTools = (provider: ResourceProvider) =>
+    (provider.search('Slack tools for your agents') as { id?: string }[])
+      .some(r => (r.id ?? '').endsWith('channels.slack-tools-for-your-agents-slack'))
+
+  it.each([
+    ['Connections offers the Slack card', { slack_mcp_card: true, slack_mcp: false }, true],
+    ['there is no card but the switch is on', { slack_mcp_card: false, slack_mcp: true }, true],
+    ['there is no card and the switch is off', { slack_mcp_card: false, slack_mcp: false }, false],
+    ['the server reports neither field', {}, false],
+  ])('when %s', async (_label, cached, offered) => {
+    const { result } = await renderWithSlackConfig(cached)
+    await waitFor(() => expect(offersSlackTools(result.current)).toBe(offered))
+  })
+
+  it('offers it while the Slack page has not been read (no answer in the cache)', async () => {
+    const { result } = await renderWithSlackConfig(undefined)
+    expect(offersSlackTools(result.current)).toBe(true)
   })
 })
 
@@ -603,5 +753,59 @@ describe('the Instances rows follow whether remote crews are on', () => {
 
   it('offers both while the answer is unknown', async () => {
     expect(await renderWithInstances(() => {})).toEqual({ enable: true, autoConnect: true })
+  })
+})
+
+describe('Show cursor motion follows what Settings > Computer Use draws', () => {
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  // ComputerUsePanel draws the row only while the driver is supported, Computer Use
+  // is on and the gateway reports `cursor_motion_supported` (macOS). The search
+  // withholds it only on the two host facts, never on `enabled`. The search reads
+  // the panel's `['computer-use-config']` cache, and before that the gateway platform
+  // the prerequisite gate caches, so each case seeds those instead of serving a fetch.
+  const renderWithComputerUse = async (cached: unknown, gatewayPlatform?: string) => {
+    const computerUse = vi.spyOn(api, 'getComputerUseConfig')
+    vi.spyOn(api, 'dashboardConfig').mockResolvedValue({ decisions_enabled: true } as never)
+    vi.spyOn(api, 'tipsStatus').mockResolvedValue({ enabled_config: true } as never)
+    const client = new QueryClient({ defaultOptions: { queries: { retry: false } } })
+    if (cached !== undefined) client.setQueryData(['computer-use-config'], cached)
+    if (gatewayPlatform !== undefined) client.setQueryData(['kiro-prerequisite'], { platform: gatewayPlatform })
+    const wrapper = ({ children }: { children: ReactNode }) =>
+      createElement(Provider, { store: createTestStore() },
+        createElement(QueryClientProvider, { client }, createElement(MemoryRouter, null, children)))
+    const { result } = renderHook(() => useSettingsProvider(), { wrapper })
+    await waitFor(() => expect(client.getQueryState(['tipsStatus'])?.status).not.toBe('pending'))
+    // Cache only: opening a search never runs the gateway's permission probe.
+    expect(computerUse).not.toHaveBeenCalled()
+    return (result.current.search('cursor motion') as { id?: string }[])
+      .some(r => (r.id ?? '').endsWith(SHOW_CURSOR_MOTION_SETTING_ID))
+  }
+  const config = (over: Record<string, unknown>) =>
+    ({ supported: true, enabled: true, cursor_motion_supported: true, ...over })
+
+  it.each([
+    ['a macOS gateway with Computer Use on', config({}), 'macOS', true],
+    ['a gateway without the overlay', config({ cursor_motion_supported: false }), 'Windows', false],
+    ['the overlay supported but Computer Use off', config({ enabled: false }), 'macOS', true],
+    ['a gateway with no driver', config({ supported: false, cursor_motion_supported: false }), 'Linux', false],
+  ])('on %s', async (_label, cached, gatewayPlatform, offered) => {
+    expect(await renderWithComputerUse(cached, gatewayPlatform)).toBe(offered)
+  })
+
+  it('withholds it on a Windows gateway before Computer Use has been read', async () => {
+    expect(await renderWithComputerUse(undefined, 'Windows')).toBe(false)
+  })
+
+  it.each([['macOS'], [undefined]])('offers it while unread on a %s gateway', async gatewayPlatform => {
+    expect(await renderWithComputerUse(undefined, gatewayPlatform)).toBe(true)
+  })
+
+  // A known limit, not wanted behaviour: a Linux gateway never draws the row, but the
+  // platform alone cannot say so, so the entry stays offered until Computer Use is read.
+  it('still offers it while unread on a Linux gateway, as on main', async () => {
+    expect(await renderWithComputerUse(undefined, 'Linux')).toBe(true)
   })
 })

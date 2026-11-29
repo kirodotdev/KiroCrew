@@ -1,7 +1,7 @@
 ---
 name: widgets
 description: Render rich HTML inline via `<mcwidget>` tags with theme-aware styling. Load when emitting an mcwidget so the iframe inherits the dashboard theme instead of clashing with light / dark / custom palettes.
-triggers: mcwidget, widget iframe, chart, table, visual, dashboard, render widget
+triggers: mcwidget, widget iframe, chart, visual, dashboard, render widget
 ---
 
 # Inline widgets (`<mcwidget>`)
@@ -79,6 +79,10 @@ theme override cannot add more. Two common names are aliased for you:
 `--bg-elevated`. Any other name (`--surface-raised`, `--panel`, ...) is
 undefined inside the frame, so `var(--panel, #1e1e1e)` always paints its
 dark literal and is unreadable on a light theme.
+
+The frame marks the active scheme as `data-mode="light"` or `data-mode="dark"`
+on `<body>`; Tailwind `dark:` utilities read it. The body carries no class, so
+a widget's own `.light` or `.dark` rule styles only the widget's own elements.
 
 ### The theme contract
 

@@ -415,7 +415,15 @@ the boot prints its error and serves anyway.
   and the booted env scrubs `SLACK_*`, `WECOM_*`, `MICROSOFT_APP_*`, `FEISHU_*` and non-AWS
   `*_TOKEN`, so a pod can never grab a live messaging identity — not even a
   seeded one, which is the point: `--seed ~/.kiro/crew` clones the real config.
-  Pod HOME is `0700`; `config.json` is `0600`.
+  It also drops every inherited temp or scratch variable (`TMPDIR`, `TMP`, `TEMP`,
+  `KIROCREW_SCRATCH`, `KIRO_CHAT_LOG_FILE`) that points under the caller's scratch
+  root: in an agent session those name its scratch, which the sandbox masks, so a
+  `pod exec` child (`eval` builds its workspace there) would hand its agent a
+  directory that does not exist. A temp dir outside that root is kept.
+  Pod HOME is `0700`; `config.json` is `0600`. Where the config content check
+  applies, the seed and restart step endorses the floored config in the pod's own
+  data home, so a restart is not shown as an outside edit; a raw edit made in the
+  pod home stays pending, and both the file and the copy the pod loads carry the floor.
 - A seeded config loses `dashboard.instance_label`, so a pod's tab and its
   session transfers never name it as the gateway it was cloned from.
 
@@ -567,7 +575,11 @@ Policy, a disabled `Schedule` service and a principal without `TASK_CREATE` all
 refuse invisibly from the client side, and without the probe each surfaces as a
 failed `pod up` blaming the worktree build. The probe result is cached per
 process, since the gate sits on the chokepoint every `schtasks` call funnels
-through.
+through. At a verb's gate, `runtime.require_backend()` turns a probe call Task
+Scheduler does not answer within its budget into a `PodError`, never
+`PodBackendAbsent`, because no answer is no proof of none; a refused delete of
+the throwaway task does not fail the gate but logs a warning naming the task
+left behind.
 
 Teardown is `stop`'s job here as on the other two. A separate mandatory lifetime
 Job supplies the whole-run proof, independent of the optional resource-ceiling

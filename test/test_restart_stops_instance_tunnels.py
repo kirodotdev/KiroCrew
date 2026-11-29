@@ -33,12 +33,15 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
+from closed_peer_helpers import refused_peer_connects  # noqa: F401
 
 from kiro_crew import platform_compat, pre_exec_stops
 from kiro_crew.dashboard.handlers import updates
 from kiro_crew.pre_exec_stops import register_pre_exec_stop, run_pre_exec_stops
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
 from kiro_crew.testing.wait import await_until
+
+pytestmark = pytest.mark.usefixtures("refused_peer_connects")
 
 #: Bound on reaping a test's own child after a signal. It only names a hang: a
 #: child that ignores SIGTERM is killed at it, and one that outlives the kill
@@ -101,6 +104,36 @@ class TestTheSeam:
     async def test_an_empty_registry_is_a_no_op(self):
         assert pre_exec_stops._stops == {}
         await run_pre_exec_stops()
+
+    @pytest.mark.asyncio
+    async def test_a_run_logs_its_stops_sorted_and_each_one_that_finished(self, caplog):
+        cancelled = asyncio.Event()
+        register_pre_exec_stop("Sleep inhibitor", _recorder([], "sleep"))
+        register_pre_exec_stop("Hung", _hang(cancelled))
+        register_pre_exec_stop("Browser Harness", _recorder([], "browser"))
+
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.pre_exec_stops"):
+            await run_pre_exec_stops(
+                timeout=0.05, occasion="exit"  # flake-ok: the hung stop's timeout is the subject
+            )
+
+        records = [r for r in caplog.records if r.name == "kiro_crew.pre_exec_stops"]
+        assert [r.getMessage() for r in records if r.levelno == logging.INFO] == [
+            "pre-exec stops before exit: running 3: Browser Harness, Hung, Sleep inhibitor"
+        ]
+        finished = sorted(
+            r.getMessage().split(" finished in ")[0] for r in records if r.levelno == logging.DEBUG
+        )
+        assert finished == ["Browser Harness stop before exit", "Sleep inhibitor stop before exit"]
+
+    @pytest.mark.asyncio
+    async def test_an_empty_run_still_logs_its_count(self, caplog):
+        with caplog.at_level(logging.INFO, logger="kiro_crew.pre_exec_stops"):
+            await run_pre_exec_stops()
+
+        assert [r.getMessage() for r in caplog.records if r.name == "kiro_crew.pre_exec_stops"] == [
+            "pre-exec stops before restart: running 0: "
+        ]
 
     @pytest.mark.asyncio
     async def test_a_registered_stop_runs_until_it_is_unregistered(self):

@@ -92,9 +92,9 @@ curl --fail -o ui/src/kirocrew-app-sdk.d.ts http://localhost:5476/vendor/kirocre
 ```
 
 Use your dashboard's address if it is not the default, and fetch the file again
-after you upgrade Kiro Crew. It names some libraries the host uses: keep
-`skipLibCheck: true` in your `tsconfig.json`, as the Vite template does, or
-install their types.
+after you upgrade Kiro Crew. It names some libraries the host uses: set
+`skipLibCheck: true` in the `tsconfig.json` you type-check with (the scaffold
+writes none), or install their types.
 
 ```tsx
 import { useAppApi, useAppEvents } from '@kirocrew/app-sdk'
@@ -214,11 +214,14 @@ Available in `@kirocrew/app-sdk`:
 | `useChatLauncher()` | `openChat`: open a new chat or target `slotKey`; set `autoSend: false` for an unsent draft. `createChat`: create or reopen the person's chat your manifest's `permissions.chatLaunch` declares, without declaring `/api/chat/slots`, and resolve to its key; seam level 10, so feature-detect `createChat` ([API reference](api-reference.md#app-sdk-hooks-dashboard-ui)) |
 
 `useAppInfo().active` tells your app whether its host surface is the one the user is
-looking at. A routed `ui.pages` page is always the visible surface, so it reads `true`.
+looking at. A routed `ui.pages` page reads `true` while it is on screen, and `false`
+while the dashboard keeps it running after the person left (`useKeepAlive`).
 A `contributes.panelTabs` side-panel tab is different: it stays MOUNTED while hidden —
 behind another tab, with the panel closed, or while another chat is active — so that
 switching back does not discard your component's state. Poll on an interval, hold a
 global hotkey, or run an animation loop and it keeps costing while nobody can see it.
+While `active` is `false`, `useNavigate` and `useChatLauncher().openChat` do nothing,
+so a hidden tab or page cannot move the dashboard the person is using.
 
 ```tsx
 const { active } = useAppInfo()

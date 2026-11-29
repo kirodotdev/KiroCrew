@@ -181,6 +181,23 @@ def test_a_test_that_catches_the_reintroduced_bug_is_proven(tmp_path: Path) -> N
     assert "PROVEN" in r.stdout
 
 
+def test_a_test_file_with_a_non_ascii_name_is_proven(tmp_path: Path) -> None:
+    """Line output C-quotes ``test_modé.py``, and the quoted spelling is not a
+    test path, so reading it that way reports NOTHING_TO_PROVE."""
+    repo = _repo(tmp_path)
+    (repo / "mod.py").write_text("def last_char(s):\n    return s[len(s) - 1]\n")
+    (repo / "test_modé.py").write_text(
+        "from mod import last_char\n\n\ndef test_last():\n    assert last_char('abc') == 'c'\n",
+        encoding="utf-8",
+    )
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-qm", "fix off-by-one, test in a non-ASCII file")
+
+    r = _run(repo)
+    assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr
+    assert "test_modé.py" in r.stdout
+
+
 def test_a_test_that_passes_with_the_bug_back_is_not_proven(tmp_path: Path) -> None:
     repo = _repo(tmp_path)
     # Same real fix, but the test asserts something the fix does not affect, so it
@@ -442,6 +459,60 @@ def test_an_option_like_base_cannot_suppress_the_diff(tmp_path: Path) -> None:
     assert r.returncode != EXIT_NOTHING_TO_PROVE, r.stdout + r.stderr
 
 
+def test_a_branch_name_base_reads_its_origin_copy(tmp_path: Path) -> None:
+    """``--base main`` diffs against ``origin/main``, as the other prepare-pr scripts read it.
+
+    The clone's local ``main`` sits one commit behind its remote, and that commit
+    adds a test file. The change under proof edits only a doc. Diffing against the
+    local branch would count the remote's test file as part of the change; diffing
+    against ``origin/main`` finds no test file at all. ``prove()`` runs in this
+    process and returns before it would start a pytest child.
+    """
+    upstream = _repo(tmp_path)
+    _git(upstream, "checkout", "-q", "main")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", str(upstream), str(clone))
+    _git(clone, "config", "user.email", "prove@test")
+    _git(clone, "config", "user.name", "prove")
+    (upstream / "test_other.py").write_text("def test_other():\n    assert True\n")
+    _git(upstream, "add", "-A")
+    _git(upstream, "commit", "-qm", "main moves on")
+    _git(clone, "fetch", "-q", "origin")
+    _git(clone, "checkout", "-q", "-b", "feature", "origin/main")
+    (clone / "NOTES.md").write_text("notes\n")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-qm", "docs only")
+
+    result = _load_prove().prove(clone, "main", per_hunk=False)
+
+    assert result["reason"] == "the change adds or edits no test file", result
+
+
+@pytest.mark.parametrize("spelling", ["HEAD", "HEAD~1", "main~1", "refs/heads/main", "commit-id"])
+def test_only_an_exact_branch_name_is_read_from_origin(tmp_path: Path, spelling: str) -> None:
+    """Every other ``--base`` spelling reaches ``merge-base`` as given.
+
+    A clone has ``refs/remotes/origin/HEAD``, so a probe that evaluated ``~``
+    under the remote prefix would read ``HEAD~1`` as ``origin/HEAD~1``: the
+    parent of the remote's default branch, not of this branch's tip. The remote
+    branch gets a second commit so that such a parent exists.
+    """
+    upstream = _repo(tmp_path)
+    _git(upstream, "checkout", "-q", "main")
+    _git(upstream, "commit", "-q", "--allow-empty", "-m", "main moves on")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", str(upstream), str(clone))
+    _git(clone, "config", "user.email", "prove@test")
+    _git(clone, "config", "user.name", "prove")
+    _git(clone, "commit", "-q", "--allow-empty", "-m", "local work")
+    prove = _load_prove()
+    if spelling == "commit-id":
+        spelling = prove._git_ok(["rev-parse", "HEAD~1"], clone).strip()
+
+    assert prove.resolve_base(clone, "main") == "refs/remotes/origin/main"
+    assert prove.resolve_base(clone, spelling) == spelling
+
+
 def test_importing_prove_leaves_no_bytecode_in_the_checkout(monkeypatch, tmp_path: Path) -> None:
     """``_load_prove`` must not write ``__pycache__`` into the skill tree.
 
@@ -551,12 +622,15 @@ def test_an_unmet_pytest_raises_still_counts_as_proof(tmp_path: Path) -> None:
     assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr
 
 
-def test_a_doc_hunk_does_not_drive_not_proven(tmp_path: Path) -> None:
+@pytest.mark.parametrize("doc", ["README.md", "café.md"])
+def test_a_doc_hunk_does_not_drive_not_proven(tmp_path: Path, doc: str) -> None:
     """Prose is unfalsifiable, so --per-hunk must not call it uncaught.
 
     This repo mandates same-commit spec updates, so treating a doc hunk as an
     uncaught production hunk would make attribution mode red on every compliant
-    change and bury the real uncaught code hunks.
+    change and bury the real uncaught code hunks. ``café.md`` pins the hunk
+    header: git C-quotes a non-ASCII name there unless quoting is off, and the
+    quoted header names no doc file.
     """
     repo = tmp_path / "docs"
     repo.mkdir()
@@ -564,7 +638,7 @@ def test_a_doc_hunk_does_not_drive_not_proven(tmp_path: Path) -> None:
     _git(repo, "config", "user.email", "prove@test")
     _git(repo, "config", "user.name", "prove")
     (repo / "mod.py").write_text("def bump(n):\n    return n - 1\n")
-    (repo / "README.md").write_text("bump decrements\n")
+    (repo / doc).write_text("bump decrements\n", encoding="utf-8")
     (repo / "test_mod.py").write_text(
         "from mod import bump\n\n\ndef test_bump():\n    assert bump(3) == 2\n"
     )
@@ -572,7 +646,7 @@ def test_a_doc_hunk_does_not_drive_not_proven(tmp_path: Path) -> None:
     _git(repo, "commit", "-qm", "base")
     _git(repo, "checkout", "-q", "-b", "feature")
     (repo / "mod.py").write_text("def bump(n):\n    return n + 1\n")
-    (repo / "README.md").write_text("bump increments\n")
+    (repo / doc).write_text("bump increments\n", encoding="utf-8")
     (repo / "test_mod.py").write_text(
         "from mod import bump\n\n\ndef test_bump():\n    assert bump(3) == 4\n"
     )
@@ -581,7 +655,7 @@ def test_a_doc_hunk_does_not_drive_not_proven(tmp_path: Path) -> None:
     r = _run(repo, "--per-hunk")
     assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr
     # Reported, but as its own bucket -- never as an uncaught production hunk.
-    assert "unprovable: README.md" in r.stdout, r.stdout
+    assert f"unprovable: {doc}" in r.stdout, r.stdout
     assert "uncaught" not in r.stdout, r.stdout
 
 
@@ -641,3 +715,37 @@ def test_a_crlf_production_file_round_trips_through_the_revert(tmp_path: Path) -
 
     r = _run(repo)
     assert r.returncode == EXIT_PROVEN, r.stdout + r.stderr
+
+
+def test_the_default_base_is_the_remote_branch_even_beside_a_local_namesake(
+    tmp_path: Path,
+) -> None:
+    """A local branch named ``origin/main`` does not stand in for the remote base.
+
+    git resolves a short ``origin/main`` to ``refs/heads/origin/main`` before
+    ``refs/remotes/origin/main``. Here that local branch sits one commit behind the
+    remote, whose newer commit adds a test file, and the change under proof edits
+    only a doc. Diffing against the local namesake would count the remote's test
+    file as part of the change. ``prove()`` runs in this process and returns
+    before it would start a pytest child.
+    """
+    upstream = _repo(tmp_path)
+    _git(upstream, "checkout", "-q", "main")
+    clone = tmp_path / "clone"
+    _git(tmp_path, "clone", "-q", str(upstream), str(clone))
+    _git(clone, "config", "user.email", "prove@test")
+    _git(clone, "config", "user.name", "prove")
+    (upstream / "test_other.py").write_text("def test_other():\n    assert True\n")
+    _git(upstream, "add", "-A")
+    _git(upstream, "commit", "-qm", "main moves on")
+    _git(clone, "fetch", "-q", "origin")
+    _git(clone, "branch", "origin/main", "main")
+    _git(clone, "checkout", "-q", "-b", "feature", "refs/remotes/origin/main")
+    (clone / "NOTES.md").write_text("notes\n")
+    _git(clone, "add", "-A")
+    _git(clone, "commit", "-qm", "docs only")
+    prove = _load_prove()
+
+    result = prove.prove(clone, prove.DEFAULT_BASE, per_hunk=False)
+
+    assert result["reason"] == "the change adds or edits no test file", result

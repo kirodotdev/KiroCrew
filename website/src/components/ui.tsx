@@ -6,10 +6,53 @@ import { useLabelTip } from './InstantTip'
 import { i18nT } from '../i18n/t'
 import { haptic } from '../lib/haptic'
 import { autoSiteRef } from '../uiLocations/targetRegistry'
+import { forwardUiLocation } from '../uiLocations/uiLocation'
 
 /* ── Shared UI primitives ── */
 
+/**
+ * `grouped` draws a `Card` the way a Settings group reads: its `CardTitle`
+ * becomes the group heading ABOVE the box, and the rest sits in one plain
+ * rounded box (no glow, no shadow) at the Settings content width. Settings
+ * provides it around its pane, so a panel's cards line up with the grouped
+ * `SettingsCard` rows beside them. `grouped-wide` draws the same group with no
+ * width cap, for a Settings pane whose content is data tables that fill the pane
+ * (the Memory page), so its cards line up with its full-width tab bar.
+ */
+export const CardFrameContext = React.createContext<'framed' | 'grouped' | 'grouped-wide'>('framed')
+
 export function Card({ children, className = '', ...rest }: Omit<React.ComponentPropsWithoutRef<'div'>, 'dangerouslySetInnerHTML'>) {
+  const frame = React.useContext(CardFrameContext)
+  if (frame !== 'framed') {
+    const { style, ...restNoStyle } = rest
+    const items = React.Children.toArray(children)
+    const first = items[0]
+    // The heading leaves the box: a bare CardTitle, or a header row (title plus
+    // an action button) whose children hold one.
+    const isTitle = (el: React.ReactNode) => React.isValidElement(el) && el.type === CardTitle
+    // A header ROW only (a flex line of title and actions), never a wrapper
+    // that holds the whole card body.
+    const holdsTitle = (el: React.ReactNode) => isTitle(el) || (React.isValidElement<{ children?: React.ReactNode; className?: string }>(el)
+      && /\bflex\b/.test(el.props.className ?? '') && /\bitems-center\b/.test(el.props.className ?? '')
+      && React.Children.toArray(el.props.children).some(isTitle))
+    const title = holdsTitle(first) ? first : null
+    // A plain paragraph right under the heading is the group's description:
+    // it sits under the heading, outside the box, at the heading's indent.
+    const second = title ? items[1] : undefined
+    // Only when the box keeps rows of its own: a lone paragraph (an empty
+    // state) stays inside, or the box would draw empty.
+    const lede = React.isValidElement(second) && second.type === 'p' && items.length > 2 ? second : null
+    const body = items.slice((title ? 1 : 0) + (lede ? 1 : 0))
+    return (
+      <div className={twMerge(`mb-8 animate-rise ${frame === 'grouped' ? 'max-w-[720px]' : ''}`, className, 'border-0 bg-transparent shadow-none rounded-none p-0 md:px-0')} {...restNoStyle}>
+        {title}
+        {lede && <div className="-mt-1 mb-2 px-4 [&>p]:m-0">{lede}</div>}
+        {/* A caller's style (a hero background) paints the box, not the
+            transparent wrapper around the heading and the box. */}
+        <div data-settings-box="" className="rounded-xl overflow-hidden border border-border bg-card px-4 py-3" style={style}>{body}</div>
+      </div>
+    )
+  }
   // Written narrow-first, like the rest of the layout: the unprefixed inset is
   // the phone one (10px horizontal, 20px vertical) and `md:` widens it. Only the
   // HORIZONTAL value changes, because horizontal is the axis a phone cannot
@@ -41,6 +84,10 @@ export function Card({ children, className = '', ...rest }: Omit<React.Component
 }
 
 export function CardTitle({ children, className, ...rest }: Omit<React.ComponentPropsWithoutRef<'h3'>, 'dangerouslySetInnerHTML'>) {
+  const frame = React.useContext(CardFrameContext)
+  if (frame !== 'framed') {
+    return <h3 className={twMerge('text-base font-semibold text-text-strong mb-2 px-4 flex items-center gap-2 [&_svg.lucide-inline]:hidden', className)} {...rest}>{children}</h3>
+  }
   return <h3 className={twMerge("text-sm font-semibold tracking-tight text-text-strong mb-3.5 flex items-center gap-2", className)} {...rest}>{children}</h3>
 }
 
@@ -471,7 +518,7 @@ export function PageHeader({ title, subtitle, actions }: { title: React.ReactNod
   )
 }
 
-export function Toggle({ checked, onChange, disabled, busy, label, describedBy, id, tone = 'accent', 'data-ui-auto': uiAuto }: { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; /** Opt-in: the switch is writing its own change right now. It stays in the tab order (not `tabIndex={-1}`, which drops a keyboard user to the page) and ignores presses while the write runs, announced as `aria-disabled` + `aria-busy`. Default unset keeps today's behaviour. `busy` wins when both are set. */ busy?: boolean; label?: string; describedBy?: string; /** Lets a `<label htmlFor>` point at the switch, so a click on the label's text presses it. */ id?: string; tone?: 'accent' | 'muted'; /** The build's auto-tier marker (scripts/lib/ui-auto-stamp.mjs), put on the switch a guide points at. */ 'data-ui-auto'?: string }) {
+export const Toggle = React.forwardRef<HTMLButtonElement, { checked: boolean; onChange: (v: boolean) => void; disabled?: boolean; /** Opt-in: the switch is writing its own change right now. It stays in the tab order (not `tabIndex={-1}`, which drops a keyboard user to the page) and ignores presses while the write runs, announced as `aria-disabled` + `aria-busy`. Default unset keeps today's behaviour. `busy` wins when both are set. */ busy?: boolean; label?: string; describedBy?: string; /** Lets a `<label htmlFor>` point at the switch, so a click on the label's text presses it. */ id?: string; tone?: 'accent' | 'muted'; /** The build's auto-tier marker (scripts/lib/ui-auto-stamp.mjs), put on the switch a guide points at. */ 'data-ui-auto'?: string; /** A registered find_ui location (`{...uiLocation(id)}` spread on the switch), put on the switch with the spread's ref. */ 'data-ui-location'?: string }>(function Toggle({ checked, onChange, disabled, busy, label, describedBy, id, tone = 'accent', 'data-ui-auto': uiAuto, 'data-ui-location': uiLocationId }, forwardedRef) {
   // While busy the switch refuses presses but stays focusable, so it keeps a
   // tab stop; a non-busy `disabled` leaves the tab order as before.
   const inert = disabled || busy
@@ -484,7 +531,7 @@ export function Toggle({ checked, onChange, disabled, busy, label, describedBy, 
       role="switch"
       id={id}
       data-ui-auto={uiAuto}
-      ref={autoSiteRef<HTMLButtonElement>(uiAuto)}
+      {...forwardUiLocation<HTMLButtonElement>(uiLocationId, autoSiteRef<HTMLButtonElement>(uiAuto, forwardedRef))}
       aria-checked={checked}
       // Without this a screen reader announces a disabled switch as actionable:
       // the disabled state was carried only by `tabIndex={-1}` and an opacity
@@ -516,7 +563,7 @@ export function Toggle({ checked, onChange, disabled, busy, label, describedBy, 
       <span className={`absolute left-0 top-0.5 w-4 h-4 rounded-full bg-white shadow transition-transform ${checked ? 'translate-x-[18px]' : 'translate-x-0.5'}`} />
     </button>
   )
-}
+})
 
 /* ── Slider ── */
 

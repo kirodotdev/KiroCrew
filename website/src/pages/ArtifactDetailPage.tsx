@@ -3,11 +3,10 @@
  * `ArtifactPopoutFrame` renders). This file is the page's only import path:
  * it calls the owner hooks beside it in the page's hook order and renders the
  * two views. It keeps the comment counts and the side-panel state machine (the
- * owners and views read them, and two callbacks here set the panel), the revert
- * (its native confirm is allowlisted for this file), and the companion-chat
- * open path, its context entry and the upstream sync banner, which hold
- * agent-facing and provider strings that are not translated. New work goes to
- * the owner whose part it is:
+ * owners and views read them, and two callbacks here set the panel), the revert,
+ * and the companion-chat open path, its context entry and the upstream sync
+ * banner, which hold agent-facing and provider strings that are not translated.
+ * New work goes to the owner whose part it is:
  *   useArtifactDetailPageDocument.ts   page state, the artifact and its versions
  *   useArtifactDetailPageEditor.ts     header and editor writes, editor lifecycle
  *   useArtifactDetailPageComments.ts   comments, the anchored composer, threads
@@ -18,7 +17,7 @@
 import { useIsMobile } from '../hooks/useIsMobile'
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useQuery } from '@tanstack/react-query'
-import { ArrowUp, Camera, GitFork, Globe, RefreshCw } from 'lucide-react'
+import { ArrowUp, Camera, GitFork, Globe, RefreshCw, Upload } from 'lucide-react'
 import { fetchSlots } from '../store/dashboardSlice'
 import { safeHttpUrl } from '../lib/safeUrl'
 import { api } from '../api/client'
@@ -30,6 +29,7 @@ import { writePrefill } from '../utils/navIntent'
 import type { Artifact, ArtifactComment, CommentAnchor } from '../types'
 
 import { i18nT } from '../i18n/t'
+import { fmtDate, toDate } from '../i18n/format'
 import { errMessage } from '../utils/thunkError'
 import ErrorNotice from '../components/ErrorNotice'
 import { useArtifactDetailPageState, useArtifactDetailPageDocument } from './useArtifactDetailPageDocument'
@@ -41,14 +41,27 @@ import {
 import { pickBoundSlot, useArtifactDetailPageCompanion } from './useArtifactDetailPageCompanion'
 import { useArtifactDetailPageMenu, ArtifactDetailPageHeader } from './ArtifactDetailPageHeader'
 import { ArtifactDetailPageBody } from './ArtifactDetailPageBody'
+import { lazyRetry } from '../components/lazyRetry'
+import { artifactCompanionContextPrompt } from '../components/artifactCompanionContext.prompt'
 
 export { isEditableKind }
+
+// The canvas page loads only when a canvas opens: this facade sits in the app's first
+// load, and every other artifact kind renders without it.
+// No hand-off: the hand-off navigates away, and the page state around a failed
+// chunk can still hold an unsent comment draft.
+const ArtifactDetailPageCanvas = lazyRetry(() => import('./ArtifactDetailPageCanvas'), {
+  layout: 'block',
+  title: () => i18nT('components.canvas.load_failed'),
+  scope: 'canvas-page',
+  askAgent: false,
+})
 
 export default function ArtifactDetailPage({ popout = false }: { popout?: boolean } = {}) {
   const stateRead = useArtifactDetailPageState()
   const {
-    slug, navigate, confirmDialog, queryClient, dispatch, selectedVersion, setSelectedVersion, editing,
-    setSaving, setSaveError,
+    slug, navigate, confirm, confirmDialog, confirmOpen, queryClient, dispatch, selectedVersion, setSelectedVersion, editing,
+    setSaving, setSaveError, editGenerationRef,
   } = stateRead
   // ── Inline-comment state (durable via /api/artifacts/:slug/comments) ──
   const commentsQuery = useQuery<{ comments: ArtifactComment[]; remote_sync_error?: string | null }>({
@@ -130,14 +143,26 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
   const documentRead = useArtifactDetailPageDocument({ popout, stateRead })
   const { detailQuery, isCurrent, versionQuery, artifact, dirty } = documentRead
   const editorRead = useArtifactDetailPageEditor({ stateRead, documentRead })
+  const slugRef = useRef(slug)
+  useEffect(() => { slugRef.current = slug }, [slug])
   const handleRevert = useCallback(async () => {
-    if (!artifact || !selectedVersion || isCurrent) return
+    if (!artifact || !selectedVersion || isCurrent || confirmOpen) return
+    const targetSlug = artifact.slug
     const targetVersion = selectedVersion
     const newVersion = (detailQuery.data?.version ?? 1) + 1
-    const ok = window.confirm(
-      i18nT('pages.artifactDetailPage.revert_confirm', { version: targetVersion, newVersion }),
-    )
-    if (!ok) return
+    const ok = await confirm({
+      title: i18nT('pages.artifactDetailPage.revert'),
+      body: i18nT('pages.artifactDetailPage.revert_confirm', { version: targetVersion, newVersion }),
+      confirmLabel: i18nT('pages.artifactDetailPage.revert'),
+      danger: false,
+    })
+    // Backstop to the withdrawal on a route change: the question does not name its
+    // artifact, so an answer given after the route moved is not consent to revert it.
+    if (!ok || slugRef.current !== targetSlug) return
+    // Read after the answer: an edit ending during the question advances the
+    // generation, and a value read before it would leave Saving stuck. From here on,
+    // a later edit or route change stops this revert's state writes.
+    const editGeneration = editGenerationRef.current
     setSaving(true)
     setSaveError(null)
     try {
@@ -147,22 +172,24 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
       // 'reverted' event with the source version pinned so the activity
       // timeline can render it as a revert (not a generic edit) and skip
       // the broken 'from session dashboard:ui' link.
-      const versionData = await api.artifactVersion(artifact.slug, targetVersion)
-      await api.updateArtifact(artifact.slug, {
+      const versionData = await api.artifactVersion(targetSlug, targetVersion)
+      await api.updateArtifact(targetSlug, {
         content: versionData.content ?? '',
         event_type: 'reverted',
         from_version: targetVersion,
       })
-      await queryClient.invalidateQueries({ queryKey: ['artifact', slug] })
-      await queryClient.invalidateQueries({ queryKey: ['artifact-versions', slug] })
-      await queryClient.invalidateQueries({ queryKey: ['artifact-events', slug] })
-      setSelectedVersion(null)
+      await queryClient.invalidateQueries({ queryKey: ['artifact', targetSlug] })
+      await queryClient.invalidateQueries({ queryKey: ['artifact-versions', targetSlug] })
+      await queryClient.invalidateQueries({ queryKey: ['artifact-events', targetSlug] })
+      if (editGenerationRef.current === editGeneration) setSelectedVersion(null)
     } catch (err) {
-      setSaveError(err instanceof Error ? err.message : String(err))
+      if (editGenerationRef.current === editGeneration) {
+        setSaveError(err instanceof Error ? err.message : String(err))
+      }
     } finally {
-      setSaving(false)
+      if (editGenerationRef.current === editGeneration) setSaving(false)
     }
-  }, [artifact, selectedVersion, isCurrent, detailQuery.data?.version, queryClient, slug, setSaveError, setSaving, setSelectedVersion])
+  }, [artifact, selectedVersion, isCurrent, detailQuery.data?.version, confirm, confirmOpen, queryClient, editGenerationRef, setSaveError, setSaving, setSelectedVersion])
   const commentsRead = useArtifactDetailPageComments({ durableComments, stateRead, documentRead })
   const { postAnchoredMut } = commentsRead
   // Anchored add (from the selection toolbar's composer).
@@ -213,14 +240,7 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
    *  ("summarize this") with no slug boilerplate in the composer. */
   const buildCompanionContext = useCallback((): string => {
     if (!artifact) return ''
-    return (
-      `Companion chat for artifact \`${artifact.slug}\` ("${artifact.name}", kind=${artifact.kind}, ` +
-      `v${artifact.version}, source_path=${artifact.source_path || 'none'}, ` +
-      `${commentCount} open comment${commentCount === 1 ? '' : 's'}).\n` +
-      `Use artifact_get / artifact_update / artifact_get_comments with this slug. ` +
-      `Anchored comments carry the exact quoted span they refer to — treat each as ` +
-      `an instruction about that span, and triage every one you act on.`
-    )
+    return artifactCompanionContextPrompt(artifact, commentCount)
   }, [artifact, commentCount])
   const companionRead = useArtifactDetailPageCompanion({
     durableComments, panel, setPanel, sidebarUserToggledRef, buildCompanionContext, popout, stateRead, documentRead,
@@ -323,13 +343,14 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
   const threadsRead = useArtifactDetailPageThreads({ durableComments, stateRead, documentRead, composerRead })
   const menuRead = useArtifactDetailPageMenu({ stateRead, documentRead, composerRead, companionRead })
   if (detailQuery.isLoading || (!isCurrent && versionQuery.isLoading))
-    return <div className="p-6 text-muted">{i18nT('pages.artifactDetailPage.loading')}</div>
+    return <>{confirmDialog}<div className="p-6 text-muted">{i18nT('pages.artifactDetailPage.loading')}</div></>
   // A failed historical-snapshot fetch used to fall through to "Not found"
   // (artifact is undefined either way); surface it as the load failure it is.
   const loadError = detailQuery.error ?? (!isCurrent ? versionQuery.error : null)
   if (loadError) {
     return (
       <>
+        {confirmDialog}
         <div className="sticky top-0 z-10 bg-bg border-b border-border">
           <PageHeader title={i18nT('pages.artifactDetailPage.artifact')} subtitle={slug} />
         </div>
@@ -356,7 +377,22 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
       </>
     )
   }
-  if (!artifact) return <div className="p-6 text-muted">{i18nT('pages.artifactDetailPage.not_found')}</div>
+  if (!artifact) return <>{confirmDialog}<div className="p-6 text-muted">{i18nT('pages.artifactDetailPage.not_found')}</div></>
+
+  // A canvas gets the whole page: the board fills it and its controls float over it.
+  if (artifact.kind === 'canvas') {
+    return (
+      <>
+        <ArtifactDetailPageCanvas artifact={artifact} popout={popout} stateRead={stateRead} documentRead={documentRead}
+          editorRead={editorRead} composerRead={composerRead} menuRead={menuRead} companionRead={companionRead}
+          isMobile={isMobile} panel={panel} setPanel={setPanel} sidebarUserToggledRef={sidebarUserToggledRef}
+          openCompanionChat={openCompanionChat} handleRevert={handleRevert} commentsRead={commentsRead} threadsRead={threadsRead}
+          commentsQuery={commentsQuery} durableComments={durableComments} commentCount={commentCount}
+          remoteSyncError={remoteSyncError} UpstreamSyncBanner={UpstreamSyncBanner} />
+        {confirmDialog}
+      </>
+    )
+  }
 
   return (
     <>
@@ -383,6 +419,9 @@ export default function ArtifactDetailPage({ popout = false }: { popout?: boolea
 }
 
 
+// A dated publication warns in its last week (display only, the browser's clock).
+const EXPIRY_WARNING_MS = 7 * 24 * 60 * 60 * 1000
+
 // Static theme-token class sets (Tailwind JIT needs literal strings, not
 // interpolated tone names).
 const _SYNC_TONES: Record<string, { wrap: string; btn: string }> = {
@@ -392,8 +431,9 @@ const _SYNC_TONES: Record<string, { wrap: string; btn: string }> = {
 }
 
 // `busy` while the page's own save is on the wire: a flush started then would
-// re-send that save's base token and be refused as stale.
-function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate }: { artifact: Artifact; busy?: boolean; onPulled: () => void; onBeforeMutate?: () => Promise<void> }) {
+// re-send that save's base token and be refused as stale. `onPublish` opens the
+// page's Publish panel; without it an expired publication offers no button.
+function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate, onPublish }: { artifact: Artifact; busy?: boolean; onPulled: () => void; onBeforeMutate?: () => Promise<void>; onPublish?: () => void }) {
   const fm = artifact.fork_metadata
   const pub = artifact.publication
   const [pulling, setPulling] = useState(false)
@@ -404,6 +444,8 @@ function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate }
   // actually ahead) — rendered in a neutral tone, not danger-red, so a no-op
   // pull on an up-to-date fork doesn't look like a failure.
   const [notice, setNotice] = useState('')
+  // Read once per mount: the warning is a date, never a countdown.
+  const [now] = useState(() => Date.now())
   // The whole banner is gated on a registered publish provider: the public
   // edition ships an empty registry, so providers resolves to [] and this
   // component renders nothing (an artifact can only carry fork_metadata /
@@ -515,6 +557,50 @@ function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate }
   // No registered provider → no sync surface (public edition renders nothing).
   if (providers.length === 0) return null
 
+  // Provider label from the registry's self-described display_name — never a
+  // hardcoded vendor string.
+  const provLabel = providers.find((p) => p.name === pub?.provider)?.display_name
+    || pub?.provider || 'the remote'
+  // The publication's own link, scheme-checked before it becomes clickable so a
+  // provider cannot smuggle a javascript:/file: URL into it. Worded like the
+  // Publish panel's link to a public-web copy, since both open the published page.
+  const publishedUrl = safeHttpUrl(pub?.view_url || '')
+  const expiresAt = toDate(pub?.expires_at || null)
+  const expiresOn = expiresAt ? fmtDate(expiresAt) : ''
+  const expiringSoon = !!expiresAt && expiresAt.getTime() - now <= EXPIRY_WARNING_MS
+  const expiryLine = expiresOn && i18nT(expiringSoon
+    ? 'pages.artifactDetailPage.publication_expires_soon_on'
+    : 'pages.artifactDetailPage.publication_expires_on', { date: expiresOn })
+  const publishedLink = publishedUrl && (
+    <a href={publishedUrl} target="_blank" rel="noopener noreferrer" className="underline hover:no-underline">
+      {i18nT('pages.artifactDetailPage.open_published_page')}
+    </a>
+  )
+
+  // The gateway decides `expired`. The copy is gone, so this line stands in for
+  // every banner below, a fork's included: none of them may link to it, publish
+  // edits to it, or pull from or overwrite it.
+  if (pub?.expired) {
+    return (
+      <div data-testid="publication-banner" className={`mb-3 flex items-center gap-2 px-3 py-2 rounded-md border text-[13px] ${_SYNC_TONES.warn.wrap}`}>
+        <Globe size={14} className="lucide-inline shrink-0" />
+        <span className="flex-1">
+          {i18nT('pages.artifactDetailPage.published_to_provider_expired', { provider: provLabel, date: expiresOn })}
+        </span>
+        {onPublish && (
+          <Btn
+            type="button"
+            onClick={onPublish}
+            className="gap-1 px-2 py-0.5 text-[12px] font-medium border-warn/50 hover:bg-warn/10"
+          >
+            <Upload size={12} />
+            {i18nT('pages.artifactDetailPage.publish')}
+          </Btn>
+        )}
+      </div>
+    )
+  }
+
   // The provider could not read the remote copy and said why
   // (PublishProvider.source_problem). The local copy stays open; drift is
   // unknown, so this replaces the pull / publish prompts.
@@ -528,20 +614,6 @@ function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate }
     )
   }
 
-  // Provider label from the registry's self-described display_name — never a
-  // hardcoded vendor string.
-  const provLabel = providers.find((p) => p.name === pub?.provider)?.display_name
-    || pub?.provider || 'the remote'
-  // The publication's own link, scheme-checked before it becomes clickable so a
-  // provider cannot smuggle a javascript:/file: URL into it. Worded like the
-  // Publish panel's link to a public-web copy, since both open the published page.
-  const publishedUrl = safeHttpUrl(pub?.view_url || '')
-  const publishedLink = publishedUrl && (
-    <a href={publishedUrl} target="_blank" rel="noopener noreferrer" className="underline hover:no-underline">
-      {i18nT('pages.artifactDetailPage.open_published_page')}
-    </a>
-  )
-
   // Local edits not yet published, with no remote drift: a visible prompt to
   // publish them. (When the remote is ALSO ahead, the pull/overwrite banner
   // below handles it and already reassures that local edits are checkpointed.)
@@ -552,6 +624,7 @@ function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate }
         <span className="flex-1">
           {i18nT('pages.artifactDetailPage.local_changes_not_yet_published_to')} {provLabel}.
           {publishedLink && <>{' · '}{publishedLink}</>}
+          {expiryLine && <>{' · '}{expiryLine}</>}
         </span>
         {/* No hand-off: editor buffer editedContent may be dirty */}
         <ErrorNotice variant="inline" message={error} />
@@ -576,19 +649,20 @@ function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate }
   // Not a fork and the remote copy isn't ahead: nothing to sync, so a published
   // artifact shows only where its published copy lives.
   if (!fm && !upstreamAhead) {
-    if (!pub || !publishedLink) return null
-    const info = _SYNC_TONES.info
+    if (!pub || !publishedUrl) return null
+    const tone = _SYNC_TONES[expiringSoon ? 'warn' : 'info']
     return (
-      <div className={`mb-3 flex items-center gap-2 px-3 py-2 rounded-md border text-[13px] ${info.wrap}`}>
+      <div data-testid="publication-banner" className={`mb-3 flex items-center gap-2 px-3 py-2 rounded-md border text-[13px] ${tone.wrap}`}>
         <Globe size={14} className="lucide-inline shrink-0" />
         <span className="flex-1">
           {i18nT('pages.artifactDetailPage.published_to_provider', { provider: provLabel })}{' · '}{publishedLink}
+          {expiryLine && <>{' · '}{expiryLine}</>}
         </span>
       </div>
     )
   }
 
-  const tone = _SYNC_TONES[upstreamAhead ? 'warn' : 'info']
+  const tone = _SYNC_TONES[upstreamAhead || expiringSoon ? 'warn' : 'info']
   // Provider-supplied (fork/publication metadata) — validate the scheme before
   // rendering a clickable link so a malicious provider can't smuggle a
   // javascript:/file: URL into "View remote".
@@ -615,6 +689,14 @@ function UpstreamSyncBanner({ artifact, busy = false, onPulled, onBeforeMutate }
             <a href={upstreamUrl} target="_blank" rel="noopener noreferrer" className="underline hover:no-underline">
               {i18nT('pages.artifactDetailPage.view_remote')}
             </a>
+          </>
+        )}
+        {/* A fork's "View remote" is its origin, so it names where its publication lives. */}
+        {expiryLine && (
+          <>
+            {' · '}
+            {fm && <>{i18nT('pages.artifactDetailPage.published_to_provider', { provider: provLabel })}{' · '}</>}
+            {expiryLine}
           </>
         )}
         {upstreamAhead && (

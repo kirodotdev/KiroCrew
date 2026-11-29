@@ -314,12 +314,13 @@ const statusHeldOrphanTest = (state: DashboardState): ((key: string) => boolean)
 
 /** The keys among *slots* that the person's lists leave out (`crewModeView`):
  *  Crew Mode crew members whose root is a row too, since that root's Crew panel
- *  lists them, and sessions whose mate thread is live (`mode` `member`) and does
- *  not show them in the person's list, since its Sessions tab lists them. Counts shown to
+ *  lists them, and sessions whose mate thread is live (`mode` `member`), since its
+ *  Sessions tab lists them, unless Show Bot sessions in Sessions is on
+ *  (`mateThreadsHidingSessions`). Counts shown to
  *  the person skip them; their unread entries stay for those views. One whose
  *  root is closed is a row again, so it counts. A conversation the Slack list
  *  setting leaves out (`slackRowHidden`) is skipped too. */
-export const crewMemberKeys = (slots: readonly { key: string; mode?: string; crew_root?: string; mate_root?: string; show_sessions_in_list?: boolean; slack_list_hidden?: boolean; pending_approval?: boolean; needs_input?: boolean }[]): ReadonlySet<string> => {
+export const crewMemberKeys = (slots: readonly { key: string; mode?: string; crew_root?: string; mate_root?: string; bot_sessions_listed?: boolean; slack_list_hidden?: boolean; pending_approval?: boolean; needs_input?: boolean }[]): ReadonlySet<string> => {
   const keys = new Set(slots.map(s => s.key))
   const mates = mateThreadsHidingSessions(slots)
   return new Set(slots.filter(s => {

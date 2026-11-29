@@ -6,11 +6,14 @@ receipt and the reply at the end. :class:`ChannelLiveSink` puts the rest of a
 dashboard turn on the tab while it runs, in the dashboard's own shapes:
 
 * **Tool steps** become the same transcript row a dashboard turn appends
-  (``🔧 <title>``, ``msg msg-tool``, the same row meta) and the same ``tool_call``
+  (``Tool: <title>``, ``msg msg-tool``, the same row meta) and the same ``tool_call``
   frame, both built by the dashboard runner's own helpers
   (``tool_rows._tool_call_ws_payload`` / ``_tool_meta``) so the labels cannot
   drift. The frame is what draws the tool pill and the sidebar's current-step
-  line; a result arrives as the same ``tool_result`` frame.
+  line; a refined title (the driver's ``TOOL_TITLE``, on a backend that sends a
+  call's real title in a later ``tool_call_update``) arrives in the same shape
+  as a dashboard turn's ``is_update`` frame, and a result as the same
+  ``tool_result`` frame.
 * **Streamed text** goes out as ``chat_chunk`` frames on the slot's own chunk
   counter, so the tab streams the answer instead of "Thinking...".
 
@@ -48,6 +51,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import TERMINAL_TOOL_STATUSES
 from kiro_crew.dashboard import channel_slots
 from kiro_crew.history import mint_row_mid
 from kiro_crew.messaging.renderer import OutputEvent
+from kiro_crew.tool_row_prefix import tool_row
 
 logger = logging.getLogger(__name__)
 
@@ -129,9 +133,29 @@ class ChannelLiveSink:
         self._state.broadcast_ws("tool_call", payload)
         if self._log is None or self._abandoned:
             return
-        self._writes.append((f"🔧 {payload['tool']}", _tool_meta(source) or {}))
+        self._writes.append((tool_row("call", str(payload["tool"])), _tool_meta(source) or {}))
         if self._writer is None or self._writer.done():
             self._writer = asyncio.ensure_future(self._write_steps())
+
+    def on_tool_title(self, raw: Any) -> None:
+        # The dashboard runner's refinement frame for the call, built by the same
+        # helper as the step's own frame: the tab merges it by tool_call_id, so
+        # the pill and the current-step line take the refined title and input in
+        # place. The transcript row keeps the title it was written with.
+        from kiro_crew.dashboard.chat_runner import _tool_call_ws_payload
+
+        slot = self._slot()
+        if slot is None:
+            return
+        payload = _tool_call_ws_payload(raw)
+        payload["slot"] = slot.key
+        payload["is_update"] = True
+        if not payload["purpose"]:
+            # Omitted rather than empty, as the runner's: the tab merges a
+            # refinement field by field, and an empty purpose would blank the
+            # one the call opened with.
+            del payload["purpose"]
+        self._state.broadcast_ws("tool_call", payload)
 
     def on_tool_result(self, raw: Any) -> None:
         slot = self._slot()

@@ -240,8 +240,6 @@ def test_the_owner_still_passes_and_other_sessions_still_do_not() -> None:
         ("POST", "/api/relay-viewer/token"),
         ("PUT", "/api/slack/config"),
         ("POST", "/api/telegram/config"),
-        ("POST", "/api/channels"),
-        ("DELETE", "/api/channels/c1"),
         ("POST", "/api/channels/whatsapp/qr/start"),
         ("POST", "/api/instances/i1/connect"),
         ("POST", "/api/instances/i1/refresh-token"),
@@ -269,13 +267,42 @@ def test_a_teammate_reads_and_uses_a_channel(method: str, path: str) -> None:
 
 
 @pytest.mark.parametrize(
+    ("method", "path"), [("POST", "/api/channels"), ("DELETE", "/api/channels/c1")]
+)
+@pytest.mark.parametrize("who", TEAMMATES)
+def test_a_teammate_creates_and_closes_a_multi_agent_channel(
+    who: str, method: str, path: str
+) -> None:
+    """A multi-agent channel holds no token, so it is not a channel connection's write."""
+    assert is_owner_dashboard_request(_request(who, path, method))
+    assert not is_owner_dashboard_request(_request("other", path, method))
+
+
+@pytest.mark.parametrize("method", ["PUT", "POST", "DELETE"])
+@pytest.mark.parametrize("who", TEAMMATES)
+def test_turning_remote_access_off_stays_the_owners(who: str, method: str) -> None:
+    """Turning it back on takes the host machine, so a teammate could shut every
+    person out of the Crew and not undo it."""
+    assert not is_owner_dashboard_request(_request(who, "/api/remote-control", method))
+    assert is_owner_dashboard_request(_request("owner", "/api/remote-control", method))
+
+
+@pytest.mark.parametrize("who", TEAMMATES)
+def test_a_teammate_reads_the_remote_access_state(who: str) -> None:
+    assert is_owner_dashboard_request(_request(who, "/api/remote-control", "GET"))
+
+
+@pytest.mark.parametrize(
     "key",
     [
         "dashboard.shared_crew.ssm",
+        "dashboard.shared_crew.ssm_port",
+        "dashboard.entry_port",
         "dashboard.shared_crew.tailnet_direct",
         "dashboard.tailscale.trust_identity",
         "dashboard.tailscale.allowed_logins",
         "tunnel.relay_enabled",
+        "instances.enabled",
         "slack.allowed_users",
         "telegram.accounts.main.allowed_user_ids",
         "webex.allow_group_rooms",
@@ -311,8 +338,27 @@ def test_every_allow_list_in_the_config_schema_is_an_admission_key() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "value", "message"),
+    [
+        (
+            "dashboard.shared_crew.ssm",
+            True,
+            "only the Crew owner can change who may reach this Crew",
+        ),
+        (
+            "dashboard.shared_crew.ssm_port",
+            5476,
+            "only the Crew owner can change who may reach this Crew",
+        ),
+        ("dashboard.entry_port", 5476, "only the Crew owner can change who may reach this Crew"),
+        ("instances.enabled", True, "only the Crew owner can manage remote crews"),
+    ],
+)
 @pytest.mark.parametrize("who", TEAMMATES)
-async def test_a_teammate_cannot_patch_an_admission_key(state, who: str) -> None:
+async def test_a_teammate_cannot_patch_an_admission_key(
+    state, who: str, key: str, value, message: str
+) -> None:
     from kiro_crew.dashboard.handlers import core
 
     @web.middleware
@@ -324,12 +370,41 @@ async def test_a_teammate_cannot_patch_an_admission_key(state, who: str) -> None
     app["state"] = state
     app.router.add_patch("/api/config/kirocrew", core.api_kirocrew_config_patch)
     async with TestClient(TestServer(app)) as client:
-        resp = await client.patch(
-            "/api/config/kirocrew", json={"path": "dashboard.shared_crew.ssm", "value": True}
-        )
+        resp = await client.patch("/api/config/kirocrew", json={"path": key, "value": value})
         body = await resp.json()
     assert resp.status == 403, body
     assert body["code"] == "owner_only"
+    assert body["error"] == message
+
+
+@pytest.mark.asyncio
+async def test_the_machine_owner_cannot_patch_the_entry_listener(
+    state, monkeypatch, tmp_path
+) -> None:
+    """The config route has no rule for it: the config file or `kirocrew config set` sets it."""
+    from kiro_crew.dashboard.handlers import core
+
+    saved = tmp_path / "config.json"
+    monkeypatch.setattr("kiro_crew.config.loader.config_path", lambda: saved)
+
+    @web.middleware
+    async def as_owner(request, handler):
+        _publish(request, "owner")
+        return await handler(request)
+
+    app = web.Application(middlewares=[as_owner])
+    app["state"] = state
+    app.router.add_patch("/api/config/kirocrew", core.api_kirocrew_config_patch)
+    async with TestClient(TestServer(app)) as client:
+        resp = await client.patch(
+            "/api/config/kirocrew", json={"path": "dashboard.entry_port", "value": 8443}
+        )
+        body = await resp.json()
+    assert resp.status == 400, body
+    assert body == {"error": "field not editable: dashboard.entry_port"}
+    assert not saved.exists() or "entry_port" not in json.loads(saved.read_text()).get(
+        "dashboard", {}
+    )
 
 
 @pytest.mark.parametrize("who", ["tailscale", "tailscale_serve"])

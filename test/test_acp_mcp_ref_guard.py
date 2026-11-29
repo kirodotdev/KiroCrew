@@ -1085,7 +1085,7 @@ class TestTheRuntimeCallSitesAreWired:
             return ["s"]
 
         monkeypatch.setattr(runtime_mod, "pooled_session_servers", _pooled)
-        servers, spec, mcp_json = _pooled_session_servers_and_ref_spec(
+        servers, spec, mcp_json, _dropped = _pooled_session_servers_and_ref_spec(
             None, "kirocrew-worker", "kiro", "/tmp"
         )
         assert servers == ["s"]
@@ -1266,8 +1266,30 @@ class TestGateWithheldServers:
         from kiro_crew.agent_sdk.drivers import acp as acp_driver
 
         src = inspect.getsource(acp_driver.agent_spec_mcp_refs)
-        assert "drop_gate_withheld(" in src
+        assert "drop_gate_withheld(" in src and "drop_opted_out(" in src
         assert src.index("drop_gate_withheld(") < src.index("unresolved_server_refs(")
+
+
+class TestServersTheSpecExcludesWhole:
+    """A ref to a server the spec itself withholds whole names what it asked for."""
+
+    _SPEC = {"tools": ["@kirocrew-core", "@glean"], "excludedTools": ["@kirocrew-core"]}
+
+    @pytest.mark.parametrize(
+        "backend", [ACP_BACKEND_CLAUDE, ACP_BACKEND_CODEX, ACP_BACKEND_KIRO, ACP_BACKEND_KAS]
+    )
+    def test_it_is_not_reported_on_any_backend(self, backend):
+        found = warn_unresolved_server_refs(
+            self._SPEC, [], backend=backend, agent="a", gateway_enabled=False
+        )
+        assert found == ["@glean"]
+
+    def test_a_per_tool_exclusion_keeps_its_ref_reported(self):
+        spec = {"tools": ["@kirocrew-core"], "excludedTools": ["@kirocrew-core/spawn_run"]}
+        found = warn_unresolved_server_refs(
+            spec, [], backend=ACP_BACKEND_CODEX, agent="a", gateway_enabled=False
+        )
+        assert found == ["@kirocrew-core"]
 
 
 class TestServersTheSpecMountsFromMcpJson:
@@ -1342,7 +1364,7 @@ class TestServersTheSpecMountsFromMcpJson:
         self._global(tmp_path, monkeypatch)
         monkeypatch.setattr(runtime_mod, "agent_spec_snapshot", lambda _a, **_k: dict(self._SPEC))
         monkeypatch.setattr(runtime_mod, "pooled_session_servers", lambda *_a, **_k: [])
-        servers, spec, mcp_json = runtime_mod._pooled_session_servers_and_ref_spec(
+        servers, spec, mcp_json, _dropped = runtime_mod._pooled_session_servers_and_ref_spec(
             None, "kirocrew", ACP_BACKEND_KIRO, tmp_path / "w"
         )
         rt = AcpRuntime(work_dir="/tmp", acp_backend=ACP_BACKEND_KIRO, expect_mcp_reports=False)

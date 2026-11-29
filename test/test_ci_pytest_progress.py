@@ -234,7 +234,10 @@ class TestCIProgress(unittest.TestCase):
         # test_close runs test_held[1] is in, or about to enter, its queue.
         # Swapping in a queue that starts with the shutdown mark right after the
         # close leaves test_held[1] assigned but never run, whatever the
-        # controller sends later. Without it, a
+        # controller sends later. The worker's own "shutdown" command handler
+        # puts that mark, so the test names no xdist-private marker object; the
+        # worker module runs as execnet's __channelexec__, so its marker cannot
+        # be imported from xdist.remote either. Without the swap, a
         # controller that sent nothing after the close finds no assigned work
         # and raises "no active workers" instead.
         (self.root / "test_cut.py").write_text(
@@ -245,9 +248,8 @@ class TestCIProgress(unittest.TestCase):
             "                  if type(p).__name__ == 'WorkerInteractor')\n"
             "    worker.channel.gateway._channelfactory._local_close(\n"
             "        worker.channel.id, sendonly=True)\n"
-            "    held = worker._make_queue()\n"
-            "    held.put(worker.SHUTDOWN_MARK)\n"
-            "    worker.torun = held\n"
+            "    worker.torun = worker._make_queue()\n"
+            "    worker.handle_command(('shutdown', {}))\n"
             "@pytest.mark.xdist_group('cut')\n"
             "@pytest.mark.parametrize('n', range(2))\n"
             "def test_held(n): pass\n"
@@ -345,7 +347,7 @@ class TestCIProgress(unittest.TestCase):
         self.assertEqual(job["strategy"]["matrix"]["group"], list(range(1, count + 1)))
         command = next(s["run"] for s in job["steps"] if s.get("name", "").startswith("Run tests"))
         for flag in [
-            "-n auto",
+            '-n "$WORKERS"',
             "--timeout=180",
             "--no-cov",
             "--max-worker-restart=0",
@@ -353,6 +355,19 @@ class TestCIProgress(unittest.TestCase):
             "-p scripts.ci_file_shards",
         ]:
             self.assertIn(flag, command)
+        # The shard sizes its own workers rather than taking the xdist budget,
+        # and logs both the count and the host's peak memory.
+        self.assertNotIn("-n auto", command)
+        self.assertIn('echo "pytest workers: $WORKERS"', command)
+        # One worker per 1.5 GiB after 2 GiB for the host: 8 on the 16,111 MiB
+        # fleet runner. Still capped by the core count and never below 1.
+        self.assertIn("by_mem=$(( (mem_mib - 2048) / 1536 ))", command)
+        self.assertIn("WORKERS=$(( $(nproc) < by_mem ? $(nproc) : by_mem ))", command)
+        self.assertIn('[ "$WORKERS" -ge 1 ] || WORKERS=1', command)
+        peak = next(s for s in job["steps"] if s.get("name") == "Report peak memory")
+        self.assertEqual(peak["if"], "${{ always() }}")
+        self.assertIn('"$RUNNER_TEMP/mem-peak-mib"', command)
+        self.assertIn('"$RUNNER_TEMP/mem-peak-mib"', peak["run"])
         self.assertIn("-p scripts.ci_pytest_progress", command)
         self.assertTrue(
             all(
@@ -367,12 +382,12 @@ class TestCIProgress(unittest.TestCase):
 
         workflow = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))
         job = workflow["jobs"]["backend-test"]
-        # 60 on CodeBuild, 70 on a non-fleet runner that shards four-wide and
-        # needs the longer per-shard budget.
+        # 65 on CodeBuild (5 of them for shard 1's measure step), 70 on a
+        # non-fleet runner that shards four-wide and needs the longer per-shard budget.
         self.assertEqual(
             job["timeout-minutes"],
             "${{ startsWith(needs.changes.outputs.linux_runner_large, "
-            "'codebuild-') && 60 || 70 }}",
+            "'codebuild-') && 65 || 70 }}",
         )
         self.assertEqual(job["env"]["SHARD_COUNT"], 8)
         step = next(s for s in job["steps"] if s.get("name", "").startswith("Run tests"))
@@ -399,6 +414,11 @@ class TestCIProgress(unittest.TestCase):
         self.assertIn("--cov=kiro_crew --cov=sage_lib", command)
         self.assertIn("--cov=src/kiro_crew/apps/builtins/aws_control/crew/packaging", command)
         self.assertIn("--cov=src/kiro_crew/apps/builtins/code_review_sage/tests", command)
+        # The full-suite run writes its data file and prints no terminal table;
+        # the reduced and leaf runs carry --no-cov, so the flag appears once.
+        full = command.rsplit("exit 0", 1)[1]
+        self.assertIn("--cov-report=", full.split())
+        self.assertEqual(command.count("--cov-report"), 1)
         upload = next(s for s in job["steps"] if s.get("name") == "Upload Linux pytest progress")
         self.assertEqual(upload["if"], "${{ always() }}")
         self.assertEqual(upload["with"]["name"], "linux-pytest-progress-${{ matrix.group }}")

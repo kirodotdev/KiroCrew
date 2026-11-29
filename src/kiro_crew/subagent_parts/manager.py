@@ -38,6 +38,7 @@ from kiro_crew.subagent_parts.run_limits import (
 
 if TYPE_CHECKING:
     from kiro_crew.subagent import (
+        _MEMORY_PRICE_HOLDERS,
         _STARTUP_COLLECT_GRACE_SECS,
         _STARTUP_HANDSHAKES,
         _STARTUP_LAUNCH_MARGIN_SECS,
@@ -241,6 +242,12 @@ class SubagentManager:
         # keyed by run id. Set with the ClaimPoint reservation, popped by the
         # re-entry that registers it or ``release_reservation``.
         self._claim_prices: dict[str, tuple[float, bool]] = {}
+        # Claims admitted as shared starts but not registered yet: run id -> parent
+        # session key. Counted toward the parent's shared places
+        # (``_kas_shared_places_left``) and read back by the re-entry, so pending
+        # claims cannot all take the same last place; set and popped with
+        # ``_claim_prices``.
+        self._shared_claims: dict[str, str] = {}
         # One start admitted at the shared price re-checks the floor at a time,
         # so waiters do not each count the others' raised prices and all hold.
         self._dedicated_topup_lock = asyncio.Lock()
@@ -281,6 +288,14 @@ class SubagentManager:
         self._last_spawn_ts: float = 0.0  # monotonic time of the last actual start (stagger gate)
         self.hook_store: Any = None  # Optional ScriptHookStore, set by server.py
         self._agents: dict[str, SubagentInfo] = {}
+        # Shared sessions bound to another session's runtime: ACP session id ->
+        # (runtime, session key). Kept apart from the run records, which a run
+        # leaves while its session may still be resident on the process;
+        # ``shared_session_keys_on_pid`` drops an entry once it is not.
+        self._shared_tenants: dict[str, tuple[Any, str]] = {}
+        # Host memory sizing reads what our settled runtimes hold (macOS) from
+        # every live manager (``_host_mem_term``).
+        _MEMORY_PRICE_HOLDERS.add(self)
         # Continuable conversations: session_key ("subagent:<conv-id>") -> last-used
         # ``time.monotonic()`` reading, for the reaper's idle-TTL sweep. The reaper's
         # first pass rebuilds it from state.json (keep=True runs) after a restart; a
@@ -307,6 +322,10 @@ class SubagentManager:
         except AttributeError:
             pass  # test doubles without the setter
         self._tasks: dict[str, asyncio.Task] = {}  # type: ignore[type-arg]
+        # Actual outer task -> (run id, parent), retained until task completion.
+        # Independent of completed-record eviction and the pre-cleanup _tasks pop;
+        # task keys also keep overlapping recovery attempts of one id distinct.
+        self._run_task_owners: dict[asyncio.Task[None], tuple[str, str]] = {}
         # Teardown gates for runs whose terminal report has started, keyed by id and
         # OUTLIVING both dicts above. A "delivered" tombstone excludes a folder from
         # restart orphan reconciliation, so it must not be written while the child is
@@ -677,8 +696,10 @@ class SubagentManager:
         without this every manager leaks the connection's descriptors and its
         writer executor for the life of the process. Idempotent and safe to call
         from a synchronous teardown: it cancels a still-pending async open, then
-        closes the store if one was attached.
+        closes the store if one was attached. A closed manager also leaves the
+        set host memory sizing reads our settled runtimes from.
         """
+        _MEMORY_PRICE_HOLDERS.discard(self)
         taskq_open_task = self._taskq_init_task
         if taskq_open_task is not None and not taskq_open_task.done():
             taskq_open_task.cancel()
@@ -839,6 +860,7 @@ class SubagentManager:
     _leave_startup = _admission_surface._leave_startup
     running_agents_for = _admission_surface.running_agents_for
     task_memory_rows = _admission_surface.task_memory_rows
+    settled_runtime_hold_gb = _admission_surface.settled_runtime_hold_gb
     spawn = _admission_surface.spawn
     _spawn_after_memory_read = _admission_surface._spawn_after_memory_read
     prepare_spawn = _admission_surface.prepare_spawn
@@ -964,6 +986,7 @@ class SubagentManager:
 
     # subagent_parts/run_surface.py
     has_live_shared_session = _run_surface.has_live_shared_session
+    shared_session_keys_on_pid = _run_surface.shared_session_keys_on_pid
     get = _run_surface.get
     is_queued = _run_surface.is_queued
     _teardown_run_session = _run_surface._teardown_run_session
@@ -976,6 +999,7 @@ class SubagentManager:
     queued_count_for_async = _run_surface.queued_count_for_async
     published_queued_depths = _run_surface.published_queued_depths
     published_queued_labels = _run_surface.published_queued_labels
+    has_current_execution_for = _run_surface.has_current_execution_for
     has_in_memory_pending_work_for = _run_surface.has_in_memory_pending_work_for
     has_unfinished_report_for = _run_surface.has_unfinished_report_for
     queued_count_or_none_async = _run_surface.queued_count_or_none_async
@@ -985,6 +1009,7 @@ class SubagentManager:
     _write_state_off_loop = _run_surface._write_state_off_loop
     _write_finished_result_off_loop = _run_surface._write_finished_result_off_loop
     _start_result_file = _run_surface._start_result_file
+    _append_result_chunk = _run_surface._append_result_chunk
     _drain_state_writer = _run_surface._drain_state_writer
     _hold_for_detached_writer = _run_surface._hold_for_detached_writer
     _cap_unclaimed_result = _run_surface._cap_unclaimed_result

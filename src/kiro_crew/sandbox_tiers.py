@@ -21,7 +21,7 @@ import kiro_crew as _kiro_crew_pkg
 from kiro_crew import sandbox_plan
 from kiro_crew.apps import agent_readonly_dirs, credential_masks
 from kiro_crew.atomic_write import refuse_linked_parent
-from kiro_crew.config.paths import config_dir, kiro_agents_dir
+from kiro_crew.config.paths import config_dir, kiro_agents_dir, mate_agents_dir
 from kiro_crew.platform import current_context
 from kiro_crew.sandbox_leaves import (
     _CREW_HIDDEN_DIRS,
@@ -58,6 +58,21 @@ def _resolved_kiro_agents_targets() -> list[str]:
     """
     try:
         return [os.path.normpath(str(kiro_agents_dir()))]
+    except Exception:
+        return []
+
+
+def _resolved_mate_ledger_targets() -> list[str]:
+    """The RESOLVED Bot-move ledger (``mates/migrated.json``), sealed read-only as a file.
+
+    It holds a moved Bot's held limits, which the gateway's approval gates read, so a
+    sandboxed process that rewrites it stops those calls asking a person. Only the
+    unsandboxed gateway writes it. Resolved per spawn, as spelled and as its resolved
+    path when that differs (Seatbelt matches the resolved one). Never raises.
+    """
+    try:
+        ledger = os.path.normpath(str(mate_agents_dir().parent / "migrated.json"))
+        return list(dict.fromkeys((ledger, os.path.realpath(ledger))))
     except Exception:
         return []
 
@@ -259,6 +274,94 @@ def app_backend_visible_targets(app_name: str, mode: str = "standard") -> tuple[
         if not carveout_shadowed_by_foreign_mask(target, mode=mode)
         and not carveout_chain_has_planted_link(target)
     )
+
+
+def app_backend_secret_mask_targets() -> tuple[str, ...]:
+    """Absolute paths of the gateway's internal-API secret files, for an app backend.
+
+    ``.local_secret`` and every ``run/gateway-<port>.secret`` and
+    ``run/gateway-<port>-<addr>.secret`` hold the same value, which is the only
+    credential of the gateway's internal routes. An app backend is third-party code and
+    reads none of them: no spawned backend calls the gateway with it (the Sage app's
+    routes, the one app that does, run inside the gateway). ``apps/backend.py`` passes
+    these paths as ``extra_hidden_dirs``, so the plan masks the files and leaves
+    ``run`` itself readable. Both data-home spellings and a relocated data home are
+    covered; files that exist at spawn time are listed.
+
+    A backend started at gateway boot is spawned BEFORE the gateway writes this
+    generation's files, so the files of the gateway's own listener (named by
+    ``KIROCREW_BOUND_PORT``) and ``.local_secret`` are created empty in the live data
+    home first, on POSIX, and listed like the rest. The gateway writes each one in
+    place, so the backend keeps seeing the empty stand-in after the write.
+
+    shortcut: a file under a data-home spelling other than the live one, or for a
+    listener this gateway does not name, is masked only if it exists at spawn;
+    upgrade by masking ``run`` once the launcher lives outside it.
+    """
+
+    def bound_gateway_secret_paths(run_dir: str) -> tuple[str, ...]:
+        """This gateway's own listener files by name; ``KIROCREW_BOUND_PORT`` names the port.
+
+        The listener files carry the bound address in their name, which the environment
+        keeps only in part, so the four loopback and wildcard spellings and
+        ``KIROCREW_BOUND_HOST`` are all named.
+        """
+        try:
+            port = int(os.environ.get("KIROCREW_BOUND_PORT", "").strip())
+        except ValueError:
+            return ()
+        if not 1 <= port <= 65535:
+            return ()
+        from kiro_crew.instances import run_marker
+
+        bound = os.environ.get("KIROCREW_BOUND_HOST", "").strip()
+        hosts = dict.fromkeys(("127.0.0.1", "::1", "0.0.0.0", "::", bound))
+        names = [run_marker.secret_file_name(port)]
+        names.extend(run_marker.listener_secret_file_name(port, h) for h in hosts if h)
+        return tuple(os.path.join(run_dir, n) for n in names)
+
+    def precreate_empty(path: str) -> None:
+        """Create *path* empty and owner-only if absent; never follow a link."""
+        try:
+            os.close(os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600))
+        except FileExistsError:
+            pass
+        except OSError:
+            logger.warning("could not precreate %s for the secret mask", os.path.basename(path))
+
+    home = str(Path.home())
+    roots = [os.path.join(home, prefix) for prefix in _CREW_HOME_PREFIXES]
+    live_root = ""
+    try:
+        live_root = os.path.normpath(str(config_dir()))
+        roots.append(live_root)
+    except Exception:  # pragma: no cover - defensive; a spawn must not fail on this
+        logger.debug("could not resolve the crew data home for secret masking", exc_info=True)
+    bound_names: tuple[str, ...] = ()
+    if live_root and os.name == "posix":
+        run_dir = os.path.join(live_root, "run")
+        bound_names = bound_gateway_secret_paths(run_dir)
+        if bound_names:
+            try:
+                os.makedirs(run_dir, mode=0o700, exist_ok=True)
+            except OSError:
+                logger.warning("could not create the run directory for the secret mask")
+            else:
+                for path in (os.path.join(live_root, ".local_secret"), *bound_names):
+                    precreate_empty(path)
+    targets: list[str] = []
+    for root in dict.fromkeys(os.path.normpath(r) for r in roots):
+        targets.append(os.path.join(root, ".local_secret"))
+        try:
+            names = os.listdir(os.path.join(root, "run"))
+        except OSError:
+            continue
+        targets.extend(
+            os.path.join(root, "run", n)
+            for n in sorted(names)
+            if n.startswith("gateway-") and n.endswith(".secret")
+        )
+    return tuple(dict.fromkeys(t for t in targets if os.path.lexists(t)))
 
 
 def app_declared_mask_targets(
@@ -1147,6 +1250,12 @@ _CC_FILES: list[str] = [
 # Scrubbed in ALL modes (standard + strict) — credential_process reads
 # from ~/.aws/config, not env vars, so scrubbing is always safe.
 #
+# The AWS key set goes as a whole: the key id, the secret key, the session token
+# and the older security-token alias. A child left with the id alone fails every
+# ``aws`` call with "Partial credentials found in env", which also breaks the
+# file routes that would have worked. ``AWS_PROFILE``, ``AWS_CONFIG_FILE`` and
+# ``AWS_SHARED_CREDENTIALS_FILE`` are not keys and stay.
+#
 # NOTE (applies to this list AND ``_AGENT_DENIED_ENV_KEYS`` below): inherited
 # ``ANTHROPIC_*`` / ``CLAUDE_CODE_*`` variables must keep flowing to
 # claude-harness children — the gateway's env-passthrough contract in
@@ -1154,8 +1263,10 @@ _CC_FILES: list[str] = [
 # section). Adding either namespace here silently breaks the custom-endpoint
 # auth documented in docs/guides/custom-llm-backend.md.
 _SENSITIVE_ENV_PREFIXES: list[str] = [
+    "AWS_ACCESS_KEY_ID",
     "AWS_SECRET",
     "AWS_SESSION",
+    "AWS_SECURITY_TOKEN",
     "SSH_AUTH_SOCK",
     "GNUPGHOME",
     "GIT_ASKPASS",

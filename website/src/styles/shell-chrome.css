@@ -248,7 +248,7 @@
    button + gap + a `Local` chip + gap + dropdown = 139px, so the rung fires just
    above that. Dropping the chip NAMES buys ~43px each and keeps every chip, its
    state icon and its unread badge on screen; each chip carries the crew name in
-   `aria-label`/`title`, so nothing becomes unreachable.
+   `aria-label` and its hover hint, so nothing becomes unreachable.
    Scoped to `.tb-left` because the chip markup is shared with the full-width
    strip bar, which is not in this group and has room for its labels.
    Deliberately NOT `display:none` on the chip row: the dropdown's aggregate
@@ -448,6 +448,13 @@
 .win-electron .win-titlebar-menu{
   -webkit-app-region:no-drag;
 }
+/* A relay Crew pane's own header (#42922) sits one row below the desktop app's
+   tab strip, inside that app's window, so it is never a window drag region,
+   whatever shell class the page carries. After the rule above on purpose. */
+header.topbar-glass[data-relay-pane-header],
+header.topbar-glass[data-relay-pane-header] *{
+  -webkit-app-region:no-drag;
+}
 .win-titlebar-menu-item{
   border:0;
   background:transparent;
@@ -498,6 +505,13 @@ body.mc-focus-mode .linux-electron .focus-caption-reserve{padding-right:112px}
    of `body.mc-focus-mode` because `.embedded-win-inset` sits on <html>, the
    body's parent. Keep 142px in sync as above. */
 .embedded-win-inset .mc-focus-mode .focus-caption-reserve{padding-right:var(--mc-win-caption-reserve)}
+/* Frameless Linux counterpart: the parent relays `linuxInset` and the bridge
+   toggles `.embedded-linux-inset`, so the pane's header clears the caption
+   buttons the Linux shell injects at the top-right. Keep 112px in sync with
+   the `.linux-electron` rules above and LINUX_CAPTION_RESERVE_PX in
+   src/lib/electron.ts. */
+.embedded-linux-inset header.topbar-glass{padding-right:112px}
+.embedded-linux-inset .mc-focus-mode .focus-caption-reserve{padding-right:112px}
 /* The injected #electron-drag-bar (electron/main.js) marks the top 42px as a
    window drag region and only exempts native controls (button/a/input/
    [role="button"]/[tabindex]). The side panel's tab strip lives in that zone

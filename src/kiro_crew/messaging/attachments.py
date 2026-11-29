@@ -36,6 +36,8 @@ that; this module owns everything after the bytes arrive.
 from __future__ import annotations
 
 import asyncio
+import codecs
+import io
 import logging
 import mimetypes
 import os
@@ -282,6 +284,9 @@ _MIME_SUFFIX = {
 #: sync with ``acp.prompt_blocks.IMAGE_MEDIA_TYPES`` by a contract test rather
 #: than an import, so this module's dependency surface stays unchanged.
 _INLINEABLE_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+#: Public name for readers outside this module: a downloaded file that keeps
+#: one of these suffixes was sniffed as that picture type.
+INLINEABLE_IMAGE_SUFFIXES = _INLINEABLE_IMAGE_SUFFIXES
 
 
 def _audit(source: str, operation: str, outcome: str, name: str, error: str = "") -> None:
@@ -319,10 +324,7 @@ async def _fetch(download: DownloadFn, url: str, suffix: str) -> str:
     try:
         await download(url, dest)
     except BaseException:
-        try:
-            os.unlink(dest)
-        except OSError:
-            pass
+        unlink_temp(dest)
         raise
     return dest
 
@@ -330,9 +332,19 @@ async def _fetch(download: DownloadFn, url: str, suffix: str) -> str:
 def _read_text_file(path: str, limit: int) -> tuple[str, str]:
     """Read a text attachment and redact+truncate it (blocking; call offloaded).
 
+    A file that starts with a UTF-16 byte-order mark (what Windows PowerShell
+    5.1's ``>`` and ``Out-File`` and Notepad's "Unicode" save) is decoded as
+    UTF-16, any other file as UTF-8, both with ``errors="replace"`` and the
+    newline translation of a text-mode ``open``. One handle serves the sniff
+    and the read, so the bytes sniffed are the bytes decoded.
+
     Returns what :func:`_clean_text` returns."""
-    with open(path, "r", encoding="utf-8", errors="replace") as fh:
-        return _clean_text(fh.read(), limit)
+    with open(path, "rb") as raw:
+        utf16 = raw.read(2) in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+        raw.seek(0)
+        encoding = "utf-16" if utf16 else "utf-8"
+        with io.TextIOWrapper(raw, encoding=encoding, errors="replace") as fh:
+            return _clean_text(fh.read(), limit)
 
 
 def _truncate(content: str, limit: int) -> tuple[str, str]:
@@ -369,10 +381,7 @@ def _write_whole_text(text: str) -> str:
         with os.fdopen(fd, "w", encoding="utf-8", newline="") as fh:
             fh.write(text)
     except BaseException:
-        try:
-            os.unlink(path)
-        except OSError:
-            pass
+        unlink_temp(path)
         raise
     return path
 
@@ -653,10 +662,7 @@ async def ingest_attachments(
             finally:
                 # Anything not handed to the caller is deleted here.
                 if dest:
-                    try:
-                        os.unlink(dest)
-                    except OSError:
-                        pass
+                    unlink_temp(dest)
     except BaseException:
         await cleanup_offloaded(out.temp_paths)
         raise
@@ -670,13 +676,30 @@ async def ingest_attachments(
     return out
 
 
+def unlink_temp(path: str) -> None:
+    """Delete one attachment temp file; a refused delete leaves one warning.
+
+    A missing file is silent. Any other ``OSError`` (a Windows scanner holding
+    the file, a read-only folder) leaves the file and logs its error class,
+    ``errno`` and ``winerror`` -- never the path: the file is the user's upload.
+    """
+    try:
+        os.unlink(path)
+    except FileNotFoundError:
+        pass
+    except OSError as exc:
+        logger.warning(
+            "could not delete an attachment temp file: %s errno=%s winerror=%s",
+            type(exc).__name__,
+            exc.errno,
+            getattr(exc, "winerror", None),
+        )
+
+
 def cleanup(paths: list[str]) -> None:
     """Best-effort deletion of temp paths handed back by :func:`ingest_attachments`."""
     for p in paths:
-        try:
-            os.unlink(p)
-        except OSError:
-            pass
+        unlink_temp(p)
 
 
 async def cleanup_offloaded(paths: list[str]) -> None:

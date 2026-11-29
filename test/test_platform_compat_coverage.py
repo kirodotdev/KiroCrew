@@ -26,6 +26,7 @@ failure returns. The fakes they share live in ``platform_compat_coverage_helpers
 from __future__ import annotations
 
 import ctypes
+import errno
 import io
 import logging
 import os
@@ -318,6 +319,40 @@ class TestWindowsLocking:
         lock.write_text("")
         with open(lock, "r+") as handle:
             assert pc._win_acquire_blocking(handle.fileno(), timeout=1.0) is False
+
+    @pytest.mark.parametrize(
+        ("code", "held"),
+        [
+            (errno.EACCES, True),
+            (getattr(errno, "EDEADLOCK", errno.EDEADLK), True),
+            (errno.EBADF, False),
+            (errno.EINVAL, False),
+        ],
+    )
+    def test_only_a_held_byte_is_waited_on(self, monkeypatch, tmp_path, code, held):
+        # A descriptor error polled to the ceiling reads as a stuck holder that
+        # does not exist, and the refusal carries no errno to diagnose it by.
+        class _Refusing(_FakeMsvcrt):
+            def locking(self, _fd: int, mode: int, _nbytes: int) -> None:
+                self.calls.append(mode)
+                raise OSError(code, os.strerror(code))
+
+        fake = _Refusing([])
+        _fake_windows(monkeypatch)
+        monkeypatch.setattr(pc, "msvcrt", fake, raising=False)
+        slept = _fake_clock(monkeypatch, [0.0, 0.0, 0.0, 999.0])
+        lock = tmp_path / "k.lock"
+        lock.write_text("")
+        with open(lock, "r+") as handle:
+            with pytest.raises(OSError) as excinfo:
+                with pc.file_lock(handle.fileno()):
+                    pytest.fail("body must not run without the lock")
+        if held:
+            assert "still held" in str(excinfo.value)
+            assert slept == [pc._WIN_LOCK_POLL_SECS]
+        else:
+            assert excinfo.value.errno == code
+            assert slept == [] and fake.calls == [_FakeMsvcrt.LK_NBLCK]
 
     @pytest.mark.asyncio
     async def test_acquire_is_single_shot_on_the_event_loop(self, monkeypatch, tmp_path):
@@ -656,6 +691,42 @@ class TestWindowsSystemDirs:
         # the API answer and must be deduped case-insensitively, not probed twice.
         assert r"C:\Windows\System32" not in dirs
         assert any(d.endswith(os.path.join("WindowsPowerShell", "v1.0")) for d in dirs)
+
+    def test_inbox_openssh_is_searched_under_the_api_directory_only(self, monkeypatch):
+        """``ssh.exe`` ships in ``<System32>\\OpenSSH``, derived from the API answer.
+
+        A ``SystemRoot`` pointed elsewhere contributes no OpenSSH directory: the
+        subdirectory hangs off the same root as the rest, never the environment.
+        """
+
+        def _get_system_directory(buf: Any, _size: Any) -> int:
+            buf.value = r"C:\Windows\system32"
+            return len(buf.value)
+
+        kernel32 = types.SimpleNamespace(GetSystemDirectoryW=_get_system_directory)
+        _fake_windows(monkeypatch, kernel32=kernel32)
+        monkeypatch.setitem(os.environ, "SystemRoot", r"D:\planted")
+
+        dirs = pc._windows_system_dirs()
+
+        assert os.path.join(r"C:\Windows\system32", "OpenSSH") in dirs
+        assert [d for d in dirs if d.endswith("OpenSSH")] == [
+            os.path.join(r"C:\Windows\system32", "OpenSSH")
+        ]
+        assert not any("planted" in d for d in dirs)
+
+    def test_inbox_openssh_is_appended_per_fallback_root(self, monkeypatch):
+        def _boom(_buf: Any, _size: Any) -> int:
+            raise OSError("no such entry point")
+
+        kernel32 = types.SimpleNamespace(GetSystemDirectoryW=_boom)
+        _fake_windows(monkeypatch, kernel32=kernel32)
+        monkeypatch.setitem(os.environ, "SystemRoot", r"D:\Win")
+
+        dirs = pc._windows_system_dirs()
+
+        assert os.path.join(r"D:\Win", "System32", "OpenSSH") in dirs
+        assert os.path.join(r"C:\Windows\System32", "OpenSSH") in dirs
 
     def test_falls_back_when_the_api_call_fails(self, monkeypatch):
         def _boom(_buf: Any, _size: Any) -> int:

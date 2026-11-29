@@ -617,7 +617,19 @@ async def test_a_work_ledger_push_still_rides_beside_the_tree(tree_wired: Any) -
     assert len(tree_wired.frames[-1][1]["read"]["fields"]["work_items"]) == 2
 
 
+@pytest.fixture
+def _borrowed_node_child() -> Any:
+    """Reap the ``node`` that ``test_dashboard_frame_subscribe._run`` starts here."""
+    import test_dashboard_frame_subscribe as frame_subscribe
+
+    try:
+        yield
+    finally:
+        frame_subscribe._CHILD.close()
+
+
 @pytest.mark.asyncio
+@pytest.mark.usefixtures("_borrowed_node_child")
 async def test_the_gallery_pages_own_subscriber_receives_the_tree(tree_wired: Any) -> None:
     """The gallery page's ``window.kirocrew.subscribe('boards', draw)`` gets the tree.
 

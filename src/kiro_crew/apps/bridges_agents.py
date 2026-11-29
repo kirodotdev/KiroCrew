@@ -47,11 +47,11 @@ from kiro_crew.config.loader import (
 )
 from kiro_crew.file_uri import file_uri_path_text
 from kiro_crew.mcp_cleanup import mcp_entry_is_muted
-from kiro_crew.mcp_provenance import DERIVED_KEY
+from kiro_crew.mcp_provenance import COPIED_KEY, DERIVED_KEY
 from kiro_crew.mcp_utils import without_mcp_refs
 from kiro_crew.platform.governance import may_skip_gate_now, strip_ungoverned_auto_approve
 from kiro_crew.sel import sel
-from kiro_crew.user_json import loads_user_json
+from kiro_crew.user_json import loads_user_json, strip_utf8_bom
 
 logger = logging.getLogger("kiro_crew.apps.bridges")
 
@@ -337,6 +337,7 @@ def _apply_agent_mcp_policy(
         merged.pop("neutralized", None)
         merged.pop("disabled", None)  # a grant un-disables a denied server
         merged.pop(DERIVED_KEY, None)  # the rebuild's record, true only in its own file
+        merged.pop(COPIED_KEY, None)  # likewise: who copied the entry into the default spec
         # `mountOnly` (set by a policy for a built-in grant) means: mount the
         # server so the tool is visible, but keep it OFF allowedTools no matter
         # what the ceiling says, so every call routes through the approval gate
@@ -350,26 +351,23 @@ def _apply_agent_mcp_policy(
         ref = f"@{name}"
         if ref not in tools:
             tools.append(ref)
-        # allowedTools is the auto-approve list. A granted server that is only in
-        # `tools` still prompts for every call, which for an unattended app agent
-        # resolves to "rejected" -- the user asked for this server explicitly, so
-        # granting it means granting its use.
-        #
-        # ...EXCEPT where the enterprise ceiling forbids it, OR the grant is
-        # mountOnly. Auto-approve is the one path that never reaches
-        # `hooks.on_tool_call`: kiro-cli only sends `session/request_permission`
-        # for tools it must ask about, and the gate (where the governance deny
-        # runs) hangs off that request. Writing a ceiling-denied — or mountOnly —
-        # server here would route around the ONE control the docs promise cannot
-        # be routed around. So the grant is intersected with the ceiling at write
-        # time AND skipped entirely when mountOnly: permitted & not mountOnly ->
-        # auto-approve as before; otherwise the grant stays in `tools` but NOT
-        # here, which forces every call through request_permission / the approval
-        # gate. A user may grant anything; whether it auto-runs remains the
-        # policy's (and the user's trust settings') call.
-        if ref not in allowed and not mount_only and _may_auto_approve(f"@{name}"):
-            allowed.append(ref)
-        elif ref not in allowed and mount_only:
+        # allowedTools is the auto-approve list, the one path that never reaches
+        # `hooks.on_tool_call`. A grant mounts the whole server but auto-approves
+        # only the tools its own `autoApprove` names, one literal `@server/tool`
+        # entry each: the registration's last pass strips an app map's server
+        # `autoApprove` (`honour_owner_written=False`), so this entry is the only
+        # carrier of the user's choice. Every other tool asks, as the app's
+        # per-tool approval setting promises: mounting is not consent to run every
+        # tool unasked. A glob verb is not expanded here, as the harness
+        # projections skip one; each entry meets the ceiling, and a mountOnly
+        # grant writes none.
+        if not mount_only:
+            from kiro_crew.platform.auto_approve_literals import literal_auto_approve_refs
+
+            for tool_ref in literal_auto_approve_refs({name: merged}):
+                if tool_ref not in allowed and _may_auto_approve(tool_ref):
+                    allowed.append(tool_ref)
+        elif ref not in allowed:
             # A mountOnly grant deliberately withholds auto-approve — the same
             # permission DECISION the ceiling filter makes, so it emits the same
             # SEL audit event rather than being the one withhold path with no
@@ -832,7 +830,7 @@ def _preserve_user_agent_edits(
 #: :mod:`kiro_crew.apps.agent_template_values`. A builtin may add its own through an
 #: ``agent_placeholders`` submodule whose ``placeholder_values()`` computes them; for a
 #: released name only the names outside the host set are taken from it
-#: (:func:`_placeholder_values`).
+#: (:func:`_placeholder_values`), and once the package is gone, from its pin row.
 
 
 _TEMPLATE_PLACEHOLDER_RE = re.compile(r"\{[A-Z][A-Z0-9_]*\}")
@@ -864,19 +862,30 @@ def _placeholder_values(
       outside the host set, and only those names are taken from it. A tree adopted at
       an earlier pin names the built-in's own placeholders; a tree naming the host set
       alone never imports the module, so it keeps registering once the package leaves
-      core.
+      core;
+    * once the package has left core, for a record adopted under pin trust, each name
+      outside the host set that the deleted copy's module added, rendered through the
+      host set from the spelling its pin row froze
+      (``builtin_adoption_baseline.no_copy_placeholder_values``), so a tree adopted at
+      an earlier pin keeps its agents too. The spelling names host placeholders alone,
+      so it reaches nothing the host set does not.
 
-    A placeholder neither computes is left unrendered, and the agent naming it is not
-    registered (see :func:`_render_shipped_agent`): fail-closed. A builtin result that
+    A placeholder none of these computes is left unrendered, and the agent naming it is
+    not registered (see :func:`_render_shipped_agent`): fail-closed. A builtin result that
     is not a ``{"{NAME}": str}`` mapping is refused whole the same way.
     """
     root = app_root if app_root is not None else _app_resource_root(app_name)
-    values = host_placeholder_values(app_name, root)
+    host = host_placeholder_values(app_name, root)
     outside_host_set = named - frozenset(HOST_PLACEHOLDERS)
     shipped = _shipped_builtin_placeholder_values(app_name, outside_host_set)
     if shipped is None:
         return {}
-    values.update(shipped)
+    values = {**host, **shipped}
+    unresolved = outside_host_set - frozenset(values)
+    if unresolved:
+        from kiro_crew.apps.builtin_adoption_baseline import no_copy_placeholder_values
+
+        values.update(no_copy_placeholder_values(app_name, unresolved, host))
     return values
 
 
@@ -990,7 +999,7 @@ def _render_shipped_agent(
         )
         return None
     try:
-        json.loads(rendered)
+        loads_user_json(rendered)
     except ValueError:
         logger.warning("App %s: rendered agent %s is not valid JSON", app_name, agent_path.name)
         return None
@@ -999,7 +1008,8 @@ def _render_shipped_agent(
     try:
         target_dir.mkdir(parents=True, exist_ok=True)
         target = target_dir / agent_path.name
-        atomic_write(target, rendered)
+        # The copy is written without a leading byte-order mark the template may carry.
+        atomic_write(target, strip_utf8_bom(rendered))
     except OSError as exc:
         logger.warning("App %s: could not write rendered agent: %s", app_name, exc)
         if io_failures is not None:
@@ -1094,7 +1104,7 @@ def _register_agents(
 
             # Read agent JSON to get the agent name
             try:
-                agent_data = json.loads(agent_path.read_text(encoding="utf-8"))
+                agent_data = loads_user_json(agent_path.read_text(encoding="utf-8"))
             except (json.JSONDecodeError, UnicodeDecodeError, OSError) as exc:
                 logger.warning("App %s: unreadable agent %s: %s", app_name, agent_path, exc)
                 if isinstance(exc, OSError) and io_failures is not None:

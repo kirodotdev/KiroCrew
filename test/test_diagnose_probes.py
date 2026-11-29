@@ -107,15 +107,45 @@ def test_a_healthy_install_reports_no_problem_or_warning(world):
     assert all("fix" not in f for f in findings)
 
 
-def test_probe_ids_are_the_twelve_reported_symptoms():
+def test_probe_ids_are_unique_and_name_their_probes():
     ids = [pid for pid, _ in dp.PROBES]
-    assert len(ids) == len(set(ids)) == 12
+    assert ids and len(ids) == len(set(ids))
+    assert "config_unreadable" in ids
     assert {fn.__name__ for _, fn in dp.PROBES} == {f"probe_{pid}" for pid in ids}
 
 
 # --------------------------------------------------------------------------- #
 # One scenario per probe
 # --------------------------------------------------------------------------- #
+
+
+def test_config_file_that_is_not_a_json_object_is_a_problem(world):
+    world["cfg"]._base_unreadable = True
+    world["cfg"]._overlay_unreadable = True
+    f = _run(world)["config_unreadable"]
+    assert f["status"] == dp.PROBLEM
+    assert f["evidence"] == {"files": ["config.json", "config.local.json"]}
+    assert "not in effect" in f["summary"]
+    # One flag covers a file that cannot be opened, is not UTF-8 or is not a JSON
+    # object, so the steps name each cause rather than only a JSON repair.
+    steps = f["fix"]["steps"]
+    assert "can read" in steps[0]
+    assert "UTF-8" in steps[1]
+    assert "Repair the JSON" in steps[2]
+
+
+def test_an_unreadable_overlay_alone_names_only_that_file(world):
+    world["cfg"]._overlay_unreadable = True
+    f = _run(world)["config_unreadable"]
+    assert f["evidence"] == {"files": ["config.local.json"]}
+    assert "defaults" not in f["summary"]
+
+
+def test_a_repaired_file_is_not_reported_from_the_process_wide_marker(world):
+    # A file that failed earlier in the process keeps its marker in
+    # ``degraded_sections``; this load read it, so it is not unreadable now.
+    world["cfg"]._degraded_sections = frozenset({"*", "*config.json", "dashboard"})
+    assert _run(world)["config_unreadable"]["status"] == dp.OK
 
 
 def test_hidden_model_named_in_the_question_is_a_problem(world):
@@ -327,6 +357,37 @@ def test_agent_spec_mcp_command_that_no_longer_exists(world, tmp_path):
         }
     ]
     assert "Reinstall" in f["fix"]["steps"][0]
+
+
+def test_a_server_the_default_agent_left_out_for_a_missing_program_is_named(world):
+    from kiro_crew import mcp_dropped_servers
+
+    assert _run(world)["agent_spec_dead_paths"]["status"] == dp.OK
+    mcp_dropped_servers.record_rebuild_drops({"notes": "uvx"})
+    f = _run(world)["agent_spec_dead_paths"]
+    assert f["status"] == dp.PROBLEM
+    assert f["summary"].endswith("program is not on this computer: notes")
+    assert f["evidence"]["dropped"] == [{"server": "notes", "program": "uvx"}]
+    assert "start a new chat with the default agent" in f["fix"]["steps"][0]
+
+
+def test_agent_spec_dead_path_set_in_the_users_mcp_file_names_that_file(world, tmp_path):
+    # A restart rewrites the managed spec from this file, so it writes the dead
+    # path back: the step must send the user to the file, not to a restart.
+    gone = str(tmp_path / "rotated" / "notes_server.py")
+    entry = {"command": "python3", "args": [gone]}
+    store = world["home"] / "mcp.json"
+    store.write_text(json.dumps({"mcpServers": {"notes-tool": entry}}))
+    spec = {"name": "kirocrew", "mcpServers": {"notes-tool": entry}}
+    (world["agents"] / "kirocrew.json").write_text(json.dumps(spec))
+    f = _run(world)["agent_spec_dead_paths"]
+    assert f["status"] == dp.PROBLEM
+    assert [d.get("source") for d in f["evidence"]["dead"]] == [str(store)]
+    assert f["fix"]["steps"] == [
+        f"Correct the path in {store}, then restart the gateway.",
+        "To stop using the server instead, delete it from that file, then run "
+        "`kirocrew setup --agent-only --clean`.",
+    ]
 
 
 def test_signed_out_kiro_cli_explains_failing_turns(world):

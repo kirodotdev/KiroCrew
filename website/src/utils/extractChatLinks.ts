@@ -1,4 +1,5 @@
 import type { ChatMessage } from '../types'
+import { isHiddenReplyAt } from '../app-sdk/turnPolicyBlock'
 
 export type LinkType = 'cr' | 'issue' | 'other'
 
@@ -50,7 +51,7 @@ function isDuplicate(url: string, seen: Set<string>): boolean {
 // Match markdown links: [text](url)
 const MD_LINK_RE = /\[([^\]]{1,100})\]\((https?:\/\/[^)]+)\)/g
 // Match bare URLs not inside markdown link syntax (strip trailing punctuation)
-const BARE_URL_RE = /https?:\/\/[\w][\w.-]*\.[a-z]{2,}(?:[\w/._?&#=-]*[\w/&#=-])?/g
+const BARE_URL_RE = /https?:\/\/[\w][\w.-]*\.[a-z]{2,}(?::\d{1,5})?(?:[\w/._?&#=%+~:@-]*[\w/&#=+@-])?/g
 
 export function extractChatLinks(messages: ChatMessage[]): ExtractedLink[] {
   const seen = new Set<string>()
@@ -59,6 +60,7 @@ export function extractChatLinks(messages: ChatMessage[]): ExtractedLink[] {
   for (let i = 0; i < messages.length; i++) {
     const msg = messages[i]
     if (msg.role !== 'user' && msg.role !== 'assistant') continue
+    if (msg.role === 'assistant' && typeof msg.content === 'string' && isHiddenReplyAt(msg, messages, i)) continue
     const text = msg.content || ''
 
     // Pass 1: Extract markdown links [label](url) — best labels

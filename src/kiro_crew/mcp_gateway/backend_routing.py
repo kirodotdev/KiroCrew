@@ -12,11 +12,13 @@ patch of the method on the class or on an instance reaches every caller.
 Instance fields written: ``_dead_reason``, ``_grant_callers``,
 ``_last_ping_response_mono``, ``_lease_awaiting_grant``, ``_lease_awaiting_release``,
 ``_lease_pending_riders``, ``_lease_release_waiters``, ``_metric_tasks``,
-``_orphaned_leases``, ``_pending_requests``, ``_resource_subscriptions``.
+``_orphaned_leases``, ``_pending_requests``, ``_resource_subscriptions``,
+``_settling``, ``unshareable_reason``.
 
 Instance fields read: ``_gateway_ending``, ``_inbox_lock``, ``_init_state``,
 ``_stub_inboxes``, ``attempt_id``, ``backend_generation_id``, ``exclusive_token``,
-``pool_key``, ``process``, ``refcount``, ``stdout``, ``supports_caller_identity``.
+``pool_key``, ``process``, ``refcount``, ``stdin``, ``stdout``,
+``supports_caller_identity``.
 """
 
 from __future__ import annotations
@@ -50,13 +52,14 @@ from kiro_crew.mcp_gateway.backend_leases import (
     _RESOURCES_UPDATED_NOTIFICATION,
     _is_success_response,
 )
-from kiro_crew.mcp_gateway.backend_liveness import _is_heartbeat_id
+from kiro_crew.mcp_gateway.backend_liveness import _LISTEN_METHOD, _is_heartbeat_id
 from kiro_crew.mcp_gateway.backend_mcp_apps import _APPS_STUB_SENTINEL
 from kiro_crew.mcp_gateway.backend_wire import (
     _JSONRPC_SERVER_ERROR,
     _log_safe_identifier,
     _PendingRequest,
     _tool_call_error_text,
+    _write_json_line,
 )
 from kiro_crew.mcp_gateway.image_budget import (
     line_may_carry_image_block,
@@ -130,7 +133,8 @@ async def _emit_call_metric(record: dict[str, Any]) -> None:
 # one tenant's content to co-tenants — a disclosure the non-pooled baseline
 # never had — so those are dropped instead. ``notifications/resources/updated``
 # is subscription-scoped, not request-scoped, and is routed by the
-# ``uri -> {stub_uuid}`` table instead (``Backend._resource_update_targets``).
+# ``uri -> {stub_uuid}`` table instead (``Backend._resource_update_targets``),
+# or, on a listen stream, to the listener that named its URI.
 _GLOBAL_BROADCAST_NOTIFICATIONS: frozenset[str] = frozenset(
     {
         "notifications/tools/list_changed",
@@ -138,6 +142,13 @@ _GLOBAL_BROADCAST_NOTIFICATIONS: frozenset[str] = frozenset(
         "notifications/resources/list_changed",
     }
 )
+
+# The newer MCP protocol answers ``subscriptions/listen`` with a stream: the
+# server tags every frame on it, the acknowledgement first, with the listen
+# request's JSON-RPC id under this ``_meta`` key. The server only saw the
+# gateway's forward id, so the tag names one stub's listen, and that stub's
+# client matches it against its own request id.
+_SUBSCRIPTION_ID_META_KEY = "io.modelcontextprotocol/subscriptionId"
 
 
 async def run_stdout_pump(self: Backend) -> None:
@@ -404,15 +415,19 @@ async def _fail_claimed_request(
         # The handshake already settled before the raise; failing it now
         # would mark a ready backend dead with nobody left to answer.
         return
-    await self._settle(
-        pending,
-        {
-            "jsonrpc": "2.0",
-            "id": msg_id,
-            "error": {"code": _JSONRPC_SERVER_ERROR, "message": message},
-        },
-        verdict_unknown=True,
-    )
+    self._settling += 1
+    try:
+        await self._settle(
+            pending,
+            {
+                "jsonrpc": "2.0",
+                "id": msg_id,
+                "error": {"code": _JSONRPC_SERVER_ERROR, "message": message},
+            },
+            verdict_unknown=True,
+        )
+    finally:
+        self._settling -= 1
 
 
 async def _settle(
@@ -687,13 +702,22 @@ async def _route_backend_message(
                 msg_id,
             )
             return
-        if (
-            pending.retry_frame is not None
-            and _is_lost_session_error(msg)
-            and await self._retry_after_rehandshake(pending)
-        ):
-            return
-        await self._settle(pending, msg)
+        # Off the pending table but not yet delivered: settlement can await
+        # (a lease's compensating or replacement write), and it can answer
+        # other stubs than this one (lease riders), so a session moving off
+        # this backend in that window would drop an answer. Counted for the
+        # whole backend; ``daemon/connection._should_leave_unshareable`` waits.
+        self._settling += 1
+        try:
+            if (
+                pending.retry_frame is not None
+                and _is_lost_session_error(msg)
+                and await self._retry_after_rehandshake(pending)
+            ):
+                return
+            await self._settle(pending, msg)
+        finally:
+            self._settling -= 1
         return
     if method is not None and msg_id is None:
         # Gateway-internal: the backend's in-flight report. Consumed here,
@@ -704,14 +728,18 @@ async def _route_backend_message(
             return
         # Subscription-scoped: ``notifications/resources/updated`` carries
         # no request id, so it is attributed by URI — delivered to every
-        # stub subscribed to that URI and only those. This arm is
-        # TERMINAL: URI is the only permitted attribution for this
-        # notification, so an update for a URI nobody subscribed to is
-        # dropped here (deny-by-default, hazard recorded) and never falls
-        # through to request-scoped attribution — a server-supplied
-        # ``_meta.relatedRequestId`` must not hand one tenant a URI that
-        # only a co-tenant ever named.
+        # stub subscribed to that URI and only those. A stub subscribes with
+        # ``resources/subscribe``, or on the newer protocol by naming the URI
+        # in its ``subscriptions/listen``, whose stream tags the update with
+        # that listen's id. This arm is TERMINAL: an update for a URI nobody
+        # subscribed to is dropped here (deny-by-default, hazard recorded)
+        # and never falls through to request-scoped attribution — a
+        # server-supplied ``_meta.relatedRequestId`` must not hand one tenant
+        # a URI that only a co-tenant ever named.
         if method == _RESOURCES_UPDATED_NOTIFICATION:
+            if (listen_frame := _listen_stream_frame(self._pending_requests, msg)) is not None:
+                await self._deliver_to_stub(*listen_frame)
+                return
             targets = self._resource_update_targets(msg)
             for target_uuid in targets:
                 await self._deliver_to_stub(target_uuid, msg)
@@ -752,6 +780,8 @@ async def _route_backend_message(
         owner = self._notification_owner(msg)
         if owner is not None:
             await self._deliver_to_stub(owner, msg)
+        elif (listen_frame := _listen_stream_frame(self._pending_requests, msg)) is not None:
+            await self._deliver_to_stub(*listen_frame)
         elif method in _GLOBAL_BROADCAST_NOTIFICATIONS:
             # Genuinely backend-wide state (identical for every tenant,
             # e.g. tools/list_changed) — safe to fan out to all stubs.
@@ -778,6 +808,9 @@ async def _route_backend_message(
     # Otherwise (multiple stubs, no relatedRequestId) we recycle the backend
     # rather than guess, to avoid a cross-tenant leak.
     if method is not None and msg_id is not None:
+        if method == "roots/list":
+            # Still routed below: the chat that owns it answers with its folder.
+            self._record_hazard(hazards.HAZARD_ROOTS_REQUESTED, any_client=True)
         target_stub: Optional[str] = None
         # Priority 1: _meta.relatedRequestId lookup
         params = msg.get("params")
@@ -799,9 +832,13 @@ async def _route_backend_message(
         # stubs and no relatedRequestId we cannot attribute a server->client
         # request to a tenant without risking a cross-tenant leak
         # (delivering B's sampling/elicitation to A, or broadcasting a
-        # request every tenant would answer). Refuse to keep pooling: recycle
-        # the backend so its stubs fall back to an unambiguous per-session
-        # exec. (Well-behaved servers set relatedRequestId -> Priority 1.)
+        # request every tenant would answer). The request goes to no chat:
+        # the server gets an error at once, as from a client without that
+        # capability. Killing the backend instead failed every co-tenant's
+        # in-flight call. A shared backend is marked so each attached
+        # connection moves to a private one on its next request
+        # (``daemon/connection.py``). (Well-behaved servers set
+        # relatedRequestId -> Priority 1.)
         if target_stub is not None:
             await self._deliver_to_stub(target_stub, msg)
         else:
@@ -810,18 +847,23 @@ async def _route_backend_message(
             reason = (
                 "server-initiated request without relatedRequestId while "
                 f"{nstubs} stubs share this backend; cannot route without a "
-                "cross-tenant leak — recycling"
+                "cross-tenant leak"
             )
-            logger.warning("backend pid=%s %s", self.pid, reason)
+            logger.warning("backend pid=%s %s; refused", self.pid, reason)
             self._record_hazard(hazards.HAZARD_UNROUTABLE_SERVER_REQUEST)
-            self._dead_reason = self._dead_reason or reason
-            await self._broadcast_backend_gone(reason)
+            if nstubs > 1:
+                self.unshareable_reason = self.unshareable_reason or reason
+            await self._reply_to_server_request(msg_id, reason)
         return
     logger.debug("backend pid=%s emitted malformed JSON-RPC: %r", self.pid, msg)
 
 
-def _record_hazard(self: Backend, code: str) -> None:
+def _record_hazard(self: Backend, code: str, *, any_client: bool = False) -> None:
     """Note that this server exhibited per-client behaviour while shared.
+
+    *any_client* records with one client attached, or on a private backend: for
+    a ``roots/list`` request the request itself is the evidence that the server
+    works on the chat's folder, whoever else shares the backend.
 
     Only meaningful once MORE THAN ONE client is attached. A backend serving
     a single client legitimately owns it, so an unattributable frame there
@@ -843,7 +885,7 @@ def _record_hazard(self: Backend, code: str) -> None:
 
     In-memory only — the flush is off-loop.
     """
-    if self.exclusive_token or self.refcount <= 1:
+    if not any_client and (self.exclusive_token or self.refcount <= 1):
         return
     key = self.pool_key
     name = key.server_name
@@ -857,6 +899,25 @@ def _record_hazard(self: Backend, code: str) -> None:
             name,
             code,
         )
+
+
+async def _reply_to_server_request(self: Backend, msg_id: Any, reason: str) -> None:
+    """Answer a server-to-client request the gateway delivers to no chat.
+
+    -32601 is what a client without the capability answers, so a server
+    already handles it. A server that waits for the answer is not left
+    hanging. A closed stdin means the backend is already dying, and that
+    path reports it.
+    """
+    frame = {
+        "jsonrpc": "2.0",
+        "id": msg_id,
+        "error": {"code": -32601, "message": f"not delivered: {reason}"},
+    }
+    try:
+        await _write_json_line(self.stdin, frame)
+    except (BrokenPipeError, ConnectionResetError):
+        logger.debug("backend pid=%s closed stdin before the refusal", self.pid)
 
 
 def _apply_inflight_report(self: Backend, msg: dict[str, Any]) -> None:
@@ -908,6 +969,33 @@ def _notification_owner(self: Backend, msg: dict[str, Any]) -> Optional[str]:
             if pending is not None and pending.stub_uuid != "__init__":
                 return pending.stub_uuid
     return None
+
+
+def _listen_stream_frame(
+    pending_requests: dict[str, _PendingRequest], msg: dict[str, Any]
+) -> Optional[tuple[str, dict[str, Any]]]:
+    """The stub a ``subscriptions/listen`` stream frame belongs to, and the frame
+    tagged with that stub's own listen id. None when the tag names no pending
+    listen, or a resource update's URI is not one that listen named, so the
+    caller's deny-by-default drop still applies."""
+    params = msg.get("params")
+    if not isinstance(params, dict):
+        return None
+    meta = params.get("_meta")
+    if not isinstance(meta, dict):
+        return None
+    tag = meta.get(_SUBSCRIPTION_ID_META_KEY)
+    pending = pending_requests.get(str(tag)) if tag is not None else None
+    if pending is None or pending.method != _LISTEN_METHOD:
+        return None
+    # The tag is the server's word; the URI must also be one the listen named.
+    uri = params.get("uri")
+    if msg.get("method") == _RESOURCES_UPDATED_NOTIFICATION and (
+        not isinstance(uri, str) or uri not in pending.listen_uris
+    ):
+        return None
+    retagged_meta = {**meta, _SUBSCRIPTION_ID_META_KEY: pending.original_id}
+    return pending.stub_uuid, {**msg, "params": {**params, "_meta": retagged_meta}}
 
 
 def _spawn_metric_task(self: Backend, record: dict[str, Any]) -> None:

@@ -508,7 +508,7 @@ async def _deliver_result(
             # lock _titled so display_title returns it, and persist it so it
             # survives a gateway restart (best-effort, off the event loop).
             seed = " ".join(task_summary.split())
-            slot.title = f"💓 {seed}"[:80] if seed else title
+            slot.title = f"{seed}"[:80] if seed else title
             slot._titled = True
             await self._persist_slot_title(slot)
             slot.append("assistant", f"{title}\n\n{result_text}", "msg msg-a")
@@ -550,7 +550,7 @@ async def _deliver_result(
             # agent to append entries, so ``chan`` is untrusted input. An
             # unattended post reaches a NEW audience, which is what
             # ``api_send_message``'s tracked-channel allowlist governs.
-            allowed = bool(chan and CHANNEL_ID_RE.match(chan) and is_tracked_channel(chan))
+            allowed = bool(chan and CHANNEL_ID_RE.fullmatch(chan) and is_tracked_channel(chan))
             owner_dm: str | None = None
             if slack and not allowed and self._owner_id:
                 # Resolved only off the allowed path, where it serves twice: as

@@ -70,6 +70,9 @@ def write_finished_result(
     text: str | None,
     state_writer: Callable[..., bool] = update_state,
     /,
+    *,
+    clock: Callable[[], float] = time.monotonic,
+    sleep: Callable[[float], None] = time.sleep,
 ) -> bool:
     """Leave ``result.txt`` as a run's ending reads it, then record ``result_complete``.
 
@@ -81,9 +84,13 @@ def write_finished_result(
     ``result.txt``. ``None`` is any other ending: the streamed file is capped in
     place (``cap_result_file``) and the flag is False. A failed whole rewrite
     records False (WARNING) and falls back to the in-place cap, so the bound holds
-    whatever refused the rename. A transient run records the flag and touches no
-    disk.
+    whatever refused the rename. A flag write a Windows reader holding
+    ``state.json`` refuses is retried for a few seconds; one that still fails
+    returns False (WARNING, with the run folder). A transient run records the
+    flag and touches no disk.
     """
+    from kiro_crew import platform_compat
+    from kiro_crew.atomic_write import on_event_loop
     from kiro_crew.context_management import cap_result_bytes, cap_result_file
 
     whole = text is not None
@@ -112,10 +119,34 @@ def write_finished_result(
                 "Could not finish %s's result file; it stays unflagged", agent_id, exc_info=True
             )
             whole = False
-    try:
-        return bool(state_writer(agent_id, result_complete=whole))
-    except (OSError, ValueError):
-        logger.warning("Could not record result_complete for %s", agent_id, exc_info=True)
+    # ``update_state``'s rename retries a Windows sharing violation only by count
+    # (about 0.6 s), which a reader holding ``state.json`` outlasts, and a whole
+    # answer left unflagged is announced as a fragment after a restart. So a
+    # refusal there is retried for up to 5 s; this worker runs off the event loop,
+    # so the wait blocks no other session. The flag still never lands without a
+    # write landing.
+    started = clock()
+    while True:
+        try:
+            return bool(state_writer(agent_id, result_complete=whole))
+        except PermissionError as exc:
+            if platform_compat.IS_WINDOWS and not on_event_loop() and clock() - started < 5.0:
+                logger.debug("state.json held while recording result_complete for %s", agent_id)
+                sleep(0.1)
+                continue
+            failure: Exception = exc
+        except (OSError, ValueError) as exc:
+            failure = exc
+        try:
+            folder: object = _agent_dir(agent_id)
+        except ValueError:
+            folder = "an invalid run folder"
+        logger.warning(
+            "Could not record result_complete for %s in %s",
+            agent_id,
+            folder,
+            exc_info=failure,
+        )
         return False
 
 
@@ -133,6 +164,19 @@ _owed_tombstones: dict[str, dict[str, object]] = {}
 #: ``tombstone.json`` keeps a folder out of orphan recovery; this file is read
 #: only by the next tombstone write, to carry the run's ending forward.
 _CLEARED_TOMBSTONE = "tombstone.cleared.json"
+#: Run folders whose unreadable prior tombstone was already logged, so a record that
+#: stays unreadable writes one line per process rather than one per rewrite.
+_UNREADABLE_PRIOR_LOGGED: set[Path] = set()
+#: The ``cause`` of the tombstone a restart's orphan reconciliation writes. It records
+#: that the gateway lost the run, not how the run ended, so the boot reconcile reads
+#: past it to ``state.json``.
+RESTART_TOMBSTONE_CAUSE = "gateway_restart"
+#: The ``cause`` of the tombstone that records a parent end for a claimed row the
+#: teardown left to its claimer (``record_parent_end``). The boot reconcile settles
+#: the row on it, ``cancelled``, and the retained-claim retry reads it instead of
+#: the in-memory teardown mark, which ages out. A restart tombstone written over it
+#: keeps this cause, since the restart did not end the row.
+PARENT_END_TOMBSTONE_CAUSE = "parent_end"
 #: Held for a whole retry, so two retries never write at once (see
 #: :func:`retry_owed_tombstones`).
 _owed_retry_lock = threading.Lock()
@@ -285,6 +329,44 @@ def write_tombstone(
     _write_tombstone_file(agent_id, cause, recovery_action, extra, owed_retry=False)
 
 
+def write_tombstone_if_absent(
+    agent_id: str,
+    *,
+    cause: str,
+    recovery_action: str,
+    attempt: int | None = None,
+    **extra: object,
+) -> bool:
+    """Write ``tombstone.json`` unless the run has its own; True when *cause* is on disk.
+
+    The create is exclusive, so a tombstone the run itself writes at the same moment
+    is never replaced: the first one to land is the record. The run folder is the
+    row id's, so a row claimed again keeps the tombstone of an earlier attempt: a
+    failure before a retry, or the restart that stopped a recovered row's run. Given
+    *attempt*, the generation of the row's current claim, the write records it as
+    ``taskq_attempt`` and replaces a tombstone that names no attempt or another one,
+    keeping its ``leaked_process`` mark. A tombstone that names *attempt* stays. It is
+    the attempt's own ending, and the call answers False, unless its cause is *cause*:
+    then it is this record, written earlier, and the call answers True.
+    """
+    ensure_directory(_agent_dir(agent_id))
+    if attempt is not None:
+        extra = {**extra, "taskq_attempt": attempt}
+    try:
+        _write_tombstone_file(agent_id, cause, recovery_action, extra, owed_retry=True)
+    except FileExistsError:
+        prior, _present = _read_tombstone_at(_agent_dir(agent_id) / "tombstone.json")
+        if not isinstance(prior, dict):
+            prior = {}
+        named = prior.get("taskq_attempt")
+        if attempt is None or (type(named) is int and named == attempt):
+            return prior.get("cause") == cause
+        if prior.get("leaked_process") is True:
+            extra = {**extra, "leaked_process": True}
+        _write_tombstone_file(agent_id, cause, recovery_action, extra, owed_retry=False)
+    return True
+
+
 def _write_tombstone_file(
     agent_id: str,
     cause: str,
@@ -332,6 +414,9 @@ def _write_tombstone_file(
             # A tombstone the shutdown drain cleared (:func:`clear_tombstone`)
             # still holds the run's ending, which this write carries the same way.
             prior, from_cleared = _read_tombstone_at(d / _CLEARED_TOMBSTONE)
+        if prior is None and (present or from_cleared) and d not in _UNREADABLE_PRIOR_LOGGED:
+            _UNREADABLE_PRIOR_LOGGED.add(d)
+            logger.warning("tombstone replaced without its prior outcome")
         if isinstance(prior, dict):
             if prior.get("outcome"):
                 carried["outcome"] = prior["outcome"]
@@ -346,6 +431,16 @@ def _write_tombstone_file(
             attempt = prior.get("taskq_attempt")
             if "taskq_attempt" not in extra and type(attempt) is int and attempt > 0:
                 carried["taskq_attempt"] = attempt
+            if (
+                present
+                and cause == RESTART_TOMBSTONE_CAUSE
+                and prior.get("cause") == PARENT_END_TOMBSTONE_CAUSE
+            ):
+                # A restart records no ending, and the parent end it would replace
+                # is what stops the claimed row (``record_parent_end``).
+                cause = PARENT_END_TOMBSTONE_CAUSE
+                if "stop_origin" not in extra and prior.get("stop_origin"):
+                    carried["stop_origin"] = prior["stop_origin"]
     tombstone = {
         "id": agent_id,
         "task": state.get("task", ""),

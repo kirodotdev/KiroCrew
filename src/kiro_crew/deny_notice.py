@@ -34,6 +34,7 @@ from kiro_crew.constants import (
     DENY_CAUSE_INVALID_NAME,
     DENY_CAUSE_POLICY,
     DENY_CAUSE_PROVENANCE_UNRETAINED,
+    DENY_CAUSE_REUSED_CALL_ID,
     DENY_CAUSE_SURFACE_POLICY,
     DENY_CAUSE_UNREADABLE_IDENTITY,
     STEER_NOTICE_BOUND_SECS,
@@ -172,6 +173,13 @@ _DENY_CAUSE_TEXT: dict[str, tuple[str, str]] = {
         "then reissue this one on its own; if its input is very large, split the "
         "work into smaller calls. If it is refused again, say so and stop with the "
         "reason.",
+    ),
+    DENY_CAUSE_REUSED_CALL_ID: (
+        "was refused by the Kiro Crew gateway because its call id was already used "
+        "by an earlier call with different arguments, so which call would run could "
+        "not be told",
+        "nothing judged the action itself. Reissue it as a new call; if it is "
+        "refused again, say so and stop with the reason.",
     ),
 }
 
@@ -375,7 +383,7 @@ async def steer_notice_into_refused_turn(
 
 #: How many times one sub-agent run resumes a turn its backend ended because the
 #: host refused a call. Each resume is a fresh model turn that may hit the gate
-#: again, so the count is bounded; past it the cancelled ending stands.
+#: again, so the count is bounded; past it the backend's ending stands.
 REFUSED_TURN_RESUME_MAX = 3
 
 
@@ -385,8 +393,11 @@ def build_refused_turn_resume_prompt(title: str, reason: str, *, cause: str) -> 
     Codex answers its only reject option for a shell command (``cancel``,
     ``ReviewDecision::Abort``) by aborting the WHOLE turn, so the steered notice
     never reaches a model inference and the model is left with ``aborted by
-    user``. The sub-agent run sends this as the next prompt on the same session
-    instead: the same notice, plus the fact that the turn was stopped. *title*
+    user``. opencode answers a reject by closing the call with its stock "user
+    rejected permission" text and ending the turn ``end_turn``, so the model
+    never reads the reason either. The sub-agent run sends this as the next
+    prompt on the same session instead: the same notice, plus the fact that the
+    turn was stopped. *title*
     and *reason* are redacted here, as :func:`steer_refusal_notice` does.
     Returns ``""`` when there is nothing to say.
     """

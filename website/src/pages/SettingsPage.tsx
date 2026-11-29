@@ -1,6 +1,7 @@
 import { lazy, Suspense, useEffect } from 'react'
 import { Navigate, useLocation, useNavigate } from 'react-router-dom'
-import { Bell, Code, Cpu, Fingerprint, Globe, Import, Info, Keyboard, KeyRound, Link2, MessageSquare, Mic, Palette, PanelsTopLeft, Plug, Server, ShieldCheck, Sparkles, SquareMousePointer, Users, Webhook } from 'lucide-react'
+import { Bell, Brain, Code, Cpu, Fingerprint, Globe, Import, Info, Keyboard, KeyRound, Link2, MessageSquare, Mic, Palette, PanelsTopLeft, Plug, Server, ShieldCheck, Sparkles, SquareMousePointer, Users, Webhook } from 'lucide-react'
+import { KiroGhostMark } from '../components/KiroGhostMark'
 import { useAppSelector } from '../store'
 import SidePanelLayout from '../components/SidePanelLayout'
 import { SUBNAV_PARAM, SUBNAV_LEGACY_PARAMS, deleteSubSelection, toPathSegment, parsePathSegments } from '../components/subNavParams'
@@ -8,7 +9,6 @@ import { useSettingHighlight } from '../hooks/useSettingHighlight'
 import { useRenderedLocationIsCurrent } from '../hooks/useRenderedLocationIsCurrent'
 import { RemoteControlCard } from './settings/RemoteControlCard'
 import { RemoteCrewPanel } from './settings/RemoteCrewPanel'
-import { PeoplePanel } from './settings/PeoplePanel'
 import { useSharedCrewCapabilities } from '../hooks/sharedCrew/useSharedCrew'
 import { sharedCrewPreviewOn } from '../api/sharedCrewUi'
 import { isEmbeddedPane } from '../lib/embedded'
@@ -20,6 +20,8 @@ import { DeveloperPanel } from './settings/DeveloperPanel'
 import { SecurityPanel } from './settings/SecurityPanel'
 import { ChannelsPanel, CHANNEL_KEYS } from './settings/ChannelsPanel'
 import { OverviewPanel } from './settings/OverviewPanel'
+import { MemoryPanel } from './settings/MemoryPanel'
+import { MEMORY_PARAMS, legacyMemoryRedirect } from './settings/memoryRoute'
 import { NotificationsPanel } from './settings/NotificationsPanel'
 import { ShortcutsPanel } from './settings/ShortcutsPanel'
 import { RELEASE_NOTES_LINK, RELEASE_PARAM } from './settings/ReleasesPanel'
@@ -27,18 +29,16 @@ import { ImportPanel } from './settings/ImportPanel'
 import { ComputerUsePanel } from './settings/ComputerUsePanel'
 import { WebhooksPanel } from './settings/WebhooksPanel'
 import { PrivacyPanel } from './settings/PrivacyPanel'
-import { SecretsPanelLegacy } from './settings/SecretsPanelLegacy'
 import { useConnectionsUiEnabled, useConnectionsUiPending } from '../hooks/useConnectionsUi'
 import SettingsSearch from './settings/SettingsSearch'
-import { Btn, ContentSkeleton } from '../components/ui'
+import { Btn, CardFrameContext, ContentSkeleton } from '../components/ui'
 import { DataHomeOwnerStatusNotice } from '../components/DataHomeOwnerNotice'
 import ErrorNotice from '../components/ErrorNotice'
+import { AGENT_HARNESS_SETTINGS_TAB, isKiroSignInHighlight, KIRO_SIGN_IN_PATH } from './developer/kiroSignInLink'
+import { isKasEngineHighlight, KAS_ENGINE_PATH } from './developer/kasEngineLink'
+import { useKiroSignInOffered } from './developer/useKiroSignInOffered'
+import { useKiroAccountReading } from '../hooks/useKiroAccountReading'
 
-/**
- * Lazy: the coding-agent switch pulls in the Kiro sign-in card and its OIDC
- * chooser, which no other Settings tab needs, so the chunk is fetched when the
- * Agent Harness tab is first opened rather than on every Settings visit.
- */
 const AgentBackendTab = lazy(() =>
   import('./developer/AgentBackendTab').then(m => ({ default: m.AgentBackendTab })),
 )
@@ -49,6 +49,10 @@ const AgentRunSettings = lazy(() =>
 /** Lazy: the Connections gallery (cards, connect flow, OAuth app parts) is
  *  only needed when that tab opens, so it stays out of the Settings chunk. */
 const ConnectionsPage = lazy(() => import('./connections/ConnectionsPage'))
+/** Lazy for the same reason: the MCP sign-ins switch is drawn only on the Connections tab. */
+const McpSignInsSection = lazy(() =>
+  import('./settings/McpSignInsSection').then(m => ({ default: m.McpSignInsSection })),
+)
 /** Lazy: the list-detail Secrets panel draws only behind the Secrets vault
  *  redesign preview. The default panel stays in this chunk, as it is on main. */
 const SecretsPanel = lazy(() =>
@@ -65,17 +69,26 @@ const BrowserPanel = lazy(() =>
 const SessionEnvironmentsCard = lazy(() =>
   import('./settings/SessionEnvironmentsCard').then(m => ({ default: m.SessionEnvironmentsCard })),
 )
+/** Lazy: the People tab (connection sources, invites, the people list) is only needed when that tab opens. */
+const PeoplePanel = lazy(() =>
+  import('./settings/PeoplePanel').then(m => ({ default: m.PeoplePanel })),
+)
 /** Lazy: the About tab (version, update flow, release notes) is only needed when that tab opens. */
 const AboutPanel = lazy(() =>
   import('./settings/AboutPanel').then(m => ({ default: m.AboutPanel })),
+)
+/** Lazy: the Kiro account tab (sign-in header, Credits card and their reads) is only needed when that tab opens. */
+const KiroAccountPanel = lazy(() =>
+  import('./developer/KiroAccountPanel').then(m => ({ default: m.KiroAccountPanel })),
 )
 import { SettingsCard } from '../components/settings'
 
 import { i18nT } from '../i18n/t'
 import { usePreviewFlag } from '../hooks/usePreviewFlag'
 import { useConfigPendingCount } from './settings/configPendingQuery'
-import { PREVIEW_SECRETS_VAULT, PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
+import { PREVIEW_SESSION_ENVIRONMENTS, PREVIEW_WEBHOOKS } from '../utils/previewFlags'
 import { GuideTrustRootRegion } from '../guide/trustRoot'
+import { isOverviewDrillView } from './overviewDrillViews'
 // Group headers double as the grouping KEY (SidePanelLayout starts a new header
 // whenever this string changes), so they are resolved inside `buildTabs()` —
 // which runs per render — rather than at module load. Translating them at module
@@ -96,10 +109,17 @@ function buildTabs() {
   const GROUP_PREFERENCES = i18nT('settings.groups.preferences')
   const GROUP_SYSTEM = i18nT('settings.groups.system')
   return [
-    // OverviewPage's drill-in (`?view=memory&store=…&focus=…`).
-    { key: 'overview', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.overview.label'), icon: <PanelsTopLeft size={16} />, description: i18nT('settings.tabs.overview.description'), drillInParams: ['view', 'store', 'focus'] },
+    // OverviewPage's drill-in (`?view=usage`, `?view=wakatime`).
+    { key: 'overview', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.overview.label'), icon: <PanelsTopLeft size={16} />, description: i18nT('settings.tabs.overview.description'), drillInParams: ['view'] },
+    // Its own entry: inside Overview it was too hard to find. `?store=` picks a bot.
+    { key: 'memory', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.memory.label'), icon: <Brain size={16} />, description: i18nT('settings.tabs.memory.description'), drillInParams: MEMORY_PARAMS },
+    // Kiro sign-in, on its own tab: the agent harness is one of several things
+    // that run as this account (Team Crews and Shared Crews do too), so it is
+    // reachable whichever harness is selected.
+    // The account is a Kiro account, so its mark is the Kiro ghost on Kiro purple.
+    { key: 'kiro-account', tile: 'var(--tile-purple)', label: i18nT('settings.tabs.kiroAccount.label'), icon: <KiroGhostMark size={16} />, description: i18nT('settings.tabs.kiroAccount.description'), ownHeader: true },
     { key: 'imports', tile: 'var(--tile-blue)', label: i18nT('settings.tabs.imports.label'), icon: <Import size={16} />, description: i18nT('settings.tabs.imports.description') },
-    // The coding-agent switch (and the Kiro sign-in card under it) used to be a
+    // The coding-agent switch used to be a
     // Developer-page tab, which the sidebar only shows in Developer Mode. First-run
     // setup now lets a user pick Claude Code, Codex and the rest, so switching
     // agents is an ordinary preference and has to be reachable without that mode.
@@ -120,7 +140,7 @@ function buildTabs() {
     { key: 'privacy', tile: 'var(--tile-blue)', label: i18nT('privacyDisclosure.settingsLabel'), icon: <Fingerprint className="lucide-inline" />, group: GROUP_SYSTEM, description: i18nT('privacyDisclosure.settingsDescription') },
     { key: 'security', tile: 'var(--tile-red)', label: i18nT('settings.tabs.security.label'), icon: <ShieldCheck size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.security.description'), hostsSubNav: true },
     { key: 'connections', tile: 'var(--tile-green)', label: i18nT('settings.tabs.connections.label'), icon: <Plug size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.connections.description') },
-    { key: 'secrets', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.secrets.label'), icon: <KeyRound size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.secrets.description') },
+    { key: 'secrets', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.secrets.label'), icon: <KeyRound size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.secrets.description'), hostsSubNav: true },
     { key: 'session-environments', tile: 'var(--tile-blue)', label: i18nT('sessionEnvironments.title'), icon: <Server size={16} />, group: GROUP_SYSTEM, description: i18nT('sessionEnvironments.settingsDescription') },
     { key: 'developer', tile: 'var(--tile-gray)', label: i18nT('settings.tabs.developer.label'), icon: <Code size={16} />, group: GROUP_SYSTEM, description: i18nT('settings.tabs.developer.description'), hostsSubNav: true },
     // No 'advanced' tab: Settings -> Advanced (AdvancedPanel, the All settings list)
@@ -266,15 +286,18 @@ export default function SettingsPage() {
   // would drop a draft typed into them when the read flips the page to on.
   const connectionsUiPending = useConnectionsUiPending()
   const sessionEnvironmentsPreview = usePreviewFlag(PREVIEW_SESSION_ENVIRONMENTS)
-  // The list-detail Secrets panel hosts its own sub-nav; off, the tab is the
-  // single-page panel and hosts none.
-  const secretsVaultPreview = usePreviewFlag(PREVIEW_SECRETS_VAULT)
   // People exists only while the gateway reports the Shared Crew preview
   // (`KIROCREW_SHARED_CREW_PREVIEW=1`); a browser setting cannot turn it on.
   const sharedCrew = useSharedCrewCapabilities()
   const sharedCrewPreview = sharedCrewPreviewOn(sharedCrew.capabilities)
+  // The Kiro account tab exists while the build offers Kiro sign-in or there is
+  // a credit reading to show (the phone's only place for it); an unanswered
+  // schema hides nothing, so a deep link never lands on a missing tab.
+  const kiroSignInOffered = useKiroSignInOffered() !== false
+  const { kiroUsageState, kiroAccountEntry } = useKiroAccountReading()
   const allTabs = buildTabs().filter(t =>
     (t.key !== 'webhooks' || webhooksPreview)
+    && (t.key !== 'kiro-account' || kiroSignInOffered || kiroAccountEntry)
     && (t.key !== 'session-environments' || sessionEnvironmentsPreview)
     && (t.key !== 'people' || sharedCrewPreview),
   )
@@ -282,17 +305,17 @@ export default function SettingsPage() {
   // the dashboard waits for Apply or Discard there.
   const configPending = useConfigPendingCount() > 0
   const tabs = allTabs.map(t => (
-    t.key === 'secrets' && secretsVaultPreview ? { ...t, hostsSubNav: true }
-    : t.key === 'about' && updateAvailable ? { ...t, dot: true }
+    t.key === 'about' && updateAvailable ? { ...t, dot: true }
       : t.key === 'security' && configPending
         ? { ...t, dot: true, dotLabel: i18nT('pages.settings.securityPanel.configPending.nav_dot') }
         : t
   ))
 
+  // An Overview drill-in (Usage, WakaTime) draws its own back row and
+  // title, so the tab's "Overview" title and the mobile back bar step aside.
   const memorySelection = new URLSearchParams(search)
-  const memberMemoryView = pathname.replace(/\/$/, '') === '/settings/overview'
-    && memorySelection.get('view') === 'memory' && !!memorySelection.get('store')
-    && memorySelection.get('store') !== 'default'
+  const overviewDrillIn = pathname.replace(/\/$/, '') === '/settings/overview'
+    && isOverviewDrillView(memorySelection.get('view'))
 
   // The release notes used to be a Releases tab of their own and now sit at the
   // foot of About, so its old addresses (`/settings/releases`,
@@ -300,6 +323,11 @@ export default function SettingsPage() {
   // with the release notes section, or a named version in it, scrolled into
   // view. Rendered in place of
   // the layout so no other tab paints for a frame on the way.
+  // Memory used to be an Overview drill-in; its old links (a chat's "Review
+  // lessons", bookmarks) land on Settings > Memory with the same store and focus.
+  const memoryRedirect = legacyMemoryRedirect(pathname, search)
+  if (memoryRedirect) return <Navigate replace to={memoryRedirect} />
+
   const releasesSegments = parsePathSegments(SETTINGS_BASE_PATH, pathname)
   const legacyReleasesTab = !releasesSegments[0] && memorySelection.get('tab') === 'releases'
   if (releasesSegments[0] === 'releases' || legacyReleasesTab) {
@@ -311,11 +339,24 @@ export default function SettingsPage() {
     return <Navigate replace to={{ pathname: `${SETTINGS_BASE_PATH}/about`, search: rest ? `?${rest}` : '' }} />
   }
 
+  // The sign-in card used to sit on the Agent Harness tab; links to it there
+  // (`?highlight=key:kiro-sign-in` or the old search id, in path or legacy
+  // `?tab=` form) land on the card's own tab instead.
+  const legacySignInTab = releasesSegments[0] || memorySelection.get('tab')
+  if (legacySignInTab === AGENT_HARNESS_SETTINGS_TAB && isKiroSignInHighlight(memorySelection.get('highlight'))) {
+    return <Navigate replace to={KIRO_SIGN_IN_PATH} />
+  }
+  // The engine switch used to sit in Developer > Feature previews; links to it
+  // there land on the KAS row's engine choice instead.
+  if (legacySignInTab === 'developer' && isKasEngineHighlight(memorySelection.get('highlight'))) {
+    return <Navigate replace to={KAS_ENGINE_PATH} />
+  }
+
   return (
     <SidePanelLayout
-      title={i18nT('pages.settingsPage.settings')}
+      title={i18nT('nav.account_and_settings')}
       tabs={tabs}
-      paneOwnsHeader={memberMemoryView}
+      paneOwnsHeader={overviewDrillIn}
       basePath={SETTINGS_BASE_PATH}
       headerRightDock="bottom-float"
       // Keyed apart from the main window: a pane and the window that holds it
@@ -330,7 +371,7 @@ export default function SettingsPage() {
       headerRight={<SettingsSearch />}
       footer={<span className="text-[12px] text-muted">{i18nT('pages.settingsPage.kirocrew_v')}{version}</span>}
     >
-      {tab => <>
+      {tab => <CardFrameContext.Provider value="grouped">
         <DataHomeOwnerStatusNotice />
         {sharedCrew.isError && !(tab === 'people' && sharedCrewPreview) && (
           <div>
@@ -343,6 +384,12 @@ export default function SettingsPage() {
           </div>
         )}
         {tab === 'overview' && <OverviewPanel />}
+        {tab === 'memory' && <MemoryPanel />}
+        {tab === 'kiro-account' && (
+          <Suspense fallback={<ContentSkeleton rows={6} />}>
+            <KiroAccountPanel signInOffered={kiroSignInOffered} usage={kiroUsageState} showCredits={kiroAccountEntry} />
+          </Suspense>
+        )}
         {tab === 'imports' && <ImportPanel />}
         {tab === 'agent' && (
           <Suspense fallback={<ContentSkeleton rows={6} />}>
@@ -370,11 +417,16 @@ export default function SettingsPage() {
         {tab === 'webhooks' && <WebhooksPanel />}
         {tab === 'instances' && (
           <>
-            <RemoteControlCard />
             <RemoteCrewPanel key={crewAddLinkSeq} />
+            {/* Below the panel's Settings section: Settings -> Advanced is not routed. */}
+            <RemoteControlCard />
           </>
         )}
-        {tab === 'people' && sharedCrewPreview && <PeoplePanel />}
+        {tab === 'people' && sharedCrewPreview && (
+          <Suspense fallback={<ContentSkeleton rows={6} />}>
+            <PeoplePanel />
+          </Suspense>
+        )}
         {tab === 'privacy' && <PrivacyPanel />}
         {tab === 'security' && <GuideTrustRootRegion><SecurityPanel basePath={SETTINGS_BASE_PATH} /></GuideTrustRootRegion>}
         {tab === 'connections' && (
@@ -382,15 +434,14 @@ export default function SettingsPage() {
             {connectionsUiPending
               ? <ContentSkeleton rows={6} />
               : <ConnectionsPage servicesEnabled={connectionsUiEnabled} />}
+            <McpSignInsSection />
           </Suspense>
         )}
         {tab === 'secrets' && (
           <GuideTrustRootRegion>
-            {secretsVaultPreview ? (
-              <Suspense fallback={<ContentSkeleton rows={6} />}>
-                <SecretsPanel basePath={SETTINGS_BASE_PATH} />
-              </Suspense>
-            ) : <SecretsPanelLegacy />}
+            <Suspense fallback={<ContentSkeleton rows={6} />}>
+              <SecretsPanel basePath={SETTINGS_BASE_PATH} />
+            </Suspense>
           </GuideTrustRootRegion>
         )}
         {tab === 'session-environments' && sessionEnvironmentsPreview && (
@@ -406,7 +457,7 @@ export default function SettingsPage() {
             <AboutPanel />
           </Suspense>
         )}
-      </>}
+      </CardFrameContext.Provider>}
     </SidePanelLayout>
   )
 }

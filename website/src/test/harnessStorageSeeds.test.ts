@@ -47,13 +47,18 @@ function onlySetsItems(fn: ts.Node | undefined): boolean {
     && fn.body.statements.every(s => ts.isExpressionStatement(s) && isSetItem(s.expression))
 }
 
-/** A `removeItem` or `clear` anywhere in the body: the stub's own clear already empties storage. */
-function removesItems(fn: ts.Node | undefined): boolean {
+/** A `localStorage` call to one of `methods` anywhere in the body. */
+function callsStorage(fn: ts.Node | undefined, methods: string[]): boolean {
   if (!fn || !(ts.isArrowFunction(fn) || ts.isFunctionExpression(fn))) return false
   const visit = (node: ts.Node): boolean =>
-    isStorageCall(node, 'removeItem') || isStorageCall(node, 'clear') || ts.forEachChild(node, visit) === true
+    methods.some(method => isStorageCall(node, method)) || ts.forEachChild(node, visit) === true
   return visit(fn.body)
 }
+
+/** The stub's own clear already empties storage. */
+const removesItems = (fn: ts.Node | undefined): boolean => callsStorage(fn, ['removeItem', 'clear'])
+/** The seed would depend on what ran before it: the stub's clear, or an earlier load. */
+const readsItems = (fn: ts.Node | undefined): boolean => callsStorage(fn, ['getItem'])
 
 function racingSeeds(files: string[], shape: (fn: ts.Node | undefined) => boolean): string[] {
   const program = ts.createProgram(files, { allowJs: true, noLib: true, noResolve: true, types: [] })
@@ -89,31 +94,18 @@ function racingSeeds(files: string[], shape: (fn: ts.Node | undefined) => boolea
   return found
 }
 
-/**
- * These re-seed ONE stubbed page per scenario from a new init script that clears
- * what the previous one wrote, so a stub registered once cannot carry the seed.
- * They move to a fresh page per scenario under #31778.
- */
-const RESEEDED_PAGES = [
-  'capture-continue-turn.mjs',
-  'capture-diff-split-preference.mjs',
-  'capture-file-changes-older-turn.mjs',
-  'capture-files-tree-empty-folder.mjs',
-  'capture-pierre-chat-diffs.mjs',
-  'capture-pierre-files-tab.mjs',
-  'capture-pierre-misc-surfaces.mjs',
-  'capture-pulls-first-paint.mjs',
-  'capture-stale-collapse.mjs',
-  'capture-turn-snapshot-budget.mjs',
-]
-
 describe('harness localStorage seeds', () => {
   it('seeds a stubbed page through localStorageEntries, not its own init script', () => {
     expect(racingSeeds(harnessFiles(SCRIPTS), onlySetsItems)).toEqual([])
   })
 
-  it('leaves removing keys to the stub\'s clear on a page seeded once', () => {
-    const files = new Set(racingSeeds(harnessFiles(SCRIPTS), removesItems).map(site => site.split(':')[0]))
-    expect([...files].sort()).toEqual(RESEEDED_PAGES)
+  // A scenario that needs another seed opens a fresh page and stubs it once.
+  it('leaves removing keys to the stub\'s clear', () => {
+    expect(racingSeeds(harnessFiles(SCRIPTS), removesItems)).toEqual([])
+  })
+
+  // A seed is computed in Node, or written once per context through `storageState`.
+  it('never reads storage back to build a seed', () => {
+    expect(racingSeeds(harnessFiles(SCRIPTS), readsItems)).toEqual([])
   })
 })

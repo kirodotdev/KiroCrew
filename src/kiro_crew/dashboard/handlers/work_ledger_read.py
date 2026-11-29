@@ -34,7 +34,13 @@ from kiro_crew.dashboard.handlers.work_ledger_refusals import (
     _refuse_403,
     _validation_code,
 )
+from kiro_crew.dashboard.session_activity import (
+    session_activity_for_key,
+    session_known_execution_active,
+    session_work_pending,
+)
 from kiro_crew.dashboard.state import DashboardState
+from kiro_crew.tracing import work as trace_work
 from kiro_crew.validation import WORK_LEDGER_READ_SCHEMA, ValidationError, validate_tool_args
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
@@ -61,7 +67,8 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     ``events=<n>`` shortens each tail, ``item_id`` / ``state`` / ``since`` select
     rows (``accept_batch`` stays built from the WHOLE board, because its contract
     is the whole bar), and ``compact=true`` returns the status columns alone, the
-    derived flags among them, with no events, acceptance or batch. The route does
+    derived flags among them, with no events, acceptance or batch. A compact or
+    ``item_id`` read carries the goal's first line alone (:func:`_goal_line`). The route does
     not size the reply: the MCP tool that carries it to a model fits it to that
     runtime's cut (``mcp_work._fit_ledger``), measured on the text it delivers.
     """
@@ -102,10 +109,11 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         shown = [item for item in items if _passes_filters(item, options)]
         event_tails: dict[str, list[work_ledger.WorkEvent]] = {}
         if not compact:
-            for item in shown:
-                event_tails[item.item_id] = await asyncio.to_thread(
-                    _tail_events, key, item.item_id, tail
-                )
+            # Every shown item's tail in one executor hop: this hold is the one the
+            # Crew board's build waits on, so it must not grow with the board.
+            event_tails = await asyncio.to_thread(
+                lambda: {item.item_id: _tail_events(key, item.item_id, tail) for item in shown}
+            )
     assert record is not None
 
     state: DashboardState = request.app["state"]
@@ -126,6 +134,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
     )
     remote_live = await asyncio.to_thread(work_ledger.remote_liveness_map, key, shown)
     rows: list[dict[str, Any]] = []
+    flagged: list[dict[str, Any]] = []
     for item in shown:
         row = _row_with_flags(
             state,
@@ -136,6 +145,7 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             board=key,
             remote_live=remote_live.get(item.item_id),
         )
+        flagged.append(row)
         if item.worker_instance_id or item.retired_bindings:
             row.update(await asyncio.to_thread(_remote_row_fields, key, item))
         if compact:
@@ -174,6 +184,9 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
             f"read, so it is no longer one to return it to: {why}.",
         )
     _audit(key, "work_ledger_read", "ok", resources=f"{len(rows)} item(s)")
+    if len(shown) == len(items):
+        # The whole board: its health goes on the turn reading it (patrol counts).
+        trace_work.note_board_health(getattr(state, "sessions", None), key, flagged)
     if published_only:
         return web.json_response(
             _published_payload(
@@ -192,6 +205,11 @@ async def api_work_ledger_get(request: web.Request) -> web.Response:
         goal_items_used=record.goal_items_used,
         max_depth=depth_cap,
     )
+    if compact or options.get("item_id") is not None:
+        # A patrol or one-item read re-runs every cycle and needs the goal only to
+        # recognise it; the whole goal stays on the plain read. ``goal_id`` and
+        # ``goal_version`` still say whether it changed since that read.
+        conductor["goal"] = _goal_line(record.goal)
     payload: dict[str, Any] = {"conductor": conductor, "items": rows}
     if compact:
         payload["compact"] = True
@@ -360,9 +378,12 @@ def _row_with_flags(
         held=_slot_loop_held,
         remote=remote_live if item.worker_instance_id else None,
     )
+    pending = (
+        False if item.worker_instance_id else _slot_pending(state, item.worker_session_key or "")
+    )
     row["stale"] = work_ledger.is_stale(
         item,
-        worker_running=running,
+        worker_running=running or pending,
         worker_closed=closed,
         worker_looping=looping,
         worker_loop_held=held,
@@ -411,6 +432,20 @@ def _published_payload(
         "published_fields_only": True,
         "note": _PUBLISHED_NOTE,
     }
+
+
+#: The most characters of the goal a compact or one-item read carries.
+_GOAL_LINE_MAX = 200
+
+
+def _goal_line(goal: str) -> str:
+    """*goal*'s first line, at most :data:`_GOAL_LINE_MAX` characters, ending in an
+    ellipsis when anything was left out (a later line or the rest of this one)."""
+    text = str(goal or "").strip()
+    line = (text.splitlines() or [""])[0].rstrip()
+    if len(line) > _GOAL_LINE_MAX:
+        return line[: _GOAL_LINE_MAX - 1].rstrip() + "\u2026"
+    return line + "\u2026" if line != text else line
 
 
 #: The fields a ``compact=true`` row carries: what a patrol cycle reads to decide
@@ -552,17 +587,18 @@ def _tail_events(key: str, item_id: str, limit: int) -> list[work_ledger.WorkEve
 
 
 def _slot_running(state: DashboardState, key: str) -> bool:
-    """Whether *key*'s slot has a TURN IN FLIGHT — not merely an open tab.
+    """Whether positive evidence says *key* executes work now."""
+    return session_known_execution_active(session_activity_for_key(state, key))
 
-    ``stale`` is the conjunction "quiet past the window AND not running AND the
-    worker's last word still left the move with it", and the running half means the
-    worker is doing something (a thirty-minute build), not that its session exists. An idle worker whose tab is still open but which
-    stopped without reporting is exactly the case the flag exists to surface, and
-    testing slot EXISTENCE here would never flag it. ``orphaned`` keeps the
-    existence test, because a conductor's absence is what that flag means.
-    """
-    slot = _find_slot(state, key)
-    return bool(getattr(slot, "running", False)) if slot is not None else False
+
+def _slot_pending(state: DashboardState, key: str) -> bool:
+    """Whether current or queued work prevents *key* from being stale."""
+    return session_work_pending(session_activity_for_key(state, key))
+
+
+def _slot_turn_running(state: DashboardState, key: str) -> bool:
+    """Whether *key* has an actual model turn, not background work or admission."""
+    return "turn" in session_activity_for_key(state, key)
 
 
 def _slot_closed(state: DashboardState, key: str) -> bool:

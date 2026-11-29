@@ -206,18 +206,36 @@ describe('LTS: Feature Previews off', () => {
     for (const entry of entries) expect(settingEntryOffered(entry, GOVERNANCE)).toBe(false)
   })
 
+  it('Settings search offers no Worker status under the reply card', () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.worker-status-under-the-reply')
+    expect(entry).toBeDefined()
+    lockLts()
+    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
+  })
+
+  it('Settings search offers no Visual refresh card', () => {
+    const entry = SETTINGS_REGISTRY.find(e => e.id === 'developer.visual-refresh')
+    expect(entry).toBeDefined()
+    lockLts()
+    expect(entry && settingEntryOffered(entry, GOVERNANCE)).toBe(false)
+  })
+
   it('keeps conductor mode off, though it is on with no preview in the oss edition', () => {
     // Maintainer ruling: conductor mode left Feature Previews, and LTS keeps it off.
-    const newChatDefault = SETTINGS_REGISTRY.find(e => e.configKey === 'dashboard.new_chat_crew_mode')
-    if (!newChatDefault) throw new Error('dashboard.new_chat_crew_mode missing from the registry')
+    const conductorKeys = ['dashboard.new_chat_crew_mode', 'dashboard.auto_open_conductor_board']
+    const conductorSettings = conductorKeys.map(key => {
+      const entry = SETTINGS_REGISTRY.find(e => e.configKey === key)
+      if (!entry) throw new Error(`${key} missing from the registry`)
+      return entry
+    })
     lockOss()
     expect(crewModeEnabled()).toBe(true)
-    expect(settingEntryOffered(newChatDefault, GOVERNANCE)).toBe(true)
+    for (const entry of conductorSettings) expect(settingEntryOffered(entry, GOVERNANCE)).toBe(true)
     lockLts()
     expect(crewModeEnabled()).toBe(false)
     expect(crewModeRoot({ crew_mode_root: true })).toBe(false)
     expect(crewRootOf({ crew_root: 'root' })).toBe('')
-    expect(settingEntryOffered(newChatDefault, GOVERNANCE)).toBe(false)
+    for (const entry of conductorSettings) expect(settingEntryOffered(entry, GOVERNANCE)).toBe(false)
   })
 })
 
@@ -282,7 +300,7 @@ describe('LTS: Debug tools hidden', () => {
     lockLts()
     await renderPanel()
     const names = within(screen.getByRole('listbox', { name: 'Developer' })).getAllByRole('option').map(o => o.textContent?.trim())
-    expect(names).toEqual(['Feature Previews', 'Logs', 'System', 'Telemetry', 'Storage', 'Memory', 'Config', 'Archive'])
+    expect(names).toEqual(['Feature Previews', 'Logs', 'System', 'Telemetry', 'Storage', 'Config', 'Archive'])
   })
 
   it('its page path heals to the first page', async () => {

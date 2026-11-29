@@ -14,12 +14,14 @@ reaches every name here, and a patch through it reaches this module too
 
 from __future__ import annotations
 
+import errno
 import hashlib
 import hmac
 import json
 import logging
 import os
 import re
+import sys
 import tempfile
 import threading
 from contextlib import contextmanager
@@ -29,8 +31,10 @@ from typing import Any
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.config.loader import config_dir
-from kiro_crew.cron_script_child_env import _CRON_ENV_DENY
+from kiro_crew.config.sections_agent_env import _agent_env_denied
+from kiro_crew.cron_script_child_env import _CRON_ENV_DENY, _GRANTED_ENV_KEYS
 from kiro_crew.cron_script_paths import resolve_script_path
+from kiro_crew.env import sanitize_spec_env
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
 from kiro_crew.secrets import SecretVault
 
@@ -221,8 +225,85 @@ def _read_script_body(file_path: str) -> bytes:
     return body
 
 
+class GrantEpochsMasked(PermissionError):
+    """This process sees the agent sandbox's stand-in for ``.vault``, not the vault.
+
+    A ``PermissionError`` carrying ``EPERM`` and the vault path, so a caller that
+    already turns a macOS Seatbelt refusal of ``.vault`` into one line does the same
+    for this one.
+    """
+
+
+#: Where this process's mount namespace lists its mounts; absent off Linux.
+_MOUNTINFO_PATH = "/proc/self/mountinfo"
+
+
+def _vault_is_masked(vault: Path) -> bool:
+    """Whether *vault* is the sandbox's empty stand-in rather than the real vault.
+
+    The sandbox hides ``.vault`` from everything it runs. On macOS the OS refuses
+    the path, which already fails closed. On Linux the launcher binds an empty
+    writable directory over it, so a read finds no epochs and a write lands in a
+    copy that vanishes with the sandbox. That bind is the signal: this
+    namespace's mountinfo lists a mount on the vault path whose source the
+    launcher named (``sandbox_mount_sweep._MOUNT_SOURCE_PREFIX``), and an agent
+    can neither unmount it nor rename it. The sandbox marker is not asked: an
+    agent can unset it, and a test run inside a sandbox sets it over a data home
+    the sandbox never masked. Nor is the device number: the launcher may stage
+    the stand-in on the data home's own filesystem, and a vault an operator
+    mounted elsewhere is not a stand-in.
+    """
+    # Deferred: an import at module scope here is a name the cron_script facade serves.
+    from kiro_crew.sandbox_launcher_program import _unescape_mount_point
+    from kiro_crew.sandbox_mount_sweep import _MOUNT_SOURCE_PREFIX
+
+    try:
+        with open(_MOUNTINFO_PATH, "rb") as fh:
+            mountinfo = fh.read()
+    except OSError:
+        # macOS and Windows have no mount list, and there the OS refuses a masked
+        # vault outright, so the vault's own access decides. On Linux the sandbox
+        # binds a stand-in instead, and a confined process that cannot read its
+        # mount list cannot prove its vault is real, so it is treated as the stand-in.
+        if not sys.platform.startswith("linux"):
+            return False
+        from kiro_crew.sandbox_unavailable import agent_confinement_evidence
+
+        return agent_confinement_evidence() is not None
+    target = os.fsencode(os.path.realpath(vault))
+    # The launcher names every stand-in and stage ``kirocrew_sb_<pid>_<suffix>``,
+    # pid an ASCII positive decimal with no leading zero; a component that only
+    # shares the prefix is an operator's own directory.
+    launcher_component = re.compile(
+        re.escape(os.fsencode(_MOUNT_SOURCE_PREFIX)) + rb"[1-9][0-9]*_."
+    )
+    masked = False
+    for line in mountinfo.splitlines():
+        fields = line.split()
+        if len(fields) < 5 or _unescape_mount_point(fields[4]) != target:
+            continue
+        # A later line stacks on an earlier one at the same point, and only the top
+        # mount is what a lookup of the path reaches.
+        root = _unescape_mount_point(fields[3])
+        masked = any(launcher_component.match(part) for part in root.split(b"/"))
+    return masked
+
+
 def _grant_epochs_path() -> Path:
-    return config_dir() / ".vault" / ".grant_epochs.json"
+    """The grant-epoch file; raises :class:`GrantEpochsMasked` inside the agent sandbox.
+
+    Every epoch read and write goes through here, so none of them works on the
+    sandbox's stand-in: a removal that bumped an epoch there would delete the job
+    while its saved grant stayed replayable.
+    """
+    vault = config_dir() / ".vault"
+    if _vault_is_masked(vault):
+        raise GrantEpochsMasked(
+            errno.EPERM,
+            "hidden from the agent sandbox, so grant epochs are out of reach",
+            str(vault),
+        )
+    return vault / ".grant_epochs.json"
 
 
 def _read_grant_epochs(path: Path) -> dict[str, Any]:
@@ -436,25 +517,30 @@ def delivery_fingerprint(
     silent: bool = False,
     channel: str = "",
     thread_ts: str = "",
+    channel_type: str = "",
+    target_id: str = "",
 ) -> str:
     """Canonical fingerprint of a job's DELIVERY controls, for pin binding.
 
-    Covers every agent-mutable field that decides where (session_key,
-    channel, thread_ts) or whether (silent) a run's output is delivered:
+    Covers every field that decides where (session_key, channel, thread_ts,
+    channel_type, target_id) or whether (silent) a run's output is delivered:
     binding them one by one invites the next omission, so the pin binds
     this single canonical blob instead. Rewiring ANY of them under a
     still-valid pin fails the run closed and asks for re-approval.
+
+    The channel pair joins the blob only when set, so every pin minted
+    before it existed still verifies.
     """
-    return json.dumps(
-        {
-            "channel": channel or "",
-            "session_key": session_key or "",
-            "silent": bool(silent),
-            "thread_ts": thread_ts or "",
-        },
-        sort_keys=True,
-        separators=(",", ":"),
-    )
+    blob: dict[str, object] = {
+        "channel": channel or "",
+        "session_key": session_key or "",
+        "silent": bool(silent),
+        "thread_ts": thread_ts or "",
+    }
+    if channel_type or target_id:
+        blob["channel_type"] = channel_type
+        blob["target_id"] = target_id
+    return json.dumps(blob, sort_keys=True, separators=(",", ":"))
 
 
 def _pin_payload(
@@ -577,6 +663,48 @@ def _resolve_secret_env(secret_env: dict[str, str]) -> dict[str, str]:
             )
         resolved[key] = value.reveal()
     return resolved
+
+
+def _overlay_job_env(
+    env: dict[str, str], job_env: dict[str, str] | None, *, granted: bool, job_id: str | None
+) -> None:
+    """Add a cron job's own ``env`` block to *env*, a ``_clean_cron_env`` result.
+
+    ``job.env`` is untrusted input (an app manifest's ``crons[].env``), and the command
+    text it runs beside was vetted without it, so only data variables pass: the names a
+    grant may never use (``HOME``, ``PATH``, ``BASH_ENV``, loader and ``KIROCREW`` names,
+    the cron deny set), bash exported functions, the names ``agent.env`` refuses as code
+    channels (:func:`kiro_crew.config.sections_agent_env._agent_env_denied`), the granted
+    secret names and everything
+    :func:`kiro_crew.env.sanitize_spec_env` drops are left out, case-insensitively. The
+    runner sets its own keys (temp triple, session identity, secret file) AFTER this call.
+
+    shortcut: a secret-granted run (*granted*) gets no job env. The grant pin does not
+    cover ``job.env`` and the cron store is agent-writable, so an approved script that
+    reads its destination from env could be redirected under a still-valid pin. Bind a
+    sanitized ``job.env`` into the pin to lift this.
+    """
+    if not job_env:
+        return
+    if granted:
+        logger.warning("cron %s: job env not applied to a secret-granted run", job_id)
+        return
+    exact = {k.upper() for k in (*_SECRET_ENV_DENIED_EXACT, *_GRANTED_ENV_KEYS)}
+    # ``BASH_FUNC_echo%%`` redefines ``echo`` in a bash-backed ``sh`` child.
+    prefixes = (*_SECRET_ENV_DENIED_PREFIXES, "BASH_FUNC_")
+    # ``_agent_env_denied`` is the ``agent.env`` rule for names that make a shell, the
+    # loader, a runtime or a tool run code the command did not name (``SHELLOPTS`` with
+    # ``PS4``, ``GIT_SSH_COMMAND``, ``NODE_OPTIONS``, ``*EDITOR``, ``*PAGER``). An
+    # ungranted child's ``cc`` sandbox leaves ``~/.ssh`` readable, so such a helper
+    # would read past the vetted command.
+    allowed = (
+        (k, v)
+        for k, v in job_env.items()
+        if str(k).upper() not in exact
+        and not str(k).upper().startswith(prefixes)
+        and not _agent_env_denied(str(k).upper())
+    )
+    env.update(sanitize_spec_env(allowed))
 
 
 def _filter_grant_env(resolved: dict[str, str]) -> dict[str, str]:

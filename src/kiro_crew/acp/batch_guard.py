@@ -79,14 +79,15 @@ from kiro_crew.acp.batch_guard_tokens import (
     MAX_SCANNED_TEXT_CHARS,
     is_hex,
     is_minted,
+    json_pr_numbers,
     times_of,
     token_keys,
     tokens_of,
 )
-from kiro_crew.acp.program_name import windows_program_name
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.constants import DENY_CAUSE_BATCH_READ_WRITE, DENY_CAUSE_BATCH_WRITE_RUN
 from kiro_crew.platform.tool_names import KIRO_CLI_NAME_BY_KAS_TOOL, KIRO_TOOL_ALIASES
+from kiro_crew.program_name import windows_program_name
 from kiro_crew.security import argv_rules as _argv_rules
 from kiro_crew.security import shell_commands as _shell_commands
 from kiro_crew.security import shell_normalizer as _shell
@@ -637,6 +638,23 @@ def _all_tokens(text: Any) -> frozenset[str]:
     return frozenset(tokens_of(text) | times_of(text))
 
 
+def _resume_at(text: str, end: int, stop: int) -> tuple[int, int]:
+    """Where to read *text* (up to *stop*) again once it was read up to *end*: the
+    :data:`_CHUNK_TAIL_CHARS` before it, so a token split at *end* is read whole,
+    and the two characters before those, so a separator's context (``-``, ``#``,
+    an escape such as ``\\n``) is kept; times are read from there, as one can be
+    glued to a word (``..._at_12:34:56``). Tokens are read from past a word cut
+    there at its front, so its tail is not read as a token of its own: when it
+    runs past *end*, it is longer than any token on every read."""
+    back = end - _CHUNK_TAIL_CHARS - 2
+    if back <= 0:
+        return 0, 0
+    start = back
+    while start < stop and (text[start].isalnum() or text[start] == "_"):
+        start += 1
+    return back, start
+
+
 def _is_time(token: str) -> bool:
     return len(token) == 8 and token[2] == ":" and token[5] == ":"
 
@@ -709,7 +727,9 @@ class SeenTokens:
 class _Member:
     """One call of the batch: its class, for a shell call its bounded command (so
     it can be classified again with the operator's prefixes), the tokens of its
-    arguments, whether it mints ids, and the tokens of its result."""
+    arguments, whether it mints ids, and the tokens of its result, with how much
+    of the result's cumulative text was read: its length, its last characters and
+    the hash of what precedes them."""
 
     klass: str
     command: str = ""
@@ -721,6 +741,9 @@ class _Member:
     #: The write's target, as full paths and basenames (:func:`_edit_paths`);
     #: empty when the frames named none.
     paths: frozenset[str] = frozenset()
+    scanned: int = 0
+    scanned_tail: str = ""
+    scanned_hash: int = 0
 
     def class_with(self, extra_write_commands: tuple[str, ...]) -> str:
         if self.command and extra_write_commands:
@@ -917,6 +940,9 @@ class BatchWindow:
             held.output,
             new.edit or held.edit,
             new.paths or held.paths,
+            held.scanned,
+            held.scanned_tail,
+            held.scanned_hash,
         )
 
     def refresh(
@@ -953,7 +979,9 @@ class BatchWindow:
         """*call_id* reached a terminal status, with *output* its result text. It
         stays a member of its batch."""
         self._open.pop(liveness_key(call_id), None)
-        self.printed(call_id, output)
+        # The terminal text is read whole: a ``"pr"`` field nested in JSON is
+        # found by parsing all of it, which a cut of it cannot do.
+        self.printed(call_id, output, whole=True)
 
     def open_edit_before(self, call_id: str) -> bool:
         """Whether a file write announced before *call_id* in this batch is still
@@ -975,12 +1003,50 @@ class BatchWindow:
                     return True
         return False
 
-    def printed(self, call_id: str, output: str) -> None:
+    def printed(self, call_id: str, output: str, *, whole: bool = False) -> None:
         """*call_id* returned *output*, in a terminal update or one before it; the
-        call stays open until its terminal update."""
+        call stays open until its terminal update. *output* is cumulative, so
+        what it shares with the text already read is not read again: reading
+        resumes where it stops matching that text, :data:`_CHUNK_TAIL_CHARS`
+        before it. All of it is read when *whole*, or when what precedes the
+        remembered tail differs (a delta, a rewritten result)."""
         member = self._members.get(liveness_key(call_id))
-        if member is not None and output:
-            member.output = self._bounded(member.output | self._tokens(output))
+        if member is None or not output or not self._feeds():
+            return
+        if len(output) > MAX_SCANNED_TEXT_CHARS:
+            self.seen.complete = False
+        end = min(len(output), MAX_SCANNED_TEXT_CHARS)
+        start = 0
+        tail = member.scanned_tail
+        base = member.scanned - len(tail)
+        # The hash proves the text before the tail unchanged (keyed per process,
+        # so a result cannot be made to collide). The tail is compared one
+        # character at a time: a JSON-encoded result ends in its closing
+        # brackets, which the next cumulative update moves past.
+        if not whole and tail and hash(output[:base]) == member.scanned_hash:
+            start = base
+            for old, new in zip(tail, output[base:end]):
+                if old != new:
+                    break
+                start += 1
+        back, resume = _resume_at(output, start, end)
+        if back:
+            # A cut is never parsed as JSON (the ``,`` before it keeps
+            # tokens_of from trying): the ``"pr"`` field parse needs all of the
+            # text, so it reads the whole text on every update instead. The
+            # ``:`` before the times' cut refuses a time at its first character,
+            # whose left neighbour the cut lost.
+            found = frozenset(
+                tokens_of("," + output[resume:end])
+                | times_of(":" + output[back:end])
+                | json_pr_numbers(output)
+            )
+        else:
+            found = self._scanned(output[:end])
+        member.output = self._bounded(member.output | found)
+        member.scanned = end
+        member.scanned_tail = output[max(0, end - _CHUNK_TAIL_CHARS) : end]
+        member.scanned_hash = hash(output[: end - len(member.scanned_tail)])
 
     def note_text(self, text: str) -> None:
         """The model wrote *text*: seen once the current batch ends."""
@@ -1215,16 +1281,24 @@ def update_text(update: Any) -> str:
 
 
 #: Refusal reasons a transport keeps for the caller of ``approve_tool`` to read.
-#: An entry is taken once; a caller that never asks leaves at most this many.
+#: An entry is taken once; a caller that never asks leaves at most this many per store.
 MAX_KEPT_REFUSALS = 64
 
+#: (transport attribute, transport read method) per refuser. Separate stores keep a
+#: floor refusal from being read as a guard refusal by consumers that settle by cause.
+BATCH_REFUSALS = ("_batch_refusals", "take_batch_refusal")
+FLOOR_REFUSALS = ("_floor_refusals", "take_floor_refusal")
 
-def _keep_refusal(transport: Any, request_id: Any, reason: str) -> None:
-    kept = getattr(transport, "_batch_refusals", None)
+
+def keep_refusal(
+    transport: Any, request_id: Any, reason: str, *, store: tuple[str, str] = BATCH_REFUSALS
+) -> None:
+    attr = store[0]
+    kept = getattr(transport, attr, None)
     if not isinstance(kept, dict):
         kept = {}
         try:
-            transport._batch_refusals = kept
+            setattr(transport, attr, kept)
         except Exception:
             return
     key = _refusal_key(request_id)
@@ -1232,6 +1306,9 @@ def _keep_refusal(transport: Any, request_id: Any, reason: str) -> None:
         return
     while len(kept) >= MAX_KEPT_REFUSALS:
         kept.pop(next(iter(kept)))
+        logger.debug(
+            "dropped the oldest kept refusal reason in %s (cap %d)", attr, MAX_KEPT_REFUSALS
+        )
     kept[key] = reason
 
 
@@ -1242,22 +1319,26 @@ def _refusal_key(request_id: Any) -> str:
     return liveness_key(str(request_id))
 
 
-def take_refusal(transport: Any, request_id: Any) -> str | None:
-    """The guard's reason for refusing *request_id* on *transport*, taken once.
+def take_refusal(
+    transport: Any, request_id: Any, *, store: tuple[str, str] = BATCH_REFUSALS
+) -> str | None:
+    """The reason kept in *store* for refusing *request_id* on *transport*, taken once.
 
     ``approve_tool`` answers a guard refusal with ``False``, as it answers a
     security-floor refusal; a caller that settles requests by cause
-    (``tool_permission``) reads the reason here to tell the two apart."""
-    kept = getattr(transport, "_batch_refusals", None)
+    (``tool_permission``) reads the guard's store here to tell the two apart."""
+    kept = getattr(transport, store[0], None)
     if not isinstance(kept, dict):
         return None
     reason = kept.pop(_refusal_key(request_id), None)
     return reason if isinstance(reason, str) else None
 
 
-def take_client_refusal(client: Any, request_id: Any) -> str | None:
-    """This guard's reason for the approval of *request_id* ``client`` just refused,
-    taken once, or ``None``.
+def take_client_refusal(
+    client: Any, request_id: Any, *, store: tuple[str, str] = BATCH_REFUSALS
+) -> str | None:
+    """The reason kept in *store* for the approval of *request_id* ``client`` just
+    refused, taken once, or ``None``.
 
     The single owner of asking a client for its kept reason: a provider that wraps
     the transport forwards ``take_batch_refusal`` to the transport holding the
@@ -1265,7 +1346,7 @@ def take_client_refusal(client: Any, request_id: Any) -> str | None:
     is read as nothing. Both the audit consumers (through :func:`refusal_outcome`)
     and ``tool_permission`` call this rather than repeat the steps.
     """
-    take = getattr(client, "take_batch_refusal", None)
+    take = getattr(client, store[1], None)
     if take is None:
         return None
     reason = take(request_id)
@@ -1482,7 +1563,7 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
         raise
     except Exception:
         logger.debug("batch guard: notice steer failed; the reject still runs", exc_info=True)
-    _keep_refusal(transport, getattr(event, "request_id", ""), reason)
+    keep_refusal(transport, getattr(event, "request_id", ""), reason)
     # A refused call never runs, and its own terminal update may never arrive:
     # settle it here, so the write the model resends alone starts a new batch.
     window.settled(call_id)

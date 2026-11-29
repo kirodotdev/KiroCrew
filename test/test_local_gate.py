@@ -18,12 +18,16 @@ from __future__ import annotations
 import argparse
 import importlib
 import importlib.util
+import json
+import os
 import re
 import subprocess
 import sys
 from pathlib import Path
 
 import pytest
+
+from kiro_crew.testing.wait import default_timeout
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _SCRIPT = _REPO_ROOT / "scripts" / "local-gate.py"
@@ -43,8 +47,17 @@ def gate():
     return _load_gate()
 
 
+@pytest.fixture(autouse=True)
+def _frontend_toolchain_present(gate, _floor_monkeypatch):
+    """A plan under test must not depend on whether this host has Node or ran ``npm ci``."""
+    _floor_monkeypatch.setattr(gate, "frontend_dependencies_installed", lambda: True, raising=False)
+    _floor_monkeypatch.setattr(
+        importlib.import_module("run_scoped_tests"), "_node_launcher", lambda name: f"/usr/bin/{name}"
+    )
+
+
 def _args(**overrides):
-    defaults = {"base": "origin/main", "dry_run": True, "full": False}
+    defaults = {"base": "origin/main", "dry_run": True, "full": False, "tree_scans": False}
     defaults.update(overrides)
     return argparse.Namespace(**defaults)
 
@@ -87,25 +100,28 @@ def test_classify_evidence_does_not_flip_frontend_only(gate) -> None:
     assert frontend and not meta and not backend
 
 
+class _GitProc:
+    def __init__(self, stdout: str = "", returncode: int = 0) -> None:
+        self.returncode = returncode
+        self.stdout = stdout
+        self.stderr = ""
+
+
+_BASE_LOOKUPS = (["git", "merge-base"], ["git", "rev-parse"])
+
+
 def test_changed_files_keeps_both_rename_endpoints(gate, monkeypatch) -> None:
     """Renaming a real file INTO temp-screenshots/ must not hide the old
     path's bucket: ``--no-renames`` splits a rename into delete + add (the
-    same contract run_scoped_tests.py and CI's dorny/paths-filter apply), and
-    the porcelain parser keeps BOTH sides of a defensive ``old -> new`` arrow.
+    same contract run_scoped_tests.py and CI's dorny/paths-filter apply).
     """
-    class _Proc:
-        def __init__(self, stdout: str = "") -> None:
-            self.returncode = 0
-            self.stdout = stdout
-
     def fake_run(argv, **_kwargs):
-        if argv[:2] == ["git", "merge-base"]:
-            return _Proc("abc123\n")
+        if argv[:2] in _BASE_LOOKUPS:
+            return _GitProc("abc123\n")
+        assert "--no-renames" in argv, "neither git read may fold renames"
         if argv[:2] == ["git", "diff"]:
-            assert "--no-renames" in argv, "committed diff must not fold renames"
-            return _Proc("src/kiro_crew/gateway.py\n")
-        assert "--no-renames" in argv, "porcelain status must not fold renames"
-        return _Proc('R  src/kiro_crew/moved.py -> temp-screenshots/f/moved.png\n')
+            return _GitProc("src/kiro_crew/gateway.py\0")
+        return _GitProc("D  src/kiro_crew/moved.py\0A  temp-screenshots/f/moved.png\0")
 
     monkeypatch.setattr(gate.subprocess, "run", fake_run)
     paths = gate.changed_files("main")
@@ -114,6 +130,54 @@ def test_changed_files_keeps_both_rename_endpoints(gate, monkeypatch) -> None:
     assert "temp-screenshots/f/moved.png" in paths
     # And the classification consequence: the old backend path still counts.
     assert gate.classify(paths) == (False, False, True)
+
+
+def test_changed_files_reads_non_ascii_frontend_paths_verbatim(gate, monkeypatch) -> None:
+    """Git C-quotes a non-ASCII path in line output (``"website/src/f\\303\\251e.tsx"``)
+    and prints it verbatim only under ``-z``. A quoted name misses the
+    ``website/`` prefix, so a frontend-only diff would classify as backend.
+    The fake answers each read the way git does, with or without ``-z``.
+    """
+    committed, untracked = "website/src/fée.tsx", "website/src/née.test.tsx"
+
+    def c_quoted(path: str) -> str:
+        escaped = "".join(
+            ch if ch.isascii() else "".join(f"\\{byte:03o}" for byte in ch.encode())
+            for ch in path
+        )
+        return f'"{escaped}"'
+
+    def fake_run(argv, **_kwargs):
+        nul = "-z" in argv
+        if argv[:2] in _BASE_LOOKUPS:
+            return _GitProc("abc123\n")
+        if argv[:2] == ["git", "diff"]:
+            return _GitProc(f"{committed}\0" if nul else f"{c_quoted(committed)}\n")
+        return _GitProc(f"?? {untracked}\0" if nul else f"?? {c_quoted(untracked)}\n")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    paths = gate.changed_files("main")
+    assert paths is not None
+    assert sorted(paths) == sorted([committed, untracked])
+    assert gate.classify(paths) == (True, False, False)
+
+
+@pytest.mark.parametrize("base", ["", "   ", "--output=evil", "no-such-ref"])
+def test_changed_files_refuses_a_base_that_is_not_a_commit(gate, monkeypatch, base: str) -> None:
+    """An empty base would diff ``...HEAD`` (HEAD against itself) and report
+    nothing changed; an option-shaped one would reach ``git diff`` as a flag.
+    Either must be "cannot tell" (exit 2), and no diff may run."""
+    diffs: list[list[str]] = []
+
+    def fake_run(argv, **_kwargs):
+        if argv[:2] in _BASE_LOOKUPS:
+            return _GitProc("", returncode=1)
+        diffs.append(argv)
+        return _GitProc("")
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    assert gate.changed_files(base) is None
+    assert not [argv for argv in diffs if argv[:2] == ["git", "diff"]]
 
 
 def test_classify_mixed_diff_sets_both_flags(gate) -> None:
@@ -526,6 +590,99 @@ def test_a_missing_runner_is_a_selection_error_everywhere_else(gate) -> None:
     assert issubclass(gate.LauncherMissing, gate.SelectionUntrustworthy)
 
 
+def test_installed_website_packages_keep_the_cross_surface_set_without_fetching(
+    gate, monkeypatch
+) -> None:
+    """With ``npm ci`` done, a backend diff still runs CI's cross-surface specs,
+    through node and the vitest entry point the lockfile installed, from website/."""
+    monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
+    _related(monkeypatch, gate, {
+        "backend": ["test/test_gatewayd_diag.py"],
+        "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
+    })
+    plan = gate.build_plan(_args())
+    assert _plan_labels(plan) == ["backend (related)", "frontend (related)"]
+    _label, fe_cmd, cwd = plan.commands[1]
+    assert fe_cmd[:3] == ["/usr/bin/node", "./node_modules/vitest/vitest.mjs", "run"]
+    assert cwd == gate._REPO_ROOT / "website"
+
+
+def test_only_websites_own_vitest_counts_as_installed(gate, tmp_path, monkeypatch) -> None:
+    """A ``node_modules`` without vitest is not an install, whatever else is on PATH.
+
+    ``npx --no-install vitest`` runs a globally installed vitest when the local
+    tree lacks one, so a guard that only saw the directory would let a partial
+    install run a vitest the lockfile never pinned. The guard reads the one file
+    the runner starts.
+    """
+    real_gate = _load_gate()
+    website = tmp_path / "website"
+    (website / "node_modules").mkdir(parents=True)
+    global_bin = tmp_path / "global" / "bin"
+    global_bin.mkdir(parents=True)
+    (global_bin / "vitest").write_text("#!/bin/sh\nexit 0\n", encoding="utf-8")
+    (global_bin / "vitest").chmod(0o755)
+    monkeypatch.setenv("PATH", f"{global_bin}{os.pathsep}{os.environ.get('PATH', '')}")
+    monkeypatch.setattr(real_gate, "_REPO_ROOT", tmp_path)
+    assert real_gate.frontend_dependencies_installed() is False
+
+    entry = website / real_gate.VITEST_ENTRY
+    entry.parent.mkdir(parents=True)
+    entry.write_text("", encoding="utf-8")
+    assert real_gate.frontend_dependencies_installed() is True
+
+
+def test_missing_website_packages_skip_the_cross_surface_set_on_a_backend_diff(
+    gate, monkeypatch, capsys
+) -> None:
+    """A fresh worktree has Node but no ``website/node_modules``. A diff that
+    touched no frontend file keeps its backend run and exits 0, naming the fix."""
+    monkeypatch.setattr(gate, "frontend_dependencies_installed", lambda: False)
+    monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
+    _related(monkeypatch, gate, {
+        "backend": ["test/test_gatewayd_diag.py"],
+        "frontend": ["src/test/AcpAdapter.defaults.test.ts"],
+    })
+    plan = gate.build_plan(_args())
+    assert _plan_labels(plan) == ["backend (related)"]
+    assert plan.skipped == ["frontend"]
+    assert any(
+        "NOT RUN HERE" in note and "npm ci" in note and "CI runs them" in note
+        for note in plan.notes
+    )
+
+    monkeypatch.setattr(gate, "build_plan", lambda _args: plan)
+    monkeypatch.setattr(
+        gate.subprocess, "run",
+        lambda *_a, **_k: subprocess.CompletedProcess([], 0),
+    )
+    assert gate.main([]) == 0
+    assert "frontend related set NOT run here" in capsys.readouterr().err
+
+
+def test_missing_website_packages_fail_closed_on_a_frontend_diff(
+    gate, monkeypatch, capsys
+) -> None:
+    """A frontend change with nothing installed to test it runs nothing and
+    exits 2: a skip here would pass a frontend diff no spec ever ran on."""
+    monkeypatch.setattr(gate, "frontend_dependencies_installed", lambda: False)
+    monkeypatch.setattr(gate, "changed_files", lambda base: ["website/src/App.tsx"])
+    _related(monkeypatch, gate, {
+        "backend": ["test/test_gatewayd_diag.py"],
+        "frontend": ["src/test/App.deployRoute.test.tsx"],
+    })
+    ran: list[list[str]] = []
+
+    def record_run(cmd, *_a, **_k):
+        ran.append(cmd)
+        return subprocess.CompletedProcess(cmd, 0)
+
+    monkeypatch.setattr(gate.subprocess, "run", record_run)
+    assert gate.main([]) == 2
+    assert not [cmd for cmd in ran if cmd and cmd[0] != "git"]
+    assert "npm ci" in capsys.readouterr().err
+
+
 def test_backend_only_diff_runs_related_not_full(gate, monkeypatch) -> None:
     monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/gateway.py"])
     _related(monkeypatch, gate, {
@@ -659,6 +816,67 @@ def test_missing_node_launcher_fails_cleanly(gate, monkeypatch, capsys) -> None:
     assert "not found on PATH" in err
 
 
+def _three_batch_plan(gate):
+    plan = gate.Plan("test plan")
+    for index in (1, 2, 3):
+        plan.add(f"backend (related) {index}/3", [gate.sys.executable, "-m", "pytest", f"t{index}"],
+                 gate._REPO_ROOT)
+    return plan
+
+
+def _fake_batch_runs(gate, monkeypatch, exit_codes: dict[str, int]) -> list[str]:
+    """Answer each batch's pytest run with its exit code and record which ran."""
+    ran: list[str] = []
+
+    def fake_run(cmd, **_kwargs):
+        if cmd[0] == "git":
+            return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+        ran.append(cmd[-1])
+        return subprocess.CompletedProcess(cmd, exit_codes.get(cmd[-1], 0))
+
+    monkeypatch.setattr(gate.subprocess, "run", fake_run)
+    monkeypatch.setattr(gate, "open_proofs", lambda _env: None)
+    return ran
+
+
+def test_a_failing_batch_does_not_stop_the_later_ones(gate, monkeypatch, capsys) -> None:
+    """A host where the first batch always fails must still run the rest, and the
+    summary names every failing batch so one run shows them all."""
+    monkeypatch.setattr(gate, "build_plan", lambda _args: _three_batch_plan(gate))
+    ran = _fake_batch_runs(gate, monkeypatch, {"t1": 1, "t3": 5})
+
+    assert gate.main([]) == 1
+    assert ran == ["t1", "t2", "t3"]
+    err = capsys.readouterr().err
+    assert "2 of 3 command(s) failed: [backend (related) 1/3] rc=1, [backend (related) 3/3] rc=5" in err
+
+
+def test_fail_fast_stops_at_the_first_failing_batch(gate, monkeypatch) -> None:
+    monkeypatch.setattr(gate, "build_plan", lambda _args: _three_batch_plan(gate))
+    ran = _fake_batch_runs(gate, monkeypatch, {"t1": 1})
+
+    assert gate.main(["--fail-fast"]) == 1
+    assert ran == ["t1"]
+
+
+def test_scoped_runner_runs_every_batch_after_a_failure(monkeypatch, capsys) -> None:
+    """``run_scoped_tests.py --surface`` is the profile's per-surface gate; it must
+    not stop at the first red batch either."""
+    scoped = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(scoped, "plan", lambda _surface, _base: (["t1", "t2", "t3"], "related"))
+    monkeypatch.setattr(scoped, "argv_batches", lambda _build, targets: [["pytest", t] for t in targets])
+    ran: list[str] = []
+
+    def fake_batch(cmd, _cwd):
+        ran.append(cmd[-1])
+        return 2 if cmd[-1] == "t2" else 0
+
+    monkeypatch.setattr(scoped, "_run_batch", fake_batch)
+    assert scoped.main(["--surface", "backend"]) == 2
+    assert ran == ["t1", "t2", "t3"]
+    assert "1 of 3 batch(es) failed: batch 2 rc=2" in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # End-to-end dry run against the real repo (no tests executed)
 # ---------------------------------------------------------------------------
@@ -786,23 +1004,100 @@ def test_an_empty_platform_list_drops_nothing(
     assert "not collected" not in verdict
 
 
-def test_the_leaf_selector_imports_without_pytest_or_kiro_crew() -> None:
-    """CI's ``changes`` job runs ``leaf_test_scope.py`` with no dependencies
-    installed, and it imports this selector; the collector helper (which needs
-    pytest and kiro_crew) must load on first use, not at import."""
-    probe = (
-        "import sys; sys.path.insert(0, 'scripts'); import leaf_test_scope; "
-        "assert 'platform_collect_ignore_helpers' not in sys.modules"
-    )
+# ---------------------------------------------------------------------------
+# selection: a fixture tree is read from disk, never from a walk kept by its path
+# ---------------------------------------------------------------------------
+
+
+def test_a_second_tree_at_the_same_path_is_walked_afresh(
+    tmp_path, monkeypatch, collect_ignore_helpers
+) -> None:
+    """pytest hands a passing test's removed ``tmp_path`` to a later test whose name
+    shares its first 30 characters, so one path holds two trees in one worker. Both
+    readers of the test-tree walk must answer the second tree from its own files."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
+    root = tmp_path / "repo"
+    (root / "src" / "kiro_crew").mkdir(parents=True)
+    (root / "src" / "kiro_crew" / "widget.py").write_text("X = 1\n", encoding="utf-8")
+    (root / "test").mkdir()
+    guard_text = "from source_corpus import iter_source_texts\n"
+    diff = ["src/kiro_crew/widget.py"]
+    (root / "test" / "test_widget.py").write_text(guard_text, encoding="utf-8")
+    assert selector.related_targets("backend", diff, root=root)[0] == ["test/test_widget.py"]
+    assert selector.tree_scan_targets(root) == ["test/test_widget.py"]
+
+    (root / "test" / "test_widget_extra.py").write_text(guard_text, encoding="utf-8")
+    both = ["test/test_widget.py", "test/test_widget_extra.py"]
+    assert selector.related_targets("backend", diff, root=root)[0] == both
+    assert selector.tree_scan_targets(root) == both
+
+
+_BARE_INTERPRETER_GROUP = "local_gate_bare_interpreter"
+
+# Every case that needs an interpreter without site-packages is answered by this
+# one probe, so a single child is started for all of them. Each case records its
+# own verdict and a failure in one never hides another.
+_BARE_INTERPRETER_PROBE = """\
+import json, sys, traceback
+sys.path.insert(0, 'scripts')
+verdicts = {}
+try:
+    import leaf_test_scope
+    assert 'platform_collect_ignore_helpers' not in sys.modules
+    verdicts['leaf_import'] = {'error': ''}
+except BaseException:
+    verdicts['leaf_import'] = {'error': traceback.format_exc()}
+try:
+    import run_scoped_tests as selector
+    try:
+        selector.platform_uncollected_targets()
+    except selector.SelectionUntrustworthy as exc:
+        verdicts['fail_closed'] = {'message': str(exc), 'error': ''}
+    else:
+        verdicts['fail_closed'] = {
+            'message': '',
+            'error': 'the selector loaded the helper without pytest',
+        }
+except BaseException:
+    verdicts['fail_closed'] = {'message': '', 'error': traceback.format_exc()}
+print(json.dumps(verdicts))
+"""
+
+
+@pytest.fixture(scope="module")
+def bare_interpreter_verdicts() -> dict[str, dict[str, str]]:
     # -S: no site-packages, so neither pytest nor an installed kiro_crew is importable.
     result = subprocess.run(
-        [sys.executable, "-S", "-c", probe],
+        [sys.executable, "-S", "-c", _BARE_INTERPRETER_PROBE],
         cwd=_REPO_ROOT,
         capture_output=True,
         text=True,
         encoding="utf-8",
+        timeout=default_timeout(),
     )
     assert result.returncode == 0, result.stderr
+    return json.loads(result.stdout)
+
+
+@pytest.mark.xdist_group(name=_BARE_INTERPRETER_GROUP)
+def test_the_leaf_selector_imports_without_pytest_or_kiro_crew(bare_interpreter_verdicts) -> None:
+    """CI's ``changes`` job runs ``leaf_test_scope.py`` with no dependencies
+    installed, and it imports this selector; the collector helper (which needs
+    pytest and kiro_crew) must load on first use, not at import."""
+    assert bare_interpreter_verdicts["leaf_import"]["error"] == ""
+
+
+@pytest.mark.xdist_group(name=_BARE_INTERPRETER_GROUP)
+def test_an_interpreter_without_pytest_fails_closed_with_its_name(bare_interpreter_verdicts) -> None:
+    """A fresh worktree with no virtualenv runs the gate under a bare python3.
+    Backend selection needs the collector helper, which needs pytest, so the gate
+    must stop at exit 2 naming the interpreter, not crash with a traceback."""
+    verdict = bare_interpreter_verdicts["fail_closed"]
+    assert verdict["error"] == ""
+    assert sys.executable in verdict["message"]
+    assert "cannot import pytest" in verdict["message"]
+    assert ".venv" in verdict["message"]
 
 
 def test_the_selector_subtracts_exactly_what_the_hook_ignores(
@@ -854,3 +1149,320 @@ def test_a_windows_excluded_suite_is_not_re_enabled_by_the_related_set(
     monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
     targets, _verdict = selector.related_targets("backend", [rel])
     assert rel in targets
+
+
+# ---------------------------------------------------------------------------
+# the --tree-scans tier: guards that scan the whole source tree
+# ---------------------------------------------------------------------------
+
+
+def test_the_tree_scan_set_is_read_from_how_a_test_reads_the_tree(tmp_path, monkeypatch, collect_ignore_helpers) -> None:
+    """A test reading ``src/`` through source_corpus or walking a ``src`` root is a
+    whole-tree guard; a test that reads one named file is not."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
+    root = tmp_path / "repo"
+    tests = {
+        "test/test_corpus_guard.py": "from source_corpus import iter_source_texts\n",
+        "test/test_walk_guard.py": "SRC = ROOT / 'src'\nfiles = sorted(SRC.rglob('*.py'))\n",
+        "test/test_one_file.py": "TEXT = (ROOT / 'src' / 'kiro_crew' / 'a.py').read_text()\n",
+        "test/test_module_root_guard.py": (
+            "import kiro_crew\nroot = Path(kiro_crew.__file__).parent\nfiles = list(root.rglob('*.py'))\n"
+        ),
+        "test/test_marked_guard.py": (
+            "import pytest\nfrom scan_helpers import offenders\n"
+            "pytestmark = pytest.mark.xdist_group(name=\"tree_scan_marked\")\n"
+        ),
+    }
+    for rel, text in tests.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    assert selector.tree_scan_targets(root) == [
+        "test/test_corpus_guard.py",
+        "test/test_marked_guard.py",
+        "test/test_module_root_guard.py",
+        "test/test_walk_guard.py",
+    ]
+
+
+def test_a_guard_that_hands_its_walk_to_a_helper_is_in_the_tree_scan_set(
+    monkeypatch, collect_ignore_helpers
+) -> None:
+    """``test_core_auto_research_decoupling.py`` scans ``src/`` through
+    ``core_app_independence``, so its own text neither walks nor reads the corpus;
+    its ``tree_scan_*`` xdist group is what names it a whole-tree guard."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
+    assert "test/test_core_auto_research_decoupling.py" in selector.tree_scan_targets()
+
+
+def test_a_src_change_brings_the_import_boundary_guard_into_the_tree_scan_tier(
+    gate, monkeypatch, collect_ignore_helpers
+) -> None:
+    """The reported shape, on the real tree: a new import in
+    ``cron_script_mcp.py`` broke ``test_hooks_composition_contract.py``, which scans
+    every source file and names none of them. With ``--tree-scans`` any ``src/``
+    change runs it; without the flag the plan is unchanged."""
+    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
+    guard = "test/test_hooks_composition_contract.py"
+    monkeypatch.setattr(gate, "changed_files", lambda base: ["src/kiro_crew/cron_script_mcp.py"])
+    plan = gate.build_plan(_args(tree_scans=True))
+    tier = [cmd for label, cmd, _cwd in plan.commands if label == "backend (tree scans)"]
+    related = [cmd for label, cmd, _cwd in plan.commands if label == "backend (related)"]
+    assert any(guard in cmd for cmd in tier + related)
+    assert not any(guard in cmd for cmd in related), "the guard is not expected in the related set"
+    plain = gate.build_plan(_args())
+    assert not any(label == "backend (tree scans)" for label, _cmd, _cwd in plain.commands)
+
+
+def test_the_tree_scan_tier_adds_nothing_without_a_src_change(gate, monkeypatch) -> None:
+    monkeypatch.setattr(gate, "changed_files", lambda base: ["docs/README.md"])
+    plan = gate.build_plan(_args(tree_scans=True))
+    assert not any(label == "backend (tree scans)" for label, _cmd, _cwd in plan.commands)
+    assert "tree scans: no src/ change, none needed" in plan.notes
+
+
+# ---------------------------------------------------------------------------
+# selection: a test that reaches a changed module through a facade
+# (the re-export parser these reach is scripts/run_scoped_tests_facades.py)
+# ---------------------------------------------------------------------------
+
+
+def _facade_repo(tmp_path: Path) -> Path:
+    """An owner module, a facade re-offering two of its names, and four tests.
+
+    The facade uses both re-export spellings of this tree: an import kept with
+    ``noqa: F401`` and an ``_EXPORTS_BY_OWNER`` table. ``plain`` is imported for
+    the facade's own use, so a test naming it does not reach the owner.
+    """
+    root = tmp_path / "repo"
+    pkg = root / "src" / "kiro_crew" / "parts"
+    pkg.mkdir(parents=True)
+    (pkg / "__init__.py").write_text("", encoding="utf-8")
+    (pkg / "owner.py").write_text("HEADER_RE = 1\nLAZY = 2\nplain = 3\n", encoding="utf-8")
+    (root / "src" / "kiro_crew" / "surface.py").write_text(
+        "from kiro_crew.parts.owner import HEADER_RE  # noqa: F401\n"
+        "from kiro_crew.parts.owner import plain\n"
+        "from kiro_crew.parts import owner  # noqa: F401\n"
+        "_EXPORTS_BY_OWNER = {'kiro_crew.parts.owner': ('LAZY',)}\n"
+        "VALUE = plain\n",
+        encoding="utf-8",
+    )
+    tests = {
+        "test/test_pins_static.py": "from kiro_crew import surface\nPINNED = {'HEADER_RE': 'digest'}\n",
+        "test/test_pins_lazy.py": "from kiro_crew import surface\nassert surface.LAZY\n",
+        "test/test_uses_plain.py": "from kiro_crew import surface\nassert surface.plain\n",
+        "test/test_other_name.py": "from kiro_crew import surface\nassert surface.VALUE\n",
+    }
+    for rel, text in tests.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    return root
+
+
+def test_a_test_pinning_a_re_exported_name_is_selected_for_its_owner(
+    gate, tmp_path, monkeypatch, collect_ignore_helpers
+) -> None:
+    """A change to the owner selects the tests that name a name the facade
+    re-offers from it, by either spelling, and not a test that only imports the
+    facade or names what the facade merely uses."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
+    root = _facade_repo(tmp_path)
+    targets, verdict = selector.related_targets("backend", ["src/kiro_crew/parts/owner.py"], root=root)
+    assert "test/test_pins_static.py" in targets
+    assert "test/test_pins_lazy.py" in targets
+    assert "test/test_uses_plain.py" not in targets
+    assert "test/test_other_name.py" not in targets
+    assert "2 reaching a changed module through a facade" in verdict
+
+
+def test_a_re_exported_submodule_is_not_a_name_the_package_defines(tmp_path) -> None:
+    """``from kiro_crew.parts import owner`` binds a submodule, so a change to the
+    package's ``__init__.py`` makes ``surface`` no facade of it."""
+    selector = importlib.import_module("run_scoped_tests")
+    root = _facade_repo(tmp_path)
+    assert selector.facade_reexports(["src/kiro_crew/parts/__init__.py"], root) == {}
+
+
+_OWNER = "src/kiro_crew/parts/owner.py"
+_PACKAGE = "src/kiro_crew/parts/__init__.py"
+_SURFACE = "src/kiro_crew/surface.py"
+_RUNNER = "src/kiro_crew/parts/sub/runner.py"
+_OWNER_DEFINES = {"HEADER_RE", "helper", "Store", "LAZY"}
+_KEPT = "from kiro_crew.parts.owner import HEADER_RE"
+_FILE_WIDE_F401 = {
+    "setup.cfg": "[flake8]\nper-file-ignores =\n    src/kiro_crew/surface.py: E402,F401\n"
+}
+_LISTED_WITH_ANOTHER_FILE = {
+    "setup.cfg": "[flake8]\nper-file-ignores =\n    src/kiro_crew/other.py, src/kiro_crew/surface.py: F401\n"
+}
+_COMPOSING_PACKAGE = {
+    _PACKAGE: "from kiro_crew._facade_compose import compose as _compose\n"
+    "def compose(namespace, owners):\n"
+    "    _compose(namespace, owners)\n"
+}
+
+
+@pytest.mark.parametrize(
+    ("facade", "source", "changed", "extra", "offered"),
+    [
+        pytest.param(_SURFACE, f"{_KEPT}  # noqa: F401\n", _OWNER, {}, {"HEADER_RE"}, id="noqa-f401"),
+        pytest.param(
+            _SURFACE, f"{_KEPT}  # noqa: E402,F401\n", _OWNER, {}, {"HEADER_RE"}, id="f401-after-a-code"
+        ),
+        pytest.param(
+            _SURFACE, f"{_KEPT}  # noqa: E402, F401\n", _OWNER, {}, {"HEADER_RE"}, id="f401-after-a-space"
+        ),
+        pytest.param(_SURFACE, f"{_KEPT}  # noqa\n", _OWNER, {}, {"HEADER_RE"}, id="bare-noqa"),
+        pytest.param(_SURFACE, f"{_KEPT}  # noqa: F4\n", _OWNER, {}, {"HEADER_RE"}, id="code-prefix"),
+        pytest.param(_SURFACE, f"{_KEPT}  # noqa: E402\n", _OWNER, {}, set(), id="noqa-without-f401"),
+        pytest.param(_SURFACE, f"{_KEPT}\n", _OWNER, _FILE_WIDE_F401, {"HEADER_RE"}, id="per-file-ignores"),
+        pytest.param(
+            _SURFACE, f"{_KEPT}\n", _OWNER, _LISTED_WITH_ANOTHER_FILE, {"HEADER_RE"}, id="per-file-list"
+        ),
+        pytest.param(
+            _SURFACE, f"{_KEPT}\n__all__ = ['HEADER_RE']\n", _OWNER, {}, {"HEADER_RE"}, id="listed-in-all"
+        ),
+        pytest.param(
+            _SURFACE,
+            "_FORWARDS_BY_OWNER = {'kiro_crew.parts.owner': ('LAZY',)}\n",
+            _OWNER,
+            {},
+            {"LAZY"},
+            id="owner-keyed-table",
+        ),
+        pytest.param(
+            _SURFACE,
+            "from kiro_crew import _facade_mirror\n_OWNERS = ('kiro_crew.parts.owner',)\n",
+            _OWNER,
+            {},
+            _OWNER_DEFINES,
+            id="mirror-facade",
+        ),
+        pytest.param(
+            _SURFACE,
+            "from kiro_crew._facade_compose import compose\n"
+            "from kiro_crew.parts import owner as _owner\n"
+            "compose(globals(), (_owner,))\n",
+            _OWNER,
+            {},
+            _OWNER_DEFINES,
+            id="compose-facade",
+        ),
+        pytest.param(
+            "src/kiro_crew/parts/mirror.py",
+            "from kiro_crew import _facade_mirror\n_OWNERS = (f'{__package__}.owner',)\n",
+            _OWNER,
+            {},
+            _OWNER_DEFINES,
+            id="mirror-owner-f-string",
+        ),
+        pytest.param(
+            _SURFACE,
+            "from kiro_crew._facade_compose import compose\n"
+            "from kiro_crew.parts import owner as _owner\n"
+            "from kiro_crew import other as _other\n"
+            "compose(globals(), (_other,))\n",
+            _OWNER,
+            {},
+            set(),
+            id="imported-but-not-an-owner",
+        ),
+        pytest.param(
+            _SURFACE,
+            "from kiro_crew import parts as _parts\n_parts.compose(globals(), ())\n",
+            _OWNER,
+            _COMPOSING_PACKAGE,
+            _OWNER_DEFINES,
+            id="composing-package",
+        ),
+        pytest.param(
+            _SURFACE,
+            "from kiro_crew import parts as _parts\nCOMPOSE = _parts.compose\n",
+            _OWNER,
+            _COMPOSING_PACKAGE,
+            set(),
+            id="composing-package-unused",
+        ),
+        pytest.param(
+            _SURFACE, "from kiro_crew.parts import owner as _owner\n", _OWNER, {}, set(), id="no-helper"
+        ),
+        pytest.param(
+            _RUNNER, "from ..owner import HEADER_RE  # noqa: F401\n", _OWNER, {}, {"HEADER_RE"}, id="ancestor"
+        ),
+        pytest.param(
+            _RUNNER, "from .. import HEADER_RE  # noqa: F401\n", _PACKAGE, {}, {"HEADER_RE"}, id="package"
+        ),
+    ],
+)
+def test_each_way_a_module_offers_a_changed_module_name_is_read(
+    tmp_path, facade, source, changed, extra, offered
+) -> None:
+    """Every spelling of an offer this tree uses is read, an import the module only
+    uses is not an offer, and a mirror or compose facade serves what its owner
+    defines (not what the owner imports)."""
+    selector = importlib.import_module("run_scoped_tests")
+    files = {
+        "src/kiro_crew/__init__.py": "",
+        _PACKAGE: "HEADER_RE = 1\n",
+        "src/kiro_crew/parts/sub/__init__.py": "",
+        _OWNER: (
+            "import os\n"
+            "HEADER_RE = 1\n"
+            "def helper():\n"
+            "    return HEADER_RE\n"
+            "class Store:\n"
+            "    pass\n"
+            "if os.name:\n"
+            "    LAZY = 2\n"
+        ),
+        **extra,
+        facade: source,
+    }
+    for rel, text in files.items():
+        target = tmp_path / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    assert selector.facade_reexports([changed], tmp_path).get(facade, set()) == offered
+
+
+def test_a_test_importing_from_a_package_facade_is_selected(
+    gate, tmp_path, monkeypatch, collect_ignore_helpers
+) -> None:
+    """A package offers names through its ``__init__.py``, and a test reaches them by
+    the package's own name, never by ``__init__``."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
+    root = tmp_path / "repo"
+    files = {
+        "src/kiro_crew/__init__.py": "",
+        _PACKAGE: f"{_KEPT}  # noqa: F401\n",
+        _OWNER: "HEADER_RE = 1\n",
+        "test/test_by_dotted_name.py": "from kiro_crew.parts import HEADER_RE\n",
+        "test/test_by_package_name.py": "from kiro_crew import parts\nassert parts.HEADER_RE\n",
+    }
+    for rel, text in files.items():
+        target = root / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_text(text, encoding="utf-8")
+    targets, _verdict = selector.related_targets("backend", [_OWNER], root=root)
+    assert "test/test_by_dotted_name.py" in targets
+    assert "test/test_by_package_name.py" in targets
+
+
+def test_a_hook_module_change_selects_the_agent_surface_contract(
+    gate, monkeypatch, collect_ignore_helpers
+) -> None:
+    """The reported shape, on the real tree: ``test_agent_refactor_contracts.py``
+    pins the digest of ``_HOOK_HEADER_RE`` through ``kiro_crew.agent``, which
+    re-offers it from ``agent_materialization/kiro_hooks.py``. An edit to that
+    owner must select the contract test, or the local gate passes and CI fails."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
+    targets, _verdict = selector.related_targets(
+        "backend", ["src/kiro_crew/agent_materialization/kiro_hooks.py"]
+    )
+    assert "test/test_agent_refactor_contracts.py" in targets

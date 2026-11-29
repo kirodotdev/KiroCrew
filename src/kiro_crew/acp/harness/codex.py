@@ -17,14 +17,16 @@ Node processes and N app-servers for N sessions; ``AcpRuntime`` pays one.
 chats on one process. Which hosts put a SUBAGENT's session on the parent's runtime is
 ``ACP_BACKENDS_SESSION_SHARING``, and codex is a member: a foreground chat still owns
 its own runtime, and its subagents ride on that one rather than paying a Node process
-and an app-server each.
+and an app-server each, until one of them leaves it: ``session/close`` leaves that
+session's MCP fleet running, so the parent's later subagents take a process
+of their own (``_should_use_session_sharing``).
 
 Sharing here does not mean a session that outlives its parent. Teardown still sends
 ``session/close`` and the session still leaves the process -- a resident subagent
 session would hold its own MCP fleet on a runtime nobody is using. What a later
 ``spawn_continue`` addresses is the thread ``codex`` persisted under ``CODEX_HOME``,
-restored with ``session/load``; ``ACP_BACKENDS_HARNESS_OWNED_SESSIONS`` is the set
-that says codex resolves such a load from the sessionId alone.
+restored with ``session/resume``; ``ACP_BACKENDS_HARNESS_OWNED_SESSIONS`` is the set
+that says codex resolves such a restore from the sessionId alone.
 
 Eviction is a separate question with a separate answer, and the answer did not
 change. The teardown Crew sends is ``session/close``, and it evicts: after it the
@@ -59,8 +61,9 @@ Codex is confined by Crew's sandbox and by nothing else
 ------------------------------------------------------
 ``ACP_BACKENDS_INTERNAL_SANDBOX`` does not name codex, so :attr:`internal_sandbox`
 is False and Crew's own seatbelt/bubblewrap wrapper is the only OS confinement a
-codex session gets. The Codex sandbox modes the adapter can apply are in-process
-policy, not an OS sandbox Crew's could nest inside.
+codex session gets. Codex's own sandbox modes build an OS sandbox (bubblewrap on
+Linux, Seatbelt on macOS) that cannot start inside Crew's; ``external-sandbox`` is
+the mode that leaves confinement to Crew.
 
 Crew's tool gate ENFORCES codex, so the spawn carries a credential mask on its
 ``SpawnPlan``. For an enforced host that mask is the only thing between a
@@ -143,15 +146,17 @@ import contextlib
 import json
 import logging
 import os
+import re
 import shutil
 import subprocess as subprocess_mod
 import tomllib
-from collections.abc import Mapping
+from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
 from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
+from kiro_crew.acp.client_spawn_env import _CODEX_ACP_PKG_ENTRY, CODEX_ACP_BIN
 from kiro_crew.acp.codex_sqlite import SQLITE_HOME_ENV, seed_private_state
 from kiro_crew.acp.codex_subagent_wire import CODEX_CLIENT_CAPABILITIES
 from kiro_crew.acp.harness._common import MembershipHarness
@@ -165,10 +170,14 @@ from kiro_crew.acp.harness.base import (
 )
 from kiro_crew.acp.types import (
     ACP_BACKEND_CODEX,
+    METHOD_PROMPT,
     METHOD_SESSION_CLOSE,
+    METHOD_SESSION_NEW,
+    METHOD_SESSION_RESUME,
     METHOD_SESSION_UPDATE,
 )
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
+from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.providers.mirrors.codex import drop_unadvertised_transports
 from kiro_crew.sandbox import detect_backend, wrap_argv, wrap_argv_async
 
@@ -201,6 +210,20 @@ _CODEX_HOME_ENV = "CODEX_HOME"
 _DISABLED_STDIO_COMMAND = "true"
 _DISABLED_HTTP_URL = "http://127.0.0.1/"
 
+#: The ``config.toml`` files already logged as skipped: the read runs on every
+#: helper spawn, and one line per file per process is enough to trace it.
+_SKIPPED_CONFIG_LOGGED: set[Path] = set()
+
+
+def _log_skipped_config(config_file: Path, reason: str, exc: Exception) -> None:
+    """Warn once per process that *config_file* was skipped; never its path or content."""
+    if config_file in _SKIPPED_CONFIG_LOGGED:
+        return
+    _SKIPPED_CONFIG_LOGGED.add(config_file)
+    logger.warning(
+        "codex helper: config.toml skipped; reason=%s error=%s", reason, type(exc).__name__
+    )
+
 
 def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, Any]]:
     """Return one ``enabled = false`` entry per ``mcp_servers`` server, or ``{}``.
@@ -210,18 +233,24 @@ def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, 
     from ``config.toml`` by the time codex reads it. A server with neither key
     is left out: codex already rejects it without this override. Parsed with
     stdlib ``tomllib``, in config.toml order. A missing, unreadable or
-    malformed file yields ``{}``, so the caller injects no override. Blocking
-    file I/O: call it through ``asyncio.to_thread``.
+    malformed file yields ``{}``, so the caller injects no override; an
+    unreadable or malformed one is also logged once (:func:`_log_skipped_config`).
+    Blocking file I/O: call it through ``asyncio.to_thread``.
     """
     try:
         if not config_file.is_file():
             return {}
         text = config_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+    except UnicodeDecodeError as exc:
+        _log_skipped_config(config_file, "undecodable", exc)
+        return {}
+    except OSError as exc:
+        _log_skipped_config(config_file, "unreadable", exc)
         return {}
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except tomllib.TOMLDecodeError as exc:
+        _log_skipped_config(config_file, "toml_invalid", exc)
         return {}
     servers = data.get("mcp_servers", {})
     if not isinstance(servers, dict):
@@ -407,14 +436,19 @@ def _bundled_codex_version(argv: list[str]) -> tuple[int, int, int] | None:
     element of *argv*, through its realpath): each ancestor directory's
     ``node_modules/@openai/codex``, nearest first, skipping a directory that is
     itself a ``node_modules`` the way Node does. That finds a copy nested inside
-    the adapter's package and a hoisted one beside it alike. Only a manifest
-    named :data:`CODEX_NPM_PKG` counts, and the climb and the file size are both
-    bounded. Blocking (small file reads); callers run it off the loop.
+    the adapter's package and a hoisted one beside it alike. An npm Windows shim
+    is a text file, not a link to that script, so the walk starts from the script
+    it launches (:func:`~kiro_crew.acp.launch._npm_windows_shim_target`). Only a
+    manifest named :data:`CODEX_NPM_PKG` counts, and the climb and the file size
+    are both bounded. Blocking (small file reads); callers run it off the loop.
     """
     if not argv:
         return None
     try:
-        start = Path(os.path.realpath(argv[-1])).parent
+        shim_target = launch_mod._npm_windows_shim_target(
+            argv[-1], CODEX_ACP_BIN, _CODEX_ACP_PKG_ENTRY
+        )
+        start = Path(os.path.realpath(shim_target or argv[-1])).parent
     except (OSError, ValueError):
         return None
     for directory in [start, *start.parents][:_BUNDLED_CODEX_MAX_LEVELS]:
@@ -662,8 +696,9 @@ class CodexHarness(MembershipHarness):
     #: spawn, or empty string when no override was computed.  Consumed by
     #: :meth:`apply_spawn_env` which runs on the spawn worker after the full env
     #: (including ``agent.env``) is assembled.
-    #: ``(home, work_dir)`` of a helper spawn (background agent or tool-less spec),
-    #: whose MCP servers :meth:`apply_spawn_env` disables; ``None`` otherwise.
+    #: ``(home, work_dir)`` of a helper spawn (background agent, tool-less spec or
+    #: Bot worker), whose MCP servers :meth:`apply_spawn_env` disables; ``None``
+    #: otherwise.
     _helper_spawn: tuple[Path, str | Path | None] | None = None
 
     backend = ACP_BACKEND_CODEX
@@ -767,10 +802,13 @@ class CodexHarness(MembershipHarness):
         is_background = ctx.agent == _bg_agent
         # A tool-less helper (a spec that mounts nothing) gets the same override:
         # it can call no MCP tool, so the operator's servers would start for
-        # nothing. codex keys agent and spec_generation per process,
-        # so no chat shares it.
-        is_helper = is_background or await asyncio.to_thread(
-            _spawn_spec_is_toolless, ctx.agent, ctx.work_dir
+        # nothing. So does a Bot's worker, so from codex-acp 2.8.0 it starts none
+        # of the config.toml servers beside its grant. codex keys agent and
+        # spec_generation per process, so no chat shares it.
+        is_helper = (
+            is_background
+            or ctx.agent == MATE_WORKER_AGENT
+            or await asyncio.to_thread(_spawn_spec_is_toolless, ctx.agent, ctx.work_dir)
         )
 
         # For helper sessions apply_spawn_env reads the user config.toml and the
@@ -789,17 +827,15 @@ class CodexHarness(MembershipHarness):
         # Known residuals: a server renamed after spawn starts its fleet again
         # under the new name until the runtime recycles, and one that switches
         # between command and url under the same name conflicts with the
-        # placeholder until then. This override is lost in a session/new or
-        # session/load that carries mcpServers. codex-acp's createSessionConfig
-        # sets the mcp_servers key of the config overrides that it sends to
-        # codex to those servers alone, and codex loads the config.toml
-        # servers beneath the overrides, so that session starts the
-        # config.toml servers too. A session whose spec mounts anything, a
-        # Bot's worker included, gets no override at all, so codex starts the
-        # config.toml servers beside the servers Crew mounts. A mounted server
-        # takes the place of a config.toml server with the same name
-        # (DISABLE_MCP_CONFIG_FILTERING below). codex-acp 2.3.0 has no
-        # per-session channel that would narrow them.
+        # placeholder until then. A session/new or a restore that carries
+        # mcpServers (a worker's grant) keeps this override from codex-acp
+        # 2.8.0: createSessionConfig writes those servers over the CODEX_CONFIG
+        # mcp_servers table, so a mounted server with a config.toml server's
+        # name still starts (DISABLE_MCP_CONFIG_FILTERING below). Up to 2.7.x
+        # it set that key to the session's servers alone, and codex loads the
+        # config.toml servers beneath the overrides, so such a session starts
+        # them too. Any other spec that mounts anything gets no override, so
+        # codex starts the config.toml servers beside the servers Crew mounts.
         self._helper_spawn = (ctx.home, ctx.work_dir) if is_helper else None
 
         return SpawnPlan(
@@ -896,7 +932,7 @@ class CodexHarness(MembershipHarness):
             env[CODEX_PATH_ENV] = self._host_codex
         # codex-acp otherwise drops session entries whose names occur in global
         # config. That keeps an unbound global dashboard server in place of the
-        # gateway's verified mount, on both session/new and session/load.
+        # gateway's verified mount, on session/new and on the restore alike.
         env["DISABLE_MCP_CONFIG_FILTERING"] = "true"
         # Opt the adapter into its host-sandbox mode. resolve_spawn_masks refuses
         # every unwrapped tier, so this child always runs inside Crew's wrap. An
@@ -1009,6 +1045,87 @@ class CodexHarness(MembershipHarness):
             return requested
         return drop_unadvertised_transports(list(requested), dict(advertised))
 
+    #: How long codex-acp may hold a ``session/new`` or ``session/resume`` reply for
+    #: the array's servers. Under the runtime's own ``session/new`` floor, so a server
+    #: that never reports still leaves the session time to start.
+    MCP_STARTUP_AWAIT_MS = 30_000
+
+    def session_request(
+        self,
+        method: str,
+        params: dict[str, Any],
+        agent: str | None,
+        *,
+        agent_capabilities: dict[str, Any],
+    ) -> tuple[dict[str, Any], str | None]:
+        """Ask codex-acp to answer ``session/new`` or ``session/resume`` only once
+        its MCP servers started.
+
+        Otherwise codex gives MCP startup about one second at the first turn, and
+        a server still starting then, a gateway stub most often, is offered on no
+        tool of that turn. ``mcpStartupAwaitTimeoutMs`` holds the reply until every
+        server in the array is ready or failed, up to the cap. Of the two restore
+        requests codex-acp reads it only on ``session/resume``, which is why codex
+        restores with it (``ACP_BACKENDS_RESUME_WITHOUT_LOAD``).
+        """
+        if method not in (METHOD_SESSION_NEW, METHOD_SESSION_RESUME) or not params.get(
+            "mcpServers"
+        ):
+            return params, agent
+        meta = {
+            **(params.get("_meta") or {}),
+            "mcpStartupAwaitTimeoutMs": self.MCP_STARTUP_AWAIT_MS,
+        }
+        return {**params, "_meta": meta}, agent
+
+    #: :meth:`after_session_start` runs with no per-session state.
+    checks_stateless_session_start = True
+
+    #: The title a helper session is given before its first turn.
+    HELPER_SESSION_TITLE = "Kiro Crew helper"
+
+    #: The first codex-acp with the title generator and its ``/rename`` command;
+    #: both arrive in 1.8.0.
+    TITLE_GENERATOR_SINCE = (1, 8, 0)
+
+    async def after_session_start(
+        self,
+        state: Any,
+        session_id: str,
+        resp: dict[str, Any],
+        *,
+        send_request: Callable[[str, dict[str, Any]], Awaitable[Any]],
+        close_session: Callable[[], Awaitable[None]],
+        agent_version: str = "",
+    ) -> None:
+        """Title a helper session, so codex-acp never generates one for it.
+
+        After a session's first turn, codex-acp's title generator starts an
+        ephemeral ``thread/start`` that carries only ``cwd``, not the session's
+        config. The ``CODEX_CONFIG`` disable override (:meth:`apply_spawn_env`)
+        reaches only the session's own thread, so codex starts every server in
+        the user's ``config.toml`` for that title thread. The generator skips a
+        session whose title is explicit, and codex-acp's ``/rename`` command,
+        handled without a Codex turn, sets one. A chat keeps its generated title.
+
+        codex-acp below :data:`TITLE_GENERATOR_SINCE` has no title generator, and
+        would run ``/rename`` as a model turn, so it is sent nothing. An adapter
+        whose version does not parse is renamed. A rename that fails raises, so
+        the runtime closes the session rather than run a helper that can leak.
+        """
+        if self._helper_spawn is None:
+            return
+        version = re.match(r"(\d+)\.(\d+)\.(\d+)", agent_version or "")
+        if version and tuple(map(int, version.groups())) < self.TITLE_GENERATOR_SINCE:
+            return
+        await send_request(
+            METHOD_PROMPT,
+            {
+                "sessionId": session_id,
+                "prompt": [{"type": "text", "text": f"/rename {self.HELPER_SESSION_TITLE}"}],
+            },
+        )
+
     @property
     def wants_session_file_on_load(self) -> bool:
         """No -- the adapter locates the session from its id.
@@ -1069,9 +1186,10 @@ class CodexHarness(MembershipHarness):
         ``ACP_BACKENDS_SESSION_EVICTION``.
 
         Evict, not delete: the thread record survives under ``CODEX_HOME``, and
-        ``session/load`` on the closed id replays the conversation, also from a
-        restarted adapter. ``ACP_BACKENDS_SESSION_SHARING`` membership rests on
-        this. ``session/delete`` would ARCHIVE the thread and make later loads fail,
+        restoring the closed id (``session/resume``, as ``session/load`` would)
+        brings the conversation back, also from a restarted adapter.
+        ``ACP_BACKENDS_SESSION_SHARING`` membership rests on this. ``session/delete``
+        would ARCHIVE the thread and make later restores fail,
         and the archive still keeps the rollout on disk under ``archived_sessions/``.
         So Crew deletes a disposable session's rollout files itself, after the
         teardown: ``delete_disposable_record`` names ``agent_sdk.codex_transcripts``,
