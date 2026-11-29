@@ -104,7 +104,7 @@ def test_the_leaf_changed_files_loop_does_not_load_the_plugin(run_tests) -> None
     assert not any("ci_shard_retry" in line for line in shared)
 
 
-def test_the_changed_files_are_listed_before_the_tests_on_a_pull_request(steps) -> None:
+def test_the_changed_files_are_listed_before_the_tests_on_a_pull_request(steps, run_tests) -> None:
     names = [s.get("name", "") for s in steps]
     listed = names.index("List the files this pull request changed")
     ran = next(i for i, n in enumerate(names) if n.startswith("Run tests (Windows shard"))
@@ -115,7 +115,8 @@ def test_the_changed_files_are_listed_before_the_tests_on_a_pull_request(steps) 
     step = steps[listed]
     assert step["if"] == "${{ github.event_name == 'pull_request' }}"
     assert step["shell"] == "bash"
-    assert step["env"] == {"CHANGED_FILE": _CHANGED}
+    # The step writes the very file the tests' step hands to the plugin.
+    assert step["env"]["CHANGED_FILE"] == run_tests["env"][_retry_module().ENV_CHANGED]
     command = step["run"]
     # The pull request's own change: the merge commit against its first parent.
     # Deleted paths are left out; a renamed file is listed under its new name.
@@ -130,20 +131,23 @@ def test_the_changed_files_are_listed_before_the_tests_on_a_pull_request(steps) 
     assert 'rm -f "$CHANGED_FILE"' in command
 
 
-def test_the_summary_runs_on_a_red_shard_too(steps) -> None:
+def test_the_summary_runs_on_a_red_shard_too(steps, run_tests) -> None:
     step = _step(steps, "Summarize the shard retry")
     assert step["if"] == "${{ always() }}"
     assert step["shell"] == "bash"
     assert step["run"] == "python scripts/ci_shard_retry.py summary"
-    assert step["env"] == {_retry_module().ENV_RECORD: _RECORD}
+    # It reads the record the tests' step wrote.
+    record = _retry_module().ENV_RECORD
+    assert step["env"][record] == run_tests["env"][record]
 
 
-def test_the_record_is_uploaded_per_shard_from_a_red_shard_too(steps) -> None:
+def test_the_record_is_uploaded_per_shard_from_a_red_shard_too(steps, run_tests) -> None:
     step = _step(steps, "Upload the shard retry record")
     assert step["if"] == "${{ always() }}"
     assert step["uses"].startswith("actions/upload-artifact@")
     assert step["with"]["name"] == "windows-shard-retry-${{ matrix.group }}"
-    assert step["with"]["path"] == _RECORD
+    # It uploads the record the tests' step wrote.
+    assert step["with"]["path"] == run_tests["env"][_retry_module().ENV_RECORD]
     # A shard that retried nothing wrote no record; that is not a failure.
     assert step["with"]["if-no-files-found"] == "ignore"
 
@@ -158,13 +162,37 @@ def test_the_summary_and_the_upload_come_after_the_tests(steps) -> None:
     )
 
 
-def test_no_other_job_turns_the_retry_on(jobs) -> None:
+def _loading_steps(jobs: dict) -> list[tuple[str, dict]]:
+    """``(job name, step)`` for every step of the workflow whose script loads the plugin."""
+    return [
+        (name, step)
+        for name, job in jobs.items()
+        for step in job["steps"]
+        if "scripts.ci_shard_retry" in str(step.get("run", ""))
+        and "python -m pytest" in str(step.get("run", ""))
+    ]
+
+
+def test_every_step_that_loads_the_plugin_is_given_the_changed_files(jobs) -> None:
     retry = _retry_module()
+    loading = _loading_steps(jobs)
+    assert loading
+    for name, step in loading:
+        # Without the list the plugin retries nothing; with it, never a pull
+        # request's own test.
+        assert (step.get("env") or {}).get(retry.ENV_CHANGED), name
+        assert (step.get("env") or {}).get(retry.ENV_ON) == "1", name
 
-    def turns_it_on(step: dict) -> bool:
-        return retry.ENV_ON in (step.get("env") or {}) or "scripts.ci_shard_retry" in str(
-            step.get("run", "")
-        )
 
-    users = {name for name, job in jobs.items() if any(map(turns_it_on, job["steps"]))}
-    assert users == {"backend-test-windows"}
+def test_no_invocation_that_measures_coverage_loads_the_plugin(jobs) -> None:
+    # The retry pass drops the coverage options, so a shard that feeds the
+    # coverage gate would lose the retried tests' lines from it.
+    loading = _loading_steps(jobs)
+    assert loading
+    for name, step in loading:
+        script = step["run"].replace("\\\n", " ")
+        lines = [line for line in script.splitlines() if "python -m pytest" in line]
+        assert lines, name
+        for line in lines:
+            if _PLUGIN in line or '"${RETRY[@]}"' in line:
+                assert "--no-cov" in line, (name, line)
