@@ -175,7 +175,12 @@ allowlist, and an unreadable kit or a single-tool limit raises there instead of
 running the worker as plain chat. On codex Crew turns the servers in the
 user's and the project's `config.toml` off for a worker, as for a `kirocrew-lite`
 background session and a tool-less helper, so from codex-acp 2.8.0 none of them
-starts beside the worker's servers. A mounted server takes the place of a
+starts beside the worker's servers. Those `config.toml` files are decoded as
+codex decodes them, UTF-8 with an optional BOM, and read through
+`atomic_write.read_bytes_with_retry`, so a Windows sharing violation while
+another process holds the file is retried within that function's bounded
+budget before the file counts as unreadable and the override is dropped
+(`_read_codex_mcp_disable_overrides`). A mounted server takes the place of a
 `config.toml` server with the same name (`DISABLE_MCP_CONFIG_FILTERING`).
 codex-acp 2.7.x and older drop that override for a session that mounts servers,
 so there codex still starts the `config.toml` servers beside them
