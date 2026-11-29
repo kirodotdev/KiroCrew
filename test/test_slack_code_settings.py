@@ -1563,6 +1563,28 @@ class TestDrift:
         assert "users:read.email" not in got["required_scopes"]
         assert got["install"]["missing_scopes"] == [] and got["install"]["extra_scopes"] == []
 
+    @pytest.mark.parametrize("threads", [False, True], ids=["threads-off", "threads-on"])
+    def test_the_canvas_scope_is_a_leftover_only_while_conductor_threads_are_off(
+        self, monkeypatch: pytest.MonkeyPatch, threads: bool
+    ) -> None:
+        # Without code channels the manifest offers canvases:write on a commented
+        # line, for a Conductor thread's canvas: an install that holds it is not
+        # out of date either way, and is told it may remove it only while
+        # slack.thread_conductor is off.
+        import slack_sdk.web.async_client as sdk
+
+        scope = slack_manifest.CONDUCTOR_CANVAS_SCOPE
+        base = slack_manifest.requirements(frozenset()).bot_scopes
+        assert scope not in base and scope in slack_manifest.requirements(_CC).bot_scopes
+        monkeypatch.setattr(
+            sdk, "AsyncWebClient", lambda **kw: _FakeClient(",".join(sorted(base | {scope})))
+        )
+        cfg = loader.KiroCrewConfig()
+        cfg.slack.thread_conductor = threads
+        got = asyncio.run(scs.manifest_status(cfg, "xoxb-test", refresh=True))
+        assert got["install"]["missing_scopes"] == [] and scope not in got["required_scopes"]
+        assert got["install"]["extra_scopes"] == ([] if threads else [scope])
+
 
 class TestStatusReadKeepsARemovedToken:
     def test_the_status_read_does_not_put_back_a_token_the_watcher_removed(

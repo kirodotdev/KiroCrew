@@ -612,7 +612,11 @@ add-by-email needs it and its refusal names it.
 The Slack Code switches add gated scopes: `assistant:write` with agent
 sessions; `canvases:write`, `channels:write.invites`, `chat:write.customize`,
 `code_channels:manage`, `groups:write.invites` and `pins:write` with code
-channels.
+channels. Without code channels the manifest carries `canvases:write` on a
+commented line (`slack_manifest.CONDUCTOR_CANVAS_SCOPE`): a Conductor thread's
+canvas of its channel's work uses it when the owner adds it, an install without it
+is not out of date, and `manifest_status` does not offer it as a leftover while
+`slack.thread_conductor` is on.
 `message.groups` is subscribed alongside `message.channels` so private-channel
 turns and thread continuation are delivered.
 
@@ -3093,6 +3097,66 @@ one coalescing worker. No store is added: the board's pointers (`board_ts`,
   one, as a thread's turns fire no code-channel hooks. PR and CI are read as a code
   channel's are (`WorkerPrs._fill_worker_prs`) from the conductor session's project; a
   project `gh` cannot read leaves the PR number the worker reported, with no CI.
+- **A channel's Conductor work in one canvas** (`board/canvas.py`, issue
+  [#44337](https://github.com/kirodotdev/KiroCrew/issues/44337)). A thread's board is
+  inside its thread, and a channel has one per Conductor thread, so `board.publish`
+  also calls `canvas.sync` for a thread binding, before the board message goes out.
+  It runs only while the install's recorded bot scopes hold `canvases:write`
+  (`features.granted_scopes()`; unknown reads as not granted), so an install without
+  it makes no canvas call at all. Invariants:
+  1. *Only its own canvas.* The first thread with work in progress makes one canvas
+     per channel with `canvases.create` and the channel id (Slack tabs it there);
+     its id and document digest go into memory as soon as Slack answers and are
+     saved onto the surface record keyed by the channel id (`work_canvas_*`) before
+     any further call; a failed save keeps the pointer in memory and retries on
+     later passes at most once a minute, even with unchanged work and a known link,
+     so a restart loses the pointer only while its save is still pending.
+     Its permalink (`files.info`) is read after
+     that, and asked for again on later passes, at most once a minute, while it is
+     not known. Every later write is one `canvases.edit`
+     `replace` of that id's whole document. No call names the channel's own canvas
+     or any other canvas, and nothing is deleted. After the create the channel's
+     access is set to `read` (`canvases.access.set`, best effort), and the page says
+     edits are replaced. A canvas Slack no longer has (`canvas_not_found`) is made
+     again by the next thread with work in progress; taking a thread out never
+     makes one.
+  2. *Nothing more than the thread board.* One section per Conductor (keyed by its
+     session, so a Channel Conductor that moves between threads keeps one): the
+     thread's permalink, the board's summary line, and a table row per task from
+     `render.brief_snapshot`: name, state in the board's fixed words, PR and CI, the
+     worker's dashboard link. No goal, summary, step or branch. A task name, the
+     only agent-written text, is written as a code span with backticks and pipes
+     replaced, so no markdown in it (an unfurl `![](...)`, a mention, a link) is
+     parsed; every link is an inline `[text](url)` whose URL passed the board's own
+     `_linkable` check and holds no bracket.
+  3. *Only work in progress.* A thread whose rows are all settled, a thread that
+     ended (`thread_board._refresh`) and a Channel Conductor turned off
+     (`channel_handler`) leave the canvas; with none left it says so. A queued
+     refresh of an old anchor keeps the section while a live binding in the same
+     channel still names that Conductor session. A thread the
+     scope stops admitting keeps its last rows, as its board message does.
+  4. *Cheap writes.* The document carries no time stamp, so a stamp-only refresh
+     writes nothing; a changed document is written at most once per 20 s per channel
+     (`MIN_WRITE_GAP_SECS`), and a write held back rides the board's own re-arm
+     (`canvas.take_retry`). The same send gate as the board message
+     (`publisher._writable`: scope, Stop) is asked right before each write.
+  5. *One writer per channel.* Threads of one channel write under one lock per
+     channel, each replacing only its own section. `_sections` holds what the canvas
+     shows: a thread's new section joins it only once its own send gate passed and
+     Slack took the write, so rows a Stop or a scope change refused never ride
+     another thread's write. The conductors with a section are on the record
+     (`work_canvas_sessions`); after a restart the first write asks each of the
+     others for its section through its own board refresh (`note_ledger_write`).
+  6. *Failure is quiet.* A rate limit, a Slack-side error, `canvas_editing_locked`
+     or the channel policy's own refusal waits 60 s, doubled per failure in a row up
+     to an hour (or Slack's `Retry-After`), and is tried again: by the board's
+     re-arm for a live thread, by a timer of its own for a thread that ended, which
+     has no board refresh left. Any other refusal
+     (`missing_scope`, a plan without canvases, a channel that takes no tab) turns
+     the canvas off for that channel until the gateway restarts, with one warning;
+     the thread board is published as before and nothing is posted to the channel.
+  The board message links the canvas from its header (`render.Tabs.canvas`). A code
+  channel makes none of these calls: its plan canvas and pinned board are unchanged.
 
 ## Code-channel agent surface
 

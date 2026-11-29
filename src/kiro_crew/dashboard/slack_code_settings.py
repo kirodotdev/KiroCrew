@@ -776,11 +776,16 @@ async def manifest_status(cfg: Any, bot_token: str, *, refresh: bool = False) ->
             # Code-channel status writes latch privately (they must not turn a
             # feature off): lift that latch too.
             slack_features.clear_private_latches()
+        known = _known_scopes() - slack_manifest.OPTIONAL_BOT_SCOPES
+        if getattr(getattr(cfg, "slack", None), "thread_conductor", False) is True:
+            # Conductor threads keep their channel's work in a canvas with it (the
+            # manifest's opt-in line): held without code channels, it is no leftover.
+            known -= {slack_manifest.CONDUCTOR_CANVAS_SCOPE}
         status = await scope_probe.probe_manifest_status(
             client,
             needed_scopes,
             # Nor a removable leftover: an install that holds it keeps add-by-email.
-            known_scopes=_known_scopes() - slack_manifest.OPTIONAL_BOT_SCOPES,
+            known_scopes=known,
             probe_code_channels=slack_manifest.CODE_CHANNELS in enabled,
         )
         install = status.as_dict()
