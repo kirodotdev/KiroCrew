@@ -177,14 +177,15 @@ jobs:
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          # need SHA / merge_base X Y -- see the script's header.
+          # need SHA / base_tip BASE / merge_base X Y -- see the script's header.
           . "$GITHUB_WORKSPACE/.github/scripts/review-merge-base.sh"
           need "$BASE_SHA"
           need "$HEAD_SHA"
-          pr="$(merge_base "$BASE_SHA" "$HEAD_SHA")"
+          base="$(base_tip "$BASE_SHA")"
+          pr="$(merge_base "$base" "$HEAD_SHA")"
           need "$pr"
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
-          echo "merge-base of $BASE_SHA and $HEAD_SHA: $pr"
+          echo "merge-base of $base and $HEAD_SHA: $pr"
 
       # Non-blocking size signal: raise a concern when the REVIEWABLE diff is
       # large enough that a single review pass may not cover it reliably. Only

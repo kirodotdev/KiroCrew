@@ -170,8 +170,8 @@ jobs:
       # is the two-dot `<merge-base>..HEAD`. A two-dot diff compares two trees
       # and needs no history, and it is the same diff the three-dot range gave
       # on a full clone.
-      #   tree        merge-base of base.sha and the checkout (the UI-scope
-      #               gate and the committed-screenshot listing)
+      #   tree        merge-base of the base tip (`base_tip`) and the checkout
+      #               (the UI-scope gate and the committed-screenshot listing)
       #   patch_base  the merge ref's first parent, which is its own merge-base
       #               with it; where the checkout is not a merge commit, `tree`
       - name: Fetch the merge-base commits (shallow history)
@@ -183,12 +183,13 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          # need SHA / merge_base X Y -- see the script's header.
+          # need SHA / base_tip BASE / merge_base X Y -- see the script's header.
           . "$GITHUB_WORKSPACE/.github/scripts/review-merge-base.sh"
           # The base-owned redactor is staged from this commit.
           need "$BASE_SHA"
           tip="$(git rev-parse HEAD)"
-          tree="$(merge_base "$BASE_SHA" "$tip")"
+          base="$(base_tip "$BASE_SHA")"
+          tree="$(merge_base "$base" "$tip")"
           need "$tree"
           patch_base="$tree"
           if git rev-parse -q --verify HEAD^2 >/dev/null; then
@@ -198,7 +199,7 @@ jobs:
             echo "tree=$tree"
             echo "patch_base=$patch_base"
           } >> "$GITHUB_OUTPUT"
-          echo "merge-base of $BASE_SHA and the checkout $tip: $tree; patch base: $patch_base"
+          echo "merge-base of $base and the checkout $tip: $tree; patch base: $patch_base"
 
       # UI-scope gate: this lane only earns its Bedrock spend when the PR
       # touches a user-facing surface. website/** is the dashboard frontend;

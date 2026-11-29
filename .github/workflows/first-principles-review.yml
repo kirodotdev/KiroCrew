@@ -168,14 +168,15 @@ jobs:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
         run: |
           set -euo pipefail
-          # need SHA / merge_base X Y -- see the script's header.
+          # need SHA / base_tip BASE / merge_base X Y -- see the script's header.
           . "$GITHUB_WORKSPACE/.github/scripts/review-merge-base.sh"
           need "$BASE_SHA"
           tip="$(git rev-parse HEAD)"
-          tree="$(merge_base "$BASE_SHA" "$tip")"
+          base="$(base_tip "$BASE_SHA")"
+          tree="$(merge_base "$base" "$tip")"
           need "$tree"
           echo "tree=$tree" >> "$GITHUB_OUTPUT"
-          echo "merge-base of $BASE_SHA and the checkout $tip: $tree"
+          echo "merge-base of $base and the checkout $tip: $tree"
 
       # Scope gate. The lane needs at least one capability to inventory, so it
       # runs whenever the diff touches product or CI surface -- INCLUDING a plain
