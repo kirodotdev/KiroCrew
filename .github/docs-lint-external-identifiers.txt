@@ -311,3 +311,12 @@ supportedModels
 
 # mimo fork permission routing (harness-onboarding.md)
 decideAskRouting
+
+# nginx proxy module directive (guides/remote-and-mobile.md)
+proxy_cookie_path
+
+# AWS CLI config file key (security.md)
+web_identity_token_file
+
+# KAS session log tombstone kind (providers.md)
+checkpoint_revert
