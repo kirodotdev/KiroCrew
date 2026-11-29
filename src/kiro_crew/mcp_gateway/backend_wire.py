@@ -29,9 +29,6 @@ from kiro_crew.mcp_caller import (
 from kiro_crew.security import redact
 from kiro_crew.security.pem_scan import HEADER_PREFIX as _PEM_HEADER_PREFIX
 
-if TYPE_CHECKING:
-    from collections.abc import Callable
-
 #: Stub-uuid prefix for a gateway-internal ``tools/list`` asked on a backend's
 #: own behalf (see :meth:`Backend.probe_tool_surface`).
 TOOL_SURFACE_STUB_PREFIX = "__tool_surface__"

@@ -60,6 +60,7 @@ from kiro_crew.config.paths import config_dir
 from kiro_crew.env import describe_search_path
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
+from kiro_crew.mcp_gateway.runtime_confinement import mark_launch_stubs
 from kiro_crew.sandbox import scrub_agent_subprocess_env, wrap_argv, wrap_argv_async
 
 # The client's logger name: these lines have always been filed under it.
@@ -1088,6 +1089,7 @@ class PiLaunch(ProcessAdapter):
             *session._session_mcp_servers(),
             *(await asyncio.to_thread(session._pooled_mcp_servers)),
         ]
+        elements = await mark_launch_stubs(self.backend, session, elements)
         self._mcp_key = new_pi_mcp_handoff_key()
         payload, names = pi_mcp_handoff_payload(elements, self._nonce, self._mcp_key)
         self._mcp_handoff = await asyncio.to_thread(publish_pi_mcp_handoff, self._nonce, payload)

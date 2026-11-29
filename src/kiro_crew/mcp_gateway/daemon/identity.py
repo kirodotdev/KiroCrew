@@ -90,6 +90,8 @@ class _StubConn:
         "attested_pids",
         "peer_pid_readable",
         "owner_registered",
+        "fence_dropped",
+        "kept_for_secret",
     )
 
     def __init__(
@@ -157,6 +159,12 @@ class _StubConn:
         #: (``connection._remember_sender``) for the per-frame caller check.
         self.peer_pid_readable = False
         self.owner_registered = False
+        #: Set when a fence check dropped this connection (``connection._drop_if_confined``):
+        #: its teardown cancels its in-flight calls but never kills a shared backend.
+        self.fence_dropped = False
+        #: Set when the fence left this already-served connection on a backend
+        #: that holds ``secret://`` values (``connection._fence_verdict``).
+        self.kept_for_secret = False
 
 
 #: Live stub connections indexed by every ancestor PID of the kiro-cli

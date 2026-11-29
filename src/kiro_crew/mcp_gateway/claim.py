@@ -59,10 +59,16 @@ _CLAIM_TIMEOUT_SECS = 5.0
 class AgentBindingUnacknowledged(RuntimeError):
     """A confined runtime's agent binding reached a daemon that did not acknowledge it.
 
-    Raised by :func:`send_agent_binding` with ``require_ack=True`` so the session
-    is not started: its stubs would register with the daemon holding no record
-    that they are confined, and be served outside the runtime's sandbox.
+    Raised by :func:`send_agent_binding` with ``require_ack=True``. The session
+    still starts: its callers mark its stubs per chat (:func:`with_stubs_per_chat`),
+    because served by a daemon holding no record of the confinement they would
+    run outside the runtime's sandbox.
     """
+
+
+#: Set to ``"1"`` in a stub's environment: run the server per chat, inside the
+#: session's sandbox, without contacting the gateway (``stub_handoff``).
+PER_CHAT_ENV = "KIROCREW_MCP_PER_CHAT"
 
 
 class _DaemonNotListening(OSError):
@@ -517,6 +523,43 @@ def stub_entry_agents(params: Any) -> frozenset[str]:
     return frozenset(found)
 
 
+def with_stubs_per_chat(params: Any) -> Any:
+    """*params* with every gateway stub entry marked :data:`PER_CHAT_ENV`.
+
+    Found the way :func:`stub_entry_agents` finds them. Returns copies along the
+    path to each stub, never editing the caller's objects (an entry list can be
+    shared with another session). An ACP entry's ``env`` is a ``name``/``value``
+    array; a kiro-agent-JSON entry's is a mapping.
+    """
+    from kiro_crew.mcp_gateway import STUB_MODULE
+    from kiro_crew.mcp_gateway.rewriter_launch import _WRAPPER_MARKER, _WRAPPER_MARKER_LEGACY
+
+    def _mark(node: Any, depth: int) -> Any:
+        if depth > _STUB_SCAN_DEPTH:
+            return node
+        if isinstance(node, list):
+            return [_mark(value, depth + 1) for value in node]
+        if not isinstance(node, dict):
+            return node
+        out = {key: _mark(value, depth + 1) for key, value in node.items()}
+        raw_args = node.get("args")
+        marked = node.get(_WRAPPER_MARKER) is True or node.get(_WRAPPER_MARKER_LEGACY) is True
+        runs_stub = isinstance(raw_args, list) and any(
+            isinstance(a, str) and STUB_MODULE in a for a in raw_args
+        )
+        if marked or runs_stub:
+            env = node.get("env")
+            if isinstance(env, dict):
+                out["env"] = {**env, PER_CHAT_ENV: "1"}
+            else:
+                kept = [e for e in env if isinstance(e, dict)] if isinstance(env, list) else []
+                kept = [e for e in kept if e.get("name") != PER_CHAT_ENV]
+                out["env"] = [*kept, {"name": PER_CHAT_ENV, "value": "1"}]
+        return out
+
+    return _mark(params, 0)
+
+
 def build_agent_binding_frame(
     pid: int,
     stub_session_token: str,
@@ -572,9 +615,10 @@ async def _send_agent_binding_inner(
             return True
         if isinstance(resp, dict) and resp.get("type") == "agent-binding-rejected":
             # The owner check refused this sender, so the daemon records nothing
-            # from it, confinement included: an answer, not a missing ack.
+            # from it, confinement included. A confined runtime's session must not
+            # be served shared, so its caller treats this like a missing ack.
             logger.warning("agent binding rejected: pid=%d reason=%r", pid, resp.get("reason", ""))
-            return False
+            raise ValueError("agent binding rejected by the owner check")
         raise ValueError(f"agent binding not acknowledged: pid={pid} resp={resp!r}")
     finally:
         writer.close()
@@ -614,12 +658,14 @@ async def send_agent_binding(
 
     *require_ack* is set by the callers that write ``session/new``, ``load`` or
     ``resume`` next. For a confined runtime, a daemon that did not answer in
-    time, broke the exchange, or answered neither ``agent-bound`` nor
-    ``agent-binding-rejected`` raises :class:`AgentBindingUnacknowledged`
-    instead of returning False. Two answers still return False: a connection the
-    endpoint refuses (no stub can reach a daemon that is not listening either),
-    and ``agent-binding-rejected``, which the owner check sends a non-owner and
-    after which the daemon records nothing from it.
+    time, broke the exchange, or answered anything but ``agent-bound`` raises
+    :class:`AgentBindingUnacknowledged` instead of returning False. That includes
+    ``agent-binding-rejected``, which the owner check sends a non-owner (a
+    ``kirocrew run`` while the dashboard owns the daemon), and which an unowned
+    daemon or one that cannot read the sender's pid sends too: the daemon then
+    records no confinement for it, so its stubs must run per chat. Only a connection the
+    endpoint refuses still returns False: no stub can reach a daemon that is not
+    listening either. A runtime that is not confined always gets False.
     """
     if (
         not socket_path

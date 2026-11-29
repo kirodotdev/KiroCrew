@@ -55,6 +55,7 @@ from kiro_crew.acp.transport_errors import AcpError, AcpToolGateUnroutable
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_COPILOT
 from kiro_crew.config.paths import config_dir
 from kiro_crew.hidden_leaf_staging import auth_store_staging_dir
+from kiro_crew.mcp_gateway.runtime_confinement import mark_launch_stubs
 from kiro_crew.security.paths import is_sensitive_path
 
 __all__ = [
@@ -501,6 +502,7 @@ class CopilotLaunch(ProcessAdapter):
         # with a log line and nothing on the wire, so it is left out here and named
         # on the session's MCP report when the wire array is pruned the same way.
         kept, _pruned = await asyncio.to_thread(prune_unstartable, session._session_mcp_servers())
+        kept = await mark_launch_stubs(self.backend, session, kept)
         document = copilot_mcp_config(kept)
         # A respawn writes a fresh file; one an earlier spawn of this session never
         # got to discard goes first.

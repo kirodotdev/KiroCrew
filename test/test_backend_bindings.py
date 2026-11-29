@@ -140,6 +140,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "carry_served_tool_surface": ("function", False, "e9efe0f115a2", "backend_stubs"),
     "control_plane": ("data", False, "", ""),
     "control_plane_denial": ("data", False, "", ""),
+    "holds_secret_values": ("data", False, "", ""),
     "created_at": ("annotation", False, "", ""),
     "dead_reason": ("property", False, "04e00addceec", "backend"),
     "detach_stub": ("function", True, "b2d36fe0080b", "backend_stubs"),

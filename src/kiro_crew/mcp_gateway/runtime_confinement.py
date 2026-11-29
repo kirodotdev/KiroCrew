@@ -67,3 +67,22 @@ def runtime_confined(acp_backend: str, sandbox_mode: str) -> bool:
         )
     except Exception:  # fail closed: an unreadable tier is treated as confined
         return True
+
+
+async def mark_launch_stubs(acp_backend: str, runtime: Any, entries: list[Any]) -> list[Any]:
+    """*entries* a launch harness writes into its launch file, per chat when confined.
+
+    A launch file (Strands' and Copilot CLI's MCP config, pi's hand-off) is written
+    before the runtime's agent binding can be sent, so an unacknowledged binding
+    cannot mark those stubs later (``claim.with_stubs_per_chat`` reaches only the
+    wire array). gatewayd refuses a confined runtime's stubs anyway, so marking
+    them here changes nothing for an acknowledged one. The tier is read off the
+    event loop: it reads the governance profiles.
+    """
+    import asyncio
+
+    if not await asyncio.to_thread(runtime_confined, acp_backend, confinement_mode(runtime)):
+        return entries
+    from kiro_crew.mcp_gateway.claim import with_stubs_per_chat
+
+    return list(with_stubs_per_chat(entries))

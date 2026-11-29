@@ -36,6 +36,7 @@ from typing import TYPE_CHECKING, NoReturn, Optional
 
 from kiro_crew import _facade_mirror
 from kiro_crew.executors import configure_default_executor, subprocess_executor
+from kiro_crew.mcp_gateway import stub_handoff as _stub_handoff
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags, format_pool_label
 from kiro_crew.mcp_gateway.stub_bridge import (
     StubSession,
@@ -57,8 +58,10 @@ from kiro_crew.mcp_gateway.stub_link import (
     _FALLBACK_CLASSES,
     _HANDSHAKE_TIMEOUT_SECS,
     _REJECT_CLASS_CAPACITY,
+    _REJECT_CLASS_ISOLATION,
     _SPAWN_QUEUE_WAIT_BUDGET_SECS,
     FallbackRequestedError,
+    IsolationRefused,
     _adopt_read_ceiling,
     _ensure_backend_admitted,
     _reconnect_while_draining,
@@ -270,8 +273,11 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BRIDGE_PING_TYPE,
         _BRIDGE_PONG_TYPE,
         _ERROR_EMIT_TIMEOUT_SECS,
+        _REPLAYABLE_LINE_MAX,
+        _REPLAYABLE_MAX,
         _SPAWN_QUEUED_TYPE,
         _STDIN_QUEUE_MAXSIZE,
+        _UNFORWARDED_TYPE,
         _is_json_non_object,
         _NonObjectFrame,
         _read_frame,
@@ -281,6 +287,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _FALLBACK_COUNT_WINDOW_SECS,
         _FALLBACK_LOG_MAX_BYTES,
         _child_exit_status,
+        _fallback_argv_env,
         _fallback_log_path,
         _fallback_spawn_child,
         _fallback_target_is_own_control_plane,
@@ -306,7 +313,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _REFUSAL_EMPTY_LISTS,
         _REFUSAL_PROTOCOL_VERSION,
         _REJECT_CLASS_COMPAT,
-        _REJECT_CLASS_ISOLATION,
         _REPLAY_INIT_TIMEOUT_SECS,
         _REPLAY_OK,
         _REPLAY_REFUSE,
@@ -509,6 +515,8 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         # A session fenced tighter than a shared backend: run the server here, per
         # chat, inside its sandbox (``session_confinement``). The fallback refuses an
         # unresolved ``secret://`` value rather than launching with it.
+        if _stub_handoff.secret_blocks_per_chat(args):
+            return await _stub_handoff.serve_secret_refusal(StubSession(), server=args.server)
         logger.info("per-chat session: running %r here, not on the gateway", args.server)
         fallback_exec(args)
         return 1  # unreachable
@@ -543,6 +551,14 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         return 1  # unreachable
     except FallbackRequestedError as exc:
         await alog_fallback(exc.reason, payload["stub_uuid"], pool_label, args)
+        if exc.reject_class == _REJECT_CLASS_ISOLATION and _stub_handoff.secret_blocks_per_chat(
+            args
+        ):
+            # The gateway will not serve this caller, and the server cannot run
+            # per chat: say so instead of exiting with a crash.
+            return await _stub_handoff.serve_secret_refusal(
+                StubSession(), server=args.server, stop_event=stop_event
+            )
         logger.warning("handshake failed (%s); falling back pool=%s", exc.reason, pool_label)
         fallback_exec(args)
         return 1  # unreachable
@@ -699,6 +715,12 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             # this session. A queue-aware daemon charged that exec to its host
             # budget and releases it when this connection reaches EOF, so the
             # socket is kept open across the exec rather than closed here.
+            if cls == _REJECT_CLASS_ISOLATION and _stub_handoff.secret_blocks_per_chat(args):
+                await _safe_close(writer)
+                await alog_fallback(reason, payload["stub_uuid"], pool_label, args)
+                return await _stub_handoff.serve_secret_refusal(
+                    StubSession(), server=args.server, stop_event=stop_event
+                )
             if queue_aware:
                 _keep_socket_across_exec(writer)
             else:
@@ -785,15 +807,14 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         #   id has been answered. stdout stays open throughout, so kiro-cli never
         #   sees the transport close until the budget is genuinely spent.
         _to_fail, deferred_init_id = _split_abandoned_ids(session)
-        await _emit_error_frames(
-            _to_fail,
-            "Gateway restarted; this call was failed so it would not hang. "
-            "Retry it.",
-            pool_label=pool_label,
-        )
+        # Failed once the first reconnect attempt is not an isolation refusal;
+        # on that refusal they are sent once more to the per-chat server instead.
+        held = _stub_handoff.HeldCalls(_to_fail, pool_label=pool_label)
         session.outstanding_ids = (
             [] if deferred_init_id is None else [deferred_init_id]
         )
+        if session.has_live_subscriptions() or session.captured_init is None:
+            await held.fail()
 
         if session.has_live_subscriptions():
             # Recovering the transport for a subscribed session would hand it
@@ -842,14 +863,29 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
             )
 
         await alog_fallback(f"bridge_lost_{session.reason}", stub_uuid, pool_label, args)
-        attached = await _reconnect_while_draining(
-            args.socket,
-            payload,
-            session,
-            stop_event,
-            poolable=bool(args.poolable),
-            pool_label=pool_label,
-        )
+        try:
+            attached = await _reconnect_while_draining(
+                args.socket,
+                payload,
+                session,
+                stop_event,
+                poolable=bool(args.poolable),
+                pool_label=pool_label,
+                settle=held.fail,
+            )
+        except IsolationRefused:
+            # The daemon refuses this caller for good (a fence it may not cross),
+            # and the session's tools must keep working: run the server here,
+            # primed with the handshake kiro-cli sent once, and send it the calls
+            # the daemon dropped.
+            await held.replay(session)
+            handed_off = await _stub_handoff.live_handoff(
+                args, session, stop_event, stub_uuid=stub_uuid, pool_label=pool_label
+            )
+            if handed_off is not None:
+                return handed_off
+            break
+        await held.fail()
         if attached is None:
             logger.warning(
                 "stub could not re-attach to the gateway after %s; this session "
@@ -900,6 +936,8 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
                 "the call was stopped. Start a new session to use the server "
                 "again; it then runs in that session."
                 if session.target_withdrawn
+                else session.handoff_refused
+                if session.handoff_refused
                 else "Gateway stopped responding and could not be reached again; "
                 "this call was failed so it would not hang. Start a new session "
                 "to restore these tools."

@@ -698,11 +698,13 @@ def test_the_daemon_binding_table_drops_the_oldest_live_one_with_a_warning(
     ("reply", "expected"),
     [
         (b'{"type":"agent-bound","agents":1}\n', True),
-        (b'{"type":"agent-binding-rejected"}\n', False),
+        (b'{"type":"agent-binding-rejected"}\n', ValueError),
     ],
 )
 async def test_the_binding_send_reads_the_daemons_ack(monkeypatch, reply, expected) -> None:
-    """The real frame goes out on the socket; only an ``agent-bound`` reply is success."""
+    """The real frame goes out on the socket; only an ``agent-bound`` reply is success,
+    and a rejection is reported as an error (``send_agent_binding`` decides what it
+    means for the caller)."""
     sent: list[bytes] = []
     reader = asyncio.StreamReader()
     reader.feed_data(reply)
@@ -716,10 +718,14 @@ async def test_the_binding_send_reads_the_daemons_ack(monkeypatch, reply, expect
         return reader, writer
 
     monkeypatch.setattr(claim_mod.transport, "connect", _connect)
-    ok = await claim_mod._send_agent_binding_inner(
+    send = claim_mod._send_agent_binding_inner(
         "/s", RUNTIME_PID, TOKEN, frozenset({OWN_AGENT}), "start-1"
     )
-    assert ok is expected
+    if expected is ValueError:
+        with pytest.raises(ValueError):
+            await send
+    else:
+        assert await send is expected
     (frame,) = [json.loads(line) for line in sent]
     assert frame["type"] == "agent-binding"
     assert frame["agents"] == [OWN_AGENT] and frame["pid"] == RUNTIME_PID

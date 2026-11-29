@@ -72,6 +72,7 @@ from kiro_crew.mcp_gateway.daemon.wire import (
 )
 from kiro_crew.mcp_gateway.pool import BackendPool, PoolKey
 from kiro_crew.mcp_gateway.prewarm import HotKeyStore
+from kiro_crew.mcp_gateway.stub_bridge import _UNFORWARDED_TYPE as _STUB_UNFORWARDED_TYPE
 from kiro_crew.start_priority import priority_from_wire
 
 if TYPE_CHECKING:
@@ -275,9 +276,143 @@ def _unproven_caller(conn: _StubConn) -> bool:
     return conn.peer_pid_readable and not conn.owner_registered
 
 
+def _fenced_unproven(conn: _StubConn) -> bool:
+    """An unproven caller the fence applies to: not one it kept for a secret server."""
+    return not conn.kept_for_secret and facade._unproven_caller(conn)
+
+
 def _still_admitted(conn: _StubConn) -> bool:
     """Whether *conn* may still have a tool call written (asked under the write lock)."""
-    return not _confined(conn) and not facade._unproven_caller(conn)
+    return not _confined(conn) and not _fenced_unproven(conn)
+
+
+#: Fence verdicts for one frame (:func:`_fence_verdict`).
+_FENCE_SERVE = "serve"
+_FENCE_DROP = "drop"
+_FENCE_DRAIN = "drain"
+
+#: A draining connection re-checks its in-flight calls this often while idle, and
+#: answers the ones still open after the cap itself, then closes.
+_FENCE_DRAIN_POLL_SECS = 0.2
+_FENCE_DRAIN_MAX_SECS = 600.0
+
+
+#: Pending kinds a fence leaves to ``detach_stub``: a listen stream and lease
+#: transitions are never answered for one caller alone, and other sessions'
+#: subscriptions ride on the lease ones.
+_FENCE_UNOWNED_METHODS = frozenset(
+    {"subscriptions/listen", "resources/subscribe", "resources/unsubscribe"}
+)
+
+
+def _owned_calls(backend: Optional[Backend], stub_uuid: str) -> list[tuple[str, Any]]:
+    """``(forward id, pending)`` for this stub's calls the backend still owes an answer.
+
+    A cancelled call is left out: the backend never answers it.
+    """
+    pending = getattr(backend, "_pending_requests", None) if backend is not None else None
+    if not isinstance(pending, dict):
+        return []
+    return [
+        (fid, p)
+        for fid, p in list(pending.items())
+        if getattr(p, "stub_uuid", None) == stub_uuid
+        and not getattr(p, "cancelled", False)
+        and getattr(p, "method", "") not in _FENCE_UNOWNED_METHODS
+    ]
+
+
+def _stub_in_flight(backend: Optional[Backend], stub_uuid: str) -> list[Any]:
+    """This stub's calls the backend has been sent and still owes an answer."""
+    return [p for _fid, p in _owned_calls(backend, stub_uuid)]
+
+
+def _drain_pending(backend: Optional[Backend], stub_uuid: str) -> bool:
+    """Whether a fenced connection still waits for an answer to reach it.
+
+    Counts an MCP Apps result still being prepared (``Backend._apps_tasks``): its
+    pending entry is already gone, and the result is delivered to the stub when
+    the UI fetch ends. The set is the backend's, so any unfinished one counts.
+    """
+    if _stub_in_flight(backend, stub_uuid):
+        return True
+    tasks = getattr(backend, "_apps_tasks", None) if backend is not None else None
+    return isinstance(tasks, set) and any(not t.done() for t in tasks)
+
+
+def _fence_verdict(conn: _StubConn, backend: Optional[Backend]) -> str:
+    """Serve, drop, or drain *conn*, logged and audited once.
+
+    A confined caller is dropped at once. An unproven caller with calls in flight
+    is drained: nothing more it sends is forwarded, and it stays open, answered
+    pings and all, until those calls are answered. Its stub then runs the server
+    per chat and sends it only frames this daemon never forwarded, so no call runs
+    twice. An unproven caller with nothing in flight is dropped.
+    """
+    if _confined(conn):
+        reason, verdict = "inside a confined runtime", _FENCE_DROP
+    elif not conn.kept_for_secret and facade._unproven_caller(conn):
+        if backend is not None and getattr(backend, "holds_secret_values", False):
+            # Owner-accepted residual: a server whose env holds secret:// values
+            # cannot run per chat, so an already-served unproven caller keeps it
+            # shared, as before this fence. Only a confined caller is cut.
+            conn.kept_for_secret = True
+            logger.warning(
+                "stub %s is not under a runtime the gateway bound; kept on a "
+                "secret-holding backend",
+                conn.stub_uuid,
+            )
+            return _FENCE_SERVE
+        reason = "not under a runtime the gateway bound"
+        verdict = _FENCE_DRAIN if _drain_pending(backend, conn.stub_uuid) else _FENCE_DROP
+    else:
+        return _FENCE_SERVE
+    if not conn.fence_dropped:
+        conn.fence_dropped = True
+        logger.warning(
+            "stub %s is %s; %s conn",
+            conn.stub_uuid,
+            reason,
+            "draining" if verdict == _FENCE_DRAIN else "dropping",
+        )
+        facade._audit_peer_denied(f"stub {conn.stub_uuid}: {reason}")
+    return verdict
+
+
+#: Control frame telling a stub the request with this ``id`` was never sent to a
+#: backend, so its per-chat server may run it (``stub_handoff.HeldCalls``). The
+#: stub's reader owns the spelling.
+UNFORWARDED_TYPE = _STUB_UNFORWARDED_TYPE
+
+
+def _settles_in_flight(msg: dict[str, Any], backend: Backend, stub_uuid: str) -> bool:
+    """A frame that answers the server or cancels one of this stub's open calls."""
+    if "id" in msg and "method" not in msg:
+        return True
+    if msg.get("method") != "notifications/cancelled":
+        return False
+    params = msg.get("params")
+    rid = params.get("requestId") if isinstance(params, dict) else None
+    return any(p.original_id == rid for p in _stub_in_flight(backend, stub_uuid))
+
+
+async def _note_unforwarded(writer: asyncio.StreamWriter, msg: dict[str, Any]) -> None:
+    """Tell the stub a request it sent was not forwarded (a fence held it back)."""
+    if "method" not in msg or msg.get("id") is None:
+        return
+    with contextlib.suppress(OSError, ConnectionError):
+        await _write_json_line(writer, {"type": UNFORWARDED_TYPE, "id": msg["id"]})
+
+
+async def _writes_settled(writer: asyncio.StreamWriter) -> None:
+    """Return once a write to the stub that is already under way has finished."""
+    lock = getattr(writer, "_mc_write_lock", None)
+    if lock is None:
+        return
+    with contextlib.suppress(asyncio.TimeoutError):
+        async with asyncio.timeout(_FENCE_DRAIN_POLL_SECS * 10):
+            async with lock:
+                pass
 
 
 def _drop_if_confined(conn: _StubConn) -> bool:
@@ -288,10 +423,11 @@ def _drop_if_confined(conn: _StubConn) -> bool:
     """
     if _confined(conn):
         reason = "inside a confined runtime"
-    elif facade._unproven_caller(conn):
+    elif _fenced_unproven(conn):
         reason = "not under a runtime the gateway bound"
     else:
         return False
+    conn.fence_dropped = True
     logger.warning("stub %s is %s; dropping conn", conn.stub_uuid, reason)
     facade._audit_peer_denied(f"stub {conn.stub_uuid}: {reason}")
     return True
@@ -711,10 +847,27 @@ async def _handle_connection(
         )
         # The backend whose gone wake this connection already took.
         woken: Optional[Backend] = None
+        draining_until: Optional[float] = None
         while True:
+            if draining_until is not None:
+                if not _drain_pending(backend, stub_uuid) and (inbox is None or inbox.empty()):
+                    # The answers have left the backend's table; wait for the one
+                    # the writer may still be sending before the conn closes.
+                    await _writes_settled(writer)
+                    logger.info("stub %s: in-flight calls answered; closing fenced conn", stub_uuid)
+                    return
+                if time.monotonic() >= draining_until:
+                    return
             try:
                 if pending:
                     line = pending.popleft()
+                elif draining_until is not None:
+                    try:
+                        line = await asyncio.wait_for(
+                            reader.readuntil(b"\n"), timeout=_FENCE_DRAIN_POLL_SECS
+                        )
+                    except asyncio.TimeoutError:
+                        continue
                 else:
                     gone = (
                         None
@@ -768,8 +921,52 @@ async def _handle_connection(
             # nothing more is forwarded for it. Asked again after every await
             # below that can let such a claim land, before ``ready`` and before
             # each forward.
-            if _drop_if_confined(conn):
+            verdict = _fence_verdict(conn, backend)
+            if (
+                verdict == _FENCE_DROP
+                and not _confined(conn)
+                and inbox is not None
+                and not inbox.empty()
+            ):
+                # Answers already on their way to this stub are delivered first.
+                verdict = _FENCE_DRAIN
+            if verdict == _FENCE_DROP and draining_until is not None and not _confined(conn):
+                # Once draining, an unproven caller stays drained until its answers
+                # are delivered (the check at the top of the loop); only a confined
+                # one is cut at once.
+                verdict = _FENCE_DRAIN
+            if verdict == _FENCE_DROP:
+                await _note_unforwarded(writer, msg)
                 return
+            if verdict == _FENCE_DRAIN:
+                if draining_until is None:
+                    draining_until = time.monotonic() + _FENCE_DRAIN_MAX_SECS
+                if msg.get("type") == "ping":
+                    try:
+                        await _write_json_line(writer, {"type": "pong"})
+                    except (OSError, ConnectionError):
+                        return
+                    continue
+                if msg.get("type") == "unregister":
+                    return
+                if backend is not None and _settles_in_flight(msg, backend, stub_uuid):
+                    # A reply to the server's own request, or a cancel of a call
+                    # still running: neither starts work, and holding it back would
+                    # keep that call, and this drain, open.
+                    try:
+                        await backend.forward_from_stub(
+                            stub_uuid,
+                            msg,
+                            caller=_caller_for_backend(backend, caller, conn),
+                            tenant_nonce=conn.tenant_nonce,
+                        )
+                    except Exception:  # noqa: BLE001 -- the drain still ends at its cap
+                        logger.debug("drain forward failed for %s", stub_uuid, exc_info=True)
+                    continue
+                # A new request is not forwarded: the stub is told, and sends it to
+                # its per-chat server.
+                await _note_unforwarded(writer, msg)
+                continue
             # Claim-push pickup: a concurrent ``claim`` connection may have
             # re-targeted this connection's identity via ``conn.caller``.
             # Sync per-frame so the very next forward carries the new caller.
@@ -1035,6 +1232,8 @@ async def _handle_connection(
                 )
             except ForwardWithdrawn:
                 _drop_if_confined(conn)
+                # Never written: the stub may send it to its per-chat server.
+                await _note_unforwarded(writer, msg)
                 return
             except BackendGone as exc:
                 # Transparent respawn: a shared backend dying must NOT brick
@@ -1133,6 +1332,8 @@ async def _handle_connection(
                         )
                     except ForwardWithdrawn:
                         _drop_if_confined(conn)
+                        # Never written: the stub may send it to its per-chat server.
+                        await _note_unforwarded(writer, msg)
                         return
                     continue
                 # A request the old backend is known never to have received is
@@ -1164,6 +1365,8 @@ async def _handle_connection(
                         )
                     except ForwardWithdrawn:
                         _drop_if_confined(conn)
+                        # Never written: the stub may send it to its per-chat server.
+                        await _note_unforwarded(writer, msg)
                         return
                     except BackendGone as again:
                         await _write_json_line(
@@ -1176,6 +1379,9 @@ async def _handle_connection(
                 await _write_json_line(writer, _jsonrpc_error(msg, f"forward failed: {exc}"))
                 return
     finally:
+        if conn.fence_dropped and not _confined(conn):
+            # A reply the writer is sending right now reaches the stub first.
+            await _writes_settled(writer)
         await _teardown_connection(conn, _probe, backend, writer_task, pool, stub_uuid)
 
 
@@ -1265,7 +1471,10 @@ async def _teardown_connection(
         # Scope B: if no consumers remain and the backend had in-flight
         # tool work, kill+respawn (the cancel notification is best-effort —
         # the backend may not honour it).
-        if remaining == 0 and had_in_flight:
+        # A fence drop is not a hung client: the server is shared with other
+        # chats, and killing it would cut their work too. Any call still open
+        # is cancelled by this teardown and failed by the stub itself.
+        if remaining == 0 and had_in_flight and not conn.fence_dropped:
             await backend.recycle_if_idle()
         # Scope B: if quarantined and now drained, recycle
         elif remaining == 0 and backend.quarantined:

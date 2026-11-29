@@ -70,10 +70,12 @@ from kiro_crew.agent_sdk.project_mcp_holds import hold_project_servers
 from kiro_crew.agent_sdk.tool_search import spec_grants_tool_search
 from kiro_crew.config import live
 from kiro_crew.mcp_gateway.claim import (
+    AgentBindingUnacknowledged,
     mint_stub_session_token,
     send_agent_binding,
     send_claim,
     stub_entry_agents,
+    with_stubs_per_chat,
 )
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
@@ -1148,17 +1150,23 @@ async def _own_stub_session(
         # key is not known yet too: the stubs ``session/new`` starts are served
         # their agent's declared env only when gatewayd already holds this.
         # With no entries it sends nothing unless the runtime is confined, which
-        # gatewayd must know before any stub of it registers: an unacknowledged
-        # confined binding raises, so the session request is never written.
-        await send_agent_binding(
-            self._mcp_gateway_socket,
-            self.pid,
-            token,
-            stub_entry_agents(entries),
-            acp_backend=getattr(self, "_acp_backend", ""),
-            sandbox_mode=confinement_mode(self),
-            require_ack=True,
-        )
+        # gatewayd must know before any stub of it registers. Unacknowledged, the
+        # session still starts, with its stubs marked to run per chat.
+        try:
+            await send_agent_binding(
+                self._mcp_gateway_socket,
+                self.pid,
+                token,
+                stub_entry_agents(entries),
+                acp_backend=getattr(self, "_acp_backend", ""),
+                sandbox_mode=confinement_mode(self),
+                require_ack=True,
+            )
+        except AgentBindingUnacknowledged:
+            logger.warning(
+                "gateway did not acknowledge a sandboxed session; its MCP servers run per chat"
+            )
+            entries = with_stubs_per_chat(entries)
     if entries and self._mcp_gateway_socket and session_key and self.pid:
         await send_claim(
             self._mcp_gateway_socket,
