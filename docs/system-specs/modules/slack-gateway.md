@@ -706,9 +706,10 @@ take the hold in `cli.main` after argument parsing.
   reports), and its attachment does not cover the promoted tree's launcher
   (`apparmor.attachment_covers`), promotion would move that launcher out of the
   attachment and the next fresh service start would run unconfined
-  (`wheel_apply.userns_reattach_needed`). The `crew-venv-*/bin/kirocrew`
-  attachment `service install` renders for a managed install covers every
-  version's tree, so only a profile naming one tree's exact path waits
+  (`wheel_apply.userns_reattach_needed`). The `crew-venv-*/bin/kirocrew` (or,
+  with the installer's venv, `crew-venv{,-*}/bin/kirocrew`) attachment
+  `service install` renders for a managed install covers every version's tree,
+  so only a profile naming one tree's exact path waits
   ([security](security.md), "The service attachment follows updates").
   The unattended apply stops before it builds and sends one notice per version
   naming the two commands (`kirocrew update`, then `kirocrew service install`).
