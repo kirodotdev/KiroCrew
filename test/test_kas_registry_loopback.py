@@ -22,6 +22,7 @@ import pytest
 from kiro_crew import kas_registry_loopback as reg
 from kiro_crew import loopback_peer
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
 @pytest.fixture(autouse=True)
@@ -192,7 +193,7 @@ async def test_the_claim_carries_the_channel_the_chats_turn_named(monkeypatch):
     flags = encode_target_args(["--socket", "/run/gw.sock"])
     launch = reg.Launch("python", ("-m", "stub", f"{STUB_FLAGS_FLAG}={flags}"), (), "", "tok")
     bridge = site._Bridge(server="kirocrew-cron", pid=pid, launch=launch)
-    bridge.proc = SimpleNamespace(pid=4242)
+    bridge.proc = SimpleNamespace(pid=UNALLOCATABLE_PID)
     await bridge.claim()
 
     provider = sp_mod.AcpSessionProvider.__new__(sp_mod.AcpSessionProvider)
@@ -203,8 +204,8 @@ async def test_the_claim_carries_the_channel_the_chats_turn_named(monkeypatch):
     await bridge.claim()
 
     assert sent == [
-        ("/run/gw.sock", 4242, "session-of-tok", None),
-        ("/run/gw.sock", 4242, "session-of-tok", "C123"),
+        ("/run/gw.sock", UNALLOCATABLE_PID, "session-of-tok", None),
+        ("/run/gw.sock", UNALLOCATABLE_PID, "session-of-tok", "C123"),
     ]
 
 
