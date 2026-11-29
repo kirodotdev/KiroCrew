@@ -334,16 +334,19 @@ def _read_text_file(path: str, limit: int) -> tuple[str, str]:
 
     A file that starts with a UTF-16 byte-order mark (what Windows PowerShell
     5.1's ``>`` and ``Out-File`` and Notepad's "Unicode" save) is decoded as
-    UTF-16, any other file as UTF-8 (a leading UTF-8 mark, what Notepad's
-    "UTF-8 with BOM" writes, is dropped), both with ``errors="replace"`` and the
-    newline translation of a text-mode ``open``. One handle serves the sniff
-    and the read, so the bytes sniffed are the bytes decoded.
+    UTF-16, any other file as UTF-8, both with ``errors="replace"`` and the
+    newline translation of a text-mode ``open``. A whole leading UTF-8 mark
+    (what Notepad's "UTF-8 with BOM" writes) is skipped; a file that only starts
+    like one is decoded from its first byte, so its bytes are replaced, not
+    dropped. One handle serves the sniff and the read, so the bytes sniffed are
+    the bytes decoded.
 
     Returns what :func:`_clean_text` returns."""
     with open(path, "rb") as raw:
-        utf16 = raw.read(2) in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
-        raw.seek(0)
-        encoding = "utf-16" if utf16 else "utf-8-sig"
+        head = raw.read(3)
+        utf16 = head[:2] in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
+        raw.seek(3 if head == codecs.BOM_UTF8 else 0)
+        encoding = "utf-16" if utf16 else "utf-8"
         with io.TextIOWrapper(raw, encoding=encoding, errors="replace") as fh:
             return _clean_text(fh.read(), limit)
 

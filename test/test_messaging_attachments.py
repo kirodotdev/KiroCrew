@@ -558,9 +558,14 @@ class TestIngestAttachments:
             pytest.param(b"ab\xef\xbb\xbfcd", "ab\ufeffcd", id="a-mark-after-the-first-character"),
             pytest.param(b"ab\xffcd", "ab\ufffdcd", id="invalid-utf8-is-replaced"),
             pytest.param(b"a\r\nb\rc", "a\nb\nc", id="newlines-are-translated"),
+            # Bytes that only start like a mark are decoded and replaced, not dropped.
+            pytest.param(b"\xef", "\ufffd", id="one-byte-of-a-mark-is-replaced"),
+            pytest.param(b"\xef\xbb", "\ufffd", id="two-bytes-of-a-mark-are-replaced"),
+            pytest.param(b"\xef\xbbA", "\ufffdA", id="a-broken-mark-before-text-is-replaced"),
+            pytest.param(b"\xef\xbb\xbf\xef\xbb", "\ufffd", id="a-mark-then-a-broken-one"),
         ],
     )
-    def test_a_utf8_file_reads_as_before_apart_from_one_leading_mark(
+    async def test_a_utf8_file_reads_as_before_apart_from_one_leading_mark(
         self, tmp_path, data, expected
     ):
         path = tmp_path / "t.txt"
