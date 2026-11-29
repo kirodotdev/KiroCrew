@@ -445,13 +445,16 @@ def _tool_definitions() -> list[dict[str, Any]]:
             "name": "memory_list",
             "description": (
                 "List your own memories, one kind at a time: kind fact (what you "
-                "learned) or episode (experiences). Each row has its id, its text as "
-                "the Memory page shows it, created_at, updated_at, confidence (facts) "
-                "or importance (experiences). An experience also has last_used, when "
+                "learned), episode (experiences) or directive (your lessons). Each row "
+                "has its id, its text as the Memory page shows it (a lesson's rule), "
+                "created_at, updated_at, confidence (facts, lessons) or importance "
+                "(experiences). A lesson also has negative (its NOT clause), "
+                "repo_scope and applies when it has them. An experience also has "
+                "last_used, when "
                 "recall last returned it, only if your store records that; no "
                 "last_used means unknown, not unused. Pages of up to 50; pass next_offset as offset for the next page. "
-                "query keeps only rows containing those words. Lessons are not here; "
-                "learn_list lists them. Use it when the user asks you to review or "
+                "query keeps only rows containing those words. Use it when the user "
+                "asks you to review or "
                 "clean up your memory, then propose the cleanup with "
                 "propose_memory_changes."
             ),
@@ -471,14 +474,16 @@ def _tool_definitions() -> list[dict[str, Any]]:
         {
             "name": "propose_memory_changes",
             "description": (
-                "Ask the user to delete or edit some of your own facts and experiences, "
+                "Ask the user to delete or edit some of your own facts, experiences and "
+                "lessons, "
                 f"up to {_memory_kind.MAX_CHANGES} at once, on one card. Call it only "
                 "when the user has asked you to clean up or correct your memory, after "
                 "memory_list. Each change names the memory by kind and id from "
                 "memory_list, action delete (stale, wrong, duplicate) or edit, and a "
                 "one-line reason the user reads on the card. An edit of an episode "
-                "passes the whole new text; an edit of a fact passes the whole new "
-                "value. The user can untick rows before applying, and only ticked rows "
+                "passes the whole new text, of a lesson the whole new rule text (its "
+                "NOT clause, scope and tier stay); an edit of a fact passes the whole "
+                "new value. The user can untick rows before applying, and only ticked rows "
                 "change. The card shows the memory as it is when it is raised, and a "
                 "memory that changes before Apply is left as it is. It puts one card "
                 "in this chat. Reply with one short line saying how many changes you "

@@ -11153,6 +11153,8 @@
       "memory_delete_episode": "経験を削除",
       "memory_edit_fact": "事実を編集",
       "memory_edit_episode": "経験を編集",
+      "memory_delete_lesson": "レッスンを削除",
+      "memory_edit_lesson": "レッスンを編集",
       "memory_now": "現在",
       "memory_new": "変更後",
       "memory_last_ticked": "このメモリも残すには、カードを断ってください。",

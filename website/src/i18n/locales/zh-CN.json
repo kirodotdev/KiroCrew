@@ -11153,6 +11153,8 @@
       "memory_delete_episode": "删除经历",
       "memory_edit_fact": "编辑事实",
       "memory_edit_episode": "编辑经历",
+      "memory_delete_lesson": "删除经验",
+      "memory_edit_lesson": "编辑经验",
       "memory_now": "当前",
       "memory_new": "改为",
       "memory_last_ticked": "要连这条也保留，请拒绝这张卡片。",

@@ -11673,6 +11673,8 @@
       "memory_delete_episode": "Elimina esperienza",
       "memory_edit_fact": "Modifica fatto",
       "memory_edit_episode": "Modifica esperienza",
+      "memory_delete_lesson": "Elimina lezione",
+      "memory_edit_lesson": "Modifica lezione",
       "memory_now": "Attuale",
       "memory_new": "Nuovo",
       "memory_last_ticked": "Rifiuta la scheda per tenere anche questo ricordo.",

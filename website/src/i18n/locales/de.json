@@ -11413,6 +11413,8 @@
       "memory_delete_episode": "Erfahrung löschen",
       "memory_edit_fact": "Fakt bearbeiten",
       "memory_edit_episode": "Erfahrung bearbeiten",
+      "memory_delete_lesson": "Lektion löschen",
+      "memory_edit_lesson": "Lektion bearbeiten",
       "memory_now": "Aktuell",
       "memory_new": "Neu",
       "memory_last_ticked": "Lehne die Karte ab, um auch diese zu behalten.",

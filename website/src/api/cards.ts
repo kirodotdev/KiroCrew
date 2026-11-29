@@ -69,7 +69,7 @@ export interface CardChange {
   per_day?: number
   /** A memory card's row: its place in the bot's list, what it does, and whether it is ticked. */
   index?: number
-  memory_kind?: 'fact' | 'episode'
+  memory_kind?: 'fact' | 'episode' | 'directive'
   action?: 'delete' | 'edit'
   included?: boolean
 }
