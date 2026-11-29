@@ -368,6 +368,8 @@ long to show, or whose command or URL redaction would hide, cannot be approved
 from the card. The server stays held and the chat names the file: shorten oversized
 settings, or move secrets into env or headers, then start a new chat. Only the
 launch Allow would approve is checked; an earlier launch shows as "before" only.
+A server name over 256 characters gets no card either; the chat names the file and
+the start of the name, and asks the person to shorten it there.
 Gateway boot creates the record once,
 from only the folders in `recent_projects.json` when the gateway starts
 (`begin_boot_migration`): it checks the record's presence and reads that list off
