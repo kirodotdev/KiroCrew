@@ -1344,9 +1344,7 @@ _GUARDED_TOKEN_HOMES: dict[str, frozenset[str]] = {
     "_delivery_queued": frozenset({"subagent_injection"}),
     "_digest_held": frozenset({"subagent_report"}),
     "_deliver_failure_alert": frozenset({"cron_failure", "gateway"}),
-    "render_for_slack(": frozenset(
-        {"cron_delivery", "nudge_channel_fire", "result_egress", "subagent_injection"}
-    ),
+    "render_for_slack(": frozenset({"cron_delivery", "result_egress"}),
 }
 
 

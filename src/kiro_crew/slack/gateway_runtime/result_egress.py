@@ -35,6 +35,7 @@ if TYPE_CHECKING:
         load_window_off_loop,
         logger,
         mint_options_token,
+        post_reply_text,
         redact_credentials,
         redact_exfiltration_urls,
         render_for_slack,
@@ -58,7 +59,9 @@ def _heartbeat_slack_parts(title: str, result_text: str) -> list[str]:
       Redacting again after conversion is what closes that.
 
     The ``💓 *title*`` caption goes through ``header=``, which redacts it without
-    converting (it is already Slack mrkdwn) and charges it against the limit.
+    converting (it is already Slack mrkdwn) and charges it against the limit. A
+    table stays bullets, on purpose, as on a captioned cron post: the caption is
+    mrkdwn, so the parts stay text rather than ``post_reply_text``'s blocks.
     """
     return render_for_slack(result_text, header=f"💓 *{title}*\n\n")
 
@@ -121,11 +124,8 @@ async def _deliver_cron_response(
     # it off before conversion is what makes the controls independent of what
     # conversion (and its 39,000-char self-truncation) does to the tail.
     text, options = extract_options(text)
-    # render_for_slack IS the redaction boundary here -- it normalises ANSI
-    # first so a credential broken up by escapes cannot be reassembled by the
-    # strip inside to_slack_mrkdwn, and redacts again after conversion.
-    for part in render_for_slack(text, limit=_CRON_MSG_LIMIT):
-        await self.slack.post_message(channel, part, thread_ts)
+    # post_reply_text is the redaction boundary here.
+    await post_reply_text(self.slack, channel, text, thread_ts, limit=_CRON_MSG_LIMIT)
     if options:
         try:
             # Tokened like every other producer. An untokened control has no

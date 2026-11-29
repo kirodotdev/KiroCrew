@@ -358,6 +358,10 @@ async def _deliver_cron_agent_result(
                 # agent can create crons via cron_add), and the
                 # hand-rolled version of this had already forgotten to
                 # redact it once.
+                #
+                # A table here stays bullets, on purpose, unlike an
+                # uncaptioned reply (post_reply_text): the mrkdwn caption
+                # and the ack button share the first part's section.
                 parts = render_for_slack(
                     _cron_body,
                     limit=_CRON_MSG_LIMIT,
@@ -508,6 +512,7 @@ async def _deliver_cron_reminder(self: GatewayOrchestrator, job: CronJob) -> str
             if not channel and dm_user:
                 channel = await self._open_dm_with_retry(dm_user, job.name)
             if channel:
+                # A table stays bullets here too: the mrkdwn caption leads the post.
                 parts = render_for_slack(
                     text, limit=_CRON_MSG_LIMIT, header=f"⏰ *Reminder: {job.name}*\n\n"
                 )
