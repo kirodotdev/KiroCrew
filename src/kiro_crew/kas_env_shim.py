@@ -263,8 +263,11 @@ def batch_file_argument_refusal(program: str, args: list[str]) -> str | None:
     ``b=2`` run as a command, ``%OS%`` expanded). No quoting stops ``%`` from
     expanding, so such a launch is refused rather than started with an argument
     the operator did not write. Any other program gets its arguments as given.
+    Win32 path handling drops a name's trailing dots and spaces, so ``run.cmd.``
+    and ``run.cmd `` start ``run.cmd`` and are judged as it.
     """
-    if os.path.splitext(program)[1].lower() not in _BATCH_FILE_SUFFIXES:
+    name = program.rstrip(". ")
+    if os.path.splitext(name)[1].lower() not in _BATCH_FILE_SUFFIXES:
         return None
     for arg in args:
         hostile = next((ch for ch in arg if ch in BATCH_FILE_METACHARACTERS), None)

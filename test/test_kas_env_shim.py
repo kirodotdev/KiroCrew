@@ -359,7 +359,10 @@ def test_a_windows_launch_never_starts_a_file_from_the_working_directory(
     assert started == [os.path.normcase(real)]
 
 
-@pytest.mark.parametrize("program", [r"C:\tools\npx.cmd", r"C:\tools\run.BAT"])
+@pytest.mark.parametrize(
+    "program",
+    [r"C:\tools\npx.cmd", r"C:\tools\run.BAT", r"C:\tools\run.cmd.", r"C:\tools\run.bat . "],
+)
 @pytest.mark.parametrize("hostile", list(kas_env_shim.BATCH_FILE_METACHARACTERS))
 def test_a_batch_file_argument_cmd_would_re_read_is_refused(program, hostile):
     reason = kas_env_shim.batch_file_argument_refusal(program, ["plain", f"x{hostile}y"])
@@ -372,6 +375,8 @@ def test_a_batch_file_argument_cmd_would_re_read_is_refused(program, hostile):
     [
         (r"C:\tools\npx.cmd", ["-y", "@scope/server", r"C:\Users\Jo Smith\data", "--port=8080"]),
         (r"C:\tools\server.exe", ["https://h/x?a=1&b=2", "%OS%"]),
+        (r"C:\tools\server.exe.", ["https://h/x?a=1&b=2"]),
+        (r"C:\tools\run.cmd.exe", ["%OS%"]),
         ("/usr/bin/server", ["https://h/x?a=1&b=2"]),
     ],
 )

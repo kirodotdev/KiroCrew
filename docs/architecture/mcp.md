@@ -2447,7 +2447,9 @@ pooled spawn (`backend.spawn_backend`) share
 `kas_env_shim.batch_file_argument_refusal` and start no batch-file server whose
 arguments hold one of `kas_env_shim.BATCH_FILE_METACHARACTERS`. The launcher
 exits unstartable with the reason, and the fallback and the pooled spawn raise
-`OSError` (`EINVAL`). Any other program gets its arguments unchanged.
+`OSError` (`EINVAL`). The suffix is read after the name's trailing dots and
+spaces are dropped, as Win32 path handling drops them, so `run.cmd ` counts as
+`run.cmd`. Any other program gets its arguments unchanged.
 
 ### Stub argument transport
 
