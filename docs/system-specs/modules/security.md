@@ -2439,7 +2439,9 @@ projection. A dashboard form that offers an approving choice for a marked card
 shows the card's text beside that choice: the composer card keeps it open for
 the chat's own call and for a sub-agent's, and the conductor's crew stack draws
 the full card. A form that names the tool alone (a batch approve, the scene's
-strip) offers no approving choice for it.
+strip, the App SDK's session approval in `hostSessions`) offers no approving
+choice for it: the SDK marks that approval `rejectOnly`, and its `decide` sends
+no approve for one.
 
 **The hand-out** (`aws_vend.handout`), in this order: the bearer names a live
 spawn; the kernel's peer pid is a descendant of that spawn's own, still running,

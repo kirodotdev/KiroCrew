@@ -168,6 +168,9 @@
       "add_star": "Each * in it matches any text, so it covers every page whose address fits.",
       "add_risk": "Once allowed, the app's own agent can open, read, type and click on these pages in your browser, signed in as you, without asking each time. Allow only a site you trust. You can remove it later.",
       "add_allow": "Allow site"
+    },
+    "hostSessions": {
+      "approve_in_chat": "To approve this, open the chat: only the card there shows the AWS account and role this request is for."
     }
   },
   "apps": {

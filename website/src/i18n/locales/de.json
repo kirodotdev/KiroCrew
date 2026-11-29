@@ -479,6 +479,9 @@
       "add_star": "Jedes * darin passt auf beliebigen Text, also gilt es für jede Seite, deren Adresse passt.",
       "add_risk": "Danach kann der eigene Agent der App diese Seiten in deinem Browser, mit deiner Anmeldung, öffnen, lesen, darauf tippen und klicken, ohne jedes Mal zu fragen. Erlaube nur eine Website, der du vertraust. Du kannst sie später wieder entfernen.",
       "add_allow": "Website erlauben"
+    },
+    "hostSessions": {
+      "approve_in_chat": "Um das zu genehmigen, öffne den Chat: Nur die Karte dort zeigt das AWS-Konto und die Rolle dieser Anfrage."
     }
   },
   "apps": {

@@ -499,6 +499,9 @@
       "add_star": "Cada * corresponde a qualquer texto, então cobre todas as páginas cujo endereço se encaixe.",
       "add_risk": "Depois de permitido, o agente do próprio app pode abrir, ler, digitar e clicar nestas páginas no seu navegador, com a sua sessão, sem perguntar a cada vez. Permita só um site em que você confia. Você pode removê-lo depois.",
       "add_allow": "Permitir site"
+    },
+    "hostSessions": {
+      "approve_in_chat": "Para aprovar, abra o chat: só o cartão de lá mostra a conta e o papel da AWS desta solicitação."
     }
   },
   "apps": {

@@ -6348,9 +6348,17 @@ so an app decides only a request the dashboard showed it, and an object it built
 decides nothing (`gone`, no request sent). `decide` resolves to the dashboard approval
 card's own outcome and words: `decided`, `settled` (another person decided first, 409
 `already_resolved`, `settledElsewhereLine`), `gone` (`isTerminalApprovalRefusal`) or
-`failed` with the card's sentence and the journaled error report. `send` resolves to the
-chat-core receipt status (`dispatched`, `queued`, `refused` with the server's reason,
-`unknown`, `response-late`, `transport-error`) and never rejects for a delivery outcome.
+`failed` with the card's sentence and the journaled error report. A pending approval
+whose slot carries `aws_first_use` (a first-use AWS card, whose account and role only the
+chat's own card shows, [security](security.md)) is `rejectOnly`: this form names the tool
+alone, so an approve of it sends nothing and resolves to `reject-only` with a sentence that
+sends the person to the chat, while its reject is sent as any other. The flag and the
+outcome ride level 8 with the hook, as `needsFullChat` does: the refusal is host code, so
+every app gets it on a host that has it with no bundle change, and an older host's
+approval has no `rejectOnly` and decides as it always did, so an app tests
+`rejectOnly === true`. `send` resolves to the chat-core receipt status (`dispatched`,
+`queued`, `refused` with the server's reason, `unknown`, `response-late`,
+`transport-error`) and never rejects for a delivery outcome.
 Opening a session in the chat stays `useChatLauncher().openChat({ slotKey })`; reading a
 session's messages, the cron list and the subagent list stay scoped reads
 (`GET /api/chat/slots/<key>`, `GET /api/crons`, `GET /api/spawn`).
@@ -6367,7 +6375,8 @@ which asks it of the list plus one path and of a bare
 `/api/chat` (`permission_widening`). The built-in page itself is unchanged.
 `AppSdkHostSessions.test.tsx` pins the three answers, each member's own admission, that
 every request the members send is admitted by the documented list, the create without
-`embed_app`, both decide routes, the decide outcomes and the forged approval.
+`embed_app`, both decide routes, the decide outcomes, the reject-only approval and the
+forged approval.
 
 The wheel pins Agent Worlds (`apps/adoption-pins.json`, § 33) at
 `KiroCrewCaptain/kirocrew-app-agent-worlds` with `minAppSdkLevel` 8, the level of this
