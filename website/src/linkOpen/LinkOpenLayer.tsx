@@ -49,7 +49,7 @@ import { copyToClipboard } from '../utils/clipboard'
 import { useAppPopouts } from '../hooks/useAppPopouts'
 import { useFrameLinkBridge } from '../hooks/useFrameLinkBridge'
 import { openExternal } from '../hooks/useFrameOpenLink'
-import { hasPopoutPage } from '../pages/corePopoutPages'
+import { usePopoutPageCheck } from '../pages/corePopoutPages'
 import { navigatePopout } from '../utils/appPopout'
 import { appRouteOf } from '../utils/appPopoutRoute'
 import { i18nT } from '../i18n/t'
@@ -155,9 +155,11 @@ export default function LinkOpenLayer() {
   const { pathname } = useLocation()
   const leave = useGuardedLeave()
   const { isPoppedOut, focus } = useAppPopouts()
-  // An app's page, or a core pop-out page, registers no leave check, so a page
-  // entry never leaves one for another page.
-  const onUnguardedPage = appRouteOf(pathname, hasPopoutPage) !== null
+  const hasPage = usePopoutPageCheck()
+  // An app's page (an adopted former built-in's legacy route included), or a
+  // core pop-out page, registers no leave check, so a page entry never leaves
+  // one for another page.
+  const onUnguardedPage = appRouteOf(pathname, hasPage) !== null
   // Open `held` in its app: the app's page for a page entry, else the dialog.
   const openInApp = (held: HeldLink) => {
     const page = held.opener.page
