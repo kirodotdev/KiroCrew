@@ -2207,6 +2207,41 @@ None`) have no spawned root and are never tree-drained. Out of scope, settled by
 the design that landed the drain: a descendant that `setsid`s out of the POSIX
 group, and a kill-on-close Job Object.
 
+**A stop's SIGKILL is audited as what the kill call did.** When a live root
+outlasts the 5-second SIGTERM wait, `stop_app_backend` calls
+`platform_compat.kill_process_tree(root, SIGKILL)` and writes its
+`app_backend_stop` row as soon as that call returns or raises, before any later
+wait: `sigkill_escalation` when it returned, `sigkill_root_gone` on
+`ProcessLookupError` (the root exited between the wait and the kill), and
+`sigkill_failed` with the error text on any other `OSError`, such as an
+access-denied refusal or a timed-out `taskkill`. After either of the first two
+the stop goes on as one whose root ended. A failed kill is then judged by
+whether the root exits within one second, because `taskkill /T` can end the
+root and still fail on one descendant, and a timed-out call may already have
+landed:
+
+- **The root is still running.** A WARNING says the kill was refused and the
+  backend may still be running, no `Stopped app` line is logged, and the stop
+  returns False.
+- **The root exited.** A WARNING says it exited after a SIGKILL that reported an
+  error, and `_drain_exited_root_tree` drains what it left. An ordinary stop logs
+  a positive survivor and reports the stop as done either way. The ceiling stop
+  (next paragraph) refuses on a positive survivor (`rejected_descendant_serving`)
+  and otherwise, as after any live-root stop it makes, refuses while the port
+  still answers its health path.
+
+After a failed kill only the ceiling stop gets its tracking record back: the
+stop the health watch makes when the app's trust ceiling is closed
+(`apps/backend_runtime/supervision.py`, the one caller passing
+`_retry_if_serving`), while its backend may still be running and the next sweep
+retries it. Every other stop (disable, trust withdrawal, uninstall, update and
+gateway shutdown among them) still drops the record, because that pop ends the
+health watch (§17): a kept record would let the watch re-register the app's MCP
+servers, and the next start would hand the surviving process back as the app's
+backend. For those stops the `sigkill_failed` row and the warning are what show
+a backend survived, with the port re-check that disable, trust withdrawal and
+uninstall run. Both points were settled by the maintainer decision on #42377.
+
 Writers: `apps/backend_runtime/termination.py` (`_drain_exited_root_tree`,
 `_signal_backend_tree`, `stop_app_backend`, `_terminate_retired_spawn`),
 `apps/backend.py::_start_app_backend_body` (identity capture),
