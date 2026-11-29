@@ -157,7 +157,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _LIVE_TARGET_LEAF _LIVE_TARGET_STAGING_LEAF _AUTH_STORE_STAGING_LEAF
         _SECRET_REQUEST_POLICY_LEAF _UPDATE_STAGING_LEAF MD_NOTEBOOK_APP_NAME
         _MD_NOTEBOOK_STATE_LEAVES _MD_NOTEBOOK_STAGING_LEAF _CREW_HIDDEN_LEAVES
-        _MD_NOTEBOOK_STATE_FILES _MD_NOTEBOOK_RETIRED_STATE_LEAVES
+        _MD_NOTEBOOK_STATE_FILES _MD_NOTEBOOK_RETIRED_STATE_LEAVES _CREW_SEALED_MASK_LEAVES
         _CREW_UNREADABLE_MASK_LEAVES _RELOCATED_CREW_HIDDEN_LEAVES _CREW_READONLY_LEAVES
         _CREW_SANDBOX_VISIBLE_LEAVES _crew_home_entries _CREW_HIDDEN_DIRS _CREW_READONLY_TARGETS
         _CREW_CHILD_WITHHELD_LEAVES _CREW_CHILD_READABLE_LEAVES crew_host_runtime_leaves
@@ -1445,12 +1445,16 @@ _LAYERED: dict[str, frozenset[str]] = {
             "kiro_crew.sandbox_launcher_parts.exec_lockdown",
             "kiro_crew.sandbox_launcher_parts.mask_stages",
             "kiro_crew.sandbox_launcher_parts.pinned_mounts",
+            "kiro_crew.sandbox_launcher_parts.sealed_roots",
         }
     ),
     "kiro_crew.sandbox_launcher_parts.pinned_mounts": frozenset(
         {"kiro_crew.sandbox_launcher_program"}
     ),
     "kiro_crew.sandbox_launcher_parts.mask_stages": frozenset(
+        {"kiro_crew.sandbox_launcher_program"}
+    ),
+    "kiro_crew.sandbox_launcher_parts.sealed_roots": frozenset(
         {"kiro_crew.sandbox_launcher_program"}
     ),
     "kiro_crew.sandbox_launcher_parts.exec_lockdown": frozenset(),
