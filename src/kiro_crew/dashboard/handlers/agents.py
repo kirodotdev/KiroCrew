@@ -472,9 +472,12 @@ async def _require_owner(request: web.Request, operation: str) -> web.Response |
 
 
 _CONFIG_SCHEMA_ACP_BACKEND = "agent.acp_backend"
+_CONFIG_SCHEMA_EXTRACTION_BACKEND = "knowledge.extraction_backend"
 
 
-def _supply_live_enum(entry: dict) -> None:
+def _supply_live_enum(
+    entry: dict, extraction_values: list[str] | None = None, extraction_default: str | None = None
+) -> None:
     """In place: give ``agent.acp_backend`` the values this build can actually serve.
 
     The field carries no static ``enum`` on purpose (see ``AgentConfig``): an
@@ -484,12 +487,21 @@ def _supply_live_enum(entry: dict) -> None:
 
     Resolved from the same owner as the PATCH allowlist and the config load path,
     so the three cannot disagree, and in the config-file vocabulary the PATCH
-    stores (Kiro CLI is ``"kiro"``). One binding today, so it is spelled once rather
-    than made a registry; turn it into a path -> callable map when a second
-    dynamic enum appears.
+    stores (Kiro CLI is ``"kiro"``).
+
+    ``knowledge.extraction_backend`` gets *extraction_values*, which the caller
+    reads off the loop: ``""`` (Default) and the harnesses the extraction pool can
+    run a pick on now (``extraction_backend.choices``). Two bindings, so two
+    branches rather than a registry. It also gets *extraction_default* as
+    ``defaultChoice``, the harness Default runs now (``default_choice``), when one is named.
     """
-    if entry.get("path") == _CONFIG_SCHEMA_ACP_BACKEND:
+    path = entry.get("path")
+    if path == _CONFIG_SCHEMA_ACP_BACKEND:
         entry["enumValues"] = selectable_stored_backend_values()
+    elif path == _CONFIG_SCHEMA_EXTRACTION_BACKEND and extraction_values is not None:
+        entry["enumValues"] = extraction_values
+        if extraction_default is not None:
+            entry["defaultChoice"] = extraction_default
 
 
 async def api_config_schema(request: web.Request) -> web.Response:
@@ -497,6 +509,7 @@ async def api_config_schema(request: web.Request) -> web.Response:
     from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
     from kiro_crew.dashboard.handlers.config_all_settings import attach_descriptor
     from kiro_crew.edition_locks import LOCKED_BY_POLICY, config_path_locked
+    from kiro_crew.knowledge.extraction_backend import choices, default_choice
 
     denied = await require_owner_for_dashboard_caller(request, "config.schema")
     if denied is not None:
@@ -515,12 +528,16 @@ async def api_config_schema(request: web.Request) -> web.Response:
         entries = [e for e in entries if not e.deprecated]
 
     # Serialize; a sensitive or dataclass default (not JSON-serializable) is sent as None.
+    sessions = getattr(request.app.get("state"), "sessions", None)
+    # Off the loop: a harness's sandbox verdict can probe for a sandbox backend.
+    extraction_values = ["", *await asyncio.to_thread(choices, sessions)]
+    extraction_default = await asyncio.to_thread(default_choice, sessions)
     result = []
     for entry in entries:
         d = config_entry_to_dict(entry)
         if entry.sensitive or dataclasses.is_dataclass(d.get("defaultValue")):
             d["defaultValue"] = None
-        _supply_live_enum(d)
+        _supply_live_enum(d, extraction_values, extraction_default)
         # An LTS build ignores this local value (RFC D3, kiro_crew.edition_locks).
         if config_path_locked(entry.path):
             d["lockedByPolicy"] = LOCKED_BY_POLICY

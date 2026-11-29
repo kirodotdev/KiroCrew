@@ -1162,12 +1162,27 @@ class KnowledgeConfig:
             "0 removes the bound.",
         ),
     )
+    extraction_backend: str = field(
+        default="",
+        metadata=_meta(
+            "Extraction Harness",
+            "Agent harness the document-extraction LLM pool runs on, in "
+            "agent.acp_backend's vocabulary (Kiro CLI is 'kiro'). Empty is "
+            "Default: the pool reads agent.acp_backend, except that a stored 'kiro' "
+            "runs Kiro CLI here even where chats run it on KAS. A pick moves only "
+            "this pool, never chats, background turns or Research Lab, and one "
+            "that cannot run a tool-less worker falls back as agent.acp_backend "
+            "does. With a pick, an empty extraction_model runs that harness's own "
+            "default model. A change applies at the next idle boundary.",
+        ),
+    )
     extraction_model: str = field(
         default="",
         metadata=_meta(
             "Extraction Model",
             "LLM model used for document extraction and summarization. Empty "
-            "uses the default model (agent.model). Set to a specific model id "
+            "uses the default model (agent.model; with extraction_backend set, that "
+            "harness's own default). Set to a specific model id "
             "(e.g. 'claude-haiku-4.5') to use a cheaper model for extraction "
             "without changing your chat default.",
         ),

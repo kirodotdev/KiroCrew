@@ -1,10 +1,12 @@
 import { useState, useId, createContext, useContext } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
 import { api } from '../../api/client'
-import { useAvailableModels } from '../../hooks/useAvailableModels'
+import { acpBackendName } from '../../api/acpBackend'
+import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
 import { EFFORT_LEVELS, effortLabel, modelSupportsEffort } from '../../lib/effort'
 import SimpleSelect from '../../components/SimpleSelect'
 import { SchemaRestartBadge } from '../../components/settingRef/RestartRequiredBadge'
+import { fetchConfigSchema } from '../../components/settingRef/useConfigSchema'
 import { i18nT } from '../../i18n/t'
 import ErrorNotice from '../../components/ErrorNotice'
 
@@ -23,13 +25,19 @@ const POOL_SIZE_DEFAULT = 3
 /**
  * Knowledge Library settings tab — ingestion cost & performance controls.
  *
- * Fields: embedding rate limit, extraction model, extraction effort,
- * extraction pool size. The effort select is disabled — with the same
+ * Fields: embedding rate limit, extraction harness, extraction model,
+ * extraction effort, extraction pool size. The harness select lists what
+ * `GET /api/config/schema` offers for `knowledge.extraction_backend`: '' is
+ * Default, then only the harnesses the pool can run a pick on now. With a
+ * harness picked, the model list is that harness's and 'auto' is its own
+ * default, never the chat model; a failed or degraded read of that list says
+ * so under the select. The effort select is disabled — with the same
  * `effort_needs_reasoning_model` hint the Chat role rows use — when the model
  * the pool will serve (the extraction model, falling back to the agent
- * default) is KNOWN and cannot take effort, because the backend then ignores
- * the pick. When the effective model cannot be determined yet (both
- * selectors on 'auto') the select stays enabled and the row hint explains
+ * default when no harness is picked) is KNOWN and cannot take effort, because
+ * the backend then ignores the pick. When the effective model cannot be
+ * determined yet (the model on 'auto' with a harness picked or the agent
+ * default on 'auto') the select stays enabled and the row hint explains
  * that the runtime-resolved model decides. '' on the effort select is the
  * Default option: the pool then runs High effort —
  * resolved server-side by llm_pool._get_workload_effort.
@@ -47,6 +55,7 @@ export function SettingsTab() {
       auto_add_documents?: boolean
       auto_ingest_artifacts?: boolean
       embed_rate_limit?: number
+      extraction_backend?: string
       extraction_model?: string
       extraction_effort?: string
       extraction_pool_size?: number
@@ -110,20 +119,55 @@ export function SettingsTab() {
     patchMut.mutate({ path, value: n })
   }
 
+  // ── Harness dropdown ──
+  // The schema names the harnesses the pool can run a pick on now, '' (Default)
+  // first. "Now" moves with the chats' harness (KAS is offered only while chats run
+  // on it), so this observer refetches on every mount instead of keeping the shared
+  // page-load copy. A stored pick it no longer offers stays listed, as a retired
+  // model does. A failed read leaves the list at Default plus that pick (or at the
+  // last copy that loaded), so the row says the list may be incomplete. Default
+  // is always the bare label; the description names the harness "Default" runs
+  // whenever the schema says, whatever is picked, and quotes the option so it
+  // never reads as the pick.
+  const { data: schema, isError: backendListFailed } = useQuery({
+    queryKey: ['config-schema'],
+    queryFn: fetchConfigSchema,
+    staleTime: 0,
+    refetchOnWindowFocus: false,
+  })
+  const currentBackend = cfg?.extraction_backend ?? ''
+  const backendEntry = schema?.get('knowledge.extraction_backend')
+  const backendOptions = [...(backendEntry?.enum ?? [''])]
+  if (!backendOptions.includes(currentBackend)) backendOptions.push(currentBackend)
+  const defaultHarness = backendEntry?.defaultChoice
+  const backendDesc = defaultHarness
+    ? i18nT('pages.knowledge.settings.backend_desc_named', { harness: acpBackendName({ id: defaultHarness }) })
+    : i18nT('pages.knowledge.settings.backend_desc')
+  const backendLabels = backendOptions.map(b =>
+    b === '' ? i18nT('pages.knowledge.settings.backend_default') : acpBackendName({ id: b }))
+
   // ── Model dropdown ──
-  const availableModels = useAvailableModels()
-  const modelOptions = availableModels.map(m => m.name)
+  // A picked harness lists its own models, and its 'auto' is its own default.
+  // A failed read of that harness's list comes back DEGRADED with the auto-only
+  // fallback rather than as an error, so the notice watches both.
+  const modelsQ = useAvailableModelsQuery({ backend: currentBackend || undefined })
+  const modelListFailed = modelsQ.isError || modelsQ.isDegraded
+  const modelOptions = modelsQ.data.map(m => m.name)
   const currentModel = cfg?.extraction_model || 'auto'
   if (!modelOptions.includes(currentModel)) modelOptions.unshift(currentModel)
 
   // The pool serves `extraction_model`, or the agent default when it is
-  // 'auto' — same resolution the backend's per-worker gate applies. When the
+  // 'auto' and no harness is picked — same resolution the backend's per-worker
+  // gate applies. With a harness picked, 'auto' is that harness's default, which
+  // this page cannot name, so the model counts as undetermined. When the
   // effective model is still undetermined (both selectors on 'auto') the
   // select stays enabled: disabling it would suggest effort never applies,
   // when in fact the runtime-resolved model decides. When the model IS known
   // and cannot take effort the backend ignores the pick, so the select
   // disables and the row hint says why instead of silently doing nothing.
-  const resolvedModel = currentModel !== 'auto' ? currentModel : cfgQ.data?.agent?.model
+  const resolvedModel = currentModel !== 'auto'
+    ? currentModel
+    : currentBackend ? undefined : cfgQ.data?.agent?.model
   const modelKnown = !!resolvedModel && resolvedModel !== 'auto'
   const effortSupported = modelSupportsEffort(resolvedModel)
   const effortRowHint = !modelKnown
@@ -200,22 +244,73 @@ export function SettingsTab() {
         </div>
       </SettingRow>
 
+      {/* Extraction harness */}
+      <SettingRow
+        label={i18nT('pages.knowledge.settings.backend_label')}
+        description={backendDesc}
+      >
+        <div className="flex flex-col items-end gap-1">
+          <SimpleSelect
+            options={backendOptions}
+            optionLabels={backendLabels}
+            value={currentBackend}
+            onChange={v => patchMut.mutate({ path: 'knowledge.extraction_backend', value: v })}
+            aria-label={i18nT('pages.knowledge.settings.backend_label')}
+            triggerFallback={backendLabels[backendOptions.indexOf(currentBackend)]}
+            disabled={disabled}
+            contentClassName="min-w-max"
+          />
+          {/* No hand-off: this panel holds the unsaved embedding-rate and
+              pool-size drafts (`localEmbedRate`, `localPoolSize`), which the
+              hand-off's navigation would destroy. */}
+          {backendListFailed && (
+            <ErrorNotice
+              variant="inline"
+              impact="partial"
+              message={i18nT('pages.knowledge.settings.backend_list_failed')}
+              testId="knowledge-backend-list-error"
+              className="max-w-[16rem]"
+            />
+          )}
+        </div>
+      </SettingRow>
+
       {/* Extraction model */}
       <SettingRow
         label={i18nT('pages.knowledge.settings.model_label')}
-        description={i18nT('pages.knowledge.settings.model_desc')}
+        description={currentBackend
+          ? i18nT('pages.knowledge.settings.model_desc_picked', { harness: acpBackendName({ id: currentBackend }) })
+          : i18nT('pages.knowledge.settings.model_desc')}
       >
-        <SimpleSelect
-          options={modelOptions}
-          optionLabels={modelOptions.map(m => m === 'auto' ? i18nT('pages.knowledge.settings.model_auto') : m)}
-          value={currentModel}
-          onChange={v => patchMut.mutate({
-            path: 'knowledge.extraction_model',
-            value: v === 'auto' ? '' : v,
-          })}
-          aria-label={i18nT('pages.knowledge.settings.model_label')}
-          disabled={disabled}
-        />
+        <div className="flex flex-col items-end gap-1">
+          <SimpleSelect
+            options={modelOptions}
+            optionLabels={modelOptions.map(m => m !== 'auto'
+              ? m
+              : currentBackend
+                ? i18nT('pages.knowledge.settings.model_auto_picked', { harness: acpBackendName({ id: currentBackend }) })
+                : i18nT('pages.knowledge.settings.model_auto'))}
+            value={currentModel}
+            onChange={v => patchMut.mutate({
+              path: 'knowledge.extraction_model',
+              value: v === 'auto' ? '' : v,
+            })}
+            aria-label={i18nT('pages.knowledge.settings.model_label')}
+            disabled={disabled}
+            contentClassName="min-w-max"
+          />
+          {/* No hand-off: the unsaved `localEmbedRate`/`localPoolSize` drafts
+              would be lost to the hand-off's navigation. */}
+          {modelListFailed && (
+            <ErrorNotice
+              variant="inline"
+              impact="partial"
+              message={i18nT('pages.chatSidebar.model_list_failed')}
+              testId="knowledge-model-list-error"
+              className="max-w-[16rem]"
+            />
+          )}
+        </div>
       </SettingRow>
 
       {/* Extraction effort */}
