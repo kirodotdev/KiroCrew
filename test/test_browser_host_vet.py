@@ -3,7 +3,7 @@
 ``url_gate`` admits a DNS name by spelling alone; the gateway resolves it, with a
 scripted resolver here, and refuses it when any answer is not a public address.
 Pinned: each inward answer shape, a mixed answer, a public answer, an unresolved
-name, the operator's loopback origins (never looked up), and every op path that
+name (refused, unless a proxy resolves names), the operator's loopback origins (never looked up), and every op path that
 reads the gate: navigate's landing, a redirect, tabs list, ``js`` on a named target,
 ``http_get`` (refused, or pinned to the approved addresses), and the route's check
 before a request.
@@ -46,6 +46,7 @@ def lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return ANSWERS[host]
 
     monkeypatch.setattr(host_vet, "resolve", resolve)
+    monkeypatch.setattr(host_vet, "proxied", lambda: False)
     monkeypatch.setattr(host_vet, "_cache", {})
     return asked
 
@@ -78,21 +79,28 @@ def test_a_name_with_only_public_answers_passes_with_them(lookups: list[str]) ->
     assert lookups == ["public.example"], "folded as the browser reads the host"
 
 
-def test_an_unresolved_name_is_not_refused_and_not_cached(lookups: list[str]) -> None:
-    assert run(host_vet.check_url("https://nowhere.example/")) == host_vet.HostCheck(False, ())
+def test_an_unresolved_name_is_refused_and_not_cached(lookups: list[str]) -> None:
+    """Its addresses were never checked, and the browser may still reach it."""
+    assert run(host_vet.check_url("https://nowhere.example/")) == host_vet.HostCheck(True, ())
     run(host_vet.check_url("https://nowhere.example/"))
     assert lookups == ["nowhere.example", "nowhere.example"]
 
 
-def test_a_lookup_that_hangs_counts_as_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def hang(_host: str) -> Sequence[str]:
-        await asyncio.Event().wait()
-        return []
+def test_an_unresolved_name_behind_a_proxy_is_left_to_the_proxy(
+    lookups: list[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(host_vet, "proxied", lambda: True)
+    assert run(host_vet.check_url("https://nowhere.example/")) == host_vet.HostCheck(False, ())
 
-    monkeypatch.setattr(host_vet, "resolve", hang)
+
+def test_a_lookup_that_times_out_counts_as_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def timed_out(_host: str) -> Sequence[str]:
+        raise asyncio.TimeoutError  # what the lookup's wait_for raises past its budget
+
+    monkeypatch.setattr(host_vet, "resolve", timed_out)
+    monkeypatch.setattr(host_vet, "proxied", lambda: False)
     monkeypatch.setattr(host_vet, "_cache", {})
-    monkeypatch.setattr(host_vet, "RESOLVE_TIMEOUT_S", 0.01)
-    assert run(host_vet.check_url("https://slow.example/")) == host_vet.HostCheck(False, ())
+    assert run(host_vet.check_url("https://slow.example/")) == host_vet.HostCheck(True, ())
 
 
 def test_an_answer_is_reused_within_its_ttl_then_asked_again(lookups: list[str]) -> None:
@@ -174,7 +182,9 @@ class _Browser:
         )
 
 
-@pytest.mark.parametrize("landed", ["http://meta.example/latest", "http://mixed.example/"])
+@pytest.mark.parametrize(
+    "landed", ["http://meta.example/latest", "http://mixed.example/", "http://nowhere.example/"]
+)
 def test_a_navigation_that_lands_on_an_inward_name_is_refused_and_left(
     lookups: list[str], tmp_path: Path, landed: str
 ) -> None:
@@ -256,7 +266,10 @@ def test_http_get_pins_a_public_name_to_the_approved_addresses(
     browser = _Browser("https://public.example/")
     browser.helpers["http_get"] = "ok"
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://public.example/a"}))
-    run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://nowhere.example/a"}))
+    refused = run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://nowhere.example/a"}))
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://93.184.215.14/a"}))
+    monkeypatch.setattr(host_vet, "proxied", lambda: True)
+    run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://nowhere.example/a"}))
+    assert refused["code"] == "url_blocked"
     sent = [kw.get("addresses") for h, kw in browser.calls if h == "http_get"]
-    assert sent == [ANSWERS["public.example"], [], None]
+    assert sent == [ANSWERS["public.example"], None, []], "a proxy gets no direct socket"

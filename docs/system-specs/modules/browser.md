@@ -1822,16 +1822,19 @@ governed by this row.
 link-local, reserved, alternate- or percent-encoded IP or host name, non-ASCII
 host, parser-differential and non-HTTP forms are refused. A host NAME the gate
 admits is then resolved in the gateway (`browser_harness/host_vet.py`: one lookup,
-2 s timeout, answers reused for 30 s) and refused when any address it answers with
+5 s timeout, answers reused for 30 s) and refused when any address it answers with
 is not public (`link_unfurl.address_is_not_public`), before the request
 (`url_blocked`) and on every landing, frame read, `tabs list` and named `js` target
 (`ops.url_passes`). A split-horizon intranet name that resolves to a private address
-is refused too, as for link previews. A name that does not resolve there is not
-refused: the browser's own lookup fails the same way, and a proxy-only network keeps
-working. **Accepted residual:** a name whose answer changes between that lookup and
+is refused too, as for link previews. A name that does not resolve there (or not
+within the timeout) is refused as well, since the browser may still reach it from
+its own DNS cache, unless this computer names an HTTP(S) proxy (`urllib.request.getproxies`,
+which reads the environment and the OS proxy settings): then the proxy resolves
+names, and a network whose DNS only works through it keeps browsing. **Accepted residual:** a name whose answer changes between that lookup and
 Chrome's own (DNS rebinding) is not seen for a page the browser opens itself; the
 committed document's remote address from CDP would close it, but behind a proxy
-that address is the proxy's, so it would refuse every page there. The one exception is `dashboard.browser_local_origins`, an
+that address is the proxy's, so it would refuse every page there. With a proxy configured, an unresolved name is left
+to the proxy. The one exception is `dashboard.browser_local_origins`, an
 operator-written list of exact loopback origins (`localhost`, `127.0.0.1` or
 `[::1]` plus a required port, e.g. `localhost:5173`). The config coercer drops
 every other shape; the tool admits a `navigate` whose own `host:port` equals an

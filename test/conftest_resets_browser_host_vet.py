@@ -14,20 +14,21 @@ from conftest_guards import per_test_guard
 
 @per_test_guard
 def _no_browser_host_lookups(_floor_monkeypatch):
-    """Answer the browser gate's host-name lookups as "did not resolve", per test.
+    """Answer the browser gate's host-name lookups with one public address, per test.
 
     ``host_vet`` resolves every public host name the browser route opens, so a route
-    test on ``https://example.com/`` would ask a real DNS server. Unresolved keeps the
-    gate as it is without the lookup; a test of the lookup sets ``host_vet.resolve``
-    itself. The answer cache starts empty in each test. Rebound only when the module
-    is already imported.
+    test on ``https://example.com/`` would ask a real DNS server. A public answer keeps
+    the gate as it is without the lookup; a test of the lookup sets ``host_vet.resolve``
+    and ``host_vet.proxied`` itself. The answer cache starts empty in each test.
+    Rebound only when the module is already imported.
     """
     vet = sys.modules.get("kiro_crew.browser_harness.host_vet")
     if vet is not None:
 
-        async def _unresolved(host: str):
-            raise OSError(f"no DNS in tests: {host}")
+        async def _public(_host: str):
+            return ["93.184.215.14"]
 
-        _floor_monkeypatch.setattr(vet, "resolve", _unresolved)
+        _floor_monkeypatch.setattr(vet, "resolve", _public)
+        _floor_monkeypatch.setattr(vet, "proxied", lambda: False)
         _floor_monkeypatch.setattr(vet, "_cache", {})
     yield
