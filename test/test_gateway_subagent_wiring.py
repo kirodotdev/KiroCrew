@@ -641,6 +641,26 @@ async def test_a_failed_injection_card_cuts_its_task_between_words(done: _Done) 
 
 
 @pytest.mark.asyncio
+async def test_a_failed_injection_card_omits_credits_and_elapsed(done: _Done) -> None:
+    """The card is a delivery alert: the completion it reports may already be in
+    the transcript, so a figure on it could count the run twice."""
+    from kiro_crew.constants import SUBAGENT_COMPLETION_META_KEY
+
+    tab = MagicMock(name="tab", window_pending=False, _pending_subagent_failures=[])
+    done.state.get_slot = MagicMock(return_value=tab)
+
+    await done.manager_kwargs["on_event"](
+        "subagent_injection_failed",
+        make_info(),
+        {"error": "boom", "failure_msg": "m"},
+    )
+
+    tab.append.assert_called_once()
+    meta = tab.append.call_args.kwargs["meta"][SUBAGENT_COMPLETION_META_KEY]
+    assert "credits" not in meta and "elapsed" not in meta
+
+
+@pytest.mark.asyncio
 async def test_a_failed_injection_notice_whose_tab_cannot_be_read_still_reaches_the_ui(
     done: _Done, monkeypatch: pytest.MonkeyPatch
 ) -> None:
