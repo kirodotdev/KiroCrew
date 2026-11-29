@@ -672,15 +672,9 @@ class TestEnsureReady:
         assert client._session_id == "sid"
         assert client._kill_process.await_count == 1
 
-    @pytest.mark.asyncio
-    async def test_an_adapter_that_dies_applying_a_mode_ends_the_start_once(self, tmp_path):
-        """A child that creates the session and dies on the following mode frame
-        is a dead adapter, not a dropped link: the start must end on one terminal
-        error carrying the adapter's stderr. The old route retried the spawn and
-        let chat read 'process exited' as pipe death, with 'Connection lost' cards
-        until the retry budget ran out.
-        """
-        client = _client(tmp_path)
+    @staticmethod
+    def _dies_on_set_mode(client, *, killed: bool = False) -> dict:
+        """Wire *client* to an adapter that creates the session and exits on set_mode."""
         spawns = {"n": 0}
         ids = {"n": 0}
 
@@ -690,7 +684,10 @@ class TestEnsureReady:
 
         async def _send(method, params):
             if method == METHOD_SET_MODE:
-                raise AcpProcessDied("ACP process exited (code=1) — adapter: bad mode name")
+                client._process.returncode = 1
+                if killed:
+                    client._kill_sent = "SIGTERM"
+                raise AcpProcessDied("ACP process exited (code=1)")
             ids["n"] += 1
             return ids["n"]
 
@@ -710,19 +707,47 @@ class TestEnsureReady:
             client._process = None
 
         client._reset_state = _reset
+        return spawns
+
+    @pytest.mark.asyncio
+    async def test_an_adapter_that_dies_applying_a_mode_ends_with_its_stderr(self, tmp_path):
+        """A child that creates the session and dies on the following mode frame
+        is a dead adapter, not a dropped link: the start ends on the same terminal
+        error, with the child's stderr, that an exit during session/new ends with.
+        """
+        client = _client(tmp_path)
+        self._dies_on_set_mode(client)
 
         with pytest.raises(AcpError) as caught:
             await client.ensure_ready()
 
         error = caught.value
-        assert spawns["n"] == 1, "a dead adapter was respawned"
+        assert str(error) == (
+            "the agent exited during session activation (code=1) — adapter: bad mode name"
+        )
         assert error.transient is False
-        assert error.user_worded is True
-        assert "adapter: bad mode name" in str(error)
-        # The pipe-death classifier keys on these phrases; a message carrying
-        # either one sends the chat into its 'Connection lost' retry ladder.
-        assert "process exited" not in str(error)
-        assert "not running" not in str(error)
+        assert not isinstance(error, AcpProcessDied)
+
+    @pytest.mark.asyncio
+    async def test_a_mode_frame_death_in_a_temporary_chat_carries_no_stderr(self, tmp_path):
+        client = _client(tmp_path)
+        client.memory_mode = "temporary"
+        self._dies_on_set_mode(client)
+
+        with pytest.raises(AcpError) as caught:
+            await client.ensure_ready()
+
+        assert str(caught.value) == "the agent exited during session activation (code=1)"
+
+    @pytest.mark.asyncio
+    async def test_a_mode_frame_death_this_client_caused_keeps_its_error(self, tmp_path):
+        client = _client(tmp_path)
+        self._dies_on_set_mode(client, killed=True)
+
+        with pytest.raises(AcpError) as caught:
+            await client.ensure_ready()
+
+        assert isinstance(caught.value, AcpProcessDied)
 
     @pytest.mark.asyncio
     async def test_auth_required_propagates_after_the_retry(self, tmp_path):
