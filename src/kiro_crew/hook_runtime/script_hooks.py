@@ -925,6 +925,7 @@ class ScriptHookStore:
         acp_session_id: str | None = None,
         session_model: str | None = None,
         replay: bool = False,
+        extra_hooks_tool_response: dict | None = None,
     ) -> list[ScriptHookResult]:
         """Fire all enabled hooks matching the given event. Returns results.
 
@@ -981,6 +982,10 @@ class ScriptHookStore:
         ``"replay": true`` on its stdin, so a hook can tell the re-send from a new
         prompt. Off, and on any other event, the key is absent.
 
+        ``extra_hooks_tool_response`` is the ``tool_response`` the ``extra_hooks`` get
+        in place of the cut one (:func:`kiro_crew.hook_output.spec_hook_output`), since
+        kiro-cli hands the hooks it runs the whole result; the stored hooks keep the cut.
+
         For the Stop event, the full ``context`` (the final assistant segment) is
         used for matcher evaluation and echoed to stdin as ``assistant_text``;
         only the ``KIROCREW_HOOK_CONTEXT`` env var is length-capped downstream in
@@ -1034,6 +1039,8 @@ class ScriptHookStore:
             extra_event["cwd"] = extra_hooks_cwd
         if extra_hooks_tool_names:
             extra_event["tool_name"] = extra_hooks_tool_names[0]
+        if extra_hooks_tool_response is not None:
+            extra_event["tool_response"] = extra_hooks_tool_response
         stored_run: dict[str, str] = {}
         if session_model:
             stored_run["session_model"] = session_model

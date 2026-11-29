@@ -960,13 +960,14 @@ async def _on_tool_result(turn: _ChatTurn, event) -> None:
         # call title is not; the id the turn learned for the call names it.
         _post_identity = turn._pending_tool_ids.pop(event.tool_call_id, None)
         try:
-            from kiro_crew.hook_output import bounded_hook_output
+            from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
 
             await _fire(
                 turn,
                 HOOK_EVENT_POST_TOOL_USE,
                 tool_name=_tool_name,
                 tool_response=bounded_hook_output(_redacted_out),
+                extra_hooks_tool_response=spec_hook_output(_redacted_out, event.tool_output_cut),
                 tool_id=(_post_identity.tool_id or None) if _post_identity else None,
                 tool_identity=_post_identity.tool_identity if _post_identity else "",
                 mcp_server=_post_identity.mcp_server if _post_identity else "",
@@ -1004,7 +1005,7 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
     """
     from kiro_crew.agent_sdk.kas_child_finished import is_finished_child_call
     from kiro_crew.agent_sdk.spec_hooks import post_tool_identity
-    from kiro_crew.hook_output import bounded_hook_output
+    from kiro_crew.hook_output import bounded_hook_output, spec_hook_output
     from kiro_crew.platform.context import redact_log_via_context
 
     if not is_finished_child_call(event, turn.client):
@@ -1034,11 +1035,13 @@ async def _on_child_tool_finished(turn: _ChatTurn, event) -> None:
         earlier=turn._pending_tool_ids.pop(event.tool_call_id, None),
     )
     try:
+        _output = _redact_tool_field(event.tool_output)
         await _fire(
             turn,
             HOOK_EVENT_POST_TOOL_USE,
             tool_name=_raw,
-            tool_response=bounded_hook_output(_redact_tool_field(event.tool_output)),
+            tool_response=bounded_hook_output(_output),
+            extra_hooks_tool_response=spec_hook_output(_output, event.tool_output_cut),
             tool_id=(_named.tool_id or None) if _named else None,
             tool_identity=_named.tool_identity if _named else "",
             mcp_server=_named.mcp_server if _named else "",

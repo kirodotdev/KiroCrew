@@ -65,6 +65,7 @@ def _to_llm_event(e: Any) -> LLMEvent:
         tool_output=e.tool_output,
         tool_output_digest=e.tool_output_digest,
         tool_output_bytes=e.tool_output_bytes,
+        tool_output_cut=e.tool_output_cut,
         # The fingerprints the credential card traces a source by. Dropping
         # them leaves every credential in the reply with no source.
         tool_output_credentials=e.tool_output_credentials,

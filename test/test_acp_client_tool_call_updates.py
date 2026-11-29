@@ -11,6 +11,7 @@ from redaction_structured_cases import github_classic
 
 import kiro_crew.acp.client as acp_client
 from kiro_crew.acp.client import AcpClient
+from kiro_crew.session_directive import MAX_TOOL_RESULT_CHARS
 
 #: A credential the plan redacts: a GitHub classic token with a valid checksum.
 _SECRET = github_classic(seed=21)
@@ -433,6 +434,28 @@ class TestExtractToolCallUpdate:
         with caplog.at_level(logging.WARNING, logger="kiro_crew.acp.client"):
             assert client._extract_tool_call_update(msg) is None
         assert [r for r in caplog.records if "could be rendered" in r.getMessage()] == []
+
+
+@pytest.mark.parametrize(
+    ("length", "cut"), [(MAX_TOOL_RESULT_CHARS, False), (MAX_TOOL_RESULT_CHARS + 1, True)]
+)
+@pytest.mark.parametrize("builder", ["dispatch", "client"])
+def test_a_result_past_the_acp_hold_is_marked_cut(builder, length, cut):
+    """Both result builders say when they kept only part of a result; an agent
+    spec's PostToolUse hook is told so (``hook_output.spec_hook_output``)."""
+    from kiro_crew.acp._dispatch import _build_tool_result_event
+    from kiro_crew.acp.types import JsonRpcMessage
+
+    update = {
+        "sessionUpdate": "tool_call_update",
+        "toolCallId": "tc-hold",
+        "content": [{"content": {"type": "text", "text": "x" * length}}],
+    }
+    if builder == "dispatch":
+        event = _build_tool_result_event(update)
+    else:
+        event = AcpClient()._extract_tool_call_update(JsonRpcMessage(params={"update": update}))
+    assert event is not None and event.tool_output_cut is cut
 
 
 # ── non-canonical tool-call content shapes on the dispatch path ──

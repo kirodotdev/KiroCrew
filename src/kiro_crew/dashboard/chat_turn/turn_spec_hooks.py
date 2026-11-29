@@ -991,6 +991,7 @@ async def _fire(
     tool_identity: str = "",
     mcp_server: str = "",
     replay: bool = False,
+    extra_hooks_tool_response: dict | None = None,
 ) -> list[str]:
     """Fire script hooks. Returns stdout texts from exit-0 hooks (for context injection).
 
@@ -1001,7 +1002,8 @@ async def _fire(
     hook matches the title and those names both, so a ``web_fetch`` hook meets
     KAS's "Fetch URL" too. ``tool_identity`` and ``mcp_server`` are the call's
     canonical name and trusted MCP server, and join both, as on the subagent
-    gate (``hooks.pre_tool_match_names``).
+    gate (``hooks.pre_tool_match_names``). ``extra_hooks_tool_response`` is the
+    uncut ``PostToolUse`` payload the spec's hooks get (``ScriptHookStore.fire``).
     """
     session_key = turn.session_key
     slot = turn.slot
@@ -1054,6 +1056,7 @@ async def _fire(
             acp_session_id=_acp_sid if isinstance(_acp_sid, str) and _acp_sid else None,
             session_model=_model,
             replay=replay,
+            extra_hooks_tool_response=extra_hooks_tool_response,
         )
         for r in results:
             # Anchoring rule for the bounded hook excerpts below: text the

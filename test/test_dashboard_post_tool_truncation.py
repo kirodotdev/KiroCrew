@@ -78,3 +78,9 @@ async def test_the_hook_is_told_whether_the_output_was_cut(
         "truncated": cut,
         "output_length": length,
     }
+    # The spec's own hooks get it uncut.
+    assert posts[0].kwargs["extra_hooks_tool_response"] == {
+        "output": text,
+        "truncated": False,
+        "output_length": length,
+    }

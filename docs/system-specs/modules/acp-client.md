@@ -4607,8 +4607,8 @@ session: it is counted there, cancelled there, and recovered there. Concretely:
   `EVENT_SUBAGENT_ACTIVITY` event also carries these existing `AcpEvent` fields,
   copied from the shared parser's result and the call's caches before they are
   released (`acp/kas_child_finished.mark_child_call_finished`): `tool_final`,
-  `tool_status`, `tool_output`, `is_shell`, `tool_name`, `mcp_server_name`,
-  `harness_tool_id`, and `title` (the last title the call's frames stated, as the
+  `tool_status`, `tool_output`, `tool_output_cut`, `is_shell`, `tool_name`,
+  `mcp_server_name`, `harness_tool_id`, and `title` (the last title the call's frames stated, as the
   shared parser normalizes it, redacted: a shell call titled "Run Command" on the
   wire carries its command, as the parent's own tool row does; cut to 512
   characters, for display only), and `hook_subject`, the same parser title uncut,

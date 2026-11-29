@@ -442,6 +442,7 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
         tool_output=final_output,
         tool_output_digest=tool_output_digest,
         tool_output_bytes=tool_output_bytes,
+        tool_output_cut=len(_redacted) > session_directive.MAX_TOOL_RESULT_CHARS,
         # Only a result the redactor changed can hold a credential worth a
         # fingerprint, so an ordinary result pays nothing extra.
         tool_output_credentials=tool_output_fingerprints(joined) if _redacted != joined else (),
