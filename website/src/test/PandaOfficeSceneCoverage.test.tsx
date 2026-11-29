@@ -66,7 +66,7 @@ const CLOCK = { x: 170, y: 22 }
 /* ── Recording 2D context ── */
 
 interface FillRecord { x: number; y: number; w: number; h: number; color: string }
-interface TextRecord { text: string; x: number; y: number }
+interface TextRecord { text: string; x: number; y: number; maxWidth?: number }
 
 interface Recorder {
   ctx: CanvasRenderingContext2D
@@ -107,8 +107,8 @@ function createRecorder(): Recorder {
   store.fillRect = (x: number, y: number, w: number, h: number) => {
     if (capturing) fills.push({ x, y, w, h, color: String(store.fillStyle) })
   }
-  store.fillText = (text: string, x: number, y: number) => {
-    if (capturing) texts.push({ text, x, y })
+  store.fillText = (text: string, x: number, y: number, maxWidth?: number) => {
+    if (capturing) texts.push({ text, x, y, maxWidth })
   }
   store.setLineDash = (pattern: number[]) => {
     if (capturing && pattern.length) dashes.count++
@@ -682,6 +682,8 @@ describe('PandaOfficeScene in another language', () => {
     const { overlay } = mount([])
     expect(labels(overlay)).toEqual(expect.arrayContaining(['Zu erledigen', 'Aktiv', 'Fertig']))
     expect(labels(overlay)).not.toContain('To Do')
+    // The long German header is squeezed into its third of the 60-unit board.
+    expect(textAt(overlay, 'Zu erledigen')?.maxWidth).toBe((60 / 3 - 2) * S)
   })
 
   it('speaks the huddle chat lines in the active language', async () => {

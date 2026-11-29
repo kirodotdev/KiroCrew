@@ -280,7 +280,8 @@ export default function PandaOfficeScene({ agents, visible = true }: { agents: A
       cols.forEach((label, i) => {
         if (i > 0) d(x + cw * i, y, 0.5, h, '#bbb')
         T.fillStyle = '#888'; T.font = sceneFont('label')
-        T.fillText(label, (x + cw * i + 1) * S, (y + 4) * S)
+        // maxWidth squeezes a long translated header (de "Zu erledigen") into its column.
+        T.fillText(label, (x + cw * i + 1) * S, (y + 4) * S, (cw - 2) * S)
       })
       const colors = ['#ffe066', '#ff9999', '#99ccff', '#99ff99']
       kanbanRef.current.forEach((task, i) => {
