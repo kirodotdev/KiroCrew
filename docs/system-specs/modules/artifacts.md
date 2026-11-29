@@ -1943,8 +1943,10 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   with the same chips and add field as the generic header
   (`components/ArtifactTagChips.tsx`). The agent chat, the comments, the
   activity log and the Publish panel each open as the one full-height column on the right, and the
-  canvas shrinks beside it; on a phone the open column takes the whole width and
-  the canvas is hidden (not unmounted) until it closes. Comments are on the whole
+  canvas shrinks beside it. On a phone, and wherever the page itself (the window
+  less the nav rail or a split) would leave the canvas under 400px beside the
+  column, the open column takes the whole width and the canvas is hidden (not
+  unmounted) until it closes. Comments are on the whole
   artifact, since a canvas has no text to anchor to. The comments column opens
   only from the menu: the generic page's auto-reveal of its comments panel does
   not apply. If an add, reply or edit draft is dirty, closing comments or
@@ -2002,7 +2004,9 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   none`). The tool dock scrolls sideways inside the canvas at every width,
   including a desktop split pane, and its tooltips render outside the scroll
   container. Zoom stays top right, off the dock's row. Below `md` the selection
-  toolbar sits across the top with its panels opening beneath it, their colour
+  toolbar sits across the top, under zoom (on the canvas page, 8px under the
+  page's floating controls and any notice they show), with its panels opening
+  beneath it, their colour
   rows wrapping to the canvas's width; colour panels stay within the space below
   the toolbar and scroll vertically without panning the canvas, including when
   Custom colour is open. On desktop the selection toolbar stays inside the canvas

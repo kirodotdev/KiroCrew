@@ -313,15 +313,16 @@ export default function CanvasEditor({ canvas: stored, onChange: save, readOnly 
   }
 
   // A phone's canvas is narrower than a selection toolbar and its panels, so there
-  // the toolbar sits across the top of the canvas (under zoom) instead of over the
-  // selection, and its panels open beneath it, as wide as the canvas.
+  // the toolbar sits across the top of the canvas (under zoom, or under what the host
+  // floats over that edge: `--canvas-top-inset`) instead of over the selection, and its
+  // panels open beneath it, as wide as the canvas.
   //
   // On a desktop the toolbar sits above what it acts on, and goes below it when
   // the canvas has no room above for the toolbar, or less room above than below
   // for the panels it opens (`below` turns them downwards, see `TOOLBAR_PANEL`).
   const narrow = useIsMobile()
   const toolbarAt = (x: number, top: number, bottom: number): { style: CSSProperties; below: boolean } => {
-    if (narrow) return { style: { left: 12, right: 12, top: 56, display: 'flex', justifyContent: 'center', zIndex: 8 }, below: true }
+    if (narrow) return { style: { left: 12, right: 12, top: 'var(--canvas-top-inset, 56px)', display: 'flex', justifyContent: 'center', zIndex: 8 }, below: true }
     // Unmeasured (not laid out yet), the canvas counts as unbounded below.
     const height = root.current?.clientHeight || Infinity
     const roomAbove = top - TOOLBAR_GAP
