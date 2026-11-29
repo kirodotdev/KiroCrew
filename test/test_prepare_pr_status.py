@@ -488,6 +488,32 @@ def test_open_pull_request_with_unknown_mergeability_still_waits() -> None:
     assert module.main(["pr_status.py", "42"]) == 10
 
 
+def test_open_pull_request_with_unknown_merge_state_still_waits() -> None:
+    """GitHub reads mergeStateStatus UNKNOWN while it computes it, as it does mergeable."""
+    module = _load_script()
+    payload = _pr_payload(
+        [{"name": "Backend Tests", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+        mergeable="MERGEABLE",
+        mergeStateStatus="UNKNOWN",
+    )
+    _install_fake_gh(module, payload)
+
+    assert module.main(["pr_status.py", "42"]) == 10
+
+
+def test_open_pull_request_with_unrecognized_merge_state_fails_closed() -> None:
+    """Only GitHub's not-yet-computed placeholder waits; any other unknown value acts."""
+    module = _load_script()
+    payload = _pr_payload(
+        [{"name": "Backend Tests", "status": "COMPLETED", "conclusion": "SUCCESS"}],
+        mergeable="MERGEABLE",
+        mergeStateStatus="NOT_A_GITHUB_STATE",
+    )
+    _install_fake_gh(module, payload)
+
+    assert module.main(["pr_status.py", "42"]) == 20
+
+
 def _check(
     name, conclusion, run, *, definition=7, event="pull_request", workflow="ci.yml", **extra
 ):

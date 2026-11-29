@@ -44,8 +44,9 @@ Exit codes:
                   no [BLOCK-MERGE] marker for the current head, and a
                   pull_request-event run exists for the current head (when the
                   repo uses Actions)
-  10  RUNNING   - a required check is still queued/in-progress, or mergeability
-                  has not been computed yet
+  10  RUNNING   - a required check is still queued/in-progress, or GitHub has
+                  not computed mergeability or the merge state yet (both read
+                  UNKNOWN for a while after the head or the base moves)
   20  BLOCKED   - failing readiness, merge conflict, draft, CHANGES_REQUESTED,
                   a terminal PR state (MERGED/CLOSED), a stale reviewer stamp,
                   a blocking review marker on the current head, no
