@@ -55,7 +55,8 @@ appends only what the ledger does not hold; a rerun appends a fresh observation
 of the whole run, and the report reads each run's newest attempt only:
 
     {"kind": "run", "run", "attempt", "source", "fork", "pr", "head", "date",
-     "verdict", "tiers": {tier: files}, "covered": {cause: rows}}
+     "verdict", "tiers": {tier: files}, "covered": {cause: rows},
+     "unknown": {kind: files}, "timings": {step: seconds}}
     {"kind": "failure", <the same seven>, "file", "tier", "miss", "rerun_green", "main_red",
      "poisoned_shard"}
     {"kind": "skip", <the same seven>, "reason"}
@@ -69,6 +70,9 @@ the scorer names later needs no change here. A verdict written before the
 scorer had the field reads as none, and so does a run row without it. The
 summary splits the `select` runs and every miss by it, so a cause that lets
 misses through shows before selection is turned on.
+
+`unknown` and `timings` are the verdict's own too, kept as written and summed
+up in the summary (`scripts/ci_test_selection_ledger_measures.py`).
 
 Rows are joined and deduplicated only on values every later pass reads the same:
 the run id and attempt, the run's creation `date`, and `source`, which is `<head
@@ -185,6 +189,7 @@ sys.path.insert(0, str(REPO_ROOT / "scripts"))
 import ci_main_red_skip as red_skip  # noqa: E402  (path set immediately above)
 import ci_test_map_shadow as shadow  # noqa: E402
 import ci_test_selection_ledger_causes as causes  # noqa: E402
+import ci_test_selection_ledger_measures as measures  # noqa: E402
 
 # ci.yml's `backend-test` job runs this step only when `steps.scope.outputs.reduced`
 # is 'false'; `test_the_full_suite_step_is_the_one_ci_gates_on_scope` pins that.
@@ -304,7 +309,8 @@ def parse_verdict(text: str) -> Row | None:
     """A verdict's `verdict`, `tiers` and `would_skip`, None unless each has its fixed shape.
 
     `windows` is the parsed block, or the reason the run has no Windows half.
-    `covered` is the verdict's table, empty for a verdict that has none.
+    `covered` is the verdict's table, empty for a verdict that has none, and
+    `unknown` and `timings` are too, also for one of another shape.
     """
     try:
         doc = json.loads(text)
@@ -333,6 +339,7 @@ def parse_verdict(text: str) -> Row | None:
         "would_skip": skip,
         "windows": windows,
         "covered": covered,
+        **{field: measures.table(doc.get(field)) or {} for field in measures.FIELDS},
     }
 
 
@@ -735,6 +742,7 @@ def run_rows(
             "verdict": verdict["verdict"],
             "tiers": {tier: len(files) for tier, files in sorted(tiers.items())},
             "covered": verdict.get("covered", {}),
+            **{field: verdict.get(field, {}) for field in measures.FIELDS},
         }
     ]
     for test_file in sorted(failing):
@@ -1187,6 +1195,7 @@ def valid_row(row: object) -> bool:
             and all(isinstance(t, str) and _TIER.fullmatch(t) for t in tiers)
             and all(_is_int(n) and n >= 0 for n in tiers.values())
             and _covered(row.get("covered", {})) is not None
+            and all(measures.table(row.get(field, {})) is not None for field in measures.FIELDS)
         )
     if kind == "failure":
         tier = row.get("tier")
@@ -1392,6 +1401,8 @@ def summarize(rows: list[Row], failures: list[Row], tiers: dict[str, Row]) -> st
             for t, c in tiers.items()
         ],
     )
+    measured = measures.rows(fitted)
+    lines += ["", measures.HEAD, "", *_table(measures.COLUMNS, measured)] if measured else []
     misses = causes.events([row for row in failures if row["miss"]])
     groups = [
         ("Misses caused by the diff", [r for r in misses if r["diff_caused"] and not r["fork"]]),

@@ -815,7 +815,10 @@ Turning selection off on them is safe.
   `scripts/ci_test_selection_ledger.py`, report on the whole ledger, and upload
   `ledger.jsonl`, `notes.jsonl`, `unread.jsonl`, `rates.json` and `summary.md`
   as the artifact `test-selection-ledger`, kept 90 days. The summary goes to
-  the job summary.
+  the job summary. Beside the tier rates it gives the total, the nearest-rank
+  p50 and p90, and the maximum of each `unknown` count and `timings` entry the
+  verdicts of the fitted runs (same-repository `select` runs) carried: each
+  run row keeps both from the verdict the pass already reads.
 - **A failure is not counted against the diff for one of six reasons.** Its
   shard went green on a rerun (`rerun_green`); one setup error poisoned its
   shard (`poisoned_shard`: the shard job failed 50 test files or more, 90% or
