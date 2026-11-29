@@ -3950,8 +3950,14 @@ starts at once without Crew's servers, as it did when they went out unmarked.
 
 `create_session` and `load_session` record the marked elements per started pid and
 session token (`register`) before the request goes out, since the engine connects
-while it serves it; handle teardown drops them (`forget`, beside
-`forget_agent_binding`). `register` is bookkeeping with no I/O and no await, so it
+while it serves it; handle teardown drops them by token (`forget`, beside
+`forget_agent_binding`). A session with no handle leaves a record too, so
+`unregister_session` drops that runtime's record of the session id (every evict,
+release and terminate ends there), and `load_session` drops it when its request
+restored nothing. Otherwise a refused load would leave a named record beside the fresh
+session that replaces it on the same runtime, and both would be refused. For the same
+reason `load_session` records after the park, whose release unregisters the id.
+`register` is bookkeeping with no I/O and no await, so it
 adds nothing to a session start on any host. A record carries the runtime's start id
 from spawn, so a record left by another process that had the same pid is dropped. It
 also carries the ACP session id: `session/load` passes the id it restores and
@@ -3976,10 +3982,11 @@ relays each MCP session to a child running that session's own recorded launch. T
 child is the gateway's, not the engine's: it runs outside the sandbox the engine
 would have started it in, and gatewayd does not place it under the runtime the
 session's claim named, so it refuses the child's session token. Before each call the
-site therefore sends gatewayd a claim for the child's own pid, with no token and the
-session key the token's signed mapping names (`_Bridge.claim`; the socket comes from
-the launch's stub flags), which names that one connection and leaves the token's
-binding alone. A child whose reader has ended is dropped with a 404. Anything else
+site therefore sends gatewayd a claim for the child's own pid, with no token, the
+session key the token's signed mapping names and the launch's channel (`_Bridge.claim`;
+the socket and the channel come from the launch's stub flags), which names that one
+connection and leaves the token's binding alone. The channel goes along because a
+claim replaces the caller whole, and cron's thread inheritance compares it. A child whose reader has ended is dropped with a 404. Anything else
 is 403. `host_is_registry_governed` is true while the listener is held. It refuses
 chat runtime sharing (`mcp_registry_governed`) and sub-agent sharing on a KAS host,
 so the one-session rule holds. While it is held, `apply_spawn_env` adds the loopback

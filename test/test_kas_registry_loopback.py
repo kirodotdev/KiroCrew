@@ -121,6 +121,73 @@ def test_a_reload_of_the_same_session_replaces_its_record():
     assert reg.resolve(pid, "kirocrew-core") is None
 
 
+def test_a_load_the_host_refused_leaves_no_record_beside_its_replacement():
+    """The load is evicted, then the chat starts fresh on the same runtime."""
+    from types import SimpleNamespace
+
+    from kiro_crew.acp import runtime_session_registry
+
+    pid = os.getpid()
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="a")]), "/w", "sess-1")
+    runtime = SimpleNamespace(
+        pid=pid,
+        _session_queues={},
+        _session_cwds={},
+        _mcp_reports=dict,
+        _switched_model_record=dict,
+        _session_activity_at={},
+        _mcp_sign_in_ended_hooks={},
+        _mcp_consent_hooks={},
+        _routed_requests={},
+        _turn_active_sessions=set(),
+        _announced_children={},
+        _announced_overflow=0,
+        _subagent_owner=None,
+    )
+    runtime_session_registry.unregister_session(runtime, "sess-1")
+    assert not reg.token_live(pid, "a")
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="b")]), "/w")
+    assert reg.resolve(pid, "kirocrew-core").token == "b"
+
+
+def test_forgetting_a_token_keeps_a_start_still_in_flight():
+    pid = os.getpid()
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="a")]), "/w")
+    reg.forget("another-token")
+    assert reg.resolve(pid, "kirocrew-core").token == "a"
+
+
+def test_a_session_one_runtime_lets_go_stays_recorded_on_another():
+    """A chat moving runtimes loads on the new one before the old one lets it go."""
+    pid = os.getpid()
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="a")]), "/w", "sess-1")
+    reg.forget(pid=pid + 1, session_id="sess-1")
+    assert reg.resolve(pid, "kirocrew-core").token == "a"
+
+
+@pytest.mark.asyncio
+async def test_the_claim_carries_the_session_and_its_channel(monkeypatch):
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import registry_loopback_site as site
+    from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args
+
+    sent: list[tuple] = []
+
+    async def _send_claim(*args):
+        sent.append(args)
+        return True
+
+    monkeypatch.setattr(site, "send_claim", _send_claim)
+    monkeypatch.setattr(site, "verify_session_token", lambda token: f"session-of-{token}")
+    flags = encode_target_args(["--socket", "/run/gw.sock", "--channel-id", "C123"])
+    launch = reg.Launch("python", ("-m", "stub", f"{STUB_FLAGS_FLAG}={flags}"), (), "", "tok")
+    bridge = site._Bridge(server="kirocrew-cron", pid=1, launch=launch)
+    bridge.proc = SimpleNamespace(pid=4242)
+    await bridge.claim()
+    assert sent == [("/run/gw.sock", 4242, "session-of-tok", "C123")]
+
+
 def test_a_start_that_never_finished_does_not_count_as_a_session():
     """A failed ``session/new`` leaves a record with no session id; the retry replaces it."""
     pid = os.getpid()

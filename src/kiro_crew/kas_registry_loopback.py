@@ -231,15 +231,26 @@ def name_session(token: str, session_id: str) -> None:
                 runtime.sessions[token].session_id = session_id
 
 
-def forget(token: str) -> None:
-    """Drop the session named by *token* (its handle is torn down)."""
-    if not token:
-        return
+def forget(token: str = "", *, pid: int | None = None, session_id: str = "") -> None:
+    """Drop the session named by *token*, or runtime *pid*'s record of ACP *session_id*.
+
+    By token when its handle is torn down. By session id when the runtime lets
+    the session go: a load the host refused has no handle, and the fresh session
+    that replaces it on that runtime must not find the load's record. Only that
+    runtime's record, since the same session may be loading on another one.
+    """
     with _LOCK:
-        for pid in list(_TABLE):
-            _TABLE[pid].sessions.pop(token, None)
-            if not _TABLE[pid].sessions:
-                del _TABLE[pid]
+        for key in list(_TABLE):
+            sessions = _TABLE[key].sessions
+            for gone in [
+                t
+                for t, s in sessions.items()
+                if (token and t == token)
+                or (session_id and key == pid and s.session_id == session_id)
+            ]:
+                del sessions[gone]
+            if not sessions:
+                del _TABLE[key]
 
 
 def _is_process(pid: int, started: str | None) -> bool:

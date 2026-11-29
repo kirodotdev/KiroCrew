@@ -560,14 +560,6 @@ async def load_session(
             )
             load_params["mcpServers"] = wire_servers
         withheld_notice = "\n\n".join(n for n in (withheld_notice, *remote_notices) if n)
-        # Before the request, as on session/new (kas_registry_loopback).
-        kas_registry_loopback.register(
-            self.pid,
-            wire_servers,
-            str(session_work_dir),
-            session_id=resume_sid,
-            started=getattr(self, "_start_time", None),
-        )
         from kiro_crew.acp import kas_memory
 
         kas_memory_mode = await kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
@@ -631,6 +623,15 @@ async def load_session(
     budget = await self._session_start_budget()
     if parking is not None:
         await self._park_in_start_agent(resume_sid, parking, budget)
+    # Before the request, as on session/new, and after the park, whose release
+    # unregisters this id and its record with it (kas_registry_loopback).
+    kas_registry_loopback.register(
+        self.pid,
+        wire_servers,
+        str(session_work_dir),
+        session_id=resume_sid,
+        started=getattr(self, "_start_time", None),
+    )
     self._session_inits_in_flight += 1
     loaded_session_id = ""
     if require_replay:
@@ -678,6 +679,10 @@ async def load_session(
     finally:
         buffered_init = self._finish_session_init(loaded_session_id)
         replayed_turn_frames = self._load_replay_frames.pop(resume_sid, 0)
+        if not loaded_session_id:
+            # Nothing was restored: the fresh session that replaces this load
+            # on the same runtime must not find its record.
+            kas_registry_loopback.forget(pid=self.pid, session_id=resume_sid)
 
     if require_replay and not replayed_turn_frames:
         # Free the resident session but keep its stored record: on KAS the
