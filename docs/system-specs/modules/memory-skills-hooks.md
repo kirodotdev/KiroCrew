@@ -7929,9 +7929,12 @@ kiro-cli tool calls must go through this function — never call `is_sensitive_p
 `security.canonical_path_refusal()` before the open, and the opened descriptor's kernel
 path with `security.is_sensitive_canonical_path()` after it. Both pick the gate by the
 calling thread: inline off the event loop, with no `mc-pathres` submission, and the bounded
-gate on it. The gate list is the same either way. It is for a bulk read on a worker thread
-whose per-file pool submissions would queue ahead of the loop's own checks; its one caller
-is the materialized-agent snapshot scan (`config/loader_snapshots._scan_materialized_index`).
+gate on it. The gate list is the same either way. It is for a read on a worker thread
+whose pool submissions would queue ahead of the loop's own checks, or whose stall cooldown
+would skip a readable file. Its callers are the materialized-agent snapshot scan
+(`config/loader_snapshots._scan_materialized_index`) and the MCP config reader
+(`mcp_discovery_config._load_mcp_json_by_source`), so a cooldown cannot empty the MCP
+scopes and the mutes they hold.
 
 `safe_read_file_bytes_nolink(..., canonical_gate=True)` takes the same keyword. It passes it to
 `validate_file_path` / `screen_file_path` for the `realpath` they compute, and judges the opened
