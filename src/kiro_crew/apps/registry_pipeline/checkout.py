@@ -13,6 +13,7 @@ import os
 import re
 import time
 import uuid
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -316,6 +317,43 @@ def _is_checkout(dest: Path) -> bool:
     Sync so callers hand both stats to one ``asyncio.to_thread`` hop.
     """
     return dest.is_dir() and (dest / ".git").is_dir()
+
+
+def _exists_sync(path: Path) -> bool:
+    """``path.exists()`` as a module function, so a probe's caller is this module."""
+    return path.exists()
+
+
+async def _probe_settled(probe: Callable[[Path], bool], path: Path) -> tuple[bool, bool]:
+    """Run ``probe(path)`` off the loop; return ``(answer, cancelled)``.
+
+    For a cleanup that must finish: a cancel landing during the probe is held
+    until the worker settles and reported as ``cancelled`` instead of raised, so
+    the caller can finish its restore and re-raise afterwards. A probe error is
+    re-raised as it is, or, when a cancel was held, as ``CancelledError`` chained
+    from it, so the cancel is never lost.
+
+    The worker is a bare executor future, not a Task: a sweep that cancels every
+    task (``asyncio.run`` teardown) would otherwise cancel it too, and the
+    caller's restore would never run.
+    """
+    worker = asyncio.get_running_loop().run_in_executor(None, probe, path)
+    cancelled = False
+    try:
+        await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        cancelled = True
+        while not worker.done():
+            try:
+                await asyncio.wait({worker})
+            except asyncio.CancelledError:
+                continue
+    error = worker.exception()
+    if error is not None:
+        if cancelled:
+            raise asyncio.CancelledError() from error
+        raise error
+    return worker.result(), cancelled
 
 
 async def _clone_origin_url(dest: Path) -> str | None:
@@ -1071,7 +1109,10 @@ async def _git_clone_or_pull(
                 }
             moved_aside_is_restorable = True
 
-    if not commit and await asyncio.to_thread(_is_checkout, dest):
+    # From here to the restoring `try` below, an await after a move-aside would let
+    # a cancel strand the moved checkout outside the `finally` that restores it. A
+    # successful move-aside has just renamed `dest` away, so skip the stat then.
+    if not commit and moved_aside is None and await asyncio.to_thread(_is_checkout, dest):
         # Branch re-convergence only applies to branch-tracking entries. A
         # commit-pinned install never reuses the existing tree (the `if commit:`
         # block below moves it aside and re-fetches detached regardless), so
@@ -1135,7 +1176,7 @@ async def _git_clone_or_pull(
             # strand it as an undiscoverable `.stale-*` sibling.
             moved_aside_is_restorable = True
 
-    if await asyncio.to_thread(_is_checkout, dest):
+    if moved_aside is None and await asyncio.to_thread(_is_checkout, dest):
         if commit:
             # A PINNED INSTALL NEVER REUSES AN EXISTING TREE.
             #
@@ -1477,8 +1518,10 @@ async def _git_clone_or_pull(
                 # `rmtree_force` clears the read-only bit, but a file another
                 # process holds OPEN still refuses to unlink on Windows. Move IT
                 # aside so the restore rename cannot collide. Keep the path inside
-                # app-sources.
-                if await asyncio.to_thread(dest.exists):
+                # app-sources. A cancel landing on this probe is held until the
+                # restore below has run.
+                still_there, cancel_owed = await _probe_settled(_exists_sync, dest)
+                if still_there:
                     partial_name = f"{dest.name}.partial-{uuid.uuid4().hex[:8]}"
                     partial_aside = dest.with_name(partial_name)
                     try:
@@ -1510,6 +1553,8 @@ async def _git_clone_or_pull(
                             f"{moved_aside}: {exc}; recover your files from "
                             f"{moved_aside}"
                         )
+                if cancel_owed:
+                    raise asyncio.CancelledError()
 
 
 async def _git_clone_or_pull_with_gh(
