@@ -64,6 +64,10 @@ from kiro_crew.stt import decoder
 # The name stays importable from here because that is where callers have always
 # found it, and one filter with two import paths cannot drift.
 from kiro_crew.stt.hallucinations import filter_hallucinations  # noqa: F401
+
+# The ``stt.provider`` value that selects the OpenAI-compatible server, named once
+# there. That module imports only the standard library at import time.
+from kiro_crew.stt.openai_compat import PROVIDER as STT_PROVIDER_OPENAI
 from kiro_crew.transcribe_aws import _aws_availability, _transcribe_aws
 from kiro_crew.transcribe_ffmpeg import (
     _FFMPEG_CANDIDATE_DIRS,
@@ -298,6 +302,11 @@ def availability_detail(stt_config=None) -> stt.Availability:  # type: ignore[no
         from kiro_crew.stt import codex
 
         return codex.availability()
+    if provider == STT_PROVIDER_OPENAI:
+        from kiro_crew.stt import openai_compat
+
+        # Reads the vault, which is why every caller of this function is off the loop.
+        return openai_compat.availability(stt_config)
     registered = _registered_provider(provider)
     if registered is not None:
         # An edition-registered provider: its own check() answers. BLOCKING, like
@@ -507,6 +516,10 @@ async def transcribe_audio(audio_path: str, stt_config=None) -> str | None:  # t
         from kiro_crew.stt import codex
 
         result = await codex.transcribe_file(audio_path)
+    elif provider == STT_PROVIDER_OPENAI:
+        from kiro_crew.stt import openai_compat
+
+        result = await openai_compat.transcribe_file(audio_path, stt_config)
     elif (registered := _registered_provider(provider)) is not None:
         # An edition-registered provider. Same contract as every branch here:
         # text, "" for silence, or None -- never an exception. Called on this
@@ -565,7 +578,12 @@ def batch_duration_cap_secs(stt_config=None) -> int | None:  # type: ignore[no-u
         from kiro_crew.stt.codex import MAX_AUDIO_SECS
 
         return MAX_AUDIO_SECS
-    if provider == "transcribe" or _registered_provider(provider) is not None:
+    # The OpenAI-compatible provider is bounded by upload size, and fails loudly
+    # past it (``transcribe_file`` returns None), so it has no silent ceiling either.
+    if (
+        provider in ("transcribe", STT_PROVIDER_OPENAI)
+        or _registered_provider(provider) is not None
+    ):
         return None
     return _MAX_AUDIO_SECS
 
@@ -594,7 +612,7 @@ def provider_splits_oversized(stt_config) -> bool:  # type: ignore[no-untyped-de
     (its ``needs_pcm_wav`` copy refuses past the ceiling instead of truncating).
     """
     provider = stt_config.provider
-    if provider in ("transcribe", "apple", "codex"):
+    if provider in ("transcribe", "apple", "codex", STT_PROVIDER_OPENAI):
         return False
     return _registered_provider(provider) is None
 
