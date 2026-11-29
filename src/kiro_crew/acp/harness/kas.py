@@ -1396,7 +1396,8 @@ class KasHarness(MembershipHarness):
         (:mod:`~kiro_crew.acp.kas_subagent_targets`) follow it. *agent* comes back
         unchanged, so ``set_mode`` and the activation guards still run.
 
-        When that agent declares MCP servers of its own, the session starts in
+        When that agent's block still declares MCP servers of its own (one the
+        hoist moved onto the session does not count), the session starts in
         the start agent instead (:mod:`~kiro_crew.acp.kas_start_agent`), added
         after the batch's entries, so the ``set_mode`` that follows is what
         queues the agent's servers, behind Kiro Crew's.

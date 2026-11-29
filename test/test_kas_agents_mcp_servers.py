@@ -1787,11 +1787,12 @@ class TestHoistManagedServers:
 
 
 class TestUserServersStayInTheBlock:
-    """A user-declared server is never hoisted, on session/new or session/load.
+    """Without ``user_servers`` a user-declared server is not hoisted, on new or load.
 
     KAS launches agent-block servers on a cold session/load too, and the block
-    carries a user server's ``timeout``: hoisted, it would get KAS's 60 s instead
-    of the 120 s the block is given.
+    carries a user server's ``timeout``: hoisted onto an engine that ignores
+    ``_meta.kiro.timeout``, it would get KAS's 60 s instead of the 120 s the block
+    is given. ``test_kas_user_servers_session_level`` covers the engines that read it.
     """
 
     def test_user_server_stays_and_managed_server_moves_with_its_token(self, monkeypatch):

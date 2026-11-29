@@ -26,6 +26,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import functools
 import logging
 import os
@@ -556,6 +557,10 @@ async def _kas_custom_agents(
     # and session/load alike -- is covered, and a host that builds none (kiro:
     # ``custom_agents`` is None) never reaches the check.
     self._refuse_if_loader_unreachable(agent, extras.custom_agents)
+    if extras.custom_agents is not None and not remote:
+        # Read from the engine the harness spawned; kiro builds no payload and skips it.
+        hoist = kas_engine_features.engine_reads_session_mcp_timeout(self._harness)
+        extras = dataclasses.replace(extras, hoist_user_servers=hoist)
     return extras
 
 
@@ -1410,8 +1415,8 @@ def _guard_unresolved_mcp_refs(
         # launches the spec's own servers (via --agent), and the mcp.json ones
         # the spec opts in to, and reports each one's start. KAS starts the
         # servers the wire array carries and those the active custom agent's
-        # ``mcpServers`` keeps (a third-party server is not hoisted on
-        # session/new), and reports each in ``_kiro/mcp/status``.
+        # ``mcpServers`` keeps (a third-party server is in one or the other),
+        # and reports each in ``_kiro/mcp/status``.
         # So it waits only for the spec servers one of the two delivered: one
         # Crew held back from both would never report, and every run would wait
         # out the bound. Other hosts declare nothing.
