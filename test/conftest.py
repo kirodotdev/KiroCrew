@@ -1363,12 +1363,14 @@ def _reset_overlay_refresher():
     """Clear the MCP broker's overlay-refresh hook after each test.
 
     A test that starts a broker registers its orchestrator's refresh in a module
-    global; left set, a later test's app registration would call into it.
+    global; left set, a later test's app registration would call into it. The module
+    is read through ``sys.modules``: one never imported holds no hook, and an import
+    here would run while the test's own ``sys.modules`` patches still hold.
     """
     yield
-    from kiro_crew.mcp_gateway import overlay_refresh
-
-    overlay_refresh.set_overlay_refresher(None)
+    overlay_refresh = sys.modules.get("kiro_crew.mcp_gateway.overlay_refresh")
+    if overlay_refresh is not None:
+        overlay_refresh.set_overlay_refresher(None)
 
 
 @per_test_guard
@@ -1919,14 +1921,15 @@ def _drain_dashboard_verify_slot() -> None:
 
     The import is deferred so the ~34 k tests that never touch the dashboard
     browser runner pay no import cost: ``sys.modules`` lookup at teardown is
-    effectively free.
+    effectively free. ``wait_until`` is bound before the ``yield``, since an import
+    at teardown would run while the test's own ``sys.modules`` patches still hold.
     """
+    from kiro_crew.testing.wait import wait_until
+
     yield
     dv = sys.modules.get("kiro_crew.dashboard_verify")
     if dv is None or not dv._SLOT.locked():
         return
-    from kiro_crew.testing.wait import wait_until
-
     wait_until(
         lambda: not dv._SLOT.locked(),
         timeout=dv.RUN_TIMEOUT_SECONDS + 5.0,
