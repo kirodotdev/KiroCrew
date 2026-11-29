@@ -963,9 +963,14 @@ export function addSlotSwitchCases(builder: ActionReducerMapBuilder<ChatState>):
       // until a retry landed. A 404 still clears it: that chat is gone.
       state.slotOpenFailed = target
       if (state.messages.length > 0 && !isUnsafeKey(target) && !isMissingSlotError(action.payload ?? action.error)) {
+        // The kept rows keep the cursor their cache's marker describes. Rows
+        // that were only ever live-appended have no described head, so no
+        // cursor is installed: a guessed "whole history" would be parked as
+        // this chat's marker and hide its older rows from every pane.
         const k = safeKey(target)
-        const cached = state.slotMessages?.[k] !== undefined
-        setPagingCursor(state, cached && (state.slotPaneHasMore?.[k] ?? false), cached ? (state.slotPaneNextBefore?.[k] ?? 0) : 0)
+        const hasMore = state.slotPaneHasMore?.[k]
+        if (hasMore !== undefined) setPagingCursor(state, hasMore, state.slotPaneNextBefore?.[k] ?? 0)
+        else state.slotOlderError = false
       } else {
         state.messages = []
         setPagingCursor(state, false, 0)

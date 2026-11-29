@@ -629,8 +629,11 @@ finished reply.
 
 **A failed open keeps what the pane showed.** When `switchSlot`'s read fails with
 anything but a 404, the chat stays selected (`slotOpenFailed`) and the rows already
-on screen, from the tab's cache and any live frame since, stay with the cache's
-paging cursor; only a pane with nothing on it stays empty. A 404 still clears the
+on screen, from the tab's cache and any live frame since, stay. They keep the
+cache's paging cursor when the cache's marker describes them. Rows that only
+ever arrived live get no cursor, and parking them leaves their head undescribed,
+so a split or grid pane still fetches the older history. Only a pane with
+nothing on it stays empty. A 404 still clears the
 pane or restores the previous chat, because the chat is gone. An announced open
 that failed raises the pane's `failed` notice keyed to that chat: it shows, with a
 Retry that repeats the announced open, only while that chat is the active one, and

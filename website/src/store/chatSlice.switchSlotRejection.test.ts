@@ -188,6 +188,50 @@ describe('switchSlot.rejected — a gone target restores the pre-switch selectio
     expect(s.slotLoading).toBe(false)
   })
 
+  it('a transient failure over rows that only arrived live installs no cursor, and the park leaves their head undescribed', async () => {
+    // A background turn reaches B's cache, but no page ever described B's head.
+    // Recorded as B's whole history, a split or grid pane of B would never
+    // fetch its older rows.
+    const store = await primedStore()
+    store.dispatch(sseChatMessage({ slot: 'B', role: 'user', content: 'live q', meta: { mid: 'u-B-1' } }))
+    store.dispatch(sseChatMessage({ slot: 'B', role: 'assistant', content: 'live a', meta: { mid: 'a-B-1' } }))
+    expect(store.getState().chat.slotMessages.B?.length).toBeGreaterThan(0)
+    expect(store.getState().chat.slotPaneHasMore?.B).toBeUndefined()
+    detail.mockImplementation(() => Promise.reject(apiError(503, 'history busy')))
+    await store.dispatch(switchSlot('B'))
+    let s = store.getState().chat
+    expect(s.slotOpenFailed).toBe('B')
+    expect(s.messages.map(m => m.content)).toEqual(expect.arrayContaining(['live q', 'live a']))
+    expect(s.slotCursorKey).toBeNull()
+    detail.mockImplementation((key: string) => Promise.resolve(PAGES[key] ?? PAGES.C))
+    await store.dispatch(switchSlot('C'))
+    s = store.getState().chat
+    expect(s.slotMessages.B?.length).toBeGreaterThan(0)
+    expect(s.slotPaneHasMore?.B).toBeUndefined()
+    expect(s.slotPaneNextBefore?.B).toBeUndefined()
+  })
+
+  it('a transient failure after a live row reached an uncached pane installs no cursor, and the park leaves its head undescribed', async () => {
+    // The other way to keep rows no page described: E has no cache, and a
+    // live row lands in its pane while the open is still in flight.
+    const store = await primedStore()
+    let fail!: (e: unknown) => void
+    detail.mockImplementation(() => new Promise((_, reject) => { fail = reject }))
+    const opening = store.dispatch(switchSlot('E'))
+    store.dispatch(sseChatMessage({ slot: 'E', role: 'user', content: 'e live', meta: { mid: 'u-E-1' } }))
+    fail(apiError(503, 'history busy'))
+    await opening
+    let s = store.getState().chat
+    expect(s.slotOpenFailed).toBe('E')
+    expect(s.messages.map(m => m.content)).toContain('e live')
+    expect(s.slotCursorKey).toBeNull()
+    detail.mockImplementation((key: string) => Promise.resolve(PAGES[key] ?? PAGES.C))
+    await store.dispatch(switchSlot('C'))
+    s = store.getState().chat
+    expect(s.slotMessages.E?.length).toBeGreaterThan(0)
+    expect(s.slotPaneHasMore?.E).toBeUndefined()
+  })
+
   it('a retry over a kept transcript lands the server page once, not doubled', async () => {
     const store = await primedStore()
     await store.dispatch(switchSlot('C'))
