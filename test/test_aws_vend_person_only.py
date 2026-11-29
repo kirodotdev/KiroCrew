@@ -307,6 +307,8 @@ async def test_the_background_card(held):
         card.assert_awaited_once()
         # The mark that keeps a later Trust or YOLO sweep off this card (part 2).
         assert card.await_args.kwargs["person_only"] is True
+        # The mark that keeps the card's text beside its choices on the dashboard.
+        assert card.await_args.kwargs["aws_first_use"] == "1"
         _shows_identity(card.await_args.kwargs["tool_input"])
     else:
         assert approved is True
@@ -440,6 +442,9 @@ async def test_a_dashboard_chat(held, tmp_path, mode):
         # and no offer of a standing grant.
         assert meta.get(person_ask.CARD_META_KEY) == "1"
         assert "trust_grantable" not in meta and "trust_command_grantable" not in meta
+        # The mark that keeps the card's text beside its choices, and the text itself.
+        assert meta.get("aws_first_use") == "1"
+        _shows_identity(meta["tool_input"])
         _shows_identity(json.dumps(cards[0]))
     else:
         client.approve_tool.assert_awaited_once()
@@ -484,8 +489,9 @@ async def test_a_waiting_chat_card_survives_yolo_and_trust_for_all_chats(tmp_pat
     state, client, slot = _chat_turn(tmp_path, "trust", event)
     state._slots[slot.key] = slot
     slot._empty_response_retries = 2
+    audit = MagicMock()
     with (
-        patch.object(chat_runner, "sel", return_value=MagicMock()),
+        patch.object(chat_runner, "sel", return_value=audit),
         patch.object(chat_runner, "tool_approval_timeout_secs", return_value=600.0),
         patch.object(chat_runner, "_name_grant_refusal_off_loop", new=AsyncMock(return_value=None)),
         patch.object(chat_runner, "_name_grant_refusal_for", new=AsyncMock(return_value=None)),
@@ -507,6 +513,11 @@ async def test_a_waiting_chat_card_survives_yolo_and_trust_for_all_chats(tmp_pat
                 turn.cancel()
             await _settle(slot)
     client.approve_tool.assert_not_awaited()
+    # The No is recorded as the person's: the card's text is not read as a shell command.
+    rows = [call.kwargs for call in audit.log_tool_invocation.call_args_list]
+    assert [r["metadata"] for r in rows if r["outcome"] == "rejected"] == [
+        {"reason": "interactive"}
+    ]
 
 
 @pytest.mark.asyncio
@@ -545,7 +556,11 @@ async def test_waiting_background_and_channel_cards_survive_the_switch(state, mo
     """
     registered = asyncio.ensure_future(
         state.request_approval(
-            "bg-first-use", "autonudge", "@kirocrew-core/aws_access", person_only=True
+            "bg-first-use",
+            "autonudge",
+            "@kirocrew-core/aws_access",
+            person_only=True,
+            aws_first_use="1",
         )
     )
     plain = asyncio.ensure_future(state.request_approval("bg-plain", "autonudge", "made-up tool"))
@@ -571,6 +586,8 @@ async def test_waiting_background_and_channel_cards_survive_the_switch(state, mo
         await _switch_on(state, mode)
 
         assert not state._approval_futures["bg-first-use"].done()
+        # The record a browser draws the card from carries the mark.
+        assert state._pending_approvals["bg-first-use"]["aws_first_use"] == "1"
         assert not held_ch.done()
         assert await asyncio.wait_for(plain, timeout=60) is True
         assert plain_ch.result() == "approved"

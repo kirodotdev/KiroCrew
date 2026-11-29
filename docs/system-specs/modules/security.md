@@ -2384,6 +2384,14 @@ partition first; the agent's task text comes last, redacted and cut. The agent
 learns the account only after a yes. A request that does not resolve is still
 held; its card says a yes gives nothing.
 
+The card carries a mark (`person_ask.aws_card_mark`, the field `aws_first_use`)
+on a chat's own row, on the background registry's record and in the slot
+projection. A dashboard form that offers an approving choice for a marked card
+shows the card's text beside that choice: the composer card keeps it open for
+the chat's own call and for a sub-agent's, and the conductor's crew stack draws
+the full card. A form that names the tool alone (a batch approve, the scene's
+strip) offers no approving choice for it.
+
 **The hand-out** (`aws_vend.handout`), in this order: the bearer names a live
 spawn; the kernel's peer pid is a descendant of that spawn's own, still running,
 agent process; the profile was confirmed in a session that is on that process;
