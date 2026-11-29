@@ -4021,8 +4021,13 @@ skill's local review brief (`local_review.py`) included.
 Bedrock credential and runs no Python at all
 (`test_a_job_holding_aws_credentials_executes_no_repository_python` pins it), so on
 the same-repo lane a `diff` job ahead of it, holding `contents: read` and nothing else,
-checks out the base, runs the builder's base blob over the same `$BASE_SHA...$HEAD_SHA`
-range and uploads the patch as the `security-scope-diff` artifact. `generate` downloads
+checks out the base, runs the builder's base blob over the same three-dot range
+`generate` resolves the scope over and uploads the patch as the `security-scope-diff`
+artifact. Both ranges start at the base branch as the checkout fetched it
+(`refs/remotes/origin/<base.ref>`), not at the event's `base.sha`, which can be older
+than the commit a rebased branch sits on; `base.sha` stays the commit every base-owned
+file is read from (`test_the_scope_lane_reads_a_rebased_branch_from_its_base_branch`
+runs both steps on such a branch). `generate` downloads
 it under `runner.temp` only where it reads a diff (in scope, not Dependabot, no
 accepted override) and applies the 1,000,000-byte and empty-diff refusals to the
 downloaded file. `generate` runs whatever `diff` concluded (`!cancelled()`), and `diff`
