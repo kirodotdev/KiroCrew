@@ -650,7 +650,8 @@ class AcpProvider(LLMProvider):
             # Where Crew's servers go out as registry pointers the start says nothing
             # of them, so the ones it found dropped are named here, after it.
             failures = (self.mcp_session_report().payload() or {}).get("failures") or {}
-            notice = "\n\n".join(n for n in (notice, started_without_own_notice(failures)) if n)
+            after = started_without_own_notice(failures, notice)
+            notice = "\n\n".join(n for n in (notice, after) if n)
         return notice
 
     @property

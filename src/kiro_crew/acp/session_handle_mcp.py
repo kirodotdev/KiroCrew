@@ -515,6 +515,9 @@ async def wait_mcp_ready(
         # it records then says the read failed.
         if not governance_off and _governance_api_failure(self._session_id, msg):
             if governed:
+                # shortcut: a word that arrives after the drop was recorded is not
+                # read, so that start's notice names the registry; read it later if
+                # a host is seen to send it that late.
                 unread = True
             else:
                 governance_off = True
@@ -536,7 +539,11 @@ async def wait_mcp_ready(
             # The host said its registry dropped these: no wait makes them start.
             if governed:
                 if readiness.all_pending_filtered:
-                    _record_drops(self._mcp_report, readiness.pending_names)
+                    _record_drops(
+                        self._mcp_report,
+                        readiness.pending_names,
+                        GOVERNANCE_UNREAD_DROP_REASON if unread else GOVERNED_DROP_REASON,
+                    )
                     return
             else:
                 raise AcpRuntimeError(_registry_filtered_message(readiness))

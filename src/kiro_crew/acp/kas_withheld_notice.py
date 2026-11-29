@@ -113,23 +113,30 @@ def _not_run_notice(withheld: WithheldOut, own_registry: bool = True) -> str:
     return "\n\n".join(part for part in parts if part)
 
 
+_REGISTRY_MODE_HEAD = "⚠ MCP registry mode is on (`agent.mcp_registry_mode`)."
+
+
+def _own_registry_part(own: list[str]) -> str:
+    return (
+        "If your Kiro profile is registry-governed, KAS runs only servers from "
+        "your admin's registry, so Crew's own servers run only once that "
+        "registry lists them (the enterprise MCP governance guide has the "
+        "entries and what else that needs):\n" + "\n".join(f"• {_server_label(n)}" for n in own)
+    )
+
+
 def _registry_mode_notice(registry: list[str], own: list[str]) -> str:
     """The registry-mode part: servers Crew withholds, and Crew's *own* a registry drops."""
     if not (registry or own):
         return ""
-    lines = ["⚠ MCP registry mode is on (`agent.mcp_registry_mode`)."]
+    lines = [_REGISTRY_MODE_HEAD]
     if registry:
         lines.append(
             "Crew does not send these servers to the KAS backend, so they will not "
             "run in this session:\n" + "\n".join(f"• {_server_label(n)}" for n in registry)
         )
     if own:
-        lines.append(
-            "If your Kiro profile is registry-governed, KAS runs only servers from "
-            "your admin's registry, so Crew's own servers run only once that "
-            "registry lists them (the enterprise MCP governance guide has the "
-            "entries and what else that needs):\n" + "\n".join(f"• {_server_label(n)}" for n in own)
-        )
+        lines.append(_own_registry_part(own))
     lines.append(
         "If your Kiro profile is not registry-governed, run "
         "`kirocrew config set agent.mcp_registry_mode false` and start a new session."
@@ -137,10 +144,11 @@ def _registry_mode_notice(registry: list[str], own: list[str]) -> str:
     return "\n".join(lines)
 
 
-def started_without_own_notice(failures: Mapping[str, str]) -> str:
+def started_without_own_notice(failures: Mapping[str, str], shown: str = "") -> str:
     """The notice for Crew's own servers a governed start went on without, else ``""``.
 
-    *failures* is the session report's server -> reason map, read after the start.
+    *failures* is the session report's server -> reason map, read after the start;
+    *shown* is the notice the start already built, which this is joined to.
     Where the gateway serves the registry loopback site nothing is said of Crew's
     servers before the start (they run once the catalog lists them, and on a
     profile with no registry), so this names the ones the start found dropped, and
@@ -161,6 +169,9 @@ def started_without_own_notice(failures: Mapping[str, str]) -> str:
             + "\nStart a new session to try again. If it happens again, sign out of Kiro "
             "and sign in again, or ask your organization's admin to check its MCP settings."
         )
+    if dropped and _REGISTRY_MODE_HEAD in shown:
+        # *shown* already opens with the mode and ends with the way out of it.
+        return _own_registry_part(dropped)
     return _registry_mode_notice([], dropped)
 
 

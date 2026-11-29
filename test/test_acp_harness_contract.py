@@ -706,6 +706,31 @@ async def test_kas_says_nothing_of_a_muted_servers_glob(
 
 
 @pytest.mark.asyncio
+async def test_kas_leaves_its_own_servers_out_of_the_registry_notice_where_they_are_pointers(
+    kas_projection_stubbed, monkeypatch, tmp_path
+):
+    """Marked as registry pointers, Crew's own servers run once the catalog lists
+    them, so the start says nothing of them; a gateway that does not serve the
+    loopback site keeps the conditional line."""
+    from kiro_crew import kas_registry_loopback
+
+    monkeypatch.setattr(agent_mod, "_KIRO_MCP_JSON", tmp_path / "absent.json")
+
+    def build(*_a, withheld_out, **_kw):
+        withheld_out["kirocrew-core"] = ((), (kas_agents_mod.NOT_RUN_REGISTRY_IF_GOVERNED,), True)
+        return [{"id": "a"}]
+
+    monkeypatch.setattr(kas_agents_mod, "build_kas_custom_agents", build)
+    harness = harness_for(ACP_BACKEND_KAS)
+    monkeypatch.setattr(harness, "bundle_engine_version", "0.66.117", raising=False)
+    extras = await harness.session_extras("a", work_dir=str(tmp_path))
+    assert "• kirocrew-core" in extras.withheld_credentials_notice
+    kas_registry_loopback.set_listening(True)
+    extras = await harness.session_extras("a", work_dir=str(tmp_path))
+    assert not extras.withheld_credentials_notice
+
+
+@pytest.mark.asyncio
 async def test_kas_projects_nothing_without_an_agent(tmp_path):
     """No agent means nothing to register, not an empty registration."""
     extras = await harness_for(ACP_BACKEND_KAS).session_extras("", work_dir=str(tmp_path))
