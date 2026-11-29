@@ -77,5 +77,27 @@ def test_a_label_cluster_wider_than_the_limit_is_left_out_whole():
     assert _label("a" + "\u0301" * 400) == "Resume …"
 
 
+def test_an_accent_on_an_escaped_ampersand_at_the_names_cut_leaves_the_escape_whole():
+    # The "&" is escaped to "&amp;" at 294..298 and its accent sits at 299, so the
+    # character crosses the cut: the cut lands before the escape, not inside it.
+    assert resume._names(_State("n" * 294 + "&\u0301" + "m" * 20), ["k"]) == "n" * 294 + "…"
+
+
+def test_a_names_cut_inside_an_escape_lands_before_it():
+    for raw in ("&", "<", ">"):
+        assert resume._names(_State("n" * 296 + raw + "m" * 20), ["k"]) == "n" * 296 + "…"
+
+
+def test_an_escape_at_the_start_of_one_over_wide_character_is_not_cut_inside():
+    # "&" plus 400 accents escapes to "&amp;" plus the accents, one character wider
+    # than the limit whose escape starts at index 0: nothing of it fits.
+    assert resume._names(_State("&" + "\u0301" * 400), ["k"]) == "…"
+
+
+def test_an_escape_that_ends_before_the_names_cut_is_kept_whole():
+    out = resume._names(_State("n" * 294 + "&" + "m" * 20), ["k"])
+    assert out == "n" * 294 + "&amp;" + "…"
+
+
 def test_several_sessions_are_counted_not_named():
     assert resume._label("Stop", _State("whatever"), ["a", "b"]) == "Stop 2 sessions"

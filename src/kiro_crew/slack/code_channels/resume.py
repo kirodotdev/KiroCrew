@@ -1166,6 +1166,11 @@ def _names(state: Any, keys: list[str]) -> str:
     if len(text) <= 300:
         return text
     cut = _grapheme_boundary(text, 299) or 299  # not inside a flag, accent or sign
+    # Every "&" here opens an escape (&amp; &lt; &gt;, at most five characters), so a
+    # cut with an "&" but no ";" in the four characters before it is inside one.
+    entity = text.rfind("&", max(0, cut - 4), cut)
+    if entity >= 0 and ";" not in text[entity:cut]:
+        cut = _grapheme_boundary(text, entity) or entity
     return text[:cut] + "…"
 
 
