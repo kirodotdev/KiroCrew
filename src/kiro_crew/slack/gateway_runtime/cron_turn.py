@@ -56,6 +56,7 @@ if TYPE_CHECKING:
         configured_fallback_chain,
         consume_reinjection,
         context_meter_reading,
+        cron_sequence_step_keys,
         cron_tab_name,
         dataclass,
         declared_mcp_not_ready_note,
@@ -91,8 +92,10 @@ async def _cron_run_sequence(
 ) -> str | None:
     """Run an agent-sequence message job, one step after another.
 
-    Each step runs on its own stable session key and hands back, releases and
-    resets that key in its own ``finally``; a step's failure propagates.
+    Each step runs on its own session key (``cron_sequence_step_keys``: stable for a
+    persistent job, fresh on every run for a stateless one) and hands back,
+    releases and resets that key in its own ``finally``; a step's failure
+    propagates.
     """
     msg, cron_execution = cap.msg, cap.cron_execution
     cron_memory_store = cap.cron_memory_store
@@ -111,13 +114,16 @@ async def _cron_run_sequence(
 
     # Resolve once per fire so the pre-loop comparison and dispatch
     # use one runtime identity. Keep a list parallel to ``agents``:
-    # duplicate aliases are separate steps sharing one stable key.
+    # duplicate aliases are separate steps sharing one key.
     steps: list[_SequenceStep] = []
     # The job's own project directory is one per job, so every
     # step runs in it; a job without one keeps each step's own workspace.
     from kiro_crew.cron_service.fields import cron_session_cwd
 
-    for agent in agents:
+    # Read with the keys and kept for the whole run: the flag can be changed while
+    # the run is in flight, and every step follows the key it was given.
+    persistent = job.persistent_session
+    for agent, step_key in zip(agents, cron_sequence_step_keys(job, agents)):
         # Off the loop: the workspace folder is resolved and judged on the filesystem.
         _seq_kagent, _seq_cwd, _seq_crew = await asyncio.to_thread(
             self._resolve_cron_agent,
@@ -136,11 +142,11 @@ async def _cron_run_sequence(
                 cwd=_seq_cwd,
                 crew=_seq_crew,
                 dispatch_agent=_seq_kagent or agent,
-                session_key=f"cron:{job.id}:{agent}",
+                session_key=step_key,
             )
         )
 
-    # Sweep every stable per-step key before dispatching anything.
+    # Sweep every per-step key before dispatching anything.
     # Deferring mid-loop would replay completed steps on the next
     # fire, so one mismatch defers the whole sequence instead.
     for step in steps:
@@ -229,6 +235,17 @@ async def _cron_run_sequence(
             agent_session_key = step.session_key
             if self.cron_svc is not None:
                 self.cron_svc.register_active_session_key(job.id, agent_session_key)
+            if not persistent:
+                # As on the single-agent site: a stateless step's key is new on
+                # every fire, so its transcript is tagged for the residue prune
+                # once the key is active.
+
+                def tag_step_transcript(key: str = agent_session_key) -> None:
+                    from kiro_crew.history import ConversationLog
+
+                    ConversationLog().update_metadata(key, {"cron_run": "ephemeral"})
+
+                await asyncio.to_thread(tag_step_transcript)
             _acq = False
             # Whether a re-projection left this step holding the replay gap.
             _seq_reprojected = False
@@ -355,16 +372,18 @@ async def _cron_run_sequence(
                 # empty parent ("notification only (parent=)") unless an
                 # unrelated surface happened to be mid-turn.
                 await publish_turn_identity(self.sessions, agent_session_key)
-                # The step's crew log, which its ledger records into, filed under the
-                # key's tab name: the name the ledger's ``canonical_slot`` folds a
-                # session-less read of the key to.
-                open_turn_crew_log(
-                    client,
-                    session_key=agent_session_key,
-                    agent=step.dispatch_agent or "",
-                    resumed=_resumed,
-                    slot=_normalize_slot_key(cron_tab_name(agent_session_key)),
-                )
+                if persistent:
+                    # The step's crew log, which its ledger records into, filed
+                    # under the key's tab name: the name the ledger's
+                    # ``canonical_slot`` folds a session-less read of the key to. A
+                    # stateless step opens none, as on the single-agent site.
+                    open_turn_crew_log(
+                        client,
+                        session_key=agent_session_key,
+                        agent=step.dispatch_agent or "",
+                        resumed=_resumed,
+                        slot=_normalize_slot_key(cron_tab_name(agent_session_key)),
+                    )
                 if is_new:
                     # Unattended: hold the first prompt (bounded) for the
                     # agent spec's MCP servers, which nobody can reconnect.
