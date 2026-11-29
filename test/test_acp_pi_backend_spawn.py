@@ -158,6 +158,7 @@ def test_the_adapter_is_told_to_run_the_launcher(monkeypatch, tmp_path) -> None:
         "KIROCREW_PI_GATE_SESSION": nonce,
         "KIROCREW_PI_MCP_HANDOFF": handoff,
         "KIROCREW_PI_MCP_KEY": rig.adapter._mcp_key.hex(),
+        "KIROCREW_PI_MCP_WAIT_MS": "8000",
         "KIROCREW_PI_STEER": steer._stem(),
         "KIROCREW_PI_STEER_KEY": steer.key.hex(),
     }
