@@ -219,7 +219,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     onToggle: () => toggleFilterPaused(key),
     pauseLabel: i18nT('pages.chatSidebar.pause_named_filter', { filter: filterLabel }),
     resumeLabel: key === 'pinned' && pinsFollow
-      ? i18nT('pages.chatSidebar.paused_pinned_chip_title')
+      ? i18nT('pages.chatSidebar.paused_pinned_chip_title', { filter: filterLabel })
       : i18nT('pages.chatSidebar.resume_named_filter', { filter: filterLabel }),
     pausedText: pausedSuffix(key),
     pauseHint: i18nT('pages.chatSidebar.filter_chip_pause_hint'),
