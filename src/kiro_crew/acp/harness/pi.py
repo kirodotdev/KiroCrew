@@ -249,8 +249,9 @@ def _pi_installed_version(pi_bin: str) -> tuple[tuple[int, ...], str] | None:
 
     Read from the npm package's own ``package.json`` (:func:`_pi_manifest`) rather
     than by running ``pi --version``: a few small file reads instead of a second
-    child process on every spawn. A manifest without a readable version answers
-    ``None``, and the caller lets that through.
+    child process on every spawn. A manifest without a readable version, or
+    with a number of more than nine digits in it, answers ``None``, and the caller
+    lets that through.
 
     Blocking (reads files); callers run it off the loop.
     """
@@ -258,7 +259,7 @@ def _pi_installed_version(pi_bin: str) -> tuple[tuple[int, ...], str] | None:
     if data is None:
         return None
     match = re.match(r"(\d+)\.(\d+)\.(\d+)", str(data.get("version") or ""))
-    if not match:
+    if not match or any(len(part) > 9 for part in match.groups()):
         return None
     return tuple(int(part) for part in match.groups()), str(data["name"])
 
