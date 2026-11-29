@@ -210,8 +210,11 @@ def reexec_launcher(launcher: str, args: Sequence[str]) -> None:
     cancel_wheel_applies_in_flight("exec")
     previous_alarm = _disarm_process_alarm_before_exec()
     _publish_children_for_successor()
+    from kiro_crew.inherited_signal_ignores import kept_across_exec
+
     try:
-        os.execv(launcher, argv)
+        with kept_across_exec():
+            os.execv(launcher, argv)
     except OSError:
         _withdraw_children_for_successor()
         _rearm_process_alarm_after_failed_exec(previous_alarm)
@@ -251,8 +254,11 @@ def reexec_python_module(module: str, args: Sequence[str], executable: str | Non
     cancel_wheel_applies_in_flight("exec")
     previous_alarm = _disarm_process_alarm_before_exec()
     _publish_children_for_successor()
+    from kiro_crew.inherited_signal_ignores import kept_across_exec
+
     try:
-        os.execv(resolved, argv)
+        with kept_across_exec():
+            os.execv(resolved, argv)
     except OSError:
         _withdraw_children_for_successor()
         _rearm_process_alarm_after_failed_exec(previous_alarm)
