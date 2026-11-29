@@ -534,6 +534,14 @@ Git runs as the real `git` binary via `asyncio.create_subprocess_exec`, never a 
 * **Sync** commits pending work, fetches, and merges. On conflict the merge is ABORTED so
   the working tree keeps local content, and the result lists each conflicted path with both
   the local and remote versions. Nothing is overwritten.
+* **Orphaned temp packs.** A fetch killed by `GIT_NETWORK_TIMEOUT_SEC` leaves its partial
+  `tmp_pack_*` in the vault's `.git/objects/pack`, and git never goes back for it. Because
+  auto-sync runs `sync` on a timer, the wheel copy's fetch step reaps through core's
+  `kiro_crew.git_tmp_packs` in a `finally`, so the sweep runs on the timed-out cycles too and
+  the `GitError` still propagates. Only packs older than the module's age threshold are
+  removed: a younger one may belong to a live fetch and is left alone, so the pack a timed-out
+  fetch has just orphaned is reclaimed by a later sync, not the same one. A host on the adopted
+  tree runs that tree's `sync`, so whether it reaps is set at the commit the adoption pin names.
 * **Local-only vaults.** Attaching a repo with no `remote.origin.url` is supported: the
   descriptor records `localOnly: true` with `remoteUrl: null`, and sync stops after the
   commit (`{localOnly: true, pushed: false}`) instead of failing on a remote that does not
