@@ -30,7 +30,12 @@ const {
   watchFullScreenTransitions,
   repairStalledFullScreenExit,
 } = require("./fullscreen-transition-watch");
-const { createNavigationGuard, createRedirectGuard, createWindowOpenHandler } = require("./external-scheme");
+const {
+  classifyNavigation,
+  createNavigationGuard,
+  createRedirectGuard,
+  createWindowOpenHandler,
+} = require("./external-scheme");
 const { sanitizeWindowState, captureWindowState } = require("./window-state");
 const { stepZoomFactor } = require("./zoom");
 const { registerCaptureSurface } = require("./capture-trust");
@@ -695,6 +700,18 @@ function createWindowLifecycle(options) {
       });
     };
     armWindowOpen(view.webContents, navigationGuard);
+    // The token prompt hands a pasted token over by navigating to the dashboard
+    // with it in the address; sign in the way the shell's own loads do instead.
+    // Every other navigation is left to the guard, whose allow test this repeats.
+    view.webContents.on("will-navigate", (event, url) => {
+      if (fileShellPageBasename(view.webContents.getURL()) !== "token-prompt.html") return;
+      if (classifyNavigation(url, windowBackendUrl) !== "allow") return;
+      const token = new URL(url).searchParams.get("token");
+      if (!token) return;
+      event.preventDefault();
+      const target = dashboardUrlFor(windowBackendUrl, dashboardRetryPath(url, windowBackendUrl));
+      void loadDashboardWithToken(view.webContents, target, token);
+    });
 
     // Do not leak the dashboard URL/token as a Referer (dashboardRequestHeaders).
     // This listener remains attached at the same per-window setup point; moving
