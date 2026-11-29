@@ -1,12 +1,12 @@
 """The messaging channels' settings reads answer only the owner and admitted teammates.
 
 ``GET /api/<channel>/config`` for every messaging channel, the Slack manifest, its
-status and the Slack Code agent list, and the WhatsApp pairing status and group
-list. They name who may talk to the Crew (each channel's allow-list), how the
-owner's Slack app is set up and which groups the owner's account is in. Their
-writes were already direct-local only; the reads answered any signed-in dashboard
-session, including a messaging allow-list link whose subject is neither the owner
-nor a teammate.
+status, the Slack Code agent list and the Slack channel list, and the WhatsApp
+pairing status and group list. They name who may talk to the Crew (each channel's
+allow-list), how the owner's Slack app is set up and which groups the owner's
+account is in. Their writes were already direct-local only; the reads answered any
+signed-in dashboard session, including a messaging allow-list link whose subject is
+neither the owner nor a teammate.
 
 Each route is walked from the registered route table, so a read added to these
 families later is checked too: the owner, an SSM invite guest, a relay teammate and
@@ -31,7 +31,7 @@ from shared_crew_host_isolation import host_isolation  # noqa: F401
 from kiro_crew.dashboard.handlers.weixin_qr import setup_weixin_routes
 from kiro_crew.dashboard.handlers.whatsapp_setup import setup_whatsapp_routes
 from kiro_crew.dashboard.kiro_relay.caller import RELAY_CALLER_KEY, RelayCaller, RelayCallerKind
-from kiro_crew.dashboard.routes import messaging
+from kiro_crew.dashboard.routes import messaging, sessions, taskrunner
 from kiro_crew.shared_crew import owner, people
 from kiro_crew.shared_crew.contracts import (
     ACTOR_REQUEST_KEY,
@@ -73,6 +73,7 @@ EXPECTED = frozenset(
         "/api/slack/manifest",
         "/api/slack/manifest/status",
         "/api/slack/code-channel-agents",
+        "/api/slack/channels",
         "/api/discord/config",
         "/api/telegram/config",
         "/api/webex/config",
@@ -157,15 +158,20 @@ def _gated_reads() -> list[tuple[str, Any]]:
     messaging.register(app)
     setup_whatsapp_routes(app)
     setup_weixin_routes(app)
-    picked = []
+    # The Slack channel list is registered by these two slices, not by messaging.
+    sessions.register(app)
+    taskrunner.register(app)
+    picked: dict[str, Any] = {}
     for route in app.router.routes():
         canonical = route.resource.canonical if route.resource else ""
         if route.method != "GET" or not _FAMILY.match(canonical):
             continue
         if canonical in _ALREADY_GATED:
             continue
-        picked.append((canonical, route.handler))
-    return picked
+        # Both slices add ``/api/slack/channels`` with one handler; the first serves.
+        kept = picked.setdefault(canonical, route.handler)
+        assert kept is route.handler, canonical
+    return list(picked.items())
 
 
 READS = _gated_reads()
