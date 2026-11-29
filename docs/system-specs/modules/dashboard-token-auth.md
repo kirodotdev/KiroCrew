@@ -133,7 +133,9 @@ graph LR
    `/api/chat/slots/{slot}/*` route before its handler runs. It reads the `app`
    claim token auth published, and a refusal it answers is inside the SEL audit
    record. It is not an auth layer: a request with no app claim passes it
-   untouched. Contract: [App Kit platform §13](app-kit-platform.md).
+   untouched, except that an internal caller off the host acts only on its own
+   slot on a few routes ([below](#session-less-internal-calls-from-a-sandboxed-process)).
+   Contract: [App Kit platform §13](app-kit-platform.md).
    Just outer to it, `card_turn_delegation_middleware` (`dashboard/card_send.py`,
    dashboard only) answers 403 `card_turn_delegation_refused` on a delegation route
    called from a session running a Dashboard card's turn; the matching
@@ -1640,6 +1642,35 @@ staged plan in #42971, inside
 [rfc-sandbox-ipc-capability.md](../../request-for-change/rfc-sandbox-ipc-capability.md)
 goal 1; the default moves to `"enforce"` in a later change once the log shows no
 Kiro Crew caller of this shape.
+
+Whatever that mode says, the chat routes that act as the person already hold such
+a caller to an agent's reach (`dashboard/sandboxed_internal_caller.py`). The rule
+covers an internal-secret call with no app claim that the same host check does not
+place on the host, whether it names a session or not, and is skipped on Windows:
+
+- `POST /api/chat` is never a person's send from it. With an attested session
+  (`member_request_scope` verified) it runs as an agent-origin send: the
+  agent-origin redaction, no human-turn mark, the `crew` actor. With none it is
+  refused 403 `session_required`. An attested `cron:` caller keeps its own
+  `cron_creator` path and is not judged here.
+- On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
+  `…/fork` and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
+  only when its attested key equals `effective_session_key(slot)`. A caller naming
+  no attested session gets 403 `session_required`; any other slot, a missing one
+  included, gets 403 `owner_only`. Both write an
+  `internal_auth.sandboxed_chat_caller` `denied` row. An admitted caller is held
+  to that key at the point of use too (`rebound_refusal`): the project, workspace
+  and agent handlers check the session they act on through `_app_cancel_denied`
+  under their lock, the fork handler through `fork_slot`'s synchronous `recheck`,
+  and the close through `close_slot`'s `pre_pop_check`, so a slot rebound to
+  another session while the handler awaits is refused 403 `owner_only`.
+
+Windows has no OS sandbox to tell such a caller apart, so this rule does not apply
+there.
+
+The owner's browser, `kirocrew chat --headless` (an owner cookie), host callers and
+app callers are untouched. The approval and mode routes refuse every internal
+caller but a `cron:` key on `chat_mode` (`deny_session_approval_caller`), as before.
 
 ### 6. `gateway.py` Integration
 

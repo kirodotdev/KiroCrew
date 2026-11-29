@@ -732,12 +732,20 @@ async def slot_route_denial(request: web.Request) -> web.Response | None:
         canonical = _canonical(request)
         # aiohttp's ``add_get`` also answers HEAD, which runs the GET handler.
         method = "GET" if request.method == "HEAD" else request.method
-        if "app" not in request or (
+        if "app" not in request:
+            # An internal caller (no app claim) keeps its own controls, except
+            # that one off the host acts only on its own slot on a few routes.
+            # Imported here: it reaches ``token_auth_sessionless``.
+            from kiro_crew.dashboard.sandboxed_internal_caller import own_slot_route_refusal
+
+            return await own_slot_route_refusal(
+                request, method, canonical, slot_route_param(canonical)
+            )
+        if (
             _route_decision(method, canonical) is None
             and (method, canonical) not in PERSON_CHECKPOINT_ROUTES
         ):
-            # An internal caller (no app claim) keeps its own controls, and a
-            # route outside the family is not this checkpoint's.
+            # A route outside the family is not this checkpoint's.
             return None
         # A dashboard session: the owner's chats are the owner's or a teammate's
         # to act on. Another dashboard session holds the same empty app claim, so

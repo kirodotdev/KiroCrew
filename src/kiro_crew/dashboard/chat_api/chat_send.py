@@ -338,11 +338,18 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     # marked agent-origin (`agent_origin`, the `crew` actor's turn), nor a script
     # cron's `send_to_session`, whose `cron:` key the transport attests. Every
     # person-only grant below reads `_person_send`; app-scope checks read `request_app`.
+    from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
     from kiro_crew.dashboard.agent_origin import note_person_send, send_is_agent_origin
     from kiro_crew.dashboard.headless_marker import apply as _headless
 
     _agent_origin = send_is_agent_origin(body)
     cron_creator = await cron_slot_creator(request)
+    if not cron_creator and await _sandboxed.is_sandboxed_internal_caller(request):
+        # The secret alone does not make a sandboxed process the person.
+        refused = await _sandboxed.chat_send_refusal(request)
+        if refused is not None:
+            return refused
+        _agent_origin = True
     _person_send = not request.get("app", "") and not _agent_origin and not cron_creator
     note_person_send(state, _person_send)
     from kiro_crew.embeddings_shared import warm_embedder_for_person_soon as _warm  # no focus frame
