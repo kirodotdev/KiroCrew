@@ -106,7 +106,7 @@ _PLAIN_GIT_PROGRAMS = frozenset(
 
 
 #: Characters that end, join, group, redirect or expand a shell command. A line
-#: holding any of them is not one simple command, so it gets no git exemption.
+#: holding any of them is not one simple command, so it gets no git or gh exemption.
 _NOT_ONE_SIMPLE_COMMAND_CHARS = frozenset(";|&(){}`$<>\n\r")
 
 
@@ -147,6 +147,26 @@ def _is_plain_git(word: str) -> bool:
     substitution that bash expands to nothing -- as the program ``git``.
     """
     return word in _PLAIN_GIT_PROGRAMS
+
+
+#: ``gh search``'s own subcommands. gh registers no alias or extension under a
+#: built-in command's name, so ``gh search issues`` always runs gh's own search.
+_GH_SEARCH_KINDS = frozenset({"code", "commits", "issues", "prs", "repos"})
+
+
+def is_one_plain_gh_search_line(line: str) -> bool:
+    """True when the submitted *line* is exactly one simple ``gh search`` command.
+
+    gh sends a search's words to GitHub and runs none of them, so such a line
+    starts no ssh, even with ``ssh`` as a search word. The line test is
+    :func:`is_one_plain_git_add_line`'s with no assignment allowed: none of
+    :data:`_NOT_ONE_SIMPLE_COMMAND_CHARS`, then the bare words ``gh search``
+    and one of :data:`_GH_SEARCH_KINDS`.
+    """
+    if any(ch in _NOT_ONE_SIMPLE_COMMAND_CHARS for ch in line):
+        return False
+    words = line.split()
+    return len(words) > 2 and words[:2] == ["gh", "search"] and words[2] in _GH_SEARCH_KINDS
 
 
 _SEPARATORS = frozenset({";", "|", "||", "&", "&&", "{", "}"})
