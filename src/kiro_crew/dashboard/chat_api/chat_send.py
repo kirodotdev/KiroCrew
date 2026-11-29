@@ -1776,8 +1776,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # interactive path is unchanged (no semaphore is even created).
         # The attachment ids this handler just accepted, so the ledger names the file
         # instead of leaving the turn's input unexplained. Passed only when there ARE
-        # some: an ordinary send then calls `_run_chat` with exactly the arguments it
-        # always did, which is what keeps the many test doubles of it valid.
+        # some.
         _accepted_attachment_meta = attachment_meta(user_meta)
         _accepted_attachments = [
             path for paths in _accepted_attachment_meta.values() for path in paths
@@ -1789,6 +1788,10 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # resolver's fallback is ``user``, so a site that observes an app and stays
         # silent records a person who never typed anything.
         _turn_kwargs: dict = {"_directive_user_origin": _person_send}
+        # ``_current_message`` is the row this send wrote, so the turn answers it
+        # even when another person's row lands before the turn starts (the walk
+        # back to the newest input row would take theirs, or none).
+        _turn_kwargs["_current_message"] = _user_row
         _turn_kwargs.update(channel_prompt.turn_kwargs(body))
         # The owner mark rides this dispatch's own call, so a turn that never
         # starts takes it with it (``turn_entry``).
