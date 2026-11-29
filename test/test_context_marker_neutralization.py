@@ -172,6 +172,9 @@ class TestLiveSteeringFrameNeutralized:
         [
             "The [live] view and steering wheel.",
             "[Steering live] is a different phrase.",
+            "- [ ] Live steering for monitors",
+            "- [x] Live steering for monitors",
+            "[link] live steering docs",
             "Live steering lets you redirect a running monitor.",
             "## Live steering",
         ],
@@ -179,6 +182,13 @@ class TestLiveSteeringFrameNeutralized:
     def test_prose_and_markdown_links_untouched(self, text):
         assert _neutralize_structural_markers(text) == text
         assert markers.neutralize_untrusted_text(text) == text
+
+    @pytest.mark.parametrize("unit", [" ", "[", "*", "]"])
+    def test_steer_pattern_scans_a_long_run_linearly(self, unit):
+        (pattern,) = [p for p in markers._STRUCTURAL_MARKER_RES if "LIVE" in p.pattern]
+        assert run_cost_unproven(pattern, unit) is None
+        payload = "[" + unit * 60_000
+        assert _neutralize_structural_markers(payload) == payload
 
     @pytest.mark.parametrize(
         "frame",
