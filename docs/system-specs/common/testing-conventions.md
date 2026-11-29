@@ -1571,7 +1571,14 @@ its job, and a new fixture or hook is also added to its conftest's import block,
 pytest never sees it. A per-test reset or pin for the `test/` suites is not a fixture of
 its own: it is a function marked `@per_test_guard` (`test/conftest_guards.py`), written
 like a fixture (setup, one `yield`, teardown) and taking only `request` and
-`_floor_monkeypatch`. Five autouse fixtures there (`_b_guards` to `_o_guards`) run every
+`_floor_monkeypatch`. Its teardown never imports: the shared `monkeypatch` is undone
+after every guard's teardown, so a test's `sys.modules` patches still hold there. An
+import then returns the test's stand-in or, when the test set a package above the
+module to None, fails unless an earlier test in the worker already imported the module.
+A teardown reads the module it resets through `sys.modules.get`
+(one never imported has nothing to reset) or binds it before the `yield`, and
+`test/test_conftest_teardown_imports.py` refuses an import written in the teardown of
+any function-scoped fixture or guard in a conftest. Five autouse fixtures there (`_b_guards` to `_o_guards`) run every
 guard around every test, in name order, so the suite pays pytest's per-fixture work for
 five names and not for one per guard. `seal_guards` at the end of `test/conftest.py`
 raises at collection for a guard the import block does not bind.
