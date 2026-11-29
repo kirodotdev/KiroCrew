@@ -119,7 +119,10 @@ def _reset_thread_board():
     keyed by room, and tests reuse channel and anchor ids, so one left over would
     coalesce the next test's refresh into a finished one. The publisher's rooms whose
     old board Slack would not delete (``_move_refused``) are keyed the same way, and
-    one left over would keep the next test's board from moving. Looked up in
+    one left over would keep the next test's board from moving. The canvas of a
+    channel's Conductor work (``board.canvas``) is keyed by channel: a pointer, a
+    refusal or a section left over would make the next test edit an old canvas, or
+    none. Looked up in
     ``sys.modules`` so a run that never imported them pays nothing.
     """
 
@@ -131,6 +134,9 @@ def _reset_thread_board():
         refused = getattr(publisher, "_move_refused", None)
         if refused is not None:
             refused.clear()
+        canvas = sys.modules.get("kiro_crew.slack.code_channels.board.canvas")
+        if canvas is not None:
+            canvas.reset_for_tests()
 
     clear()
     try:
