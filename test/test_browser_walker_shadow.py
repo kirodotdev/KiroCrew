@@ -23,6 +23,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew.browser_harness import ops
 from kiro_crew.browser_harness.relay import CdpRelay
@@ -61,31 +62,32 @@ _LISTENING = re.compile(rb"DevTools listening on (ws://\S+)")
 
 
 async def _snapshot(binary: str, profile: Path) -> list[dict[str, Any]]:
-    proc = await asyncio.create_subprocess_exec(
-        binary,
-        "--headless=new",
-        "--no-first-run",
-        "--disable-gpu",
-        "--no-sandbox",
-        "--remote-debugging-port=0",
-        f"--user-data-dir={profile}",
-        "about:blank",
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
-        # The browser's per-user state outside --user-data-dir (NSS db, caches)
-        # goes under HOME and XDG dirs: point them, and the CWD, into the test's
-        # own directory so nothing outlives the run. Chromium's singleton socket
-        # lives in TMPDIR and aborts on a path past the unix-socket limit, which
-        # the runner's per-test temp base can exceed.
-        cwd=str(profile.parent),
-        env={
-            **os.environ,
-            "HOME": str(profile.parent / "home"),
-            "XDG_CACHE_HOME": str(profile.parent / "cache"),
-            "XDG_CONFIG_HOME": str(profile.parent / "config"),
-            "TMPDIR": os.environ.get("KIROCREW_TEST_SHORT_TMP_ROOT") or tempfile.gettempdir(),
-        },
-    )
+    with unblocked_signals():
+        proc = await asyncio.create_subprocess_exec(
+            binary,
+            "--headless=new",
+            "--no-first-run",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--remote-debugging-port=0",
+            f"--user-data-dir={profile}",
+            "about:blank",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+            # The browser's per-user state outside --user-data-dir (NSS db, caches)
+            # goes under HOME and XDG dirs: point them, and the CWD, into the test's
+            # own directory so nothing outlives the run. Chromium's singleton socket
+            # lives in TMPDIR and aborts on a path past the unix-socket limit, which
+            # the runner's per-test temp base can exceed.
+            cwd=str(profile.parent),
+            env={
+                **os.environ,
+                "HOME": str(profile.parent / "home"),
+                "XDG_CACHE_HOME": str(profile.parent / "cache"),
+                "XDG_CONFIG_HOME": str(profile.parent / "config"),
+                "TMPDIR": os.environ.get("KIROCREW_TEST_SHORT_TMP_ROOT") or tempfile.gettempdir(),
+            },
+        )
     relay = CdpRelay()
     drain: asyncio.Task[bytes] | None = None
     try:
