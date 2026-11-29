@@ -38,7 +38,8 @@
     "pi": {
       "literal": "-",
       "ambient": ["pi-user"],
-      "crew_tool_bytes_ceiling": 40000
+      "crew_tool_bytes_ceiling": 171000,
+      "note": "171000: an ordinary pi session carries Kiro Crew's core and cron servers since #42217's fix (170788 and 170788 bytes measured on main 23f72347dfba with the fix merged), dropping back to the target once tool specs are deferred (#30603)."
     },
     "deepseek": {
       "literal": "Y",

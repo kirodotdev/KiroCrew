@@ -613,7 +613,8 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
     A mirror-less backend translates no spec, so the array Crew composes for it
     carries only what Crew adds on its own: the member session-control and panel
     entries. Empty for every backend outside both member sets, and for every
-    non-member session, so an ordinary session's array is unchanged.
+    non-member session but an ordinary pi one, which carries the spec's control
+    plane (see the end of this function).
 
     The two switch-offs still bind, read from one parse of the spec and the
     global settings file. ``disabled`` reaches the appends as it does on a
@@ -621,8 +622,7 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
     whole server is withheld: no mirror translates the spec's deny set here, so
     nothing could refuse the narrowed tool once the server was mounted.
 
-    Fail-closed: a spec that cannot be read mounts nothing, and the thread runs
-    as plain chat.
+    Fail-closed: a spec that cannot be read mounts nothing from it.
 
     The same parse also answers the spec's ``"tools": []`` for a mirror-less host
     whose declared MCP projection is ``ProjectionKind.BROKER_ONLY`` (pi): no spec
@@ -718,8 +718,8 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
             # limits this host cannot carry, refuse the session as on a mirrored host.
             raise
         logger.warning(
-            "member session %s: agent spec unreadable, so no member tools are "
-            "mounted -- the DM thread runs as plain chat this session",
+            "session %s: agent spec unreadable, so no MCP server from it is mounted "
+            "this session",
             self._session_key,
             exc_info=True,
         )
@@ -777,17 +777,24 @@ def _mirrorless_member_mounts(self: AcpClient, stubbed: Collection[str]) -> list
     # clash, as they do over a pooled stub. Scoped to the crewmate DM session the
     # gap is about -- the same ``is_member_session_key`` gate the member mounts
     # above ride -- and to a crewmate's worker, whose projection above is its own
-    # per-session spec (``session_mcp._crewmate_worker_spec``), so an ordinary pi
-    # session is unchanged, as it is on every other mirror-less path (the member
-    # mounts are already empty for it).
+    # per-session spec (``session_mcp._crewmate_worker_spec``). Any other pi session
+    # (the main chat, a worker it opens) takes only Crew's own control plane from
+    # that translation, with its identity, as a mirrored harness's chat does; which
+    # of the spec's other servers it receives is a separate design question.
     # circular import: members' module graph is heavy; resolved at call time.
+    from kiro_crew.mcp_cleanup import CONTROL_PLANE_SERVERS
     from kiro_crew.members import is_member_session_key
 
     out = members
-    if records_zero_tools and (worker or is_member_session_key(self._session_key)):
-        out = self._broker_only_spec_mounts(projection) + members
-    if records_zero_tools and self.backend in ACP_BACKENDS_CREW_OAUTH_BRIDGE:
-        out = _with_crew_connections(self, projection, out)
+    if records_zero_tools:
+        mounted_spec = projection
+        if not (worker or is_member_session_key(self._session_key)):
+            mounted_spec = projection._replace(
+                servers=[e for e in projection.servers if e.get("name") in CONTROL_PLANE_SERVERS]
+            )
+        out = self._broker_only_spec_mounts(mounted_spec) + members
+        if self.backend in ACP_BACKENDS_CREW_OAUTH_BRIDGE:
+            out = _with_crew_connections(self, projection, out)
     return out
 
 
@@ -796,8 +803,9 @@ def _with_crew_connections(
 ) -> list[dict[str, Any]]:
     """*out* led by the spec's Crew-owned Connections as bridge elements (pi).
 
-    A BROKER_ONLY host receives no spec server otherwise; a Crew-owned Connection
-    is the one exception (RFC row 3f). Withheld when a tool of it is switched off,
+    A BROKER_ONLY host's ordinary session receives no spec server otherwise but
+    Crew's own control plane; a Crew-owned Connection is the one exception (RFC
+    row 3f). Withheld when a tool of it is switched off,
     as :meth:`_broker_only_spec_mounts` withholds. A same-named server in pi's own
     ``mcp.json`` is the gate extension's to refuse and report (its registration
     receipt names ``mcp_json``), as for every other server Crew hands pi.
@@ -827,7 +835,7 @@ def _with_crew_connections(
 def _broker_only_spec_mounts(
     self: AcpClient, projection: SessionMcpProjection
 ) -> list[dict[str, Any]]:
-    """The agent spec's own MCP servers, for a BROKER_ONLY member host (pi).
+    """The agent spec's own MCP servers, for a BROKER_ONLY host (pi).
 
     ``projection.servers`` is the spec translated once by
     :func:`session_mcp_projection`, already narrowed by the ``tools`` allowlist and
@@ -890,7 +898,7 @@ def _broker_only_spec_mounts(
         name = str(element.get("name") or "")
         if name in narrowed:
             logger.warning(
-                "member session %s: one of %r's tools is switched off and this backend "
+                "session %s: one of %r's tools is switched off and this backend "
                 "has no channel to refuse a call to it, so the spec server is withheld -- "
                 "stop narrowing that server to restore it",
                 self._session_key,
@@ -1388,8 +1396,8 @@ def _antigravity_session_mcp_servers(self: AcpClient) -> list:
 def _pi_session_mcp_servers(self: AcpClient) -> list:
     """MCP server array passed to a pi ``session/new`` / ``session/load``.
 
-    Only the member mounts: pi has no mirror, so its spec is not
-    translated and Crew's pooled tools arrive through the shared broker append.
+    The composition of :meth:`_mirrorless_member_mounts`: pi has no mirror, so
+    Crew's pooled tools arrive through the shared broker append.
     pi-acp stores the wire array and never forwards it, so what MOUNTS these
     servers is the handoff file the spawn wrote from the same composition
     (:func:`kiro_crew.acp.harness.pi.pi_mcp_handoff_payload`). The wire copy is
