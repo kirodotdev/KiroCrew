@@ -327,12 +327,6 @@ def test_crews_own_projection_under_a_registry_reaches_the_site(monkeypatch):
     assert not reg.harness_marks_pointers(harness)
 
 
-def test_no_proxy_gets_loopback_once_in_both_spellings():
-    env = {"NO_PROXY": "corp.example", "no_proxy": "localhost"}
-    reg.with_loopback_no_proxy(env)
-    assert env["NO_PROXY"] == env["no_proxy"] == "corp.example,localhost,127.0.0.1"
-
-
 def test_an_engine_gets_the_loopback_bypass_only_where_the_site_is_served():
     from kiro_crew.acp.harness.kas import KasHarness
 

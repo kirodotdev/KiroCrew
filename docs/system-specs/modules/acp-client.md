@@ -4017,11 +4017,18 @@ claim whole. The site reads the record per call (`channel_of`). The record holds
 what the session's own start was given: a start that names no channel (the
 dashboard's eager start of a tab) records none, as the claim the provider pushes for
 that session carries none. A child whose reader has ended is dropped with a 404. Anything else
-is 403. `host_is_registry_governed` is true while the listener is held. It refuses
-chat runtime sharing (`mcp_registry_governed`) and sub-agent sharing on a KAS host,
-so the one-session rule holds. While it is held, `apply_spawn_env` adds the loopback
-names to the engine's `NO_PROXY`; on any other host the engine's environment is
-untouched. The user guide's KAS section names the catalog entries and what
+is 403. `host_is_registry_governed` is true while the listener is held. On a KAS
+host it refuses every placement of a second session on a process, so the
+one-session rule holds: chat runtime sharing (`mcp_registry_governed`); a sub-agent
+or a workflow step on its chat's process (`kas_subagent_sharing.runtime_hosts_subagents`,
+which both ask); a task run's step on the run's runtime (`open_task_session`,
+beside the engine floor); and a fresh conversation on the live process
+(`swaps_conversation_in_place` is false and `new_conversation` refuses before it
+opens anything, so the caller's discard and cold start runs). Each takes the
+dedicated process it already had as its fallback. While it is held,
+`apply_spawn_env` adds the loopback names to the engine's `NO_PROXY` with the
+browser harness's `add_loopback_bypass`; on any other host the engine's
+environment is untouched. The user guide's KAS section names the catalog entries and what
 the peer rule does and does not admit.
 
 #### The organization's sandbox rule: web entries on the same site

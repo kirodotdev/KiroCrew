@@ -452,8 +452,9 @@ calling from the TCP peer:
 The peer lookup is `/proc` on Linux, `lsof` on macOS and the owner-pid table on
 Windows, and the owner it finds must be one of the engine pids the gateway
 recorded. To keep the one-session rule true, a gateway that holds the port
-starts every KAS chat and sub-agent in a process of its own (no runtime
-sharing), and the engine gets the loopback names in `NO_PROXY`.
+starts every KAS chat, sub-agent, workflow step and task-run step in a process
+of its own (no runtime sharing), a new conversation in a chat restarts that
+chat's process, and the engine gets the loopback names in `NO_PROXY`.
 
 What this does not cover:
 

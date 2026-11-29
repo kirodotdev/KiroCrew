@@ -769,7 +769,9 @@ class KasHarness(MembershipHarness):
         from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
 
         if loopback.host_is_registry_governed():
-            loopback.with_loopback_no_proxy(env)
+            from kiro_crew.browser_harness.env import add_loopback_bypass  # noqa: PLC0415
+
+            add_loopback_bypass(env)
         engine_bundle = _runs_crew_engine_bundle(spawned_binary)
         if engine_bundle:
             # The validated argv owns this endpoint, including after agent.env is merged.

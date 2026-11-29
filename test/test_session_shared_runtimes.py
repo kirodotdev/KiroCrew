@@ -17,6 +17,7 @@ from session_helpers import (  # noqa: F401 -- the fixture is requested by name
     cfg_fixture,
 )
 
+from kiro_crew import kas_registry_loopback
 from kiro_crew.acp.chat_runtime_sharing import KAS_CHAT_SHARING_MIN_ENGINE
 from kiro_crew.acp.kas_pin import KAS_PIN_VERSION
 from kiro_crew.acp.runtime import AcpWorkspaceBindingError
@@ -1155,19 +1156,23 @@ class TestOpenTaskSession:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        ("bundle", "relay", "shared"),
+        ("bundle", "relay", "governed", "shared"),
         [
-            pytest.param("", _BELOW_FLOOR, False, id="relay-below-floor"),
-            pytest.param("", "", False, id="engine-unread"),
-            pytest.param(KAS_PIN_VERSION, "", True, id="pinned-bundle"),
+            pytest.param("", _BELOW_FLOOR, False, False, id="relay-below-floor"),
+            pytest.param("", "", False, False, id="engine-unread"),
+            pytest.param(KAS_PIN_VERSION, "", False, True, id="pinned-bundle"),
+            pytest.param(KAS_PIN_VERSION, "", True, False, id="registry-loopback-served"),
         ],
     )
     async def test_a_kas_run_runtime_below_the_sharing_floor_takes_the_dedicated_path(
-        self, cfg, bundle, relay, shared
+        self, cfg, bundle, relay, governed, shared
     ):
         """A KAS run runtime whose recorded engine fails ``engine_shares_chats``
         gives each task session its own process, as every other KAS
-        multi-session path does; at or above the floor the run shares one."""
+        multi-session path does; at or above the floor the run shares one,
+        unless this gateway serves the MCP registry loopback site, which tells a
+        session by its engine process."""
+        kas_registry_loopback.set_listening(governed)
         created: list = []
         base = _run_runtime_factory(created)
 
