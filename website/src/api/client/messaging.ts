@@ -268,6 +268,16 @@ export interface DiscordConfigData {
   install_url_dm_only?: string
 }
 
+/** GET /api/discord/intents: what Discord says the bot's Message Content intent is set to. */
+export interface DiscordIntentsData {
+  /** "limited" is on, capped at 100 servers until the app is verified. */
+  message_content: 'enabled' | 'limited' | 'disabled' | 'unknown'
+  /** The app's id (a snowflake), or "" when the check got no answer. */
+  application_id: string
+  /** Why the check got no answer: a status code or an error type. */
+  error: string
+}
+
 /** Telegram config as returned by GET /api/telegram/config (secret masked). */
 export interface TelegramConfigData {
   connected: boolean
@@ -646,6 +656,7 @@ export function createMessagingEndpoints({ get, post, put, del, j }: ClientTrans
     removeSlackSharedUser: (userId: string) => del('/api/slack/shared-access/users/' + encodeURIComponent(userId)).then(j) as Promise<{ ok: boolean }>,
     // Discord integration config
     getDiscordConfig: () => get('/api/discord/config').then(j) as Promise<DiscordConfigData>,
+    getDiscordIntents: () => get('/api/discord/intents').then(j) as Promise<DiscordIntentsData>,
     saveDiscordConfig: (body: Partial<DiscordConfigSave>) => put('/api/discord/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; verify_warning: string; reconnect_error?: string }>,
     // Telegram integration config
     getTelegramConfig: () => get('/api/telegram/config').then(j) as Promise<TelegramConfigData>,

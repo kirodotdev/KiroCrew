@@ -4676,6 +4676,16 @@ re-link carrying a refreshed admission is left in place.
   superseded start's registration by identity, so the links name the running
   bot. Both are empty with no registered transport, before READY, or when the
   id is not a snowflake. Never returns a raw secret.
+- `GET /api/discord/intents` — the owner or a teammate, as the config read.
+  `message_content` (`enabled` / `limited` / `disabled` / `unknown`), the app's
+  `application_id` and a short `error`, from
+  `discord.intent_probe.cached_intent_grants`: one `GET
+  /oauth2/applications/@me` with the stored token, reused for the same token
+  for `CACHE_TTL_SECS` (10s). A route of its own so the config read never waits
+  on Discord. With no token stored it answers `unknown` without a call. The
+  Settings panel shows the state, and when the saved allow-lists name a server
+  thread or channel and the intent is off, how to turn it on. Never returns the
+  token.
 - `PUT /api/discord/config` — requires a direct-local request (loopback peer
   AND no forwarding headers); remote gets 403. Validate-first/commit-last.
   New tokens must match the three-segment bot-token shape (an accidental

@@ -244,4 +244,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(
         "mcp.project_servers.approve", UNSTABLE
     ),
+    # The owner or a teammate, as the Discord config read
+    # (messaging_api/discord_settings.py); one read-only call to Discord, writes nothing.
+    ("GET", "/api/discord/intents"): RouteAccess("discord.intents.read", UNSTABLE),
 }
