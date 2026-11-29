@@ -33,13 +33,19 @@ from kiro_crew.apps.git_install import (
     validate_subdirectory,
 )
 from kiro_crew.apps.manager import APP_MANIFEST_FILENAME, _read_installed
-from kiro_crew.cli_commands import _handle_app, _print_git_update_hint, _shell_quoted
+from kiro_crew.cli_commands import _handle_app, _print_git_update_hint
 from kiro_crew.cli_parser_agent import register_app_parser
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.testing.wait import default_timeout
 
 APP = "git-test-app"
 URL = "git@github.com:example/git-test-app.git"
+
+
+def _shell_quoted(path: str | Path) -> str:
+    from kiro_crew.shell_quoting import shell_quoted
+
+    return shell_quoted(path)
 
 
 def _write_app(folder: Path, name: str = APP) -> Path:
@@ -550,7 +556,7 @@ class TestCli:
         out = capsys.readouterr().out
         assert f"Cloning {URL}" in out
         assert f"kirocrew app enable {APP}" in out
-        assert f"git -C {checkout} pull, then kirocrew app update {APP}" in out
+        assert f"git -C {_shell_quoted(checkout)} pull, then kirocrew app update {APP}" in out
 
     def test_hands_the_cloned_folder_to_a_running_gateway(self, cli, monkeypatch, capsys) -> None:
         sent: list[str] = []
@@ -574,8 +580,9 @@ class TestCli:
         _handle_app(_parse(["app", "install", URL, "--ref", "v1"]))
         [checkout] = (cli / git_install.GIT_CHECKOUTS_DIRNAME).iterdir()
         out = capsys.readouterr().out
-        assert f"git -C {checkout} fetch --depth 1 origin tag <tag>" in out
-        assert f"git -C {checkout} checkout <tag>, then kirocrew app update {APP}" in out
+        shown = _shell_quoted(checkout)
+        assert f"git -C {shown} fetch --depth 1 origin tag <tag>" in out
+        assert f"git -C {shown} checkout <tag>, then kirocrew app update {APP}" in out
         assert " pull," not in out
 
     @pytest.mark.skipif(os.sep != "/", reason="a control character is not a Windows name")

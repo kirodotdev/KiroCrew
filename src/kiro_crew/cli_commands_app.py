@@ -130,8 +130,12 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
     """Say how an app installed from a git URL is updated later."""
     if fetched is None:
         return
+    # Call-time import, as in ``_resolve_install_source``: the ``cli_commands``
+    # facade serves this module's names and does not own this one.
+    from kiro_crew.shell_quoting import shell_quoted
+
     # Quoted, so a data home with a space in its path still pastes as one argument.
-    checkout = _shell_quoted(str(fetched.checkout))
+    checkout = shell_quoted(str(fetched.checkout))
     if fetched.branch:
         print(
             f"   To update it later: git -C {checkout} pull, "
@@ -144,20 +148,6 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
         f"git -C {checkout} fetch --depth 1 origin tag <tag>, "
         f"git -C {checkout} checkout <tag>, then kirocrew app update {fetched.name}"
     )
-
-
-def _shell_quoted(path: str) -> str:
-    """*path* as one argument of the operator's shell: POSIX quoting, else Windows'."""
-    # Call-time imports, as in ``_resolve_install_source``: the ``cli_commands``
-    # facade serves this module's names and does not own these.
-    import shlex
-    import subprocess
-
-    from kiro_crew import platform_compat
-
-    if platform_compat.IS_WINDOWS:
-        return subprocess.list2cmdline([path])
-    return shlex.quote(path)
 
 
 def _install_app_through_gateway(source: str) -> bool:
@@ -633,7 +623,10 @@ def _handle_app_import(args: argparse.Namespace) -> None:
     print(f"\n✅ wrote {out_dir / 'app.json'}")
 
     if not getattr(args, "install", False):
-        print(f"\n   Run: kirocrew app install {_shell_quoted(str(out_dir))}")
+        # Call-time import: the ``cli_commands`` facade does not own this name.
+        from kiro_crew.shell_quoting import shell_quoted
+
+        print(f"\n   Run: kirocrew app install {shell_quoted(str(out_dir))}")
         return
 
     result = install_app(str(out_dir))
@@ -1170,13 +1163,16 @@ def _handle_app(args: argparse.Namespace) -> None:
             sys.exit(1)
         print(f"✅ Scaffolded app: {app_dir}")
         print("   Edit app.json, add agents and skills, then:")
+        # Call-time import: the ``cli_commands`` facade does not own this name.
+        from kiro_crew.shell_quoting import shell_quoted
+
         # Quoted, so a folder with a space in its path still pastes as one argument.
         if include_ui:
             # One command per line: Windows PowerShell 5.1 rejects `&&`.
-            print(f"   cd {_shell_quoted(f'{app_dir}/ui')}")
+            print(f"   cd {shell_quoted(f'{app_dir}/ui')}")
             print("   npm install")
             print("   npm run build")
-        print(f"   kirocrew app install {_shell_quoted(str(app_dir))}")
+        print(f"   kirocrew app install {shell_quoted(str(app_dir))}")
 
     else:
         # No sub-action (the subparser is not `required`, matching every CLI

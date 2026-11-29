@@ -213,8 +213,10 @@ def node_too_old_message(
         if platform.machine() == "x86_64":
             script = _glibc217_ensure_node_path()
             if script is not None:
+                from kiro_crew.shell_quoting import shell_quoted
+
                 action = (
-                    f"Run `bash {script}` to install the glibc-2.17 Node build "
+                    f"Run `bash {shell_quoted(script)}` to install the glibc-2.17 Node build "
                     "that runs here, or move to a newer base image "
                     "(Amazon Linux 2023, Ubuntu 22.04+)."
                 )
