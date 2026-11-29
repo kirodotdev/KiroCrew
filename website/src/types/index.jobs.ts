@@ -80,8 +80,9 @@ export interface CronJob {
   secret_env_pending_ts?: number | null
   folder_id?: string
   /** Sidebar chat folder this job's `cron-{id}` tab is filed into, or ""/absent
-   *  for a job that is not filed. Persistent jobs only: a stateless job has no
-   *  job-wide tab, and the backend refuses the pair at save time. A different
+   *  for a job that is not filed. A `new_chat_per_run` job files each run's new
+   *  tab there instead (later runs only); any other stateless job opens no tab,
+   *  and the backend refuses the pair at save time. A different
    *  tree from `folder_id` directly above, which groups this job's ROW on the
    *  Schedule page — the two are never read off each other. */
   chat_folder_id?: string
