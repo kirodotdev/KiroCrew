@@ -530,7 +530,7 @@ async def ingest_attachments(
 
             try:
                 # Authoritative size check: metadata may have lied or been absent.
-                actual = os.path.getsize(dest)
+                actual = await asyncio.to_thread(os.path.getsize, dest)
                 if actual > cap:
                     out.rejections.append(
                         f"[Attachment {att.name} ({actual} bytes) — too large, limit {cap}]"
