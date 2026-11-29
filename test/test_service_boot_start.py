@@ -92,7 +92,7 @@ def test_service_disable_and_enable_dispatch_and_audit(monkeypatch, sel_rec, act
     "plat,target",
     [
         (Platform.SYSTEMD, "kiro_crew.service.linux.is_up"),
-        (Platform.LAUNCHD, "kiro_crew.service.macos.is_up"),
+        (Platform.LAUNCHD, "kiro_crew.service.macos.is_running"),
     ],
 )
 @pytest.mark.parametrize("up", [False, True])

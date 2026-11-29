@@ -404,6 +404,30 @@ def test_stop_service_propagates_the_launchd_answer(stopped):
 # --------------------------------------------------------------------------
 
 
+def test_is_running_sees_the_desktop_agent_from_ssh_and_not_a_crash_loop(mac):
+    # The data-home proof `service disable` asks for keys off this: the
+    # caller-domain `list` behind is_up() misses a gui/<uid> job from SSH.
+    fake = FakeLaunchctl(session=USER)
+    with _run(fake):
+        assert mac.is_running() is False  # no plist
+        mac.install()
+        assert fake.loaded == {GUI}
+        assert mac.is_up() is False
+        assert mac.is_running() is True
+        fake.crashing = True
+        assert mac.is_running() is False
+        fake.crashing = False
+        assert mac.stop() is True
+        assert mac.is_running() is False
+
+
+def test_is_running_fails_closed_on_an_unreadable_probe(mac):
+    _with_plist(mac)
+    refused = subprocess.CompletedProcess([], 1, "", "Operation not permitted")
+    with patch("kiro_crew.service.macos.subprocess.run", return_value=refused):
+        assert mac.is_running() is True
+
+
 def test_disable_boots_the_job_out_and_keeps_it_from_loading_at_login(mac):
     fake = FakeLaunchctl()
     with _run(fake):

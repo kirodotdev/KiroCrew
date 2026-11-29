@@ -778,6 +778,26 @@ def is_loaded() -> bool:
     return False
 
 
+def is_running() -> bool:
+    """True when launchd runs the agent with a pid in a domain :func:`install` uses.
+
+    Each domain is named, as in :func:`is_loaded`, so SSH sees a ``gui/<uid>``
+    job that :func:`is_up`'s caller-domain ``list`` misses. A job printed with no
+    ``pid`` (crash-looping, throttled) is not running. Any other answer than a
+    print or a definite absence counts as running, so the data-home proof
+    ``service disable`` asks for fails closed.
+    """
+    if not PLIST_PATH.exists():
+        return False
+    for domain in _legacy_domains():
+        res = _launchctl("print", f"{domain}/{LAUNCHD_LABEL}")
+        if _pod_launchd._service_absent(res) or _domain_unavailable(res):
+            continue
+        if res.returncode != 0 or _launchctl_print_value(res.stdout, "pid") is not None:
+            return True
+    return False
+
+
 def restart() -> bool:
     """Restart the running agent. Returns True iff the restart was accepted.
 

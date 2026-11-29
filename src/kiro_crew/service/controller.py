@@ -669,12 +669,17 @@ def is_service_active() -> bool:
 
 
 def is_service_up() -> bool:
-    """Return True if the service's gateway is UP: running, not crash-looping."""
+    """Return True if the service's gateway is UP: running, not crash-looping.
+
+    Every scope or domain ``service disable`` acts on is probed by name (both
+    systemd scopes; ``gui/<uid>`` and ``user/<uid>``), so an SSH shell sees a
+    desktop session's agent.
+    """
     plat = current_platform()
     if plat == Platform.SYSTEMD:
         return linux.is_up()
     if plat == Platform.LAUNCHD:
-        return macos.is_up()
+        return macos.is_running()
     return False
 
 
