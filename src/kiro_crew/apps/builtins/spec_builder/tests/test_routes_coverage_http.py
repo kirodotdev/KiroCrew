@@ -13,6 +13,7 @@ import os
 import time
 from pathlib import Path
 from unittest import mock
+from urllib.parse import urlencode
 
 import pytest
 from aiohttp import web
@@ -184,7 +185,9 @@ class TestHandleRepoInfo:
     async def test_a_path_that_fails_the_chokepoint_answers_not_a_repo(self, tmp_path):
         # The hand-rolled is_absolute()/is_dir() pair skipped the sensitive-path
         # denial _safe_dir applies, and statted on the event loop.
-        out = await r._handle_repo_info(_mk("GET", "repo-info", query=f"path={tmp_path}/missing"))
+        out = await r._handle_repo_info(
+            _mk("GET", "repo-info", query=urlencode({"path": f"{tmp_path}/missing"}))
+        )
         assert _body(out) == {"is_git": False}
 
     @pytest.mark.asyncio
@@ -192,7 +195,9 @@ class TestHandleRepoInfo:
         with mock.patch.object(
             r, "_repo_info", mock.AsyncMock(return_value={"is_git": True, "root": str(tmp_path)})
         ):
-            out = await r._handle_repo_info(_mk("GET", "repo-info", query=f"path={tmp_path}"))
+            out = await r._handle_repo_info(
+                _mk("GET", "repo-info", query=urlencode({"path": str(tmp_path)}))
+            )
         assert _body(out)["is_git"] is True
 
 
@@ -204,7 +209,9 @@ class TestHandleBrowse:
 
     @pytest.mark.asyncio
     async def test_a_denied_path_is_403_and_audited(self, tmp_path, _quiet_sel):
-        out = await r._handle_browse(_mk("GET", "browse", query=f"path={tmp_path}/gone"))
+        out = await r._handle_browse(
+            _mk("GET", "browse", query=urlencode({"path": f"{tmp_path}/gone"}))
+        )
         assert out.status == 403 and _body(out)["code"] == "access_denied"
         ops = [c.kwargs["operation"] for c in _quiet_sel.log_api_access.call_args_list]
         assert "spec_browse_denied" in ops
@@ -213,7 +220,9 @@ class TestHandleBrowse:
     async def test_a_named_path_lists_its_subdirectories_and_its_parent(self, tmp_path):
         (tmp_path / "src").mkdir()
         with mock.patch.object(r, "_repo_info", mock.AsyncMock(return_value={"is_git": True})):
-            out = await r._handle_browse(_mk("GET", "browse", query=f"path={tmp_path}"))
+            out = await r._handle_browse(
+                _mk("GET", "browse", query=urlencode({"path": str(tmp_path)}))
+            )
         payload = _body(out)
         assert payload["path"] == str(Path(os.path.realpath(tmp_path)))
         assert payload["parent"] == os.path.dirname(os.path.realpath(tmp_path))

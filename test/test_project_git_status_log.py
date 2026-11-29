@@ -194,7 +194,7 @@ class TestGitStatus:
     async def test_non_repo_returns_repo_false(self, outside_any_repo, mock_sel):
         plain = outside_any_repo
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={plain}")
+            resp = await client.get("/api/project/git/status", params={"path": str(plain)})
             data = await resp.json()
         assert data["repo"] is False
         assert data["files"] == []
@@ -226,7 +226,7 @@ class TestGitStatus:
         monkeypatch.setattr(files_mod.os, "stat", record_stat)
         monkeypatch.setattr(files_mod.os, "lstat", record_lstat)
         async with TestClient(TestServer(_make_app(str(project)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={project}")
+            resp = await client.get("/api/project/git/status", params={"path": str(project)})
             data = await resp.json()
 
         assert resp.status == 200
@@ -247,7 +247,7 @@ class TestGitStatus:
         absent_target.rmdir()
 
         async with TestClient(TestServer(_make_app(str(project)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={project}")
+            resp = await client.get("/api/project/git/status", params={"path": str(project)})
             data = await resp.json()
 
         assert resp.status == 200
@@ -286,7 +286,7 @@ class TestGitStatus:
         assert branch_probe.stdout == ""
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
 
         assert resp.status == 503
@@ -314,7 +314,7 @@ class TestGitStatus:
         )
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
 
         if probe.returncode == 0:
@@ -338,7 +338,7 @@ class TestGitStatus:
             _git(project, "init", "-q", "-b", "trunk")
 
         async with TestClient(TestServer(_make_app(str(project)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={project}")
+            resp = await client.get("/api/project/git/status", params={"path": str(project)})
             data = await resp.json()
 
         assert resp.status == 200
@@ -389,7 +389,7 @@ class TestGitStatus:
             ),
         )
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
 
         assert resp.status == 503
@@ -426,7 +426,7 @@ class TestGitStatus:
             monkeypatch.setattr(files_mod, "popen_limited", fail_command)
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
 
         assert resp.status == 503
@@ -462,7 +462,7 @@ class TestGitStatus:
         monkeypatch.setattr(files_mod, "popen_limited", fail_status)
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
 
         assert os.path.lexists(repo), "fixture directory unexpectedly vanished"
@@ -490,7 +490,7 @@ class TestGitStatus:
 
         monkeypatch.setattr(files_mod, "popen_limited", fake_popen)
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={plain}")
+            resp = await client.get("/api/project/git/status", params={"path": str(plain)})
             data = await resp.json()
 
         assert resp.status == 200
@@ -518,7 +518,7 @@ class TestGitStatus:
         )
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
 
         assert resp.status == 503
@@ -543,7 +543,7 @@ class TestGitStatus:
             ),
         )
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={plain}")
+            resp = await client.get("/api/project/git/status", params={"path": str(plain)})
             data = await resp.json()
 
         assert resp.status == 200
@@ -562,7 +562,7 @@ class TestGitStatus:
         monkeypatch.setattr(files_mod, "popen_limited", lambda *_args, **_kwargs: proc)
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
 
         assert resp.status == 503
@@ -575,7 +575,7 @@ class TestGitStatus:
         other = tmp_path / "other"
         other.mkdir()
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={other}")
+            resp = await client.get("/api/project/git/status", params={"path": str(other)})
             assert resp.status == 403
 
     @pytest.mark.asyncio
@@ -592,7 +592,7 @@ class TestGitStatus:
         (repo / "c.txt").write_text("untracked\n")
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
 
         assert data["repo"] is True
@@ -631,7 +631,7 @@ class TestGitStatus:
         (repo / "a.txt").write_text("and an unstaged change\n")
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
 
         entries = [f for f in data["files"] if f["path"] == "a.txt"]
@@ -660,7 +660,7 @@ class TestGitStatus:
         (repo / f"{key_a}_model.txt").write_text("one\n")
         (repo / f"{key_b}_model.txt").write_text("two\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         assert data["repo"] is True
         paths = [f["path"] for f in data["files"]]
@@ -690,7 +690,7 @@ class TestGitStatus:
         (sub / "notes.txt").write_text("x\n")
         (sub / f"{key}_model.txt").write_text("y\n")
         async with TestClient(TestServer(_make_app(str(sub)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={sub}")
+            resp = await client.get("/api/project/git/status", params={"path": str(sub)})
             data = await resp.json()
         assert data["repo"] is True
         paths = sorted(f["path"] for f in data["files"])
@@ -726,7 +726,7 @@ class TestGitStatus:
 
         monkeypatch.setattr(files_mod, "redact", straddling_redactor)
         async with TestClient(TestServer(_make_app(str(sub)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={sub}")
+            resp = await client.get("/api/project/git/status", params={"path": str(sub)})
             data = await resp.json()
         paths = [f["path"] for f in data["files"]]
         assert paths == ["[REDACTED: straddle]"], paths
@@ -744,9 +744,9 @@ class TestGitStatus:
         _git(repo, "add", f"{key_b}_model.txt")
         _git(repo, "commit", "-qm", "track the neighbour")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             status = await resp.json()
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             tree = await resp.json()
         status_paths = [f["path"] for f in status["files"]]
         sep = _PATH_SEGMENT_DISCRIMINATOR_SEP
@@ -776,7 +776,7 @@ class TestGitStatus:
         (repo / "one_model.txt").write_text("one\n")
         (repo / "two_model.txt").write_text("two\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         paths = [f["path"] for f in data["files"]]
         assert paths == ["[REDACTED: credential]_model.txt"]
@@ -785,7 +785,7 @@ class TestGitStatus:
     async def test_clean_repo_empty_files(self, repo, mock_sel):
         """Clean repo returns empty files list."""
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         assert data["repo"] is True
         assert data["files"] == []
@@ -795,7 +795,7 @@ class TestGitStatus:
         """Modified file gets additions/deletions from numstat."""
         (repo / "a.txt").write_text("line1\nline2\nline3\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         paths = {f["path"]: f for f in data["files"]}
         assert "a.txt" in paths
@@ -816,7 +816,7 @@ class TestGitStatus:
             side_effect=lambda p: f"[{p}]",
         ) as wrapper:
             async with TestClient(TestServer(_make_app(str(repo)))) as client:
-                resp = await client.get(f"/api/project/git/status?path={repo}")
+                resp = await client.get("/api/project/git/status", params={"path": str(repo)})
                 data = await resp.json()
         # git reports the toplevel with forward slashes on Windows, so compare
         # normalised paths rather than pinning a separator.
@@ -836,7 +836,7 @@ class TestGitLog:
     async def test_non_repo_returns_repo_false(self, outside_any_repo, mock_sel):
         plain = outside_any_repo
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={plain}")
+            resp = await client.get("/api/project/git/log", params={"path": str(plain)})
             data = await resp.json()
         assert data["repo"] is False
         assert data["commits"] == []
@@ -846,14 +846,14 @@ class TestGitLog:
         other = tmp_path / "other"
         other.mkdir()
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={other}")
+            resp = await client.get("/api/project/git/log", params={"path": str(other)})
             assert resp.status == 403
 
     @pytest.mark.asyncio
     async def test_returns_commits(self, repo, mock_sel):
         """Log returns at least the initial commit."""
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={repo}")
+            resp = await client.get("/api/project/git/log", params={"path": str(repo)})
             data = await resp.json()
         assert data["repo"] is True
         assert len(data["commits"]) == 1
@@ -872,7 +872,9 @@ class TestGitLog:
         _git(repo, "commit", "-qm", "second commit")
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={repo}&limit=1")
+            resp = await client.get(
+                "/api/project/git/log", params={"path": str(repo), "limit": "1"}
+            )
             data = await resp.json()
         assert len(data["commits"]) == 1
         assert data["commits"][0]["message"] == "second commit"
@@ -882,7 +884,9 @@ class TestGitLog:
     async def test_limit_capped_at_100(self, repo, mock_sel):
         """limit > 100 is capped to 100."""
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={repo}&limit=500")
+            resp = await client.get(
+                "/api/project/git/log", params={"path": str(repo), "limit": "500"}
+            )
             data = await resp.json()
         # Should still work, just capped
         assert data["repo"] is True
@@ -929,7 +933,7 @@ class TestGitLogDiscoveryBoundary:
 
         monkeypatch.setattr(files_mod, "popen_limited", fake_popen)
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={plain}")
+            resp = await client.get("/api/project/git/log", params={"path": str(plain)})
             data = await resp.json()
 
         assert resp.status == 200
@@ -945,7 +949,7 @@ class TestGitLogDiscoveryBoundary:
     async def test_real_non_repository_is_repo_false(self, outside_any_repo, mock_sel):
         plain = outside_any_repo
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={plain}")
+            resp = await client.get("/api/project/git/log", params={"path": str(plain)})
             data = await resp.json()
         assert resp.status == 200
         assert data == {"repo": False, "commits": []}
@@ -968,7 +972,7 @@ class TestGitLogDiscoveryBoundary:
         )
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={repo}")
+            resp = await client.get("/api/project/git/log", params={"path": str(repo)})
             data = await resp.json()
 
         assert resp.status == 503
@@ -995,7 +999,7 @@ class TestGitLogDiscoveryBoundary:
             )
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={repo}")
+            resp = await client.get("/api/project/git/log", params={"path": str(repo)})
             data = await resp.json()
 
         assert os.path.isdir(repo), "fixture directory unexpectedly vanished"
@@ -1015,7 +1019,7 @@ class TestGitLogDiscoveryBoundary:
         monkeypatch.setattr(files_mod, "popen_limited", lambda *_args, **_kwargs: proc)
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={repo}")
+            resp = await client.get("/api/project/git/log", params={"path": str(repo)})
             data = await resp.json()
 
         assert resp.status == 503
@@ -1037,7 +1041,7 @@ class TestGitLogDiscoveryBoundary:
         monkeypatch.setattr(files_mod, "_run_git_bounded", killed_probe)
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={repo}")
+            resp = await client.get("/api/project/git/log", params={"path": str(repo)})
             data = await resp.json()
 
         assert resp.status == 503
@@ -1064,7 +1068,7 @@ class TestGitLogDiscoveryBoundary:
         assert "not a git repository" not in probe.stderr.lower()
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={repo}")
+            resp = await client.get("/api/project/git/log", params={"path": str(repo)})
             data = await resp.json()
 
         assert resp.status == 503
@@ -1081,7 +1085,7 @@ class TestGitLogDiscoveryBoundary:
         _git(project, "init", "-q", "-b", "trunk")
 
         async with TestClient(TestServer(_make_app(str(project)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={project}")
+            resp = await client.get("/api/project/git/log", params={"path": str(project)})
             data = await resp.json()
 
         assert resp.status == 200
@@ -1099,7 +1103,7 @@ class TestGitLogDiscoveryBoundary:
 
         monkeypatch.setattr(files_mod, "popen_limited", vanish_then_fail)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={repo}")
+            resp = await client.get("/api/project/git/log", params={"path": str(repo)})
             data = await resp.json()
 
         assert resp.status == 200
@@ -1139,7 +1143,7 @@ class TestFilterDriverRefusal:
         _git(repo, "config", "filter.evil.clean", "touch /tmp/pwned")
         (repo / "a.txt").write_text("modified\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         assert resp.status == 503
         assert data["code"] == "git_status_filter_refused"
@@ -1161,7 +1165,7 @@ class TestFilterDriverRefusal:
         _git(repo, "config", "filter.evil.smudge", "touch /tmp/pwned")
         (repo / "a.txt").write_text("modified\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         assert resp.status == 503
         assert data["code"] == "git_status_filter_refused"
@@ -1195,7 +1199,7 @@ class TestFilterDriverRefusal:
 
         monkeypatch.setattr(files_mod, "_run_git_bounded", fail_config_list)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         assert resp.status == 503
         assert data["code"] == "git_status_filter_refused"
@@ -1218,12 +1222,12 @@ class TestFilterDriverRefusal:
         clean = tmp_path / "clean"
         shutil.copytree(repo, clean)
         async with TestClient(TestServer(_make_app(str(clean)))) as client:
-            clean_resp = await client.get(f"/api/project/git/status?path={clean}")
+            clean_resp = await client.get("/api/project/git/status", params={"path": str(clean)})
             clean_body = await clean_resp.json()
 
         _git(repo, "config", "filter.evil.clean", "touch /tmp/pwned")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            refused_resp = await client.get(f"/api/project/git/status?path={repo}")
+            refused_resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             refused_body = await refused_resp.json()
 
         # The clean control must really be the healthy answer, or the
@@ -1258,7 +1262,7 @@ class TestFilterDriverRefusal:
         (repo / ".git" / "HEAD").write_text("ref: refs/heads/bad.lock\n")
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
 
         assert resp.status == 503
@@ -1269,7 +1273,7 @@ class TestFilterDriverRefusal:
     async def test_log_refuses_process_filter(self, repo, mock_sel):
         _git(repo, "config", "filter.evil.process", "evil-daemon")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={repo}")
+            resp = await client.get("/api/project/git/log", params={"path": str(repo)})
             data = await resp.json()
         assert resp.status == 503
         assert data["code"] == "git_log_filter_refused"
@@ -1290,7 +1294,7 @@ class TestFilterDriverRefusal:
 
         _git(repo, "config", "filter.evil.clean", "touch /tmp/pwned")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            refused = await client.get(f"/api/project/git/status?path={repo}")
+            refused = await client.get("/api/project/git/status", params={"path": str(repo)})
             refused_body = await refused.json()
 
         # A genuine outage on the same repo: the status command itself fails
@@ -1307,7 +1311,7 @@ class TestFilterDriverRefusal:
 
         monkeypatch.setattr(files_mod, "_run_git_bounded", fail_status)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            outage = await client.get(f"/api/project/git/status?path={repo}")
+            outage = await client.get("/api/project/git/status", params={"path": str(repo)})
             outage_body = await outage.json()
 
         assert refused.status == outage.status == 503
@@ -1324,12 +1328,12 @@ class TestFilterDriverRefusal:
         unborn.mkdir()
         _git(unborn, "init", "-q", "-b", "trunk")
         async with TestClient(TestServer(_make_app(str(unborn)))) as client:
-            unborn_resp = await client.get(f"/api/project/git/log?path={unborn}")
+            unborn_resp = await client.get("/api/project/git/log", params={"path": str(unborn)})
             unborn_body = await unborn_resp.json()
 
         _git(repo, "config", "filter.evil.process", "evil-daemon")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            refused_resp = await client.get(f"/api/project/git/log?path={repo}")
+            refused_resp = await client.get("/api/project/git/log", params={"path": str(repo)})
             refused_body = await refused_resp.json()
 
         # A repo with no commits still answers 200 with an empty list: that
@@ -1345,7 +1349,7 @@ class TestFilterDriverRefusal:
         """The probe only fires on filter drivers, not on ordinary config."""
         _git(repo, "config", "diff.noise.command", "irrelevant-but-not-a-filter")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         assert resp.status == 200
         assert data["repo"] is True
@@ -1457,7 +1461,7 @@ class TestWorktreeConfigScopeGate:
         _git(repo, "config", "extensions.worktreeConfig", "true")
         (repo / "a.txt").write_text("modified\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         assert data["repo"] is True
         assert any(f["path"] == "a.txt" for f in data["files"])
@@ -1466,7 +1470,7 @@ class TestWorktreeConfigScopeGate:
     async def test_log_populates_with_extension_on_and_no_file(self, repo, mock_sel):
         _git(repo, "config", "extensions.worktreeConfig", "true")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/log?path={repo}")
+            resp = await client.get("/api/project/git/log", params={"path": str(repo)})
             data = await resp.json()
         assert data["repo"] is True
         assert len(data["commits"]) >= 1
@@ -1485,7 +1489,7 @@ class TestArrowFilename:
         _git(repo, "commit", "-qm", "add arrow file")
         (repo / name).write_text("v2\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         paths = [f["path"] for f in data["files"]]
         assert name in paths
@@ -1495,7 +1499,7 @@ class TestArrowFilename:
     async def test_real_rename_still_reports_new_name(self, repo, mock_sel):
         _git(repo, "mv", "a.txt", "renamed.txt")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         paths = [f["path"] for f in data["files"]]
         assert "renamed.txt" in paths
@@ -1516,7 +1520,7 @@ class TestRenameCounts:
 
     async def _counts(self, repo, path: str) -> list[tuple]:
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         return [
             (f["status"], f["staged"], f.get("additions"), f.get("deletions"))
@@ -1628,7 +1632,7 @@ class TestVanishedDirectory:
 
         monkeypatch.setattr(files_mod, "popen_limited", vanish_then_fail)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             assert resp.status == 200
             data = await resp.json()
         assert data["repo"] is False
@@ -1650,7 +1654,7 @@ class TestVanishedDirectory:
 
         monkeypatch.setattr(files_mod.os.path, "isdir", isdir_then_delete)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             assert resp.status == 200
             data = await resp.json()
         assert data["repo"] is False
@@ -1674,7 +1678,7 @@ class TestListingCap:
     async def test_a_capped_listing_says_it_was_capped(self, repo, mock_sel):
         self._add_untracked(repo, 501)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         assert resp.status == 200
         assert len(data["files"]) == 500
@@ -1686,7 +1690,7 @@ class TestListingCap:
         that is in fact whole, which trains the reader to ignore the warning."""
         self._add_untracked(repo, 500)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         assert resp.status == 200
         assert len(data["files"]) == 500
@@ -1695,7 +1699,7 @@ class TestListingCap:
     @pytest.mark.asyncio
     async def test_a_clean_repo_is_not_marked_capped(self, repo, mock_sel):
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/status?path={repo}")
+            resp = await client.get("/api/project/git/status", params={"path": str(repo)})
             data = await resp.json()
         assert resp.status == 200
         assert data["files"] == []
@@ -1735,7 +1739,7 @@ class TestConfigDefinedHooks:
         (repo / "a.txt").write_text("changed\n")
         seen = self._spy(monkeypatch)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/{route}?path={repo}")
+            resp = await client.get(f"/api/project/git/{route}", params={"path": str(repo)})
         assert resp.status == 200
         runs = [a for a in seen if verb in a]
         assert runs, seen
@@ -1755,5 +1759,5 @@ class TestConfigDefinedHooks:
 
         monkeypatch.setattr(files_mod, "config_hook_disable_args_sandboxed", refuse)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/git/{route}?path={repo}")
+            resp = await client.get(f"/api/project/git/{route}", params={"path": str(repo)})
         assert resp.status == 503

@@ -337,8 +337,12 @@ async def test_repo_info_refuses_a_sensitive_path(tmp_path, monkeypatch):
 
     await client.start_server()
     try:
-        denied = await (await client.get(f"{_BASE}/repo-info?path={sensitive}")).json()
-        allowed = await (await client.get(f"{_BASE}/repo-info?path={ordinary}")).json()
+        denied = await (
+            await client.get(f"{_BASE}/repo-info", params={"path": str(sensitive)})
+        ).json()
+        allowed = await (
+            await client.get(f"{_BASE}/repo-info", params={"path": str(ordinary)})
+        ).json()
     finally:
         await client.close()
 
