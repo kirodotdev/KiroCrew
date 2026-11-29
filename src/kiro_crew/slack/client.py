@@ -325,6 +325,10 @@ class SlackClientOps(ABC):
         """Append a task_update chunk to a streaming message. Returns True on success."""
         return False
 
+    async def set_plan_title(self, channel: str, ts: str, title: str) -> bool:
+        """Retitle a streaming message's plan (a plan_update chunk). True on success."""
+        return False
+
     async def set_thread_status(self, channel: str, thread_ts: str, status: str) -> bool:
         """Set assistant thread status via assistant.threads.setStatus.
 
@@ -1000,6 +1004,24 @@ class RealSlackClient(SlackClientOps):
             return True
         except Exception:
             logger.debug("chat.appendStream task_update failed", exc_info=True)
+            return False
+
+    async def set_plan_title(self, channel: str, ts: str, title: str) -> bool:
+        """Retitle a streaming message's plan with a plan_update chunk."""
+        if turn_muted(channel, ts=ts):
+            return False
+        try:
+            require_channel(channel)
+            body: dict[str, Any] = {
+                "channel": channel,
+                "ts": ts,
+                "chunks": [{"type": "plan_update", "title": title}],
+            }
+            self._inject_team(channel, body)
+            await self._web.api_call("chat.appendStream", json=body)
+            return True
+        except Exception:
+            logger.debug("chat.appendStream plan_update failed", exc_info=True)
             return False
 
     async def stop_stream(
