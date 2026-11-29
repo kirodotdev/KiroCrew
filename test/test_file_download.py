@@ -66,7 +66,7 @@ async def test_binary_bytes_survive_round_trip(tmp_path, mock_sel):
     f.write_bytes(_DOCX_LIKE_BYTES)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             body = await resp.read()
             assert body == _DOCX_LIKE_BYTES, "binary bytes must round-trip without UTF-8 mangling"
@@ -78,7 +78,7 @@ async def test_sets_attachment_disposition_and_nosniff(tmp_path, mock_sel):
     f.write_bytes(_DOCX_LIKE_BYTES)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             disp = resp.headers["Content-Disposition"]
             assert disp.startswith("attachment;")
@@ -104,7 +104,7 @@ async def test_content_type_for_known_extensions(tmp_path, mock_sel):
         f.write_bytes(_DOCX_LIKE_BYTES if not name.endswith(".csv") else b"a,b,c\n1,2,3\n")
         with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
             async with TestClient(TestServer(_make_app())) as client:
-                resp = await client.get(f"/api/file-download?path={f}")
+                resp = await client.get("/api/file-download", params={"path": str(f)})
                 assert resp.status == 200, f"failed for {name}"
                 assert resp.headers["Content-Type"] == expected, f"wrong type for {name}"
 
@@ -115,7 +115,7 @@ async def test_unknown_extension_falls_back_to_octet_stream(tmp_path, mock_sel):
     f.write_bytes(b"\x00\x01\x02")
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["Content-Type"] == "application/octet-stream"
 
@@ -129,7 +129,7 @@ async def test_text_file_served_when_clean(tmp_path, mock_sel):
     f.write_bytes(b"hello world\nno secrets here")
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             assert (await resp.read()) == b"hello world\nno secrets here"
 
@@ -151,7 +151,7 @@ async def test_flagged_text_file_is_served_whole(tmp_path, mock_sel):
         patch(redact_path, return_value="ok body REDACTED"),
     ):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 200
             assert (await resp.read()) == b"ok body"
 
@@ -187,7 +187,7 @@ async def test_sensitive_path_rejected(tmp_path):
     ):
         m.return_value = MagicMock()
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={f}")
+            resp = await client.get("/api/file-download", params={"path": str(f)})
             assert resp.status == 403
 
 
@@ -196,7 +196,7 @@ async def test_missing_file_404(tmp_path, mock_sel):
     missing = tmp_path / "nope.docx"
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(missing)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={missing}")
+            resp = await client.get("/api/file-download", params={"path": str(missing)})
             assert resp.status == 404
 
 
@@ -210,7 +210,7 @@ async def test_symlink_rejected(tmp_path, mock_sel):
     os.symlink(target, link)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(link)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={link}")
+            resp = await client.get("/api/file-download", params={"path": str(link)})
             assert resp.status == 403
             payload = await resp.json()
             assert "symlinks" in payload["error"]
@@ -233,10 +233,10 @@ def small_threshold():
         yield 512
 
 
-async def _get(path, query=""):
+async def _get(path):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(path)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={path}{query}")
+            resp = await client.get("/api/file-download", params={"path": str(path)})
             return resp.status, await resp.read(), resp.headers
 
 
@@ -324,7 +324,7 @@ async def _get_streamed(path):
     short = False
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(path)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-download?path={path}")
+            resp = await client.get("/api/file-download", params={"path": str(path)})
             try:
                 async for chunk in resp.content.iter_any():
                     received.extend(chunk)

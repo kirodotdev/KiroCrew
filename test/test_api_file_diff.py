@@ -7,6 +7,7 @@ import ntpath
 import shutil
 import subprocess
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlencode
 
 import pytest
 from aiohttp import web
@@ -61,7 +62,7 @@ BEARER_LINE = '"Authorization": "Bearer ' + PLACEHOLDER + '"'
 
 def _req(path: str = "") -> make_mocked_request:
     """Create a mocked GET request with ?path= query param."""
-    url = f"/api/file-diff?path={path}" if path else "/api/file-diff"
+    url = "/api/file-diff?" + urlencode({"path": path}) if path else "/api/file-diff"
     req = make_mocked_request("GET", url, app=as_owner(web.Application()))
     # The owner: /api/file-diff is owner-gated, and these tests are about the
     # diff, not the gate.

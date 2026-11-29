@@ -75,7 +75,8 @@ async def test_directory_upload_refuses_a_non_owner(tmp_path: Path, mock_sel) ->
             form = aiohttp.FormData()
             form.add_field("file", b"planted", filename="rules.md", content_type="text/plain")
             resp = await client.post(
-                f"/api/directory-upload?dir={steering}",
+                "/api/directory-upload",
+                params={"dir": str(steering)},
                 data=form,
                 headers={"X-Test-User": "U0NONOWNER"},
             )
@@ -124,7 +125,7 @@ async def _upload(
 ) -> aiohttp.ClientResponse:
     form = aiohttp.FormData()
     form.add_field("file", content, filename=filename, content_type="text/plain")
-    return await client.post(f"/api/directory-upload?dir={directory}", data=form)
+    return await client.post("/api/directory-upload", params={"dir": directory}, data=form)
 
 
 async def _upload_raw_filename(
@@ -147,7 +148,8 @@ async def _upload_raw_filename(
         + f"\r\n--{boundary}--\r\n".encode()
     )
     return await client.post(
-        f"/api/directory-upload?dir={directory}",
+        "/api/directory-upload",
+        params={"dir": directory},
         data=body,
         headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
     )
@@ -306,7 +308,9 @@ async def test_name_collision_is_refused_even_when_overwrite_is_requested(
     form = aiohttp.FormData()
     form.add_field("file", b"replacement", filename="report.txt", content_type="text/plain")
     async with TestClient(TestServer(_make_app())) as client:
-        resp = await client.post(f"/api/directory-upload?dir={tmp_path}&overwrite=1", data=form)
+        resp = await client.post(
+            "/api/directory-upload", params={"dir": str(tmp_path), "overwrite": "1"}, data=form
+        )
         assert resp.status == 409, await resp.text()
         body = await resp.json()
     assert body["code"] == "name_collision"
@@ -434,7 +438,8 @@ async def test_empty_filename_is_rejected_as_invalid_filename(
     ).encode()
     async with TestClient(TestServer(_make_app())) as client:
         resp = await client.post(
-            f"/api/directory-upload?dir={tmp_path}",
+            "/api/directory-upload",
+            params={"dir": str(tmp_path)},
             data=body,
             headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
         )
@@ -535,7 +540,7 @@ async def test_content_signature_mismatch_is_rejected(tmp_path: Path, mock_sel) 
             filename="fake.png",
             content_type="image/png",
         )
-        resp = await client.post(f"/api/directory-upload?dir={tmp_path}", data=form)
+        resp = await client.post("/api/directory-upload", params={"dir": str(tmp_path)}, data=form)
         assert resp.status == 400, await resp.text()
         body = await resp.json()
     assert body["code"] == "content_signature_mismatch"
@@ -547,7 +552,8 @@ async def test_non_multipart_request_is_rejected_with_coded_400(tmp_path: Path, 
     """Malformed upload requests are rejected before aiohttp parses multipart."""
     async with TestClient(TestServer(_make_app())) as client:
         resp = await client.post(
-            f"/api/directory-upload?dir={tmp_path}",
+            "/api/directory-upload",
+            params={"dir": str(tmp_path)},
             json={"file": "not multipart"},
         )
         assert resp.status == 400, await resp.text()
@@ -649,7 +655,8 @@ async def test_path_traversal_in_filename_lands_inside_target_dir(tmp_path: Path
     ).encode("utf-8")
     async with TestClient(TestServer(_make_app())) as client:
         resp = await client.post(
-            f"/api/directory-upload?dir={target_dir}",
+            "/api/directory-upload",
+            params={"dir": str(target_dir)},
             data=body,
             headers={"Content-Type": f"multipart/form-data; boundary={boundary}"},
         )
@@ -1143,7 +1150,7 @@ async def test_no_file_part_is_rejected(tmp_path: Path, mock_sel) -> None:
     async with TestClient(TestServer(_make_app())) as client:
         form = aiohttp.FormData()
         form.add_field("not_file", b"x", filename="not_file.txt", content_type="text/plain")
-        resp = await client.post(f"/api/directory-upload?dir={tmp_path}", data=form)
+        resp = await client.post("/api/directory-upload", params={"dir": str(tmp_path)}, data=form)
         assert resp.status == 400, await resp.text()
         body = await resp.json()
     assert body["code"] == "missing_required_fields"
