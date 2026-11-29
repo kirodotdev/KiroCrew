@@ -478,7 +478,9 @@ What this does not cover:
   tool call. The peer rule names the process, not the call, so such a request
   is served. A PreToolUse hook runs when the engine asks Kiro Crew for
   permission before a tool call, and a request that never went through that
-  step never met the hook.
+  step never met the hook. The engine's built-in fetch tool takes `https`
+  URLs only and the port speaks plain HTTP, so that tool cannot send one
+  (read in engine 0.66.117; 0.66.145 was not checked).
 
 Without the catalog entries the engine still does not start the servers, and
 Kiro Crew acts on what it says at once instead of waiting out the session-start
