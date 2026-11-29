@@ -960,6 +960,12 @@ async def _consolidate(
             prompt_parts.append(f"\n\n## Current Preferences\n{current_prefs or '(empty)'}")
             prompt_parts.append(f"\n\n## Current Projects\n{current_projects or '(empty)'}")
         prompt_parts.append(configured_guidance_block())
+        if has_vector:
+            # A Crew several people use: say who wrote the span, so a `user.*`
+            # fact names its person. Empty on a Crew one person uses.
+            from kiro_crew.shared_crew.speaker import extraction_block
+
+            prompt_parts.append(extraction_block(_prompt_rows(chunk)))
         prompt_parts.append(f"\n\n## Conversation to Process\n{conversation}")
         prompt_parts.append("\n\nRespond with ONLY valid JSON, no markdown fences.")
         prompt = "".join(prompt_parts)
