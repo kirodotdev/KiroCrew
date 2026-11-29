@@ -662,6 +662,20 @@ def test_test_gates_are_diff_scoped_and_carry_a_base_ref():
     )
 
 
+def test_the_backend_test_gate_runs_the_whole_tree_guards():
+    """The floor is the run before a push, so its backend gate runs the whole-tree tier.
+
+    A guard over the whole source tree names no changed file, so the related set never
+    reaches it, and without the tier a branch passes every floor gate and then fails
+    such a guard in CI (`test_channel_turn_structure.py` pins the names code outside
+    the messaging pipeline imports from it).
+    """
+    data = json.loads((PROFILES_DIR / "kirocrew.json").read_text(encoding="utf-8"))
+    entries = [g for g in data["gates"] if "run_scoped_tests.py --surface backend" in g]
+    assert len(entries) == 1, entries
+    assert entries[0].endswith("run_scoped_tests.py --surface backend --tree-scans"), entries[0]
+
+
 def test_scoped_frontend_gate_keeps_the_lanes_npm_test_used_to_carry():
     """A reduced frontend run must not silently drop jscpd or the Electron specs.
 
