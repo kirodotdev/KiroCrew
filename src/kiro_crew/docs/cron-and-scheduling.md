@@ -52,6 +52,8 @@ A `--script` file must already live under `~/.kiro/crew/crons/`; the CLI registe
 
 `cron update` changes a job in place, so its id and run history stay. It takes `--model`, `--timezone`, `--[no-]persistent-session`, `--[no-]minimal-context`, `--[no-]hide-in-chat`, `--[no-]silent` and `--on-tab-close`, with the meanings they have on `cron add`; a flag left out leaves its setting alone. `--model=` clears the model override and `--timezone=` puts the job back on the configured timezone.
 
+`--header "<text>"` on `cron add` or `cron update` sets the caption a job's result post starts with, in Slack or the chat channel it posts to, in place of `⏰ *Cron: <name>*`: for example `--header "📋 Daily brief"`, so several reports in one conversation read apart. It is posted as typed (Slack formatting such as `*bold*` included), followed by a blank line. `--no-header` posts results with no caption, for a report whose first line already says what it is; `cron update --header=` goes back to the default caption, and an empty `--header` on `cron add` keeps the default. Failure messages, reminders and the dashboard notification keep their own titles. `cron list` shows a caption that is set as `caption: <text>` or `caption: none`.
+
 ### Via Slack
 
 ```
