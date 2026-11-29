@@ -26,7 +26,7 @@ import asyncio
 import logging
 from typing import TYPE_CHECKING, Any
 
-from kiro_crew import runtime_death
+from kiro_crew import running_bot_turns, runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import follow_engine_promotion
 from kiro_crew.context import build_cancelled_turn_preamble, session_store_for_turn
 from kiro_crew.executors import (
@@ -208,6 +208,7 @@ async def _run_turn(
     # The turn's driver, for the finally: it records whether the backend
     # compacted the session, on every exit path.
     driver: facade.TurnDriver | None = None
+    bot_turn = object()
     try:
         # Ack placeholder first (before the potentially slow cold-start);
         # on_turn_start is idempotent so the driver's later call no-ops.
@@ -357,6 +358,7 @@ async def _run_turn(
                 "Telegram: session replaced during re-projection; abandoning %s", session_key
             )
             return False
+        await running_bot_turns.begin_channel(bot_turn, self.sessions, session_key, agent)
         # A Stop during it is read by the driver's pre-stream check (``hook_turn``),
         # which settles the turn before any stream on the old provider.
         # Extraction's approved root is the provider's OWN resolved cwd, so a
@@ -849,6 +851,7 @@ async def _run_turn(
             )
             facade.Stats().inc_message_failed()
     finally:
+        running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
         # First, before anything here can await or raise: the turn is over, and a
         # record left behind would steer a later message into a turn it did not start.
         if _acquired and self._turn_chats.get(session_key) is turn_chat:

@@ -23,7 +23,7 @@ import re
 import time
 from typing import TYPE_CHECKING, Any, cast
 
-from kiro_crew import redaction_seams, runtime_death
+from kiro_crew import redaction_seams, running_bot_turns, runtime_death
 from kiro_crew.agent_sdk.drivers.acp_vocab import STOP_REASON_CANCELLED, is_user_worded_failure
 from kiro_crew.context import session_store_for_turn
 from kiro_crew.dashboard.chat_utils import (
@@ -703,6 +703,7 @@ async def handle_message_transport(
     _live: DashboardLiveRenderer | None = None
     # This turn's thread-replies read; its watermark moves in the finally.
     _thread_replies: ThreadReplies | None = None
+    bot_turn = object()
 
     try:
         # ── Fire the ack reaction + working status IMMEDIATELY, before the
@@ -857,6 +858,9 @@ async def handle_message_transport(
             # replaced it with a successor another turn owns: nothing ran.
             await renderer.dispatch(OutputEvent(kind=DONE, stop_reason=STOP_REASON_CANCELLED))
             return
+        await running_bot_turns.begin_channel(
+            bot_turn, sessions, session_key, _alloc.get("agent"), _alloc.get("crew_agent")
+        )
         # Authorize the outbound-image root, which only exists once the provider
         # does. Unauthorized, `_upload_root` stays empty and `_uploads_enabled()`
         # is permanently False, so the whole extract-and-upload path is dead while
@@ -1652,6 +1656,7 @@ async def handle_message_transport(
             # Clearing the thread status is cosmetic.
             pass
     finally:
+        running_bot_turns.end(bot_turn)  # first, so nothing below can skip it; never raises
         if _live is not None:
             # Nothing the live view still holds may land after this turn.
             _live.abandon()

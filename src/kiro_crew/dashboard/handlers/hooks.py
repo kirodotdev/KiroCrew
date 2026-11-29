@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
 
-from kiro_crew import _facade_mirror, webhooks
+from kiro_crew import _facade_mirror, running_bot_turns, webhooks
 from kiro_crew.agent import (  # noqa: F401
     _VALID_HOOK_EVENTS,
     _shipped_defaults,
@@ -49,7 +49,6 @@ from kiro_crew.constants import (
     DENY_CAUSE_POLICY,
     DENY_CAUSE_SURFACE_POLICY,
 )
-from kiro_crew.dashboard import running_bot_turns
 from kiro_crew.dashboard.body_numbers import body_int
 from kiro_crew.dashboard.handlers.hooks_scripts import _sel
 from kiro_crew.dashboard.handlers.hooks_webhook_intake import (

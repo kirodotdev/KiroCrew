@@ -2,11 +2,12 @@
 
 ``GET /v1/crew/bots`` reads it to say ``busy``. A turn is noted with the execution
 it is bound to, so the member id is the one the turn runs as: not the label a slot
-was picked under, and not a name looked up again. Three kinds of turn note
+was picked under, and not a name looked up again. Four kinds of turn note
 themselves, each once its execution is settled, and each takes its note out first
 thing in its own ``finally``: a dashboard turn (``_turn_admit`` and ``_run_chat``),
-a scheduled run of one agent (``_cron_run_single``) and a webhook turn that runs
-the registered agent (``_run_hook_inner`` and ``_run_hook_agent``).
+a scheduled run of one agent (``_cron_run_single``), a webhook turn that runs
+the registered agent (``_run_hook_inner`` and ``_run_hook_agent``) and a channel
+turn, once its claim has settled (``begin_channel`` says when it counts).
 
 Only a turn that runs as the Bot itself is noted: an execution selected as a
 member that holds a member id. A helper that carries a Bot's member id under a
@@ -15,11 +16,13 @@ template is: a Bot's own scheduled run, which a Bot that owns its agent file run
 on its worker (``begin_scheduled``).
 
 Every call runs on the event loop, so the table needs no lock. Neither ``begin``
-nor ``end`` raises: a fault here must not end or break a turn.
+nor ``end`` raises, nor does ``begin_channel`` except for a cancellation: a fault
+here must not end or break a turn.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
 from typing import Any
 
@@ -63,6 +66,52 @@ def begin_scheduled(turn: Any, member_id: Any) -> None:
         _RUNNING[id(turn)] = (turn, _home(), member_id)
     except Exception:
         logger.warning("could not note a running Bot turn", exc_info=True)
+
+
+async def begin_channel(
+    turn: Any, sessions: Any, session_key: str, agent: Any, crew_agent: Any = None
+) -> None:
+    """Note the channel turn *turn* as the Bot its session runs as, when all agree.
+
+    *agent* and *crew_agent* are what the turn gave its claim. A live claim hands
+    back the session already held whatever agent was asked, so the turn is noted
+    only when the session's execution record is a member selection with a member
+    id, the live allocation selected a ``config.agents`` key as a member, that Bot
+    holds the record's member id today, and the identity the turn asked for is
+    that key. Any other turn notes nothing. An older note of *turn* is dropped first.
+    """
+    end(turn)
+    try:
+        kind, key = sessions.get_agent_selection(session_key)
+        if kind != "member" or not key:
+            return
+        execution = await asyncio.to_thread(_agreed_execution, session_key, key, agent, crew_agent)
+    except Exception:
+        logger.warning("could not note a running Bot turn", exc_info=True)
+        return
+    begin(turn, execution)
+
+
+def _agreed_execution(session_key: str, key: str, agent: Any, crew_agent: Any) -> Any:
+    """The session's record when it is the Bot *key*'s and the turn asked for it. File IO."""
+    from kiro_crew.config import live
+    from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.config.loader_agents import resolve_crew_identity
+    from kiro_crew.execution_context import read_session_execution
+
+    config = live.snapshot() or KiroCrewConfig.load()
+    bot = config.agents.get(key)
+    if bot is None or resolve_crew_identity(config, agent, crew_agent) != key:
+        return None
+    execution = read_session_execution(session_key)
+    if (
+        execution is None
+        or execution.selection_kind != "member"
+        or not execution.member_id
+        or execution.member_id != bot.member_id
+    ):
+        return None
+    return execution
 
 
 def end(turn: Any) -> None:
