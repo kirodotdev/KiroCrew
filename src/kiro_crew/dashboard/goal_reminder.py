@@ -227,7 +227,8 @@ async def sync_schedule(crons: Any, slug: str, label: str, schedules: dict[str, 
             # its cost. They stay so the job does not read as a persistent,
             # full-context agent job to the Schedule board and the
             # cron-cost-optimize scan, which would then advise flipping a
-            # flag the gateway owns.
+            # flag the gateway owns. test_cron_flags_by_job_kind.py pins that
+            # a check-in runs in the Bot's thread whatever these flags say.
             persistent_session=False,
             minimal_context=True,
         )

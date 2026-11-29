@@ -40,7 +40,6 @@ from member_goals_helpers import (  # noqa: F401 -- the autouse fixtures registe
 )
 
 from kiro_crew import member_goals, member_goals_hours
-from kiro_crew import members as members_mod
 from kiro_crew.dashboard import goal_reminder, mate_welcome
 from kiro_crew.dashboard import session_directive_apply as directive_apply
 
@@ -374,31 +373,6 @@ def test_a_wake_is_one_hidden_turn_whose_handoff_follows_the_session_tools(
     assert "agent out" not in prompt and "template" not in prompt
     for word in ("must", "never", "exactly", "do not"):
         assert word not in prompt.lower()
-
-
-def test_the_stored_jobs_session_flags_do_not_shape_the_wake(
-    _floor_monkeypatch, tmp_path: Path
-) -> None:
-    """The wake runs in the Bot's own thread whatever the job's session flags say."""
-    state = _reminder_state(tmp_path)
-    slug, slot = _armed(state)
-    schedules = member_goals.read_goals(slug, ORDINARY)["schedules"]
-    asyncio.run(goal_reminder.sync_schedule(state.crons.svc, slug, ORDINARY, schedules))
-    (job,) = _schedules(state, slug, "heartbeat")
-    assert (job.persistent_session, job.minimal_context) == (False, True)
-    sent: list[tuple] = []
-    _floor_monkeypatch.setattr(
-        mate_welcome, "dispatch_hidden_turn", lambda *a, **k: sent.append((a, k))
-    )
-    assert asyncio.run(goal_reminder.fire(state, job)) == "started"
-    job.persistent_session, job.minimal_context = True, False
-    assert asyncio.run(goal_reminder.fire(state, job)) == "started"
-    first, second = sent
-    assert first[0][1] is slot and second[0][1] is slot
-    # No run-scoped session opened: the only slot is the Bot's own thread.
-    assert list(state._slots) == [members_mod.DM_SLOT_KEY_PREFIX + slug]
-    assert first[1] == second[1] == {"human_seen": False, "mirror_reply_only": True}
-    assert first[0][2] == second[0][2]
 
 
 def test_with_the_ledger_a_heartbeat_handoff_is_a_tracked_item() -> None:
