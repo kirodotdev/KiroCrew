@@ -157,6 +157,8 @@ class ScriptHookResult:
     #: the hook's in-memory ``spec_origin``, never from its id, which a
     #: hand-written ``hooks.json`` controls.
     from_spec: bool = False
+    #: The command string this run spawned, set when it ran to an exit; empty otherwise.
+    command: str = ""
 
     @property
     def blocked(self) -> bool:
@@ -226,6 +228,9 @@ async def run_script_hook(
     # An agent spec hook's payload spells the event as kiro-cli does
     # (``preToolUse``); the policy's ``events`` list names the store's ``PreToolUse``.
     firing_event = firing_event[:1].upper() + firing_event[1:]
+    # The command the checks below vet and the subprocess runs, read once before
+    # any await for the same reason: a dashboard edit rewrites ``hook.command``.
+    command = hook.command
     from kiro_crew.hook_fire_timing import CURRENT_FIRE_TIMING, HookFireTiming
 
     # The fire that awaits this run logs these phases; a direct call discards them.
@@ -299,7 +304,7 @@ async def run_script_hook(
     # and a Hooks-page hook (``hooks.json`` is writable in-sandbox) stay fully
     # vetted. ``spec_origin`` is in-memory only, so a hand-written ``hooks.json``
     # cannot claim the exemption. Governance above still applies to every hook.
-    if hook.command:
+    if command:
 
         def _shell_deny_reason() -> str | None:
             denied: list[str] | None = None
@@ -316,7 +321,7 @@ async def run_script_hook(
                     logger.debug("governance pin resolution failed", exc_info=True)
             if denied is None:
                 denied = effective_denied_regexes_from_config()
-            reason = current_context().security.is_denied(hook.command, denied_regexes=denied)
+            reason = current_context().security.is_denied(command, denied_regexes=denied)
             return redact_via_context(reason) if reason else None
 
         deny_reason = await timing.hop("deny_list", _shell_deny_reason)
@@ -359,9 +364,9 @@ async def run_script_hook(
         # platforms — only the eventual spawn form differs (see the Windows
         # branch under the spawn).
         if platform_compat.IS_WINDOWS:
-            argv = ["cmd", "/c", hook.command]
+            argv = ["cmd", "/c", command]
         else:
-            argv = ["/bin/sh", "-c", hook.command]
+            argv = ["/bin/sh", "-c", command]
         # Route argv and the strict hook allowlist through the shared spawn
         # funnel. Besides filesystem isolation and cgroup limits, this lets an
         # outer systemd-run wrapper receive its user-bus locators while inserting
@@ -411,7 +416,7 @@ async def run_script_hook(
             # one ever appear, the wrapper MUST own the spawn — that case falls
             # through to the argv path below, choosing isolation over quoting.
             proc = await asyncio.create_subprocess_shell(
-                hook.command,
+                command,
                 stdin=asyncio.subprocess.PIPE,
                 stdout=asyncio.subprocess.PIPE,
                 stderr=asyncio.subprocess.PIPE,
@@ -506,6 +511,7 @@ async def run_script_hook(
             stderr=stderr_safe_full,
             exit_code=exit_code,
             duration_ms=elapsed,
+            command=command,
         )
     except asyncio.CancelledError:
         # A cancelled caller (a torn-down session, a cancelled turn) must not leave
@@ -946,6 +952,10 @@ class ScriptHookStore:
         :mod:`kiro_crew.agent_sdk.spec_hooks`), not to this store. They run in
         ``extra_hooks_cwd`` -- the session's workspace, where the harness that
         would otherwise run them runs them -- and their payload's ``cwd`` says so.
+        On AgentSpawn and UserPromptSubmit, whose output goes into the prompt, an
+        extra hook whose ``command`` is, string for string, that of a stored hook
+        that already exited 0 with output in this fire is skipped, so a script that
+        is both is not injected twice. Every other event still runs both copies.
         ``tool_match_names``, when given, are every name the call is known by (its
         title, its canonical tool name, its ``@server/tool`` form); a tool matcher
         then matches when it matches any of them. ``tool_name`` stays what the
@@ -1081,9 +1091,17 @@ class ScriptHookStore:
         )
 
         event_timing = EventFireTiming(event)
+        # Stored commands whose output this fire injects into the prompt. An extra
+        # hook with one of them is the same script registered twice. On the other
+        # events each copy gets other input, and its result can block or start a turn.
+        injected: set[str] = set()
+        prompt_event = event in (HOOK_EVENT_AGENT_SPAWN, HOOK_EVENT_USER_PROMPT_SUBMIT)
         try:
             for hook in [*self._hooks.values(), *extra_hooks]:
                 if not hook.enabled or hook.event != event:
+                    continue
+                if id(hook) in extra_ids and hook.command in injected:
+                    logger.debug("Hook %s (%s): already ran as a stored hook", hook.id, event)
                     continue
                 timing = HookFireTiming(hook.name or hook.id, event)
                 # Matcher filtering: for tool hooks, match tool name; for others, match context
@@ -1199,6 +1217,8 @@ class ScriptHookStore:
                         result.from_spec = bool(hook.spec_origin)
                     else:
                         result = await run_script_hook(hook, context, hook_event, **stored_run)
+                        if prompt_event and result.exit_code == 0 and result.stdout:
+                            injected.add(result.command)
                 finally:
                     CURRENT_FIRE_TIMING.reset(timing_token)
                     # Also on cancellation: a turn torn down mid-fire is the slow case.

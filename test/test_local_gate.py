@@ -863,7 +863,9 @@ def test_scoped_runner_runs_every_batch_after_a_failure(monkeypatch, capsys) -> 
     """``run_scoped_tests.py --surface`` is the profile's per-surface gate; it must
     not stop at the first red batch either."""
     scoped = importlib.import_module("run_scoped_tests")
-    monkeypatch.setattr(scoped, "plan", lambda _surface, _base: (["t1", "t2", "t3"], "related"))
+    monkeypatch.setattr(
+        scoped, "plan", lambda _surface, _base, **_tiers: (["t1", "t2", "t3"], "related")
+    )
     monkeypatch.setattr(scoped, "argv_batches", lambda _build, targets: [["pytest", t] for t in targets])
     ran: list[str] = []
 
@@ -1221,6 +1223,45 @@ def test_the_tree_scan_tier_adds_nothing_without_a_src_change(gate, monkeypatch)
     plan = gate.build_plan(_args(tree_scans=True))
     assert not any(label == "backend (tree scans)" for label, _cmd, _cwd in plan.commands)
     assert "tree scans: no src/ change, none needed" in plan.notes
+
+
+def test_the_backend_gate_adds_the_tree_scan_tier_it_is_asked_for(
+    monkeypatch, collect_ignore_helpers
+) -> None:
+    """``run_scoped_tests.py --surface backend --tree-scans`` is the prepare-pr floor's
+    backend gate. A change to ``cron_turn.py`` alone never selects the guard that pins
+    the names code outside the messaging pipeline imports from it, so only the tier
+    runs it, after the related set."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
+    monkeypatch.setattr(selector, "resolve_base", lambda base: base)
+    changed = ["src/kiro_crew/slack/gateway_runtime/cron_turn.py"]
+    monkeypatch.setattr(selector, "changed_files", lambda base: changed)
+    guard = "test/test_channel_turn_structure.py"
+    related, _verdict = selector.plan("backend", "origin/main")
+    targets, verdict = selector.plan("backend", "origin/main", tree_scans=True)
+    assert guard not in related
+    assert guard in targets
+    assert targets[: len(related)] == related
+    assert "whole-tree guard file(s) not already related" in verdict
+
+
+def test_the_backend_gate_tree_scan_tier_needs_a_src_change(monkeypatch) -> None:
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(selector, "resolve_base", lambda base: base)
+    monkeypatch.setattr(selector, "changed_files", lambda base: ["docs/README.md"])
+    related, _verdict = selector.plan("backend", "origin/main")
+    targets, verdict = selector.plan("backend", "origin/main", tree_scans=True)
+    assert targets == related
+    assert verdict.endswith("; tree scans: no src/ change, none needed")
+
+
+def test_the_tree_scan_tier_is_refused_for_the_frontend_surface(capsys) -> None:
+    selector = importlib.import_module("run_scoped_tests")
+    with pytest.raises(SystemExit) as raised:
+        selector.main(["--surface", "frontend", "--tree-scans"])
+    assert raised.value.code == 2
+    assert "pass it with --surface backend" in capsys.readouterr().err
 
 
 # ---------------------------------------------------------------------------

@@ -634,6 +634,13 @@ async def _cron_run_sequence(
                                 )
                             if self.cron_svc is not None:
                                 self.cron_svc.clear_active_session_key(job.id, agent_session_key)
+                else:
+                    # The step's claim failed: with no session under its key the
+                    # reaper has nothing to end, so the key is retired.
+                    if self.cron_svc is not None and not self.sessions.has_session(
+                        agent_session_key
+                    ):
+                        self.cron_svc.clear_active_session_key(job.id, agent_session_key)
             if not _seq_snf_retry:
                 break
             # The finally above defers its reset while sub-agents
@@ -1312,6 +1319,9 @@ async def _cron_run_single(
                 _needs_reinjection = False
                 _turn_compaction["completed"] = False
                 _acp_retry_attempted = True
+                # On this run's own key: ``_cron_capture`` would mint a stateless
+                # job a fresh one, and leave this key registered.
+                job._cron_retry_session_key = session_key  # type: ignore[attr-defined]
                 return await retry(job)
             except Exception as _retry_exc:
                 # Keep the retry's exception for the auth-expiry decision only
@@ -1322,6 +1332,7 @@ async def _cron_run_single(
                     _retry_exc_for_auth = _retry_exc
             finally:
                 job._acp_retried = False  # type: ignore[attr-defined]
+                job._cron_retry_session_key = None  # type: ignore[attr-defined]
         # ── Transient backend errors: retry the whole callback with ──
         # backoff instead of counting a failure. stream_and_collect's
         # in-stream retry only covers errors raised INSIDE the prompt
@@ -1393,7 +1404,12 @@ async def _cron_run_single(
                 rollback_skill_bodies(self.ctx_builder, session_key, landed=_turn_landed)
                 _needs_reinjection = False
                 await asyncio.sleep(_delay)
-                return await retry(job)
+                # On this run's own key, as the ACP arm above.
+                job._cron_retry_session_key = session_key  # type: ignore[attr-defined]
+                try:
+                    return await retry(job)
+                finally:
+                    job._cron_retry_session_key = None  # type: ignore[attr-defined]
             # Retries exhausted — fall through to dedup + alert +
             # record_failure: a persistent outage should still count.
         logger.exception("Cron job '%s' failed", job.name)
@@ -1484,11 +1500,16 @@ async def _cron_run_single(
                     # run's → the reaper does not need this key.
                     if self.cron_svc is not None:
                         self.cron_svc.clear_active_session_key(job.id, session_key)
-        elif _reprojected:
-            # A retry arm released early; the gap ends with this run too.
-            from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
+        else:
+            if _reprojected:
+                # A retry arm released early; the gap ends with this run too.
+                from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
 
-            close_reprojection_gap(self.sessions, session_key)
+                close_reprojection_gap(self.sessions, session_key)
+            # The claim failed, or a retry arm handed the key on: with no session
+            # under it the reaper has nothing to end, so the key is retired.
+            if self.cron_svc is not None and not self.sessions.has_session(session_key):
+                self.cron_svc.clear_active_session_key(job.id, session_key)
         # A reset that took the lease away (a cancel, a reap) absorbs the release
         # above, and the release observer never sees an absorbed one.
         if self.dashboard_state is not None:

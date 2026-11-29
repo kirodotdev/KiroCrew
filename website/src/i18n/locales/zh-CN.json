@@ -6023,7 +6023,9 @@
       "switch_in_settings": "在设置中切换账号",
       "bots_sign_in_in_settings": "在设置中为 Bot 登录 Kiro",
       "kiro_account_in_settings": "设置中的 Kiro 账户",
-      "credit_usage_not_ready": "你的余额还没准备好。"
+      "credit_usage_not_ready": "你的余额还没准备好。",
+      "crew_runs_on_account": "此 Crew 使用这个 Kiro 账户运行，对所有使用它的人都一样。",
+      "owner_check_failed": "无法确认这是你的 Crew，因此这个 Kiro 账户可能不是你自己的。"
     },
     "agentDropdownList": {
       "active_in_this_session": "在此会话中使用",

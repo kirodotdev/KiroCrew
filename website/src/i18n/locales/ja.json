@@ -6495,7 +6495,9 @@
       "switch_in_settings": "設定でアカウント切り替え",
       "bots_sign_in_in_settings": "設定で Bot の Kiro サインイン",
       "kiro_account_in_settings": "設定の Kiro アカウント",
-      "credit_usage_not_ready": "残高はまだ準備できていません。"
+      "credit_usage_not_ready": "残高はまだ準備できていません。",
+      "crew_runs_on_account": "この Crew は、使っている全員に共通で、この Kiro アカウントで動いています。",
+      "owner_check_failed": "これがあなたの Crew か確認できなかったため、この Kiro アカウントはあなた自身のものではない可能性があります。"
     },
     "artifactChatPanel": {
       "agent_chat": "エージェントチャット",
