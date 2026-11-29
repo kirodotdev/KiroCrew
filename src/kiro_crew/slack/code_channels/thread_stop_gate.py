@@ -68,7 +68,11 @@ def is_owner_stop(channel: str, event: dict[str, Any], text: str, sender_id: str
     return (
         thread is not None
         and is_stop_text(text)
-        and (is_owner(sender_id) or opener_admitted(thread, sender_id))
+        # The opener by name: the thread's messages admit every shared user, its Stop not.
+        and (
+            is_owner(sender_id)
+            or (thread.opener == sender_id and opener_admitted(thread, sender_id))
+        )
         # Only what :func:`decide` acts on: else it would pass the message on, and a
         # channel in off mode would be answered.
         and acts_on(thread, _binding.live_config())
@@ -117,7 +121,9 @@ async def decide(
     from kiro_crew.slack.code_channels.shared_refusal import opener_admitted
     from kiro_crew.slack.handler import is_owner
 
-    if not (is_owner(sender_id) or opener_admitted(binding, sender_id)):
+    if not (
+        is_owner(sender_id) or (binding.opener == sender_id and opener_admitted(binding, sender_id))
+    ):
         routing._audit(sender_id, OPERATION, "denied", resources, "unauthorized sender")
         return routing.DROP
     # No channel-activation check (review or off): Stop only removes work, so the Stop is

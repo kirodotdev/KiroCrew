@@ -359,8 +359,8 @@ class AgentConfig:
             "(remove it with 'kirocrew kas logout'), and with false a key in the "
             "environment has no effect on this route. The agent's own commands can "
             "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
-            "names the key as the sign-in in use; 'kirocrew kas whoami', the "
-            "dashboard's sign-in card, model picker and credit usage still report "
+            "and the dashboard's sign-in card name the key as the sign-in in use; "
+            "'kirocrew kas whoami', the model picker and credit usage still report "
             "no sign-in.",
             # A running KAS process keeps the environment it started with.
             restart=True,

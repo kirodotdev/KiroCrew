@@ -242,6 +242,17 @@ export interface KasBundleStatus {
    * and from an older gateway that sends no such key.
    */
   chat_needs_sign_in?: boolean
+  /**
+   * Owner only: the built-in engine's next spawn signs in with the `KIRO_API_KEY`
+   * set on this host (`agent.kas_api_key_sign_in`), so a chat starts with no sign-in
+   * stored here. A flag only: the key itself never leaves the gateway.
+   */
+  api_key_in_use?: boolean
+  /**
+   * Owner only: a `KIRO_API_KEY` is set on this host, but new chats run on the
+   * built-in engine, which is started without it.
+   */
+  api_key_ignored?: boolean
 }
 
 export interface KasLoginStatus {

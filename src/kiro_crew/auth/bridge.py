@@ -106,7 +106,7 @@ def vault_holds_identity(*, warn: bool = True) -> bool:
     return True
 
 
-def api_key_sign_in_applies(environ: Mapping[str, str]) -> bool:
+def api_key_sign_in_applies(environ: Mapping[str, str], *, warn: bool = True) -> bool:
     """True when a spawn of Crew's own engine bundle signs in with ``KIRO_API_KEY``.
 
     All four must hold: the operator turned ``agent.kas_api_key_sign_in`` on, KAS
@@ -118,23 +118,21 @@ def api_key_sign_in_applies(environ: Mapping[str, str]) -> bool:
     The bundle route then plans the process cli-owned, so the key is handed to the
     engine and the identity sweep counts it. Also read by ``kirocrew doctor``.
     Blocking file IO -- call off the loop. Never raises: a failed read is ``False``,
-    which keeps the vault-only spawn.
+    which keeps the vault-only spawn. ``warn=False`` is for a caller that asks on a
+    timer (the dashboard's status poll), as in :func:`vault_holds_identity`.
     """
     try:
+        from kiro_crew.agent_sdk.kas_bundle import kiro_cli_api_key_set
         from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
         from kiro_crew.config.loader import KiroCrewConfig
-        from kiro_crew.config.loader_credentials import (
-            CRED_KIRO_API_KEY,
-            read_env_file_credential,
-        )
 
         if (
             not KiroCrewConfig.load().agent.kas_api_key_sign_in
             or configured_machine_auth() is not None
-            or vault_holds_identity()
+            or vault_holds_identity(warn=warn)
         ):
             return False
-        return bool(environ.get(CRED_KIRO_API_KEY) or read_env_file_credential(CRED_KIRO_API_KEY))
+        return kiro_cli_api_key_set(environ)
     except Exception as exc:  # noqa: BLE001 - this probe must never fail a spawn
         logger.warning("KAS opt-in sign-in check failed (%s)", type(exc).__name__)
         return False

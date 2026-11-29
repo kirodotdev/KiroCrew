@@ -485,6 +485,29 @@ class TestBundleRouteLacksSignIn:
         monkeypatch.setattr(kas_route, "resolve_kas_route", lambda **k: route)
         assert kas_route.bundle_route_lacks_sign_in(environ={}, home=tmp_path) is expected
 
+    @pytest.mark.parametrize(
+        ("key_signs_in", "expected"),
+        [(True, False), (False, True)],
+        ids=["key-signs-in", "key-not-used"],
+    )
+    def test_a_key_the_engine_signs_in_with_never_asks(
+        self, tmp_path, monkeypatch, key_signs_in, expected
+    ):
+        """``agent.kas_api_key_sign_in``: the engine starts on ``KIRO_API_KEY``, so
+        neither the chat nor a Bot is asked to sign in. The dashboard asks on a
+        timer, so the check is told not to log at WARNING."""
+        asked: list[tuple[dict[str, str], bool]] = []
+        monkeypatch.setattr(lts_sign_in, "resolve", self._signed_out)
+        route = kas_route.KasRoute(bundle=True, reason=kas_route.REASON_CONFIGURED)
+        monkeypatch.setattr(kas_route, "resolve_kas_route", lambda **k: route)
+        monkeypatch.setattr(
+            "kiro_crew.auth.bridge.api_key_sign_in_applies",
+            lambda environ, *, warn=True: asked.append((dict(environ), warn)) or key_signs_in,
+        )
+        environ = {"KIRO_API_KEY": "fake-key-for-tests-only"}
+        assert kas_route.bundle_route_lacks_sign_in(environ=environ, home=tmp_path) is expected
+        assert asked == [(environ, False)]
+
     @pytest.mark.parametrize("pin", ["", "kas"])
     def test_a_bot_pin_is_judged_as_its_start_judges_it(self, tmp_path, monkeypatch, pin):
         """Rule 2 routes a Bot's start by its own pin, so the same pin is asked."""

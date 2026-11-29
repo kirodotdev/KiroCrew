@@ -367,13 +367,14 @@ def relay_runs_on_kiro_cli_sign_in() -> bool:
     return runs(environ=os.environ, home=Path.home())
 
 
-def kiro_cli_api_key_set() -> bool:
-    """``acp.kas_route.kiro_cli_api_key_set`` on this process's environment, for the
-    dashboard. Blocking file IO; raises when the data home's ``.env`` cannot be read.
+def kiro_cli_api_key_set(environ: Mapping[str, str] | None = None) -> bool:
+    """``acp.kas_route.kiro_cli_api_key_set`` on *environ*, this process's environment
+    when omitted (the dashboard). Blocking file IO; raises when the data home's
+    ``.env`` cannot be read.
     """
     from kiro_crew.acp import kas_route
 
-    return kas_route.kiro_cli_api_key_set(os.environ)
+    return kas_route.kiro_cli_api_key_set(os.environ if environ is None else environ)
 
 
 def kiro_cli_identity_store_is_relocated() -> bool:

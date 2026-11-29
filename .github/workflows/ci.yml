@@ -1208,10 +1208,15 @@ jobs:
         # serial run's (measured: 32s serial, ~5s at 8 jobs, same exit code).
         run: isort --check-only src/kiro_crew test conftest.py xdist_budget.py --jobs "$(nproc)"
 
-      # mypy takes ~150s cold over ~3,900 files and ~5s warm. A pull request
-      # restores the cache main last saved,
-      # and mypy's own incremental check re-verifies every module whose source
-      # hash (or any dependency's) differs, so the verdict is the cold run's.
+      # A pull request restores the cache main last saved, and mypy's own
+      # incremental check re-verifies every module whose source hash (or any
+      # dependency's) differs, so the verdict is the cold run's. The cache saves
+      # a pull request almost no time: most of the tree is one import cycle
+      # (imports under TYPE_CHECKING and inside functions count), mypy re-checks
+      # the whole cycle when any module in it has changed, and a pull request
+      # nearly always differs from main's cached commit inside it (its own
+      # change, or what main gained since). Re-measure mypy's time here once
+      # that cycle is broken.
       # A push to main never restores: it type-checks cold and saves the result,
       # so a stale entry can never outlive one main commit. Saved from main
       # only, because a pull request's entry is scoped to its own ref, no other
@@ -5952,6 +5957,11 @@ jobs:
         run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
       - name: Verify private member namespace isolation
         run: unshare --mount --map-root-user true
+      # The suite's conftest sends every interpreter's bytecode, the gateway's
+      # included, under this prefix. With it empty, the first gateway boot
+      # compiles all it imports, mostly the product, inside its readiness window.
+      - name: Pre-compile kiro_crew source to warm the .pyc cache
+        run: PYTHONPYCACHEPREFIX="${XDG_CACHE_HOME:-$HOME/.cache}/kirocrew/pycache" python -m compileall -q -j 0 src/kiro_crew
       - name: Require real private workflow MCP execution
         env:
           KIROCREW_E2E: "1"

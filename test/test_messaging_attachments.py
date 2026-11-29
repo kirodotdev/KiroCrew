@@ -361,6 +361,17 @@ class TestIngestAttachments:
         finally:
             cleanup(result.temp_paths)
 
+    async def test_a_document_with_no_extractable_text_is_rejected(self, monkeypatch):
+        monkeypatch.setattr(attachments, "extract_text", lambda path, **_: "")
+        result = await ingest_attachments(
+            [Attachment(name="d.pdf", mimetype="application/pdf", size=20, url="u")],
+            download=_writer(b"%PDF-1.4"),
+            source="test",
+        )
+
+        assert result.text_blocks == []
+        assert result.rejections == ["[Attached document: d.pdf — could not extract text]"]
+
     async def test_a_copy_that_cannot_be_stored_leaves_the_marker_alone(self, monkeypatch):
         """The copy is extra: failing to make it never costs the inline part."""
         dests: list[str] = []
@@ -865,6 +876,27 @@ class TestBlockingWorkLeavesTheEventLoop:
 
         assert observed, "text read was never called"
         assert loop_thread not in observed, "text read ran on the event loop thread"
+
+    async def test_document_text_redaction_is_off_the_loop_thread(self, monkeypatch):
+        loop_thread = threading.get_ident()
+        observed: list[int] = []
+        real_clean = attachments._clean_text
+
+        def _spy(content: str, limit: int) -> tuple[str, str]:
+            observed.append(threading.get_ident())
+            return real_clean(content, limit)
+
+        monkeypatch.setattr(attachments, "extract_text", lambda path, **_: "plain text")
+        monkeypatch.setattr(attachments, "_clean_text", _spy)
+        result = await ingest_attachments(
+            [Attachment(name="d.pdf", mimetype="application/pdf", size=20, url="u")],
+            download=_writer(b"%PDF-1.4"),
+            source="test",
+        )
+
+        assert result.text_blocks == ["[Document: d.pdf]\nplain text\n[End of document]"]
+        assert observed, "document text redaction was never called"
+        assert loop_thread not in observed, "document text redaction ran on the event loop thread"
 
     async def test_image_signature_sniff_is_off_the_loop_thread(self, monkeypatch):
         loop_thread = threading.get_ident()

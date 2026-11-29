@@ -1410,7 +1410,7 @@ except under a sign-out a complete sweep already covered (below). A `cron:` key 
 (`bypass_stateless`), so the child that can still hold the previous account is
 the cron's own session: a fire whose sub-agents are still running skips the
 reset in its `finally`, and the next fire of a `persistent_session` job, or of
-the same `agent_sequence` step, reuses that live session. A host where only
+the same step of a persistent `agent_sequence` job, reuses that live session. A host where only
 crons run has no dashboard turn to retire it. Every caller but the dashboard chat
 turn is unattended (`unattended=True`). An empty live fingerprint is never
 reconciled and its sweep spares nothing. After a sign-out that is wanted, but a
@@ -2754,7 +2754,10 @@ against sweep completeness, and are torn down at `close_all`.
   leftovers before they signal and end them the same way once the root is gone
   (`runtime_tree_kill.kill_ending_session_leftovers`), so a job a closed chat's
   shell already left does not outlive it, and a recycle through either leaves
-  `end_after_recycle` nothing to end. A job whose shell is still running at that
+  `end_after_recycle` nothing to end. So does every other `AcpClient` stop of a
+  live agent (a gate tripwire, a stalled tool or stdin, a steer loop that ignored
+  its cancel, a failed start or fresh conversation; `_kill_process_ending_leftovers`),
+  which no shutdown follows for the process it stopped. A job whose shell is still running at that
   read is in the live tree, so this step does not read or end it. Ending is
   Linux only, as the pinned terminator is; macOS reports and its teardown leaves
   them running.
@@ -4911,7 +4914,9 @@ that lands in a thread session is written to the turn's transcript as its own
 `user` row, under the key the turn registered once its question row was on disk
 (`open_transcript`, from `handle_message_transport`); a turn with no such entry
 (the native handler writes question and reply together at its end) takes no
-steer. A message with files, from a shared user or a trusted bot, or
+steer. It is also counted for the turn's task (`count_landed_steer`), so the
+reply notes where it landed and the driver's own steered notices get no note
+(`slack/renderer_steer_note.py`, see [slack-gateway](slack-gateway.md)). A message with files, from a shared user or a trusted bot, or
 replayed from the queue is always queued; so is one the turn's start
 answers itself (a `!` command, a privacy modifier, a keyword command, a hook
 reply), one sent while a `!stop` settles, one in a `review` channel, one behind

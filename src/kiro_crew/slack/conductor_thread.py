@@ -22,7 +22,8 @@ is the Slack side of it:
   author, and routes the goal as the owner's message.
 * **The locks** (:func:`gate_message`), asked by ``route_linked_thread`` for every
   message in a bound thread before it reaches the session: only the owner's messages
-  reach it, and its opener's (anyone else's is dropped, audited, and told once); an ended thread, or one
+  reach it, and a shared user's (``slack.shared_access``; anyone else's is dropped,
+  audited, and told once); an ended thread, or one
   whose session is gone, answers a fixed notice and runs nothing (it never falls back to
   a plain agent), except that a Channel Conductor's thread passes the owner's
   ``!channel`` commands on; and ``!conductor``, ``!bot``, ``!ta``, ``!agent``,
@@ -68,12 +69,13 @@ BOT_THREAD_TEXT = "This thread runs a Bot. Start a Conductor in a new thread."
 LOCKED_TEXT = "This is a Conductor thread for good. Start a new thread for another agent or Bot."
 ENDED_TEXT = "This Conductor thread has ended. Start a new one."
 OWNER_ONLY_TEXT = (
-    "This thread is a Conductor thread; only its starter's and the owner's messages reach it."
+    "This thread is a Conductor thread; only the owner's and shared users' messages reach it."
 )
 NOT_HERE_TEXT = "Conductor threads are not available here: {why}."
 NO_CONDUCTOR_MODE_TEXT = NOT_HERE_TEXT.format(why="this build has no conductor mode")
 STARTED_TEXT = (
-    "This thread is now a Conductor thread. It stays one, and only your messages reach it."
+    "This thread is now a Conductor thread. It stays one, and only the owner's and "
+    "shared users' messages reach it."
 )
 CHANNEL_STARTED_TEXT = (
     "This channel now has a Conductor: it answers your messages in every thread here. "
@@ -181,10 +183,11 @@ async def gate_message(
 ) -> bool:
     """Whether a message in a Conductor thread was answered here (it must go no further).
 
-    False for a thread that is not a Conductor thread, and for an owner's message the
-    session should get (``!stop`` and the other control words included). True, with the
-    message dropped, for anyone else's message, an ended thread, and a word that would
-    change what the thread is. In a Channel Conductor's thread that is ended or has no
+    False for a thread that is not a Conductor thread, and for an owner's or a shared
+    user's message the session should get (``!stop`` and the other control words
+    included). True, with the message dropped, for anyone else's message, an ended
+    thread, and a word that would change what the thread is. A Channel Conductor's
+    thread admits the owner alone. In a Channel Conductor's thread that is ended or has no
     live slot, the owner's ``!channel`` command is False, so it reaches its handler; an
     ordinary Conductor thread answers it with the ended notice like any other message.
     """
@@ -205,7 +208,7 @@ async def gate_message(
     from kiro_crew.slack.code_channels.shared_refusal import opener_admitted
 
     if not (handler.is_owner(user_id) or opener_admitted(binding, user_id)):
-        _audit(user_id, "denied", resources, "conductor thread is owner-only")
+        _audit(user_id, "denied", resources, "not the owner or a shared user")
         if _first_telling(channel, reply_ts, user_id):
             try:
                 await slack.post_ephemeral(channel, user_id, OWNER_ONLY_TEXT, thread_ts=reply_ts)
@@ -438,7 +441,7 @@ async def _seed(
         head = [
             "[Slack Conductor thread]",
             f"This session is a Conductor thread in <#{channel}>. Your replies are posted "
-            "in the thread; only the owner's and the thread starter's messages reach you. "
+            "in the thread; only the owner's and shared users' messages reach you. "
             "Workers' details stay out "
             "of the thread: name a worker by its dashboard_link.",
         ]

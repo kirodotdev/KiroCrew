@@ -546,17 +546,19 @@ def _credential_redaction_plan(
     if not isinstance(text, str):
         return plan
     look = compat._LOOK_BEHIND.get()
-    context, armour_from = (look[0], look[2]) if look is not None and look[1] == text else ("", 0)
-    if (text.isascii() and context.isascii()) or not (
-        _IGNORABLE_RE.search(text) or _IGNORABLE_RE.search(context)
+    context, armour_from, ahead = (
+        (look[0], look[2], look[3]) if look is not None and look[1] == text else ("", 0, "")
+    )
+    if (text.isascii() and context.isascii() and ahead.isascii()) or not (
+        _IGNORABLE_RE.search(text) or _IGNORABLE_RE.search(context) or _IGNORABLE_RE.search(ahead)
     ):
         return plan
     view_context, view, view_armour_from = _ignorable_view(context, text, armour_from)
     if not view:
         return plan
-    # The stream's window reads after its context as the raw plan does, so a key ID
-    # committed earlier still pairs with the secret in this window.
-    with compat.look_behind(view_context, view, view_armour_from):
+    # The stream's window reads between its context and look-ahead as the raw plan
+    # does, so a key ID sent earlier or read after it pairs with the secret in it.
+    with compat.look_behind(view_context, view, view_armour_from, _IGNORABLE_RE.sub("", ahead)):
         view_plan = compat.credential_plan(view, defer_token_param, token_param_prefixes)
     if view_plan[2].get(0) == REDACTION_UNAVAILABLE_RECORD:
         return [(0, len(text), REDACTION_UNAVAILABLE_TAG)], view_plan[1], view_plan[2]

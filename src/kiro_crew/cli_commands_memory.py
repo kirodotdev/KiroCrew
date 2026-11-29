@@ -90,6 +90,37 @@ _IMPORT_EMBED_NOTE = (
 )
 
 
+def _import_skip_hint(store: object, skipped: int) -> str:
+    """Name the rules a skipped `memory import` row broke, and what to change.
+
+    ``import_memory`` returns counts only, so the rules are read off the store
+    that applied them: its key prefixes and its confidence threshold. A row
+    without a ``confidence`` imports at one above that threshold, so the
+    prefix is the usual reason.
+    """
+    # Local: the `cli_commands` facade serves every module-level name of this owner
+    # and its import inventory is frozen (test_cli_commands_split_facade.py), so a
+    # module-level import of these private bounds would be served as this owner's.
+    from kiro_crew import vector_memory as vm
+
+    prefixes = getattr(store, "_prefixes", None)
+    threshold = getattr(store, "_confidence_threshold", None)
+    shown = (
+        "one of the allowed prefixes (" + ", ".join(str(p) for p in prefixes) + ")"
+        if isinstance(prefixes, list) and prefixes
+        else "an allowed prefix"
+    )
+    floor = f' and a "confidence" of at least {threshold}' if isinstance(threshold, float) else ""
+    return (
+        f'Skipped {skipped} row(s). A semantic row is written only with a "key" that '
+        f'matches {shown}{floor}, and a non-empty "value"; an episodic row needs a '
+        f'"text" of {vm._EPISODIC_TEXT_MIN} to {vm._EPISODIC_TEXT_MAX} characters with no '
+        "instruction-like content, and is skipped when the store already holds it. "
+        "Change those rows in the file and import it again; run `kirocrew -v memory "
+        "import` to see each semantic row's reason."
+    )
+
+
 #: Most rows ``memory export`` writes per collection. A cut collection is named on
 #: stderr with its full count, so a short file never reads as a complete one.
 _EXPORT_EPISODIC_LIMIT = 10_000
@@ -988,6 +1019,7 @@ def _memory_verb(args: argparse.Namespace) -> None:
     # a paused pager) must not keep every named-store operation waiting. The default
     # store keeps its path: its absence is a normal state, and nothing removes it.
     import_wrote_nothing = False
+    import_all_skipped = False
     with contextlib.ExitStack() as create_guard:
         if named_store_or_empty(store_name):
             create_guard.enter_context(memory_store_namespace_lock(read_only_ok=action != "import"))
@@ -1037,6 +1069,15 @@ def _memory_verb(args: argparse.Namespace) -> None:
                         file=sys.stderr,
                     )
                     sys.exit(1)
+            if not any(collection in loaded for collection in _IMPORTED_COLLECTIONS):
+                # `{"hello": 1}` would otherwise report "Import complete" with 0 rows.
+                print(
+                    f"Error: {import_file} is not a Kiro Crew memory export: it has no "
+                    "'semantic' or 'episodic' list (write one with `kirocrew memory "
+                    "export`); nothing was imported.",
+                    file=sys.stderr,
+                )
+                sys.exit(1)
             import_payload = loaded
         # Checked on the outcome, not payload shape: many list-shaped payloads write
         # nothing. If THIS import created a named store's database and no row landed,
@@ -1305,6 +1346,9 @@ def _memory_verb(args: argparse.Namespace) -> None:
                 print(f"  Semantic: {counts['semantic']}")
                 print(f"  Episodic: {counts['episodic']}")
                 print(f"  Skipped:  {counts['skipped']}")
+                if counts["skipped"] > 0:
+                    print(_import_skip_hint(store, counts["skipped"]), file=sys.stderr)
+                    import_all_skipped = not import_rows_landed
                 if (
                     counts["semantic"] > 0 or counts["episodic"] > 0
                 ) and store.has_pending_embeddings():
@@ -1356,4 +1400,9 @@ def _memory_verb(args: argparse.Namespace) -> None:
     # failed with its own error keeps that error. Outside the hold, so the lock is
     # released before the exit.
     if import_wrote_nothing:
+        sys.exit(1)
+    if import_all_skipped:
+        # The file held rows and none landed: a script running `memory import f &&
+        # next` must not read that as a success.
+        print(f"Error: no row in {import_file} was imported.", file=sys.stderr)
         sys.exit(1)

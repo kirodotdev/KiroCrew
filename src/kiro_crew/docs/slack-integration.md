@@ -95,7 +95,7 @@ Available to all allowed users (no `!` prefix needed):
 | `/kirocrew dashboard` | Same as `!dashboard` |
 | `/kirocrew agent` | Switch the active agent |
 | `/kirocrew bot` | List Crew Bots, each by the key you type and the name the dashboard's Bots page shows (the first Bot reads `` `mate` (Bot) `` until you rename it); either one names it. The reserved `default` agent is not in the list. Slack runs no slash command in a thread, so send `!bot <name>` as a thread's first message to run that thread as a Bot |
-| `/kirocrew conductor <goal>` | The owner, or a shared user (`slack.shared_access`). Post the goal as a new message here and make its thread a Conductor thread: one way, only the owner's and the starter's messages reach it, workers show as status. In an existing thread, send `!conductor [goal]` instead. Off until Conductor threads are turned on |
+| `/kirocrew conductor <goal>` | The owner, or a shared user (`slack.shared_access`). Post the goal as a new message here and make its thread a Conductor thread: one way, only the owner's and shared users' messages reach it, workers show as status. In an existing thread, send `!conductor [goal]` instead. Off until Conductor threads are turned on |
 | `/kirocrew voice` | Configure TTS voice settings |
 | `/kirocrew yolo` | Toggle auto-approve for all tool calls |
 | `/kirocrew config` | Edit the tracked-channel list (owner only); its user half is inert |
@@ -151,6 +151,7 @@ may still run without asking. Set that tab to Normal in its approval picker.
 
 A Slack Code channel has its own setting: use `/kirocrew approval trust` there. A
 Conductor thread has its own too: set it from the conductor's chat in the dashboard.
+With Trust on, a shared user's turn in a Conductor thread asks for no approval.
 A thread linked to a dashboard chat follows that
 chat: set Trust in the chat's approval picker. The same holds in every thread of a
 channel that a Channel Bot or Channel Conductor answers: the command turns nothing
@@ -399,10 +400,11 @@ confirmed by Slack: remove them, or fix what their row says, first.
   counts.
 - **What they can do.** Talk to the bot in DMs, mentions and threads, `!stop`,
   `!title`, `!compact`, `!bot`, `!trust` (their own messages only),
-  `!conductor` and `/kirocrew conductor` (a Conductor
-  thread they start admits them and the owner only; its goal cannot be a `/`
-  command; they may `!stop` it, which stops whatever it is running, the owner's
-  turn and its workers included; Trust and worker cards there stay the owner's), answer
+  `!conductor` and `/kirocrew conductor`, write in any Conductor thread, whoever
+  started it (a goal they give cannot be a `/` command; they may `!stop` one they
+  started, which stops whatever it is running, the owner's turn and its workers
+  included; Trust and worker cards there stay the owner's; their turns in it
+  follow the approval setting you gave that thread), answer
   question cards, answer the tool-approval
   prompts their own turns post (Approve, Reject, and **Trust session** where
   the card offers it; the audit log names who clicked), and send or edit the review-mode draft of their own

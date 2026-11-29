@@ -1,9 +1,9 @@
 """``!conductor`` and ``/kirocrew conductor`` start a Conductor thread; its locks hold.
 
 The thread-conductor RFC's part B (``kiro_crew.slack.conductor_thread``): the owner turns
-a thread into a Conductor thread, one way; only the owner's messages reach it; the words
-that would change what it is are answered, never run; and all of it is inert while the
-feature is off. The identity and the dispatch verdict (part A) are pinned in
+a thread into a Conductor thread, one way; only the owner's and shared users' messages
+reach it; the words that would change what it is are answered, never run; and all of it
+is inert while the feature is off. The identity and the dispatch verdict (part A) are pinned in
 ``test_slack_thread_conductor_identity.py``.
 """
 
@@ -322,13 +322,7 @@ def test_another_members_message_is_dropped_logged_and_told_once(_on):
     assert _gate(slack, "and Y", user=STRANGER) is True
     assert slack.posts == []
     assert slack.ephemerals == [(PRIVATE, STRANGER, ct.OWNER_ONLY_TEXT, THREAD)]
-    assert _on.log_api_access.call_args.kwargs["error"] == "conductor thread is owner-only"
-
-
-def test_a_shared_users_message_is_dropped_too(monkeypatch):
-    _bind()
-    monkeypatch.setattr(_handler, "is_shared_user", lambda user: user == "U0SHARED001")
-    assert _gate(_Slack(), "hi", user="U0SHARED001") is True
+    assert _on.log_api_access.call_args.kwargs["error"] == "not the owner or a shared user"
 
 
 SHARED = "U0SHARED001"
@@ -342,6 +336,12 @@ def _shared_confirmed(monkeypatch, confirmed: bool = True) -> None:
     monkeypatch.setattr(
         shared_access, "still_confirmed", lambda cfg, user, owner: confirmed and user == SHARED
     )
+
+
+def test_a_shared_users_message_reaches_the_owners_thread(monkeypatch):
+    _bind()
+    _shared_confirmed(monkeypatch)
+    assert _gate(_Slack(), "hi", user=SHARED) is False
 
 
 def test_a_confirmed_shared_user_may_start_one_and_is_its_opener(monkeypatch, dashboard):
@@ -378,7 +378,7 @@ def test_a_shared_starters_goal_is_never_one_of_the_owners_commands(monkeypatch,
     assert slack.posts == [] and slashed.posts == []
 
 
-def test_the_opener_and_the_owner_reach_their_thread_and_nobody_else(monkeypatch):
+def test_shared_users_and_the_owner_reach_the_thread_and_nobody_else(monkeypatch):
     from kiro_crew.slack.code_channels.shared_refusal import shared_user_refused_in
 
     _shared_confirmed(monkeypatch)
@@ -390,7 +390,7 @@ def test_the_opener_and_the_owner_reach_their_thread_and_nobody_else(monkeypatch
     assert shared_user_refused_in(PRIVATE, THREAD, sender="U0SHARED002") is True
 
 
-def test_an_opener_taken_off_the_list_is_cut_off(monkeypatch):
+def test_a_shared_user_taken_off_the_list_is_cut_off(monkeypatch):
     from kiro_crew.slack.code_channels.shared_refusal import shared_user_refused_in
 
     _shared_confirmed(monkeypatch, confirmed=False)
@@ -423,9 +423,11 @@ def _click(
     channel: str = PRIVATE,
     slot_key: str = "chat-conductor",
     confirmed: frozenset[str] = frozenset({SHARED, OTHER_SHARED}),
+    asker: str | None = None,
 ) -> tuple[str | None, MagicMock]:
     """*who* presses *action* on a linked card in the Conductor thread, asked by a turn
-    of *slot_key* that *who* opened; returns the answer and the dashboard state."""
+    of *slot_key* that *asker* (*who* unless given; ``""`` is the owner) opened; returns
+    the answer and the dashboard state."""
     from kiro_crew.slack import shared_access
     from kiro_crew.slack.handler import _linked_approvals, _LinkedApproval, handle_interaction
     from kiro_crew.slack.turn_requester import note_turn_requester
@@ -439,15 +441,16 @@ def _click(
     dstate = MagicMock()
     dstate.resolve_slot_approval = MagicMock(return_value=True)
     key = f"{channel}:{MSG}"
+    asked_by = who if asker is None else asker
 
     async def go() -> str | None:
         turn = asyncio.get_running_loop().create_future()
         dstate._slots = {slot_key: SimpleNamespace(key=slot_key, task=turn)}
-        note_turn_requester(turn, who)  # type: ignore[arg-type]
+        note_turn_requester(turn, asked_by)  # type: ignore[arg-type]
         # A waiting card that offers Trust: an answered one names no requester.
         waiting = asyncio.get_running_loop().create_future()
         _linked_approvals[key] = _LinkedApproval(
-            "7", f"dashboard:{slot_key}", True, slot_key, waiting, who
+            "7", f"dashboard:{slot_key}", True, slot_key, waiting, asked_by
         )
         return await handle_interaction(channel, MSG, action, user_id=who, thread_ts=THREAD)
 
@@ -470,7 +473,8 @@ def test_the_opener_answers_the_prompts_their_turns_post_in_their_thread(monkeyp
     "who, action, kw",
     [
         (SHARED, "trust_tool", {}),  # Trust stays the owner's
-        (OTHER_SHARED, "approve_tool", {}),  # not the thread's opener
+        (OTHER_SHARED, "approve_tool", {"asker": SHARED}),  # another person's turn
+        (SHARED, "approve_tool", {"asker": ""}),  # the owner's turn
         (SHARED, "approve_tool", {"confirmed": frozenset({OTHER_SHARED})}),  # removed
         (SHARED, "approve_tool", {"slot_key": "chat-worker"}),  # a worker's card
         (SHARED, "approve_tool", {"channel": PUBLIC}),  # the thread's session elsewhere

@@ -1042,7 +1042,13 @@ def register_memory_parser(sub: _Commands) -> None:
         help="Live key that replaces this one; recorded on the tombstone",
     )
     mem_import = mem_sub.add_parser("import", help="Import memory from JSON file")
-    mem_import.add_argument("file", help="Path to JSON file (export format)")
+    mem_import.add_argument(
+        "file",
+        help=(
+            "Path to a JSON file written by `kirocrew memory export`: an object with "
+            "'semantic' and/or 'episodic' lists"
+        ),
+    )
     mem_import.add_argument(
         "--store", default=None, help="Store to import into (default: the default store)"
     )
