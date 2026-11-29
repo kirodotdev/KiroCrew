@@ -13890,6 +13890,7 @@
         "harness_api_retry_server_error": "サーバーエラー",
         "harness_api_retry_cloud_credential_error": "クラウド認証情報エラー",
         "harness_api_retry_status": "HTTP {{status}}",
+        "first_event_wait": "メッセージの送信後 {{seconds}} 秒間、モデルから何も返ってきませんでした。",
         "crew_name_undispatchable": "このスレッドのクルー名は使用できません。Bot の名前を変更するか、作り直してください。",
         "code_channel_worktree_not_ready": "このコードチャンネルの worktree はまだ準備できていないため、メッセージは実行されませんでした。少し待ってからもう一度送信してください。",
         "remote_crew_read_only": "このチャットはリモートのクルーで実行されたため、現在は読み取り専用です。続けるにはクルー自身のセッションを開いてください。",

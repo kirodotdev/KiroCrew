@@ -13890,6 +13890,7 @@
         "harness_api_retry_server_error": "서버 오류",
         "harness_api_retry_cloud_credential_error": "클라우드 자격 증명 오류",
         "harness_api_retry_status": "HTTP {{status}}",
+        "first_event_wait": "메시지를 보낸 뒤 {{seconds}}초 동안 모델이 아무것도 보내지 않았습니다.",
         "crew_name_undispatchable": "이 스레드의 크루 이름은 사용할 수 없습니다. Bot의 이름을 바꾸거나 다시 만드세요.",
         "code_channel_worktree_not_ready": "이 코드 채널의 worktree가 아직 준비되지 않아 메시지를 실행하지 않았습니다. 잠시 후 다시 보내세요.",
         "remote_crew_read_only": "이 채팅은 원격 크루에서 실행되어 이제 읽기 전용입니다. 계속하려면 크루의 자체 세션을 여세요.",

@@ -14937,6 +14937,7 @@
         "harness_api_retry_server_error": "ошибка сервера",
         "harness_api_retry_cloud_credential_error": "ошибка облачных учётных данных",
         "harness_api_retry_status": "HTTP {{status}}",
+        "first_event_wait": "Модель ничего не присылала {{seconds}} с после отправки сообщения.",
         "crew_name_undispatchable": "Имя команды этой ветки нельзя использовать. Переименуй или создай Bot заново.",
         "code_channel_worktree_not_ready": "Worktree этого кодового канала ещё не готов, поэтому сообщение не выполнено. Отправь его снова через минуту.",
         "remote_crew_read_only": "Этот чат выполнялся на удалённой команде и теперь доступен только для чтения. Открой собственную сессию команды, чтобы продолжить.",

@@ -14239,6 +14239,7 @@
         "harness_api_retry_server_error": "सर्वर त्रुटि",
         "harness_api_retry_cloud_credential_error": "क्लाउड क्रेडेंशियल त्रुटि",
         "harness_api_retry_status": "HTTP {{status}}",
+        "first_event_wait": "संदेश भेजे जाने के बाद {{seconds}} सेकंड तक मॉडल ने कुछ नहीं लौटाया।",
         "crew_name_undispatchable": "इस थ्रेड का क्रू नाम इस्तेमाल नहीं किया जा सकता। Bot का नाम बदलो या उसे फिर से बनाओ।",
         "code_channel_worktree_not_ready": "इस कोड चैनल का worktree अभी तैयार नहीं है, इसलिए संदेश नहीं चलाया गया। थोड़ी देर में फिर से भेजो।",
         "remote_crew_read_only": "यह चैट किसी रिमोट क्रू पर चली थी और अब सिर्फ़ पढ़ने के लिए है। आगे बढ़ने के लिए उस क्रू का अपना सेशन खोलो।",
