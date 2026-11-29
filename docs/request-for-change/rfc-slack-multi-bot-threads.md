@@ -5,7 +5,7 @@ author: iamwhatever
 created: 2026-11-28
 last-audited: 2026-11-28
 audited-at: 1c3611a501
-doc-pr: null
+doc-pr: 44107
 implementation-prs: []
 tracking-issues: [44095]
 supersedes: []
@@ -15,8 +15,8 @@ superseded-by: []
 # RFC: Many Bots in one Slack thread or channel
 
 **Status:** draft. Nothing is built, and this document changes no code. It asks
-a maintainer to accept or change the design, and to rule on the open points in
-§13.
+a maintainer to accept or change the design. The requester ruled the points in
+§13 on 2026-11-29, and §6 to §11 carry those rulings.
 
 Answers [#44095](https://github.com/kirodotdev/KiroCrew/issues/44095).
 
@@ -32,6 +32,11 @@ a challenger) read over three rounds and called ready. They read the code at
 of them hold, and only three file sizes changed. Five clauses came
 with the reviewers' last files and no reviewer saw them as text. Each one is
 marked "(added after the review)" where it stands.
+
+Three rulings of 2026-11-29 changed the design the reviewers had read: who
+speaks after a Bot names a Bot (§6.2, §6.3, §6.5, P8), what a new human message
+does to a waiting card (§6.1, §6.3, P13), and the post limit (§6.7, P6). No
+reviewer read the changed text.
 
 ## 1. Summary
 
@@ -332,9 +337,9 @@ sender grants, YOLO and `agent.approval_mode=auto` cannot approve it. The
 decider is always built with an empty requester, so only the owner answers. The
 card names the Bot and the person whose message started the talk. A card that
 nobody answers expires as today (`agent.tool_approval_timeout_secs`, 600
-seconds by default): the call is refused and the turn goes on. If a human
-message is queued when a card is denied or expires, the turn stops there and
-the new talk starts; so a person waits behind one card at most (P13).
+seconds by default): the call is refused and the turn goes on. A new human
+message denies a waiting card, stops the turn and starts the new talk, so a
+person does not wait behind a card (§6.3, P13).
 
 ### 6.2 Ledger and prompt
 
@@ -522,8 +527,6 @@ review.)
   over an older one"
 - "for anything older than what you see, use thread_search"
 - "do not use [OPTIONS:]; ask with [ASK HUMAN]"
-- For a Bot that another Bot did not name: "you were not asked; pass unless
-  something is wrong"
 
 On the last message before the pause the messages-left line reads: "This is the
 last message before the pause. Say where the talk stands and what a person must
@@ -558,7 +561,8 @@ its builder is reused. Nothing here waits on that pull request.
 under that key.
 
 **The queue.** The floor checks the queue between turns, drops the rest of the
-talk and starts a new talk from that message. `_dispatch_queued` in
+talk and starts a new talk from that message. A human message that arrives
+while a card waits acts at once (Time and cards, below). `_dispatch_queued` in
 `slack/events_queue.py` checks `room_for_thread()` first and hands the entry to
 the floor, so a queued message can never run as a one-Bot turn. The floor has
 its own drain callback; it keeps the re-check in `_dispatch_queued` that drops
@@ -607,17 +611,18 @@ block tells Bots this rule and the `!bots` reply tells people.
 - **A human names nobody**: every Bot may speak. The Bot that spoke least
   recently goes first; when no Bot has spoken yet, the order the owner typed in
   `!bots` decides.
-- **A Bot names Bots**: those Bots go next, in the order named. It never
-  removes a Bot that may speak: every Bot that may speak gets a turn at least
-  once every 3 Bot messages, and can pass (P8). A Bot naming itself is ignored.
-  A Bot is never queued twice.
+- **A Bot names Bots**: of the Bots that may speak, only those named speak, in
+  the order named, until a reply names nobody (P8). From then on every Bot
+  that may speak can speak again. A Bot naming itself is ignored. A Bot is
+  never queued twice.
 - **A Bot names a Bot that may not speak**: nothing is queued. The gateway
   posts, at most once per talk: "_Sec was not asked. Start a message with
   `Sec,` to bring it in._"
 - **The "who may speak now" line** in the block says it to the Bot: "Only you
   may speak until a person writes again. Do not ask another Bot; end with [ASK
   HUMAN] if you need one.", or "Only Ops and Sec may speak until a person
-  writes again.", or "Every Bot may speak."
+  writes again.", or "Every Bot may speak." The line gives the set the newest
+  human message left; a Bot's naming works inside that set.
 - A Bot that is not woken reads the messages on its next turn. The gateway
   enforces all of this; it does not rely on a Bot choosing to pass.
 
@@ -625,18 +630,16 @@ block tells Bots this rule and the `!bots` reply tells people.
 directions" hold the thread together.
 
 **Time and cards.** A turn is stopped after 5 minutes with `stop_turn`. The
-clock pauses while a card waits; the card itself expires (§6.1). A human
-message during a waiting card is queued and gets "_Waiting for the owner to
-answer the card above. `!stop` to cancel._"; for a shared user the line is
-"_Waiting for {owner's name} to answer the card above. Your message is next.
-`!stop` cancels the card._"
+clock pauses while a card waits; the card itself expires (§6.1). A new human
+message denies the waiting card, stops the turn and starts the new talk (P13).
+The gateway posts one line: "_The card was cancelled by a new message. Cards
+are answered with their buttons._"
 
 `!stop` stops the turn and the talk and refuses the card; a human message
-queued behind it is kept and starts the next talk. This is new code: the room's
+queued during the turn is kept and starts the next talk. This is new code: the room's
 `!stop` does not use today's stop path, which drops what was queued. It stops
 the running seat with `stop_turn(seat key, preserve_queue=True)` and leaves the
-floor's queue alone. PR 3 tests it. Whether a new human message should cancel a
-waiting card at once is P13.
+floor's queue alone. PR 3 tests it.
 
 **Status.** While the floor runs, one status reaction (eyes) sits on the
 human's message; a check mark replaces it at the end. It follows
@@ -701,7 +704,7 @@ posted body. They are read only from the seat's own final reply.
 |---|---|
 | Every Bot passed | Check mark; plus "_No Bot had anything to add._" if the human message named a Bot and nobody replied, or if reactions are off |
 | A Bot asked a person | "_Waiting for {name}._" |
-| Post limit reached | "_Paused after {limit} Bot messages. Reply to go on._" The line posts at once and never waits. At most one summary post per pause: the running job's result when it ends, unless a person replied first; else the saved one. Before PR 4 no summary is posted; the last Bot message is the wrap-up (§6.2). |
+| Post limit reached | "_Paused after {limit} Bot messages. Reply to go on._" The line also names the Bots that did not speak in the talk (P8). It posts at once and never waits. At most one summary post per pause: the running job's result when it ends, unless a person replied first; else the saved one. Before PR 4 no summary is posted; the last Bot message is the wrap-up (§6.2). |
 | Hourly budget reached | "_Bots are paused until {time}. The owner can raise `slack.room_turns_per_hour`. Write again then._" The setting goes up to the live ceiling (§6.7). When the setting already equals the ceiling, the line leaves out "The owner can raise ...". (Added after the review.) A message sent during the pause is written to the ledger and starts no talk. |
 | A seat failed or timed out | "_Ops could not reply._" |
 | `!stop` | Today's stop reply |
@@ -727,10 +730,10 @@ review.)
 - 3 Bots per thread (a constant in v1).
 - `slack.room_window`: N = 20. A Bot sees up to the last 20 messages word for
   word. A summary job starts when 20 rows are not covered.
-- The post limit: Bots may post at most this many messages after a human
-  message; then the talk pauses until a person replies. Its value is P6: N
-  itself (20), or `slack.room_post_limit` = 8. Passes are not messages; the
-  hourly budget bounds them.
+- `slack.room_post_limit`: 8. Bots may post at most this many messages after a
+  human message; then the talk pauses until a person replies. N = 20 stays for
+  reading and for the summary (P6). Passes are not messages; the hourly budget
+  bounds them.
 - `slack.room_turns_per_hour`: 60 turns per thread in any rolling hour. Passes,
   errors and timeouts count. No message resets it. The setting is at most the
   live ceiling, 90 by default. That ceiling exists today: it counts the turns
@@ -782,7 +785,7 @@ Owner only, unless a line says otherwise.
 
 ### 6.9 In a channel
 
-This part answers R2. Whether it is in v1 is P12.
+This part answers R2. It is in v1 and ships last, as PR 5 (P12).
 
 - `!channel bots <name> <name> [<name>]` (owner only) sets the channel's Bot
   list. It is allowed only when the channel's activation is `mention`; it is
@@ -818,9 +821,9 @@ user sees. The sizes are estimates; no code was run for them.
 | 0 | This RFC, docs only. | A maintainer accepts the design. |
 | 1 | Move-only splits of `slack/events.py` (1,996 lines) and `slack/handler_runtime/commands.py` (1,971). The cap is 2,000 lines (`scripts/check_file_line_cap.py`). `slack/renderer.py` is not touched by this design. | Nothing but moves in the diff; the existing tests pass unchanged. |
 | 2 | A safe seat, with no callers yet: the key and `is_room_seat`, the seat spec and its exact check, the launch of a seat in the sealed folder, the tool policy for seat keys, the tool gate's seat rule, read-only memory, approvals, `seat=` with `SeatOutcome`, `SeatRenderer` and the one way out for model text, the thread block and its scrub. The seat logic sits in new modules; at most about 60 lines are added to each of `slack/transport_dispatch.py` (1,700 lines) and `messaging/driver.py` (1,780). | These tests pass: recall from the Bot's private store works; consolidation, `learn_add` and conversation-log writes are refused on a seat key; a seat key is incognito with no privacy row; a Crew tool off the seat list is refused on a server this design does not name; a link out of the read folder asks; a denied path inside the read folder is not read without a card. The last two ran on the real engine before the merge (§6.1). |
-| 3 | The first one a person can try: the store and its hiding, the closed-thread index, the floor, the stop-on-denied-card rule and the room's `!stop`, naming, `!bots`, the command check, end lines, caps, edits and deletes, "People's directions", the messages-left line, `thread_search` with its gateway route (the seat list gains it here), and the docs page for `!bots` and its settings. About 2,050 changed lines without tests. | Tests on a fake Slack with one provider per seat pass. One of them shows that a queued human message never runs as a one-Bot turn. One shows a file tool and a spawned shell can neither read nor write the store (§6.2). One covers the room's `!stop` (§6.3). |
+| 3 | The first one a person can try: the store and its hiding, the closed-thread index, the floor, the cancel of a waiting card by a new human message and the room's `!stop`, naming, `!bots`, the command check, end lines, caps, edits and deletes, "People's directions", the messages-left line, `thread_search` with its gateway route (the seat list gains it here), and the docs page for `!bots` and its settings. About 2,050 changed lines without tests. | Tests on a fake Slack with one provider per seat pass. One of them shows that a queued human message never runs as a one-Bot turn. One shows a file tool and a spawned shell can neither read nor write the store (§6.2). One covers the room's `!stop` (§6.3). |
 | 4 | The model-written "Talk so far": the job, its cover rule, the post at a pause, the summary in `!bots`. Until it lands, the pause line and `!bots` show no summary. | A pause posts at most one summary, and `!bots` shows the latest one. |
-| 5 | The channel (§6.9) and its docs. | Blocked on P12. A mention in a `!channel bots` channel starts a multi-Bot thread, and the gateway-wide total pauses every thread. |
+| 5 | The channel (§6.9) and its docs. | A mention in a `!channel bots` channel starts a multi-Bot thread, and the gateway-wide total pauses every thread. |
 
 Three things this repository cannot settle by reading. The design settles each
 by test, not by claim:
@@ -839,10 +842,9 @@ by test, not by claim:
   in Slack changes.
 - A one-Bot thread is untouched, with the preview on or off (R7).
 - PR 1 only moves code.
-- The design adds settings (`slack.room_window`, `slack.room_post_limit` if P6
-  takes option C, `slack.room_turns_per_hour`,
-  `slack.room_turns_per_hour_total`) and one hidden directory under the data
-  home. It renames and removes nothing.
+- The design adds settings (`slack.room_window`, `slack.room_post_limit`,
+  `slack.room_turns_per_hour`, `slack.room_turns_per_hour_total`) and one
+  hidden directory under the data home. It renames and removes nothing.
 - `_STRUCTURAL_MARKER_RES` is not changed, so no other prompt path is scrubbed
   differently.
 
@@ -866,7 +868,9 @@ rules. Each is described in §6.
 | An ordinary agent reads seat posts as its own words | A thread that was a multi-Bot thread stays closed (§6.2) |
 
 Who may do what is in §6.6: a shared user can start a talk and send `!stop`,
-and cannot make a thread with `!bots` or answer a card.
+and cannot make a thread with `!bots` or answer a card. A shared user's new
+message denies a waiting card (§6.3). That is a denial, which `!stop` already
+lets a shared user do; it approves no call.
 
 ## 10. Stated costs and limits
 
@@ -882,8 +886,9 @@ and cannot make a thread with `!bots` or answer a card.
 - The closed-thread index grows by one line per thread (§6.2).
 - What a Bot said is found in Slack, not on the Bot's page, and the Bot learns
   nothing from the thread (P2).
-- A person who has written a new message can wait behind one card, up to 600
-  seconds (P3, P13).
+- An owner who types "yes, go ahead" in place of a click loses the card and
+  gets it again. A busy thread can keep a tool call from ever being approved,
+  and each cancel costs a stopped turn and a new talk of up to 3 turns (P13).
 - A full thread's rows stay until `!bots off` or 30 idle days. A message in
   that thread gets the closed line, which says the record is deleted. The two
   clauses were added after the review, and no reviewer read them together.
@@ -897,7 +902,7 @@ Each of these was asked for in review and not taken.
 | Shared users' messages do not start a talk | Not taken | The team-in-a-channel use needs it; the security reviewer accepted it; the hourly budget bounds it |
 | Cut the check mark and the skip rule | Not taken | After an all-pass on a message that named nobody, the check mark is the only sign; the skip is one condition |
 | One generic seat spec for all Bots | Per-template spec | A Bot keeps its own prompt and its own MCP servers, behind cards |
-| An "Allow for the rest of this turn" card button | Left open, P3 | It loosens the approval rule |
+| An "Allow for the rest of this turn" card button | Not taken for v1 (P3) | It loosens the approval rule |
 | A per-Bot "may sit in multi-Bot threads" switch | Stated risk | The owner names each Bot in `!bots`; reads are confined to the Bot's own folder, and a Bot without one reads nothing without a card |
 | A gateway-wide hourly total in v1 | With PR 5 | Before `!channel bots`, only the owner makes these threads |
 | A turn woken by a Bot message runs as actor `bot` | Not taken | The Slack turn path has no actor, only a start priority (`start_priority` of `handle_message_transport` in `slack/transport_dispatch.py`) |
@@ -920,12 +925,13 @@ Each of these was asked for in review and not taken.
 - [rfc-slack-shared-access.md](rfc-slack-shared-access.md) defines the shared
   user this design names in §6.6.
 
-## 13. Open questions
+## 13. Open questions, all ruled
 
-Nobody in the review ruled these. They are for the requester and the accepting
-maintainer to rule. Each lists its options, what each costs, and a recommended
-pick. Where the requester's own words differ from the pick, the words stand
-beside it and the point stays open.
+All thirteen are decided (the requester, 2026-11-29). Nobody in the review had
+ruled them. Each table is kept as the record of what was weighed: the options,
+what each costs, and the pick that was recommended. Where the requester's own
+words differ from the recommended pick, the words stand beside it. §6 to §11
+describe the ruled design.
 
 ### P1. Process: who opens the RFC, and as what
 
@@ -941,6 +947,9 @@ Recommended: A. This design needs nothing from either draft. The requester
 asked for this document, which is option A; a maintainer can still rule
 otherwise.
 
+**Decided 2026-11-29: A.** This document merged as
+[#44107](https://github.com/kirodotdev/KiroCrew/pull/44107).
+
 ### P2. Seats, not the Bot's own chat
 
 | Option | Cost |
@@ -949,6 +958,8 @@ otherwise.
 | B. The Bot's own chat joins the thread | A thread can then write the Bot's memory unseen. A Bot's chat answers one conversation at a time today, so a second thread is dropped. |
 
 Recommended: A.
+
+**Decided 2026-11-29: A.** Seats.
 
 ### P3. Strict approvals
 
@@ -959,6 +970,9 @@ Recommended: A.
 
 Recommended: A for v1. B can follow with that condition.
 
+**Decided 2026-11-29: A.** Strict approvals for v1. The wait behind a card that
+option A's cost names is gone with the ruling on P13.
+
 ### P4. Shared users
 
 | Option | Cost |
@@ -967,6 +981,9 @@ Recommended: A for v1. B can follow with that condition.
 | B. Only the owner's messages start a talk; a shared user's message is recorded and read | A team cannot use the Bots without the owner typing. |
 
 Recommended: A.
+
+**Decided 2026-11-29: A.** A shared user can talk in a multi-Bot thread but
+cannot make one with `!bots` or answer its cards.
 
 ### P5. PR size
 
@@ -981,6 +998,8 @@ CI blocks none of these cuts.
 | E. Four code PRs, with the model-written summary inside PR 3 | The first PR a person can try has the moving summary. PR 3 is then about 2,250 changed lines, and the new helper-model path is reviewed inside the largest PR. |
 
 Recommended: A.
+
+**Decided 2026-11-29: A.** Five code PRs.
 
 ### P6. The cap on Bot messages after a human message
 
@@ -1003,7 +1022,11 @@ prompt once per turn.
 
 Recommended: C. The nudges it needs no longer push a direction out ("People's
 directions" is sized by characters), and the last message before each pause is
-a wrap-up. The requester said 20; the point stays open.
+a wrap-up. The requester said 20.
+
+**Decided 2026-11-29: C.** `slack.room_post_limit` is 8 Bot messages, and N =
+20 stays for reading and for the summary. It is a setting, so the owner can
+raise it.
 
 ### P7. "Find old discussions": this thread, or other threads too
 
@@ -1014,6 +1037,8 @@ a wrap-up. The requester said 20; the point stays open.
 
 Recommended: A for v1.
 
+**Decided 2026-11-29: A.** This thread only.
+
 ### P8. A Bot names a Bot
 
 The requester wrote: "if Bot A only wants B to reply, then C shall not jump
@@ -1021,12 +1046,16 @@ in." (R12)
 
 | Option | The person gains | Cost |
 |---|---|---|
-| A. Soft (this design): C gets a turn at least once every 3 Bot messages, and is told "you were not asked; pass unless something is wrong" | A third Bot, such as a reviewer, is heard within three posts. In the requester's own scene (A asks, B answers) C waits. | In a longer A and B exchange C can cut in from the fourth message. "3" is a number the person cannot see. One more turn per three posts. |
-| B. Strict: only named Bots speak until a reply names nobody | The requester's words to the letter. Easy to say in the `!bots` reply. | Two Bots can run to the cap with the third silent. The person finds that out at the pause. A name read by mistake shuts a Bot out. |
+| A. Soft (the design before the ruling): C gets a turn at least once every 3 Bot messages, and is told "you were not asked; pass unless something is wrong" | A third Bot, such as a reviewer, is heard within three posts. In the requester's own scene (A asks, B answers) C waits. | In a longer A and B exchange C can cut in from the fourth message. "3" is a number the person cannot see. One more turn per three posts. |
+| B. Strict (this design): only named Bots speak until a reply names nobody | The requester's words to the letter. Easy to say in the `!bots` reply. | Two Bots can run to the cap with the third silent. The person finds that out at the pause. A name read by mistake shuts a Bot out. |
 
 Recommended: A. If B is taken, take it together with P6 option C and a pause
 line that names the Bots that did not speak. The requester said C shall not
-jump in; the point stays open.
+jump in.
+
+**Decided 2026-11-29: B.** Strict: only named Bots speak until a reply names
+nobody. It is taken together with P6 option C and a pause line that names the
+Bots that did not speak (§6.3, §6.5).
 
 ### P9. How long a person's pick lasts
 
@@ -1039,6 +1068,8 @@ The requester wrote: "other bots shall skip it" (R11).
 
 Recommended: A.
 
+**Decided 2026-11-29: A.** Closed until the next human message.
+
 ### P10. A pointer and grep, or a search tool
 
 The requester wrote: "via the pointer to the file then do grep" (R16).
@@ -1050,8 +1081,9 @@ The requester wrote: "via the pointer to the file then do grep" (R16).
 | C. The raw path and grep | The requester's words to the letter. | A seat that can open one thread's file by path can open other threads' files, and any shell or file tool would reach the store. It undoes the hidden store. |
 
 Recommended: B. The docs page says where the store is, so the owner can open a
-file in a terminal. The requester said a pointer and grep; the point stays
-open.
+file in a terminal. The requester said a pointer and grep.
+
+**Decided 2026-11-29: B.** Word search plus a row range.
 
 ### P11. Does a shared user's message outrank the owner's last pick
 
@@ -1067,6 +1099,8 @@ without a word.
 
 Recommended: A.
 
+**Decided 2026-11-29: A.** The newest human message governs, whoever wrote it.
+
 ### P12. Is channel mode in v1
 
 R2 is a need. The question is its stage.
@@ -1078,6 +1112,9 @@ R2 is a need. The question is its stage.
 
 Recommended: A.
 
+**Decided 2026-11-29: A.** Channel mode is designed now and ships last, as
+PR 5.
+
 ### P13. Does a new human message cancel a waiting card
 
 The requester wrote: "Human shall always have the highest priority." (R11)
@@ -1086,8 +1123,12 @@ because the floor builds the card's decider itself.
 
 | Option | The person gains | Cost |
 |---|---|---|
-| A. The message is queued; the turn stops at the next denied or expired card (what §6 describes, until this point is ruled) | The wait is one card, 600 seconds at most. An owner who types "yes" keeps the card and can still click it. | A person's new direction can wait 10 minutes behind a Bot when the owner is away. |
+| A. The message is queued; the turn stops at the next denied or expired card (what §6 described before the ruling) | The wait is one card, 600 seconds at most. An owner who types "yes" keeps the card and can still click it. | A person's new direction can wait 10 minutes behind a Bot when the owner is away. |
 | B. A new human message denies the waiting card, stops the turn and starts the new talk | A person is never behind a Bot: the wait is zero. One rule to say: "a new message stops the Bots". | An owner who types "yes, go ahead" in place of a click loses the card and gets it again. It needs one line: "_The card was cancelled by a new message. Cards are answered with their buttons._" A shared user's message then denies a card only the owner may answer; that is a denial, which `!stop` already lets a shared user do. A busy thread can keep a tool call from ever being approved, and each cancel costs a stopped turn and a new talk of up to 3 turns. |
 
 Recommended: B. A waiting card is a point where nothing runs, so stopping there
-loses no work. §6 describes A until this point is ruled.
+loses no work.
+
+**Decided 2026-11-29: B.** A new human message denies the waiting card, stops
+the turn and starts the new talk, with the one cancel line option B quotes
+(§6.3).
