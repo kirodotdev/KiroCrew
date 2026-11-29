@@ -372,7 +372,20 @@ resumes none of the stop's chats. Both records go to one
 `start_resume_all(only=...)` run, with its bound, order and refusals. A stop and
 start on the same build resumes nothing, so a stop that ends runaway turns keeps
 them ended unless an update ran in between.
-`kirocrew resume` (`cli_resume.py`) acts on it through the running gateway,
+
+When that step resumes none of the stop's chats (the same build, a record past
+the bound or already seen, a mark that cannot be written), it logs them instead
+(`log_last_stop`, off the loop): when the record names chats, one WARNING line,
+the level the default `agent.log_level` keeps: "N chat(s) were cut by the last
+stop (<the record's mtime, local time>). To resume them, run: kirocrew resume".
+That reaches an operator whose service manager or a script stopped the gateway,
+which `kirocrew restart`'s hint never does. The line carries the stop's time
+because `kirocrew resume` leaves the record in place and only the next graceful
+stop replaces its names: a boot after a crash or an in-app restart finds that
+older stop's record and names it again, even when its chats were resumed since. A
+missing, empty or unparseable record logs nothing, and a failure to log is caught
+inside `log_last_stop`, so it never touches the planned restart's resume.
+`kirocrew resume` (`cli_resume.py`) acts on the stop's record through the running gateway,
 signed in as the owner the way `kirocrew chat --headless` is
 (`cli_chat_headless.GatewayClient`):
 
