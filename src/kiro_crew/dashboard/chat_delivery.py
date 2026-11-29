@@ -46,7 +46,7 @@ from kiro_crew.dashboard.slot_queue_repository import (
 from kiro_crew.dashboard.steer_supersedes_approval import reject_approvals_superseded_by_steer
 from kiro_crew.history import HUMAN_TURN_META_KEY
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
-from kiro_crew.shared_crew.attribution import message_author
+from kiro_crew.shared_crew.attribution import author_stamp, message_author
 from kiro_crew.shared_crew.contracts import MESSAGE_AUTHOR_META_KEY
 from kiro_crew.slack.turn_requester import forget_turn_requester
 
@@ -1814,12 +1814,13 @@ def queue_author_meta(meta: Any) -> dict[str, Any]:
     A surface that draws a waiting send as a message bubble (a crewmate's chat)
     reads it to tell a teammate's send from the reader's own. Never a client
     claim: the entry's author is stamped by the server when the send is accepted.
-    Read through ``message_author`` as the drain's ``queue_pop`` reads it, so the
-    waiting card and the drained row name the same public, bounded principal.
+    Read through ``message_author`` as the drain's ``queue_pop`` reads it and
+    written in the row's stamp shape (``author_stamp``), so the waiting card and
+    the drained row name the same public, bounded principal.
     """
     if not isinstance(meta, dict) or not isinstance(meta.get(MESSAGE_AUTHOR_META_KEY), dict):
         return {}
-    return {MESSAGE_AUTHOR_META_KEY: message_author(meta).to_public_dict()}
+    return {MESSAGE_AUTHOR_META_KEY: author_stamp(message_author(meta))}
 
 
 def queue_entry_view(item: dict[str, Any]) -> dict[str, Any]:
