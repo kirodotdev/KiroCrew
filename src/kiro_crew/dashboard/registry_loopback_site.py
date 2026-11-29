@@ -130,19 +130,15 @@ class _Bridge:
             args = expand_stub_flags(self.launch.args)
         except ValueError:
             return
-
-        def flag(name: str) -> str:
-            value = args[args.index(name) + 1] if name in args[:-1] else ""
-            return value if isinstance(value, str) else ""
-
-        socket_path = flag("--socket")
-        if not socket_path or self.proc is None:
+        socket_path = args[args.index("--socket") + 1] if "--socket" in args[:-1] else ""
+        if not isinstance(socket_path, str) or not socket_path or self.proc is None:
             return
         session_key = await asyncio.to_thread(verify_session_token, self.launch.token)
         if session_key:
             # The channel too: a claim replaces the caller whole, and cron's thread
-            # inheritance compares the caller's channel.
-            channel = flag("--channel-id") or None
+            # inheritance compares the caller's channel. From the session's own
+            # claim (``name_channel``): a shared runtime's launch carries none.
+            channel = reg.channel_of(self.launch.token) or None
             await send_claim(socket_path, self.proc.pid, session_key, channel)
 
     async def send(self, msg: Any) -> None:

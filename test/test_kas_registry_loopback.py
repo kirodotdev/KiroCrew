@@ -166,9 +166,15 @@ def test_a_session_one_runtime_lets_go_stays_recorded_on_another():
 
 
 @pytest.mark.asyncio
-async def test_the_claim_carries_the_session_and_its_channel(monkeypatch):
+async def test_the_claim_carries_the_channel_the_chats_turn_named(monkeypatch):
+    """A claim replaces the caller whole, and cron's thread inheritance reads its channel.
+
+    A shared runtime's launch carries no channel flag: the chat's own claim,
+    pushed at the start of every turn, is where the channel comes from.
+    """
     from types import SimpleNamespace
 
+    import kiro_crew.acp.session_provider as sp_mod
     from kiro_crew.dashboard import registry_loopback_site as site
     from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args
 
@@ -180,12 +186,26 @@ async def test_the_claim_carries_the_session_and_its_channel(monkeypatch):
 
     monkeypatch.setattr(site, "send_claim", _send_claim)
     monkeypatch.setattr(site, "verify_session_token", lambda token: f"session-of-{token}")
-    flags = encode_target_args(["--socket", "/run/gw.sock", "--channel-id", "C123"])
+    monkeypatch.setattr(sp_mod, "schedule_claim", lambda *_a, **_k: None)
+    pid = os.getpid()
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="tok")]), "/w")
+    flags = encode_target_args(["--socket", "/run/gw.sock"])
     launch = reg.Launch("python", ("-m", "stub", f"{STUB_FLAGS_FLAG}={flags}"), (), "", "tok")
-    bridge = site._Bridge(server="kirocrew-cron", pid=1, launch=launch)
+    bridge = site._Bridge(server="kirocrew-cron", pid=pid, launch=launch)
     bridge.proc = SimpleNamespace(pid=4242)
     await bridge.claim()
-    assert sent == [("/run/gw.sock", 4242, "session-of-tok", "C123")]
+
+    provider = sp_mod.AcpSessionProvider.__new__(sp_mod.AcpSessionProvider)
+    provider._handle = SimpleNamespace(stub_session_token="tok")
+    provider._runtime = SimpleNamespace(_mcp_gateway_socket="/run/gw.sock", _work_dir="/w", pid=pid)
+    provider._session_key, provider._channel_id = "session-of-tok", "C123"
+    provider.reclaim()
+    await bridge.claim()
+
+    assert sent == [
+        ("/run/gw.sock", 4242, "session-of-tok", None),
+        ("/run/gw.sock", 4242, "session-of-tok", "C123"),
+    ]
 
 
 def test_a_start_that_never_finished_does_not_count_as_a_session():

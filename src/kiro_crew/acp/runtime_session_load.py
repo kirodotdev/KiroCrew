@@ -682,6 +682,9 @@ async def load_session(
         if not loaded_session_id:
             # Nothing was restored: the fresh session that replaces this load
             # on the same runtime must not find its record.
+            # shortcut: a cancel after the response and before the handle leaves
+            # the record with the resident session, as it leaves that session's
+            # queue; close the window for both if it bites.
             kas_registry_loopback.forget(pid=self.pid, session_id=resume_sid)
 
     if require_replay and not replayed_turn_frames:

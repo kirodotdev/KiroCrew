@@ -122,6 +122,8 @@ class _Session:
     launches: dict[str, Launch]
     #: The ACP session id; ``""`` until ``session/new`` has answered.
     session_id: str
+    #: The channel its chat's claim named; ``""`` until its first turn.
+    channel_id: str = ""
 
 
 @dataclass
@@ -229,6 +231,27 @@ def name_session(token: str, session_id: str) -> None:
         for runtime in _TABLE.values():
             if token in runtime.sessions:
                 runtime.sessions[token].session_id = session_id
+
+
+def name_channel(token: str, channel_id: str | None) -> None:
+    """Record the channel the chat of the session recorded as *token* claims it for.
+
+    The site claims a relayed child with it, as each turn's claim does for the
+    stubs the engine starts itself.
+    """
+    with _LOCK:
+        for runtime in _TABLE.values():
+            if token in runtime.sessions:
+                runtime.sessions[token].channel_id = channel_id or ""
+
+
+def channel_of(token: str) -> str:
+    """The channel recorded for *token*'s session, ``""`` when none is."""
+    with _LOCK:
+        for runtime in _TABLE.values():
+            if token in runtime.sessions:
+                return runtime.sessions[token].channel_id
+    return ""
 
 
 def forget(token: str = "", *, pid: int | None = None, session_id: str = "") -> None:

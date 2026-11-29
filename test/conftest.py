@@ -292,7 +292,6 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
 from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importers
     _approve_every_mcp_launch,
     _boot_pacer_reads_an_ample_host,
-    _cold_registry_loopback,
     _cold_source_link_settings,
     _cold_vault_read_audit,
     _crewmate_dynamic_capabilities_on,
@@ -419,6 +418,7 @@ from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest
     _reset_managed_env_shared_client,
 )
 from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and importers
+    _cold_registry_loopback,
     _fresh_backend_tmp_socket_room_warnings,
     _fresh_kas_env_left_out_marks,
     _reset_managed_server_tool_spellings,

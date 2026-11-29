@@ -16,6 +16,8 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+from kiro_crew import kas_registry_loopback
+
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import WatchdogSettings
     from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -101,6 +103,8 @@ def reclaim(self: AcpSessionProvider) -> None:
     token = getattr(self._handle, "stub_session_token", "")
     if not token:
         return
+    # The registry loopback site claims the children it relays to with the same channel.
+    kas_registry_loopback.name_channel(token, self._channel_id)
     _sp.schedule_claim(
         self._runtime._mcp_gateway_socket,
         self._runtime.pid,
