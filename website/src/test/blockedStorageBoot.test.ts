@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
-import { act, render, renderHook, screen, waitFor } from '@testing-library/react'
+import { act, fireEvent, render, renderHook, screen, waitFor } from '@testing-library/react'
 import { createElement, type ReactNode } from 'react'
 import { namedCeiling } from './namedCeiling'
 
@@ -70,32 +70,37 @@ async function providers(store: unknown, route: string) {
       createElement(ThemeProvider, null, createElement(MemoryRouter, { initialEntries: [route] }, children))))
 }
 
+const saved = new Map<string, PropertyDescriptor | undefined>()
+
+/** Makes both storage accessors throw, as a browser that blocks site data does, for a fresh module graph. */
+function blockSiteData() {
+  vi.resetModules()
+  for (const name of STORES) {
+    saved.set(name, Object.getOwnPropertyDescriptor(window, name))
+    Object.defineProperty(window, name, {
+      configurable: true,
+      get() {
+        throw new DOMException('Access is denied for this document.', 'SecurityError')
+      },
+    })
+  }
+}
+
+/** Undoes `blockSiteData` and the module stand-ins and global stubs a test registered. */
+function allowSiteData() {
+  for (const path of mocked) vi.doUnmock(path)
+  mocked = []
+  vi.unstubAllGlobals()
+  for (const name of STORES) {
+    const original = saved.get(name)
+    if (original) Object.defineProperty(window, name, original)
+    else Reflect.deleteProperty(window, name)
+  }
+}
+
 describe('storage reads at boot with site data blocked', () => {
-  const saved = new Map<string, PropertyDescriptor | undefined>()
-
-  beforeEach(() => {
-    vi.resetModules()
-    for (const name of STORES) {
-      saved.set(name, Object.getOwnPropertyDescriptor(window, name))
-      Object.defineProperty(window, name, {
-        configurable: true,
-        get() {
-          throw new DOMException('Access is denied for this document.', 'SecurityError')
-        },
-      })
-    }
-  })
-
-  afterEach(() => {
-    for (const path of mocked) vi.doUnmock(path)
-    mocked = []
-    vi.unstubAllGlobals()
-    for (const name of STORES) {
-      const original = saved.get(name)
-      if (original) Object.defineProperty(window, name, original)
-      else Reflect.deleteProperty(window, name)
-    }
-  })
+  beforeEach(blockSiteData)
+  afterEach(allowSiteData)
 
   it('loads the dock terminal with its default layout', async () => {
     const { useBottomTerminal } = await import('../hooks/useBottomTerminal')
@@ -319,6 +324,92 @@ describe('storage reads at boot with site data blocked', () => {
       composerHasDraft: false, disabled: false, optimizing: false, placeholder: '',
     }), { wrapper })
     expect(voice.result.current).toBeTruthy()
+  })
+})
+
+/**
+ * The same accessors, reached only after the user does something: each action
+ * completes and stores nothing for the visit.
+ */
+describe('storage after a user action with site data blocked', () => {
+  beforeEach(blockSiteData)
+  afterEach(allowSiteData)
+
+  it('sends a message with a collapsed paste and reads it back as unsaved', async () => {
+    const { readStoredPaste, saveStoredPaste } = await import('../utils/pasteTokens')
+    saveStoredPaste('one\ntwo\nthree\nfour', '[paste]', [{ id: 'p1', seq: 1, lines: 4, content: 'one\ntwo\nthree\nfour' }], undefined, 'send-1')
+    expect(readStoredPaste('one\ntwo\nthree\nfour')).toBeNull()
+    // A send resets the composer's dragged height.
+    const { useManualHeight } = await import('../components/chat-input/sizing')
+    const height = renderHook(() => useManualHeight({ wrapperRef: { current: null }, pendingFilesCount: 0, pendingSessionsCount: 0 }))
+    act(() => height.result.current.resetHeight())
+    expect(height.result.current.manualHeight).toBeNull()
+  })
+
+  it('shows a refused terminal close in this window', async () => {
+    const { setTerminalCloseFailed, useTerminalCloseFailed } = await import('../hooks/useBottomTerminal')
+    const notice = renderHook(() => useTerminalCloseFailed())
+    act(() => setTerminalCloseFailed(true))
+    expect(notice.result.current).toBe(true)
+    act(() => setTerminalCloseFailed(false))
+    expect(notice.result.current).toBe(false)
+  })
+
+  it('reveals and chooses a source link without saving either', async () => {
+    const links = await import('../utils/pullRequestLinks')
+    const pr = 'https://github.com/acme/widgets/pull/12'
+    expect(links.commitRevealedSource('slot-a', 'change', pr)).toBe(false)
+    expect(links.commitSourceSelection('slot-a', 'change', pr)).toBe('failed')
+    expect(links.commitSourceSelection('slot-a', 'change', '')).toBe('unchanged')
+    // A reveal opens the side panel, which reads the chat's saved panel size.
+    const { loadSidePanelDim } = await import('../pages/chat/sidePanelWidth')
+    expect(loadSidePanelDim({ base: 'mc-side-panel-width', slot: 'slot-a', min: 200, fallback: 420 })).toBe(420)
+  })
+
+  it('reads the shortcut switches, says one could not be saved and takes Alt+K', async () => {
+    const { useShortcutPrefs } = await import('../components/ShortcutsModal')
+    const prefs = renderHook(() => useShortcutPrefs())
+    expect(prefs.result.current).toMatchObject({ enabled: true, macCtrl: true, saveError: null })
+    act(() => prefs.result.current.toggle(false))
+    expect(prefs.result.current.enabled).toBe(true)
+    expect(prefs.result.current.saveError).toBeTruthy()
+    // Alt+K is a keydown, and every keydown asks whether shortcuts are on.
+    const { useInstanceShortcuts } = await import('../hooks/useInstanceShortcuts')
+    const { renderHookWithProviders } = await import('./helpers')
+    renderHookWithProviders(() => useInstanceShortcuts())
+    const thrown: unknown[] = []
+    const onError = (e: ErrorEvent) => { thrown.push(e.error) }
+    window.addEventListener('error', onError)
+    onTestFinished(() => window.removeEventListener('error', onError))
+    let direct: unknown = null
+    try {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key: 'k', code: 'KeyK', altKey: true, bubbles: true }))
+    } catch (e) {
+      direct = e
+    }
+    expect([direct, ...thrown].filter(Boolean)).toEqual([])
+  })
+
+  it('opens the Projects page, edits a task, plans it and switches mode', async () => {
+    mockModule('../pages/ProjectDetailPage', () => stub('project-detail'))
+    const answers: Record<string, unknown> = {
+      taskRunnerStatus: { running: false, available: true, runs: [] },
+      kirocrewAgents: { agents: [], default_agent: '' },
+      agentCatalog: { agents: [], default_agent: '' },
+      refineStatus: { status: 'idle', text: '', error: '' },
+      planTask: { ok: false, error: 'plan refused 42704' },
+    }
+    mockModule('../api/client', () => ({
+      api: new Proxy({}, { get: (_t, k) => vi.fn().mockResolvedValue(answers[k as string] ?? {}) }),
+    }))
+    const { renderWithProviders } = await import('./helpers')
+    const { default: ProjectsPage } = await import('../pages/ProjectsPage')
+    renderWithProviders(createElement(ProjectsPage))
+    fireEvent.change(await screen.findByPlaceholderText('Describe your task...'), { target: { value: 'do it' } })
+    fireEvent.click(screen.getByRole('button', { name: /Run/ }))
+    expect(await screen.findByText('plan refused 42704')).toBeTruthy()
+    fireEvent.click(screen.getByText(/From Spec/))
+    expect(screen.getByPlaceholderText('Paste spec content or upload a file...')).toBeTruthy()
   })
 })
 

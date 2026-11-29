@@ -2002,7 +2002,9 @@
       "switch_in_settings": "Switch account in Settings",
       "bots_sign_in_in_settings": "Kiro sign-in for bots in Settings",
       "kiro_account_in_settings": "Kiro account in Settings",
-      "credit_usage_not_ready": "Your balance isn’t ready yet."
+      "credit_usage_not_ready": "Your balance isn’t ready yet.",
+      "crew_runs_on_account": "This Crew runs on this Kiro account for everyone who uses it.",
+      "owner_check_failed": "Couldn't confirm this is your Crew, so this Kiro account may not be your own."
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",
@@ -5319,6 +5321,10 @@
       "restored_last": "Stashed draft restored.",
       "restored_one": "Stashed draft restored. {{count}} draft is still stashed.",
       "restored_other": "Stashed draft restored. {{count}} drafts are still stashed.",
+      "restored_dropped_one": "Stashed draft restored without {{files}}, which can no longer be found.",
+      "restored_dropped_other": "Stashed draft restored without {{files}}, which can no longer be found.",
+      "restored_nothing_dropped_one": "{{files}} can no longer be found, so this stashed draft was removed.",
+      "restored_nothing_dropped_other": "{{files}} can no longer be found, so this stashed draft was removed.",
       "save_failed": "Couldn’t stash the draft: browser storage is full or unavailable. Your draft is still in the message input.",
       "shortcut_label": "Stash the draft, or restore it into an empty message input",
       "stashed_one": "Draft stashed. {{count}} draft is stashed; press {{chord}} in an empty message input to restore it.",

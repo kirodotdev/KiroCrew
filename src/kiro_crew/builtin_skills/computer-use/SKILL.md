@@ -33,10 +33,11 @@ Two things to internalise before your first call:
 computer_list_apps()
 ```
 
-Returns the on-screen applications with their bundle ids, pids and window titles.
-Skip this if the user named an app you can pass straight through — `app` accepts a
-display name (`"Finder"`, `"Preview"`) or a bundle id
-(`"com.apple.finder"`), matched case-insensitively.
+Returns the on-screen applications with their bundle ids (on Windows, image names),
+pids and window titles. Skip this if the user named an app you can pass straight
+through — `app` accepts a display name (`"Finder"`, `"Preview"`) or a bundle id
+(`"com.apple.finder"`) on macOS, and an app name (`"Notepad"`) or an image name
+(`"notepad.exe"`) on Windows, matched case-insensitively.
 
 **If the app you need is not running, open it:**
 

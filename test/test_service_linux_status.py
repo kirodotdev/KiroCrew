@@ -1141,7 +1141,9 @@ class TestLinuxStatusNamesAUnitStartingTheInstallerVenv:
         named = [line for line in self._status(program).splitlines() if phrase in line]
         assert len(named) == 1, named
         assert f"`{program}`" in named[0] and "`crew-venv-2.0`" in named[0], named
-        assert f"`{stable} service install`" in named[0], named
+        commands = [c for c in named[0].split("`")[1::2] if c.endswith(" service install")]
+        assert len(commands) == 1, named
+        assert shlex.split(commands[0]) == [str(stable), "service", "install"], named
         assert phrase not in self._status(stable)
 
     def test_the_printed_command_keeps_a_path_with_a_space_one_word(

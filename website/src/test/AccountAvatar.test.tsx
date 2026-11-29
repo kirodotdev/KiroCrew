@@ -1,10 +1,35 @@
-import { describe, it, expect } from 'vitest'
-import { render, screen } from '@testing-library/react'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { act, screen, waitFor } from '@testing-library/react'
+import { defaultScheduler, notifyManager } from '@tanstack/react-query'
+
+vi.mock('../api/client', async importOriginal => {
+  const mod = await importOriginal<typeof import('../api/client')>()
+  return {
+    ...mod,
+    api: {
+      ...mod.api,
+      viewerOwnerOk: vi.fn(async () => true),
+      sharedCrewViewer: vi.fn(async () => null),
+    },
+  }
+})
+
+import { api } from '../api/client'
 import { AccountAvatar } from '../components/AccountAvatar'
 import { emailInitials } from '../lib/emailInitials'
 import type { KiroAccountUsage } from '../components/KiroAccountModal'
+import { renderWithProviders } from './helpers'
 
 const reading = (email: string) => ({ used: 250, limit: 1000, email }) as unknown as KiroAccountUsage
+
+beforeEach(() => {
+  // React Query hands results over on a scheduler; as microtasks, one awaited act settles a read.
+  vi.clearAllMocks()
+  notifyManager.setScheduler(queueMicrotask)
+  vi.mocked(api.viewerOwnerOk).mockResolvedValue(true)
+  vi.mocked(api.sharedCrewViewer).mockResolvedValue(null)
+})
+afterEach(() => { notifyManager.setScheduler(defaultScheduler) })
 
 describe('emailInitials', () => {
   it('takes the first letters of the first two words of the local part', () => {
@@ -20,13 +45,41 @@ describe('emailInitials', () => {
 
 describe('AccountAvatar', () => {
   it("draws the reading's initials", () => {
-    render(<AccountAvatar usage={reading('zezhen.xu@example.com')} size={26} />)
+    renderWithProviders(<AccountAvatar usage={reading('zezhen.xu@example.com')} size={26} />)
     expect(screen.getByTestId('account-avatar-initials')).toHaveTextContent('ZX')
     expect(screen.queryByTestId('account-avatar-empty')).toBeNull()
   })
 
   it.each<KiroAccountUsage>([null, 'none', 'failed', 'signin-required'])('draws an empty person circle for %s', usage => {
-    render(<AccountAvatar usage={usage} size={26} />)
+    renderWithProviders(<AccountAvatar usage={usage} size={26} />)
+    expect(screen.getByTestId('account-avatar-empty')).toBeInTheDocument()
+    expect(screen.queryByTestId('account-avatar-initials')).toBeNull()
+  })
+
+  it("draws a Shared Crew teammate's own initials, never the host account's", async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    vi.mocked(api.sharedCrewViewer).mockResolvedValue({
+      id: 'tailnet:uid:7',
+      kind: 'human',
+      display: { name: 'Sam Rivera', login: 'sam@example.com', captured_at: null },
+    })
+    renderWithProviders(<AccountAvatar usage={reading('priya.host@example.com')} size={26} />)
+    expect(await screen.findByText('SR')).toHaveAttribute('data-testid', 'account-avatar-initials')
+    expect(screen.queryByText('PH')).toBeNull()
+  })
+
+  it("draws an empty person circle, not the host account's initials, when the owner check fails", async () => {
+    vi.mocked(api.viewerOwnerOk).mockRejectedValue(new Error('HTTP 502'))
+    renderWithProviders(<AccountAvatar usage={reading('priya.host@example.com')} size={26} />)
+    expect(await screen.findByTestId('account-avatar-empty')).toBeInTheDocument()
+    expect(screen.queryByTestId('account-avatar-initials')).toBeNull()
+  })
+
+  it('draws an empty person circle for a teammate the gateway names no one for', async () => {
+    vi.mocked(api.viewerOwnerOk).mockResolvedValue(false)
+    renderWithProviders(<AccountAvatar usage={reading('priya.host@example.com')} size={26} />)
+    await waitFor(() => expect(api.sharedCrewViewer).toHaveBeenCalled())
+    await act(async () => { await vi.mocked(api.sharedCrewViewer).mock.results.at(-1)?.value })
     expect(screen.getByTestId('account-avatar-empty')).toBeInTheDocument()
     expect(screen.queryByTestId('account-avatar-initials')).toBeNull()
   })

@@ -278,6 +278,7 @@ if TYPE_CHECKING:
     from kiro_crew.mcp_listing_relay import CODE_PARAM  # noqa: F401
     from kiro_crew.mcp_listing_relay import LISTING_PARAM  # noqa: F401
     from kiro_crew.mcp_listing_relay import PLACE_PARAM  # noqa: F401
+    from kiro_crew.mcp_shared_policy import ID_PATTERN_STARTS  # noqa: F401
     from kiro_crew.messaging.link import _in_namespace  # noqa: F401
     from kiro_crew.messaging.link import canonical_key  # noqa: F401
     from kiro_crew.platform import redact_log_via_context  # noqa: F401

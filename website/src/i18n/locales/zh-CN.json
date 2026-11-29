@@ -6023,7 +6023,9 @@
       "switch_in_settings": "在设置中切换账号",
       "bots_sign_in_in_settings": "在设置中为 Bot 登录 Kiro",
       "kiro_account_in_settings": "设置中的 Kiro 账户",
-      "credit_usage_not_ready": "你的余额还没准备好。"
+      "credit_usage_not_ready": "你的余额还没准备好。",
+      "crew_runs_on_account": "此 Crew 使用这个 Kiro 账户运行，对所有使用它的人都一样。",
+      "owner_check_failed": "无法确认这是你的 Crew，因此这个 Kiro 账户可能不是你自己的。"
     },
     "agentDropdownList": {
       "active_in_this_session": "在此会话中使用",
@@ -11523,6 +11525,8 @@
       "notice_stashed_touch": "已暂存。可通过 {{menu}} 菜单恢复。",
       "restored_last": "已恢复暂存的草稿。",
       "restored_other": "已恢复暂存的草稿。仍有 {{count}} 条暂存。",
+      "restored_dropped_other": "已恢复暂存的草稿，但 {{files}} 已找不到，因此未包含。",
+      "restored_nothing_dropped_other": "{{files}} 已找不到，因此已删除这条暂存的草稿。",
       "save_failed": "无法暂存草稿：浏览器存储已满或不可用。草稿仍保留在输入框中。",
       "shortcut_label": "暂存草稿，或在空白输入框中恢复草稿",
       "stashed_other": "草稿已暂存。当前共暂存 {{count}} 条；在空白输入框中按 {{chord}} 可恢复，有多条时可选择一条。",

@@ -1322,6 +1322,9 @@ def _judge_ssh_to_self(text_lower: str, own_line: bool, raw_text: "str | None" =
     ``export`` / ``declare -x`` / ``typeset -x`` persists through the command
     boundary.
     """
+    # One simple ``gh search`` line runs only gh, which runs none of its words.
+    if own_line and raw_text is not None and _argv_rules.is_one_plain_gh_search_line(raw_text):
+        return False
     # A here-document body that no program on the line runs is data, not argv: the
     # self floor's view blanks it, and the line read that way may allow. The view
     # reads neither a ``\r`` (it drops one from a tag but not from the closing line,

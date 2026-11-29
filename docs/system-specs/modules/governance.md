@@ -4701,18 +4701,28 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   spec on disk; `kas_agents._ceiling_permitted` for the KAS projection) put back one exact
   `@server/<tool>` grant for each tool the probe cache lists
   (`kas_hook_mcp.cached_mcp_tool_names`) that the filter's own predicate permits.
+  For one of Kiro Crew's own servers the cache holds no list for, the list is the
+  tools the server declares (`mcp_discovery_managed._managed_tools_in_process`; a
+  spawned probe may list fewer, and the server refuses a switched-off app's tool in
+  band), read only after the deny judgment has imported that module
+  (`server_pattern_reach._managed_spellings`).
   A tool any deny pattern can name stays without a grant and is refused at the
-  gate; a tool the cache does not list, a cached name with any character outside
+  gate; a tool the list does not hold, a cached name with any character outside
   `A-Z a-z 0-9 _ . -` (a glob, brace or backslash escape kiro-cli would read, `/`,
   whitespace), and a wildcard grant get none, so they ask. Never wider than the
   `@server` grant it replaces. Without it, `["@playwright/browser_tabs"]` made
   every other playwright tool ask on each call. The probe cache is in memory and the
   spec is built at boot, before the first probe, so a server found with no list is
   remembered and `ensure_agent_materialized` rebuilds the spec at the next start
-  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. A
-  `@server` grant the spec held only in its own `allowedTools` is gone from the list
-  that rebuild reads, so its other tools still ask after a cold boot (deferred,
-  [#44187](https://github.com/kirodotdev/KiroCrew/issues/44187)). The
+  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. For a
+  third-party server, or one of Kiro Crew's own servers mounted under another name,
+  a `@server` grant the spec held only in its own `allowedTools` is gone from the
+  list that rebuild reads, so its other tools still ask after a cold boot: a stated
+  limit ([#44187](https://github.com/kirodotdev/KiroCrew/issues/44187),
+  `docs/decisions/2026-11-29-a-deny-rule-keeps-a-built-in-servers-other-tools-granted-after-a-restart.md`),
+  pinned by `test_a_grant_withheld_before_the_probe_still_asks_after_it`. Granting
+  those tools one by one is the workaround: an exact grant survives every restart.
+  The shipped `@kirocrew-core` grant is not in that case. The
   `mcp_auto_approve_withheld` record each of them emits names the exact grants put
   back (`stand_in_note`), so the trail matches what was written. The other
   `allowedTools` writers (`mcp_agent_sync`, app agents, doctor's auto-fix) still drop

@@ -6365,7 +6365,9 @@
       "switch_in_settings": "Changer de compte dans les Paramètres",
       "bots_sign_in_in_settings": "Connexion Kiro des Bots dans les Paramètres",
       "kiro_account_in_settings": "Compte Kiro dans les Paramètres",
-      "credit_usage_not_ready": "Ton solde n’est pas encore prêt."
+      "credit_usage_not_ready": "Ton solde n’est pas encore prêt.",
+      "crew_runs_on_account": "Cette Crew fonctionne avec ce compte Kiro pour toutes les personnes qui l’utilisent.",
+      "owner_check_failed": "Impossible de confirmer que cette Crew est la tienne, donc ce compte Kiro n’est peut-être pas le tien."
     },
     "agentDropdownList": {
       "active_in_this_session": "Actif dans cette session",
@@ -12051,6 +12053,12 @@
       "restored_last": "Brouillon récupéré.",
       "restored_one": "Brouillon récupéré. {{count}} brouillon reste mis de côté.",
       "restored_other": "Brouillon récupéré. {{count}} brouillons restent mis de côté.",
+      "restored_dropped_one": "Brouillon récupéré sans {{files}}, introuvable désormais.",
+      "restored_dropped_many": "Brouillon récupéré sans {{files}}, introuvables désormais.",
+      "restored_dropped_other": "Brouillon récupéré sans {{files}}, introuvables désormais.",
+      "restored_nothing_dropped_one": "{{files}} est introuvable, donc ce brouillon mis de côté a été supprimé.",
+      "restored_nothing_dropped_many": "{{files}} sont introuvables, donc ce brouillon mis de côté a été supprimé.",
+      "restored_nothing_dropped_other": "{{files}} sont introuvables, donc ce brouillon mis de côté a été supprimé.",
       "save_failed": "Impossible de mettre le brouillon de côté : le stockage du navigateur est plein ou indisponible. Ton brouillon est toujours dans la zone de saisie.",
       "shortcut_label": "Mettre le brouillon de côté, ou le récupérer dans une zone de saisie vide",
       "stashed_many": "Brouillon mis de côté. {{count}} brouillons sont mis de côté ; appuie sur {{chord}} dans une zone de saisie vide pour en choisir un.",
