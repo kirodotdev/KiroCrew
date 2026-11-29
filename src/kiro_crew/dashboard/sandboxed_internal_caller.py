@@ -22,6 +22,7 @@ the owner's browser are untouched. Placement is read with the same kernel eviden
 from __future__ import annotations
 
 import asyncio
+from typing import Any
 
 from aiohttp import web
 
@@ -42,7 +43,10 @@ OWN_SLOT_ROUTES: frozenset[tuple[str, str]] = frozenset(
     }
 )
 
-_PLACEMENT_KEY = "sandboxed_internal_caller.not_on_host"
+#: Request key for the session an admitted sandboxed caller was held to; the
+#: handlers compare the session they are about to act on with it
+#: (:func:`rebound_refusal`), so a slot rebound while they await is refused.
+OWN_SESSION_KEY = "sandboxed_internal_caller.own_session"
 
 
 async def is_sandboxed_internal_caller(request: web.Request) -> bool:
@@ -51,14 +55,10 @@ async def is_sandboxed_internal_caller(request: web.Request) -> bool:
         return False
     if not _sessionless._platform_has_sandbox():
         return False
-    cached = request.get(_PLACEMENT_KEY)
-    if isinstance(cached, bool):
-        return cached
     loop = asyncio.get_running_loop()
     on_host = await loop.run_in_executor(
         local_auth_executor(), _sessionless._caller_on_host, request
     )
-    request[_PLACEMENT_KEY] = not on_host
     return not on_host
 
 
@@ -71,7 +71,7 @@ async def attested_session(request: web.Request) -> str:
     return (scope.session or "") if scope.verified else ""
 
 
-def _audit(request: web.Request, session: str, error: str) -> None:
+def _audit(request: Any, session: str, error: str) -> None:
     try:
         sel().log_api_access(
             caller=session or "internal",
@@ -117,8 +117,23 @@ async def own_slot_route_refusal(
     name = request.match_info.get(slot_param, "")
     slot = getattr(request.app.get("state"), "_slots", {}).get(name) if name else None
     if slot is not None and effective_session_key(slot) == session:
+        request[OWN_SESSION_KEY] = session
         return None
     _audit(request, session, "not the caller's own session")
+    return _not_own()
+
+
+def rebound_refusal(request: Any, target_key: str) -> web.Response | None:
+    """Refuse acting on *target_key* when the checkpoint held this request to another
+    session; ``None`` for every request it did not hold."""
+    pinned = request.get(OWN_SESSION_KEY)
+    if not pinned or target_key == pinned:
+        return None
+    _audit(request, pinned, "the slot was rebound to another session")
+    return _not_own()
+
+
+def _not_own() -> web.Response:
     return web.json_response(
         {"error": "owner authorization required", "code": "owner_only"}, status=403
     )

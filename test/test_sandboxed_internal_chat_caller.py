@@ -26,14 +26,15 @@ _SECRET = github_classic(seed=77)
 
 
 @pytest.fixture(autouse=True)
-def _hermetic(tmp_path, monkeypatch):
-    monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+def _hermetic(tmp_path, _floor_monkeypatch):
+    mp = _floor_monkeypatch
+    mp.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
     recorder = MagicMock()
-    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.sel", lambda: recorder)
-    monkeypatch.setattr(sic, "sel", lambda: recorder)
+    mp.setattr("kiro_crew.dashboard.chat_handlers.sel", lambda: recorder)
+    mp.setattr(sic, "sel", lambda: recorder)
     # No execution record is on disk for a test key; the scope then reads verified.
-    monkeypatch.setattr("kiro_crew.execution_context.read_session_execution", lambda key: None)
-    monkeypatch.setattr("kiro_crew.dashboard.token_auth_sessionless.sys.platform", "linux")
+    mp.setattr("kiro_crew.execution_context.read_session_execution", lambda key: None)
+    mp.setattr("kiro_crew.dashboard.token_auth_sessionless.sys.platform", "linux")
 
 
 def _app(state, *, mode: str, on_host: bool = False, attested: bool = True) -> web.Application:
@@ -334,3 +335,70 @@ async def test_owner_and_host_callers_are_untouched(tmp_path, mode, method, path
     with _placed(True):
         status, data = await _call(app, method, path.format(k="victim"), body, {})
     assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
+# ── a slot rebound after the checkpoint admitted the caller ──
+
+
+@pytest.mark.asyncio
+async def test_a_project_change_is_refused_when_the_slot_is_rebound_mid_request(tmp_path):
+    state, _ = _state_with_slots(tmp_path)
+    mine = state._slots["mine"]
+    before = mine.project
+    target = tmp_path / "proj"
+    target.mkdir()
+
+    def rebind_then_probe(raw: str):
+        mine.linked_session_key = "slack:999"  # a reconcile lands during the probe
+        return (str(target), True, False)
+
+    with (
+        _placed(False),
+        patch("kiro_crew.dashboard.chat_handlers.probe_project_dir", rebind_then_probe),
+    ):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            "/api/chat/slots/mine/project",
+            {"project": str(target)},
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+    assert mine.project == before
+
+
+@pytest.mark.asyncio
+async def test_a_fork_is_refused_when_the_slot_is_rebound_mid_request(tmp_path):
+    from kiro_crew.dashboard import chat_fork
+
+    state, _ = _state_with_slots(tmp_path)
+    mine = state._slots["mine"]
+    real = chat_fork.resolve_fork_source
+
+    async def rebind_then_resolve(slot, **kwargs):
+        mine.linked_session_key = "slack:999"
+        return await real(slot, **kwargs)
+
+    mine.messages.append({"role": "user", "content": "hello", "id": "m1"})
+    with _placed(False), patch.object(chat_fork, "resolve_fork_source", rebind_then_resolve):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            "/api/chat/slots/mine/fork",
+            {},
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+    assert set(state._slots) == {"mine", "victim", "linked"}
+
+
+def test_the_point_of_use_check_holds_only_a_pinned_request():
+    from kiro_crew.dashboard.chat_api.app_admission import _app_cancel_denied
+
+    slot = MagicMock(key="mine", _app="")
+    pinned = {sic.OWN_SESSION_KEY: "dashboard:mine"}
+    assert _app_cancel_denied(pinned, slot, "op", "dashboard:mine") is None
+    refused = _app_cancel_denied(pinned, slot, "op", "slack:999")
+    assert refused is not None and refused.status == 403
+    # A request the checkpoint did not hold (owner, host caller) is not judged.
+    assert _app_cancel_denied({}, slot, "op", "slack:999") is None

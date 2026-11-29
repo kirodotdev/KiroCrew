@@ -1658,7 +1658,15 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   only when its attested key equals `effective_session_key(slot)`. A caller naming
   no attested session gets 403 `session_required`; any other slot, a missing one
   included, gets 403 `owner_only`. Both write an
-  `internal_auth.sandboxed_chat_caller` `denied` row.
+  `internal_auth.sandboxed_chat_caller` `denied` row. An admitted caller is held
+  to that key at the point of use too (`rebound_refusal`): the project, workspace
+  and agent handlers check the session they act on through `_app_cancel_denied`
+  under their lock, and the fork handler before it forks, so a slot rebound to
+  another session while the handler awaits is refused 403 `owner_only`. Close
+  does not await between the checkpoint and the close.
+
+Windows has no OS sandbox to tell such a caller apart, so this rule does not apply
+there.
 
 The owner's browser, `kirocrew chat --headless` (an owner cookie), host callers and
 app callers are untouched. The approval and mode routes refuse every internal

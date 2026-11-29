@@ -581,6 +581,11 @@ async def api_chat_slot_fork(
             status=400,
         )
 
+    from kiro_crew.dashboard.sandboxed_internal_caller import rebound_refusal
+
+    rebound = rebound_refusal(request, effective_session_key(slot))
+    if rebound is not None:
+        return rebound
     result = await fork_slot(
         state,
         source,
