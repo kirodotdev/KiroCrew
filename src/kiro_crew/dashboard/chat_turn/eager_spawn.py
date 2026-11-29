@@ -1157,7 +1157,7 @@ async def _spawn_admitted_prefetch(
         logger.info("Eager spawn: slot %s vanished mid-handshake, removing session", slot.key)
         # Shielded as in _prefetch_ttl: a later slot signal cancels this task, and
         # a cancel after the pop would leak the process holding the session lock.
-        await asyncio.shield(sessions.remove(session_key))
+        await asyncio.shield(sessions.remove(session_key, forget_unused_start=True))
         return
     # Same shape for a binding change: a switch handler's reset ran
     # before registration and found nothing, so the session we just
@@ -1170,7 +1170,7 @@ async def _spawn_admitted_prefetch(
             slot.key,
         )
         # Shielded for the same reason as the vanished-slot removal above.
-        await asyncio.shield(sessions.remove(session_key))
+        await asyncio.shield(sessions.remove(session_key, forget_unused_start=True))
         return
     sessions.release(session_key)
     settle_effort_overlay_clear(slot, _overlay_mark, is_new=is_new, provider=_provider)
