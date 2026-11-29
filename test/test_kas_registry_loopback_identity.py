@@ -28,6 +28,9 @@ from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 _SESSION = "dashboard:chat-governed"
 
+# One worker with the site's other live-process tests (test_kas_registry_loopback.py).
+pytestmark = pytest.mark.xdist_group(name="kas_registry_loopback_live")
+
 
 @pytest.fixture(autouse=True)
 def _no_git_fingerprint(_floor_monkeypatch):

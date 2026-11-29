@@ -23,13 +23,13 @@ from kiro_crew import kas_registry_loopback as reg
 from kiro_crew import loopback_peer
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
+from kiro_crew.testing.wait import default_timeout
 
-
-@pytest.fixture(autouse=True)
-def _clean_table():
-    reg._reset_for_tests()
-    yield
-    reg._reset_for_tests()
+# The live cases each need a process tree of their own shape (a caller one, two or
+# four processes below the recorded one, a child of the engine), so no one child
+# can serve them all. One worker runs them one after another instead, together
+# with the identity module's real gatewayd, so no two of them cold-start at once.
+pytestmark = pytest.mark.xdist_group(name="kas_registry_loopback_live")
 
 
 def _element(name: str = "kirocrew-core", token: str = "tok-a", **extra):
@@ -484,7 +484,8 @@ class _Callers:
             stdout=asyncio.subprocess.PIPE,
         )
         self.procs.append(proc)
-        assert (await asyncio.wait_for(proc.stdout.readline(), 60)).strip() == b"ready"
+        ready = await asyncio.wait_for(proc.stdout.readline(), default_timeout())
+        assert ready.strip() == b"ready"
         return proc
 
     def register(self, proc, token: str) -> None:
@@ -497,7 +498,8 @@ class _Callers:
         """What the site answered the caller: ``"403"``, or ``"200 <body>"``."""
         proc.stdin.write(b"go\n")
         await proc.stdin.drain()
-        return (await asyncio.wait_for(proc.stdout.readline(), 60)).decode().strip()
+        answer = await asyncio.wait_for(proc.stdout.readline(), default_timeout())
+        return answer.decode().strip()
 
 
 @contextlib.asynccontextmanager
@@ -518,7 +520,7 @@ async def _site_and_callers(tmp_path, monkeypatch):
         for proc in callers.procs:
             if proc.returncode is None:
                 proc.stdin.close()
-                await asyncio.wait_for(proc.wait(), 60)
+                await asyncio.wait_for(proc.wait(), default_timeout())
         for key in list(site._BRIDGES):
             await site._drop(key)
         await server.close()
@@ -529,7 +531,7 @@ async def _site_and_callers(tmp_path, monkeypatch):
 @pytest.mark.parametrize(
     ("wrappers", "below", "served"),
     [
-        (0, 0, True),  # the engine is the process Crew started
+        # The engine as the very process Crew started is the attested-session test above.
         (1, 0, True),  # sandbox launcher -> engine, or kiro-cli -> engine
         (2, 0, True),  # sandbox launcher -> kiro-cli -> engine
         (4, 0, True),  # the same below a host's own kiro-cli shims
