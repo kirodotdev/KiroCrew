@@ -7240,6 +7240,13 @@ a daemon thread into a queue the loop waits on with the same short timeout; the
 worker, the parked-call timer, cancels and ping answers do not depend on how a
 frame was read.
 
+**A call still running at EOF.** At stdin EOF the loop waits `_EOF_JOIN_SECS`
+(5 s) for the call on the worker, then exits. A call still running then never
+gets its answer, so the loop logs one WARNING, `stdio EOF: tool call abandoned;
+tool=<name> age_s=<run time> join_s=<wait>`, with no arguments, request id or
+result; a call that ends inside the wait is settled as any finished call is
+and logs nothing new.
+
 **The progress heartbeat.** A parked call whose `tools/call` carried a
 `_meta.progressToken` (a string or an integer; `request_progress_token`) gets an
 MCP `notifications/progress` every `PROGRESS_HEARTBEAT_SECS` (30s) while it is
