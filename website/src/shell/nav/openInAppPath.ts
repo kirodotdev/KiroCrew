@@ -53,10 +53,16 @@ export function useOpenInAppPath(): (path: string) => void {
       // and tell a failed lookup from a confirmed deletion.
       const switchOrResume = (key: string) => {
         const closedKey = sessionKeyFrom(key)
+        const requestBurst = appStore.getState().chat.requestBurst
         void dispatch(switchSlot({ key, announceOnMissing: true, quietOnMissing: closedKey !== null, leaveSplit: true })).then(action => {
           if (!closedKey || !switchSlot.rejected.match(action) || !action.payload || !isMissingSlotError(action.payload)) return
-          // A later switch owns the pane now; do not pull it back.
-          const stillCurrent = () => appStore.getState().chat.slotSwitchLatestRequestId === action.meta.requestId
+          // A later switch, or a resume or fork started since the link (an
+          // Older Sessions pick), supersedes it; do not pull the pane back.
+          // `requestSeq` would also count the page's own automatic create.
+          const stillCurrent = () => {
+            const chat = appStore.getState().chat
+            return chat.slotSwitchLatestRequestId === action.meta.requestId && chat.requestBurst === requestBurst
+          }
           if (!stillCurrent()) return
           const showActionError = (message: string) => { dispatch(setAgentSwitchNotice({ message, error: true })) }
           void openClosedSession({ key: closedKey, title: closedKey, leaveSplit: true }, dispatch, showActionError, stillCurrent).then(outcome => {
