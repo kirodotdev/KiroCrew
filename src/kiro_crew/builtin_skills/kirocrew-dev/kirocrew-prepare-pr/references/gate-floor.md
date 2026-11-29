@@ -334,12 +334,26 @@ cross-surface path runs only vitest, so **jscpd and the Electron specs are
 explicit floor entries**. Without them they would disappear from the floor as a
 side effect of a speed change.
 
+## A partial check beside a scan no workstation can run
+
+CI's `Internal Content Scan` judges a change's added lines against a ruleset kept
+outside this repository and fetched with credentials only CI holds
+(`docs/system-specs/oss-fork-boundaries.md`), so no floor entry reproduces it. The
+floor carries `scripts/check_home_folder_names.py` beside it, which refuses one shape
+on the lines a change adds: a home folder named after a person, under `/home`,
+`/Users` or a drive's `\Users`, its name two or more capitalised words. It is
+**partial**, and every verdict it prints says so: its pass is not a prediction of the
+scan's verdict, which stays CI's. A one-word home folder name, this repository's usual
+placeholder in tests, passes: refusing it would stop many ordinary test changes over a
+path no reader mistakes for a person's.
+
 ## Checks with no local entry point
 
 Deliberately absent from the floor, because nothing local reproduces them: the
-`Automated Rule Check` greps, the inclusive-language scan, and the
-conventional-commit **PR-title** check. They are named here so their absence is a
-decision on the record rather than an omission.
+`Automated Rule Check` greps, the inclusive-language scan, the conventional-commit
+**PR-title** check, and the `Internal Content Scan`, which the home-folder check above
+sits beside without copying. They are named here so their absence is a decision on
+the record rather than an omission.
 
 `check_per_file_coverage.py` is a partial member of this class. Its **self-test**
 is a floor gate, because the gate's own decision logic is exactly what a local
