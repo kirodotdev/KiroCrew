@@ -475,7 +475,9 @@ def _create(wt, repo: str, dest: str, branch: str, workspace_dir: str, slug: str
             wt._cleanup_partial(repo, dest, branch, claimed=True, created=False, base_sha=base_sha)
         raise
     try:
-        proc = wt._run_git(["worktree", "add", dest, branch], repo)
+        # Under the C locale, as the route's own add: the lock a killed add leaves
+        # must read `initializing` for `_deregister_missing` to lift it.
+        proc = wt._run_git(["worktree", "add", dest, branch], repo, env=wt._c_locale_env())
     except (subprocess.TimeoutExpired, OSError):
         _unwind_add(wt, repo, dest, branch, made, claimed=claimed, base_sha=base_sha)
         raise
@@ -690,7 +692,9 @@ def make_run_worktree(cwd: str, run_id: str, allowed_roots: list[str]) -> RunWor
         except OSError as exc:
             raise WorktreeRefused(f"isolate: cannot make {dest}: {exc.strerror or exc}") from None
         try:
-            proc = wt._run_git(["worktree", "add", "--detach", dest, base], repo)
+            proc = wt._run_git(
+                ["worktree", "add", "--detach", dest, base], repo, env=wt._c_locale_env()
+            )
         except (subprocess.TimeoutExpired, OSError):
             _unwind_add(wt, repo, dest, "", made, claimed=False, base_sha="")
             raise
