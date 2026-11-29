@@ -1000,7 +1000,11 @@ engine instead ([aws-control.md](aws-control.md)).
   already does. A lapsed sign-in says so in the header, with Sign in
   again as its one filled button, and the Credits card shows only for a real
   reading. A live sign-in with no refresh token says, in one muted line, that it
-  cannot renew itself. Never a token. It is
+  cannot renew itself. A company sign-in (IAM Identity Center or External IdP)
+  says in one muted line which AWS account and Region its Kiro profile is set up
+  in: `GET /api/kas-login`'s `profile` (`control_plane.profile_location` of the
+  stored profile ARN; `null` for a social or Builder ID sign-in, whose profile is
+  Kiro's own). Never the ARN, never a token. It is
   reachable from the chat error row an `AcpAuthRequired` turn produces
   (`chat_utils.AUTH_REQUIRED_KIND` → "Sign in to Kiro", navigating to
   `KIRO_SIGN_IN_PATH` = `/settings/kiro-account?highlight=key:kiro-sign-in`

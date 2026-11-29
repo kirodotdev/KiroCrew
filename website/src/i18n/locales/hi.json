@@ -16777,6 +16777,7 @@
       "kiroSignInCard": {
         "checking": "साइन-इन जाँचा जा रहा है…",
         "signed_in_with": "{{provider}} से साइन इन किया गया",
+        "profile_location": "Kiro AWS खाते {{account}}, क्षेत्र {{region}} में सेट अप है।",
         "access_token_expires": "एक्सेस टोकन {{when}} समाप्त होगा ({{at}})।",
         "sign_in_expired": "साइन-इन समाप्त हो गया।",
         "sign_in_expired_body": "सेशन और एजेंट का काम फिर से शुरू करने के लिए फिर से साइन इन करो।",

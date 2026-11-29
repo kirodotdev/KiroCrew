@@ -16334,6 +16334,7 @@
       "kiroSignInCard": {
         "checking": "正在检查登录状态…",
         "signed_in_with": "已通过 {{provider}} 登录",
+        "profile_location": "Kiro 设置在 AWS 账户 {{account}}，区域 {{region}}。",
         "access_token_expires": "访问令牌 {{when}} 到期（{{at}}）。",
         "sign_in_expired": "登录已失效。",
         "sign_in_expired_body": "重新登录即可恢复会话和 agent 工作。",

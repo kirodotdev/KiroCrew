@@ -208,6 +208,16 @@ function SignedInSummary({ status, onReauth, secondary = false }: { status: KasL
           {i18nT('app.signed_in_with', { provider })}
         </div>
       ) : null}
+      {/* A company sign-in: where its Kiro profile lives. The gateway sends it
+          for Identity Center and External IdP sign-ins only. */}
+      {!secondary && status.profile ? (
+        <p className="mt-2 max-w-full text-[13px] text-muted" data-testid="kiro-sign-in-profile">
+          {i18nT('pages.developer.kiroSignInCard.profile_location', {
+            account: status.profile.account,
+            region: status.profile.region,
+          })}
+        </p>
+      ) : null}
       {/* A live sign-in with nothing to renew it: the only signal that it will
           lapse on its own, so it is the one expiry note this header keeps. */}
       {!lapsed && status.has_refresh_token === false ? (

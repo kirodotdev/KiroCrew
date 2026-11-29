@@ -17220,6 +17220,7 @@
       "kiroSignInCard": {
         "checking": "Comprobando el inicio de sesión…",
         "signed_in_with": "Sesión iniciada con {{provider}}",
+        "profile_location": "Kiro está configurado en la cuenta de AWS {{account}}, región {{region}}.",
         "access_token_expires": "El token de acceso caduca {{when}} ({{at}}).",
         "sign_in_expired": "Inicio de sesión caducado.",
         "sign_in_expired_body": "Vuelve a iniciar sesión para reanudar las sesiones y el trabajo de los agentes.",

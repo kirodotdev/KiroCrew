@@ -278,6 +278,13 @@ export interface KasLoginStatus {
    */
   usable: boolean
   /**
+   * The AWS Region and 12-digit AWS account of the Kiro profile a company
+   * sign-in (IAM Identity Center or External IdP) runs in, from its profile
+   * ARN. null for any other sign-in, whose profile is Kiro's own, and when
+   * signed out; absent on an older gateway.
+   */
+  profile?: { region: string; account: string } | null
+  /**
    * What the Company SSO form starts filled in with when this browser has
    * submitted none: the saved `agent.kas_sso_start_url` / `agent.kas_sso_region`,
    * else the edition's default. Both '' when nothing supplies one; absent on an

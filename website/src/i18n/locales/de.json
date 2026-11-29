@@ -16777,6 +16777,7 @@
       "kiroSignInCard": {
         "checking": "Anmeldung wird geprüft…",
         "signed_in_with": "Angemeldet mit {{provider}}",
+        "profile_location": "Kiro ist im AWS-Konto {{account}}, Region {{region}}, eingerichtet.",
         "access_token_expires": "Zugriffstoken läuft {{when}} ab ({{at}}).",
         "sign_in_expired": "Anmeldung abgelaufen.",
         "sign_in_expired_body": "Melde dich erneut an, um Sitzungen und die Arbeit der Agenten fortzusetzen.",
