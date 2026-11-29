@@ -60,14 +60,12 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
   }, [])
 
   // The editor caps at max-h-[480px], so opening it can collapse a tall block
-  // by thousands of pixels with the scroll offset left where it was -- most
-  // visibly from the FOOTER'S edit button, whose whole point is reachability
-  // on a block long enough that its start has scrolled off screen. One code
-  // path handles both triggers, gated on the wrapper's top actually being
-  // above the viewport: unconditionally calling scrollIntoView would also
-  // fire for a HEADER edit on a block sitting mid-viewport (top already
-  // visible, just not flush with it), yanking the page up for no reason the
-  // click gave it.
+  // by thousands of pixels with the scroll offset left where it was: the
+  // header is sticky, so its edit button is pressed mid-block once the
+  // block's start has scrolled off screen. Gated on the wrapper's top actually
+  // being above the viewport: unconditionally calling scrollIntoView would
+  // also fire for a block sitting mid-viewport (top already visible, just not
+  // flush with it), yanking the page up for no reason the click gave it.
   const startEditing = useCallback((e: React.MouseEvent<HTMLElement>) => {
     setBlockWidth(e.currentTarget.closest<HTMLElement>('.code-block')?.clientWidth)
     setEditing(true)
@@ -93,21 +91,16 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
     </button>
   )
 
-  // Run + Edit in the header is pre-existing (legacy status under the
-  // dashboard's max-two-buttons-per-row cap); the footer is a NEW row this
-  // component adds, so it stays under the cap on its own -- Edit only, no
-  // Run. Run-in-terminal is also the less likely action to want from the
-  // bottom of a long block: it targets the block's start, not wherever the
-  // reader scrolled to.
+  // Run + Edit beside Copy in the header predates the dashboard's
+  // max-two-buttons-per-row cap and keeps its legacy status.
   const headerActions = complete ? <>{showRunBtn && <RunInTerminalBtn code={code} lang={lang} />}{editBtn}</> : undefined
-  const footerActions = complete ? editBtn : undefined
 
   // A command the agent could not run itself, handed to the person as a card
   // (RunYourselfCard). Until the fence closes it streams as a plain block.
   if (runYourselfCard && complete && !unclosed && lang === RUN_YOURSELF_LANG) return <RunYourselfCard code={code} summary={runYourselfSummary(info)} />
 
   if (!editing) {
-    return <CodeBlock code={code} lang={lang} complete={complete} headerActions={headerActions} footerActions={footerActions} sourceStartLine={sourceStartLine} />
+    return <CodeBlock code={code} lang={lang} complete={complete} headerActions={headerActions} sourceStartLine={sourceStartLine} />
   }
 
   return (
@@ -117,7 +110,7 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
       {/* The header closes off the scroll box below it: once the editor scrolls,
           a partly visible first line meets the header edge, and without a rule
           between them it reads as text sliding under the title bar. Same token
-          as the read-only block's footer rule. */}
+          as the block's own border. */}
       <div className="flex items-center justify-between px-3 py-1 border-b border-border">
         <span className="flex items-baseline gap-2 min-w-0">
           <span className="text-muted text-[13px] font-mono">{lang || 'code'}</span>

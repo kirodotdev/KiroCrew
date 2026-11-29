@@ -510,6 +510,16 @@ file-tree-container{
 [data-pinned-standin="folding"] [data-role="user"] > [data-message-actions]{visibility:visible;opacity:1}
 [data-pinned-standin] [data-message-edit]{display:none}
 
+/* The transcript's top inset (`--mc-transcript-top-inset`, written on the
+   scroller by usePinnedPrompt) is where a code block's sticky header stops, and
+   it only means something against the transcript scroller itself. A scroll
+   container nested in a row (a capped card body, a sideways-scrolling table,
+   a clipping wrapper) becomes the header's own scrollport, so it resets the
+   inset and the header sticks at that box's top instead of being pushed into
+   the code. The attribute forms catch overflow set inline, by value, since an
+   inline `overflow: visible` is no scroll container. */
+.chat-container :is(.overflow-auto,.overflow-scroll,.overflow-hidden,.overflow-x-auto,.overflow-x-scroll,.overflow-x-hidden,.overflow-y-auto,.overflow-y-scroll,.overflow-y-hidden,[style*="overflow: auto"],[style*="overflow: scroll"],[style*="overflow: hidden"],[style*="overflow-x: auto"],[style*="overflow-x: scroll"],[style*="overflow-x: hidden"],[style*="overflow-y: auto"],[style*="overflow-y: scroll"],[style*="overflow-y: hidden"]){--mc-transcript-top-inset:0px}
+
 
 /* A side panel sliding under a trackpad drag (utils/panelSlide.ts): the
    text reflows under a still pointer on every frame, so the hovered message

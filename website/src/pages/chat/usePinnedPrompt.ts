@@ -180,7 +180,7 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
   }, [scrollerRef])
   // Recompute which prompt is pinned, and how far the incoming prompt has
   // pushed it out, from the current scroll position.
-  const updatePinnedPrompt = useCallback(() => {
+  const recomputePinned = useCallback(() => {
     const el = scrollerRef.current
     if (!el) return
     // A side panel sliding, or the transcript settling its place after it
@@ -502,6 +502,32 @@ export function usePinnedPrompt({ scrollerRef, requiresMountedHandoff = false }:
       stripUncovered,
     }))
   }, [requiresMountedHandoff, scrollerRef, setPinned])
+  // How far the title row and the pinned card reach down over the scroller,
+  // written on it as `--mc-transcript-top-inset`: the line a code block's
+  // sticky header stops at (CodeBlock). The card's part is its displayed
+  // height (byline included, so an expanded or peeked card counts in full),
+  // floored by the collapsed `bannerH` before the card has laid out, plus the
+  // band's padding: the opaque mask's bottom. Published after every recompute,
+  // including the card's ResizeObserver ones, so a scroller that mounts, a fold
+  // that moves or a card that expands is picked up on the next one, and written
+  // only when the value changes: every row inherits the property, so a write
+  // restyles all of them. A card being pushed out or folding paints over a
+  // stuck header for those frames, as it does over any row.
+  const publishTopInset = useCallback(() => {
+    const el = scrollerRef.current
+    const foldTop = pinFoldRef.current?.getBoundingClientRect().top
+    if (!el || foldTop == null) return
+    const bannerH = pinnedRef.current?.bannerH
+    const cardH = bannerH == null ? null : Math.max(pinCardRef.current?.getBoundingClientRect().height ?? 0, bannerH)
+    const fold = foldTop - el.getBoundingClientRect().top
+    const inset = cardH == null ? fold : fold + pinPushTravel(cardH) + ROW_PAD_Y
+    const value = `${Math.max(0, Math.round(inset))}px`
+    if (el.style.getPropertyValue('--mc-transcript-top-inset') !== value) el.style.setProperty('--mc-transcript-top-inset', value)
+  }, [scrollerRef])
+  const updatePinnedPrompt = useCallback(() => {
+    recomputePinned()
+    publishTopInset()
+  }, [recomputePinned, publishTopInset])
   const updatePinnedPromptRef = useRef(updatePinnedPrompt)
   updatePinnedPromptRef.current = updatePinnedPrompt
   // The card grows at rest with no scroll to run the recompute — the hover peek

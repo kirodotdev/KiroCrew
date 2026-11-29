@@ -611,7 +611,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
             transition={{ duration: 0.28, ease: 'easeOut' }}
             onAnimationComplete={() => setCollapseDone(true)}
           >
-            <div className={`message-bubble mc-message-font-scope msg-content px-4 py-2 leading-relaxed rounded-xl overflow-hidden min-w-0 w-fit max-w-full ${tone === 'accent' ? 'user-bubble user-bubble-accent bg-accent text-accent-fg' : 'user-bubble bg-card text-card-fg'}`} style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
+            <div className={`message-bubble mc-message-font-scope msg-content px-4 py-2 leading-relaxed rounded-xl flow-root overflow-clip min-w-0 w-fit max-w-full ${tone === 'accent' ? 'user-bubble user-bubble-accent bg-accent text-accent-fg' : 'user-bubble bg-card text-card-fg'}`} style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
               {renderContent(lastBubbleBodyRef.current, meta, messageTs || ((meta as { clientTs?: string })?.clientTs))}
             </div>
           </motion.div>
@@ -782,6 +782,9 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     // the transcript row clamps to --mc-content-width, so Settings → Chat →
     // Content Width governs it exactly as it governs agent output (#8398), while
     // `w-fit` keeps a short message hugging its text.
+    // `flow-root overflow-clip`, not `overflow-hidden`: the same clip and
+    // margin containment without a scroll container, so a code block's sticky
+    // header (CodeBlock) sticks to the transcript's scroller.
     // A carried quote gives the bubble a FIXED floor (16rem), because the card
     // inside takes no intrinsic width (see QuoteCard) and a quoted "why?" would
     // otherwise draw a 60px card. Fixed, not a percentage: every box between
@@ -791,7 +794,7 @@ const UserMessage = memo(function UserMessage({ content, meta, timestamp: timest
     // Disable is safe: the keyboard-accessible edit path is the aria-labelled
     // pencil button in the action row below, not this bubble.
     // eslint-disable-next-line jsx-a11y/no-static-element-interactions
-    <div ref={userRef} data-hl-scope="" onCopy={handleCopy} onDoubleClick={dblClickEdits ? handleDoubleClick : undefined} onAnimationEnd={landedFlash ? endLandedFlash : undefined} data-landed-from-steer={landedFlash ? '' : undefined} className={`message-bubble mc-message-font-scope msg-content px-4 py-2 leading-relaxed rounded-xl overflow-hidden min-w-0 w-fit max-w-full ${carriedQuote ? 'min-w-64' : ''} ${landedFlash ? 'animate-steer-landed' : ''} ${isSteer ? 'bg-accent-subtle text-text' : outlined ? 'user-bubble user-bubble-other text-text ring-1 ring-inset ring-border-strong forced-colors:border' : tone === 'accent' ? 'user-bubble user-bubble-accent bg-accent text-accent-fg' : 'user-bubble bg-card text-card-fg'}`} style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
+    <div ref={userRef} data-hl-scope="" onCopy={handleCopy} onDoubleClick={dblClickEdits ? handleDoubleClick : undefined} onAnimationEnd={landedFlash ? endLandedFlash : undefined} data-landed-from-steer={landedFlash ? '' : undefined} className={`message-bubble mc-message-font-scope msg-content px-4 py-2 leading-relaxed rounded-xl flow-root overflow-clip min-w-0 w-fit max-w-full ${carriedQuote ? 'min-w-64' : ''} ${landedFlash ? 'animate-steer-landed' : ''} ${isSteer ? 'bg-accent-subtle text-text' : outlined ? 'user-bubble user-bubble-other text-text ring-1 ring-inset ring-border-strong forced-colors:border' : tone === 'accent' ? 'user-bubble user-bubble-accent bg-accent text-accent-fg' : 'user-bubble bg-card text-card-fg'}`} style={{ overflowWrap: 'anywhere', wordBreak: 'break-word', fontSize: 'var(--mc-message-font-size, 14px)' }}>
       {/* `messageTs` FIRST, `clientTs` only as a fallback. The opposite order is
           correct for the audio key above, which wants the optimistic bubble's own
           identity, but this value is COMPARED against server-clock slot mint
