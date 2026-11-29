@@ -1210,3 +1210,52 @@ async def test_counts_refuse_a_bad_time(real_log):
 
     assert status == 400
     assert body["code"] == "invalid_time"
+
+
+_FLAG = "\U0001f1fa\U0001f1f8"
+_THAI = "\u0e01\u0e49"
+
+
+@pytest.mark.parametrize("cluster", [_FLAG, _THAI], ids=["flag", "thai_tone"])
+def test_the_excerpt_is_cut_before_a_character_it_would_split(cluster):
+    limit = shs.PLAIN_SNIPPET_MAX
+
+    out = shs._plain_snippet("x" * (limit - 1) + cluster + "y" * 30)
+
+    assert out == "x" * (limit - 1) + "\u2026"
+
+
+@pytest.mark.parametrize("cluster", [_FLAG, _THAI], ids=["flag", "thai_tone"])
+def test_a_listed_name_is_cut_before_a_character_it_would_split(cluster):
+    keep = shs.MAX_LABEL_CHARS - 2
+
+    out = shs._label("z" * keep + cluster + "w" * 30)
+
+    assert out == "z" * keep + "\u2026"
+
+
+@pytest.mark.parametrize("cluster", [_FLAG, _THAI], ids=["flag", "thai_tone"])
+def test_a_whole_character_that_ends_at_the_cut_is_kept(cluster):
+    limit, name = shs.PLAIN_SNIPPET_MAX, shs.MAX_LABEL_CHARS - 1
+
+    excerpt = shs._plain_snippet("x" * (limit - len(cluster)) + cluster + "y" * 30)
+    label = shs._label("z" * (name - len(cluster)) + cluster + "w" * 30)
+
+    assert excerpt == "x" * (limit - len(cluster)) + cluster + "\u2026"
+    assert label == "z" * (name - len(cluster)) + cluster + "\u2026"
+
+
+def test_text_at_each_limit_comes_back_as_it_is():
+    assert shs._plain_snippet("a" * shs.PLAIN_SNIPPET_MAX) == "a" * shs.PLAIN_SNIPPET_MAX
+    assert shs._label("a" * shs.MAX_LABEL_CHARS) == "a" * shs.MAX_LABEL_CHARS
+
+
+def test_plain_text_over_each_limit_is_cut_at_the_same_index():
+    assert shs._plain_snippet("a" * 300) == "a" * shs.PLAIN_SNIPPET_MAX + "\u2026"
+    assert shs._label("a" * 300) == "a" * (shs.MAX_LABEL_CHARS - 1) + "\u2026"
+
+
+def test_a_listed_name_with_a_credential_is_still_redacted():
+    token = SAMPLE_SLACK_BOT_TOKEN
+
+    assert token not in shs._label(f"{token}.pdf")
