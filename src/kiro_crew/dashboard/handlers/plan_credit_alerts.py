@@ -19,7 +19,11 @@ and back does not tell the first account's crossings again.
 Only a current reading that names its account counts: an unavailable one, a stale one
 dimmed after a failed refresh, one without a plan size, or one that names no account
 neither notifies nor changes what was told. Evaluations claim a crossing one at a time
-(:data:`_record_lock`), so two refreshes that finish together tell it once.
+(:data:`_record_lock`), so two refreshes that finish together tell it once. A record
+that is there but cannot be read, or cannot be written, skips that refresh's check
+and is left as it is, with one warning logged: nothing told is forgotten, the next
+refresh tries again, and a record that stays unreadable sends no alert until it is
+fixed.
 """
 
 from __future__ import annotations
@@ -33,7 +37,7 @@ import threading
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.atomic_write import atomic_write
+from kiro_crew.atomic_write import atomic_write, read_bytes_with_retry
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.paths import config_dir
 from kiro_crew.notifications.bus import NotificationPayload
@@ -58,10 +62,16 @@ def _state_path() -> Path:
 
 
 def _read_record(path: Path) -> dict[str, Any]:
-    """What was told, or an empty record for a missing or unreadable file."""
+    """What was told, or an empty record for a missing file or one that is not JSON.
+
+    The read goes through :func:`read_bytes_with_retry`, which waits out a Windows
+    sharing violation when called off the event loop, the way the write does. Any other
+    read failure (the file is there but cannot be opened) raises, so the caller does not
+    rewrite the record from an empty read and drop what the other accounts were told.
+    """
     try:
-        record = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
+        record = json.loads(read_bytes_with_retry(path).decode("utf-8"))
+    except (FileNotFoundError, ValueError):
         return {}
     return record if isinstance(record, dict) else {}
 
@@ -143,7 +153,12 @@ def _evaluate(usage: dict[str, Any], account: str) -> str | None:
         return None
     path = _state_path()
     with _record_lock:
-        stored = _read_record(path).get("accounts")
+        try:
+            stored = _read_record(path).get("accounts")
+        except OSError:
+            # Unable to see what was told: skip this check rather than forget it all.
+            logger.warning("Plan credit alert: cannot read what was told", exc_info=True)
+            return None
         accounts = dict(stored) if isinstance(stored, dict) else {}
         entry = accounts.get(account)
         entry = entry if isinstance(entry, dict) else {}
