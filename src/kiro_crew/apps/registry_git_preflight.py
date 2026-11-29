@@ -10,12 +10,22 @@ stopped the app's backend. Asking once, up front, gives one plain sentence and a
 The question is the same ``shutil.which("git")`` lookup the former built-in
 adoption asks before it chooses between a git fetch and the pin archive, over
 the same ``PATH`` every registry git spawn inherits.
+
+On Windows that ``PATH`` is the one the gateway started with, and installing
+Git for Windows only changes the PATH stored for new processes. So a miss there
+also looks in Git for Windows' fixed install folders, and a hit is put at the front of
+this process's ``PATH``: the refusal's Retry then finds the git the user just
+installed, and every later spawn resolves the same one.
 """
 
 from __future__ import annotations
 
+import os
 import shutil
+import sys
 from typing import Any
+
+from kiro_crew.platform_compat_trust import trusted_git_bin
 
 GIT_UNAVAILABLE_CODE = "git_unavailable"
 
@@ -24,20 +34,56 @@ GIT_UNAVAILABLE_ERROR = (
     "on this machine. Install git and retry."
 )
 
+_GIT_DOWNLOAD_PAGE = "https://git-scm.com/downloads/"
+
+
+def git_download_url(platform: str | None = None) -> str:
+    """git's official download page for the gateway host's OS.
+
+    The gateway host is the machine that needs git, which is not always the
+    machine the browser runs on, so the page is chosen here, not by the client.
+    """
+    platform = sys.platform if platform is None else platform
+    if platform.startswith("win"):
+        return _GIT_DOWNLOAD_PAGE + "win"
+    if platform == "darwin":
+        return _GIT_DOWNLOAD_PAGE + "mac"
+    return _GIT_DOWNLOAD_PAGE + "linux"
+
+
+def git_on_path(platform: str | None = None) -> bool:
+    """Whether ``git`` resolves on this process's ``PATH``, after the Windows lookup.
+
+    On Windows a miss asks :func:`~kiro_crew.platform_compat_trust.trusted_git_bin`,
+    the one Git for Windows resolver, and puts the folder of its hit at the
+    front of ``PATH``.
+    """
+    if shutil.which("git") is not None:
+        return True
+    if (sys.platform if platform is None else platform) != "win32":
+        return False
+    git = trusted_git_bin()
+    if git is None:
+        return False
+    os.environ["PATH"] = os.path.dirname(git) + os.pathsep + os.environ.get("PATH", "")
+    return True
+
 
 def git_unavailable_refusal(name: str) -> dict[str, Any] | None:
     """The refusal for a registry install or update of *name* when git is missing.
 
-    ``None`` when ``git`` resolves on ``PATH``. Otherwise the result dict both
+    ``None`` when ``git`` resolves (:func:`git_on_path`). Otherwise the result dict both
     ``install_from_registry`` and the update route return, with the human
-    sentence in ``error`` (the install banner renders it) and the machine slug
-    in ``code``.
+    sentence in ``error`` (the install banner renders it), the machine slug
+    in ``code``, and git's download page for this host in ``downloadUrl`` (the
+    banner links it beside an in-place Retry).
     """
-    if shutil.which("git") is not None:
+    if git_on_path():
         return None
     return {
         "ok": False,
         "name": name,
         "code": GIT_UNAVAILABLE_CODE,
         "error": GIT_UNAVAILABLE_ERROR,
+        "downloadUrl": git_download_url(),
     }

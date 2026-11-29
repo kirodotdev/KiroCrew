@@ -179,6 +179,7 @@ async def _update_app(request: web.Request) -> web.Response:
                         "name": name,
                         "code": git_refusal["code"],
                         "error": git_refusal["error"],
+                        "downloadUrl": git_refusal["downloadUrl"],
                     },
                     status=400,
                 )
