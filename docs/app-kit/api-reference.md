@@ -821,6 +821,10 @@ logs a console warning and stops switching back, showing no chat, until it gets 
 <ChatPanel slotKey="coder-abc123" conversationOnly />
 ```
 
+A mounted panel keeps its session from being badged unread only while the panel can be seen.
+While your page keeps it hidden (for example under `display: none`, to load a chat ahead of
+time), the session is badged for replies not yet read, as if the panel were not mounted.
+
 Set `expandSteps` when the user watches a long run and the agent's work should be readable
 without a click per row. The panel's transcript then reads as if the user had turned on **Show
 Thinking Inline**, **Tool calls start expanded** and **Reasoning starts expanded** in Settings:
