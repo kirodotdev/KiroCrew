@@ -731,10 +731,13 @@ def _doctor_mcp_share_refused(cfg: KiroCrewConfig, issues: list[str]) -> None:
         problem = approvals_store_problem()
         if problem is not None:
             print(f"  mcp sharing: ⚠ cannot read launch approvals: {problem}")
+            # The data home can hold a space, so the file to check prints whole.
+            store = str(approvals_path())
             render._print_wrapped(
-                f"{approvals_path()} could not be read, so whether the servers set to "
+                f"{store} could not be read, so whether the servers set to "
                 "share are approved is unknown. Every launch it would approve is "
-                "treated as not approved, so those servers run one copy per chat."
+                "treated as not approved, so those servers run one copy per chat.",
+                keep=(store,),
             )
             issues.append("MCP launch approvals cannot be read: sharing state unknown")
             return
