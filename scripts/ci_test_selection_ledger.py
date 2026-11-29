@@ -56,7 +56,8 @@ of the whole run, and the report reads each run's newest attempt only:
 
     {"kind": "run", "run", "attempt", "source", "fork", "pr", "head", "date",
      "verdict", "tiers": {tier: files}, "covered": {cause: rows}}
-    {"kind": "failure", <the same seven>, "file", "tier", "miss", "rerun_green", "main_red"}
+    {"kind": "failure", <the same seven>, "file", "tier", "miss", "rerun_green", "main_red",
+     "poisoned_shard"}
     {"kind": "skip", <the same seven>, "reason"}
 
 `covered` is the verdict's own: what let the diff be narrowed where a rule
@@ -80,11 +81,14 @@ rate up, never down. A run whose head repository no longer exists has no
 `source` and is excluded.
 
 A failure is not caused by the diff when the shard that failed it ended green on
-a rerun (`rerun_green`), the watcher's open main-red issue named its file when
-the row was recorded and the run is no older than the first red run on main
-(`main_red`), or the same file failed under another `source` within
-`--window-days` (`shared`, decided over the ledger at report time). Those rows
-stay in the ledger and are reported apart.
+a rerun (`rerun_green`), the shard was poisoned by one setup error
+(`poisoned_shard`: the id of its job, None for any other row and absent on a row
+written without it; `scripts/ci_test_selection_ledger_causes.py`), the
+watcher's open main-red issue named its file when the row was recorded and the
+run is no older than the first red run on main (`main_red`), or the same file
+failed under another `source` within `--window-days` (`shared`, decided over the
+ledger at report time). Those rows stay in the ledger and are reported apart; a
+poisoned shard is one event in the miss tables and the Windows-only failure count.
 
 Two more reasons are decided at report time
 (`scripts/ci_test_selection_ledger_causes.py`). `flake`: another `source`
@@ -131,7 +135,7 @@ labelled `os`, `timing` or `unclear` from its messages; outside the verdict's
 
     {"kind": "windows_run", <the same seven>, "os": "windows", "verdict", "trial", "files"}
     {"kind": "windows_failure", <the same seven>, "os": "windows", "file", "in_run",
-     "label", "miss", "rerun_green", "main_red"}
+     "label", "miss", "rerun_green", "main_red", "poisoned_shard"}
     {"kind": "windows_skip", <the same seven>, "os": "windows", "reason"}
 
 `trial` is `push` for a push run, else the block's `source` (`shadow` when it
@@ -606,6 +610,7 @@ def read_run(
     lane: str = "Linux",
     full: bool = True,
     notes: dict[str, list[str]] | None = None,
+    poisoned: dict[str, int] | None = None,
 ) -> dict[str, bool] | str | None:
     """`{failing file: its shard ended green on a rerun}` for a full-suite run of one lane.
 
@@ -613,17 +618,20 @@ def read_run(
     observation; None means `gh` could not read it, so a later pass tries again.
     Which attempts are read is `causes.attempts_read`'s to say.
     `full=False` drops the full-suite rule alone: what a selected run failed.
-    `notes` takes each failing file's messages.
+    `notes` takes each failing file's messages, and `poisoned` each failing file
+    that only shards one setup error poisoned failed, with one such job's id.
     """
     final: dict[str, Row] = {}
     named: dict[int, set[str]] = {}
+    held: dict[int, dict[str, str]] = {}
     failed: dict[str, set[str]] = {}
+    shard_of: dict[str, int] = {}
+    unpoisoned: set[str] = set()
     for jobs in causes.attempts_read(listing, run):
         if jobs is None:
             return None
-        for job in jobs:
-            if not LANES[lane].fullmatch(str(job.get("name"))):
-                continue
+        shards = [job for job in jobs if LANES[lane].fullmatch(str(job.get("name")))]
+        for job in shards:
             final[job["name"]] = job
             if job["conclusion"] != "failure":
                 continue
@@ -635,7 +643,15 @@ def read_run(
                     if notes is not None:
                         notes.setdefault(nodeid.split("::", 1)[0], []).append(message)
                 named[job["id"]] = set(shadow.failing_test_files(failures))
+                held[job["id"]] = failures
             failed.setdefault(job["name"], set()).update(named[job["id"]])
+        bad = causes.poisoned(shards, held)
+        for job in (job for job in shards if job["conclusion"] == "failure"):
+            if job["id"] in bad:
+                for test_file in named[job["id"]]:
+                    shard_of.setdefault(test_file, job["id"])
+            else:
+                unpoisoned.update(named[job["id"]])
     if not final:
         return f"no {lane} backend shard ran"
     for job in final.values():
@@ -650,6 +666,8 @@ def read_run(
         green = final[name]["conclusion"] == "success" or causes.passed_over(listing)
         for test_file in files:
             failing[test_file] = failing.get(test_file, True) and green
+    if poisoned is not None:
+        poisoned.update({f: job for f, job in shard_of.items() if f not in unpoisoned})
     return failing
 
 
@@ -701,8 +719,15 @@ def run_key(run: Row) -> Row:
     }
 
 
-def run_rows(key: Row, verdict: Row, failing: dict[str, bool], main_red: set[str]) -> list[Row]:
+def run_rows(
+    key: Row,
+    verdict: Row,
+    failing: dict[str, bool],
+    main_red: set[str],
+    poisoned: dict[str, int] | None = None,
+) -> list[Row]:
     tiers: dict[str, set[str]] = verdict["tiers"]
+    poisoned = poisoned or {}
     rows: list[Row] = [
         {
             "kind": "run",
@@ -722,6 +747,7 @@ def run_rows(key: Row, verdict: Row, failing: dict[str, bool], main_red: set[str
                 "miss": test_file in verdict["would_skip"],
                 "rerun_green": failing[test_file],
                 "main_red": test_file in main_red,
+                "poisoned_shard": poisoned.get(test_file),
             }
         )
     return rows
@@ -753,7 +779,8 @@ def windows_rows(
         return [{"kind": "windows_skip", **base, "reason": block}]
     root, parse, listing = read
     notes: dict[str, list[str]] = {}
-    seen = read_run(run, root, parse, listing, "Windows", notes=notes)
+    poisoned: dict[str, int] = {}
+    seen = read_run(run, root, parse, listing, "Windows", notes=notes, poisoned=poisoned)
     if seen is None:
         return None
     if isinstance(seen, str):
@@ -779,6 +806,7 @@ def windows_rows(
                 "miss": block["verdict"] == "select" and not in_run,
                 "rerun_green": seen[test_file],
                 "main_red": test_file in main_red,
+                "poisoned_shard": poisoned.get(test_file),
             }
         )
     return rows
@@ -791,8 +819,12 @@ def examine(
     parse: Callable[[str], dict[str, str]],
     listing: Listing,
     verdicts: Verdicts,
+    poisoned: dict[str, int] | None = None,
 ) -> tuple[Row | None, dict[str, bool] | str | None]:
-    """`(verdict, what the run showed)`: a string excludes the run, None leaves it for later."""
+    """`(verdict, what the run showed)`: a string excludes the run, None leaves it for later.
+
+    `poisoned` takes what `read_run` says of a pull request's Linux shards.
+    """
     # A conclusion speaks for a run's last attempt alone. What it decides is
     # decided on a first attempt only: a later one may sit on top of an attempt
     # whose shards failed, and that evidence is read, never skipped.
@@ -821,7 +853,7 @@ def examine(
         # It can show no miss on either system and no shard of it failed: its
         # jobs would be read to learn nothing.
         return None, FULL_GREEN
-    return verdict, read_run(run, root, parse, listing)
+    return verdict, read_run(run, root, parse, listing, poisoned=poisoned)
 
 
 def runs_to_read(
@@ -1021,7 +1053,8 @@ def _each_run(
             print(f"stopped early: {ended}; a later pass reads the rest", file=sys.stderr)
             break
         listing = causes.Attempts(functools.partial(shadow.attempt_jobs, key["run"], root=root))
-        verdict, seen = examine(run, args, root, parse, listing, verdicts)
+        poisoned: dict[str, int] = {}
+        verdict, seen = examine(run, args, root, parse, listing, verdicts, poisoned)
         if seen == NO_VERDICT and args.verdict_dir:
             continue  # not scored offline: nothing was fetched, so nothing is recorded
         named = red_files if key["run"] >= red_since else set()
@@ -1029,7 +1062,7 @@ def _each_run(
         if isinstance(seen, str) and not push:
             fresh = [{**excluded, "reason": seen}]
         elif isinstance(seen, dict) and verdict is not None and not push:
-            fresh = run_rows(key, verdict, seen, named)
+            fresh = run_rows(key, verdict, seen, named, poisoned)
         if args.windows and seen is not None and verdict is not None:
             # A Linux run that selected its tests still says which files failed on Linux.
             linux = (
@@ -1144,6 +1177,7 @@ def valid_row(row: object) -> bool:
             and all(
                 isinstance(row.get(k), bool) for k in ("in_run", "miss", "rerun_green", "main_red")
             )
+            and _shard(row.get("poisoned_shard"))
         )
     if kind == "run":
         tiers = row.get("tiers")
@@ -1161,8 +1195,14 @@ def valid_row(row: object) -> bool:
             and _FILE.fullmatch(row["file"]) is not None
             and (tier is None or (isinstance(tier, str) and _TIER.fullmatch(tier) is not None))
             and all(isinstance(row.get(k), bool) for k in ("miss", "rerun_green", "main_red"))
+            and _shard(row.get("poisoned_shard"))
         )
     return False
+
+
+def _shard(value: object) -> bool:
+    """A failure row's `poisoned_shard`: absent or None, or the id of the job one error poisoned."""
+    return value is None or (_is_int(value) and value > 0)
 
 
 def read_ledger(path: Path) -> list[Row]:
@@ -1225,7 +1265,8 @@ def _marked(
 ) -> list[Row]:
     by_file: dict[str, list[Row]] = {}
     for row in rows:
-        if row["kind"] in kinds and not row["fork"]:
+        # A poisoned shard's rows say one worker broke, not that each of their files fails.
+        if row["kind"] in kinds and not row["fork"] and not row.get("poisoned_shard"):
             by_file.setdefault(row["file"], []).append(row)
     out = []
     for row in picked:
@@ -1240,6 +1281,7 @@ def _marked(
             "from_main": causes.from_main(row, notes),
         }
         caused = not (row["rerun_green"] or row["main_red"] or any(marks.values()))
+        caused = caused and not row.get("poisoned_shard")
         one_off = caused and causes.one_off(row, by_file.get(row["file"], []))
         out.append({**row, **marks, "diff_caused": caused, "one_off": one_off})
     return out
@@ -1350,7 +1392,7 @@ def summarize(rows: list[Row], failures: list[Row], tiers: dict[str, Row]) -> st
             for t, c in tiers.items()
         ],
     )
-    misses = [row for row in failures if row["miss"]]
+    misses = causes.events([row for row in failures if row["miss"]])
     groups = [
         ("Misses caused by the diff", [r for r in misses if r["diff_caused"] and not r["fork"]]),
         ("Misses not caused by it", [r for r in misses if not r["diff_caused"] and not r["fork"]]),
@@ -1403,7 +1445,8 @@ def summarize_windows(rows: list[Row], failures: list[Row], status: Row) -> str:
     can_miss = sum(1 for row in trials if row["verdict"] == "select")
     source_of = {row["run"]: row["trial"] for row in rows if row["kind"] == "windows_run"}
     skipped = Counter(row["reason"] for row in rows if row["kind"] == "windows_skip")
-    labels = Counter(row["label"] for row in failures if not row["fork"])
+    shown = causes.events([row for row in failures if not row["fork"]])
+    labels = Counter("poisoned_shard" if r.get("poisoned_shard") else r["label"] for r in shown)
     lines = [
         "## Windows",
         "",
@@ -1416,10 +1459,10 @@ def summarize_windows(rows: list[Row], failures: list[Row], status: Row) -> str:
         + "".join(f"; {cell(reason)}: {n}" for reason, n in sorted(skipped.items()))
         + ".",
         f"Windows-only failures: {sum(labels.values())}"
-        + "".join(f"; {label}: {labels[label]}" for label in WINDOWS_LABELS)
+        + "".join(f"; {label}: {labels[label]}" for label in (*WINDOWS_LABELS, "poisoned_shard"))
         + ".",
     ]
-    misses = [row for row in failures if row["miss"]]
+    misses = causes.events([row for row in failures if row["miss"]])
     groups = [
         ("Windows misses caused by the diff", [r for r in misses if r["diff_caused"]]),
         ("Windows misses not caused by it", [r for r in misses if not r["diff_caused"]]),
