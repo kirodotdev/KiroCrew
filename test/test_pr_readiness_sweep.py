@@ -810,11 +810,11 @@ def test_the_open_pr_scan_has_no_silent_ceiling(script: str) -> None:
 def test_every_open_pull_request_is_scanned_across_pages(tmp_path: Path, script: str) -> None:
     """Nothing past the first page is dropped.
 
-    The scan pages 25 pull requests at a time -- measured, not tidy: with each
-    PR's rollup contexts attached, 100 and 50 per page both answered HTTP 504.
-    Here 30 PRs are open and all five stale ones live on the SECOND page, so a
+    The scan pages 12 pull requests at a time -- measured, not tidy: with each
+    PR's rollup contexts attached, 25 and more per page answered HTTP 504.
+    Here 30 PRs are open and all five stale ones live on the LAST page, so a
     scan that stopped after one page would rescue none of them and report a
-    plausible-looking 25.
+    plausible-looking 12.
     """
     from datetime import datetime, timedelta, timezone
 
