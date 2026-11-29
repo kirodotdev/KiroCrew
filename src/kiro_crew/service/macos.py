@@ -274,7 +274,7 @@ def _repairer_bin() -> str:
         # than the versioned tree the interpreter runs from.
         from kiro_crew.platform.tree_liveness import through_stable_link
 
-        return service_exec_path(through_stable_link(str(sibling)))
+        return service_exec_path(_legacy_through_link(through_stable_link(str(sibling))))
     raise OSError(
         "refusing to restore the launchd launcher: no kirocrew console script "
         f"beside the running interpreter ({sys.executable}). PATH is not "
@@ -283,6 +283,35 @@ def _repairer_bin() -> str:
         "intended executable, or install so the console script sits beside the "
         "interpreter."
     )
+
+
+def _legacy_through_link(bin_path: str) -> str:
+    """*bin_path* named through ``crew-venv-current`` when it lies in the installer's venv.
+
+    The installer installs into the fixed legacy ``crew-venv``; an in-app update
+    installs the next version beside it and repoints only the link, so a launcher
+    that execs the legacy tree keeps starting the version the installer put there.
+    macOS has no AppArmor profile pinned to the program, so the launcher may
+    follow the link whenever the link names a tree of the managed layout that
+    holds the same executable. ``KIROCREW_SERVICE_BIN`` is used as given, and a
+    path outside the legacy tree is returned unchanged.
+    """
+    if os.environ.get("KIROCREW_SERVICE_BIN", "").strip():
+        return bin_path
+    from kiro_crew.platform.wheel_engine_layout import managed_venv_layout
+
+    layout = managed_venv_layout()
+    try:
+        legacy = Path(os.path.realpath(layout.legacy))
+        resolved = Path(os.path.realpath(bin_path))
+    except (OSError, ValueError):
+        return bin_path
+    if not resolved.is_relative_to(legacy):
+        return bin_path
+    through = layout.stable_link / resolved.relative_to(legacy)
+    if not (layout.is_managed_tree(layout.stable_link) and _is_executable_file(through)):
+        return bin_path
+    return str(through)
 
 
 def _is_executable_file(path: Path) -> bool:
@@ -458,7 +487,8 @@ def install(*, headless: bool = False) -> None:
     LOG_DIR.mkdir(parents=True, exist_ok=True)
     # Write the launcher BEFORE loading: a loaded agent whose Program does not
     # exist fails to spawn and KeepAlive would retry it in a tight loop.
-    write_live_program(render_live_program(service_exec_path(kirocrew_bin())))
+    target = service_exec_path(_legacy_through_link(kirocrew_bin()))
+    write_live_program(render_live_program(target))
     # Boot out whatever launchd still holds, plist or not: a job whose plist is
     # gone (an earlier uninstall launchd refused, or a hand-deleted file) is
     # still loaded, and bootstrapping over it fails with "5: Input/output error".
