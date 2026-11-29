@@ -4423,11 +4423,11 @@ in a plugin: the test must fail on the old code and pass on the new.
 `test_process_cache_floor_ratchet.py` counts only empty containers with a cache-like
 name, so a `_NAME: str | None = None` that a function fills with `global` needs its floor
 entry by hand. `agent._KIROCREW_BIN` keeps the first resolved `kirocrew` launcher: a test
-that patched a resolution step left the `shutil.which` answer there, which Windows spells
-`kirocrew.EXE`, while the install step names `kirocrew.exe`. A later
-`test_mcp_gateway_control_plane_repair.py` test on the same worker then compared the
-managed launch in one spelling with the stub's in the other. The floor entry is
-`_forget_resolved_kirocrew_bin` in `test/conftest_resets_launcher.py`.
+that patched a resolution step (`IS_WINDOWS`, `sys.exec_prefix`) left a launcher chosen
+under that patch, and a later `test_mcp_gateway_control_plane_repair.py` test on the same
+worker compared the managed launch in that spelling (`kirocrew.EXE`) with the stub's
+on-disk `kirocrew.exe`. The floor entry is
+`_forget_resolved_kirocrew_bin` in `test/conftest_resets_launcher.py` (#44659).
 
 **Sharding does not just scatter this class, it hides it — so a full-suite run is the wrong
 place to be finding it.** `ci.yml` assigns whole files to Linux/Windows shards

@@ -6,7 +6,7 @@
  */
 import { screen, waitFor, within } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
-import { renderWithProviders } from './helpers'
+import { createConnectedTestStore, renderWithProviders } from './helpers'
 import { RemoteCrewPanel } from '../pages/settings/RemoteCrewPanel'
 import { __resetErrorJournalForTests } from '../utils/errorReport'
 import { launchGuardKey } from '../pages/settings/remoteCrewPanelModel'
@@ -140,7 +140,7 @@ beforeEach(() => {
 })
 
 async function openSetup(u: ReturnType<typeof userEvent.setup>) {
-  renderWithProviders(<RemoteCrewPanel />)
+  renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
   await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 }
 

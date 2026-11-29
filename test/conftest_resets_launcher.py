@@ -1,4 +1,4 @@
-"""Per-test reset of the resolved ``kirocrew`` launcher ``kiro_crew.agent`` caches.
+"""Per-test reset of the ``kirocrew`` launcher cache, ``kiro_crew.agent._KIROCREW_BIN``.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -13,17 +13,21 @@ from conftest_guards import per_test_guard
 
 
 @per_test_guard
-def _forget_resolved_kirocrew_bin(_floor_monkeypatch):
-    """Start every test with no ``kirocrew`` launcher resolved.
+def _forget_resolved_kirocrew_bin():
+    """Forget the resolved ``kirocrew`` launcher before and after each test.
 
-    ``agent._resolve_kirocrew_bin`` keeps its first answer for the process. A test
-    that patches a step of that resolution (``platform_compat.IS_WINDOWS``,
-    ``sys.exec_prefix``, the package path) can leave the PATH fallback's answer
-    there, and on Windows ``shutil.which`` spells it ``kirocrew.EXE`` while the
-    install step names the file ``kirocrew.exe``; every later test on the worker
-    then reads the managed launch in the other spelling. Read from ``sys.modules``
-    so a test that never imports ``kiro_crew.agent`` pays nothing.
+    ``agent._resolve_kirocrew_bin`` caches its answer for the life of the process and
+    returns it while the file still exists. A test that resolves it while
+    ``platform_compat.IS_WINDOWS``, ``sys.exec_prefix`` or the install walk is
+    patched caches a launcher chosen under those patches, and every later test on
+    the worker gets that answer instead of its own (on Windows: ``kirocrew.EXE``
+    from the PATH step where the install's own step names ``kirocrew.exe``). Read
+    from ``sys.modules`` so a test that never imports the agent module pays nothing.
     """
-    module = sys.modules.get("kiro_crew.agent")
-    if module is not None:
-        _floor_monkeypatch.setattr(module, "_KIROCREW_BIN", None)
+    agent = sys.modules.get("kiro_crew.agent")
+    if agent is not None:
+        agent._KIROCREW_BIN = None
+    yield
+    agent = sys.modules.get("kiro_crew.agent")
+    if agent is not None:
+        agent._KIROCREW_BIN = None

@@ -213,7 +213,7 @@ describe('RemoteCrewPanel setup form', () => {
       vi.mocked(api.cloudLaunches).mockResolvedValue({ jobs: [] })
       vi.mocked(api.cloudPreflight).mockResolvedValue(PREFLIGHT_OK)
       const u = userEvent.setup()
-      renderWithProviders(<RemoteCrewPanel />)
+      renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
       await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 
@@ -360,7 +360,7 @@ describe('RemoteCrewPanel setup form', () => {
       vi.mocked(api.cloudLaunch).mockResolvedValue({ ...RUNNING_JOB, provider_id: 'ec2_gov' })
       vi.mocked(api.cloudProvisioners).mockResolvedValue({ provisioners: [AWS_EC2_ROW, secondEc2] })
       const u = userEvent.setup()
-      renderWithProviders(<RemoteCrewPanel />)
+      renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
       await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
       await u.click(await screen.findByRole('button', { name: 'AWS EC2 (GovCloud account)' }))
@@ -408,7 +408,7 @@ describe('RemoteCrewPanel setup form', () => {
         ],
       })
       const u = userEvent.setup()
-      renderWithProviders(<RemoteCrewPanel />)
+      renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
       await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 
@@ -472,7 +472,7 @@ describe('RemoteCrewPanel setup form', () => {
       vi.mocked(api.cloudLaunch).mockResolvedValue(RUNNING_JOB)
       vi.mocked(api.cloudProvisioners).mockRejectedValue(new ApiError(404, 'not found'))
       const u = userEvent.setup()
-      renderWithProviders(<RemoteCrewPanel />)
+      renderWithProviders(<RemoteCrewPanel />, { store: createConnectedTestStore() })
 
       await u.click(await screen.findByRole('button', { name: 'Add Crew' })); await u.click(await screen.findByRole('button', { name: /Set up a new Crew/ }))
 
