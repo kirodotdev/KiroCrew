@@ -962,14 +962,14 @@ class TestScriptHookStoreFire:
     ):
         """A stored hook and a spec hook both read it; unknown, it is unset, never the ambient one."""
         monkeypatch.setenv("KIROCREW_SESSION_MODEL", "ambient")
-        command = _script_command(
-            tmp_path / "model_hook.py",
-            "import os; print(os.environ.get('KIROCREW_SESSION_MODEL', '<unset>'))\n",
-        )
+        body = "import os; print(os.environ.get('KIROCREW_SESSION_MODEL', '<unset>'))\n"
+        command = _script_command(tmp_path / "model_hook.py", body)
         hook_store.create(
             {"name": "stored", "event": HOOK_EVENT_USER_PROMPT_SUBMIT, "command": command}
         )
-        spec = ScriptHook(id="spec:a1:x", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command=command)
+        # Its own script: a spec hook with the stored hook's command is skipped.
+        spec_command = _script_command(tmp_path / "model_hook_spec.py", body)
+        spec = ScriptHook(id="spec:a1:x", event=HOOK_EVENT_USER_PROMPT_SUBMIT, command=spec_command)
         results = await hook_store.fire(
             HOOK_EVENT_USER_PROMPT_SUBMIT, "hi", extra_hooks=[spec], session_model=model
         )

@@ -14,10 +14,15 @@ clone-setup/commit/driver sites, the dev-fleet status refresher, and
 ``platform/update_fetch.fetch_and_pin_upstream`` (the update check's 12-hourly
 fetch and the unattended apply's, both into the operator's checkout), and
 ``cli_server_update._update``'s fetch (``kirocrew update``, whose retries after a
-killed fetch would otherwise pile orphans into the same checkout). The PR
+killed fetch would otherwise pile orphans into the same checkout), and
+the wheel copy of ``md_notebook``'s ``git_ops.sync`` fetch (the Notes auto-sync
+loop runs it on the vault's ``autoSyncMins`` timer, and the manual Sync button
+shares the path; a host that has adopted the pinned app tree runs that tree's
+own copy of ``sync`` instead of this one, so whether that copy reaps is decided
+in the app repository, at the commit the adoption pin names). The PR
 watcher's base-ref fetch does not call it: its clone is rebuilt right before
 the fetch, so nothing there can be older than the threshold. The tree's remaining fetch sites do NOT call it
-(``ops_mission_control``'s ledger sync, ``md_notebook``,
+(``ops_mission_control``'s ledger sync, ``md_notebook``'s clone,
 ``registry_pipeline``, the sync/rebase fetches inside ``dev_fleet`` itself,
 and the ``kirocrew-prepare-pr`` builtin scripts): dev-fleet's two land in the
 operator's checkout whose object store the refresher sweeps every cycle
@@ -31,7 +36,9 @@ in-flight pack's mtime is always recent; a killed one's is frozen at the
 kill. Almost every calling fetch runs under a total-duration bound —
 ``clone_setup._run`` defaults to 120s with a 300s ceiling, ``commit._git``
 runs at 60s, the dev-fleet fetches at 90s, the update fetch at 300s (check and
-``kirocrew update``) and 60s (apply) — so any
+``kirocrew update``) and 60s (apply), the Notes vault fetch at 180s by
+default (``MDNB_GIT_NETWORK_TIMEOUT_SEC`` can raise it; past 300s that caller
+rests on the inert-for-ten-minutes argument below, like ``driver_git``) — so any
 ``tmp_pack_*`` untouched for longer than :data:`TMP_PACK_MAX_AGE_S`, twice
 that largest bound, belongs to a fetch of ours that cannot be making
 progress. The exception is ``spine/driver_git._git``, whose ``subprocess.run``
@@ -71,7 +78,7 @@ TMP_PACK_PREFIX = "tmp_pack_"
 
 #: A ``tmp_pack_*`` older than this is orphaned. Twice the largest total-time
 #: bound any CALLING fetch runs under (``clone_setup._run``'s 300s and the update
-#: check's 300s; the other bounded callers run 60-120s) — see the module docstring for why the number
+#: check's 300s; the other bounded callers run 60-180s) — see the module docstring for why the number
 #: is the safety argument, not bookkeeping.
 TMP_PACK_MAX_AGE_S = 600.0
 

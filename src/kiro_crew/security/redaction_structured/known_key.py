@@ -247,10 +247,11 @@ def _reads_as_code(value: str, key: str, context: str) -> bool:
 
 
 def _closes(rd: _Reader, e: int, closer: str) -> bool:
-    """Whether *closer* closes the value at *e*, read as written: a quote (``"``,
-    ``\\"``) closes only as the quote that opened it was written, and a closing tag only
-    as ``</key>`` written in ASCII."""
-    return all(rd.raw(e + k) == ch for k, ch in enumerate(closer))
+    """Whether *closer* closes the value at *e*: a quote (``"``, ``\\"``) closes only as
+    the quote that opened it was written, and a closing tag ``</key>`` on a ``<`` as
+    written, the rest of it read as the key was (through the fold in the CJK pass)."""
+    rest = rd.at if closer.startswith("</") else rd.raw
+    return rd.raw(e) == closer[0] and all(rest(e + k) == ch for k, ch in enumerate(closer[1:], 1))
 
 
 def _literal_gate(
@@ -433,7 +434,6 @@ def _read_input(
     gate = row.gate
     # XML element.
     if "xml_element" in row.inputs and prev == "<" and nxt == ">":
-        # The closing tag is read as written, in ASCII, in both passes.
         close = "</" + key + ">"
         if gate == "secret_literal":
             # A written value ends at its own closing tag (``<token>`` in prose is no

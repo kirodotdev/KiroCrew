@@ -233,7 +233,12 @@ Its `--tree-scans` flag adds a pre-push tier: when the diff touches `src/`, ever
 backend test that scans the whole source tree (a ratchet or import-boundary guard,
 found by `run_scoped_tests.tree_scan_targets` from how the test reads the tree) runs
 too, because such a guard fails on files it never names. It costs a few minutes,
-so run it before a push rather than on every inner-loop pass.
+so run it before a push rather than on every inner-loop pass. The floor's backend
+gate passes the same flag (`run_scoped_tests.py --surface backend --tree-scans`;
+both read the tier from `run_scoped_tests.tree_scan_tier`), because the floor is
+the run before a push: a guard it skips fails the branch in CI after every gate
+passed, as `test_channel_turn_structure.py`'s pinned interface does on a new
+import into the gateway facade.
 `scripts/leaf_test_scope.py` is unchanged in contract: CI consumes its verdict to
 skip the matrix, so it must stay SOUND and its escalations still mean "CI runs
 the full suite" — which is exactly where the full suite belongs.

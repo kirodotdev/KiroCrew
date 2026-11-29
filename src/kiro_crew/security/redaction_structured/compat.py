@@ -445,17 +445,18 @@ def word_start(buf: str, pos: int) -> int:
 def closer_end(buf: str, end: int) -> int:
     """Where the closer after a value that ends at *end* ends, or *end* when none follows:
     the quote, escaped quote or ``</key>`` tag the known-key reader closes it on (full-width
-    quotes too). A window that ends before it reads no closed value, so a stream commits it
-    with the value."""
+    quotes, and a tag's full-width rest after its ``<``, too). A window that ends before it
+    reads no closed value, so a stream commits it with the value."""
     head = charsets.fold_wide(buf[end : end + 2])
     if head[:1] in ("'", '"'):
         return end + 1
     if head == '\\"':
         return end + 2
-    if buf.startswith("</", end):
-        close = charsets.run_end(buf, end + 2, charsets.KEY_CHARS, charsets.KEY_MAX + 1)
-        if buf.startswith(">", close):
-            return close + 1
+    if buf.startswith("<", end) and head == "</":
+        tag = charsets.fold_wide(buf[end : end + charsets.KEY_MAX + 4])
+        close = charsets.run_end(tag, 2, charsets.KEY_CHARS, charsets.KEY_MAX + 1)
+        if tag.startswith(">", close):
+            return end + close + 1
     return end
 
 

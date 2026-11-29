@@ -6365,7 +6365,9 @@
       "switch_in_settings": "Cambia account nelle Impostazioni",
       "bots_sign_in_in_settings": "Accesso a Kiro per i Bot nelle Impostazioni",
       "kiro_account_in_settings": "Account Kiro nelle Impostazioni",
-      "credit_usage_not_ready": "Il tuo saldo non è ancora pronto."
+      "credit_usage_not_ready": "Il tuo saldo non è ancora pronto.",
+      "crew_runs_on_account": "Questa Crew funziona con questo account Kiro per tutte le persone che la usano.",
+      "owner_check_failed": "Impossibile confermare che questa Crew sia tua, quindi questo account Kiro potrebbe non essere il tuo."
     },
     "agentDropdownList": {
       "active_in_this_session": "Attivo in questa sessione",
