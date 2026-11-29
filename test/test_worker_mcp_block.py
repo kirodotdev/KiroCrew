@@ -273,6 +273,14 @@ class TestRefresh:
 
         assert len(builder._worker_mcp_told) == 2
 
+    def test_a_record_does_not_grow_with_the_inventory(self, builder, agents_dir):
+        _write_worker(agents_dir, {f"srv{i:04d}": {"command": "s"} for i in range(1000)})
+        _block(builder)
+
+        ((digest, landed),) = builder._worker_mcp_told.values()
+        assert isinstance(digest, str) and len(digest) == 64
+        assert landed is False
+
 
 class TestFencedDataCannotInject:
     def test_markers_and_newlines_cannot_leave_the_fence(self, builder, agents_dir):

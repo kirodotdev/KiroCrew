@@ -16,8 +16,9 @@ Rules the block is held to:
   one capped description per server, never a transport, a tool list or a header.
 * **Kiro Crew's own servers are left out**, and an empty list sends no block.
 * **Once per context window, and again when the list changes.** The record
-  keeps the rows told (name and description); it counts as told only once a turn settles as landed
-  (:func:`settle`, called from ``delivery_records``).
+  keeps a fixed-size digest of the rows told (name and description); it
+  counts as told only once a turn settles as landed (:func:`settle`, called
+  from ``delivery_records``).
 * **Untrusted, fenced.** A name and a description are configuration text an
   installed app can choose. Both are cut to an allowlist with no bracket,
   angle or newline, so neither can forge a fence or a context marker; one that
@@ -30,6 +31,7 @@ Builder state read and written: ``_worker_mcp_told`` and ``_worker_mcp_lock``.
 
 from __future__ import annotations
 
+import hashlib
 import logging
 import re
 import secrets
@@ -195,14 +197,16 @@ def turn_block(
         return ""
     if spec is None:
         return ""
+    # A digest, so a record's size does not grow with the worker's inventory.
+    digest = hashlib.sha256(repr(servers).encode("utf-8")).hexdigest()
     with self._worker_mcp_lock:
         told = self._worker_mcp_told.get(key)
-        if told is not None and told[0] == servers and (told[1] or not servers):
+        if told is not None and told[0] == digest and (told[1] or not servers):
             self._worker_mcp_told.move_to_end(key)
             return ""
         # (rows, False) until a settle says the prompt landed. An empty list
         # sends nothing but is remembered, so a server added later is told.
-        self._worker_mcp_told[key] = (servers, not servers)
+        self._worker_mcp_told[key] = (digest, not servers)
         self._worker_mcp_told.move_to_end(key)
         while len(self._worker_mcp_told) > _TOLD_SESSIONS:
             self._worker_mcp_told.popitem(last=False)

@@ -1633,12 +1633,10 @@ class ContextBuilder:
         # settles as landed. In memory and bounded.
         self._aws_access_told: OrderedDict[str, bool] = OrderedDict()
         self._aws_access_lock = threading.Lock()
-        # The worker MCP rows (name, description) each conductor session was sent
-        # in its current context window (`context_assembly.worker_mcp`), with
-        # whether the turn that built them landed. In memory and bounded.
-        self._worker_mcp_told: OrderedDict[str, tuple[tuple[tuple[str, str], ...], bool]] = (
-            OrderedDict()
-        )
+        # A digest of the worker MCP rows each conductor session was sent in its
+        # current context window (`context_assembly.worker_mcp`), with whether
+        # the turn that built them landed. In memory and bounded.
+        self._worker_mcp_told: OrderedDict[str, tuple[str, bool]] = OrderedDict()
         self._worker_mcp_lock = threading.Lock()
         # Lessons each session has already been shown, keyed by the fixed-size
         # digest of its session key: its session-start block plus every per-message
