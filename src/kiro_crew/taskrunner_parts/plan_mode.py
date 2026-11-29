@@ -395,11 +395,14 @@ async def _decompose(
     *,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     agent: str = "",
+    context_groups: frozenset[str] | None = None,
+    memory_shadow: bool = False,
 ) -> list[Task]:
     """Decompose *spec* on a session of *agent*, the run's own (``""`` = the default).
 
     A run with no agent of its own decomposes as the agent its caller's carrier
-    names (``inherited_step_agent``), like its steps and reviews.
+    names (``inherited_step_agent``), like its steps and reviews. *context_groups*
+    and *memory_shadow* are the run's memory scope (``inclusion.run_scope``).
     """
     if not agent and task_id:
         # The decompose session opens on the run's runtime key, and every caller
@@ -417,4 +420,6 @@ async def _decompose(
         task_id=task_id,
         agent=agent,
         start_priority=start_priority,
+        context_groups=context_groups,
+        memory_shadow=memory_shadow,
     )

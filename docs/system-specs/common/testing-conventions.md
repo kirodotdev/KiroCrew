@@ -3081,8 +3081,12 @@ about the code. Each is a hermeticity gap, and each has one fix:
   stays ignored across `exec` (a handler does not), a POSIX shell cannot trap a signal it
   started with ignored, and `push_guard.py` keeps an inherited ignore on purpose, as
   `nohup` expects. So a test that hangs up its child waited out its timeout on a host where
-  the suite ran under `nohup`, and passed on CI. Spawn a child the test will interrupt
+  the suite ran under `nohup`, and passed on CI. A run started as a shell background job
+  (`cmd &`) ignores SIGINT the same way. Spawn a child the test will interrupt
   inside `spawn_test_helpers.unblocked_signals()`, which covers SIGINT, SIGTERM and SIGHUP.
+  `test/test_interrupted_children_spawn_unblocked.py` fails on a module that spawns a child
+  and sends it one of them without the helper, unless the module is listed with the reason
+  no verdict depends on the signal.
 - **A system tool can be a script.** coreutils-single (Amazon Linux 2023, Fedora minimal
   images) installs `sleep` as `#!/usr/bin/coreutils --coreutils-prog-shebang=sleep`, and
   for a script the kernel reports the interpreter's argv, so `/proc/<pid>/cmdline` read

@@ -548,6 +548,38 @@ things about it are worth knowing before you use it:
 Secrets are written to `.env` in the config directory with owner-only permissions, never
 to `config.json`.
 
+### Always use conductor mode
+
+**Always use conductor mode** (`slack.conductor_mode`, under **Behavior**, off until you
+turn it on, hidden on the LTS edition) makes Conductor the default for new work from Slack:
+
+- **A new thread starts as a Conductor thread.** The first message that would have started
+  a normal chat becomes the thread's goal, as if you had sent `!conductor <that message>`
+  there, and each thread gets its own Conductor chat. This happens only where `!conductor`
+  works for the sender: Conductor threads are on (`slack.thread_conductor`), the sender is
+  the owner or a shared user Slack confirms, and the place admits one (your DM with the
+  app, a private channel, or a public channel with
+  `slack.thread_conductor_public_channels`). Anywhere else the thread starts as a normal
+  chat, with no notice.
+- **A new code channel starts in conductor mode**, on `agent.crew_mode_agent`, over the
+  code-channel default agent and the folder's agent (see "Defaults for new code channels").
+
+A thread that already has a chat keeps it. So does a thread on its own agent (`!ta`,
+`!bot`), a `!temporary` or `!incognito` thread, a DM that runs as one session
+(`slack.dm_single_session`), a channel with its own agent, Bot or Conductor (`!channel
+agent`, `!channel bot`, `!channel conductor on`), and a channel in review mode. A first
+message that carries a file other than a picture starts a normal chat too, because a
+Conductor thread's chat keeps only the pictures a message carries. A `!`
+command as a thread's first message still runs as a command. `!conductor` in a thread
+still turns that thread into a Conductor thread by hand.
+
+An install that turned on the earlier code-channel switch
+(`slack.code_channel_defaults.conductor_mode`) keeps conductor mode for new code channels
+until you choose here, and no thread opens as a Conductor thread. The switch is drawn on,
+and the line under it says only new code channels follow it so far. **Cover new Slack
+threads too**, then Save, covers both. Turning the switch off, then Save, stops it for
+code channels in one step.
+
 ## Slack Code: agent sessions, code channels and Slack tools
 
 Three switches in the Slack channel view's **Slack Code** section, each off by default and
@@ -670,7 +702,8 @@ them; anything empty falls through:
   the folder list creates a sidebar folder (name, optional project directory and default
   agent) and selects it;
 - agent: the default agent here, then the folder's default agent, then the agent Slack
-  already uses. **Always use conductor mode** (`conductor_mode`, every build but LTS)
+  already uses. **Always use conductor mode** (`slack.conductor_mode`, under **Behavior**,
+  every build but LTS; see "Always use conductor mode" above)
   instead runs every new code channel in conductor mode on `agent.crew_mode_agent`, over both.
   The list offers every agent a chat can run, the shipped ones included,
   except background-only ones (`kirocrew-lite`, `kirocrew-guest`, `kirocrew-heartbeat`);

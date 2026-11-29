@@ -277,6 +277,9 @@ def test_a_first_use_card_offers_no_standing_grant():
 
     assert meta == {"tool_title": "kept"}
     assert web["trust_grantable"] == "1"
+    # Only a first-use card is marked as one whose own text stays beside its choices.
+    assert person_ask.aws_card_mark(hold.TERM) == {"aws_first_use": "1"}
+    assert person_ask.aws_card_mark("web_fetch") == {}
 
 
 def test_the_web_ask_answers_are_unchanged_for_any_other_call():

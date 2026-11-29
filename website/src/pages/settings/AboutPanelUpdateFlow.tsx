@@ -129,6 +129,8 @@ export async function copyCommand(
  * `label` replaces the resting "Restart gateway" text, for a step whose one
  * button names what the restart brings ("Restart to use vX"). The confirm and
  * restarting texts are the same at every call site.
+ *
+ * `className` styles the resting button only; the armed step keeps its warn fill.
  */
 export function RestartGatewayButton({
   primary,
@@ -140,6 +142,7 @@ export function RestartGatewayButton({
   describedBy,
   armedNote,
   label,
+  className,
 }: {
   primary?: boolean
   pending: boolean
@@ -152,6 +155,7 @@ export function RestartGatewayButton({
   describedBy?: string
   armedNote?: string
   label?: string
+  className?: string
 }) {
   const [armed, setArmed] = useState(false)
   const noteId = useId()
@@ -172,7 +176,7 @@ export function RestartGatewayButton({
     <>
       <Btn
         primary={primary && !live}
-        className={live ? '!bg-[var(--warn)] !text-[var(--warn-fg)] hover:!opacity-80' : undefined}
+        className={live ? '!bg-[var(--warn)] !text-[var(--warn-fg)] hover:!opacity-80' : className}
         disabled={busy || disabled}
         aria-describedby={showNote ? noteId : describedBy}
         data-testid={testId}

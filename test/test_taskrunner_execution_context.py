@@ -81,7 +81,7 @@ def record_session_agents(monkeypatch):
         seen[run.task_id].append(("review", agent))
         return True
 
-    async def decompose(spec, sessions, ctx, *, work_dir, task_id, agent, start_priority):
+    async def decompose(spec, sessions, ctx, *, work_dir, task_id, agent, start_priority, **_scope):
         seen[task_id].append(("decompose", agent))
         return [Task(1, "step", "step")]
 

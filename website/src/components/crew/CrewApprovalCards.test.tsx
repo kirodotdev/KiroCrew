@@ -27,11 +27,11 @@ const waiting = (key: string, extra: Record<string, unknown> = {}) => ({
 
 /** Mount the stack and let its worker-list read settle inside act, so no state
  *  update lands after a test has ended (edge review R2 F8: no act() warnings). */
-async function renderCards(slots: unknown[]) {
+async function renderCards(slots: unknown[], compact = false) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const store = createTestStore({ dashboard: { slots } } as never)
   await act(async () => {
-    render(<QueryClientProvider client={qc}><Provider store={store}><CrewApprovalCards root="root" /></Provider></QueryClientProvider>)
+    render(<QueryClientProvider client={qc}><Provider store={store}><CrewApprovalCards root="root" compact={compact} /></Provider></QueryClientProvider>)
   })
   return store
 }
@@ -195,6 +195,22 @@ describe('CrewApprovalCards (owner decision B)', () => {
     await renderCards([{ ...row, pending_approval_info: { ...row.pending_approval_info, tool_input: long } }])
     const pre = screen.getByRole('region', { name: 'The exact tool input' })
     expect(pre.textContent).toBe(long)
+  })
+
+  it('keeps a first-use AWS card on the full form in the compact stack, its text beside Approve', async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const aws = waiting('aws')
+    const text = 'Account: 000000000000\nRole: MadeUpVerifyRole'
+    await renderCards([
+      waiting('plain'),
+      { ...aws, pending_approval_info: { ...aws.pending_approval_info, tool: '@kirocrew-core/aws_access', tool_input: text, trust_grantable: undefined, aws_first_use: '1' } },
+    ], true)
+    const [plain, card] = screen.getAllByTestId('crew-approval-card')
+    // The compact row folds its input behind Details.
+    expect(within(plain).getByTestId('crew-approval-details')).not.toHaveAttribute('open')
+    expect(within(card).queryByTestId('crew-approval-details')).not.toBeInTheDocument()
+    expect(within(card).getByRole('region', { name: 'The exact tool input' }).textContent).toBe(text)
+    expect(within(card).getByRole('button', { name: 'Approve' })).toBeInTheDocument()
   })
 
   it('styles an edit diff line by line and still shows every character of it', async () => {

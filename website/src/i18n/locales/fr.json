@@ -6367,7 +6367,8 @@
       "kiro_account_in_settings": "Compte Kiro dans les Paramètres",
       "credit_usage_not_ready": "Ton solde n’est pas encore prêt.",
       "crew_runs_on_account": "Cette Crew fonctionne avec ce compte Kiro pour toutes les personnes qui l’utilisent.",
-      "owner_check_failed": "Impossible de confirmer que cette Crew est la tienne, donc ce compte Kiro n’est peut-être pas le tien."
+      "owner_check_failed": "Impossible de confirmer que cette Crew est la tienne, donc ce compte Kiro n’est peut-être pas le tien.",
+      "teammate_name_failed": "Impossible de charger ton nom sur cette Crew, donc ton icône de compte n’affiche pas d’initiales."
     },
     "agentDropdownList": {
       "active_in_this_session": "Actif dans cette session",
@@ -14588,6 +14589,7 @@
         "harness_api_retry_server_error": "erreur du serveur",
         "harness_api_retry_cloud_credential_error": "erreur d'identifiants cloud",
         "harness_api_retry_status": "HTTP {{status}}",
+        "first_event_wait": "Le modèle n’a rien renvoyé pendant {{seconds}} s après l’envoi du message.",
         "crew_name_undispatchable": "Le nom de crew de ce fil ne peut pas être utilisé. Renomme ou recrée le Bot.",
         "code_channel_worktree_not_ready": "Le worktree de ce canal de code n’est pas encore prêt, le message n’a donc pas été exécuté. Renvoie-le dans un instant.",
         "remote_crew_read_only": "Ce chat s’est exécuté sur une crew distante et il est maintenant en lecture seule. Ouvre la session de la crew pour continuer.",
@@ -22446,8 +22448,10 @@
           "agent_hint": "Choisis « Hérité » pour utiliser l’agent du dossier, sinon celui de Slack.",
           "agent_none": "Hérité",
           "conductor_mode": "Toujours utiliser Conductor mode",
-          "conductor_mode_desc": "Chaque nouveau canal de code démarre avec {{agent}}, qui planifie le travail et le confie à des agents auxiliaires. Cela prime sur l’agent par défaut et sur l’agent du dossier.",
-          "conductor_mode_hint": "Les canaux déjà en cours gardent leur agent. Conductor mode confie du travail à des agents auxiliaires : active aussi « Autoriser les canaux de code à lancer des agents auxiliaires ».",
+          "conductor_mode_desc": "Chaque nouveau fil Slack démarre comme fil Conductor, et chaque nouveau canal de code démarre avec {{agent}}, qui planifie le travail et le confie à des agents auxiliaires.",
+          "conductor_mode_hint": "Un fil démarre comme fil Conductor seulement là où `!conductor` fonctionne pour son auteur : les fils Conductor doivent être activés (slack.thread_conductor), et un canal public a aussi besoin de slack.thread_conductor_public_channels. Sinon, il démarre comme un chat normal. Un nouveau canal de code a aussi besoin de « Autoriser les canaux de code à lancer des agents auxiliaires », et ce réglage prime sur son agent par défaut et sur l’agent de son dossier. Les fils et canaux déjà en cours restent tels quels.",
+          "conductor_mode_code_only": "Pour l’instant, seuls les nouveaux canaux de code suivent ce réglage. Il a été activé avant de couvrir aussi les fils Slack.",
+          "conductor_mode_cover_threads": "Couvrir aussi les nouveaux fils Slack",
           "conductor_mode_helpers_off": "Les agents auxiliaires sont désactivés : le conductor ne peut pas répartir le travail. Active <toggle>Autoriser les canaux de code à lancer des agents auxiliaires</toggle> sous « Canaux de code », sur cette page.",
           "conductor_mode_overlay_unreadable": "Désactivé : {{path}} est illisible, donc ce réglage ne peut pas être modifié ici. Corrige ce fichier, puis redémarre {{productName}}.",
           "agent_conductor_note": "Tant que « Toujours utiliser Conductor mode » est activé, c’est lui qui choisit l’agent. Ton choix ici est conservé pour quand tu le désactiveras.",

@@ -6196,7 +6196,8 @@
       "kiro_account_in_settings": "Kiro-Konto in den Einstellungen",
       "credit_usage_not_ready": "Dein Guthaben ist noch nicht bereit.",
       "crew_runs_on_account": "Diese Crew läuft für alle, die sie nutzen, über dieses Kiro-Konto.",
-      "owner_check_failed": "Es ließ sich nicht bestätigen, dass das deine Crew ist, daher ist dieses Kiro-Konto vielleicht nicht dein eigenes."
+      "owner_check_failed": "Es ließ sich nicht bestätigen, dass das deine Crew ist, daher ist dieses Kiro-Konto vielleicht nicht dein eigenes.",
+      "teammate_name_failed": "Dein Name in dieser Crew ließ sich nicht laden, daher zeigt dein Kontosymbol keine Initialen."
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",
@@ -14239,6 +14240,7 @@
         "harness_api_retry_server_error": "Serverfehler",
         "harness_api_retry_cloud_credential_error": "Fehler bei Cloud-Anmeldedaten",
         "harness_api_retry_status": "HTTP {{status}}",
+        "first_event_wait": "Das Modell hat {{seconds}} s lang nach dem Senden der Nachricht nichts zurückgeschickt.",
         "crew_name_undispatchable": "Der Crew-Name dieses Threads kann nicht verwendet werden. Benenne den Bot um oder erstelle ihn neu.",
         "code_channel_worktree_not_ready": "Der Worktree dieses Code-Kanals ist noch nicht bereit, deshalb wurde die Nachricht nicht ausgeführt. Sende sie gleich noch einmal.",
         "remote_crew_read_only": "Dieser Chat lief auf einer entfernten Crew und ist jetzt schreibgeschützt. Öffne die eigene Sitzung der Crew, um weiterzumachen.",
@@ -21877,8 +21879,10 @@
           "agent_hint": "Wähle „Geerbt“, um den Agenten des Ordners zu verwenden, sonst den von Slack.",
           "agent_none": "Geerbt",
           "conductor_mode": "Immer Conductor mode verwenden",
-          "conductor_mode_desc": "Jeder neue Code-Kanal startet mit {{agent}}, der die Arbeit plant und an Hilfsagenten verteilt. Das hat Vorrang vor dem Standard-Agenten und dem Agenten des Ordners.",
-          "conductor_mode_hint": "Bereits laufende Kanäle behalten ihren Agenten. Conductor mode gibt Arbeit an Hilfsagenten ab, also schalte auch „Code-Kanäle Hilfsagenten starten lassen“ ein.",
+          "conductor_mode_desc": "Jeder neue Slack-Thread startet als Conductor-Thread, und jeder neue Code-Kanal startet mit {{agent}}, der die Arbeit plant und an Hilfsagenten verteilt.",
+          "conductor_mode_hint": "Ein Thread startet nur dort als Conductor-Thread, wo `!conductor` für den Absender funktioniert: Conductor-Threads müssen an sein (slack.thread_conductor), und ein öffentlicher Kanal braucht zusätzlich slack.thread_conductor_public_channels. Sonst startet er als normaler Chat. Ein neuer Code-Kanal braucht außerdem „Code-Kanäle Hilfsagenten starten lassen“, und das hat Vorrang vor seinem Standard-Agenten und dem Agenten seines Ordners. Bereits laufende Threads und Kanäle bleiben, wie sie sind.",
+          "conductor_mode_code_only": "Bisher folgen dem nur neue Code-Kanäle. Es wurde eingeschaltet, bevor es auch Slack-Threads abdeckte.",
+          "conductor_mode_cover_threads": "Auch neue Slack-Threads abdecken",
           "conductor_mode_helpers_off": "Hilfsagenten sind aus, daher kann der Conductor keine Arbeit verteilen. Schalte <toggle>Code-Kanäle Hilfsagenten starten lassen</toggle> unter „Code-Kanäle“ auf dieser Seite ein.",
           "conductor_mode_overlay_unreadable": "Aus: {{path}} kann nicht gelesen werden, daher ist dieser Schalter aus und lässt sich hier nicht ändern. Repariere die Datei und starte {{productName}} neu.",
           "agent_conductor_note": "Solange „Immer Conductor mode verwenden“ an ist, wählt es den Agenten. Deine Auswahl hier bleibt für danach gespeichert.",

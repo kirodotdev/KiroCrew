@@ -553,6 +553,9 @@ async def _run_inner_impl(
     _project = await _session.prepare_child_context(
         self, info, session_key, execution, own_worker=own_worker
     )
+    from kiro_crew.context_assembly import inclusion
+
+    _span: list[int] = []
     full_message, _ = await run_in_embed_pool(
         self._manager._ctx_builder.build_message,
         message,
@@ -579,6 +582,7 @@ async def _run_inner_impl(
         # its spec is found there too. A cold-started run with no cwd has a
         # per-run provider cwd that holds no templates.
         template_dir=effective_cwd or None,
+        **inclusion.shadow_span_kwargs(message, _span, info.memory_shadow),
     )
     # The one place the resolved scope and its cost are both known — without
     # this, "the sub-agent didn't know X" is undebuggable after the fact.
@@ -588,6 +592,8 @@ async def _run_inner_impl(
         ",".join(sorted(_groups)) or "conduct-only",
         len(full_message),
     )
+    if info.memory_shadow and is_new:
+        inclusion.log_memory_shadow("sub-agent", info.id, full_message, _span)
 
     result_text = ""
     # Text streamed since the run's last tool call: the final segment the

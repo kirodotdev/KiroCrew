@@ -44,7 +44,10 @@ never committed. A unit decided while still running (a private-key block with no
 END past its bound) is replaced and the stream drops input to that unit's end
 (:func:`discard_run`). A header, cookie or command-line value still running past its
 hold bound is replaced too, and the stream drops the rest of its line, or the rest
-of the text once that line names a private-key block (:func:`line_drop_tail`). Each
+of the text once that line names a private-key block (:func:`line_drop_tail`). From a
+line drop on the stream also keeps its look-behind as the whole text is read
+(:func:`stream_left`), and every read of a window is joined with a read of it after
+that one, so a value paired with the end of the dropped line is masked. Each
 committed window is read after the raw text that
 preceded it and before the raw text after it (:func:`look_behind`), as the whole text
 reads it. A read that fails
@@ -58,7 +61,7 @@ import bisect
 import contextlib
 import logging
 import threading
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import TYPE_CHECKING
@@ -169,17 +172,21 @@ def _load() -> None:
             raise
 
 
-#: ``(context, window, armour_from, ahead)`` a stream sets while it redacts one window.
-_LOOK_BEHIND: ContextVar[tuple[str, str, int, str] | None] = ContextVar(
+#: ``(context, window, armour_from, ahead, kept)`` a stream sets while it redacts one window.
+_LOOK_BEHIND: ContextVar[tuple[str, str, int, str, str] | None] = ContextVar(
     "kirocrew_structured_look_behind", default=None
 )
 
 
 @contextlib.contextmanager
-def look_behind(context: str, window: str, armour_from: int = 0, ahead: str = "") -> Iterator[None]:
+def look_behind(
+    context: str, window: str, armour_from: int = 0, ahead: str = "", kept: str = ""
+) -> Iterator[None]:
     """Read ``window`` after ``context`` (raw text already emitted) and before ``ahead``
     (raw text after it, held or dropped) while inside; only Secret hits that start in
-    ``window`` are kept, cut at its end.
+    ``window`` are kept, cut at its end. With ``kept`` (a stream's look-behind as the
+    whole text is read, :func:`stream_left`) the credential plan reads ``window`` after
+    it too and adds what that read masks.
 
     Only a plan over exactly ``window`` uses it; a plan over any other text (a
     URL the outbound check reads, a rewritten copy) reads that text alone.
@@ -187,7 +194,9 @@ def look_behind(context: str, window: str, armour_from: int = 0, ahead: str = ""
     the last committed private-key block's END line ends: the scan for private-key
     blocks starts there, as whole text resumes it.
     """
-    token = _LOOK_BEHIND.set((context, window, armour_from, ahead) if context or ahead else None)
+    token = _LOOK_BEHIND.set(
+        (context, window, armour_from, ahead, kept) if context or ahead or kept else None
+    )
     try:
         yield
     finally:
@@ -516,6 +525,8 @@ def stream_read(
     boundary: bool = False,
     armour_from: int = 0,
     as_written: bool = False,
+    kept: str = "",
+    after_kept: bool = False,
 ) -> StreamRead | None:
     """The detectors' hold on ``buf`` read after ``context``.
 
@@ -531,7 +542,11 @@ def stream_read(
 
     When ``context`` or ``buf`` holds a default-ignorable character, the text with
     them removed is read too (:func:`_joined_stream_read`) and the smaller cut wins;
-    ``as_written`` reads only the text as written.
+    so is that text after ``kept``, the stream's look-behind as the whole text is read
+    (:func:`stream_left`), when it differs from ``context``. ``as_written`` reads only
+    the text as written, after ``context``; ``after_kept`` says that ``context`` is that
+    look-behind, so a unit that began in it does not hold the blanks and line breaks
+    the buffer starts with (:func:`.stream.open_after_runs`).
 
     With ``boundary`` (a display boundary: a tool call, a prompt, the turn's end)
     the fixed :data:`~.stream.TAIL` hold is skipped; every unit still undecided and
@@ -542,13 +557,20 @@ def stream_read(
     nothing and overrides no Secret hit, so the committed text is the same wherever
     the cut falls in it, and it is not held.
     """
-    if not as_written and not (context.isascii() and buf.isascii()):
-        if DEFAULT_IGNORABLE_RUN_RE.search(context) or DEFAULT_IGNORABLE_RUN_RE.search(buf):
-            return _joined_stream_read(context, buf, boundary, armour_from)
+    if not as_written:
+        ignorable = not (context.isascii() and buf.isascii()) and bool(
+            DEFAULT_IGNORABLE_RUN_RE.search(context) or DEFAULT_IGNORABLE_RUN_RE.search(buf)
+        )
+        if ignorable or (kept and kept != context):
+            return _joined_stream_read(context, buf, boundary, armour_from, kept)
     try:
         _load()
         from kiro_crew.security.redaction_structured.model import IDENTIFIER, SECRET, TAIL_LINE
-        from kiro_crew.security.redaction_structured.stream import TAIL, span_tail
+        from kiro_crew.security.redaction_structured.stream import (
+            TAIL,
+            open_after_runs,
+            span_tail,
+        )
 
         with look_behind(context, buf, armour_from):
             read = _read(buf, final=False)
@@ -557,6 +579,8 @@ def stream_read(
             return None
         return StreamRead(0, undecided=True)
     base, open_from = read.base, read.replace_open_from
+    if after_kept:
+        open_from = open_after_runs(read.window, base, open_from)
     blocks = tuple((begin - base, end - base) for begin, end in read.armour_blocks)
     # An Identifier-value hit (a structure reading that is not structural).
     resolved = [
@@ -599,11 +623,54 @@ def stream_read(
 
 
 def _joined_stream_read(
-    context: str, buf: str, boundary: bool, armour_from: int
+    context: str, buf: str, boundary: bool, armour_from: int, kept: str = ""
 ) -> StreamRead | None:
-    """:func:`stream_read` of ``buf`` as written and without its ignorable runs, joined.
+    """:func:`stream_read` of ``buf`` as written, joined with each other read of it
+    (:func:`_join`): without its ignorable runs after ``context`` without its own, and
+    without them after ``kept`` (the stream's look-behind as the whole text is read,
+    :func:`stream_left`) when that is another look-behind.
+    """
+    read = stream_read(context, buf, boundary=boundary, armour_from=armour_from, as_written=True)
+    view_context, view_buf, view_armour_from = redaction._ignorable_view(context, buf, armour_from)
+    behinds = [] if (view_context, view_buf) == (context, buf) else [view_context]
+    if kept and kept != view_context:
+        behinds.append(kept)
+    to_text = redaction._view_to_text(context + buf)
 
-    The view's offsets are mapped back onto ``buf``. A tail of either read that starts
+    def on_buf(offset: int) -> int:
+        # A view offset, negative inside the context, as an offset in ``buf``.
+        return to_text(len(view_context) + offset) - len(context)
+
+    for behind in behinds:
+        if read is None:
+            return None
+        view = stream_read(
+            behind,
+            view_buf,
+            boundary=boundary,
+            armour_from=view_armour_from,
+            as_written=True,
+            after_kept=behind is not view_context,
+        )
+        if view is None:
+            return None
+        read = _join(context, buf, armour_from, kept, read, view, on_buf)
+    return read
+
+
+def _join(
+    context: str,
+    buf: str,
+    armour_from: int,
+    kept: str,
+    raw: StreamRead,
+    view: StreamRead,
+    on_buf: Callable[[int], int],
+) -> StreamRead:
+    """``raw`` (a read of ``buf``, in its offsets) joined with ``view`` (a read of
+    ``buf`` without its ignorable runs, whose offsets ``on_buf`` maps back onto ``buf``).
+
+    A tail of either read that starts
     at or before the other read's cut is dropped from there (the view's on a tie), so a
     unit the view reads from an earlier start never streams its head, and one only the
     view decides is dropped rather than held growing. Otherwise the smaller cut wins,
@@ -620,21 +687,6 @@ def _joined_stream_read(
     characters than that are held (the view counts its own bounds without them). Any
     other hold is bounded by its own unit.
     """
-    raw = stream_read(context, buf, boundary=boundary, armour_from=armour_from, as_written=True)
-    if raw is None:
-        return None
-    view_context, view_buf, view_armour_from = redaction._ignorable_view(context, buf, armour_from)
-    view = stream_read(
-        view_context, view_buf, boundary=boundary, armour_from=view_armour_from, as_written=True
-    )
-    if view is None:
-        return None
-    to_text = redaction._view_to_text(context + buf)
-
-    def on_buf(offset: int) -> int:
-        # A view offset, negative inside the context, as an offset in ``buf``.
-        return to_text(len(view_context) + offset) - len(context)
-
     view_blocks = {(on_buf(begin), on_buf(end - 1) + 1) for begin, end in view.armour_blocks}
     blocks = tuple(sorted(view_blocks.union(raw.armour_blocks)))
     view_cut = on_buf(view.cut)
@@ -650,13 +702,13 @@ def _joined_stream_read(
             )
     cut = min(raw.cut, view_cut)
     undecided = raw.undecided or view.undecided or bool(raw.tail or view.tail)
+    hits = raw.secrets + tuple((on_buf(s), on_buf(e - 1) + 1) for s, e in view.secrets)
     if raw.cut != view_cut:
         # A Secret hit the higher read decided can rest on text past the lower cut (a
         # key ID after its secret), which this read of the window alone does not see.
-        hits = raw.secrets + tuple((on_buf(s), on_buf(e - 1) + 1) for s, e in view.secrets)
         if any(start < cut for start, _ in hits):
             window = buf[:cut]
-            with look_behind(context, window, armour_from):
+            with look_behind(context, window, armour_from, kept=kept):
                 spans = redaction._credential_redaction_plan(window, token_param_prefixes=())[0]
             # The plan's spans are sorted and disjoint: only the last one starting at or
             # before a hit can cover it.
@@ -687,7 +739,7 @@ def _joined_stream_read(
         held = buf[cut:]
         if moved or len(held) - len(DEFAULT_IGNORABLE_RUN_RE.sub("", held)) > longest:
             return StreamRead(cut, TAIL_ALL, armour_blocks=blocks)
-    return StreamRead(cut, undecided=undecided or moved, armour_blocks=blocks)
+    return StreamRead(cut, undecided=undecided or moved, armour_blocks=blocks, secrets=hits)
 
 
 def discard_run(tail: str, pad: int, buf: str) -> tuple[int, int, bool]:
@@ -725,6 +777,18 @@ def line_drop_tail(tail: str, seen: str, buf: str) -> tuple[str, str]:
     if tail != TAIL_LINE:
         return tail, seen
     return line_tail(seen, buf[: discard(tail, 0, buf)[0]])
+
+
+def stream_left(
+    context: str, kept: str, room: int, raw: str, tail: str = ""
+) -> tuple[str, str, int]:
+    """``(context, kept, room)`` once ``raw`` has left a stream's buffer, sent or dropped
+    as ``tail``: the look-behind as written, the look-behind as the whole text is read,
+    which a line drop starts, and how much more that one takes before it is empty again
+    (:func:`.stream.left`). The structured stream keeps the same three."""
+    from kiro_crew.security.redaction_structured.stream import left
+
+    return left(context, kept, room, raw, tail)
 
 
 def stream_context_max() -> int:

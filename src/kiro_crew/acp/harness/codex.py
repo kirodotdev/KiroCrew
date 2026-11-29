@@ -427,11 +427,13 @@ def _parse_codex_version(text: str) -> tuple[int, int, int] | None:
 
     Upstream prints ``codex-cli 0.147.0`` and a vendor build ``0.165.0.810
     (stable)``; both carry the triple this compares. A whitespace token counts
-    when its first three dot-separated parts are all ASCII digits.
+    when its first three dot-separated parts are all ASCII digits and at most
+    nine characters long, so a longer run is skipped as unreadable rather than
+    raising out of ``int``.
     """
     for token in (text or "").split():
         parts = token.split(".")
-        if len(parts) >= 3 and all(p.isascii() and p.isdigit() for p in parts[:3]):
+        if len(parts) >= 3 and all(p.isascii() and p.isdigit() and len(p) <= 9 for p in parts[:3]):
             return int(parts[0]), int(parts[1]), int(parts[2])
     return None
 

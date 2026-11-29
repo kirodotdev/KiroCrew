@@ -90,6 +90,7 @@ from kiro_crew.dashboard.state import (
     is_turn_interrupted,
     load_window_off_loop,
 )
+from kiro_crew.members import DM_SLOT_MODE
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import DashboardState, _ChatSlot
@@ -144,7 +145,10 @@ def _crew_roots(state: DashboardState) -> dict[str, str]:
 
 
 def collect_interrupted_idle(
-    state: DashboardState, *, crew_mode: bool = False
+    state: DashboardState,
+    *,
+    crew_mode: bool = False,
+    modes: frozenset[str] = CHAT_PAGE_MODES,
 ) -> list[tuple[str, _ChatSlot]]:
     """The ``(name, slot)`` pairs the button acts on, in registration order.
 
@@ -159,6 +163,11 @@ def collect_interrupted_idle(
     *crew_mode* is whether the pressing tab has the Crew Mode preview on
     (``crewModeEnabled``). Only then does the sidebar's ``crewModeView`` drop a
     worker whose root is listed, so only then is that worker left out here.
+
+    *modes* is the slot modes a candidate may have. The default is the chat
+    page's, the rows the button counts. A wider set adds candidates only: the
+    listed roots whose workers stay with their conductor are still the chat
+    page's rows.
     """
     now = time.time()
     subs = getattr(state, "subagents", None)
@@ -179,10 +188,10 @@ def collect_interrupted_idle(
     for name, slot in slots:
         if slot.key in under_construction or is_relay_archive(slot) or is_cron_run_read_only(slot):
             continue
-        # The chat page's own sessions only, as the sidebar lists them
-        # (``isChatPageSurface``): a member's DM thread or a sub-agent row lives
-        # on another page, so the button never counts it.
-        if (getattr(slot, "mode", "") or "") not in CHAT_PAGE_MODES:
+        # *modes* only. By default the chat page's own sessions, as the sidebar
+        # lists them (``isChatPageSurface``): a member's DM thread or a sub-agent
+        # row lives on another page, so the button never counts it.
+        if (getattr(slot, "mode", "") or "") not in modes:
             continue
         # A Crew Mode worker whose root is listed: the sidebar's ``crewModeView``
         # drops it (the root's Crew panel lists it), so the button never counts
@@ -435,12 +444,14 @@ def start_resume_all(
     *,
     crew_mode: bool = False,
     only: frozenset[str] | None = None,
+    modes: frozenset[str] = CHAT_PAGE_MODES,
 ) -> tuple[int, dict[str, Any]]:
     """Start a run, or refuse when one is in flight. ``(status, body)`` for the route.
 
     *only*, when given, is the set of session keys the press counted (and the
     owner confirmed): a candidate outside it is left alone, so a session that
-    became interrupted after the press never joins its run.
+    became interrupted after the press never joins its run. *modes* is
+    :func:`collect_interrupted_idle`'s.
 
     Synchronous end to end: the in-flight check, the collect and the task
     registration happen with no await between them, so of two presses landing
@@ -454,7 +465,7 @@ def start_resume_all(
             "run_id": current[1],
             "total": current[2],
         }
-    candidates = collect_interrupted_idle(state, crew_mode=crew_mode)
+    candidates = collect_interrupted_idle(state, crew_mode=crew_mode, modes=modes)
     if only is not None:
         candidates = [(name, slot) for name, slot in candidates if name in only]
     if not candidates:
@@ -510,7 +521,10 @@ async def api_chat_slots_resume_all(request: web.Request) -> web.Response:
     workers of listed roots and the run leaves them out too; without it they
     count. ``slots`` names the sessions the press counted: the run resumes only
     the candidates among them, so it never reaches past what the owner saw and
-    confirmed. Without it every candidate is resumed. Owner-only (see the module docstring for why the per-slot app
+    confirmed. Such a press may also name a Bot thread (slot mode ``member``):
+    ``kirocrew resume`` names every chat the last stop cut, and the sidebar names
+    only the rows it counted. Without ``slots`` every chat page candidate is
+    resumed. Owner-only (see the module docstring for why the per-slot app
     check is not enough here). Answers ``202 {ok, total, run_id}`` as soon as
     the run is started; the outcome
     ``{ok, run_id, total, resumed: [key], skipped: [{slot, code}], failed: [{slot, error}]}``
@@ -523,7 +537,10 @@ async def api_chat_slots_resume_all(request: web.Request) -> web.Response:
         return denied
     state: DashboardState = request.app["state"]
     crew_mode, only = await _press_body(request)
-    status, body = start_resume_all(state, _claims(request), crew_mode=crew_mode, only=only)
+    modes = CHAT_PAGE_MODES if only is None else CHAT_PAGE_MODES | {DM_SLOT_MODE}
+    status, body = start_resume_all(
+        state, _claims(request), crew_mode=crew_mode, only=only, modes=modes
+    )
     # One literal status per answer, so the error-code contract can read that
     # the only error here (the 409) carries its ``code``.
     if status == 409:

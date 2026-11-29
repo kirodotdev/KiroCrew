@@ -494,6 +494,17 @@ spawn-time reading. A handoff of no servers has nothing to confirm. Each load/ne
 retry clears the previous child's receipt. The separate routing read-back proves
 the extension loaded; it does not prove the session consumed its MCP handoff.
 
+pi's own MCP support holds a session's first prompt at most ten seconds for its
+servers, then runs without the late ones. So the extension's `before_agent_start`
+holds the first run after each `session_start` until pi lists a tool under the prefix
+of every registered handed-off server, at most `KIROCREW_PI_MCP_WAIT_MS`
+(`PI_MCP_STARTUP_WAIT_MS`, 8 s; the extension caps any value at 8 s). The cap stays
+under the client's ten-second cancel grace because pi applies a cancel sent during
+`before_agent_start` only once the run starts. pi tells an extension nothing of a connection, so a handed-off server that
+fails or lists no tools holds that run to the cap, then the run goes ahead; the wait
+records nothing, so the receipt, the mount check and the spec writer's drop notice
+still name such a server as before. Pinned by `test_pi_gate_extension_mcp.py::test_the_first_run_waits_*`.
+
 One card line stays unavailable on pi, on a driven observation:
 
 - **Side Chat tools.** The READ_ONLY gate would have to trust the tool NAME in the

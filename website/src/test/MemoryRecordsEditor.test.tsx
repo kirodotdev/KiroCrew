@@ -414,6 +414,22 @@ it.each([
   await waitFor(() => expect(within(detail).getByText(`Original reference: ${reference}`)).toBeVisible())
 })
 
+it('gives a selected card’s buttons a resting fill and a strong edge on its tint', async () => {
+  records = [record(0, { metadata: { pending_conflicts: 1 } }), record(1)]
+  mount()
+  await screen.findByText('Contact 0: old@example.com')
+  fireEvent.click(checkbox(0))
+  const [view, otherView] = screen.getAllByRole('button', { name: 'View details' })
+  const [edit, otherEdit] = screen.getAllByRole('button', { name: 'Edit', exact: true })
+  for (const button of [screen.getByRole('button', { name: 'Review proposals (1)' }), view, edit]) {
+    expect(button).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(button).not.toHaveClass('bg-transparent')
+    expect(button).not.toHaveClass('border-border')
+  }
+  // An unselected card has no tint, so its buttons stay stock.
+  for (const button of [otherView, otherEdit]) expect(button).toHaveClass('bg-transparent', 'border-border')
+})
+
 
 it.each([
   { source: 'consolidation', metadata: JSON.stringify({ source_ref: 'conversation:proposed-contact' }), label: 'Conversation', reference: 'conversation:proposed-contact' },

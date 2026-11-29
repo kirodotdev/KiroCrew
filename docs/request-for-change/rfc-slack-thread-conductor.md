@@ -265,6 +265,21 @@ does.
 The slash command is the only way to start from outside a thread because Slack
 gives it no thread. It never acts on an existing thread.
 
+#### By default, with Always use conductor mode (amended 2026-11-29)
+
+With `slack.conductor_mode` on (**Always use conductor mode**, a basic Slack
+setting, off until the owner turns it on; issue 44327), the first message of a
+new thread that would have started a normal chat makes the same start, with that
+message as the goal (`conductor_thread.start_by_default`). It is asked below the
+`!` and keyword commands on both message paths, right before a turn would open.
+Every refusal listed above for `!conductor` holds, and a refused thread starts
+its normal chat with no notice and no audit row, since its sender asked for a
+chat. A thread that already has a chat, its own agent or a privacy mode keeps
+what it has, and so does a channel with its own agent or in review mode. A first
+message that carries a file other than a picture starts a normal chat, where the
+file is read. The
+earlier `slack.code_channel_defaults.conductor_mode` never opens a thread.
+
 #### Naming
 
 `!conductor` and `/kirocrew conductor` follow #41222's `!bot <name>`: a bare
