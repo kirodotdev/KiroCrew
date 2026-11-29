@@ -408,6 +408,8 @@
       "session_ready_type_a_message_to_start": "会话已就绪。输入消息即可开始。",
       "streaming": "流式输出中",
       "attachments_not_allowed": "此应用不接受文件。请改在“{{page}}”中附加。",
+      "waits_on_full_chat": "此会话正在等待此视图无法显示或回复的内容。请在“{{page}}”中打开它进行回复。",
+      "question_waits_on_full_chat": "此问题无法在此处回答。请在“{{page}}”中回答。",
       "uploading_files": "正在上传文件…",
       "stop_restarts_session": "点“停止”会重启会话：聊天记录会保留，但进行中的工作和排队的消息会被丢弃。",
       "stop_did_not_go_through": "刚才的停止没有成功。",

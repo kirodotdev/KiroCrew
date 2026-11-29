@@ -427,6 +427,8 @@
       "session_ready_type_a_message_to_start": "Sitzung bereit. Geben Sie eine Nachricht ein, um zu beginnen.",
       "streaming": "Streaming",
       "attachments_not_allowed": "Diese App nimmt keine Dateien an. Hänge sie stattdessen unter „{{page}}“ an.",
+      "waits_on_full_chat": "Diese Sitzung wartet auf etwas, das diese Ansicht nicht anzeigen oder beantworten kann. Öffne sie unter „{{page}}“, um zu antworten.",
+      "question_waits_on_full_chat": "Diese Frage kann hier nicht beantwortet werden. Beantworte sie unter „{{page}}“.",
       "uploading_files": "Dateien werden hochgeladen…",
       "stop_restarts_session": "Stopp startet diese Sitzung neu: Der Chatverlauf bleibt, laufende Arbeit und Nachrichten in der Warteschlange werden verworfen.",
       "stop_did_not_go_through": "Dieser Stopp ist nicht durchgegangen.",

@@ -446,6 +446,8 @@
       "session_ready_type_a_message_to_start": "Session prête. Saisissez un message pour commencer.",
       "streaming": "diffusion en cours",
       "attachments_not_allowed": "Cette app n'accepte pas de fichiers. Joins-les plutôt dans « {{page}} ».",
+      "waits_on_full_chat": "Cette session attend quelque chose que cette vue ne peut ni afficher ni traiter. Ouvre-la dans « {{page}} » pour répondre.",
+      "question_waits_on_full_chat": "Cette question ne peut pas recevoir de réponse ici. Réponds-y dans « {{page}} ».",
       "uploading_files": "Envoi des fichiers…",
       "stop_restarts_session": "Arrêter redémarrera cette session : l’historique du chat reste, mais le travail en cours et les messages en file d’attente sont abandonnés.",
       "stop_did_not_go_through": "Cet arrêt n’a pas abouti.",

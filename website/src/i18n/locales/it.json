@@ -446,6 +446,8 @@
       "session_ready_type_a_message_to_start": "Sessione pronta. Digita un messaggio per iniziare.",
       "streaming": "streaming",
       "attachments_not_allowed": "Questa app non accetta file. Allegali invece in «{{page}}».",
+      "waits_on_full_chat": "Questa sessione è in attesa di qualcosa che questa vista non può mostrare né gestire. Aprila in «{{page}}» per rispondere.",
+      "question_waits_on_full_chat": "A questa domanda non si può rispondere qui. Rispondi in «{{page}}».",
       "uploading_files": "Caricamento dei file…",
       "stop_restarts_session": "Interrompi riavvierà questa sessione: la cronologia della chat resta, ma il lavoro in corso e i messaggi in coda vengono scartati.",
       "stop_did_not_go_through": "Quell’interruzione non è andata a buon fine.",

@@ -302,7 +302,9 @@
       "server_refused_with_status": "The server rejected it (HTTP {{status}}) — try again in a moment.",
       "message": "Message...",
       "stop_restarts_session": "Stop will restart this session: the chat history stays, but work in progress and queued messages are dropped.",
-      "stop_did_not_go_through": "That Stop didn't go through."
+      "stop_did_not_go_through": "That Stop didn't go through.",
+      "waits_on_full_chat": "This session is waiting on something this view can't show or answer. Open it in {{page}} to respond.",
+      "question_waits_on_full_chat": "This question can't be answered here. Answer it in {{page}}."
     },
     "chatMessageList": {
       "copied": "Copied!",
