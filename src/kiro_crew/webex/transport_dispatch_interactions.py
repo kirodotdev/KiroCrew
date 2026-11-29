@@ -177,7 +177,9 @@ async def _handle_card_press(
         # whose first token merely looks like `/…` would be answered with the
         # unknown-command card and the choice dropped on the floor.
         await self.handle_message(
-            replace(inbound, text=text, card_inputs=None), interpret_commands=False
+            replace(inbound, text=text, card_inputs=None),
+            interpret_commands=False,
+            option_press=True,
         )
 
 

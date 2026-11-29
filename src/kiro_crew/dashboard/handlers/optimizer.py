@@ -10,6 +10,7 @@ from collections import Counter
 
 from aiohttp import web
 
+from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.dashboard.request_priority import owner_start_priority
@@ -391,7 +392,9 @@ async def handle_optimize(request: web.Request) -> web.Response:
             logger.debug("Optimizer: session acquired, streaming")
             try:
                 text = ""
+                refusal = RefusalHopText()
                 async for event in client.stream(full_prompt):
+                    text = refusal.fold(event, text)
                     if event.kind == EVENT_TEXT_CHUNK:
                         text += event.text
                     elif event.kind == EVENT_PERMISSION_REQUEST:

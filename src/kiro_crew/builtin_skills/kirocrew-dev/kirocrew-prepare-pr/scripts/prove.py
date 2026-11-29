@@ -37,6 +37,12 @@ provable -- <reason>`` -- and writes ``<git-dir>/prepare-pr-prove.json``, which
 The named tests are those of the changed test files that fail with the production
 hunks reverted; a control test that passes both ways is not named and stays valid.
 
+A revert that turns no test red is ``uncaught`` and makes the verdict NOT_PROVEN, unless
+every path it reverted is prose or a frontend test and no test opened one of them: that
+revert reads ``unprovable``, and a change whose reverts are all unprovable exits 10 as a
+test-only change. A test that opens one either catches its revert, which proves the
+change, or leaves it ``uncaught``.
+
 Exit 11 is for a change whose only tests are frontend tests AND whose production files are
 all under ``website/``. A backend fix that carries a frontend test exits 10 with no line:
 "prove.py runs Python only" is not why its Python change goes unproven.
@@ -56,6 +62,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Optional
 
@@ -90,10 +97,49 @@ _base_ref = _sibling("_base_ref.py", "_prepare_pr_prove_base_ref")
 _REPORTER_PLUGIN = """
 import json
 import os
+import sys
 
 import pytest
 
-_counts = {"failures": 0, "errors": 0, "tests_run": 0, "failed_ids": []}
+_counts = {"failures": 0, "errors": 0, "tests_run": 0, "failed_ids": [], "opened": []}
+
+
+def _watched_paths():
+    listing = os.environ.get("PROVE_WATCHED")
+    if not listing:
+        return {}
+    with open(listing, encoding="utf-8", errors="surrogateescape") as fh:
+        names = [p for p in fh.read().split("\\0") if p]
+    return {os.path.normcase(os.path.realpath(p)): p for p in names}
+
+
+# The prose and frontend tests prove.py watches, which no test is expected to read: the
+# report names each one a test opened, under the name prove.py gave it.
+_WATCHED = _watched_paths()
+_WATCHED_NAMES = frozenset(os.path.basename(p) for p in _WATCHED)
+
+
+def _note_an_open_of_a_watched_file(event, args):
+    if event != "open" or not args:
+        return
+    # An audit hook that raises fails the open it observes, so nothing here may raise.
+    try:
+        path = os.path.normcase(os.fsdecode(args[0]))
+        if os.path.basename(path) not in _WATCHED_NAMES:
+            return
+        name = _WATCHED.get(os.path.normcase(os.path.realpath(path)))
+        if name is not None and name not in _counts["opened"]:
+            _counts["opened"].append(name)
+    except Exception:
+        return
+
+
+# shortcut: the hook sees an open in this process whose last path component is the watched
+# file's own name, resolving a relative name against the working directory. A read through a
+# child process, a symlink of another name or a dir_fd goes unseen, and a weak test of it
+# reads unprovable; widen the watch if such a test turns up.
+if _WATCHED:
+    sys.addaudithook(_note_an_open_of_a_watched_file)
 
 # A failure at phase call is only evidence that an assertion observed the bug if
 # the exception WAS an assertion.  Reverting production code can just as easily
@@ -304,14 +350,13 @@ def is_test_path(path: str) -> bool:
 
 
 def is_doc_path(path: str) -> bool:
-    """True for paths whose reversion no test could ever observe.
+    """True for prose: a ``.md``, ``.rst`` or ``.txt`` file, or any path under ``docs/``.
 
-    Prose cannot change behaviour, so reverting a documentation hunk alone can
-    never turn a test red.  Counting that as ``uncaught`` would make --per-hunk
-    report NOT_PROVEN on any change that updates its own spec -- which this
-    repo's AGENTS.md mandates in the same commit -- burying the real uncaught
-    code hunks in doc noise.  Note this is narrower than "non-Python": JSON and
-    config ARE reverted, because a limit or flag change is behaviour-bearing.
+    A revert of prose that no test opens is no gap in the change's tests. Counting it as
+    ``uncaught`` would report NOT_PROVEN on any change that updates its own spec, which
+    this repo's AGENTS.md mandates in the same commit. This is narrower than
+    "non-Python": JSON and config are behaviour-bearing, so an uncaught revert of one
+    stays ``uncaught``.
     """
     lowered = path.lower()
     return lowered.endswith((".md", ".rst", ".txt")) or lowered.startswith("docs/")
@@ -329,8 +374,18 @@ def is_frontend_test_path(path: str) -> bool:
     )
 
 
+def needs_no_python_test(path: str) -> bool:
+    """True for prose and frontend tests: a change to one needs no Python test of its own.
+
+    Such a path is still reverted, and the run watches whether a test opens it. A test
+    that does is taken to test it, so a revert it misses reads ``uncaught``; a revert of
+    only such paths that no test opened reads ``unprovable``.
+    """
+    return is_doc_path(path) or is_frontend_test_path(path)
+
+
 def is_docs_or_config(path: str) -> bool:
-    """True for prose and configuration, which no Python test observes."""
+    """True for prose and configuration."""
     return is_doc_path(path) or path.lower().endswith(_CONFIG_SUFFIXES)
 
 
@@ -405,10 +460,16 @@ def split_hunks(patch: str) -> list[tuple[str, str]]:
     return out
 
 
-def run_pytest(worktree: Path, test_files: list[str], report: Path) -> Optional[int]:
+def run_pytest(
+    worktree: Path, test_files: list[str], report: Path, watched: Sequence[str] = ()
+) -> Optional[int]:
     """Run only *test_files* in *worktree*, writing a JSON count file to *report*.
 
     Returns pytest's exit code, or None if it exceeded the time bound.
+
+    *watched* are paths relative to *worktree*; the report names each one a test opened
+    (``read_opened``). They go to the reporter in a file, not in the environment, because
+    a change can touch more paths than one environment variable holds on Windows.
 
     ``-n0`` and the addopts override are deliberate: xdist ordering across one or
     two files buys nothing and makes per-hunk attribution unreproducible.
@@ -425,6 +486,9 @@ def run_pytest(worktree: Path, test_files: list[str], report: Path) -> Optional[
     """
     plugin_dir = report.parent
     (plugin_dir / "_prove_reporter.py").write_text(_REPORTER_PLUGIN, encoding="utf-8")
+    watch_list = report.with_name(report.stem + ".watched")
+    if watched:
+        watch_list.write_text("\0".join(watched), encoding="utf-8", errors="surrogateescape")
     cmd = [
         sys.executable,
         "-m",
@@ -445,6 +509,7 @@ def run_pytest(worktree: Path, test_files: list[str], report: Path) -> Optional[
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": str(plugin_dir),
         "PROVE_REPORT": str(report),
+        "PROVE_WATCHED": str(watch_list) if watched else "",
     }
     try:
         r = subprocess.run(
@@ -486,6 +551,22 @@ def read_failed_ids(report: Path) -> list[str]:
         return []
     ids = data.get("failed_ids", [])
     return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
+
+
+def read_opened(report: Path) -> list[str]:
+    """The watched paths a test opened in the run that wrote *report*, as they were given.
+
+    Raises rather than answering "none": an empty answer reads every uncaught revert of
+    prose as unprovable, so a report that cannot say must not pass for one that says none.
+    """
+    try:
+        data = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise EnvironmentError(f"pytest wrote no usable report at {report}: {exc}") from exc
+    opened = data.get("opened")
+    if not isinstance(opened, list):
+        raise EnvironmentError(f"the report at {report} has no list of opened paths")
+    return [p for p in opened if isinstance(p, str)]
 
 
 def escape_name(name: str) -> str:
@@ -757,7 +838,11 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
         if r.returncode != 0:
             raise EnvironmentError(f"worktree add failed: {r.stderr.strip()}")
 
-        baseline = run_pytest(worktree, tests, tmp / "baseline.json")
+        # Watched in the baseline run, where the tree holds the whole change: a test that
+        # reads one of these opens it there, even one that checks it exists first.
+        watched = [p for p in prod if needs_no_python_test(p)]
+        baseline_report = tmp / "baseline.json"
+        baseline = run_pytest(worktree, tests, baseline_report, watched)
         if baseline is None:
             raise ProveTimeout(f"baseline run exceeded {PYTEST_TIMEOUT_SECS}s")
         if baseline != 0:
@@ -768,23 +853,10 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
                 "so a red mutated run cannot be attributed",
                 "tests": tests,
             }
+        read_by_a_test = set(read_opened(baseline_report))
 
         results: list[dict[str, Any]] = []
         for idx, (label, mutation) in enumerate(mutations):
-            # Per-hunk only: a documentation hunk is unfalsifiable, so reverting
-            # it would always read "uncaught". Bucket it separately instead of
-            # letting prose drive a NOT_PROVEN verdict.
-            if per_hunk and is_doc_path(label.rsplit(":", 1)[0]):
-                results.append(
-                    {
-                        "hunk": label,
-                        "outcome": "unprovable",
-                        "failures": 0,
-                        "errors": 0,
-                        "tests_run": 0,
-                    }
-                )
-                continue
             applied = _git_apply(["-R"], mutation, worktree)
             if applied.returncode != 0:
                 raise EnvironmentError(f"could not revert {label}: {applied.stderr.strip()}")
@@ -796,10 +868,16 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
 
             failures, errors, total = read_outcome(report)
             failed = read_failed_ids(report)
+            reverted_paths = [label.rsplit(":", 1)[0]] if per_hunk else prod
+            needs_no_proof = read_by_a_test.isdisjoint(reverted_paths) and all(
+                needs_no_python_test(p) for p in reverted_paths
+            )
             if failures:
                 outcome = "caught"
             elif errors:
                 outcome = "inconclusive"
+            elif needs_no_proof:
+                outcome = "unprovable"
             else:
                 outcome = "uncaught"
             results.append(
@@ -822,6 +900,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
 
         uncaught = [r for r in results if r["outcome"] == "uncaught"]
         inconclusive = [r for r in results if r["outcome"] == "inconclusive"]
+        caught = [r for r in results if r["outcome"] == "caught"]
         if uncaught:
             verdict, code = "NOT_PROVEN", EXIT_NOT_PROVEN
             reason = "the tests still pass with the bug reintroduced"
@@ -830,6 +909,9 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
             reason = (
                 "the mutated run only errored at collection, so no assertion " "observed the bug"
             )
+        elif not caught:
+            verdict, code = "NOTHING_TO_PROVE", EXIT_NOTHING_TO_PROVE
+            reason = "test-only change: no test reads the prose or frontend tests it changes"
         else:
             verdict, code = "PROVEN", EXIT_PROVEN
             reason = "an assertion failed with the bug reintroduced"
@@ -838,7 +920,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
             for test_id in row.get("failed", []):
                 if test_id not in named:
                     named.append(test_id)
-        return {
+        result = {
             "verdict": verdict,
             "exit": code,
             "reason": reason,
@@ -846,6 +928,9 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
             "named": named,
             "results": results,
         }
+        if verdict == "NOTHING_TO_PROVE":
+            result["proof_reason"] = REASON_TEST_ONLY
+        return result
     finally:
         # Unlocked first: `worktree remove` refuses a locked worktree.
         _git(["worktree", "unlock", str(worktree)], repo)

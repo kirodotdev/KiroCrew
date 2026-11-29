@@ -293,6 +293,7 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
             name=name,
             error=f"not uninstalling {name!r}: its approved permissions could not be read ({exc})",
         )
+    trust_dropped = False
     try:
         # The approved set goes first, so a removal that fails leaves the execution
         # grant untouched; the disable stays until the uninstall commits.
@@ -314,10 +315,13 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
         granted_repository = _trust_grant_repository(name)
         granted_local = _trust_grant_local(name)
         _drop_trust_grant(name)
+        trust_dropped = True
         # Drop any host-exec grant too, for the same name-reuse reason: a grant left
         # behind would authorize a pod for a different app later installed under this
-        # name. Best-effort and no-op unless this app runs code outside the sandbox.
-        revoke_host_exec(name)
+        # name. A no-op unless this app runs code outside the sandbox; a revoke that leaves
+        # the marker refuses the uninstall like any other step here.
+        if not revoke_host_exec(name):
+            raise OSError(f"could not revoke the host-exec grant for {name!r}")
         # And its worker auto-approve grants, so none outlives the app.
         revoke_worker_auto_approve(name)
     except Exception as exc:  # noqa: BLE001 - refuse rather than half-uninstall
@@ -332,11 +336,23 @@ def uninstall_app(name: str, *, keep_data: bool = True, retired_builtin: bool = 
                 name,
                 exc_info=True,
             )
+        # A step after the trust-grant drop failed: the app stays, so its grant does too.
+        if trust_dropped:
+            try:
+                _restore_trust_grant(
+                    name, had_grant, granted_repository, local=granted_local, expected_app=meta
+                )
+            except Exception:  # noqa: BLE001 - report the real error, never mask it
+                logger.warning(
+                    "could not restore %r's execution grant after a failed removal",
+                    name,
+                    exc_info=True,
+                )
         return AppResult(
             ok=False,
             name=name,
             error=(
-                f"not uninstalling {name!r}: its third-party execution grant could "
+                f"not uninstalling {name!r}: a grant it holds could "
                 f"not be removed ({exc}). The grant is keyed on the name, so removing "
                 f"the app while it stands would let any future app installed under "
                 f"this name run code without asking. Clear the cause and retry."

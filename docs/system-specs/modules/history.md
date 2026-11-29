@@ -811,6 +811,13 @@ closed-session chip's name (`components/markdown/linkTargets.ts`), localized at
 render from the raw row it caches. A session missing from the slot list has an
 unknown title, so the fork-of tag and the embedded tab keep its key. Resuming a
 closed session still sends its raw title, or its key when untitled, never the label.
+A click on a closed-session chip checks the session again (`lib/openClosedSession.ts`)
+before it resumes it. A pick the person makes while that check runs owns the pane:
+a switch or open of theirs (the active session's too), a resume, a fork, a foreground create, a request made since that
+opened, or a later chip click (`noLaterPick`, `pages/chat/page/sessionsDrawer.ts`).
+The click then ends `superseded`: it resumes nothing and the chip shows no notice. A
+background create or the page's own automatic switch is not a pick, so the click
+still opens.
 The collapsed sidebar's session flyout (`pages/chat/SessionFlyout.tsx`), a row's
 scroll stub (`chat-sidebar/rows.ts`) and the two cleanup lists
 (`chat-sidebar/sessionCleanup.tsx`, `chat-sidebar/FolderCleanupPanel.tsx`) read
@@ -858,7 +865,7 @@ order, and pins that no owner imports the facade:
 | `rowAnimSettle.ts` | when the lane may start animating its rows: until the slot, folder and tag-column reads settle and the rows have painted once, rows mount with their layout projection but snap instead of springing and skip their slide-in, so the first load does not collapse and re-expand; no time cap, so a slow read is never cut off (the slot read counts as settled once any slot list has landed, `slotsGeneration`, which a socket connect does not reset); mirrored on the sidebar root as `data-row-anim` |
 | `sessionSort.ts` | the session sort key: read from the gateway config (`dashboard.session_sort`, through `hooks/useSessionSortKey.ts`), written by the sort menu as an optimistic config save, and the one-time carry-over of the retired browser key `mc-session-sort` |
 | `reveal.ts` | reveal-in-sidebar for a session or a folder |
-| `FolderCleanupPanel.tsx` | the header menu's "Clean up empty folders" panel: a dry-run preview of every folder with no live session and no settings, then one Delete that sends the previewed ids back, which the server deletes only while still empty (re-checked inside the folder-store lock). Opened with a `root` from a folder's ⋮ menu (**Close sessions and delete…**) it covers that folder's tree: the preview also lists the sessions filed there, each with the live work its ✕ prompt would name (`closeBusyReasons`), and the confirm closes each through `deleteSlot` (the row ✕'s close), the open chat last, before sending the root-scoped delete; when the dry run's `root_kept` says the root stays, the panel says why under its title and its button reads **Close sessions**; Cancel is disabled while that runs |
+| `FolderCleanupPanel.tsx` | the header menu's "Clean up empty folders" panel: a dry-run preview of every folder with no live session and no settings, then one Delete that sends the previewed ids back, which the server deletes only while still empty (re-checked inside the folder-store lock). Opened with a `root` from a folder's ⋮ menu (**Close sessions and delete…**) it covers that folder's tree: the preview also lists the sessions filed there, each with the live work its ✕ prompt would name (`closeBusyReasons`) and, on a conductor, how many open workers close with it (the server's `close-preview` count, `closeWorkerCount`, read again on confirm: when it changed, the panel shows the new count and closes nothing until confirmed again), and the confirm closes each through `deleteSlot` (the row ✕'s close), the open chat last, before sending the root-scoped delete; when the dry run's `root_kept` says the root stays, the panel says why under its title and its button reads **Close sessions**; Cancel is disabled while that runs |
 | `rename.ts`, `history.ts`, `resize.ts`, `tags.ts`, `models.ts`, `shortcuts.ts`, `create.ts` | row and folder rename, the Older Sessions pane state, the sidebar width (including the width saved while the board is open), the tag vocabulary, the model vocabulary (the models the sessions use, grouped by canonical key, with the include-or-exclude predicate), the chat-jump order, and session creation |
 | `creators.ts`, `creatorFilterMenu.tsx`, `CreatorFilter.tsx` | the Shared Crew **Started by** filter: the vocabulary (You, People, Unattributed, with counts) and its predicate over each row's `attribution`; the filter menu section and the chip with its matching and hidden line; the remembered per-Crew selection, whether the section shows at all (`showsTeamAttribution`), and the capabilities, mode and People read notices at the top of the list (see shared-crew.md, Session list query) |
 | `scrollPeek.ts`, `ScrollPeekLayer.tsx` | the scroll peek: which clipped titles in view to show in full while the lane is scrolled, its on / follow-the-rows / off lifecycle, the floating click-through layer that draws them over the rows (rows keep `sidebarWidth`) and its 120ms fade in and out (instant under reduced motion), and the `fullTitlesOnScroll` setting read |
@@ -884,7 +891,9 @@ The active row follows the same rule: a peer row is active only while the crew
 window open over the pane names its own (crew, key) pair, and a local row only while
 no crew window is open. The tag and status dimensions exempt a pinned local row, so
 the pinned band stays on screen under them; the search and a folder hide still apply
-to it, and a peer row is never exempt.
+to it, and a peer row is never exempt. A paused Pinned chip withdraws the status
+dimension's row-pin exemption, so the other status chips narrow pinned rows too and
+no longer bring up the band caption; the tag exemption and the folder-pin exemption stay.
 Three reads outside the model still take the raw key: the conductor lane's collapsed
 needs-you aggregate (unread, sub-agent approvals), the pinned-section divider
 (`startsAutomaticSection` in `pinnedOrder.ts`) and the tree root's fresh/dormant
@@ -4048,6 +4057,13 @@ Contract:
   reclaimed, overwrite the good persisted path with the dead one. The live UI
   reads the image from disk at view time either way.
 - **Content-addressed**, so one image referenced by many messages is stored once.
+- **The slot save remembers what the row was written as.** When it commits the
+  rewrite it keeps the row's earlier text by row id, and
+  `message_entries.text_as_written(mid, content)` answers it while the row still
+  holds exactly that rewrite. The linked-channel reply mirror reads it
+  ([session](session.md) § cross-surface Delivery), because it must judge the
+  paths the agent wrote. The record is in memory and capped; a row that changed
+  after its save, or that another process saved, is read as it stands.
 - **Idempotent**: a destination already inside the attachments directory is left
   alone, which lets the two boundaries compose and lets the slot save
   re-serialize its window on every flush without re-copying.

@@ -452,9 +452,15 @@ def _stale_unit_line(state: _UnitState) -> str | None:
 def _unit_remedy(state: _UnitState, what: str) -> str:
     """How to bring *what* into the scope's loaded unit: a re-install for the
     system unit, a hand edit and a ``daemon-reload`` (never sudo) for the
-    per-user one, which ``service install`` does not write."""
+    per-user one, which ``service install`` does not write. The re-install is
+    not prefixed with ``sudo``: it asks for sudo itself, and a root ``HOME``
+    finds no stable link, so the unit would name the installer's venv again
+    (:func:`_exec_start_line`)."""
     if state.scope == "system":
-        return "re-run `sudo kirocrew service install` to re-render it"
+        return (
+            "re-run `kirocrew service install` without `sudo` (it asks for sudo itself) "
+            "to re-render it"
+        )
     where = f" in {state.fragment}" if state.fragment else ""
     return f"add {what} under [Service]{where}, then run `systemctl --user daemon-reload`"
 

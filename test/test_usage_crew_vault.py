@@ -155,6 +155,17 @@ class TestRefreshFromVault:
         resolve.assert_not_called()
 
     @pytest.mark.asyncio
+    async def test_the_key_as_the_sign_in_names_the_key_not_a_sign_in(self, monkeypatch):
+        """RED on main: with agent.kas_api_key_sign_in the engine signs in with the
+        key and the vault is empty, yet the pill and /usage asked for a sign-in."""
+        monkeypatch.setattr(sessions_mod._kas_bundle, "api_key_state", lambda **k: (True, False))
+        with _stamps("s1"):
+            resolve = await _run(_vault(fps=("",)))
+        assert sessions_mod._usage_cache == {"available": False, "reason": "api_key"}
+        assert sessions_mod._vault_signin_marker == (sessions_mod._usage_cache, "s1")
+        resolve.assert_not_called()
+
+    @pytest.mark.asyncio
     async def test_signed_out_during_token_read_never_falls_back(self):
         from kiro_crew.auth.provider import NotAuthenticated
 
@@ -729,6 +740,21 @@ class TestSigninMarkerAfterResignIn:
         with _stamps("s1"):
             _resp_, fetch = await self._poll()
         fetch.assert_not_called()
+
+    @pytest.mark.asyncio
+    async def test_the_keys_marker_refreshes_on_a_vault_write_only(self, monkeypatch):
+        # A sign-in wins over the key: the pill must not keep naming the key.
+        monkeypatch.setattr(sessions_mod._kas_bundle, "api_key_state", lambda **k: (True, False))
+        with _stamps("s1"):
+            await _run(_vault(fps=("",)))
+        sessions_mod._usage_cache_ts = 10**12
+        with _stamps("s1"):
+            _resp_, fetch = await self._poll()
+        fetch.assert_not_called()
+        with _stamps("s2"):
+            resp, fetch = await self._poll()
+        assert json.loads(resp.body)["usage"]["reason"] == "api_key"
+        fetch.assert_awaited_once_with(vault_owned=True)
 
     @pytest.mark.asyncio
     async def test_kiro_cli_marker_refreshes_once_the_vault_owns_usage(self):

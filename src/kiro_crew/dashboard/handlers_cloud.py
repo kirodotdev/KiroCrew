@@ -196,17 +196,54 @@ async def _astore(state: "DashboardState") -> lj.LaunchJobStore:
 
     The reap globs the job dir and rewrites what it finds, so it must not run on
     the event loop — the first cloud request after a restart would otherwise
-    stall every other request and the heartbeat behind it. The flag is set before
-    awaiting so a burst of concurrent requests triggers exactly one reap.
+    stall every other request and the heartbeat behind it. Every request that
+    arrives before it ends waits on ``_reap_lock``, so exactly one reap runs and
+    none reads a job it is about to rewrite.
+
+    A launch the restart stopped mid-setup is resumed first when its engine can
+    (:func:`_resume_launch`); the worker owns it, so the reap leaves it alone.
     """
     store = _store(state)
-    if not getattr(state, "cloud_launch_reaped", False):
-        state.cloud_launch_reaped = True
-        try:
-            await _in_executor(store.reap_orphans)
-        except OSError as e:  # a read-only or missing store must not break the route
-            logger.warning("Could not reap orphaned launch jobs: %s", e)
+    if getattr(state, "cloud_launch_reaped", False):
+        return store
+    async with _reap_lock(state):
+        if not getattr(state, "cloud_launch_reaped", False):
+            try:
+                for job in await _in_executor(store.interrupted_launches):
+                    await _resume_launch(state, job)
+                await _in_executor(store.reap_orphans)
+            except OSError as e:  # a read-only or missing store must not break the route
+                logger.warning("Could not reap orphaned launch jobs: %s", e)
+            finally:
+                state.cloud_launch_reaped = True
     return store
+
+
+def _reap_lock(state: "DashboardState") -> LoopBoundLock:
+    """Held across the first request's resume and reap; see :func:`_astore`.
+
+    Not ``_launch_lock``: create and sign-in restart call ``_astore`` holding that
+    one, and it is not re-entrant.
+    """
+    lock = getattr(state, "cloud_launch_reap_lock", None)
+    if lock is None:
+        lock = LoopBoundLock()
+        state.cloud_launch_reap_lock = lock
+    return lock
+
+
+async def _resume_launch(state: "DashboardState", job: lj.LaunchJob) -> None:
+    """Drive *job* again when its lane's engine has ``resume_provision``.
+
+    A lane without one, or any fault resolving it, leaves the job to the reap,
+    which fails it as before.
+    """
+    try:
+        engine = await _in_executor(functools.partial(_engine, state, job.provider_id))
+        if getattr(engine, "resume_provision", None) is not None:
+            _start_worker(state, job, engine)
+    except Exception:  # noqa: BLE001 - one lane's fault must not stop the reap
+        logger.warning("Could not resume launch job %s; reaping it", job.id, exc_info=True)
 
 
 def _provisioners() -> list:

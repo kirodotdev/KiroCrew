@@ -137,9 +137,13 @@ outright.
 A send from a work-ledger conductor to the worker it bound also hands that
 worker's waiting item back (`work_ledger.read_send_handback` before delivery,
 `stamp_send_handback` after). It writes only when the target's binding resolves
-to the caller, the item is `blocked` or `question` with no `reason` (a report
-with `approval` / `needs_human` waits on a person), and no `decide` has
-answered its last report yet. Under the board lock it re-reads the item and writes only
+to the caller, the item is `blocked`, `question` or `done` with no `reason` (a
+report with `approval` / `needs_human` waits on a person), and no `decide` has
+answered its last report yet. A `done` also needs no standing `ask` record and a
+verdict other than `pending`, since either one means it is waiting on a person or
+an evaluation and there is no fix to steer. `done` is included because the
+`decision` event lets the worker's next `done` pass `ledger_wake.repeats_status`
+and wake the conductor that steered it. Under the board lock it re-reads the item and writes only
 if that report is unchanged, so a report filed while the message was in flight
 stays the conductor's move. The decision is the message redacted through
 `safe_work_fields`, clipped to `MAX_DECISION_CHARS` with a marker, and recorded

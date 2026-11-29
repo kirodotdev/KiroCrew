@@ -159,8 +159,6 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   } = useChatPageEnvironment({
     embedded, embedMode, popout,
   })
-  // The sessions-only embed renders no transcript, so its active slot stays off screen.
-  useEffect(() => (embedMode === 'sessions' ? undefined : holdChatTranscriptMount()), [embedMode])
   // Tool-call ids already routed to a tab, so re-renders of the same app don't
   // yank focus back to the panel on every streaming update.
   useEffect(() => {
@@ -352,6 +350,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     resizedInfo, setResizedInfo,
   } = staging
   usePinnedScrollOrigin(chatPaneEl)
+  // The sessions-only embed renders no transcript, so its active slot stays off
+  // screen; a pane hidden by its container is off screen too.
+  useEffect(() => (embedMode === 'sessions' ? undefined : holdChatTranscriptMount(chatPaneEl)), [embedMode, chatPaneEl])
   const { reconcileFileChipsRef, onComposerDraftCommit, noCarryCreateIdsRef } = useComposerDraftLifecycle({
     activeSlot,
     stores: draftStores,
@@ -892,7 +893,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const {
     shownModel, _pinShownModel, chipDefault, modelMarker, effortSupported, effortLevelsOverride, effortAutoNote,
     _modelPinAgent, _modelPinActive, _modelPinPinned, pinModelToAgentMut,
-    defaultEffort, effectiveEffort,
+    defaultEffort, effectiveEffort, effortNotOffered,
     _slotProject, projectGit, projectGitError, projectBranch,
   } = useComposerChips({
     currentSlot,
@@ -1341,7 +1342,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               mentionKeyEdit={mentionKeyEdit} optimizerMentionGuard={optimizerMentionGuard} mentionEditRange={mentionEditRange} removeDirChip={removeDirChip} removeFileChip={removeFileChip} replacePendingFiles={replacePendingFiles} selectPickedFile={selectPickedFile}
               followupAddToSession={followupAddToSession} followupStartInNewChat={followupStartInNewChat} followupStartInWorktree={followupStartInWorktree} displayMode={displayMode}
               _modelPinActive={_modelPinActive} _modelPinAgent={_modelPinAgent} _modelPinPinned={_modelPinPinned} _pinShownModel={_pinShownModel} _slotProject={_slotProject}
-              defaultEffort={defaultEffort} effectiveEffort={effectiveEffort} effortLevelsOverride={effortLevelsOverride} effortSupported={effortSupported} effortAutoNote={effortAutoNote} modelMarker={modelMarker}
+              defaultEffort={defaultEffort} effectiveEffort={effectiveEffort} effortNotOffered={effortNotOffered} effortLevelsOverride={effortLevelsOverride} effortSupported={effortSupported} effortAutoNote={effortAutoNote} modelMarker={modelMarker}
               pinModelToAgentMut={pinModelToAgentMut} projectBranch={projectBranch} projectGit={projectGit} projectGitError={projectGitError} shownModel={shownModel}
               cardOwnsRecovery={cardOwnsRecovery} resumeAfterSignIn={resumeAfterSignIn} continuable={continuable} continuing={continuing} handleContinue={handleContinue} interrupted={interrupted} dockGutter={dockGutter} dockRef={dockRef}
               endQuoteFlight={endQuoteFlight} flyingQuote={flyingQuote} inputAreaRef={inputAreaRef} isAtBottom={isAtBottom} answerQuestionCard={answerQuestionCard}

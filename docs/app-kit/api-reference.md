@@ -836,6 +836,10 @@ logs a console warning and stops switching back, showing no chat, until it gets 
 <ChatPanel slotKey="coder-abc123" conversationOnly />
 ```
 
+A mounted panel keeps its session from being badged unread only while the panel can be seen.
+While your page keeps it hidden (for example under `display: none`, to load a chat ahead of
+time), the session is badged for replies not yet read, as if the panel were not mounted.
+
 Set `expandSteps` when the user watches a long run and the agent's work should be readable
 without a click per row. The panel's transcript then reads as if the user had turned on **Show
 Thinking Inline**, **Tool calls start expanded** and **Reasoning starts expanded** in Settings:
@@ -1238,6 +1242,11 @@ and the install prompt says so.
   `{ outcome: 'decided' }`, or `settled` (someone else decided it first), `gone` (it is no
   longer pending) or `failed`, each with the sentence the dashboard's approval card shows.
   An approval object you built yourself decides nothing.
+- A `pendingApproval` with `rejectOnly: true` is a first-use AWS card, whose account and
+  role only the chat's own card shows. Offer Reject only, and send the person to the
+  session to approve it: an approve sends nothing and resolves to `reject-only`, with a
+  sentence that says so, while a reject is sent as usual. An older host's approval has no
+  `rejectOnly`, so test `rejectOnly === true`.
 - `create` resolves to `{ key }`; the new session is the person's, as **New session** in
   the sidebar makes it, and appears in `sessions` when the list updates.
 
@@ -2943,7 +2952,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `supports_pinned_walk()` | Level 14. `True` when this platform can open a path relative to a directory descriptor without following a link. `False` on Windows: refuse a path the person named rather than open it by name. |
 | `is_reparse_point(path)` | Level 14. `True` when `path` itself is a symlink or, on Windows, any reparse point (wider than `is_link_or_junction` there). A cheap first refusal at the name, not the guard. |
 | `pin_parent(resolved_parent, *, what)` | Level 14. An open descriptor for an already-resolved directory, walked one component at a time without following a link. Raises `PinnedPathRefusal` for a component that is a link or not a directory. Close the descriptor yourself. Only when `supports_pinned_walk()` is `True`. |
-| `copy_file_pinned(src, dst, *, dir_fd=None, name=None, force_mode=None, max_bytes=None, expected_src_ident=None, on_skip=None, on_created=None)` | Level 14. Copies one file from a descriptor judged before a byte is read, opened through `dir_fd` + `name` when given. `True` when copied; `False` when refused, with `on_skip(reason, src)` told `"symlink"`, `"not_regular"` (a hardlinked or non-regular file), `"identity_changed"` (not the inode `expected_src_ident` names) or `"too_large"` (over `max_bytes`, checked before and while copying). `dst` is created exclusively and never overwritten (`FileExistsError`), so put it in a directory you just created. `on_created` gets the copy's `fstat`. Other `OSError`s propagate. It does not check sensitive paths: call `is_sensitive_path` first. |
+| `copy_file_pinned(src, dst, *, dir_fd=None, name=None, force_mode=None, max_bytes=None, expected_src_ident=None, on_skip=None, on_created=None)` | Level 14. Copies one file from a descriptor judged before a byte is read, opened through `dir_fd` + `name` when given. `True` when copied; `False` when refused, with `on_skip(reason, src)` told `"symlink"`, `"not_regular"` (a hardlinked or non-regular file), `"identity_changed"` (not the inode `expected_src_ident` names, or a file renamed over on every open) or `"too_large"` (over `max_bytes`, checked before and while copying). `dst` is created exclusively and never overwritten (`FileExistsError`), so put it in a directory you just created. `on_created` gets the copy's `fstat`. Other `OSError`s propagate. It does not check sensitive paths: call `is_sensitive_path` first. |
 | `fd_real_path(fd)` | Level 14. Where an open descriptor really is, from the kernel, or `None` when that cannot be read. Treat `None` as a refusal. |
 | `PinnedPathRefusal` | Level 14. Raised by `pin_parent`. It subclasses `Exception`, not `OSError`. |
 | `scrub_outbound(text)` | The same pass as [`ctx.scrub.outbound`](#content-scrubbing-ctxscrub), with the same rules: send only `.text`, and do not send when it raises. |

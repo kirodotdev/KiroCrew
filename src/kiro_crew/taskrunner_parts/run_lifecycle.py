@@ -149,7 +149,9 @@ async def run(
         raise ValueError("Spec file is empty")
     if not task_id:
         task_id = f"{spec_path.stem}_{int(time.time())}"
-    self._refresh_from_config()
+    sized = await self._live_config_with_cap()
+    if sized is not None:
+        self._refresh_from_config(*sized)
     _override = _resolve_workspace_dir(workspace_dir)
     _effective_ws = _override or self._workspace_dir
     task_dir = Path(_effective_ws) if _effective_ws else self._work_dir / spec_path.stem

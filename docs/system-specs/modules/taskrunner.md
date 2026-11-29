@@ -110,7 +110,7 @@ member inventory, the binding and the reach.
 
 | TaskRunner owner | Owns |
 |---|---|
-| `taskrunner_parts/run_inputs.py` | what a run is started from: the `workspace_dir` gate, the spec read gate (`_read_spec_text`, `_read_spec_prefix`), audited YAML decomposition and the unattended sources that may not fall back from it, and the live `taskrunner.*` config each run entry adopts (`_refresh_from_config`, `_clamp_parallel_steps`) |
+| `taskrunner_parts/run_inputs.py` | what a run is started from: the `workspace_dir` gate, the spec read gate (`_read_spec_text`, `_read_spec_prefix`), audited YAML decomposition and the unattended sources that may not fall back from it, and the live `taskrunner.*` config each run entry adopts (`_refresh_from_config`, `_clamp_parallel_steps`, `_live_config_with_cap`) |
 | `taskrunner_parts/run_scope.py` | what belongs to one run: its session namespace, execution identity and history key, the per-run auto-approve grant, and teardown of its sessions and runtime |
 | `taskrunner_parts/workflow_port.py` | the shared workflow-history port: `WorkflowRunPublisher`, `WorkflowInitializing`, the attach/defer gate, and begin, plan, rebind, finalize and delete publication |
 | `taskrunner_parts/taskq_bridge.py` | the durable task queue: attaching admission, adopting orphaned rows, the run's container row and each step's admission |
@@ -778,7 +778,26 @@ runs) to the workspace. So a write from any writer takes effect on the NEXT run
 without a restart. Before the watcher has primed there is no snapshot and the
 refresh is skipped -- a `load()` there would parse and validate the file on the
 event loop these entry points run on -- so the constructor's values stand until
-the first run after priming. Three rules keep this predictable:
+the first run after priming.
+
+Sizing the ceiling reads the host's available memory and the sub-agent cost log
+(`cost_samples.jsonl`), and those three entries run on the gateway's event loop,
+where a read that an on-access scanner or a saturated disk holds stalls every
+session. So an entry does not let the refresh size it: it awaits
+`_live_config_with_cap()`, which reads the snapshot and sizes the ceiling for it
+on a worker thread, and hands both to `_refresh_from_config(cfg, auto_cap)` with
+no await in between. When a reload lands during the hop the helper sizes the
+ceiling again for the new snapshot, so the pair it returns is always the live
+snapshot and that snapshot's own ceiling: the entry adopts what a refresh reading
+the snapshot itself would, and an entry whose read was slow never puts an older
+config back over the one a later entry adopted. With no config baseline or no
+snapshot the helper returns `None` without reading anything and the entry skips
+the refresh. `execute_plan()` awaits it directly after reserving the start, ahead
+of the checks it makes under that reservation, so the hop adds no yield between
+one of those checks and the refresh. The synchronous form
+(`_refresh_from_config()` with no arguments, and the constructor's clamp, which
+runs once per gateway start) still sizes the ceiling
+on the calling thread. Three rules keep this predictable:
 
 - **A running execution keeps its values.** `_execute_tasks` binds the cap into a
   local before its first group and every group of that run uses it; the work dir

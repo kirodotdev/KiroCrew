@@ -124,7 +124,9 @@ async def plan(
         decompose_input = original_input = input_text
         spec_content = ""
 
-    self._refresh_from_config()
+    sized = await self._live_config_with_cap()
+    if sized is not None:
+        self._refresh_from_config(*sized)
     _override = _resolve_workspace_dir(workspace_dir)
     async with self._start_lock:
         self._require_workflow_ready()

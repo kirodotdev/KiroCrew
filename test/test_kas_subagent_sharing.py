@@ -119,6 +119,15 @@ class TestRuntimeHostsSubagents:
     def test_a_process_serving_other_chats_keeps_them_dedicated(self, tmp_path, cfg):
         assert kss.runtime_hosts_subagents(_runtime(tmp_path), chat_shared=True) is False
 
+    def test_a_gateway_serving_the_registry_loopback_site_keeps_them_dedicated(self, tmp_path, cfg):
+        """The site tells a session by its engine process, so a sub-agent or a
+        workflow step (both ask this) never joins the chat's process there."""
+        from kiro_crew import kas_registry_loopback
+
+        kas_registry_loopback.set_listening(True)
+        assert kss.runtime_hosts_subagents(_runtime(tmp_path)) is False
+        assert _started_provider(_runtime(tmp_path)).is_session_sharing_eligible is False
+
     def test_another_backend_is_not_this_rule(self, tmp_path, cfg):
         assert kss.runtime_hosts_subagents(_runtime(tmp_path, backend=ACP_BACKEND_KIRO)) is False
         assert kss.runtime_hosts_subagents(None) is False

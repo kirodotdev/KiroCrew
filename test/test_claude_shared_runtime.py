@@ -1779,6 +1779,9 @@ def _asks(options: dict) -> list[str]:
 
 
 _SERVERS = [{"name": "gh", "command": "x"}, {"name": "dot.probe", "command": "y"}]
+#: The ask rules every claude session envelope but a zero-tool or Side Chat one
+#: carries for Claude Code's own scheduler tools, ahead of any held or bridged ask.
+_SCHEDULER_ASKS = ["CronCreate", "CronDelete", "ScheduleWakeup"]
 
 
 def test_a_shared_session_of_a_bot_with_a_held_read_limit_asks_for_reads(
@@ -1788,15 +1791,15 @@ def test_a_shared_session_of_a_bot_with_a_held_read_limit_asks_for_reads(
     Bot that holds a read limit asks for each, as the per-session client does."""
     held_ledger("fs_read")
     held = _shared_options(harness, tmp_path, _SERVERS)
-    assert _asks(held) == ["Read", "Grep", "Glob"]
+    assert _asks(held) == [*_SCHEDULER_ASKS, "Read", "Grep", "Glob"]
     assert held["allowDangerouslySkipPermissions"] is False
     assert "strictMcpConfig" not in held
 
-    # Controls: another member, and no ledger at all, get nothing.
+    # Controls: another member, and no ledger at all, get only the scheduler asks.
     held_ledger("fs_read", member="other")
-    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == []
+    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == _SCHEDULER_ASKS
     held_ledger(None)
-    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == []
+    assert _asks(_shared_options(harness, tmp_path, _SERVERS)) == _SCHEDULER_ASKS
 
 
 def test_a_shared_session_under_a_held_mcp_limit_asks_on_each_server_it_sends(
@@ -1805,12 +1808,12 @@ def test_a_shared_session_under_a_held_mcp_limit_asks_on_each_server_it_sends(
     held_ledger("mcp")
     held = _shared_options(harness, tmp_path, _SERVERS)
     # Claude spells a server's tools with `.` as `_`; the ask must match them.
-    assert _asks(held) == ["mcp__gh", "mcp__dot_probe"]
+    assert _asks(held) == [*_SCHEDULER_ASKS, "mcp__gh", "mcp__dot_probe"]
     assert held["strictMcpConfig"] is True
 
     held_ledger("mcp", member="other")
     other = _shared_options(harness, tmp_path, _SERVERS)
-    assert _asks(other) == []
+    assert _asks(other) == _SCHEDULER_ASKS
     assert "strictMcpConfig" not in other
 
 

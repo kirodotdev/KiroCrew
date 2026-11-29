@@ -1216,8 +1216,8 @@ around that write.
 
 Writer. `writer_principal` derives who the write is attributed to, never from the
 request body: the verified actor of a person's own dashboard request; for an agent
-write (`learn_add` posts through the internal caller), the author of the latest
-user turn in the calling session (`decisions.turn_initiator`); else Unknown. A
+write (`learn_add` posts through the internal caller), whoever started the turn
+running in the calling session (`decisions.running_turn_initiator`); else Unknown. A
 known writer is stored on the row as `written_by` `{id, kind, name}` in both lesson
 stores. A row without one (every lesson written before this) loads unchanged.
 
@@ -1238,7 +1238,8 @@ Everyone is told. When `superseded` is not empty, `announce_replacement`:
    characters, at most `OLD_MAX` (5) old ones. No full lesson body, prompt text or
    secret.
 2. In a shared Crew only (`crew_is_shared`: the writer came over a network path, a
-   sharing path is on, or anyone but the operator has been seen), appends a system
+   sharing path is on, the Crew is a team Crew on the Kiro relay, or anyone but the
+   operator has been seen), appends a system
    notice to the session the write came from and sends a `shared_crew.memory_change`
    frame `{type, schema_version, change}` to the owner and every collaborator
    (`broadcast_to_collaborators`). The notice is an assistant row with
@@ -1251,6 +1252,63 @@ Everyone is told. When `superseded` is not empty, `announce_replacement`:
 A personal Crew has one person: the newer lesson still replaces the older one and
 the audit record is still written, but no "changed by" notice or frame is sent. A
 notice or audit failure never fails the write.
+
+### Who is typing
+
+One store means a stored fact about a person (`user.name`, `user.email`,
+`user.role`) may be about someone other than the person typing. `speaker`
+(`shared_crew/speaker.py`) says so in two prompts, on a Shared Crew only.
+
+Shared. Both prompts ask `memory_changes.crew_is_shared`, the answer memory notices
+use: a sharing path is on, the Crew is a team Crew on the Kiro relay, or a person has
+come in over a network path since the gateway started. No writer is passed, because
+a stored author is the public label and carries no provenance. Unreadable state
+answers false. Consolidation asks its span first (below),
+because the gateway forgets who came in when it restarts and a span is consolidated
+later than it was written.
+
+The turn. A dashboard turn's speaker is named by the `[from: ...]` line put before
+its message (`attribution.sender_line`), when the stamped author is a person other
+than the owner, or for any writer once more than one person has written in the
+session. On a Shared Crew, a dashboard turn a person typed
+(`dashboard/chat_turn/prompt_assembly.py`) also hands `build_message`
+`shared_crew=True`, so the message carries `TURN_NOTE` before the request: a stored
+fact about a person may be about someone else, apply it to the person typing only
+when it names them, and ask when it matters and cannot be told. A turn the owner
+types alone in a session carries the note and no name. A turn no person sent carries
+no note: a synthetic wake, a turn the dispatch does not mark as the person's own (a
+monitor or autonudge wake), and any turn with a turn actor (`app`, `cron`, `crew`,
+`subagent`, the gateway's own), whose latest stamped row can be the person who armed
+the job.
+
+Consolidation. `extraction_block` adds one block to the history consolidation prompt,
+just before the conversation, when the span holds a turn a person typed
+(`memory_origin_gate.classify_turn` is `human`) with an author. `writers` reads only
+those turns, so a cron prompt or a subagent result names nobody, and tells people apart
+by principal id, with the owner one writer under every id they write with. A span in which anyone but the owner typed a turn
+(`owner.is_owner_principal`, which folds every id the owner writes under) gets the
+block whatever `crew_is_shared` says now; a span the owner alone typed gets it only
+when `crew_is_shared` is true. The block says "every turn a person typed was written by" one name
+only when one person wrote all of them and each carries an author. Otherwise (several
+writers, or a typed turn with no author) it lists the known writers, says the rows do
+not say who wrote each, and asks for a fact about a person only when the text itself
+says whose it is. Either way it asks for the person to be named in every fact about a
+person, and for such a fact to be left out when its person cannot be told. Crew's own
+pass (`history_consolidation_pass.py`) also gets the key rule: the person goes in the
+key of a `user.*` fact (`user.<person>.<fact>`, lowercase with underscores), and a `user.*` fact about someone
+else or about nobody is not updated or deleted. The pass that feeds a memory provider
+(`memory_provider/consolidation.py`) has no keys and gets the block without that rule.
+
+A personal Crew gets neither: its turn message and its consolidation prompt are
+unchanged.
+
+Channels are not covered. A reply typed in a channel thread that is linked to a
+dashboard session runs as that session's dashboard turn and carries the note. A
+channel's own turn (Slack, Telegram, WeCom) carries
+`[CURRENT USER]` and no `TURN_NOTE`, and a channel row carries no stamped author, so
+`writers` finds nobody in a channel-only span and the block is empty: several people in
+one channel can still end up sharing one `user.name` with no person on it. That side
+needs channel senders to be attributed first.
 
 ## 4. Admission and accepted work
 
@@ -1674,9 +1732,13 @@ already shows (`approval:<len>:<slot>:<request id>`, `approval-state:<id>`,
 `question:<ask id>`), so every tab computes it without a lookup. A decision opens
 the moment its card shows: a slot permission prompt in `chat_runner` (unless it was
 declined at its append), a background approval in `ApprovalCoordinator.request`, and
-a blocking or agent question in `QuestionCoordinator`. The initiator is the
-author of the turn that asked (the latest user message's `author` stamp) or, for a
-background approval, the `Principal.system` of its source; the responder is the
+a blocking or agent question in `QuestionCoordinator`. The initiator is whoever
+started the asking turn (`decisions.running_turn_initiator`): for a turn opened by a
+person's own `user` row, that row's `author` stamp (the slot's `_turn_row`, frozen
+when the turn started; a message queued behind the turn writes its row on arrival, so
+the newest user row can be a person still waiting); for any other turn (a recovery
+replay, a nudge, a sub-agent completion) the newest user row's stamp. For a
+background approval it is the `Principal.system` of its source; the responder is the
 request's verified actor. Every existing gate on the approve and answer routes runs
 before the registry sees a response. A client that sends `response_id` gets 409
 `already_resolved` with the decision on a lost race; a client that sends none keeps
@@ -1766,7 +1828,13 @@ on its row, on its `steer_push` frame and on the entry a requeue drains
 so a teammate's waiting message is not drawn as the reader's own before it drains.
 Nobody stands in for the viewer (`sharedCrewUi.bylineSelfId`): the reader is
 whoever the server names, by the viewer read (`/api/auth/me`) or by the mode
-read's `viewer` (`MessageByline.useReader`). A Crew is known to attribute only
+read's `viewer` (`MessageByline.useReader`). A message stamped with any id the
+mode read lists for that same known reader (`viewer_ids`) is the reader's own,
+as the list's You is: the owner writes under each local and tailnet id, so the
+owner reading over Tailscale sees what they sent under a local id as their own.
+That includes the crew window's sends, which a connected crew stamps with its
+local owner id (only the hub's owner reaches a crew window, holding that crew's
+owner credential). A Crew is known to attribute only
 once its mode has answered, so its reader is then known too and the reader's own
 message never moves across; if neither read names the reader, every stamped
 message is named, the session creator's included. While it is not yet known whether the Crew

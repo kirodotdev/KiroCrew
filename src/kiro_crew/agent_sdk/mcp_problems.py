@@ -71,7 +71,9 @@ def session_mcp_states(provider: Any) -> dict[str, tuple[str, ...]] | None:
         report = provider.mcp_session_report()
         if report is None:
             return None
-        states = dict(report.not_ready())
+        states = _split_secret_withheld(
+            dict(report.not_ready()), getattr(report, "secret_withheld", ())
+        )
         unusable = {name for names in states.values() for name in names}
         ready = (report.payload() or {}).get("ready") or ()
         connected = tuple(n for n in ready if isinstance(n, str) and n not in unusable)
@@ -81,6 +83,31 @@ def session_mcp_states(provider: Any) -> dict[str, tuple[str, ...]] | None:
     except Exception:
         logger.debug("MCP session report unreadable", exc_info=True)
         return None
+
+
+def _split_secret_withheld(
+    states: dict[str, tuple[str, ...]], held: Any
+) -> dict[str, tuple[str, ...]]:
+    """*states* with the ``disabled`` servers of *held* moved to ``secret_withheld``.
+
+    The spec rebuild mutes a server whose ``secret://`` env nothing would resolve
+    the way an owner switches one off, but its switches still read on, so telling
+    the user to switch it on fixes nothing. Only the chat's readers see this state;
+    the report's own payload keeps ``disabled``.
+    """
+    held = {n for n in held if isinstance(n, str)} if isinstance(held, (tuple, list)) else set()
+    off = states.get("disabled", ())
+    if not held or not any(n in held for n in off):
+        return states
+    split: dict[str, tuple[str, ...]] = {}
+    for state, names in states.items():
+        if state != "disabled":
+            split[state] = names
+            continue
+        if kept := tuple(n for n in names if n not in held):
+            split["disabled"] = kept
+        split["secret_withheld"] = tuple(n for n in names if n in held)
+    return split
 
 
 class TurnMcpStatesReader:
@@ -135,7 +162,8 @@ def mcp_server_state(provider: Any, name: str) -> dict[str, Any]:
 
     ``{"mcp_server_state": <state>}`` with the session report's own word
     (``connected``, ``connecting``, ``failed``, ``needs_sign_in``, ``disabled``,
-    ``registry_dropped``) or ``unknown``. A name that differs from one of the
+    ``registry_dropped``; :func:`session_mcp_states` adds ``secret_withheld``) or
+    ``unknown``. A name that differs from one of the
     session's servers only by case is read as that server when it can mean only
     one. ``unknown`` also carries ``mcp_server_names``: the servers the name could
     mean, else the names this session cannot use yet, so it can be corrected

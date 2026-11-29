@@ -74,6 +74,7 @@ from kiro_crew.agent_sdk.mcp_problems import MCP_STATUS_CAP
 from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs
 from kiro_crew.agent_sdk.tool_search import TOOL_SEARCH_LOADER_TOOL
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS, mcp_entry_is_muted
+from kiro_crew.mcp_provenance import is_withheld_mute
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -234,24 +235,41 @@ def _server_source(server: dict[str, Any]) -> dict[str, Any] | None:
 #: ``_kiro/mcp/status`` fields in which a registry-governed host names the
 #: servers it dropped instead of starting. Captured on KAS 0.66.62 under an
 #: enterprise MCP registry: ``servers`` stays empty and the dropped managed
-#: server is listed in ``accessModeFilteredServers``. ``unresolvedRegistryServers``
-#: is deliberately not read: no capture shows whether a server listed there is
-#: final or still resolving, and treating a pending one as final would refuse a
-#: start that succeeds today.
+#: server is listed in ``accessModeFilteredServers``.
 REGISTRY_FILTER_FIELDS = ("accessModeFilteredServers",)
+
+#: Where the host names a registry pointer it found no catalog entry for, which
+#: is where Crew's own servers land once they go out as pointers
+#: (``kas_registry_loopback``) on an account whose catalog does not list them.
+#: A name here is final only in a snapshot that also carries the catalog
+#: (``registryServers``) without that name: before the catalog has loaded every
+#: pointer is listed here, and treating a pending one as final would refuse a
+#: start that succeeds. Read from the pinned engine (``@kiro/agent`` 0.66.117,
+#: ``resolveRegistryEntries`` and ``buildMcpStatusNotification``), which sends
+#: ``registryServers`` only when the catalog is not empty; no capture yet.
+REGISTRY_UNRESOLVED_FIELD = "unresolvedRegistryServers"
+REGISTRY_CATALOG_FIELD = "registryServers"
+
+
+def _named(listed: Any) -> list[str]:
+    """The server names of a status list whose items are names or ``{"name": ...}``."""
+    items = listed if isinstance(listed, list) else []
+    names = [item.get("name") if isinstance(item, dict) else item for item in items]
+    return [name for name in names if isinstance(name, str)]
 
 
 def _registry_filtered(params: dict[str, Any], required: tuple[str, ...]) -> dict[str, str]:
     """Required names a status snapshot lists as dropped by the host's registry."""
     found: dict[str, str] = {}
     for key in REGISTRY_FILTER_FIELDS:
-        listed = params.get(key)
-        if not isinstance(listed, list):
-            continue
-        for item in listed:
-            name = item.get("name") if isinstance(item, dict) else item
-            if isinstance(name, str) and name in required:
+        for name in _named(params.get(key)):
+            if name in required:
                 found.setdefault(name, key)
+    if isinstance(params.get(REGISTRY_CATALOG_FIELD), list):
+        catalog = set(_named(params[REGISTRY_CATALOG_FIELD]))
+        for name in _named(params.get(REGISTRY_UNRESOLVED_FIELD)):
+            if name in required and name not in catalog:
+                found.setdefault(name, REGISTRY_UNRESOLVED_FIELD)
     return found
 
 
@@ -766,6 +784,11 @@ class McpSessionReport:
     #: ``disabled``. Only :meth:`not_ready` reads it, so a switched-off server is
     #: named as that and never as one that failed or is still connecting.
     switched_off: tuple[str, ...] = ()
+    #: The servers of :attr:`switched_off` whose mute is the spec rebuild's, not the
+    #: owner's: held back for a ``secret://`` env reference nothing would resolve
+    #: (``mcp_provenance.is_withheld_mute``). Still ``disabled`` in :meth:`not_ready`;
+    #: the chat's reader names their cause (``mcp_problems.session_mcp_states``).
+    secret_withheld: tuple[str, ...] = ()
     #: Servers the host's registry dropped instead of starting, as its status
     #: snapshots list them (:data:`REGISTRY_FILTER_FIELDS`). They never report, so
     #: without this they would read as still connecting for the whole session.
@@ -887,6 +910,7 @@ class McpSessionReport:
         self.declared = ()
         self.declared_omitted = 0
         self.switched_off = ()
+        self.secret_withheld = ()
         self.registry_dropped = ()
         self._snapshot_at = 0
         self._heard = False
@@ -1013,6 +1037,12 @@ class McpSessionReport:
             if mcp_entry_is_muted(entry)
         )
         self.switched_off, _ = self._keep("switched_off", _clean(muted))
+        withheld = (
+            raw
+            for raw, entry in (servers.items() if isinstance(servers, dict) else ())
+            if is_withheld_mute(entry)
+        )
+        self.secret_withheld, _ = self._keep("secret_withheld", _clean(withheld))
 
     def declared_unreported(self) -> tuple[str, ...]:
         """Declared servers that have not reported at all yet, in spec order."""

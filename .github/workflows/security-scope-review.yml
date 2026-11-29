@@ -99,12 +99,13 @@ jobs:
           filter: blob:none
           persist-credentials: false
 
-      # The same two commits and the same three-dot range `generate` resolves the
-      # review scope over, read as data and never applied or executed.
+      # The same three-dot range `generate` resolves the review scope over, read
+      # as data and never applied or executed.
       - name: Build the review diff (base-owned builder, data only)
         id: build
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PATCH: ${{ runner.temp }}/authentic.patch
         run: |
@@ -120,6 +121,9 @@ jobs:
             echo "::error::head SHA $HEAD_SHA not present after fetch; failing closed."
             exit 1
           fi
+          # From the base branch the checkout fetched, not base.sha, which can predate
+          # a rebased branch's base; base.sha stays the builder's source.
+          diff_base="$(git rev-parse --verify -q "refs/remotes/origin/$BASE_REF^{commit}")" || diff_base="$BASE_SHA"
           rm -f "$PATCH"
           builder=.github/scripts/review_diff.py
           if ! listed="$(git ls-tree --name-only "$BASE_SHA" -- "$builder")"; then
@@ -128,16 +132,16 @@ jobs:
           elif [ -n "$listed" ]; then
             staged="$(mktemp -d "$RUNNER_TEMP/review-diff.XXXXXX")/review_diff.py"
             git show "$BASE_SHA:.github/scripts/review_diff.py" > "$staged" \
-              && python3 "$staged" --base-commit "$BASE_SHA" "$BASE_SHA...$HEAD_SHA" > "$PATCH" \
+              && python3 "$staged" --base-commit "$BASE_SHA" "$diff_base...$HEAD_SHA" > "$PATCH" \
               || { echo "::error::The base-owned review diff builder failed; failing closed."; exit 1; }
           else
             echo "::warning::$builder is absent on the base commit ($BASE_SHA); handing over the raw diff (bootstrap for the pull request that introduces it)."
             if git --attr-source="$BASE_SHA" rev-parse --verify -q "$BASE_SHA^{commit}" > /dev/null 2>&1; then
-              git --attr-source="$BASE_SHA" diff --no-color "$BASE_SHA...$HEAD_SHA" > "$PATCH" \
+              git --attr-source="$BASE_SHA" diff --no-color "$diff_base...$HEAD_SHA" > "$PATCH" \
                 || { echo "::error::git diff failed; failing closed."; exit 1; }
             else
               echo "::warning::This git cannot read attributes from the base commit; diffing every file as text."
-              git diff --no-color "$BASE_SHA...$HEAD_SHA" --text --no-textconv --no-ext-diff > "$PATCH" \
+              git diff --no-color "$diff_base...$HEAD_SHA" --text --no-textconv --no-ext-diff > "$PATCH" \
                 || { echo "::error::git diff failed; failing closed."; exit 1; }
             fi
           fi
@@ -307,6 +311,7 @@ jobs:
         if: github.event.pull_request.head.repo.full_name == github.repository
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           FORCED: ${{ contains(github.event.pull_request.labels.*.name, 'security-scope-review') }}
         run: |
@@ -368,11 +373,15 @@ jobs:
           # failure produced an empty `touched`, which the `else` writes as
           # `in_scope=false` -- "measured, nothing here" over a run that measured
           # nothing. Keep the status separate from the output, and say which it was.
+          #
+          # The range starts where `diff`'s build starts it, at the base branch as
+          # the checkout fetched it, for the reason given there.
+          diff_base="$(git rev-parse --verify -q "refs/remotes/origin/$BASE_REF^{commit}")" || diff_base="$BASE_SHA"
           rc=0
-          touched="$(git diff --name-only "$BASE_SHA...$HEAD_SHA" -- \
+          touched="$(git diff --name-only "$diff_base...$HEAD_SHA" -- \
             ${surface[@]+"${surface[@]}"} 2>&1)" || rc=$?
           if [ "$rc" -ne 0 ]; then
-            echo "::error::could not diff $BASE_SHA...$HEAD_SHA against the review surface, so whether this change touches it is unknown. Failing closed rather than answering \`false\`. git said: $touched"
+            echo "::error::could not diff $diff_base...$HEAD_SHA against the review surface, so whether this change touches it is unknown. Failing closed rather than answering \`false\`. git said: $touched"
             exit 1
           fi
           if [ -n "$touched" ]; then
@@ -527,7 +536,7 @@ jobs:
           # keep true of whatever the base carries.
           rm -f candidates.json
 
-      # The diff as a DATA FILE, pinned to (base_sha...head_sha), BEFORE any
+      # The diff as a DATA FILE, pinned to (base...head_sha), BEFORE any
       # credential exists. A prefetched data file costs this lane no `Bash(...)`
       # grant beside a live Bedrock credential, where letting the model run
       # `git diff` itself costs three. Nothing applies or executes it. `diff`
@@ -555,7 +564,6 @@ jobs:
           && github.actor != 'dependabot[bot]' && steps.human_override.outputs.active != 'true'
           )
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           PATCH: ${{ runner.temp }}/authentic.patch
         run: |
@@ -571,7 +579,7 @@ jobs:
             exit 1
           fi
           if [ ! -s "$PATCH" ]; then
-            echo "::error::empty diff for $BASE_SHA...$HEAD_SHA; failing closed."
+            echo "::error::empty diff for head $HEAD_SHA; failing closed."
             exit 1
           fi
           echo "Prefetched the diff ($(wc -c < "$PATCH") bytes) as a data file."
@@ -1467,6 +1475,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           LEG: ${{ matrix.os }}
         run: |
@@ -1525,9 +1534,11 @@ jobs:
               echo "head commit's copy. Every later run takes it from the base ref."
             } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           fi
+          # The head's fork point, not base.sha (docs/ci/denial-differential.md#how-it-answers).
+          fork_point="$(git merge-base "refs/remotes/origin/$BASE_REF" "$HEAD_SHA" 2>/dev/null)" || fork_point="$BASE_SHA"
           rc=0
           python "$DENY_DIFF" \
-            --base "$BASE_SHA" \
+            --base "$fork_point" \
             --head "$HEAD_SHA" \
             --corpus normalized.json \
             --platform auto \

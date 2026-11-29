@@ -1008,6 +1008,10 @@ async def set_conductor(
             source="slack",
             resources=f"{channel}:off slot={binding.session_key}",
         )
+        # Its tasks leave the channel's canvas of Conductor work (never raises).
+        from kiro_crew.slack.code_channels.board import canvas
+
+        await canvas.drop(binding)
         await _say(
             slack,
             channel,

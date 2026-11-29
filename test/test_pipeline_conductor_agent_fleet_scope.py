@@ -13,6 +13,7 @@ import os
 import time
 from pathlib import Path
 
+import pytest
 from pipeline_conductor_agent_helpers import FleetProbeHarness
 
 from conftest import make_dir_link
@@ -338,8 +339,8 @@ class TestFleetProbeCwdScope(FleetProbeHarness):
         monkeypatch.setenv("KIROCREW_PROBE_PROC_ROOT", str(proc))
         # A root that cannot be spelled the way any cwd is spelled: the comparison
         # cannot establish ownership, so the answer must be the non-stopping one.
-        assert mod._owner_class(proc / "8001", ["\0/broken"], "") != "fleet"
-        assert mod._program_class("", [str(tmp_path / "fleet")]) == "unknown"
+        assert mod._owner_class(proc / "8001", ["\0/broken"], []) != "fleet"
+        assert mod._program_class([], [str(tmp_path / "fleet")]) == "unknown"
         out = self._run(mod, cfg, capsys)
         assert "cwd=fleet" not in out
 
@@ -499,6 +500,97 @@ class TestFleetProbeCwdScope(FleetProbeHarness):
         assert secret not in out
         assert str(their_python) not in out, "the program path decides; it is not emitted"
         assert "foreign 1" in out
+
+    def _unreadable_cwd_run(self, tmp_path, pid: str, program: Path) -> Path:
+        """One banned run of *program* whose cwd cannot be read, so the program path
+        alone decides who owns it."""
+        return self._proc(tmp_path, pid, f"{program}\0-m\0pytest\0-n4\0test/x.py\0".encode(), None)
+
+    def test_a_fleet_interpreter_under_a_folder_holding_a_space_is_owned(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """``/proc`` separates arguments with NUL, so a space inside the program path is
+        part of that path. Cut at the space, the path attributes nothing and a fleet run
+        reads ``cwd=unknown``, which only re-injects the directive."""
+        mod = self._mod()
+        mine = tmp_path / "My Projects" / "wt-a"
+        proc = self._unreadable_cwd_run(tmp_path, "7101", self._venv(mine))
+        cfg = self._config(tmp_path, monkeypatch, [], fleet_worktrees=[str(mine)])
+        monkeypatch.setenv("KIROCREW_PROBE_PROC_ROOT", str(proc))
+        out = self._run(mod, cfg, capsys)
+        assert "BANNED pid=7101 rule=" in out and "cwd=fleet" in out
+        assert "banned 1 | foreign 0" in out
+
+    def test_a_foreign_venv_under_a_folder_holding_a_space_is_foreign(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        mod = self._mod()
+        theirs = self._venv(tmp_path / "somebody else" / "repo")
+        proc = self._unreadable_cwd_run(tmp_path, "7102", theirs)
+        cfg = self._config(
+            tmp_path, monkeypatch, [], fleet_worktrees=[str(tmp_path / "fleet" / "wt-a")]
+        )
+        monkeypatch.setenv("KIROCREW_PROBE_PROC_ROOT", str(proc))
+        out = self._run(mod, cfg, capsys)
+        assert "pid=7102" not in out, "provably not the fleet's, so not the fleet's problem"
+        assert "banned 0 | foreign 1" in out
+
+    def test_a_sibling_whose_name_adds_a_space_is_not_the_fleet_root(
+        self, tmp_path, capsys, monkeypatch
+    ):
+        """``wt-a old`` cut at its space is ``wt-a`` itself, and ``cwd=fleet`` would stop
+        a session that is not the offender."""
+        mod = self._mod()
+        mine = tmp_path / "fleet" / "wt-a"
+        sibling = self._venv(tmp_path / "fleet" / "wt-a old")
+        proc = self._unreadable_cwd_run(tmp_path, "7103", sibling)
+        cfg = self._config(tmp_path, monkeypatch, [], fleet_worktrees=[str(mine)])
+        monkeypatch.setenv("KIROCREW_PROBE_PROC_ROOT", str(proc))
+        out = self._run(mod, cfg, capsys)
+        assert "cwd=fleet" not in out
+        assert "banned 0 | foreign 1" in out
+
+    @pytest.mark.parametrize("folder", ["pytest dir", "(pytest)"])
+    def test_a_folder_named_like_the_runner_on_the_program_path_is_not_a_run(
+        self, tmp_path, capsys, monkeypatch, folder
+    ):
+        """argv[0] is one path, so a folder on it names no program. A tool given
+        ``-n 8`` and run by ``<folder>/wt-a/.venv/bin/python`` runs no pytest, and a
+        line for it would stop a healthy fleet worker. The runner itself, reached
+        through the same folder, is still reported."""
+        mod = self._mod()
+        mine = tmp_path / folder / "wt-a"
+        python = self._venv(mine)
+        runner = mine / ".venv" / "bin" / "pytest"
+        tool_argv = "\0".join([str(python), "tool.py", "-n", "8"]) + "\0"
+        runner_argv = "\0".join([str(runner), "-n", "8"]) + "\0"
+        proc = self._proc(tmp_path, "7104", tool_argv.encode(), mine)
+        self._proc(tmp_path, "7105", runner_argv.encode(), mine)
+        cfg = self._config(tmp_path, monkeypatch, [], fleet_worktrees=[str(mine)])
+        monkeypatch.setenv("KIROCREW_PROBE_PROC_ROOT", str(proc))
+        out = self._run(mod, cfg, capsys)
+        assert "pid=7104" not in out, "a folder on the program path is not a pytest run"
+        assert "BANNED pid=7105 rule=" in out and "cwd=fleet" in out
+        assert "banned 1 | foreign 0" in out
+
+    def test_an_operator_rule_still_reads_the_program_path(self, tmp_path, capsys, monkeypatch):
+        """Only the built-in rules read argv[0] by its file name. An operator who bans a
+        tool by the folder it is installed in still matches on the whole command line."""
+        mod = self._mod()
+        mine = tmp_path / "fleet" / "wt-a"
+        tool = mine / "vendored-tools" / "bin" / "runner"
+        argv = "\0".join([str(tool), "--all"]) + "\0"
+        proc = self._proc(tmp_path, "7106", argv.encode(), mine)
+        cfg = self._config(
+            tmp_path,
+            monkeypatch,
+            [],
+            fleet_worktrees=[str(mine)],
+            banned_process_res=[r"vendored-tools"],
+        )
+        monkeypatch.setenv("KIROCREW_PROBE_PROC_ROOT", str(proc))
+        out = self._run(mod, cfg, capsys)
+        assert "BANNED pid=7106 rule=vendored-tools" in out
 
     def test_a_subdirectory_of_a_fleet_worktree_is_fleet_owned(self, tmp_path, capsys, monkeypatch):
         """Workers run tests from inside the tree, not at its root, so the

@@ -397,7 +397,108 @@ async def test_an_edit_refused_since_the_card_was_shown_answers_its_code_not_500
     assert not card_store.get(rec["id"]).get("inflight")
 
 
+@pytest.mark.asyncio
+async def test_a_lesson_is_named_by_its_key_and_changes_only_on_apply(env, card_store):
+    """One of two lessons sharing a word is deleted by id; an edit changes only the rule."""
+    tier = env.tiers["member-alice"]
+    keep, drop = "Run the staging deploy before prod.", "Never wipe the staging database."
+    assert tier.write_lesson(keep, category="tool", negative="on Fridays", applies="always")
+    assert tier.write_lesson(drop, category="knowledge")
+    listed = await records.list_own(env.state, "alice", kind="directive")
+    ids = {row["text"]: row["id"] for row in listed["entries"]}
+    assert set(ids) == {keep, drop} and all(i.startswith("lesson.") for i in ids.values())
+    # The row names what the rule alone does not, such as its NOT clause.
+    assert {r["id"]: r.get("negative") for r in listed["entries"]}[ids[keep]] == "on Fridays"
+    edited = "Run the staging deploy and its smoke test before prod."
+    params = catalog.validate_params(
+        KIND,
+        {
+            "member": "alice",
+            "store": "member-alice",
+            "changes": [
+                {"kind": "directive", "id": ids[drop], "action": "delete", "reason": "no db"},
+                {
+                    "kind": "directive",
+                    "id": ids[keep],
+                    "action": "edit",
+                    "text": edited,
+                    "reason": "the smoke test is part of it now",
+                },
+            ],
+        },
+    )
+    preview, _, _ = await cards.build(KIND, params, state=env.state, app=None)
+    edit_row = preview["changes"][1]
+    assert edit_row["before"] == f"{keep} — NOT: on Fridays"
+    assert edit_row["after"] == f"{edited} — NOT: on Fridays"
+    rec = await _propose(env, card_store, params)
+    stored = json.loads(tier.get_semantic(ids[keep])["value_json"])
+    # A card the user has not pressed writes nothing.
+    assert stored["rule"] == keep and tier.get_semantic(ids[drop]) is not None
+    client = await _client(env, card_store)
+    try:
+        assert await _press_apply(client, rec) == [200, 200, 200, 200]
+    finally:
+        await client.close()
+    assert tier.get_semantic(ids[drop]) is None
+    # The same key holds the new rule; category and tier are kept.
+    assert json.loads(tier.get_semantic(ids[keep])["value_json"]) == {**stored, "rule": edited}
+
+
+@pytest.mark.asyncio
+async def test_a_lesson_stored_as_one_string_keeps_its_not_clause_on_edit(env, card_store):
+    """A legacy ``"<rule> — NOT: <clause>"`` lesson is listed, shown and rewritten split."""
+    from kiro_crew.vector_memory import _lesson_key
+
+    tier = env.tiers["member-alice"]
+    rule = "Run the staging deploy before prod."
+    key = _lesson_key(rule)
+    assert tier.set_semantic(key, f"{rule} — NOT: on Fridays", 1.0, "user_explicit") is None
+    listed = await records.list_own(env.state, "alice", kind="directive")
+    [row] = listed["entries"]
+    assert (row["id"], row["text"], row.get("negative")) == (key, rule, "on Fridays")
+    edited = "Run the staging deploy and its smoke test before prod."
+    change = {"kind": "directive", "id": key, "action": "edit", "text": edited, "reason": "smoke"}
+    params = catalog.validate_params(
+        KIND, {"member": "alice", "store": "member-alice", "changes": [change]}
+    )
+    preview, _, _ = await cards.build(KIND, params, state=env.state, app=None)
+    [edit_row] = preview["changes"]
+    assert edit_row["before"] == f"{rule} — NOT: on Fridays"
+    assert edit_row["after"] == f"{edited} — NOT: on Fridays"
+    rec = await _propose(env, card_store, params)
+    client = await _client(env, card_store)
+    try:
+        assert await _press_apply(client, rec) == [200, 200]
+    finally:
+        await client.close()
+    # The same key now holds the mapping, with the clause kept beside the new rule.
+    stored = json.loads(tier.get_semantic(key)["value_json"])
+    assert stored == {"rule": edited, "negative": "on Fridays"}
+
+
 # ── memory_list ──
+
+
+@pytest.mark.parametrize("kind", ["fact", "episode", "directive"])
+def test_the_mate_server_passes_every_kind_the_card_takes(kind):
+    """The tool's own argument check admits each kind ``memory_list`` lists."""
+    from kiro_crew.mcp_mate import _validate_args
+    from kiro_crew.validation_parts.field_engine import ValidationError
+
+    def admitted(value: str) -> bool:
+        try:
+            return _validate_args("memory_list", {"kind": value}) == {"kind": value}
+        except ValidationError:
+            return False
+
+    assert kind in memory_kind.MEMORY_KINDS and admitted(kind)
+    assert not admitted("all")
+    from kiro_crew.validation import MCP_MATE_SCHEMAS
+
+    spec = next(f for f in MCP_MATE_SCHEMAS["memory_list"].fields if f.name == "kind")
+    assert spec.allowed == set(memory_kind.MEMORY_KINDS)
+    assert spec.max_len == max(map(len, memory_kind.MEMORY_KINDS))
 
 
 @pytest.mark.asyncio
@@ -414,7 +515,7 @@ async def test_memory_list_reads_only_the_bots_own_store(env):
     assert env.tiers["member-alice"].algorithm_version == "v2"
     assert "last_used" not in episodes["entries"][0]
     with pytest.raises(catalog.CardCatalogError):
-        await records.list_own(env.state, "alice", kind="directive")
+        await records.list_own(env.state, "alice", kind="all")
 
 
 # ── POST /api/member/self/memory/list ──
@@ -481,7 +582,7 @@ async def test_the_list_route_answers_a_page_of_the_bots_own_facts(env, list_cli
         ({"kind": "fact", "offset": -1}, 400, "invalid_param"),
         ({"kind": "fact", "limit": True}, 400, "invalid_param"),
         ({"kind": "fact", "limit": 0}, 400, "invalid_param"),
-        ({"kind": "directive"}, 400, None),
+        ({"kind": "all"}, 400, None),
         ("[1]", 400, "invalid_body"),
         ("not json", 400, "invalid_json"),
     ],

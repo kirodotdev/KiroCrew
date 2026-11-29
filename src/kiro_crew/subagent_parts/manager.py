@@ -55,6 +55,7 @@ if TYPE_CHECKING:
         Callable,
         ClaimPoint,
         ContextBuilder,
+        HostSpawnDecision,
         KiroCrewConfig,
         LLMEvent,
         MemoryWait,
@@ -64,7 +65,6 @@ if TYPE_CHECKING:
         SpawnApprovalCallback,
         SubagentEventCallback,
         SubagentInfo,
-        ToolApprovalCallback,
         _AgingIdSet,
         _PendingDepthEmit,
         _PendingDepthRetry,
@@ -132,7 +132,9 @@ class SubagentManager:
         default_timeout: int = _TIMEOUT_SECS,
         startup_timeout: int = 0,
         stall_idle_secs: int = _STALL_IDLE_SECS,
-        on_tool_approval: ToolApprovalCallback | None = None,
+        on_tool_approval: (
+            Callable[[LLMEvent, str], Awaitable[bool | HostSpawnDecision]] | None
+        ) = None,
         on_tool_approval_factory: (
             Callable[["SubagentInfo"], Callable[[LLMEvent], Awaitable[bool]]] | None
         ) = None,

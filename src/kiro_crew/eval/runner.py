@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.agent_sdk import harness_id_tool_name, mcp_call_arguments
+from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.constants import DENY_CAUSE_POLICY, DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.eval.scenario import (
     Assertion,
@@ -758,14 +759,16 @@ class EvalRunner:
     ) -> TurnResult:
         """Send a message and collect the response."""
         t0 = time.monotonic()
-        chunks: list[str] = []
+        text = ""
+        refusal = RefusalHopText()
         calls = _TurnCalls()
 
         # A scenario's later turns run on the same session, so a turn can open
         # with the alternation placeholder (``drop_echo``).
         async for event in drop_echo(provider.stream(turn_def.user)):
+            text = refusal.fold(event, text)
             if event.kind == EVENT_TEXT_CHUNK:
-                chunks.append(event.text)
+                text += event.text
             elif event.kind == EVENT_TOOL_CALL:
                 name = calls.add(event)
                 sel().log_tool_invocation(
@@ -917,7 +920,7 @@ class EvalRunner:
         # kiro-cli's [STEERING steer-…] ack is protocol, not the response graded.
         from kiro_crew.messaging.driver import strip_steering_markers
 
-        response = strip_steering_markers("".join(chunks)).strip()
+        response = strip_steering_markers(text).strip()
         elapsed = time.monotonic() - t0
 
         records = calls.records()

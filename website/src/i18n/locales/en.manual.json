@@ -325,30 +325,6 @@
         "setup_searched_region": "No drive found in {{region}}. Only this region was searched, so a drive in another region of this account will not show here."
       }
     },
-    "meetings": {
-      "transcript": {
-        "empty": "No transcript yet",
-        "emptyHintLive": "Final speech will appear here as the meeting continues.",
-        "emptyHintPaused": "Paused — speech will appear here after you resume.",
-        "emptyHintRecorded": "No transcript was recorded for this meeting.",
-        "full": "Transcript is full. New speech and broadcasts are no longer being recorded or sent to agents.",
-        "jumpToLatest": "Jump to latest",
-        "live": "Live",
-        "regionLabel": "Meeting transcript",
-        "title": "Transcript",
-        "typed": "Typed"
-      },
-      "meeting": {
-        "endingReview": "Ending — preparing review…",
-        "pausing": "Pausing…",
-        "resuming": "Resuming…"
-      },
-      "broadcastBar": {
-        "pausedPlaceholder": "Agents paused — resume to send",
-        "pausingPlaceholder": "Pausing — sending is unavailable",
-        "resumingPlaceholder": "Resuming — sending will be available shortly"
-      }
-    },
     "autoResearch": {
       "grillTree": {
         "collapse": "Collapse",
@@ -1506,11 +1482,6 @@
         "skip": "Skip"
       }
     },
-    "pptxMaker": {
-      "libraryPanel": {
-        "font_specimen": "Aa"
-      }
-    },
     "designCritique": {
       "askLayer": {
         "answer_failed_ask_again_below": "Answer failed — ask again below",
@@ -1980,7 +1951,7 @@
       "credit_usage_no_limit": "Kiro’s usage service reports credits used but no credit limit for the signed-in account, so there is no balance to show.",
       "credit_usage_config_unreadable": "Could not load settings, so your balance can’t be shown.",
       "credit_usage_signin_required": "Live credit usage isn’t available: no live Kiro sign-in credential could be read, so the free usage API was never asked. Sign in to Kiro again — for example by running kiro-cli login — to restore it.",
-      "credit_usage_api_key": "{{productName}} is running on a KIRO_API_KEY, so its credits are spent on that key’s account, not on your signed-in Kiro login. No balance is shown here.",
+      "credit_usage_api_key": "{{productName}} is running on a KIRO_API_KEY, so its credits are spent on that key’s account. No balance is shown here.",
       "credit_usage_unavailable": "Could not read your balance.",
       "days_until_expiration": "Days until expiration: {{count}}",
       "estimated_overage_cost": "Estimated overage cost",
@@ -2944,7 +2915,7 @@
       "chat_folder_none": "Do not file runs",
       "chat_folder_description": "Put this job's chat tab under a folder in the chat sidebar, so its runs are easy to find together. Filing does not hide anything: notifications and Slack delivery are unchanged.",
       "chat_folder_hidden_in_chat": "Turn off “Hide in chat” to use this. A hidden job's runs get no chat session, so there is nothing to file. The folder you pick is kept.",
-      "chat_folder_needs_persistent_session": "Filing runs into a folder needs a persistent session. This job was created to start a fresh session every run, so there is no tab to file. That choice is made when a job is created, not on this form.",
+      "chat_folder_needs_persistent_session": "This job starts a fresh session every run and opens no chat tab, so there is nothing to file. Runs can be filed only when they open a chat tab: when a job keeps one conversation, or starts each run in a new chat.",
       "chat_folder_list_unavailable": "Could not load your chat folders, so this list is empty. Everything else on this form still saves.",
       "chat_folder_retry": "Retry",
       "chat_folder_retrying": "Retrying…",
@@ -2954,7 +2925,7 @@
       "new_chat_per_run_description": "Each run opens its own chat tab on a fresh session, so you can reply to that run alone. For jobs that run at most once a day.",
       "new_chat_per_run_keeps_one_session": "This job keeps one conversation across all its runs, so it cannot start a new chat per run. Create a new job with this switch on instead.",
       "new_chat_per_run_hidden_in_chat": "Turn off “Hide in chat” to use this. A hidden job's runs open no chat tab.",
-      "chat_folder_new_chat_per_run": "Each run opens its own chat tab, and those tabs are not filed into a folder.",
+      "chat_folder_new_chat_per_run": "Each run opens its own chat tab, and each new tab goes into the folder you pick. Chats from earlier runs stay where they are.",
       "auto_pause_after_failures": "Auto-pause after N failures in a row",
       "auto_pause_after_failures_description": "0 means never pause. From the 5th failure in a row, a job set to 0 or above 5 waits 5 minutes before its next run, doubling up to an hour.",
       "auto_pause_after_failures_invalid": "The auto-pause limit must be a whole number from 0 to 10000.",
@@ -4070,7 +4041,11 @@
       "configured_default_marker": "Default effort",
       "slider_locked_hint": "Locked to the default. Turn the switch off to pick a level.",
       "default_with_level": "Default · {{level}}",
-      "effort_help": "Reasoning effort sets how long the model thinks before answering. Higher means more time reasoning through hard problems (slower, better answers); lower is faster. Turning off the per-session override falls back to the default in Settings → Chat, or to the model's own choice when no default is set. Only models that support reasoning effort offer this setting."
+      "effort_help": "Reasoning effort sets how long the model thinks before answering. Higher means more time reasoning through hard problems (slower, better answers); lower is faster. Turning off the per-session override falls back to the default in Settings → Chat, or to the model's own choice when no default is set. Only models that support reasoning effort offer this setting.",
+      "not_offered_runs": "{{running}} ({{level}} is not offered by this model)",
+      "not_offered_model_own": "The model decides the level ({{level}} is not offered by this model)",
+      "not_offered_short": "{{level}} not offered",
+      "model_own_short": "Model decides"
     },
     "readingWidthToggle": {
       "title_full": "Full width",
@@ -5015,6 +4990,8 @@
       "memory_delete_episode": "Delete experience",
       "memory_edit_fact": "Edit fact",
       "memory_edit_episode": "Edit experience",
+      "memory_delete_lesson": "Delete lesson",
+      "memory_edit_lesson": "Edit lesson",
       "memory_now": "Current",
       "memory_new": "New",
       "memory_last_ticked": "Decline the card to keep this one too.",
@@ -5565,7 +5542,15 @@
         "reason_work": "It still has work running. Closing stops that work.",
         "reason_setting": "Nothing is running in it. You are asked because “{{setting}}” is turned on in Settings.",
         "actions": "The conversation and the draft in your message box are kept, and you can reopen the session later.",
-        "confirm": "Close session"
+        "confirm": "Close session",
+        "conductor_title_one": "Close this session and its {{count}} worker?",
+        "conductor_title_other": "Close this session and its {{count}} workers?",
+        "conductor_workers": "Its open workers close with it and stop what they are doing. Each one's conversation is kept in History.",
+        "conductor_confirm": "Close all",
+        "conductor_title_unknown": "Close this session and its open workers?",
+        "reason_workers_unknown": "It has open workers, which close with it.",
+        "reason_workers_one": "It has {{count}} open worker, which closes with it.",
+        "reason_workers_other": "It has {{count}} open workers, which close with it."
       },
       "reload_failed": "Session reload failed. The agent may be mid-turn or the gateway unreachable; try again when the session is idle.",
       "duplicate_unreachable": "Couldn't duplicate this session. {{productName}} couldn't be reached. Check your connection and try again.",
@@ -7349,6 +7334,8 @@
     },
     "chatSidebar": {
       "session_already_in_another_pane": "Already open in another pane",
+      "worker_count_failed": "Couldn't read how many workers close with it.",
+      "worker_count_changed": "The number of workers that close changed. Check the list, then press Close again.",
       "no_sessions_match_folders": "No sessions match — only a folder name did",
       "history_search_failed": "Search failed. Showing title matches only.",
       "search_results_count_one": "{{count}} match, best first",
@@ -7503,7 +7490,9 @@
       "pinned_always_shown": "Pinned · always shown",
       "resume_all_filters": "Resume all filters",
       "resume_named_filter": "Resume {{filter}} filter",
+      "paused_pinned_chip_title": "Pinned sessions follow the other status chips. Click to resume.",
       "filter_paused_suffix": "paused",
+      "pinned_paused_suffix": "paused (pins follow filters)",
       "filter_chip_pause_hint": "pause",
       "filter_chip_resume_hint": "resume",
       "resume_all_interrupted_one": "{{count}} interrupted session",
@@ -9680,18 +9669,12 @@
       "computerUsePanel": {
         "computer_use_lets_the_agent_read_any_app_window": "Computer use lets the agent read any app window and send clicks and keystrokes into it. Most clicks are delivered straight to the app and leave your pointer alone, but the agent can ask to move the real pointer when a target needs it. Password fields are never read; nothing else limits which apps it may drive.",
         "computer_use_not_available": "Computer use is not available on {{platform}}.",
-        "could_not_check": "Could not check",
         "could_not_save_computer_use_settings": "Could not save computer-use settings.",
         "draw_a_cursor_that_glides_to_each_target_and_pul": "Draw a cursor that glides to each target and pulses when it clicks, so you can follow along on screen. Purely visual — it changes nothing about what the agent is allowed to do, and it only appears for clicks that move the real pointer.",
-        "granted": "Granted",
         "how_many_controls_one_window_reading_returns_a_w": "How many controls one window reading returns. A window with more than this gets truncated, and the agent is told so. Raise it for dense apps (a spreadsheet, an IDE); lower it to spend fewer tokens per reading.",
-        "how_much_of_a_window_the_agent_reads_at_once_the": "How much of a window the agent reads at once. These are cost and speed dials, not security settings — every value stays within a built-in ceiling. Leave them alone unless a window is too large to read in one pass, or screenshots feel slow.",
         "longest_edge_of_the_screenshot_in_pixels_smaller": "Longest edge of the screenshot, in pixels. Smaller is cheaper and faster to read; larger keeps small text legible if the agent has to fall back to the image.",
         "macos_only": "macOS only",
-        "not_applicable": "Not applicable",
-        "not_detected": "Not detected",
         "not_detected_does_not_always_mean_unavailable_ma": "Not detected does not always mean unavailable — macOS attributes a permission grant to the process that launched {{productName}}, not to {{productName}} itself.",
-        "open_system_settings_for": "Open System Settings for {{label}}",
         "takes_focus_and_cursor": "Focus + cursor",
         "on_windows_keystrokes_take_your_keyboard_focus": "On Windows, keystrokes take your keyboard focus and coordinate clicks move your real cursor — there is no per-app input route on this platform.",
         "the_app_lists_in_computer_use_json_could_not_be": "The app lists in computer_use.json could not be read, so they are shown empty here. The agent still refuses every action that depends on them until the file is valid JSON.",
@@ -11169,6 +11152,11 @@
         "invite_pending": "Invite links appear here once the bot is connected.",
         "invite_threads": "Invite with thread access",
         "invite_title": "Add the bot to a server",
+        "message_content_off_dm_only": "<mono>Message Content Intent</mono> is off. DMs work without it. Turn it on in the Developer Portal (<mono>Bot</mono> page, <mono>Privileged Gateway Intents</mono>) before you allow a server thread or channel.",
+        "message_content_off_needed": "<mono>Message Content Intent</mono> is off, so the bot reads nothing in the server threads and channels you allowed. Turn it on in the Developer Portal on the <mono>Bot</mono> page, under <mono>Privileged Gateway Intents</mono>. Then save these settings again.",
+        "message_content_on": "<mono>Message Content Intent</mono> is on.",
+        "message_content_open_bot_page": "Open the Bot page",
+        "message_content_unknown": "Couldn't check Message Content Intent ({{error}}). If messages in server threads arrive empty, turn it on in the Developer Portal on the Bot page, under Privileged Gateway Intents.",
         "open_developer_portal": "Open Developer Portal",
         "reactions_description": "Mark your message with an emoji for the phase the agent is in (queued → thinking → coding → done). Off leaves your message unmarked.",
         "reactions_label": "Phase reactions",
@@ -11716,6 +11704,7 @@
         "api_key_sign_in_wins": "Your Kiro sign-in is used instead of KIRO_API_KEY.",
         "api_key_in_use_title": "Running on KIRO_API_KEY",
         "api_key_in_use_body": "Kiro Agent signs in with the KIRO_API_KEY set on this machine. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead.",
+        "api_key_in_use_stop": "To stop using the key, set <settingRef/> to false and restart {{productName}}.",
         "using_kiro_cli_title": "Using your Kiro CLI sign-in",
         "using_kiro_cli_body": "Kiro Agent runs as the account Kiro CLI is signed in to: {{account}}. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead.",
         "using_kiro_cli_body_moves": "Kiro Agent runs as the account Kiro CLI is signed in to: {{account}}. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead, and new chats move to the built-in engine.",

@@ -4041,8 +4041,16 @@ change card, and the server is written to the template's additions record
   (`member_capability_catalog.resolve_server`, shared with
   `request_capabilities`): `source: "gateway"` copies a server this gateway runs
   and has switched on, `source: "registry"` takes the official registry's
-  install plan. The server name follows the additions record's own rule, which
-  the card applies too (`template_mcp_additions._check_server`: letters, digits,
+  install plan. A gateway name with no such entry is refused `not_on_gateway`
+  (absent or switched off), except one of Kiro Crew's own opt-in servers
+  (`mcp_cleanup.OPT_IN_BIN_MCP_SERVERS`, such as `kirocrew-dashboard` or
+  `kirocrew-work`): that is refused `crew_server`, which says a session has it
+  only when its agent, mode or work item comes with it. To the default agent or
+  the worker, a refusal for `kirocrew-dashboard` or `kirocrew-debug`
+  (`template_server_request.MANAGED_MOUNT_ONLY_SETS`) adds that the user can turn
+  it on under Settings > Developer > Agent MCP servers. The server name follows
+  the additions record's own rule, which the card applies too
+  (`template_mcp_additions._check_server`: letters, digits,
   `.`, `_`, `-` and a `:` inside the name, up to 64 characters), so a name with
   `/` or `@` is refused with a reason that says it cannot be added to an agent
   template. A name with `:` must be one the user's own MCP config declares and
@@ -4177,8 +4185,9 @@ change card, and the server is written to the template's additions record
 
 ### A folder's own MCP servers wait for the person (`mcp.project_server`)
 
-A server in a folder's `.kiro/settings/mcp.json` or `.mcp.json` starts only once the
-person approved that launch in that folder. A session that would start one the
+A server in a folder's `.kiro/settings/mcp.json` or `.mcp.json` (for Claude Code, also
+a parent folder's `.mcp.json`) starts only once the person approved that launch in
+that folder. A session that would start one the
 record does not hold gets a server with no tools under that name instead (kiro-cli,
 KAS) or the name in `disabledMcpjsonServers` (Claude Code), and the chat shows an
 `mcp.project_server` card per held server: the file, the launch, and what changed.
@@ -5824,8 +5833,8 @@ at most five seconds, as the start did before
   `{"mcp_server": name}` (reply `mcp_server_state`; the route reads only the
   report of the session the key names, `agent_sdk.mcp_problems.mcp_server_state`).
   It answers the moment the server is connected, at once for a state that will
-  not change by waiting (failed, needs a sign-in, switched off, left out by a
-  registry), at once for a name no report holds, and after
+  not change by waiting (failed, needs a sign-in, switched off, held back for a
+  `secret://` env reference, left out by a registry), at once for a name no report holds, and after
   `MCP_SERVER_WAIT_SECS` (90 s) otherwise. A name no report holds is never
   called missing: some hosts report none of their servers, so the answer sends
   the model to its tool list. The

@@ -641,7 +641,18 @@ class AcpProvider(LLMProvider):
         ``env`` or ``headers``, by key name only, else ``""``. Recorded when the
         session registered its ``customAgents``."""
         notice = getattr(self._client, "kas_withheld_credentials_notice", "")
-        return notice if isinstance(notice, str) else ""
+        from kiro_crew.acp.kas_withheld_notice import started_without_own_notice
+        from kiro_crew.kas_registry_loopback import harness_marks_pointers
+
+        notice = notice if isinstance(notice, str) else ""
+        harness = getattr(getattr(self._client, "_runtime", None), "_harness", None)
+        if harness_marks_pointers(harness):
+            # Where Crew's servers go out as registry pointers the start says nothing
+            # of them, so the ones it found dropped are named here, after it.
+            failures = (self.mcp_session_report().payload() or {}).get("failures") or {}
+            after = started_without_own_notice(failures, notice)
+            notice = "\n\n".join(n for n in (notice, after) if n)
+        return notice
 
     @property
     def zero_tool_ban_notice(self) -> str:
@@ -1358,6 +1369,7 @@ class AcpProvider(LLMProvider):
         with ``AcpProcessDied`` before it creates anything, and
         ``SessionLifecycleService.swap_conversation`` falls back on that refusal.
         """
+        from kiro_crew.kas_registry_loopback import host_is_registry_governed
         from kiro_crew.session_environment import remote_workspace_for
 
         client = self._client
@@ -1365,6 +1377,8 @@ class AcpProvider(LLMProvider):
             isinstance(client, AcpSessionProvider)
             and client.backend in ACP_BACKENDS_SESSION_EVICTION
             and not client.close_leaves_mcp_servers
+            # One session per KAS process where the registry loopback site is served.
+            and not (client.backend == ACP_BACKEND_KAS and host_is_registry_governed())
             and remote_workspace_for(self._owning_session_key()) is None
         )
 
@@ -1537,6 +1551,7 @@ class AcpProvider(LLMProvider):
     _bind_unbound_effort = _acp_model_effort._bind_unbound_effort
     _advertised_effort_levels = _acp_model_effort._advertised_effort_levels
     accepts_effort_level = _acp_model_effort.accepts_effort_level
+    effort_left_unapplied = _acp_model_effort.effort_left_unapplied
     supports_effort = _acp_model_effort.supports_effort
     _resolve_effort = _acp_model_effort._resolve_effort
     _set_effort_config_option = _acp_model_effort._set_effort_config_option

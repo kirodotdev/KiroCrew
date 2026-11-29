@@ -367,6 +367,7 @@ from kiro_crew.dashboard.handlers.messaging import (  # noqa: E402, F401
     api_delete_message,
     api_discord_config_get,
     api_discord_config_save,
+    api_discord_intents_get,
     api_feishu_config_get,
     api_feishu_config_save,
     api_feishu_sdk_install,
@@ -645,6 +646,7 @@ from kiro_crew.dashboard.handlers.updates import (  # noqa: E402, F401
     api_update_cancel,
     api_update_channel,
     api_update_check,
+    api_update_check_now,
     api_update_disarm,
     api_update_revalidate,
     api_update_simulate,
@@ -1039,6 +1041,12 @@ from kiro_crew.dashboard.handlers.computer_use import (  # noqa: E402, F401
     api_computer_use_config_save,
     api_computer_use_frame,
     api_computer_use_invoke,
+)
+
+# Computer use setup (the first-use dialog and the Settings status card).
+from kiro_crew.dashboard.handlers.computer_use_setup import (  # noqa: E402, F401
+    api_computer_use_setup_get,
+    api_computer_use_setup_post,
 )
 
 # Owner review of a hand-edited sealed keystone file (Settings > Security).

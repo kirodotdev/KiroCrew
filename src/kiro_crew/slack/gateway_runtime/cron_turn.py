@@ -52,7 +52,9 @@ if TYPE_CHECKING:
         acp_error_is_session_not_found,
         acp_error_is_transient,
         agent_sequence_dispatches,
+        approval_wait_marker,
         auto_job_approver,
+        cancelled_wait_raises,
         configured_fallback_chain,
         consume_reinjection,
         context_meter_reading,
@@ -453,20 +455,27 @@ async def _cron_run_sequence(
                         else ToolApprovalPolicy.HOOK_BASED
                     ),
                     hooks=self.ctx_builder.hooks,
+                    # The job names the call it waits on, so its deadline can say so.
                     # The card's requester line ends with the user-authored job
                     # name, so it cannot forge the id or agent before it.
-                    on_tool_approval=(
+                    on_tool_approval=approval_wait_marker(
+                        job,
                         # ``auto`` is re-checked per request: a mid-turn deny asks instead.
-                        auto_job_approver(
-                            self._interactive_approval(
+                        (
+                            auto_job_approver(
+                                self._interactive_approval(
+                                    "cron",
+                                    requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
+                                    on_host_decision=cancelled_wait_raises,
+                                )
+                            )
+                            if effective_job_approval_mode(job.approval_mode) == "auto"
+                            else self._interactive_approval(
                                 "cron",
                                 requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
+                                on_host_decision=cancelled_wait_raises,
                             )
-                        )
-                        if effective_job_approval_mode(job.approval_mode) == "auto"
-                        else self._interactive_approval(
-                            "cron", requester=f"cron job {job.id}, agent {step.alias}: {job.name}"
-                        )
+                        ),
                     ),
                     on_tool_gate=_gate.note,
                     on_complete=_seq_note_complete,
@@ -803,6 +812,40 @@ async def _cron_run_single(
         if getattr(ev, "text", "") == "completed":
             _box["completed"] = True
 
+    async def _end_run_session() -> None:
+        """Reset the run's released session and retire its key, unless work is pending."""
+        assert self.sessions is not None
+        # Defer session reset if subagents are still running,
+        # queued behind the concurrency/stagger gate, or
+        # mid-injection — _subagent_done will reset after the last one.
+        has_pending = bool(
+            self.subagent_mgr and await _subagent_work_pending(self.subagent_mgr, session_key)
+        )
+        has_injecting = self._cron_injecting.get(session_key, 0) > 0
+        if has_pending or has_injecting:
+            logger.info("Cron '%s': deferring reset, subagents pending", job.name)
+            # leave the active-session registration in place so
+            # the reaper can still target the ephemeral key if the deferred
+            # reset hangs. _subagent_done will clear it after the real reset.
+            return
+        # skip_if_busy: the job's dashboard tab runs on this same
+        # key, and a tab turn can take the session in the gap the
+        # release opened. Declined, the reset leaves that
+        # turn running instead of killing it. skip_if_injecting: a
+        # completion hand-off that began after the read above is
+        # seen under the reset's own lock, so the session and its
+        # key are left to that delivery's deferred reset.
+        reset = await self.sessions.reset(session_key, skip_if_busy=True, skip_if_injecting=True)
+        if not reset and self._cron_injecting.get(session_key, 0) > 0:
+            logger.info("Cron '%s': deferring reset, an injection began", job.name)
+            return
+        if not reset and self.sessions.is_busy(session_key):
+            logger.info("Cron '%s': not resetting %s, another turn holds it", job.name, session_key)
+        # reset done, or declined for a turn that is not this
+        # run's → the reaper does not need this key.
+        if self.cron_svc is not None:
+            self.cron_svc.clear_active_session_key(job.id, session_key)
+
     try:
         assert self.sessions is not None
         assert self.ctx_builder is not None
@@ -950,6 +993,14 @@ async def _cron_run_single(
             job, cron_execution, session_key, _dispatch_agent, _single_cwd, _single_crew
         )
         _acquired = True
+        _released = getattr(job, "_cron_released_session", None)
+        if _released is not None and _released[0] == session_key:
+            # A backoff re-run on the session a transient error released before
+            # its prompt went out: a first turn that never went out is still this
+            # run's to send, with the session-start context.
+            job._cron_released_session = None  # type: ignore[attr-defined]
+            if _released[1] and not is_new:
+                is_new, _resumed = True, _released[2]
         # The run holds its session: the Bot list reads this run as the Bot's the
         # fire captured, also where that Bot's schedule runs on its worker.
         running_bot_turns.begin_scheduled(_bot_turn, cap.bot_member_id)
@@ -1107,25 +1158,31 @@ async def _cron_run_single(
                 else ToolApprovalPolicy.HOOK_BASED
             ),
             hooks=self.ctx_builder.hooks,
+            # The job names the call it waits on, so its deadline can say so.
             # The job name ends the requester line, as on the sequence site.
-            on_tool_approval=(
+            on_tool_approval=approval_wait_marker(
+                job,
                 # ``auto`` is re-checked per request: a mid-turn deny asks instead.
-                auto_job_approver(
-                    self._interactive_approval(
+                (
+                    auto_job_approver(
+                        self._interactive_approval(
+                            "cron",
+                            requester=f"cron job {job.id}"
+                            + (f", agent {cap.gate_agent}" if cap.gate_agent else "")
+                            + f": {job.name}",
+                            on_host_decision=cancelled_wait_raises,
+                        ),
+                        holds=lambda: _fire_mode() == "auto",
+                    )
+                    if _single_mode == "auto"
+                    else self._interactive_approval(
                         "cron",
                         requester=f"cron job {job.id}"
                         + (f", agent {cap.gate_agent}" if cap.gate_agent else "")
                         + f": {job.name}",
-                    ),
-                    holds=lambda: _fire_mode() == "auto",
-                )
-                if _single_mode == "auto"
-                else self._interactive_approval(
-                    "cron",
-                    requester=f"cron job {job.id}"
-                    + (f", agent {cap.gate_agent}" if cap.gate_agent else "")
-                    + f": {job.name}",
-                )
+                        on_host_decision=cancelled_wait_raises,
+                    )
+                ),
             ),
             on_tool_gate=_gate.note,
             on_complete=_note_complete,
@@ -1378,6 +1435,14 @@ async def _cron_run_single(
                     if _acquired and self.sessions is not None:
                         self.sessions.release(session_key)
                         _acquired = False
+                        # Released live, without a reset: the re-run's claim takes
+                        # it back (and its unsent first turn), or the finally of a
+                        # frame no re-run claimed it for ends it.
+                        job._cron_released_session = (  # type: ignore[attr-defined]
+                            session_key,
+                            is_new,
+                            _resumed,
+                        )
                 except Exception:
                     logger.debug("release before transient retry failed", exc_info=True)
                 # The retry re-enters this callback on the SAME live
@@ -1464,51 +1529,23 @@ async def _cron_run_single(
                 from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
 
                 close_reprojection_gap(self.sessions, session_key)
-            # Defer session reset if subagents are still running,
-            # queued behind the concurrency/stagger gate, or
-            # mid-injection — _subagent_done will reset after the last one.
-            has_pending = bool(
-                self.subagent_mgr and await _subagent_work_pending(self.subagent_mgr, session_key)
-            )
-            has_injecting = self._cron_injecting.get(session_key, 0) > 0
-            if has_pending or has_injecting:
-                logger.info("Cron '%s': deferring reset, subagents pending", job.name)
-                # leave the active-session registration in place so
-                # the reaper can still target the ephemeral key if the deferred
-                # reset hangs. _subagent_done will clear it after the real reset.
-            else:
-                # skip_if_busy: the job's dashboard tab runs on this same
-                # key, and a tab turn can take the session in the gap the
-                # release above opened. Declined, the reset leaves that
-                # turn running instead of killing it. skip_if_injecting: a
-                # completion hand-off that began after the read above is
-                # seen under the reset's own lock, so the session and its
-                # key are left to that delivery's deferred reset.
-                reset = await self.sessions.reset(
-                    session_key, skip_if_busy=True, skip_if_injecting=True
-                )
-                if not reset and self._cron_injecting.get(session_key, 0) > 0:
-                    logger.info("Cron '%s': deferring reset, an injection began", job.name)
-                else:
-                    if not reset and self.sessions.is_busy(session_key):
-                        logger.info(
-                            "Cron '%s': not resetting %s, another turn holds it",
-                            job.name,
-                            session_key,
-                        )
-                    # reset done, or declined for a turn that is not this
-                    # run's → the reaper does not need this key.
-                    if self.cron_svc is not None:
-                        self.cron_svc.clear_active_session_key(job.id, session_key)
+            await _end_run_session()
         else:
             if _reprojected:
                 # A retry arm released early; the gap ends with this run too.
                 from kiro_crew.agent_sdk.spec_hooks import close_reprojection_gap
 
                 close_reprojection_gap(self.sessions, session_key)
+            _released = getattr(job, "_cron_released_session", None)
+            if _released is not None and _released[0] == session_key:
+                # The transient arm released this key's session and no re-run
+                # claimed it (a deadline in the backoff, a failed re-claim, a
+                # re-run that stopped first): it is this run's to end.
+                job._cron_released_session = None  # type: ignore[attr-defined]
+                await _end_run_session()
             # The claim failed, or a retry arm handed the key on: with no session
             # under it the reaper has nothing to end, so the key is retired.
-            if self.cron_svc is not None and not self.sessions.has_session(session_key):
+            elif self.cron_svc is not None and not self.sessions.has_session(session_key):
                 self.cron_svc.clear_active_session_key(job.id, session_key)
         # A reset that took the lease away (a cancel, a reap) absorbs the release
         # above, and the release observer never sees an absorbed one.

@@ -559,7 +559,6 @@
 2 test/test_pod_scenarios_command.py
 4 test/test_pod_windows_run.py
 4 test/test_portability.py
-3 test/test_pptx_maker_routes.py
 4 test/test_pr_status_owners.py
 6 test/test_precompile_windows.py
 1 test/test_preflight_write_permission.py

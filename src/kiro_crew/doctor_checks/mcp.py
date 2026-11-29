@@ -112,9 +112,11 @@ def _doctor_unresolved_mcp_refs() -> None:
         if backend == ACP_BACKEND_PI:
             print(f"  mcp tool refs: {label} needs a live session to check: {refs}")
             render._print_wrapped(
-                "Kiro Crew mounts MCP servers directly from the agent spec only in "
+                "Kiro Crew mounts the agent spec's own MCP servers directly only in "
                 "crewmate DMs and crewmate worker sessions on Pi. Other Pi sessions "
-                "can receive pooled broker stubs "
+                "get only Kiro Crew's own core and cron servers from the spec, when "
+                "its tools list names them or the agent has no spec file Kiro Crew can "
+                "use, and can receive pooled broker stubs "
                 "and Crew-owned Connections. A switched-off tool can withhold its entire "
                 "server from Crew's handoff. Pi may load the same name from its own "
                 "mcp.json. This default-spec check cannot tell which servers a live "
@@ -731,10 +733,13 @@ def _doctor_mcp_share_refused(cfg: KiroCrewConfig, issues: list[str]) -> None:
         problem = approvals_store_problem()
         if problem is not None:
             print(f"  mcp sharing: ⚠ cannot read launch approvals: {problem}")
+            # The data home can hold a space, so the file to check prints whole.
+            store = str(approvals_path())
             render._print_wrapped(
-                f"{approvals_path()} could not be read, so whether the servers set to "
+                f"{store} could not be read, so whether the servers set to "
                 "share are approved is unknown. Every launch it would approve is "
-                "treated as not approved, so those servers run one copy per chat."
+                "treated as not approved, so those servers run one copy per chat.",
+                keep=(store,),
             )
             issues.append("MCP launch approvals cannot be read: sharing state unknown")
             return

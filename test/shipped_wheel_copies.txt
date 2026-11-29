@@ -18,10 +18,8 @@ dev-fleet
 file-explorer
 issue-radar
 md-notebook
-meetings
 mochi
 ops-mission-control
 papyrus
-pptx-maker
 spec-builder
 workflows

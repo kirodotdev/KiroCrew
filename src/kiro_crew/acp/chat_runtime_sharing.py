@@ -317,6 +317,13 @@ def chat_sharing_ineligible_reason(
         return "harness_switched_off"
     if backend == ACP_BACKEND_KAS and not kas_engine_ready:
         return "kas_engine_not_shareable"
+    if backend == ACP_BACKEND_KAS:
+        from kiro_crew.kas_registry_loopback import host_is_registry_governed  # noqa: PLC0415
+
+        if host_is_registry_governed():
+            # The registry loopback site attests a session by its engine process,
+            # so a governed host keeps one session per KAS process.
+            return "mcp_registry_governed"
     if remote_workspace:
         return "session_environment"
     if memory_mode not in _SHAREABLE_MEMORY_MODES:

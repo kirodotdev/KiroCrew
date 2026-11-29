@@ -214,6 +214,44 @@ _SHIPPED_PINS = [
         "archiveSha256": "64855155051d5b27a71dbcef864bb6e83ffdb591621e97e4d5e6993d04e58f2d",
         "minAppSdkLevel": 20,
         "legacyNav": {"route": "/pptx-maker", "icon": "Presentation"},
+        # ``adoption_pin.py freeze pptx-maker``: the copy at the parent of the commit
+        # that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/pptx-maker", "/api/apps/pptx-maker/*"],
+                "mcpTools": [
+                    "@sdpm/analyze_template",
+                    "@sdpm/apply_style",
+                    "@sdpm/code_to_slide",
+                    "@sdpm/generate_pptx",
+                    "@sdpm/grid",
+                    "@sdpm/import_attachment",
+                    "@sdpm/init_presentation",
+                    "@sdpm/list_asset_sources",
+                    "@sdpm/list_guides",
+                    "@sdpm/list_styles",
+                    "@sdpm/list_templates",
+                    "@sdpm/list_workflows",
+                    "@sdpm/measure_slides",
+                    "@sdpm/pptx_to_json",
+                    "@sdpm/read_examples",
+                    "@sdpm/read_guides",
+                    "@sdpm/read_workflows",
+                    "@sdpm/run_python",
+                    "@sdpm/run_style_python",
+                    "@sdpm/search_assets",
+                ],
+                "network": True,
+                "storage": True,
+            },
+            "grants": {"api": ["/api/apps/pptx-maker", "/api/apps/pptx-maker/*"]},
+            "placeholderSpellings": {
+                "{ENGINE_ROOT}": "{APP_DATA}/vendor/sdpm",
+                "{ENGINE_MCP_DIR}": "{APP_DATA}/vendor/sdpm/mcp-local",
+                "{APP_PROMPTS}": "{APP_ROOT}/prompts",
+                "{TOOLS_PATH}": "{HOST_PATH}{PATH_SEP}{APP_DATA}/vendor/preview-tools/bin",
+            },
+        },
     },
     {
         "name": "issue-radar",
@@ -294,6 +332,20 @@ _SHIPPED_PINS = [
         "archiveSha256": "5082d2fcab5db742973aad3e8c5ecf27db8c69ac74a8e75f50048601a3246ab6",
         "minAppSdkLevel": 14,
         "legacyNav": {"route": "/meetings", "icon": "CalendarClock"},
+        # ``adoption_pin.py freeze meetings``: the copy at the parent of the commit
+        # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).
+        "deletedCopy": {
+            "permissions": {
+                "api": ["/api/apps/meetings", "/api/apps/meetings/*", "/api/ws/stt"],
+                "network": True,
+                "storage": True,
+                "agentTurns": True,
+            },
+            "grants": {
+                "api": ["/api/apps/meetings", "/api/apps/meetings/*", "/api/ws/stt"],
+            },
+            "agentReadOnlyDirs": ["notes"],
+        },
     },
     {
         "name": "project-scaffolder",

@@ -159,7 +159,9 @@ Kiro Agent's built-in engine (`agent.kas_bundle`, or the route taken when
 `kiro-cli` cannot run) ignores the key unless `agent.kas_api_key_sign_in` is on
 and no Kiro Crew sign-in is stored, and the Kiro account tab in Settings says so:
 turn it on with `kirocrew config set agent.kas_api_key_sign_in true` and restart
-the gateway.
+the gateway. With the key as the sign-in, Sign out does not turn it off (it is not
+a stored sign-in) and the credit counter shows no balance for it: to stop using
+the key, set `agent.kas_api_key_sign_in` back to `false` and restart.
 
 ### A service-started gateway lacks AWS container credentials, region or the ssh-agent
 

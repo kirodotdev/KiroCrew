@@ -341,7 +341,7 @@ class TestProjectTree:
         other = tmp_path / "other"
         other.mkdir()
         async with TestClient(TestServer(_make_app(str(known)))) as client:
-            resp = await client.get(f"/api/project/tree?path={other}")
+            resp = await client.get("/api/project/tree", params={"path": str(other)})
         assert resp.status == 403
 
     @pytest.mark.asyncio
@@ -358,7 +358,7 @@ class TestProjectTree:
         known.mkdir()
         monkeypatch.setattr(files_mod.os.path, "isdir", lambda p: False)
         async with TestClient(TestServer(_make_app(str(known)))) as client:
-            resp = await client.get(f"/api/project/tree?path={known}")
+            resp = await client.get("/api/project/tree", params={"path": str(known)})
             data = await resp.json()
         assert data["paths"] == []
         assert _KEY_A not in data["root"]
@@ -389,7 +389,7 @@ class TestProjectTree:
 
         monkeypatch.setattr(files_mod, "_redact_project_path", spy)
         async with TestClient(TestServer(_make_app(str(known)))) as client:
-            resp = await client.get(f"/api/project/tree?path={known}")
+            resp = await client.get("/api/project/tree", params={"path": str(known)})
             data = await resp.json()
         assert data["paths"] == []
         assert seen == [str(known)]
@@ -410,7 +410,7 @@ class TestProjectTree:
 
         monkeypatch.setattr(files_mod, "_redact_project_path", spy)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             data = await resp.json()
         assert data["repo"] is True
         assert seen == [str(repo)]
@@ -421,7 +421,7 @@ class TestProjectTree:
         (repo / "untracked.md").write_text("hi\n")
         (repo / "ignored.log").write_text("nope\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             data = await resp.json()
         assert data["repo"] is True
         assert "a.txt" in data["paths"]
@@ -448,8 +448,10 @@ class TestProjectTree:
         """
         self._ignored_dotfiles_layout(repo)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            off = await (await client.get(f"/api/project/tree?path={repo}")).json()
-            on = await (await client.get(f"/api/project/tree?path={repo}&hidden=1")).json()
+            off = await (await client.get("/api/project/tree", params={"path": str(repo)})).json()
+            on = await (
+                await client.get("/api/project/tree", params={"path": str(repo), "hidden": "1"})
+            ).json()
         assert ".env" not in off["paths"]
         assert "src/.env.local" not in off["paths"]
         assert ".env" in on["paths"]
@@ -475,7 +477,9 @@ class TestProjectTree:
             "kiro_crew.dashboard.handlers.files.is_sensitive_resolved_path", side_effect=gate
         ):
             async with TestClient(TestServer(_make_app(str(repo)))) as client:
-                on = await (await client.get(f"/api/project/tree?path={repo}&hidden=1")).json()
+                on = await (
+                    await client.get("/api/project/tree", params={"path": str(repo), "hidden": "1"})
+                ).json()
         assert ".env" not in on["paths"]
         assert "src/.env.local" in on["paths"]
 
@@ -498,7 +502,7 @@ class TestProjectTree:
 
         monkeypatch.setattr(files_mod, "_run_git_bounded", spy)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             assert resp.status == 200
         ls_argv = next(a for a in seen if "ls-files" in a)
         assert "core.fsmonitor=" in ls_argv
@@ -521,7 +525,7 @@ class TestProjectTree:
         (plain / "docs" / "readme.md").write_text("x")
         (plain / "top.txt").write_text("x")
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
         assert data["repo"] is False
         assert sorted(data["paths"]) == [".worktrees/x/a.txt", "docs/readme.md", "top.txt"]
@@ -549,7 +553,7 @@ class TestProjectTree:
             plain / ".creds", plain / ".config/gcloud", plain / ".docker/config.json"
         ):
             async with TestClient(TestServer(_make_app(str(plain)))) as client:
-                resp = await client.get(f"/api/project/tree?path={plain}")
+                resp = await client.get("/api/project/tree", params={"path": str(plain)})
                 data = await resp.json()
         assert sorted(data["paths"]) == [".config/app.toml", "top.txt"]
         assert data["directories"] == [".config", ".docker"]
@@ -568,7 +572,7 @@ class TestProjectTree:
         (project / "app.toml").write_text("x")
         with _fence_targets(project / "gcloud"):
             async with TestClient(TestServer(_make_app(str(project)))) as client:
-                resp = await client.get(f"/api/project/tree?path={project}")
+                resp = await client.get("/api/project/tree", params={"path": str(project)})
                 data = await resp.json()
         assert data["repo"] is False
         assert data["paths"] == ["app.toml"]
@@ -593,7 +597,7 @@ class TestProjectTree:
         (project / "app.toml").write_text("x")
         monkeypatch.setenv("KIROCREW_HOME", str(project))
         async with TestClient(TestServer(_make_app(str(project)))) as client:
-            resp = await client.get(f"/api/project/tree?path={project}")
+            resp = await client.get("/api/project/tree", params={"path": str(project)})
             data = await resp.json()
         assert sorted(data["paths"]) == ["app.toml", "sub/note.md"]
         assert data["directories"] == ["sub"]
@@ -620,7 +624,7 @@ class TestProjectTree:
         (project / "sub" / "note.md").write_text("x")
         make_dir_link(project / "sub" / ".secrets", home / ".vault")
         async with TestClient(TestServer(_make_app(str(project)))) as client:
-            resp = await client.get(f"/api/project/tree?path={project}")
+            resp = await client.get("/api/project/tree", params={"path": str(project)})
             data = await resp.json()
         assert data["paths"] == ["sub/note.md"]
         assert data["directories"] == ["sub"]
@@ -706,7 +710,7 @@ class TestProjectTree:
         (plain / "top.txt").write_text("x")
         _pretend_directory_symlink(monkeypatch, junction)
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
         assert data["paths"] == ["top.txt"]
         assert data["linkedDirectories"] == [".worktrees/j"]
@@ -734,7 +738,7 @@ class TestProjectTree:
         (repo / f"{key_a}-model.txt").write_text("one\n")
         (repo / f"{key_b}-model.txt").write_text("two\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             data = await resp.json()
         paths = data["paths"]
         # Both files survive, each redacted and distinct from the other, each
@@ -763,10 +767,10 @@ class TestProjectTree:
         key_b = _KEY_B
         (repo / f"{key_a}-model.txt").write_text("one\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             alone = await resp.json()
             (repo / f"{key_b}-model.txt").write_text("two\n")
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             with_neighbour = await resp.json()
         sep = _PATH_SEGMENT_DISCRIMINATOR_SEP
         label_a = (
@@ -797,7 +801,7 @@ class TestProjectTree:
         (repo / "one_model.txt").write_text("one\n")
         (repo / "two_model.txt").write_text("two\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             data = await resp.json()
         paths = data["paths"]
         assert paths.count("[REDACTED: credential]_model.txt") == 1
@@ -816,7 +820,7 @@ class TestProjectTree:
         for name in ("a.txt", "b.txt", "c.txt"):
             (plain / name).write_text("x")
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
         assert data["truncated"] is True
         assert len(data["paths"]) == 2
@@ -844,7 +848,7 @@ class TestProjectTree:
         (plain / "empty").mkdir()
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["truncated"] is True
@@ -868,7 +872,7 @@ class TestProjectTree:
             (plain / f"d{index}" / "sub").mkdir(parents=True)
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["directories"] == ["d0", "d1", "d2"]
@@ -892,7 +896,7 @@ class TestProjectTree:
         (plain / "README.md").write_text("x")
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["paths"] == ["README.md"]
@@ -918,7 +922,7 @@ class TestProjectTree:
             (plain / "pkg3" / f"m{index}.py").write_text("x")
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["paths"] == ["LICENSE", "README.md"]
@@ -944,7 +948,7 @@ class TestProjectTree:
                 (nested / f"{index}.txt").write_text("x")
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert len(data["paths"]) + len(data["directories"]) == 50
@@ -978,7 +982,7 @@ class TestProjectTree:
         (plain / "src" / "lib" / "util.py").write_text("x")
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert "src/lib" in data["directories"]
@@ -1010,7 +1014,7 @@ class TestProjectTree:
                 expected.add(f"{folder.name}/{index:03d}.txt")
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["truncated"] is False
@@ -1037,7 +1041,7 @@ class TestProjectTree:
             (plain / f"z{top}" / "small.txt").write_text("x")
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert {f"z{top}/small.txt" for top in range(5)} <= set(data["paths"])
@@ -1061,7 +1065,7 @@ class TestProjectTree:
         opened = _count_project_reads(monkeypatch, plain)
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert opened == {os.path.realpath(plain): 1}
@@ -1081,7 +1085,7 @@ class TestProjectTree:
         (plain / "z").mkdir()
         opened = _count_project_reads(monkeypatch, plain)
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["paths"] == ["a/one.txt", "a/b/c/leaf.txt"]
@@ -1134,7 +1138,7 @@ class TestProjectTree:
 
         monkeypatch.setattr(os, "scandir", scandir)
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["directories"] == ["flaky"]
@@ -1157,7 +1161,7 @@ class TestProjectTree:
             (plain / name).mkdir(parents=True)
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["paths"] == [] and data["directories"] == []
@@ -1235,7 +1239,7 @@ class TestProjectTree:
 
         monkeypatch.setattr(os, "scandir", scandir)
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert "OUTSIDE_" not in json.dumps(data)
@@ -1317,7 +1321,7 @@ class TestProjectTree:
 
         monkeypatch.setattr(os, "scandir", scandir)
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert 0 < pulled <= 40
@@ -1342,7 +1346,7 @@ class TestProjectTree:
         monkeypatch.setattr(files_mod, "_run_git_bounded", overflowing)
         monkeypatch.setattr(files_mod, "_PROJECT_TREE_MAX_ENTRIES", 2)
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             data = await resp.json()
 
         assert data["repo"] is False
@@ -1383,7 +1387,7 @@ class TestProjectTree:
         monkeypatch.setattr(files_mod, "redact_path_segments", segments)
         monkeypatch.setattr(files_mod, "_project_tree_body", body)
         async with TestClient(TestServer(_make_app(str(project)))) as client:
-            resp = await client.get(f"/api/project/tree?path={project}")
+            resp = await client.get("/api/project/tree", params={"path": str(project)})
             assert resp.status == 200
             assert resp.content_type == "application/json"
             data = await resp.json()
@@ -1406,7 +1410,7 @@ class TestProjectTree:
         (plain / "top.txt").write_text("top")
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["paths"] == ["top.txt", "docs/readme.md"]
@@ -1437,7 +1441,7 @@ class TestProjectTree:
         (plain / "nested" / "sub").mkdir()
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["hiddenOnlyDirectories"] == ["_bg", "caches"]
@@ -1470,7 +1474,7 @@ class TestProjectTree:
         _pretend_directory_symlink(monkeypatch, plain / "linked" / "current")
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["hiddenOnlyDirectories"] == []
@@ -1505,7 +1509,7 @@ class TestProjectTree:
         _pretend_directory_symlink(monkeypatch, plain / "dotted" / ".cache")
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         # Each folder holds one hidden entry -- a real cache, a linked cache, a
@@ -1540,7 +1544,7 @@ class TestProjectTree:
         _deny_directory_read(monkeypatch, locked)
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         # The folder is shown, in walk order; without it ``vault`` is a directory
@@ -1579,7 +1583,7 @@ class TestProjectTree:
 
         monkeypatch.setattr(files_mod, "_project_tree_identity", identity)
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["directories"] == ["noexec", "noexec/child", "noexec/child2"]
@@ -1612,7 +1616,7 @@ class TestProjectTree:
         _deny_directory_read(monkeypatch, plain)
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert resp.status == 200
@@ -1645,7 +1649,7 @@ class TestProjectTree:
         (plain / "node_modules" / "dep").mkdir(parents=True)
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert resp.status == 200
@@ -1667,7 +1671,7 @@ class TestProjectTree:
         plain.mkdir()
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert data["hiddenOnlyDirectories"] == []
@@ -1689,7 +1693,7 @@ class TestProjectTree:
         (plain / _KEY_A / ".git").mkdir(parents=True)
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert _KEY_A not in json.dumps(data)
@@ -1713,7 +1717,7 @@ class TestProjectTree:
         _pretend_directory_symlink(monkeypatch, link)
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert _KEY_A not in json.dumps(data)
@@ -1738,7 +1742,7 @@ class TestProjectTree:
         _deny_directory_read(monkeypatch, locked)
 
         async with TestClient(TestServer(_make_app(str(plain)))) as client:
-            resp = await client.get(f"/api/project/tree?path={plain}")
+            resp = await client.get("/api/project/tree", params={"path": str(plain)})
             data = await resp.json()
 
         assert _KEY_A not in json.dumps(data)
@@ -1793,7 +1797,7 @@ class TestProjectTree:
         (repo / "logs").mkdir()
         (repo / "logs" / "ignored.log").write_text("nope\n")
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             data = await resp.json()
         assert data["repo"] is True
         assert data["hiddenOnlyDirectories"] == []
@@ -1835,7 +1839,7 @@ class TestProjectTree:
             (fat / f"u{i:04d}.txt").write_text("x")
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             data = await resp.json()
 
         assert data["repo"] is True
@@ -1865,7 +1869,7 @@ class TestProjectTree:
             (nested / "f.txt").write_text("x")
 
         async with TestClient(TestServer(_make_app(str(repo)))) as client:
-            resp = await client.get(f"/api/project/tree?path={repo}")
+            resp = await client.get("/api/project/tree", params={"path": str(repo)})
             data = await resp.json()
 
         assert data["repo"] is True

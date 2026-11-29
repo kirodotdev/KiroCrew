@@ -267,7 +267,12 @@ def _build_stub_entry(
                     # is spawned from this sidecar, not by kiro-cli.
                     fh.write(
                         json.dumps(
-                            _expand_env_map(env_pairs, notes=notes, server=server_name),
+                            _expand_env_map(
+                                env_pairs,
+                                notes=notes,
+                                server=server_name,
+                                logged=None if notes is None else notes.placeholder_misses_logged,
+                            ),
                             sort_keys=True,
                         )
                     )
@@ -821,6 +826,7 @@ def _rewrite_single_spec(
             entry=entry,
             resolved_cmd=resolved_cmd,
             entry_env=entry_env,
+            notes=notes,
         ):
             if not stay_wrapped:
                 new_servers[name] = {k: v for k, v in entry.items() if k != "poolable"}
@@ -954,6 +960,7 @@ def _rewrite_single_spec(
             entry=entry,
             resolved_cmd=resolved_cmd,
             entry_env=entry_env,
+            notes=notes,
         ):
             if not inject_stay_wrapped:
                 # Not injected at all: kiro-cli's own merge of the real settings
@@ -1140,6 +1147,7 @@ def _admit_launch(
     entry: Mapping[str, Any],
     resolved_cmd: str,
     entry_env: dict[str, Any],
+    notes: _RewritePassNotes | None = None,
 ) -> bool:
     """Whether a stubbed entry may be wrapped, i.e. launched by gatewayd outside the sandbox.
 
@@ -1152,7 +1160,11 @@ def _admit_launch(
         return True
     target_args = _spec_args(entry)
     fingerprint = launch_fingerprint(resolved_cmd, target_args, entry_env)
-    expanded_env = _expand_env_map(entry_env, server=name)
+    # Only the pass's logged misses, not ``notes=``: a refused launch left unwrapped
+    # writes no sidecar, so its placeholder must not make the pass uncacheable.
+    expanded_env = _expand_env_map(
+        entry_env, server=name, logged=None if notes is None else notes.placeholder_misses_logged
+    )
     derived_env_hash = env_fingerprint(expanded_env)
     if not approvals.admit(
         name,

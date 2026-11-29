@@ -225,6 +225,15 @@ def _logout(_args: argparse.Namespace) -> int:
         print("Not signed in to Kiro Crew; nothing to sign out.")
     else:
         print("Signed out of Kiro Crew.")
+    from kiro_crew.agent_sdk.kas_bundle import api_key_state
+
+    # The key is not a stored sign-in, so no sign-out turns it off: say where it is.
+    if api_key_state()[0]:
+        print(
+            "Kiro Agent signs in with KIRO_API_KEY, so new chats run on the key. To stop "
+            "using it, run `kirocrew config set agent.kas_api_key_sign_in false` and "
+            "restart Kiro Crew."
+        )
     return 0
 
 

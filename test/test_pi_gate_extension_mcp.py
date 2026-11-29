@@ -14,6 +14,7 @@ and fails rather than skips when Node is absent there.
 
 from __future__ import annotations
 
+import functools
 import json
 import os
 import shutil
@@ -25,8 +26,13 @@ from real_adapter_gate import require_real_adapter
 
 from kiro_crew.acp.harness.pi import pi_gate_extension_path, pi_mcp_handoff_payload
 from kiro_crew.mcp_instructions import BY_SERVER
+from kiro_crew.testing.wait import default_timeout
 
-pytestmark = pytest.mark.real_adapter
+# One worker for this module's node children, not several at once.
+pytestmark = [
+    pytest.mark.real_adapter,
+    pytest.mark.xdist_group(name="node_probe_pi_gate_extension_mcp"),
+]
 
 _NONCE = "0123456789abcdef0123456789abcdef"
 _KEY = bytes(range(32))
@@ -80,12 +86,18 @@ console.log(JSON.stringify({ registered, notes, results, prompt, second: second 
 """
 
 
+@functools.cache  # once per process: the probe only reads the version
 def _node() -> list[str] | None:
     node = shutil.which("node")
     if not node:
         return None
     version = subprocess.run(
-        [node, "--version"], capture_output=True, text=True, encoding="utf-8", check=False
+        [node, "--version"],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=default_timeout(),
+        check=False,
     ).stdout
     major, minor = (int(part) for part in version.lstrip("v").split(".")[:2])
     if (major, minor) < (22, 6):
@@ -423,7 +435,6 @@ def wait_cases(tmp_path_factory) -> dict:
     return json.loads(completed.stdout.strip().splitlines()[-1])
 
 
-@pytest.mark.xdist_group("pi_gate_first_run_wait")
 def test_the_first_run_waits_until_a_handed_off_server_lists_its_tools(wait_cases) -> None:
     """The first run polls until pi lists the server's tool, and the next run does not wait."""
     case = wait_cases["comes_up"]
@@ -431,7 +442,6 @@ def test_the_first_run_waits_until_a_handed_off_server_lists_its_tools(wait_case
     assert case["second"] == {"sleeps": [], "reads": 0}
 
 
-@pytest.mark.xdist_group("pi_gate_first_run_wait")
 def test_the_first_run_waits_no_longer_than_the_cap(wait_cases) -> None:
     """A server that never lists a tool holds the first run to the cap, then lets it go."""
     case = wait_cases["never_up"]

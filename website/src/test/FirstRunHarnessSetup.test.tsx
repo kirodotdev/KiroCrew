@@ -37,9 +37,9 @@ vi.mock('../components/settingRef/useConfigSchema', () => ({
   useConfigSchema: () => schemaQuery.value.schema,
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
-import { api } from '../api/client'
+import { api, ApiError } from '../api/client'
 
 const WAIT = { timeout: 10_000 }
 const signedOut = { authenticated: false, provider: null, identity: null, transport: 'loopback' as const }
@@ -140,6 +140,7 @@ describe('FirstRunHarnessSetup', () => {
     // Strands comes from the backends read, not the status prop: wait for it.
     expect(await screen.findByRole('radio', { name: /Strands/ }, WAIT)).toBeInTheDocument()
     expect(screen.queryByRole('radio', { name: /Built-in harness/ })).not.toBeInTheDocument()
+    expect(screen.getByTestId('harness-setup-back')).toHaveClass('mc-touch-hit')
     fireEvent.click(screen.getByTestId('harness-setup-back'))
     expect(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT)).toBeInTheDocument()
   })
@@ -172,6 +173,7 @@ describe('FirstRunHarnessSetup', () => {
     expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeChecked()
     fireEvent.click(screen.getByTestId('harness-setup-continue'))
     expect(await screen.findByRole('heading', { name: 'Sign in to Kiro CLI' }, WAIT)).toBeInTheDocument()
+    expect(screen.getByTestId('harness-setup-back')).toHaveClass('mc-touch-hit')
     expect(api.patchConfig).toHaveBeenCalledWith('agent.kas_bundle', false)
     fireEvent.click(screen.getByRole('button', { name: /Check sign-in again/ }))
     await waitFor(() => expect(api.kiroPrerequisite).toHaveBeenCalledWith('explicit'), WAIT)
@@ -196,6 +198,74 @@ describe('FirstRunHarnessSetup', () => {
     expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'strands')
     fireEvent.click(screen.getByTestId('harness-setup-open-settings'))
     expect(onDone).toHaveBeenCalled()
+  })
+
+  it('starts Bring your harness on a harness saved before the first chat, and Continue keeps it', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'claude' } } as never)
+    backends(kiroInstalled, probe(), strands)
+    renderStep({ installed: true, authenticated: true })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    // The row comes from the backends read, its pick from the config read: wait for both.
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Claude/ })).toBeChecked(), WAIT)
+    expect(screen.getByRole('radio', { name: /Kiro CLI/ })).not.toBeChecked()
+    await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
+    fireEvent.click(screen.getByTestId('harness-setup-continue'))
+    await screen.findByTestId('harness-setup-ready', {}, WAIT)
+    expect(api.patchConfig).toHaveBeenCalledTimes(1)
+    expect(api.patchConfig).toHaveBeenCalledWith('agent.acp_backend', 'claude')
+  })
+
+  it('says a harness was saved when only recording first-run setup failed, and re-reads the harness list', async () => {
+    vi.mocked(api.patchConfig).mockRejectedValueOnce(new ApiError(
+      503,
+      'Agent selection was saved, but setup completion could not be recorded. Try again.',
+      JSON.stringify({ code: 'setup_marker_write_failed', config_saved: true }),
+    ))
+    renderStep({ installed: true, authenticated: true })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    fireEvent.click(await screen.findByRole('radio', { name: /Strands/ }, WAIT))
+    await waitFor(() => expect(screen.getByTestId('harness-setup-continue')).toBeEnabled(), WAIT)
+    const reads = vi.mocked(api.acpBackends).mock.calls.length
+    fireEvent.click(screen.getByTestId('harness-setup-continue'))
+    const error = await screen.findByTestId('harness-setup-save-error', {}, WAIT)
+    expect(error).toHaveTextContent('Agent selection was saved, but setup completion could not be recorded.')
+    expect(error).not.toHaveTextContent("Couldn't save")
+    expect(screen.queryByTestId('harness-setup-ready')).not.toBeInTheDocument()
+    await waitFor(() => expect(vi.mocked(api.acpBackends).mock.calls.length).toBeGreaterThan(reads), WAIT)
+  })
+
+  it('starts on a saved Kiro CLI even while it is missing, with its install command', async () => {
+    vi.mocked(api.kirocrewConfig).mockResolvedValue({ agent: { acp_backend: 'kiro' } } as never)
+    renderStep({ installed: false })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    await waitFor(() => expect(screen.getByRole('radio', { name: /Kiro CLI/ })).toBeChecked(), WAIT)
+    expect((await screen.findAllByText(/cli\.kiro\.dev\/install/, {}, WAIT)).length).toBeGreaterThan(0)
+    expect(screen.getByTestId('harness-setup-continue')).toBeDisabled()
+  })
+
+  it('says Couldn\'t save for a Kiro CLI pick whose second key a first-run setup 503 never wrote', async () => {
+    backends(kiroInstalled, strands)
+    vi.mocked(api.patchConfig).mockRejectedValueOnce(new ApiError(
+      503,
+      'Agent selection was saved, but setup completion could not be recorded. Try again.',
+      JSON.stringify({ code: 'setup_marker_write_failed', config_saved: true }),
+    ))
+    renderStep({ installed: true, authenticated: true })
+    fireEvent.click(await screen.findByTestId('harness-setup-bring-your-harness', {}, WAIT))
+    expect(await screen.findByRole('radio', { name: /Kiro CLI/ }, WAIT)).toBeChecked()
+    fireEvent.click(screen.getByTestId('harness-setup-continue'))
+    expect(await screen.findByTestId('harness-setup-save-error', {}, WAIT)).toHaveTextContent("Couldn't save Kiro CLI")
+    expect(api.patchConfig).not.toHaveBeenCalledWith('agent.kas_bundle', expect.anything())
+  })
+
+  it('turns Set up later off while a pick is being saved', async () => {
+    vi.mocked(api.patchConfig).mockReturnValue(new Promise(() => {}) as never)
+    vi.mocked(api.kasLoginStatus).mockResolvedValue({ ...signedOut, authenticated: true } as never)
+    const { onDone } = renderStep()
+    fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro', {}, WAIT))
+    await waitFor(() => expect(screen.getByTestId('harness-setup-later')).toBeDisabled(), WAIT)
+    fireEvent.click(screen.getByTestId('harness-setup-later'))
+    expect(onDone).not.toHaveBeenCalled()
   })
 
   it('keeps Back off while a save is in flight, so a later save cannot be overwritten', async () => {

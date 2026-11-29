@@ -57,6 +57,17 @@ describe('MemoryChangesBody', () => {
     ])
   })
 
+  it('names a lesson row as a lesson, not a fact', () => {
+    const lessons = [
+      row(0, { memory_kind: 'directive', before: 'Run the staging deploy first.' }),
+      row(1, { memory_kind: 'directive', action: 'edit', before: 'old rule', after: 'new rule' }),
+    ]
+    render(<MemoryChangesBody card={memoryCard(lessons)} disabled={false} preview={vi.fn()} />)
+    const rows = screen.getAllByTestId('change-card-memory-row')
+    expect(rows[0].textContent).toContain('Delete lesson')
+    expect(rows[1].textContent).toContain('Edit lesson')
+  })
+
   it('unticking a row re-previews with it skipped, and ticking it back drops the skip', () => {
     const preview = vi.fn()
     const { rerender } = render(<MemoryChangesBody card={memoryCard(twoRows())} disabled={false} preview={preview} />)

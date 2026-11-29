@@ -51,7 +51,7 @@ _WIDGET_TOKEN = "{{WIDGET_BLOCK}}"
 
 
 def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool:
-    """Admission gate for a steering document's RESOLVED path.
+    r"""Admission gate for a steering document's RESOLVED path.
 
     The session loader (:func:`_load_steering_resources`) admits a glob hit —
     symlinks included, since ``Path.resolve()`` follows them — when the target
@@ -64,17 +64,34 @@ def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool
     a repository-committed link
     can never read outside the root it ships in, and the ``user`` case cannot
     disagree with what the loader injects.
+
+    The containment compare folds Windows' ``\\?\`` prefix off both sides
+    first, lexically: a resolve racing a swap of the target keeps it, and the
+    document must not be left out of a session for that spelling alone. The
+    ``is_file`` and sensitivity checks read *resolved* as given.
+    """
+    return steering_target_refusal(resolved, base) is None
+
+
+def steering_target_refusal(resolved: Path, base: Path | None = None) -> str | None:
+    """Why :func:`steering_target_admissible` refuses *resolved*, or ``None`` if it admits it.
+
+    The first test that fails, as a word a log line can carry without the path:
+    ``outside_base``, ``not_a_file`` or ``sensitive``.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
-    base_resolved = str((base or Path.home()).resolve())
+    base_resolved = strip_extended_length_prefix(str((base or Path.home()).resolve()))
     if not base_resolved.endswith(os.sep):
         base_resolved += os.sep  # a filesystem root already ends in one
-    return (
-        str(resolved).startswith(base_resolved)
-        and resolved.is_file()
-        and not ctx.is_sensitive_path(str(resolved))
-    )
+    if not strip_extended_length_prefix(str(resolved)).startswith(base_resolved):
+        return "outside_base"
+    if not resolved.is_file():
+        return "not_a_file"
+    if ctx.is_sensitive_path(str(resolved)):
+        return "sensitive"
+    return None
 
 
 #: The project half of the resources kiro-cli adds to an agent's own while a
@@ -147,14 +164,18 @@ def _load_steering_resources(
     """The steering text :func:`steering_resource_documents` keeps, joined.
 
     *excluded* holds the resolved paths this chat switched off
-    (:mod:`kiro_crew.steering_off`); those documents are left out.
+    (:mod:`kiro_crew.steering_off`); those documents are left out. Both sides of
+    that compare are spelled without Windows' extended-length prefix.
     """
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
+    off = {strip_extended_length_prefix(p) for p in excluded}
     parts = [
         body
         for _path, resolved, body in steering_resource_documents(
             project, harness_reads_agents_md=harness_reads_agents_md
         )
-        if body is not None and str(resolved) not in excluded
+        if body is not None and str(resolved) not in off
     ]
     if parts:
         logger.debug(
@@ -166,7 +187,11 @@ def _load_steering_resources(
 def steering_resource_documents(
     project: str | None = None, *, harness_reads_agents_md: bool = False
 ) -> list[tuple[Path, Path, str | None]]:
-    """``(path, resolved, body)`` for each document the steering load admits.
+    r"""``(path, resolved, body)`` for each document the steering load admits.
+
+    *resolved* is the document's identity for every later compare (the chat's
+    switched-off set, the per-chat steering list), spelled without Windows'
+    ``\\?\`` prefix like the resolves those sets hold; *path* is what is read.
 
     The one reader behind :func:`_load_steering_resources` and the dashboard's
     per-chat steering list, so the two cannot disagree. *body* is ``None`` for an
@@ -195,6 +220,7 @@ def steering_resource_documents(
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.file_uri import file_uri_path_text
     from kiro_crew.folder_steering import every_session_body
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
     try:
         cfg_path = ctx.kiro_agents_dir() / "kirocrew.json"
@@ -226,9 +252,11 @@ def steering_resource_documents(
             *(_PROJECT_DEFAULT_RESOURCES if project_root is not None else ()),
         ]
         # Matched by resolved path, as the de-duplication below is: an entry
-        # that reaches the same file another way is the same file.
+        # that reaches the same file another way is the same file. Folded like
+        # every identity compare here, so a resolve that kept the ``\\?\``
+        # prefix cannot admit a second copy of a document.
         read_by_harness = (
-            {(project_root / "AGENTS.md").resolve()}
+            {strip_extended_length_prefix((project_root / "AGENTS.md").resolve())}
             if harness_reads_agents_md and project_root is not None
             else set()
         )
@@ -252,14 +280,19 @@ def steering_resource_documents(
                 continue
             try:
                 resolved = p.resolve()
-                if resolved in seen or not steering_target_admissible(resolved, base=anchor):
+                plain = strip_extended_length_prefix(resolved)
+                if plain in seen:
+                    continue
+                refusal = steering_target_refusal(resolved, base=anchor)
+                if refusal is not None:
+                    logger.debug("steering document not admitted: reason=%s", refusal)
                     continue
                 body = every_session_body(ctx.safe_read_file(str(p)))
             except Exception as exc:
                 logger.debug("steering document skipped: %s", type(exc).__name__)
                 continue
-            seen.add(resolved)
-            documents.append((p, resolved, body))
+            seen.add(plain)
+            documents.append((p, plain, body))
     return documents
 
 

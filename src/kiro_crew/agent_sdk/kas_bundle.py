@@ -377,6 +377,38 @@ def kiro_cli_api_key_set(environ: Mapping[str, str] | None = None) -> bool:
     return kas_route.kiro_cli_api_key_set(os.environ if environ is None else environ)
 
 
+def api_key_state(*, warn: bool = True) -> tuple[bool, bool]:
+    """``(in_use, ignored)``: what a set ``KIRO_API_KEY`` does for a new chat on Crew's own engine.
+
+    *in_use*: the engine signs in with the key (``agent.kas_api_key_sign_in``, see
+    :func:`kiro_crew.auth.bridge.api_key_sign_in_applies`), so the chat starts with no
+    Kiro Crew sign-in. *ignored*: the key is set and the engine is started without it.
+    Both False with no key, off KAS or the bundle route, in KAS machine mode (the
+    engine reads its own credential file), and when it cannot be worked out. Only
+    whether a key is set is read here, never its value. Read by the dashboard and by
+    ``kirocrew kas logout``, on this process's environment. ``warn=False`` is for a
+    caller that asks on a timer. Blocking.
+    """
+    from kiro_crew.agent_sdk import kas_machine
+    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
+    from kiro_crew.auth.bridge import api_key_sign_in_applies
+    from kiro_crew.config.loader import KiroCrewConfig
+
+    try:
+        on_engine = (
+            kiro_cli_api_key_set()
+            and KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
+            and kas_machine.configured_machine_auth() is None
+            and kas_route().bundle
+        )
+        if not on_engine:
+            return False, False
+        in_use = api_key_sign_in_applies(os.environ, warn=warn)
+        return in_use, not in_use
+    except Exception:  # noqa: BLE001 - unknown says nothing about a key
+        return False, False
+
+
 def kiro_cli_identity_store_is_relocated() -> bool:
     """Whether kiro-cli's live store is outside the fixed home anchor.
 

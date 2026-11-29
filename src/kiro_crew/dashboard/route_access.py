@@ -95,6 +95,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Loopback or same-user socket plus X-Local-Secret (handlers/core.py); revokes one
     # link's credential family for `kirocrew logout --link`.
     ("POST", "/api/logout/link"): RouteAccess("auth.logout_link.revoke", UNSTABLE),
+    # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
+    # caller gets 0.
+    ("GET", "/api/chat/slots/{slot}/close-preview"): RouteAccess(
+        "chat.close_preview.read", UNSTABLE
+    ),
     # Dashboard user only (chat_folders._toggle_slot_user_flag): 403 for an app token
     # and an internal caller.
     ("PATCH", "/api/chat/slots/{slot}/source-links-off"): RouteAccess(
@@ -164,6 +169,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Owner gate (crew_api_owner.owner_route); Crew API phase 1a, no preview marking.
     # Contract test: test_crew_api_models.py.
     ("GET", "/v1/models"): RouteAccess("crew_api.models.list", STABLE),
+    # Any dashboard caller (handlers/updates_check.py): the machine owner's click runs
+    # the manual check; every other caller is answered as GET is.
+    ("POST", "/api/update/check"): RouteAccess("updates.check", UNSTABLE),
     # Owner gate, then the machine owner alone (crew_api_responses).
     # Contract test: test_crew_api_responses.py.
     ("POST", "/v1/responses"): RouteAccess("crew_api.responses.create", PREVIEW),
@@ -207,6 +215,13 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/connected-computers/local/off"): RouteAccess(
         "connected_computers.off", UNSTABLE
     ),
+    # Computer Use setup. Owner dashboard only (handlers/computer_use_setup._gate): 403 for
+    # an app token, an internal caller and a non-owner. The read writes nothing and never
+    # starts the driver.
+    ("GET", "/api/computer-use/setup"): RouteAccess("computer_use.setup.read", UNSTABLE),
+    # Runs one setup step: installs, verifies or restarts the driver, resets setup, or sets
+    # the keystone's ``driver`` back to ``auto``.
+    ("POST", "/api/computer-use/setup"): RouteAccess("computer_use.setup.run", UNSTABLE),
     # A verified app credential, or the owner gate and then the machine owner alone.
     # The owner's answer reads the model catalog, an app's reads its grant; writes nothing.
     # Contract test: test_crew_api_instance.py.
@@ -229,4 +244,7 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(
         "mcp.project_servers.approve", UNSTABLE
     ),
+    # The owner or a teammate, as the Discord config read
+    # (messaging_api/discord_settings.py); one read-only call to Discord, writes nothing.
+    ("GET", "/api/discord/intents"): RouteAccess("discord.intents.read", UNSTABLE),
 }

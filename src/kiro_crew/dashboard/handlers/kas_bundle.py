@@ -25,7 +25,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from typing import Any
 
 from aiohttp import web
@@ -153,51 +152,23 @@ def _sign_in_moves_to_engine() -> bool:
     return kas and kas_bundle.crew_sign_in_moves_to_bundle()
 
 
-def _api_key_state() -> tuple[bool, bool]:
-    """``(in_use, ignored)``: what a set ``KIRO_API_KEY`` does for a new chat on Crew's own engine.
-
-    *in_use*: the engine signs in with the key (``agent.kas_api_key_sign_in``, see
-    :func:`kiro_crew.auth.bridge.api_key_sign_in_applies`), so the chat starts with no
-    Kiro Crew sign-in. *ignored*: the key is set and the engine is started without it.
-    Both False with no key, off KAS or the bundle route, in KAS machine mode (the
-    engine reads its own credential file), and when it cannot be worked out. Only
-    whether a key is set is read here, never its value. Blocking.
-    """
-    from kiro_crew.agent_sdk import kas_bundle, kas_machine
-    from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
-    from kiro_crew.auth.bridge import api_key_sign_in_applies
-    from kiro_crew.config.loader import KiroCrewConfig
-
-    try:
-        on_engine = (
-            kas_bundle.kiro_cli_api_key_set()
-            and KiroCrewConfig.load().agent.acp_backend == ACP_BACKEND_KAS
-            and kas_machine.configured_machine_auth() is None
-            and kas_bundle.kas_route().bundle
-        )
-        if not on_engine:
-            return False, False
-        # warn=False: the dashboard polls this.
-        in_use = api_key_sign_in_applies(os.environ, warn=False)
-        return in_use, not in_use
-    except Exception:  # noqa: BLE001 - unknown says nothing about a key
-        return False, False
-
-
 async def _reply_payload(request: web.Request) -> dict[str, Any]:
     """The status both routes answer with, so every reply carries every field.
 
     The dashboard stores either reply in one cache entry: an install reply that
     left ``chat_needs_sign_in`` out would hide the chat's sign-in mid-flow.
     """
+    from kiro_crew.agent_sdk import kas_bundle
+
     payload = await asyncio.to_thread(_status_payload, request.app)
     # Owner only: signing in is an owner action (``kas_login._require_owner``),
     # so a prompt to sign in is no use to anyone else.
     owner = is_owner_dashboard_request(request)
     payload["chat_needs_sign_in"] = owner and (await asyncio.to_thread(_chat_needs_sign_in))
     # Owner only as well: which sign-in this host's chats run on is the owner's to see.
+    # warn=False: the dashboard polls this.
     payload["api_key_in_use"], payload["api_key_ignored"] = (
-        await asyncio.to_thread(_api_key_state) if owner else (False, False)
+        await asyncio.to_thread(kas_bundle.api_key_state, warn=False) if owner else (False, False)
     )
     payload["sign_in_moves_to_engine"] = (
         owner

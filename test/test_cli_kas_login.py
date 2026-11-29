@@ -187,6 +187,36 @@ class TestLogout:
         assert "nothing to sign out" in capsys.readouterr().out
         assert home_store.signout_generation() != before
 
+    @pytest.mark.parametrize("stored", [False, True], ids=["empty-vault", "stored-sign-in"])
+    def test_logout_says_the_key_still_signs_in_and_how_to_stop_it(
+        self, home_store, capsys, monkeypatch, stored
+    ):
+        """RED on main: with the key as the built-in engine's sign-in after the
+        sign-out, the verb said only "nothing to sign out" or "Signed out"."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        monkeypatch.setattr(kas_bundle, "api_key_state", lambda **k: (True, False))
+        if stored:
+            home_store.save(_token())
+        assert cli_kas.kas_cmd(_parse("logout")) == 0
+        out = capsys.readouterr().out
+        assert "Kiro Agent signs in with KIRO_API_KEY, so new chats run on the key" in out
+        assert "`kirocrew config set agent.kas_api_key_sign_in false`" in out
+
+    def test_logout_off_the_built_in_engine_names_no_key(self, home_store, capsys, monkeypatch):
+        """On kiro-cli's relay the key reaches kiro-cli whatever the setting says, so
+        the stop advice would be wrong there even when the bare key check says yes."""
+        from types import SimpleNamespace
+
+        from kiro_crew.agent_sdk import kas_bundle
+        from kiro_crew.auth import bridge
+
+        monkeypatch.setenv("KIRO_API_KEY", "FAKE-key-never-shown")
+        monkeypatch.setattr(bridge, "api_key_sign_in_applies", lambda environ, **k: True)
+        monkeypatch.setattr(kas_bundle, "kas_route", lambda *a, **k: SimpleNamespace(bundle=False))
+        assert cli_kas.kas_cmd(_parse("logout")) == 0
+        assert "KIRO_API_KEY" not in capsys.readouterr().out
+
     def test_logout_empties_every_slot(self, home_store, capsys):
         home_store.save(_token())
         home_store.save(_token("social", "Google"))

@@ -1462,7 +1462,11 @@ like the identity-drift refusals beside it) and
 `AcpSessionHandle._refuse_reused_call_id` on the handle (SEL error
 `tool_call_id_reused`, host notice cause `reused_call_id`). Arguments that equal the
 cached ones, extend them with keys the cache lacks, or are absent keep the cached
-provenance. Not caught: arguments sharing no key with the cache, and a non-string
+provenance, and so does a `command` that shell-splits to exactly one word, the
+cached command: codex-acp strips `bash -lc` off an approval's command but leaves a
+script that needed mixed quoting (an apostrophe in a double-quoted title, a heredoc
+body) quoted, and refusing it answered every such command `cancel` with no card,
+YOLO included (#44389). Not caught: arguments sharing no key with the cache, and a non-string
 value (a seeded path list); closing those needs a gateway-minted call id.
 
 Both transports use `_dispatch.select_tool_title`; the direct client imports
@@ -3916,6 +3920,153 @@ unregistered locally because KAS's delete verb would destroy the existing native
 history; that history remains available to a later resume. No first prompt is
 sent on these paths. Harnesses without this opt-in retain their existing
 initialization drain.
+
+### Crew's own servers under an MCP registry (`kas_registry_loopback.py`)
+
+`KasHarness.session_mcp_servers` marks each of Crew's own stdio elements
+`_meta.kiro.type: "registry"` (`mark_control_plane_pointers`) only when
+`marks_pointers` says the pointer would reach this gateway, and returns the array
+unchanged otherwise. All three must hold: the engine is at or above
+`POINTER_MIN_ENGINE_VERSION` (0.66.117, the bundle pin; read from
+`KasHarness.bundle_engine_version`, else `relay_engine_version`; a version gate
+because no engine announces `mcpRegistryPointers`, though both 0.66.117 and 0.66.145
+read the mark); this gateway holds the loopback listener (`set_listening`, so a port
+another process holds is never handed the calls); and the route is not the kiro-cli
+relay on Windows, where the engine below kiro-cli is not looked for. The listener is
+bound only where `agent.mcp_registry_mode` is declared, so a host that does not
+declare it sends what it sent before the mark existed. Read from the pinned engine
+(`resolveRegistryEntries`, `clientPointerOutsideRegistryMode`): in registry access
+mode it runs the catalog entry of that name and strips the client's `env` and
+`headers`. The catalog entry is a loopback `streamable-http` remote served by
+`dashboard/registry_loopback_site.py` on `127.0.0.1:LOOPBACK_PORT` (5470), outside the
+dashboard app and its middlewares. Both gateway entrypoints, `start_dashboard` and
+the headless `start_api_server`, bind it after their own port through
+`dashboard/registry_loopback_boot.py` (`start_if_declared`), which imports
+the site only where the mode is declared, and stop it with the app
+(`register_shutdown`).
+
+Those elements have to be at the session level to be marked and recorded, and under
+registry mode they would not be: the agent spec's Crew servers then carry the registry
+marker, and `hoist_servers_for_session` leaves a marked entry in the agent's block.
+The engine resolves a marked block entry against the catalog all the same and calls
+the site, which holds no record and refuses it; the chat then fails to start on its
+failed managed servers. So where `harness_marks_pointers` holds, the runtime sets
+`SessionExtras.hoist_registry_pointers` and the hoist moves Crew's own local launches
+even when marked, without the block's marker. They travel as session-level elements
+with the session token like any other managed server, and take the path above. Seen
+in a run of 2026-11-29 with engine 0.66.117 against a stand-in registry on loopback,
+not a real account: before, 403 for the engine on all four servers; after, all four
+connected and a tool call on each served.
+
+A pointer whose name the account's catalog does not hold is not started: the engine
+lists it in `unresolvedRegistryServers`. `mcp_session_report._registry_filtered` reads
+that list as a registry drop only from a status snapshot that also carries the catalog
+(`registryServers`) without the name, since before the catalog has loaded every
+pointer is listed there. A declared host whose catalog lacks the entries therefore
+starts at once without Crew's servers, as it did when they went out unmarked.
+
+`create_session` and `load_session` record the marked elements per started pid and
+session token (`register`) before the request goes out, since the engine connects
+while it serves it; handle teardown drops them by token (`forget`, beside
+`forget_agent_binding`). A session with no handle leaves a record too, so
+`unregister_session` drops that runtime's record of the session id (every evict,
+release and terminate ends there), and `load_session` drops it when its request
+restored nothing. Otherwise a refused load would leave a named record beside the fresh
+session that replaces it on the same runtime, and both would be refused. For the same
+reason `load_session` records after the park, whose release unregisters the id. One
+window is left as it was: a cancel after the load answered and before its handle
+exists leaves the resident session, its queue and this record; the next load of that
+chat replaces the record.
+`register` is bookkeeping with no I/O and no await, so it
+adds nothing to a session start on any host. A record carries the runtime's start id
+from spawn, so a record left by another process that had the same pid is dropped. It
+also carries the ACP session id: `session/load` passes the id it restores and
+`create_session` names the record once `session/new` answers (`name_session`), so a
+reload of the same chat, which mints a new token, replaces its record, and so does a
+start that never finished; any other second record makes the engine host two
+sessions.
+
+The process table is read in one place, `candidate_pids`, which the site runs in the
+subprocess executor. It prunes a started pid whose process ended or that now names
+another process, and for each one left finds the engine (`loopback_peer.engine_pid`):
+the one `node` process at or below the started pid, found by a walk that stops at
+every `node` process and kept for as long as that process lives. That passes Crew's
+Linux sandbox launcher, kiro-cli on the relay and a host's kiro-cli shims, and never
+names a process the engine started. Where the walk finds none or several, or the host
+lists neither another process's children nor its executable (Windows, a kernel
+without the per-task `children` files), the started pid stands and only it is served.
+The site attests every request by its TCP peer through
+`platform_compat.get_tcp_peer_pid` and serves it only when that pid is one of those
+engines (an exact match) and hosts exactly one recorded session (`resolve`). It
+relays each MCP session to a child running that session's own recorded launch. That
+child is the gateway's, not the engine's: it runs outside the sandbox the engine
+would have started it in, and gatewayd does not place it under the runtime the
+session's claim named, so it refuses the child's session token. Before each call the
+site therefore sends gatewayd a claim for the child's own pid, with no token, the
+session key the token's signed mapping names and the session's channel (`_Bridge.claim`;
+the socket comes from the launch's stub flags), which names that one connection and
+leaves the token's binding alone. The channel goes along because a claim replaces the
+caller whole, and cron's thread inheritance compares it. A shared runtime's launch
+carries no channel flag, so the record holds the channel, and holds it from
+`register` on (`create_session` and `load_session` pass their `channel_id`): gatewayd
+keeps the caller a session key was first claimed with and skips a later claim for
+the same key, so a channel learned on a later turn would never reach the child's
+connection. Only a re-key moves a session to another chat; it changes the key and
+names the new channel (`name_channel`), and gatewayd then takes the site's next
+claim whole. The site reads the record per call (`channel_of`). The record holds
+what the session's own start was given: a start that names no channel (the
+dashboard's eager start of a tab) records none, as the claim the provider pushes for
+that session carries none. A child whose reader has ended is dropped with a 404. Anything else
+is 403. `host_is_registry_governed` is true while the listener is held. On a KAS
+host it refuses every placement of a second session on a process, so the
+one-session rule holds: chat runtime sharing (`mcp_registry_governed`); a sub-agent
+or a workflow step on its chat's process (`kas_subagent_sharing.runtime_hosts_subagents`,
+which both ask); a task run's step on the run's runtime (`open_task_session`,
+beside the engine floor); and a fresh conversation on the live process
+(`swaps_conversation_in_place` is false and `new_conversation` refuses before it
+opens anything, so the caller's discard and cold start runs). Each takes the
+dedicated process it already had as its fallback. Where the harness marks
+pointers (`harness_marks_pointers`), the session-start notice leaves Crew's own
+servers out of its registry-mode part (`withheld_credentials_notice(...,
+own_registry=False)`), since they run wherever the catalog lists them or no
+registry governs. `AcpProvider.withheld_credentials_notice` then adds
+`started_without_own_notice` from the session report's failures: the servers the
+start recorded dropped (`GOVERNED_DROP_REASON`), or, where the host said its
+governance read failed before the drop (`GOVERNANCE_UNREAD_DROP_REASON`, a
+governed start still goes on), that the settings could not be read. While it is held,
+`apply_spawn_env` adds the loopback names to the engine's `NO_PROXY` with the
+browser harness's `add_loopback_bypass`; on any other host the engine's
+environment is untouched. The user guide's KAS section names the catalog entries and what
+the peer rule does and does not admit.
+
+#### The organization's sandbox rule: web entries on the same site
+
+An engine from 0.66.135 refuses every stdio server it would start itself while the
+organization requires Kiro's sandbox and that sandbox is not running. It sends two
+frames that name the starting session, after the request goes out:
+`_kiro/governance/state` (`policyState` is `in-force` when the rules were read) and
+`_kiro/sandbox/status` (`status` is `unavailable` when the sandbox is wanted and not
+running). The reader loop keeps their latest value per session (`note_sandbox_frame`).
+
+When the readiness barrier fails, `_wait_managed_mcp` asks `sandbox_rule_refused`: the
+frames say `in-force` and `unavailable`, and of Crew's stdio servers in the sent array
+at least one is `failed` and none has started (the engine fails them over several
+status frames). Only then it raises `SandboxRuleRefusal`, with the same text. The
+error's wording is never read, so a start whose rules the engine could not read keeps
+its ordinary error. The frames do not say "required": a start whose sandbox is only
+wanted, and where one of Crew's servers fails by itself first, is run once more too.
+
+`acp/mcp_reattempt.retried_over_loopback` wraps `create_session` and `load_session`.
+The refused session is deleted, or for a load closed with its record kept. The wrapper
+asks the site for `web_port()`, a second listener on `127.0.0.1` at a port the kernel
+picks, logs one line, and runs the start once more. `web_entries` records each of
+Crew's stdio elements as `register` does and sends it as an `http` entry carrying
+`TOKEN_HEADER`; every other element goes out unchanged. With no port to bind, and on
+Windows (the engine below kiro-cli is not looked for), the refusal stands.
+
+The site attests the TCP peer as above, then serves the launch of the session the
+token names under that engine pid (`resolve_token`), so one engine process may host
+several such sessions.
 
 ### KAS engine features (`acp/kas_engine_features.py`)
 

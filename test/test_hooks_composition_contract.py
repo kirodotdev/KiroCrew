@@ -210,7 +210,7 @@ _NEW_OWNER_DEFS: dict[str, tuple[str, ...]] = {
         _tier_app_own_server _tier_operator_grants _tier_read_only shell_rules
         gate_tier_problems
         """.split()),
-    "safe_reads": ("screen_windows_linked_ancestors",),
+    "safe_reads": ("screen_windows_linked_ancestors", "_note_validated_read_refusal"),
     "script_hooks": ("_script_hook_enabled_from",),
     "tool_identity": ("ToolCall",),
     "hook_dispatch": ("hook_tool_input",),

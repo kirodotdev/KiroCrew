@@ -20,6 +20,7 @@ from unittest.mock import MagicMock, patch
 
 import pytest
 import sandbox_argv_helpers
+from pid_lifecycle_helpers import reaped_pid
 from sandbox_argv_helpers import _POSIX_ONLY, _SECCOMP_ALLOW, _SECCOMP_EPERM, _seccomp_verdict
 from test_sandbox_launcher_program import RecordingLibc, payload
 
@@ -34,6 +35,7 @@ from kiro_crew.sandbox import (
     sandbox_exec_argv,
     wrap_argv,
 )
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # Several tests of this suite spawn real child interpreters (subprocess.run([sys.executable,
 # ...])); every part of it pins itself to the same dedicated xdist worker so concurrent
@@ -747,7 +749,7 @@ class TestCleanupStaleSandboxProfiles:
 
         run_dir = tmp_path / ".kirocrew" / "run"
         run_dir.mkdir(parents=True)
-        stale_file = run_dir / "kirocrew_sandbox_99999_abc123.sb"
+        stale_file = run_dir / f"kirocrew_sandbox_{UNALLOCATABLE_PID}_abc123.sb"
         stale_file.write_text("(version 1)")
 
         with patch("kiro_crew.sandbox.config_dir", return_value=tmp_path / ".kirocrew"):
@@ -803,7 +805,11 @@ class TestCleanupStaleSandboxProfiles:
 
         run_dir = tmp_path / ".kirocrew" / "run"
         run_dir.mkdir(parents=True)
-        dead = [run_dir / "kirocrew_pi_gate_99999_abc.sh", run_dir / "kirocrew_pi_gate_99999.ts"]
+        gone = reaped_pid()
+        dead = [
+            run_dir / f"kirocrew_pi_gate_{gone}_abc.sh",
+            run_dir / f"kirocrew_pi_gate_{gone}.ts",
+        ]
         for f in dead:
             f.write_text("x")
         mine_sh = run_dir / f"kirocrew_pi_gate_{os.getpid()}_def.sh"

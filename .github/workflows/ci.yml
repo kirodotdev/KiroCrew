@@ -2666,7 +2666,7 @@ jobs:
           for pass in $(seq 1 "$REPEAT"); do
             python -m pytest -q -n0 --timeout=120 -m ipv6_required \
               ${COVERAGE[@]+"${COVERAGE[@]}"} --junitxml="$RUNNER_TEMP/ipv6.xml" \
-              test/test_meetings_providers.py test/test_platform_compat.py test/test_platform_compat_listening_ports.py \
+              test/test_platform_compat.py test/test_platform_compat_listening_ports.py \
               2>&1 | tee "$COVERAGE_LOG"
             if [ "${COVERAGE[0]}" != "--no-cov" ]; then
               python scripts/ci/coverage_core.py check "$COVERAGE_LOG"
@@ -2678,7 +2678,7 @@ jobs:
 
           report = Path(os.environ["RUNNER_TEMP"]) / "ipv6.xml"
           cases = ElementTree.parse(report).findall(".//testcase")
-          assert len(cases) == 5, f"Expected five native IPv6 cases, got {len(cases)}"
+          assert len(cases) == 2, f"Expected two native IPv6 cases, got {len(cases)}"
           skipped = [case.attrib["name"] for case in cases if case.find("skipped") is not None]
           expected_skips = [] if os.environ["RUNNER_OS"] == "Windows" else [
               "test_windows_finds_real_ipv6_loopback_listener"

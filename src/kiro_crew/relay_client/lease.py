@@ -782,6 +782,8 @@ class LeaseHostTokenSource:
         self._callback: Optional[NewTokenCallback] = None
         self._connected: RelayConnected = _never_connected
         self._people: ConnectedPeople = _nobody
+        #: The ``relay.connectionStatus`` the latest call sent was ``CONNECTED``.
+        self._reported_connected = False
         self._instance_id: Optional[str] = None
         self._endpoint_id: Optional[str] = None
         #: The last answer's leaseVersion (or the one saved before a restart), sent
@@ -843,6 +845,17 @@ class LeaseHostTokenSource:
         self._connected = connected or _never_connected
         self._people = people or _nobody
 
+    def relay_ready(self) -> None:
+        """Renew now when the last call reported no connection, a hold still applying.
+
+        Otherwise the control plane keeps that ``NOT_CONNECTED`` until the next
+        renewal, about a minute, and teammates see the Crew as reconnecting.
+        """
+        if self._stopped or self._instance_id is None or self._reported_connected:
+            return
+        self._next_at = min(self._next_at, self._monotonic())
+        self._ensure_timer()
+
     async def aclose(self) -> None:
         """End the renewals and the lease, and forget its state, so a later start begins anew."""
         timer, self._timer = self._timer, None
@@ -858,6 +871,7 @@ class LeaseHostTokenSource:
         self._callback = None
         self._connected = _never_connected
         self._people = _nobody
+        self._reported_connected = False
         self._held = None
         # A later start reads the instance ID and its saved leaseVersion again.
         self._instance_id = self._lease_version = None
@@ -1145,8 +1159,9 @@ class LeaseHostTokenSource:
     def _request_body(
         self, host_token_requested: bool, with_version: bool = False
     ) -> dict[str, Any]:
+        self._reported_connected = self._relay_connected()
         relay: dict[str, Any] = {
-            "connectionStatus": "CONNECTED" if self._relay_connected() else "NOT_CONNECTED"
+            "connectionStatus": "CONNECTED" if self._reported_connected else "NOT_CONNECTED"
         }
         if self._endpoint_id:
             relay["endpointId"] = self._endpoint_id
@@ -1281,6 +1296,9 @@ class LeaseHostTokenSource:
         self._endpoint_id = answer.endpoint_id
         self._lease_version = answer.lease_version
         self._next_at = arrived + answer.renew_in
+        if not self._reported_connected and self._relay_connected():
+            # A connection reached ready while this call was out (``relay_ready``).
+            self._next_at = arrived
         fresh = False
         if answer.host_token is not None:
             lifetime = token_lifetime(answer.host_token)

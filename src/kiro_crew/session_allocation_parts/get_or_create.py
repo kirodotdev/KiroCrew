@@ -110,7 +110,7 @@ _scratch_record_tickets = itertools.count()
 async def _end_started_provider(owner: Any, provider: Any) -> None:
     """End a provider whose start returned but which will not be registered.
 
-    An unshared provider is hard-killed, as before. A provider on a SHARED chat
+    An unshared provider is hard-killed. A provider on a SHARED chat
     runtime (``chat_runtime_sharing`` preview) is ended through its own shutdown:
     co-tenants may be mid-turn on that process, so it evicts this session and
     kills only when it held the last lease. A Bot chat whose start already
@@ -304,9 +304,10 @@ async def _crew_pins_effort(
     rather than once per turn, and never on a session that was already
     skipping the pool for a cheaper reason.
 
-    Failure answers False -- the pre-field behaviour. An unreadable config
-    must not stop a session from starting, and pooling it is only wrong for a
-    crew that pins an effort, which is exactly what could not be read.
+    Failure answers False: the session may still take a pooled process. An
+    unreadable config must not stop a session from starting, and pooling it is
+    only wrong for a crew that pins an effort, which is exactly what could not
+    be read.
     """
     try:
         config = await asyncio.to_thread(self._deps.load_config)
@@ -1370,7 +1371,6 @@ async def _get_or_create_impl(
 
         if memory_mode != "persistent":
             resume_sid = None
-        provider_switched = False
         if resume_sid:
             is_claude_now = self._deps.is_claude_provider(provider) or self._deps.is_claude_backend(
                 provider
@@ -1841,7 +1841,7 @@ async def _get_or_create_impl(
                         )
 
                 # Cleanup owns its task slot; allocation only asks the
-                # facade to ensure it at the original registration point.
+                # facade to ensure it once the new session is registered.
                 owner._ensure_cleanup_task()
                 # Fresh semaphore acquisition is synchronous and cannot
                 # wait, so doing it under _lock does not invert lock order.

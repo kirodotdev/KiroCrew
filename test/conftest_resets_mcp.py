@@ -169,3 +169,32 @@ def _reset_mcp_folder_scope_folders():
         yield
     finally:
         clear()
+
+
+@per_test_guard
+def _cold_registry_loopback():
+    """Start each test with no registry loopback session, listener or child recorded.
+
+    ``kas_registry_loopback`` keeps its session table and its governed and
+    listening flags process-wide, and ``dashboard.registry_loopback_site`` its
+    runner, sweeper and children. A session left by one test names an engine pid
+    to the next, a flag left set marks a later test's servers as pointers, and a
+    runner bound on a closed loop makes a later ``start()`` answer True without
+    listening.
+    """
+
+    def clear():
+        loopback = sys.modules.get("kiro_crew.kas_registry_loopback")
+        if loopback is not None:
+            loopback._reset_for_tests()
+        site = sys.modules.get("kiro_crew.dashboard.registry_loopback_site")
+        if site is not None:
+            site._BRIDGES.clear()
+            site._RUNNER = site._SWEEPER = site._WEB_RUNNER = None
+            site._WEB_PORT = 0
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

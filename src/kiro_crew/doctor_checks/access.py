@@ -179,13 +179,18 @@ def _doctor_name_grant_platform_scope() -> None:
         # word. The others -- a relative `PATH` entry, an inherited `BASH_ENV`
         # or exported shell functions -- are named in the detail, which says
         # which one it is; a generic sentence there beats naming the wrong file.
+        profiles: tuple[str, ...] = ()
         if cli_doctor.platform_compat.IS_WINDOWS and refusal.code == name_grant.AMBIGUOUS_ENV:
             remedy = "remove or rename the profile to restore them."
+            # The detail names the profile to remove, and a Documents folder can hold
+            # a space (OneDrive's "OneDrive - <Org>"), so its path prints whole.
+            profiles = cli_doctor.platform_compat.windows_powershell_profile_paths() or ()
         else:
             remedy = "clear the environment state named above to restore them."
         render._print_wrapped(
             refusal.detail + ". Hooks that would auto-approve go to the approval "
-            "card while this holds; " + remedy
+            "card while this holds; " + remedy,
+            keep=profiles,
         )
         return
     print("  hook auto-approve:  ✅ name grants can be satisfied on this platform")

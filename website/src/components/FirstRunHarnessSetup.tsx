@@ -6,9 +6,9 @@ import { ArrowLeft, CircleDashed, RefreshCw } from 'lucide-react'
 
 import { api, type AcpBackendProbe, type KasBundleStatus } from '../api/client'
 import type { KiroPrerequisiteStatus } from '../api/client/onboarding'
-import { ACP_BACKEND_KAS, configuredAcpBackend, DEFAULT_ACP_BACKEND, type AcpBackendConfig } from '../api/acpBackend'
+import { ACP_BACKEND_KAS, configuredAcpBackend, DEFAULT_ACP_BACKEND, setupMarkerErrorMessage, type AcpBackendConfig } from '../api/acpBackend'
 import { useKasLoginStatus } from '../hooks/useKasLogin'
-import { clearCachedModels } from '../providers/adapters/acp'
+import { rereadModelsAfterSwitch } from '../providers/adapters/acp'
 import { KIRO_PREREQUISITE_KEY } from '../hooks/useKiroPrerequisite'
 import { i18nT } from '../i18n/t'
 import { HarnessLogo } from './HarnessLogo'
@@ -94,8 +94,11 @@ export default function FirstRunHarnessSetup({ status, onDone }: {
     .map(list.probe)
     .filter((b): b is AcpBackendProbe => !!b && b.independent_setup === true)
 
-  // "Bring your harness" starts on Kiro CLI when it can run; otherwise nothing is picked.
-  const harnessDefault = cliInstalled && kiroCliAllowed ? KIRO_CLI : ''
+  // "Bring your harness" starts on a harness saved before the first chat when it has a
+  // row here, else on Kiro CLI when it can run; otherwise nothing is picked.
+  const saved = cfgQ.data ? configuredAcpBackend(cfgQ.data) : ''
+  const savedHasRow = saved === KIRO_CLI ? kiroCliAllowed : others.some(b => b.id === saved)
+  const harnessDefault = savedHasRow ? saved : cliInstalled && kiroCliAllowed ? KIRO_CLI : ''
   const [picked, setPicked] = useState<string | null>(null)
   const pick = picked ?? harnessDefault
   // Without a usable built-in harness, "Sign in to Kiro" has nothing to save: open on the list.
@@ -115,10 +118,12 @@ export default function FirstRunHarnessSetup({ status, onDone }: {
       : others.some(b => b.id === id) ? list.nameOf(id) : '')
   const savedProbe = others.find(b => b.id === savedId)
 
-  // The same two config keys Settings > Agent Harness writes.
+  // The same two config keys Settings > Agent Harness writes: both for the built-in
+  // harness and for Kiro CLI on KAS, only `agent.acp_backend` for any other harness.
+  const savesTwoKeys = (id: string) => id === BUILT_IN || (id === KIRO_CLI && kasAllowed)
   const saveMut = useMutation({
     mutationFn: async (id: string) => {
-      if (id === BUILT_IN || (id === KIRO_CLI && kasAllowed)) {
+      if (savesTwoKeys(id)) {
         await api.patchConfig('agent.acp_backend', ACP_BACKEND_KAS)
         await api.patchConfig('agent.kas_bundle', id === BUILT_IN)
       } else {
@@ -126,12 +131,11 @@ export default function FirstRunHarnessSetup({ status, onDone }: {
       }
     },
     onSettled: () => {
-      void qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
       void qc.invalidateQueries({ queryKey: ['kas-bundle'] })
-      // The model list belongs to the harness just saved, as on the Settings switch:
-      // drop the last-good list first, then the query, so no old harness's ids remain.
-      clearCachedModels()
-      void qc.resetQueries({ queryKey: ['available-models'] })
+      // The probe reads the stored pick (`kiro_selection_runs_on_kas`), as Settings re-asks.
+      void qc.invalidateQueries({ queryKey: ['acpBackends'] })
+      // The model list belongs to the harness just saved, as on the Settings switch.
+      void rereadModelsAfterSwitch(qc)
       void qc.resetQueries({ queryKey: ['kiro-usage'] })
     },
   })
@@ -211,7 +215,10 @@ export default function FirstRunHarnessSetup({ status, onDone }: {
               ? i18nT('components.firstRunHarnessSetup.continue_with_kiro_cli')
               : i18nT('components.firstRunHarnessSetup.continue_with_kiro'),
           })
-          : i18nT('components.firstRunHarnessSetup.save_failed', { name: nameOf(failedId) })}
+          // A harness saved as itself whose first-run setup was not recorded: the server says
+          // so, as in Settings. Only the first key answers that 503: a two-key save never wrote its second.
+          : (savesTwoKeys(failedId) ? null : setupMarkerErrorMessage(saveMut.error))
+            ?? i18nT('components.firstRunHarnessSetup.save_failed', { name: nameOf(failedId) })}
       />
     : null
 
@@ -256,7 +263,7 @@ export default function FirstRunHarnessSetup({ status, onDone }: {
           aria-label={i18nT('components.firstRunHarnessSetup.back')}
           disabled={codeStep ? innerBack?.disabled : saveMut.isPending}
           onClick={() => (codeStep && innerBack ? innerBack.onBack() : goTo(backTo))}
-          className="absolute -left-2 top-0"
+          className="absolute -left-2 top-0 mc-touch-hit"
           data-testid="harness-setup-back"
         >
           <ArrowLeft size={18} aria-hidden="true" />
@@ -351,7 +358,7 @@ export default function FirstRunHarnessSetup({ status, onDone }: {
 
   // ── start: two choices ──
   const later = (
-    <Btn type="button" onClick={onDone} data-testid="harness-setup-later">
+    <Btn type="button" disabled={saveMut.isPending} onClick={onDone} data-testid="harness-setup-later">
       {i18nT('components.firstRunHarnessSetup.set_up_later')}
     </Btn>
   )
@@ -479,7 +486,7 @@ export default function FirstRunHarnessSetup({ status, onDone }: {
             aria-label={i18nT('components.firstRunHarnessSetup.back')}
             disabled={saveMut.isPending}
             onClick={() => goTo('start')}
-            className="-ml-2"
+            className="-ml-2 mc-touch-hit"
             data-testid="harness-setup-back"
           >
             <ArrowLeft size={18} aria-hidden="true" />

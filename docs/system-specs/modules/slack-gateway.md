@@ -289,7 +289,8 @@ Slack Socket Mode → events.py (dispatch) → handler.py → SessionManager →
 | `slack/client.py` | `SlackClientOps` ABC + `RealSlackClient` (slack-sdk wrapper) |
 | `slack/agent_sessions/` | Slack agent sessions behind `slack.agent_sessions`: `status.py` drives `agents.sessions.setStatus` / `rename` from the existing status calls, `session_events.py` handles the native Stop (`agent_session_stopped`) and user renames (`agent_session_title_changed`), `fence.py` keeps a natively stopped turn from posting. See [Agent sessions](#agent-sessions-slackagent_sessions) |
 | `slack/files.py` | Slack adapter over shared attachment ingestion — authenticated downloads, inlineable images/text/documents, and byte-identical opaque files with local path + metadata; caller-owned cleanup and SEL audit |
-| `slack/format.py` | Markdown → Slack mrkdwn conversion (headings, links, strike, tables, mermaid, ANSI strip, truncation). `render_for_slack` is the one way text reaches Slack: `strip_ansi` → redact → pre-split → convert → redact → display-settle → redact → split, with each converted block, split piece and truncation settled under the Slack mrkdwn reading. `markdown_table_parts` is the Markdown form of a reply that holds a table, for a caller that posts `markdown` blocks: the display pass, then `chunk_for_transport`, and no parts at all for a reply the redactor changes in the text render, the display pass or the cut. Nothing forces a sender to use it yet: `test/test_slack_post_message_call_sites.py` pins each module's count of direct `.post_message(` calls to a baseline with a reason per module, so a new direct send path fails the build. Also the one untrusted-content fence for forwarded Slack content, used by native forwards (`events._route_message`) and the Forward to Agent shortcut: `assemble_forward_message` redacts every third-party value of a `ForwardedMessage` (body, provenance, file names and permalinks), fences it with one metadata line per file, and keeps the owner's note before and the shortcut comment after the fence; `_neutralize_fence_markers` is the fence-marker neutralizer both use. Files are described by name, type, size and permalink only, never content: at most 20 per fence, each field cut to 300 characters, the rest counted in one omitted line |
+| `slack/format.py` | Markdown → Slack mrkdwn conversion (headings, links, strike, tables, mermaid, ANSI strip, truncation). `render_for_slack` is the one way text reaches Slack: `strip_ansi` → redact → pre-split → convert → redact → display-settle → redact → split, with each converted block, split piece and truncation settled under the Slack mrkdwn reading. `markdown_table_parts` is the Markdown form of a reply that holds a table, for a caller that posts `markdown` blocks: the display pass, then `chunk_for_transport`, and no parts at all for a reply the redactor changes in the text render, the display pass or the cut (`slack/no_stream_reply.py::post_reply_text` posts them). Nothing forces a sender to use `render_for_slack` yet: `test/test_slack_post_message_call_sites.py` pins each module's count of direct `.post_message(` calls to a baseline with a reason per module, so a new direct send path fails the build. Also the one untrusted-content fence for forwarded Slack content, used by native forwards (`events._route_message`) and the Forward to Agent shortcut: `assemble_forward_message` redacts every third-party value of a `ForwardedMessage` (body, provenance, file names and permalinks), fences it with one metadata line per file, and keeps the owner's note before and the shortcut comment after the fence; `_neutralize_fence_markers` is the fence-marker neutralizer both use. Files are described by name, type, size and permalink only, never content: at most 20 per fence, each field cut to 300 characters, the rest counted in one omitted line |
+| `slack/no_stream_reply.py` | How a reply goes out with no stream to ride. `post_markdown` posts one `markdown` block and `seal_placeholder` edits `SlackRenderer`'s placeholder into one, posting it instead when Slack refuses the edit. `post_reply_text` posts a whole reply as new messages: in `markdown` blocks when `markdown_table_parts` gives parts, a block Slack refuses as text, any other reply as `render_for_slack` text. The mirrored and backfilled dashboard replies, an auto-nudge cycle's reply, a sub-agent completion's parent reply and a cron's follow-up response post through it; a cron result, reminder or heartbeat keeps a table as bullets, because its mrkdwn caption leads the post |
 | `slack/mrkdwn_markdown.py` | The opposite direction, for one reader: `mrkdwn_to_markdown` — the Markdown reading of a Slack-mrkdwn text, for the dashboard bell's copy of a Slack-bound `send_message` (the bell renders Markdown, so `<url|label>` links and the emphasis sigils arrive broken without it). Conservative by design: emphasis converts only at Slack's own word-edge boundaries (already-Markdown bodies and snake_case pass through) but PAIRS across protected spans (bold enclosing a link or code span stays bold — tokens reduce to inert sentinels for the emphasis pass), only `<scheme:...>` angle forms convert (mentions and `<!here>` stay literal), and code spans (any backtick-run length, earliest-start-wins against links) are kept verbatim. Consumed by `dashboard/messaging_api/proactive_send.py::_deliver_send_message_fallback`, gated on `send_to_slack`; see [messaging](messaging.md) |
 | `slack/handler.py` | The native turn path's composition facade: `handle_message()` — admits a message and runs its turn through the phase owners, `handle_interaction()` — button clicks (with None provider guard, in `handler_runtime/permission_ladder.py`), and every name the module exported. See [Native handler composition](#native-handler-composition) |
 | `slack/handler_runtime/` | Private owners the handler facade composes, one responsibility each (see [Native handler composition](#native-handler-composition)); nothing else imports them |
@@ -612,7 +613,11 @@ add-by-email needs it and its refusal names it.
 The Slack Code switches add gated scopes: `assistant:write` with agent
 sessions; `canvases:write`, `channels:write.invites`, `chat:write.customize`,
 `code_channels:manage`, `groups:write.invites` and `pins:write` with code
-channels.
+channels. Without code channels the manifest carries `canvases:write` on a
+commented line (`slack_manifest.CONDUCTOR_CANVAS_SCOPE`): a Conductor thread's
+canvas of its channel's work uses it when the owner adds it, an install without it
+is not out of date, and `manifest_status` does not offer it as a leftover while
+`slack.thread_conductor` is on.
 `message.groups` is subscribed alongside `message.channels` so private-channel
 turns and thread continuation are delivered.
 
@@ -706,9 +711,10 @@ take the hold in `cli.main` after argument parsing.
   reports), and its attachment does not cover the promoted tree's launcher
   (`apparmor.attachment_covers`), promotion would move that launcher out of the
   attachment and the next fresh service start would run unconfined
-  (`wheel_apply.userns_reattach_needed`). The `crew-venv-*/bin/kirocrew`
-  attachment `service install` renders for a managed install covers every
-  version's tree, so only a profile naming one tree's exact path waits
+  (`wheel_apply.userns_reattach_needed`). The `crew-venv-*/bin/kirocrew` (or,
+  with the installer's venv, `crew-venv{,-*}/bin/kirocrew`) attachment
+  `service install` renders for a managed install covers every version's tree,
+  so only a profile naming one tree's exact path waits
   ([security](security.md), "The service attachment follows updates").
   The unattended apply stops before it builds and sends one notice per version
   naming the two commands (`kirocrew update`, then `kirocrew service install`).
@@ -1983,7 +1989,7 @@ LLM responses ending with `[OPTIONS: choice1 | choice2 | choice3]` are rendered 
 3. `build_options_blocks()` creates one plain button per choice (max 10, five to an `actions` row; more wrap into a second row; choices past 10 are listed numbered in a context block to answer by typing). A label over 75 characters is cut with `…`; the button `value` keeps the full choice. The last row ends in a ⋯ overflow menu with **Choose several…** (only when there are two or more choices). Every row carries the staleness token in its `block_id`; rows after the first add a `~<row>` suffix (`outbound.options_row_block_id`), which `decode_options_token` reads past.
 4. A button click → `_handle_options()` → `_answer_options()`. **Choose several…** → `_open_options_several()` opens a modal of checkboxes (option values are indices; the card is held under a nonce by `outbound.remember_options_several`), and its submission → `_handle_options_several_submission()` → `_answer_options()` with every picked index.
 5. `_answer_options()` is the one answer path: the staleness check (the asker's newest SPEECH row against the token's, `ConversationLog.last_speech_row_ts`, so a compaction or watchdog-recycle notice appended after the answer never supersedes the card), then the once-only claim under the message's edit lock, then the in-place edit that replaces the card's rows with `✅ <@user> chose <choice>[, …] · <time>` (`build_options_answered_blocks`), then the turn: the chosen button values joined with `, `, with an `[OPTIONS multi-select: …]` context entry. A superseded card is struck through and an already-answered one left alone; either way the clicker gets a private "Already answered." and nothing is sent.
-   The turn runs with `interpret_commands=False`, as on the transport channels: the model-authored choice reaches the agent, or the linked slot, as the answer, never as a `!` command, privacy modifier or keyword command (`status`, `sessions`, `spawn`, `run`, `cron`). A linked slot gets it with `_commands_off` and `_expansions_off` (idle) or `COMMANDS_OFF_META_KEY` and `EXPANSIONS_OFF_META_KEY` on its queued entry (busy or paused), so the slot never runs it as a `/` command and never expands its `@prompt`, `$skill` or leading quick-prompt (`/plain`, a `slash_command` prompt) token; the label reaches the agent word for word, a recovery retry keeps both marks, and a typed message expands as before. A tap in a thread with no linked slot still has a leading quick-prompt token expanded by the turn's own context build (#30028).
+   The turn runs with `interpret_commands=False`, as on the transport channels: the model-authored choice reaches the agent, or the linked slot, as the answer, never as a `!` command, privacy modifier or keyword command (`status`, `sessions`, `spawn`, `run`, `cron`). A linked slot gets it with `_commands_off` and `_expansions_off` (idle) or `COMMANDS_OFF_META_KEY` and `EXPANSIONS_OFF_META_KEY` on its queued entry (busy or paused), so the slot never runs it as a `/` command and never expands its `@prompt`, `$skill` or leading quick-prompt (`/plain`, a `slash_command` prompt) token; the label reaches the agent word for word, a recovery retry keeps both marks, and a typed message expands as before. A tap in a thread with no linked slot is sent as written too: its own turn builds the prompt with `quick_prompts` off (`build_message(quick_prompts=turn.interpret_commands)`, since commands-off reaches a Slack turn only from these presses), so a leading quick-prompt token reaches the agent word for word while the same text typed still expands.
 6. Authorization is the dispatcher's allowed-user check for a click; the modal submission re-checks the same `is_allowed_user` and the `channels` governance gate before answering.
 
 Action IDs: `options_choice_<i>` (a choice), `options_several` (the ⋯ menu); modal callback `options_several_submit` (with `notify_on_close`, so Cancel frees the held card). A Send press on a checkbox card posted before this card replaced it (`options_submit`) gets a private "This card has expired"; its checkbox ticks (`options_checkboxes`) are ignored. When an OPTIONS card ends the footer, the Link to Dashboard button gets its own row, so answering the card leaves it in place.
@@ -2336,7 +2342,7 @@ Background task approvals (subagent, cron, task runner, and AutoNudge) post appr
 4. Slack button click resolves dashboard future
 5. `handle_interaction()` guards against None provider and double-set on futures
 6. A caller that passes `requester=` (the cron turn: `cron job <id>, agent <agent>: <name>`, where the agent is the job's alias or selected member, or the sequence step's alias, and the user-authored name comes last so it cannot forge the fields before it) gets a `From …` context line on the card, in its plain-text fallback, and on the answered card (`🔐 *<title>* — ✅ Approved`). A job name is user-authored, so the text is folded to one visible line (no line break can draw a forged line on the card), then redacted and mrkdwn-escaped once, because Slack parses entity markup.
-7. A caller that passes `on_host_decision=` (the spawn gate in `subagent_wiring.py`) is told `(request_id, cause)` for every answer given with nobody asked: an auto-approve source, the `--approval` mode, the YOLO override, slot trust, no UI at all, or a Slack prompt whose window closed (`cause` is `approval_timeout` there, `""` otherwise). The spawn callback turns that into a `HostSpawnDecision`, so its crew-log decision says `by: host`. A dashboard-only prompt is covered too: `DashboardState.request_approval(..., on_host_decision=...)` reports its expiry as `approval_timeout`, and a cancel while it is open is raised to the caller instead of answering `False`.
+7. A caller that passes `on_host_decision=` (the spawn gate and the running child's tool-prompt callback, both in `subagent_wiring.py`) is told `(request_id, cause)` for every answer given with nobody asked: an auto-approve source, the `--approval` mode, the YOLO override, slot trust, no UI at all, or a Slack prompt whose window closed (`cause` is `approval_timeout` there, `""` otherwise). Each callback turns that into a `HostSpawnDecision`, so its crew-log decision says `by: host`. The tool-prompt callback builds its `_interactive_approval` per request, because a tool request's id is counted per connection and two children can ask with the same one. A dashboard-only prompt is covered too: `DashboardState.request_approval(..., on_host_decision=...)` reports its expiry as `approval_timeout`, and a cancel while it is open is raised to the caller instead of answering `False`.
 
 ### Background Deny-Fast (Unattended Sources)
 
@@ -3092,6 +3098,66 @@ one coalescing worker. No store is added: the board's pointers (`board_ts`,
   one, as a thread's turns fire no code-channel hooks. PR and CI are read as a code
   channel's are (`WorkerPrs._fill_worker_prs`) from the conductor session's project; a
   project `gh` cannot read leaves the PR number the worker reported, with no CI.
+- **A channel's Conductor work in one canvas** (`board/canvas.py`, issue
+  [#44337](https://github.com/kirodotdev/KiroCrew/issues/44337)). A thread's board is
+  inside its thread, and a channel has one per Conductor thread, so `board.publish`
+  also calls `canvas.sync` for a thread binding, before the board message goes out.
+  It runs only while the install's recorded bot scopes hold `canvases:write`
+  (`features.granted_scopes()`; unknown reads as not granted), so an install without
+  it makes no canvas call at all. Invariants:
+  1. *Only its own canvas.* The first thread with work in progress makes one canvas
+     per channel with `canvases.create` and the channel id (Slack tabs it there);
+     its id and document digest go into memory as soon as Slack answers and are
+     saved onto the surface record keyed by the channel id (`work_canvas_*`) before
+     any further call; a failed save keeps the pointer in memory and retries on
+     later passes at most once a minute, even with unchanged work and a known link,
+     so a restart loses the pointer only while its save is still pending.
+     Its permalink (`files.info`) is read after
+     that, and asked for again on later passes, at most once a minute, while it is
+     not known. Every later write is one `canvases.edit`
+     `replace` of that id's whole document. No call names the channel's own canvas
+     or any other canvas, and nothing is deleted. After the create the channel's
+     access is set to `read` (`canvases.access.set`, best effort), and the page says
+     edits are replaced. A canvas Slack no longer has (`canvas_not_found`) is made
+     again by the next thread with work in progress; taking a thread out never
+     makes one.
+  2. *Nothing more than the thread board.* One section per Conductor (keyed by its
+     session, so a Channel Conductor that moves between threads keeps one): the
+     thread's permalink, the board's summary line, and a table row per task from
+     `render.brief_snapshot`: name, state in the board's fixed words, PR and CI, the
+     worker's dashboard link. No goal, summary, step or branch. A task name, the
+     only agent-written text, is written as a code span with backticks and pipes
+     replaced, so no markdown in it (an unfurl `![](...)`, a mention, a link) is
+     parsed; every link is an inline `[text](url)` whose URL passed the board's own
+     `_linkable` check and holds no bracket.
+  3. *Only work in progress.* A thread whose rows are all settled, a thread that
+     ended (`thread_board._refresh`) and a Channel Conductor turned off
+     (`channel_handler`) leave the canvas; with none left it says so. A queued
+     refresh of an old anchor keeps the section while a live binding in the same
+     channel still names that Conductor session. A thread the
+     scope stops admitting keeps its last rows, as its board message does.
+  4. *Cheap writes.* The document carries no time stamp, so a stamp-only refresh
+     writes nothing; a changed document is written at most once per 20 s per channel
+     (`MIN_WRITE_GAP_SECS`), and a write held back rides the board's own re-arm
+     (`canvas.take_retry`). The same send gate as the board message
+     (`publisher._writable`: scope, Stop) is asked right before each write.
+  5. *One writer per channel.* Threads of one channel write under one lock per
+     channel, each replacing only its own section. `_sections` holds what the canvas
+     shows: a thread's new section joins it only once its own send gate passed and
+     Slack took the write, so rows a Stop or a scope change refused never ride
+     another thread's write. The conductors with a section are on the record
+     (`work_canvas_sessions`); after a restart the first write asks each of the
+     others for its section through its own board refresh (`note_ledger_write`).
+  6. *Failure is quiet.* A rate limit, a Slack-side error, `canvas_editing_locked`
+     or the channel policy's own refusal waits 60 s, doubled per failure in a row up
+     to an hour (or Slack's `Retry-After`), and is tried again: by the board's
+     re-arm for a live thread, by a timer of its own for a thread that ended, which
+     has no board refresh left. Any other refusal
+     (`missing_scope`, a plan without canvases, a channel that takes no tab) turns
+     the canvas off for that channel until the gateway restarts, with one warning;
+     the thread board is published as before and nothing is posted to the channel.
+  The board message links the canvas from its header (`render.Tabs.canvas`). A code
+  channel makes none of these calls: its plan canvas and pinned board are unchanged.
 
 ## Code-channel agent surface
 

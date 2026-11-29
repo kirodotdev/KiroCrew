@@ -3479,7 +3479,7 @@ is owner-gated by default:
 |---|---|
 | a dashboard session (present, empty app claim) that is the owner or an admitted Shared Crew teammate | passes; the handler's own owner and identity checks apply |
 | any other dashboard session (a messaging-allowlist link) | 403 `owner_only` (`require_owner_for_dashboard_caller`); `POST /api/chat`, which names its slot in the body, asks the same gate |
-| no app claim (an internal-secret call with no derived app) | passes; the handler's own owner and identity checks apply |
+| no app claim (an internal-secret call with no derived app) | passes; the handler's own owner and identity checks apply. A caller the host check does not place on the host acts only on its own slot on the project, workspace, agent, fork and close routes ([dashboard-token-auth](dashboard-token-auth.md#session-less-internal-calls-from-a-sandboxed-process)) |
 | app that owns the slot (`slot._app == request["app"]`) while the slot still runs on its own session and writes its own transcript | passes. The slot's own session is `dashboard:<key>`, or, for a task-runner result tab `task-review-<token>`, the `taskrunner:<task_id>:chat:<token>` session minted for that tab (`own_session_key`) |
 | app that owns the slot, but the slot is linked to another session or writes another transcript | 404 `slot_not_found`, plus an SEL `app_isolation` denial naming the route |
 | any other app, including on a slot with no app scope | 404 `slot_not_found`, plus an SEL `app_isolation` denial naming the route (`slot_route <METHOD> <template>`) |
@@ -6348,9 +6348,17 @@ so an app decides only a request the dashboard showed it, and an object it built
 decides nothing (`gone`, no request sent). `decide` resolves to the dashboard approval
 card's own outcome and words: `decided`, `settled` (another person decided first, 409
 `already_resolved`, `settledElsewhereLine`), `gone` (`isTerminalApprovalRefusal`) or
-`failed` with the card's sentence and the journaled error report. `send` resolves to the
-chat-core receipt status (`dispatched`, `queued`, `refused` with the server's reason,
-`unknown`, `response-late`, `transport-error`) and never rejects for a delivery outcome.
+`failed` with the card's sentence and the journaled error report. A pending approval
+whose slot carries `aws_first_use` (a first-use AWS card, whose account and role only the
+chat's own card shows, [security](security.md)) is `rejectOnly`: this form names the tool
+alone, so an approve of it sends nothing and resolves to `reject-only` with a sentence that
+sends the person to the chat, while its reject is sent as any other. The flag and the
+outcome ride level 8 with the hook, as `needsFullChat` does: the refusal is host code, so
+every app gets it on a host that has it with no bundle change, and an older host's
+approval has no `rejectOnly` and decides as it always did, so an app tests
+`rejectOnly === true`. `send` resolves to the chat-core receipt status (`dispatched`,
+`queued`, `refused` with the server's reason, `unknown`, `response-late`,
+`transport-error`) and never rejects for a delivery outcome.
 Opening a session in the chat stays `useChatLauncher().openChat({ slotKey })`; reading a
 session's messages, the cron list and the subagent list stay scoped reads
 (`GET /api/chat/slots/<key>`, `GET /api/crons`, `GET /api/spawn`).
@@ -6367,7 +6375,8 @@ which asks it of the list plus one path and of a bare
 `/api/chat` (`permission_widening`). The built-in page itself is unchanged.
 `AppSdkHostSessions.test.tsx` pins the three answers, each member's own admission, that
 every request the members send is admitted by the documented list, the create without
-`embed_app`, both decide routes, the decide outcomes and the forged approval.
+`embed_app`, both decide routes, the decide outcomes, the reject-only approval and the
+forged approval.
 
 The wheel pins Agent Worlds (`apps/adoption-pins.json`, § 33) at
 `KiroCrewCaptain/kirocrew-app-agent-worlds` with `minAppSdkLevel` 8, the level of this
@@ -8590,30 +8599,25 @@ screens field by field gets the same bytes. `record_dropped(surface, ...)` calls
 `<ctx.name>`; a surface outside `[a-z0-9][a-z0-9_]{0,63}` is recorded as
 `<app>_unnamed`, and the session key label is capped at 256 characters.
 
-**The built-in on the seam.** A built-in has no context (its routes are registered
-on the Application directly), so Meetings constructs the same classes with its own
-name: `domain/session.dispatch_to_agent` is one `AgentTurnSDK.run`,
-`translate.run_oneshot_translation` is one `run_oneshot(label="translate")`, and
-`build_meeting_context` screens, neutralizes, audits and fences through one
-module-level `UntrustedTextSDK`. Keys (`meetings-<agent>-<meeting>`,
-`meetings-translate-<hex>`), the audit surfaces (`meetings_calendar_<field>`), the
-fenced bytes, the cancellation and release order and the admission class are
-unchanged; its agents answer its `capabilities.spawn` row like any app's. Its
-manifest declares `agentTurns`, so an installed copy gets the same
-seam from `ctx.turns`. The session manager it hands the SDK is still the one its
-routes read off `request.app["state"]`.
+**The adopted app on the seam.** Meetings, which ships no wheel copy and runs from
+its own repository (§ 33), reads `ctx.turns` and `ctx.untrusted`: each meeting agent's
+batch is one `run`, live translation one `run_oneshot(label="translate")`, and the
+calendar context is screened, neutralized, audited and fenced through `ctx.untrusted`.
+Keys (`meetings-<agent>-<meeting>`, `meetings-translate-<hex>`), the audit surfaces
+(`meetings_calendar_<field>`) and the admission class are the seam's; its agents answer
+its `capabilities.spawn` row like any app's. Its manifest declares `agentTurns`, and its
+pin row's `deletedCopy` carries the same grant for a host that never adopted.
 
 **Not here.** Dashboard chat-slot turns (`_run_chat`, the slot queue, restore and
-archive) are the app-owned chat slot seam (§41), not a background turn. Protected subdirectories (Meetings' `edits/` and `notes/`, Spec
-Builder's decision record under `trust/`) stay core rows: a manifest-declared HIDDEN
-leaf under the app's own data directory is the credential-mask seam, and a
-write-only fence an app declares for itself is not yet an approved seam.
+archive) are the app-owned chat slot seam (§41), not a background turn. Protected subdirectories stay core rows where no
+seam covers them: Meetings' `edits/` is a HIDDEN core leaf and file-tool fence, because a
+manifest-declared HIDDEN leaf under the app's own data directory is the credential-mask
+seam and the adopted Meetings does not declare one. Its `notes/` and Spec Builder's
+decision record under `trust/` are `agentReadOnlyDirs` declarations (§ 39).
 
 Writers: `apps/agent_turn_sdk.py`, `apps/untrusted_text_sdk.py`, `apps/context.py`,
 `apps/manifest_sections.py`, `apps/hooks_integration.py`, `apps/lifecycle.py`,
-`apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
-`apps/builtins/meetings/app.json`, `apps/builtins/meetings/backend/domain/session.py`,
-`apps/builtins/meetings/backend/domain/translate.py`. Tests:
+`apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`. Tests:
 `test/test_app_agent_turn_sdk.py`, `test/test_app_agent_turn_approval.py`,
 `test/test_app_untrusted_text_sdk.py`.
 
@@ -8815,8 +8819,8 @@ gateway's own entries (`installed.json`, the `app.json` copy, `.app_secret`,
 `data/`, the `approved-grants.json` the protected store imported once and never
 reads again, and `app-crons.json`, which the next registration rewrites from the
 manifest) and every name the pinned tree ships at its root, which the swap
-replaces as an update does: pptx-maker renders `agents/` and `prompts/` from its
-package beside `app.json`, and its repository ships both. The record keeps
+replaces as an update does: PPTX Maker's built-in rendered `agents/` and `prompts/`
+from its package beside `app.json`, and its repository ships both. The record keeps
 running the built-in, whose startup hook moves the file, and the next start
 adopts. A user who never started the release carrying that hook loses nothing.
 Research Lab's campaigns database is the worked case (knowledge.md § 7).
@@ -9082,7 +9086,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, and Create Folders From Project the second. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third and PPTX Maker the fourth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can.
@@ -9127,8 +9131,8 @@ both paths and compares their grants, `test_a_pin_that_declares_more_than_the_fr
 `test_a_shipped_row_carries_a_deleted_copy_exactly_when_its_wheel_copy_is_gone`,
 `test_a_grant_family_registered_later_is_frozen_with_no_change`,
 `test_a_frozen_copy_stands_for_the_record_registering_that_copy_writes` and the
-`freeze` and `verify` tests). Personal Shopper's and Create Folders From Project's rows
-each carry the copy frozen from the parent of the commit that deleted it.
+`freeze` and `verify` tests). Personal Shopper's, Create Folders From Project's, Meetings'
+and PPTX Maker's rows each carry the copy frozen from the parent of the commit that deleted it.
 
 **The row freezes the limit inputs too.** Rows 1 to 4 and 9 of the table below are
 limits whose input only the wheel copy supplied, so with the copy deleted each failed
@@ -9146,7 +9150,9 @@ when its file's text names the key (`credential_masks.pin_table_may_freeze`, whi
 reads it raw first, and answers at once once the loader is in the process), so a table
 that froze nothing of that kind costs a listing no module
 (`test/test_mcp_listing_import_budget.py`); the first row that does freeze one loads
-`builtin_adoption_pins` there.
+`builtin_adoption_pins` there. Meetings' row freezes `agentReadOnlyDirs` alone, which
+neither reader asks for (the mask leg reads `credentialMasks`, and the sandbox and the
+tool gate read the read-only leg per spawn and per call), so it loads nothing there.
 
 | Frozen key | Read from the copy by | Read from the row by |
 |---|---|---|
@@ -9741,30 +9747,32 @@ of a built-in's state out of a layout core created, is a core row keyed on the a
   that is not a `{"{NAME}": str}` mapping is refused whole. While its wheel copy is the
   one registering, every value is taken. For a released name (§33) the module is
   imported only when a template names a placeholder outside the host set, and only
-  those names are taken from it: a tree adopted at an earlier pin (pptx-maker at
-  `8fa8a42`, whose agents name the built-in's own `{ENGINE_ROOT}` family) keeps its
-  agents while the wheel ships the package, and a tree naming the host set alone
-  never imports it, so it keeps registering once the package leaves core. The module
-  also spells each name it adds in host placeholders (`HOST_SPELLINGS`), which the
-  release that deletes the package freezes into its pin row, so once the package has
-  left a record adopted under pin trust takes those names from the row (§ 33, "The row
-  carries the copy's own agent placeholders"). A placeholder no source computes leaves
-  the template unrendered and the agent unregistered. App authors: `docs/app-kit/manifest-reference.md`
-  "Host paths in an agent file".
+  those names are taken from it, and a tree naming the host set alone never imports
+  it, so it keeps registering once the package leaves core. No shipped built-in has
+  the module today: PPTX Maker's, the one that did, left core with its package. Its
+  adopted tree names the host set alone; a tree adopted at its earlier pin `8fa8a42`
+  (pinned on main for under a day, in no release tag) names the built-in's own
+  `{ENGINE_ROOT}` family. The module spelled those four in host placeholders
+  (`HOST_SPELLINGS`) and the release that deleted it froze the spellings into the pin
+  row, so a record adopted under pin trust takes them from the row and keeps its
+  agents (§ 33, "The row carries the copy's own agent placeholders"). A placeholder no
+  source computes leaves the template unrendered and the agent unregistered. Tests:
+  `test/test_app_bridges_agent_configs.py` (`TestABuiltinsOwnPlaceholderModule`, on a
+  fixture package, and `TestATreeAdoptedAtAnEarlierPinOnceThePackageLeft`) and
+  `test/test_builtin_adoption_placeholder_spellings.py`. App authors:
+  `docs/app-kit/manifest-reference.md` "Host paths in an agent file".
 
 A capability the core itself offers lives in the core, and an app that needs it too
-imports it there rather than the other way round: the file panel's slide previews and
-PPTX Maker both find `soffice` (and its install hint) through
-`kiro_crew.soffice_discovery`, the only copy in the repository.
+reaches it there rather than the other way round: the file panel's slide previews find
+`soffice` (and its install hint) through `kiro_crew.soffice_discovery`, the only copy
+in the repository.
 `test/test_core_dev_fleet_pptx_maker_decoupling.py` fails, through the shared scan in
 `test/core_app_independence.py`, on any core module or script that imports Dev Fleet
 or PPTX Maker.
 
 Writers: `apps/builtin_host_grants.py`, `apps/bridges_agents.py`,
 `apps/agent_template_values.py`, `apps/builtin_adoption_baseline.py`,
-`apps/builtins/dev_fleet/host_grants.py`,
-`apps/builtins/pptx_maker/agent_placeholders.py`. Tests:
-`test/test_app_agent_template_values.py`,
+`apps/builtins/dev_fleet/host_grants.py`. Tests: `test/test_app_agent_template_values.py`,
 `test/test_builtin_adoption_placeholder_spellings.py`.
 
 ## 35. Desktop window host: app-declared windows and shortcuts, no app code in the shell
@@ -10709,9 +10717,10 @@ declared directory it does not create, so the tool gate is its only fence there 
 the data is back.
 Tracked in #33612, with `credentialMasks`' move-aside spelling.
 
-**Built-ins.** Meetings declares `notes` (its per-meeting user notes, `meetings.md`),
-which gives `apps/meetings/data/notes` the tool-gate fence of a
-`_WRITE_PROTECTED_HOME_PATHS` row plus the OS seal; core carries no row for it. Spec Builder
+**Built-ins.** Meetings declares `notes` (its per-meeting user notes). Its wheel copy
+is deleted, so the declaration comes from its pin row's `deletedCopy` (§ 33, row 9), which
+gives `apps/meetings/data/notes` the tool-gate fence of a `_WRITE_PROTECTED_HOME_PATHS` row
+plus the OS seal; core carries no row for it. Spec Builder
 declares `trust` and keeps its decision record at
 `apps/spec-builder/data/trust/spec-builder-decisions.json`. The legacy location is the data home's
 `trust/` (the SEL trust root), whose read+write row stays for the SEL key. The backend
@@ -10734,7 +10743,7 @@ Writers: `apps/agent_readonly_dirs.py`, `apps/credential_masks.py`, `apps/manife
 name in the expiry log), `sandbox_aliases.py`, `sandbox_argv.py`,
 `sandbox_tiers.py`, `sandbox.py` (facade), `apps/backend.py`, `apps/manager_records.py`,
 `apps/manager_install.py`, `apps/manager_uninstall.py`, `scripts/adoption_pin.py`,
-`apps/builtins/meetings/app.json`, `apps/builtins/spec_builder/app.json`,
+`apps/adoption-pins.json` (Meetings' frozen row), `apps/builtins/spec_builder/app.json`,
 `apps/builtins/spec_builder/backend/decisions.py`. Tests:
 `test/test_app_agent_readonly_dirs.py` (including a real Linux namespace spawn that
 gets `EROFS` writing a declared directory and keeps writing its sibling),
@@ -11122,6 +11131,16 @@ names the loopback ports that tree listens on. The SDK starts no long-lived chil
 picture a person pasted into any chat, so a path to it is a path outside the app's own
 data. An app that keeps work files there moves them to `ctx.data_dir`; reading a file
 the person handed to the app is a call that resolves that one upload, not a directory.
+
+**One accepted gap.** Meetings ships no wheel copy while its pinned tree still looks up
+two private names, both for its recording import: `sandbox.prime_voice_runtime_sandbox_paths`
+(the agent-denied staging root) and the batch functions of `transcribe`. The maintainer
+accepted these lookups on 2026-11-28 as the one exception to the rule that a gap blocks
+deleting the copy. Each fails closed: the import answers 503 `transcription_unavailable`
+and the app's health names the cause, while live transcription over `/api/ws/stt` names
+neither. `test/test_core_meetings_decoupling.py` resolves each name the way the app does
+and binds the arguments it passes, so a rename or a changed call shape fails in core
+first.
 
 Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/files.py`, `apps/backend_sdk/redaction.py`,

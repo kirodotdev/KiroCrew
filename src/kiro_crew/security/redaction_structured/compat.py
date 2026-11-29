@@ -616,9 +616,15 @@ def stream_read(
             # A cut inside its closer (:func:`closer_end`), or right at its end with more
             # text after it, would commit the hit without what it was decided by.
             first = h.start if h.anchor < 0 else min(h.start, h.anchor)
-            if first < cut < closer_end(read.window, h.end) or first < cut == h.end < n:
+            # Retreat only while the cut moves back; a hit decided from emitted
+            # text (anchor below base) holds the buffer whole, undecided.
+            if (first < cut < closer_end(read.window, h.end) or first < cut == h.end < n) and max(
+                base, first
+            ) < cut:
                 cut = max(base, first)
                 moved = undecided = True
+            elif first < cut < h.end:
+                undecided = True
     return StreamRead(cut - base, undecided=undecided, armour_blocks=blocks, secrets=secrets)
 
 
@@ -644,14 +650,23 @@ def _joined_stream_read(
     for behind in behinds:
         if read is None:
             return None
-        view = stream_read(
-            behind,
-            view_buf,
-            boundary=boundary,
-            armour_from=view_armour_from,
-            as_written=True,
-            after_kept=behind is not view_context,
-        )
+        from kiro_crew.security.redaction_structured.headers import RAW_OFFSETS
+
+        # The Cookie separator bound is counted in the raw offsets the look-behind keeps;
+        # only the read after the view of ``context`` maps onto them.
+        raw_offsets = (view_context + view_buf, to_text) if behind is view_context else None
+        token = RAW_OFFSETS.set(raw_offsets)
+        try:
+            view = stream_read(
+                behind,
+                view_buf,
+                boundary=boundary,
+                armour_from=view_armour_from,
+                as_written=True,
+                after_kept=behind is not view_context,
+            )
+        finally:
+            RAW_OFFSETS.reset(token)
         if view is None:
             return None
         read = _join(context, buf, armour_from, kept, read, view, on_buf)

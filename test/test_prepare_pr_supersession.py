@@ -1718,6 +1718,7 @@ def test_the_gate_prints_parseable_json_and_exits_zero_on_unknown(capsys) -> Non
         return 1, "", "no network"
 
     status.bounded_run = _refuse
+    status._GATE_READ_BACKOFF_SECS = (0, 0)
     rc = status.main(
         [
             "pr_status.py",

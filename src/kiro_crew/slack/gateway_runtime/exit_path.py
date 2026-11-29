@@ -92,9 +92,10 @@ async def _shutdown(self: GatewayOrchestrator) -> None:
         from kiro_crew.dashboard.chat_runner import stop_eager_spawns
 
         eager_spawns = stop_eager_spawns(self.dashboard_state)
-    # The chats this stop cuts go to the last-stop record, which no boot reads:
-    # only `kirocrew resume` resumes them, so a stop never re-runs a turn on its
-    # own. Recorded before the memory stop below can fail a turn in flight, and
+    # The chats this stop cuts go to the last-stop record. `kirocrew resume`
+    # resumes them, and the next boot does only when an update ran in between,
+    # so a stop and start on one version never re-runs a turn on its own.
+    # Recorded before the memory stop below can fail a turn in flight, and
     # rewritten by every stop (removed when no chat runs).
     from kiro_crew.dashboard import restart_resume
 

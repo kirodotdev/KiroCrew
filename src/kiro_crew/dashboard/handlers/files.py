@@ -784,6 +784,9 @@ _ALLOWED_DOC_EXT = {
     ".ppt",
     ".pptx",
     ".potx",
+    # Outlook messages. No signature check: .msg also names plain-text files
+    # (ROS message definitions, Tcl message catalogs).
+    ".msg",
     ".odt",
     ".ods",
     ".odp",

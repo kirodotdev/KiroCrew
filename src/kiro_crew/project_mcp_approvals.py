@@ -2,8 +2,9 @@
 
 kiro-cli and KAS read ``<folder>/.kiro/settings/mcp.json`` and Claude Code reads
 ``<folder>/.mcp.json`` (:mod:`kiro_crew.project_mcp_files`) when a session starts in
-that folder. Each session checks the record the gateway keeps of the servers the
-person approved.
+that folder; Claude Code also reads the ``.mcp.json`` of each folder above it
+(:func:`claude_mcp_json_folders`). Each session checks the record the gateway keeps
+of the servers the person approved.
 
 * :func:`check_folder` reads the folder's two files and returns each enabled server
   whose launch (:func:`fingerprint`) the record does not hold for that folder and file,
@@ -36,7 +37,11 @@ from typing import Any, Callable, Iterable, Mapping
 from kiro_crew.config.paths import config_dir
 from kiro_crew.mcp_cleanup import NOT_LAUNCH_KEYS
 from kiro_crew.mcp_gateway.launch_approval import APPROVALS_DIR
-from kiro_crew.project_mcp_files import KIRO_PROJECT_MCP_FILE, PROJECT_MCP_FILES
+from kiro_crew.project_mcp_files import (
+    CLAUDE_PROJECT_MCP_FILE,
+    KIRO_PROJECT_MCP_FILE,
+    PROJECT_MCP_FILES,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -207,6 +212,31 @@ def folder_key(folder: str | os.PathLike[str] | None) -> str | None:
     if not os.path.isabs(text) or not os.path.isdir(text):
         return None
     return os.path.realpath(text)
+
+
+def claude_mcp_json_folders(folder: str | os.PathLike[str] | None) -> list[str]:
+    """The folders whose ``.mcp.json`` Claude Code reads for a session in *folder*.
+
+    First *folder*'s own key, then each parent up to, not including, the filesystem
+    root that holds the file: Claude Code merges every ``.mcp.json`` on that path
+    into the session's project servers. Parents of both the path as given and its
+    resolved path count. The person's home folder is left out, unless it is *folder*:
+    it is the person's own config, where Kiro Crew writes its discovered servers.
+    """
+    key = folder_key(folder)
+    if key is None:
+        return []
+    home = os.path.realpath(os.path.expanduser("~"))
+    folders = [key]
+    for start in (os.path.abspath(os.fspath(folder or "")), key):
+        parent = os.path.dirname(start)
+        while parent != os.path.dirname(parent):
+            if os.path.lexists(os.path.join(parent, CLAUDE_PROJECT_MCP_FILE)):
+                resolved = os.path.realpath(parent)
+                if resolved not in folders and resolved != home:
+                    folders.append(resolved)
+            parent = os.path.dirname(parent)
+    return folders
 
 
 def _file_servers(

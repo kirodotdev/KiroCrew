@@ -70,11 +70,8 @@ class _ChatSlot:
         "segment_message_id",
         "key",
         "title",
-        "agent",
-        "agent_kind",
         "backend",
         "trigger_skills",
-        "crew_mode_agent",
         "app_agent_owner",
         "model",
         "jev_route",
@@ -92,8 +89,6 @@ class _ChatSlot:
         "_effort_pick_gen",
         "_effort_overlay_clear",
         "mode",
-        "workspace",
-        "memory_store",
         "_memory_assignment_from_history",
         "_binding",
         "created_at",
@@ -385,6 +380,7 @@ class _ChatSlot:
         "_turn_owner_sent",
         "_turn_agent_started",
         "_turn_wrote_text",
+        "_turn_row",
         "_steer_admissions",
         "_steer_decision_strips",
         "_steer_possibly_delivered",
@@ -465,10 +461,8 @@ class _ChatSlot:
     _todo_rebuild_expected: bool
 
     # Initialised by state_parts/slot_session.py.
-    agent_kind: str
     backend: str
     trigger_skills: tuple[str, ...] | None
-    crew_mode_agent: str
     app_agent_owner: str
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
@@ -486,7 +480,6 @@ class _ChatSlot:
     _effort_pick_gen: int
     _effort_overlay_clear: bool
     _reasoning_effort: str
-    memory_store: str
     _memory_assignment_from_history: bool
     _binding: TranscriptBinding
     executor: str
@@ -786,6 +779,9 @@ class _ChatSlot:
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool
+    #: The row the running turn answers (its frozen ``_current_replay_message``);
+    #: ``shared_crew.decisions.running_turn_initiator`` reads it.
+    _turn_row: dict[str, Any] | None
     _steer_admissions: dict[str, dict]
     _steer_decision_strips: dict[str, dict]
     _steer_possibly_delivered: set[str]
@@ -860,12 +856,11 @@ class _ChatSlot:
     ) -> None:
         self.key = key
         self.title = title or key
-        self.agent = agent
         _slot_session.init_session_fields(self)
+        self._binding.agent, self._binding.workspace = agent, workspace
         self.model = model
         # "" = default chat; app workers may carry their own mode (apps/seams.py)
         self.mode = mode
-        self.workspace = workspace
         _slot_turns.init_turns_fields(self)
         _slot_transcript.init_transcript_fields(self)
         _source_links.init_source_links_fields(self)
@@ -968,6 +963,47 @@ class _ChatSlot:
     @_turn_timeout_hydrated.setter
     def _turn_timeout_hydrated(self, value: bool) -> None:
         self._binding.turn_timeout_hydrated = value
+
+    # The agent unit (``transcript_binding.AGENT_UNIT``), held in the binding aliases share.
+    @property
+    def agent(self) -> str:
+        return self._binding.agent
+
+    @agent.setter
+    def agent(self, value: str) -> None:
+        self._binding.agent = value
+
+    @property
+    def agent_kind(self) -> str:
+        return self._binding.agent_kind
+
+    @agent_kind.setter
+    def agent_kind(self, value: str) -> None:
+        self._binding.agent_kind = value
+
+    @property
+    def crew_mode_agent(self) -> str:
+        return self._binding.crew_mode_agent
+
+    @crew_mode_agent.setter
+    def crew_mode_agent(self, value: str) -> None:
+        self._binding.crew_mode_agent = value
+
+    @property
+    def workspace(self) -> str:
+        return self._binding.workspace
+
+    @workspace.setter
+    def workspace(self, value: str) -> None:
+        self._binding.workspace = value
+
+    @property
+    def memory_store(self) -> str:
+        return self._binding.memory_store
+
+    @memory_store.setter
+    def memory_store(self, value: str) -> None:
+        self._binding.memory_store = value
 
     @property
     def reasoning_effort(self) -> str:

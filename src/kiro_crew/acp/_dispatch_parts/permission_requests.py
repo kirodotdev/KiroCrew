@@ -15,6 +15,7 @@ import logging
 import os
 import posixpath
 import re
+import shlex
 from collections.abc import Iterable
 from typing import Any, NamedTuple, cast
 
@@ -800,7 +801,10 @@ def _args_name_another_call(own: object, cached: object) -> bool:
     Equal arguments are one call, and so are two dicts that agree on every key they
     share: a harness streams its arguments in pieces, and some (copilot, mimocode)
     seed the cache with a rewritten form of them (``path`` for ``fileName``), so a
-    key the other side lacks is no evidence of another call.
+    key the other side lacks is no evidence of another call. Nor is a ``command``
+    that is the cached one as a single shell-quoted word: codex-acp strips the
+    ``bash -lc`` off the approval's command but leaves a script that needed mixed
+    quoting quoted, and that word is the very script ``bash -lc`` runs.
     shortcut: a reused id whose arguments share no key with the cached ones is not
     caught here, nor is a non-string value (a seeded path list); closing those needs
     a gateway-minted call id.
@@ -810,9 +814,20 @@ def _args_name_another_call(own: object, cached: object) -> bool:
     if not (isinstance(own, dict) and isinstance(cached, dict)):
         return True
     return any(
-        isinstance(v, str) and isinstance(cached.get(k), str) and cached[k] != v
+        isinstance(v, str)
+        and isinstance(cached.get(k), str)
+        and cached[k] != v
+        and not (k == "command" and _shell_words(v) == [cached[k]])
         for k, v in own.items()
     )
+
+
+def _shell_words(line: str) -> list[str] | None:
+    """*line* split into shell words, or ``None`` when its quoting does not close."""
+    try:
+        return shlex.split(line)
+    except ValueError:
+        return None
 
 
 def build_permission_event(

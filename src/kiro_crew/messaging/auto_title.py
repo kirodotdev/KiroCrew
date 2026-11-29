@@ -69,6 +69,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
+from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.label_guard import (
@@ -468,7 +469,9 @@ async def _key_no_longer_names_our_record(
 async def _stream_title(client: Any, prompt: str, *, source: str) -> str:
     """Run *prompt* on *client*, rejecting every tool it asks for."""
     text = ""
+    refusal = RefusalHopText()
     async for event in client.stream(prompt):
+        text = refusal.fold(event, text)
         if event.kind == EVENT_TEXT_CHUNK:
             text += event.text
         elif event.kind == EVENT_PERMISSION_REQUEST:

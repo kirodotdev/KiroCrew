@@ -5,8 +5,9 @@
  *  replies (UserMessage), and named once per run of that person's messages, so
  *  a filled message on the end side is always the reader's own. Nobody stands
  *  in for the reader (`bylineSelfId`): only the server names them, by the viewer
- *  read or the mode read (`useReader`), and until one does every stamped message
- *  is named, the reader's own included. Bylines follow the
+ *  read or the mode read, under every id it knows them by (`useReader`), and
+ *  until one does every stamped message is named, the reader's own included.
+ *  Bylines follow the
  *  same mode gate as the session list: a
  *  personal Crew, one that cannot attribute, or one whose mode is not known yet
  *  shows none. A bubble is stricter: while the mode is not known a stamped
@@ -62,13 +63,23 @@ interface SenderDrawing {
  *  message is never claimed as the reader's, and a personal Crew operator's
  *  own sends, which are stamped too, are not moved across or named while (or
  *  because) both reads have no answer. Either read answering ends it. */
-function otherSender(author: PublicPrincipal, team: boolean | null, viewer: PublicPrincipal | null | undefined): SenderDrawing {
-  const selfId = bylineSelfId(viewer)
+function otherSender(author: PublicPrincipal, team: boolean | null, reader: Reader): SenderDrawing {
+  const selfId = bylineSelfId(reader.viewer)
+  const own = selfId !== '' && !!reader.ids?.includes(author.id)
   return {
-    sender: team === false ? null : bylineFor(author, selfId),
+    sender: team === false || own ? null : bylineFor(author, selfId),
     named: team === true,
     held: team === null && selfId === '',
   }
+}
+
+interface Reader {
+  viewer: PublicPrincipal | null | undefined
+  /** Every id the mode read names that same reader by (`viewer_ids`): the
+   *  owner writes under each local and tailnet id (a connected crew stamps the
+   *  crew window's sends with a local one), so a message stamped with any of
+   *  them is theirs, as the session list's You reads it. */
+  ids: readonly string[] | undefined
 }
 
 /** The reader as the server named them: the viewer read (`/api/auth/me`), else
@@ -77,10 +88,10 @@ function otherSender(author: PublicPrincipal, team: boolean | null, viewer: Publ
  *  `useTeamAttributionState` fills, never fetched here, so a Crew known to
  *  attribute always knows its reader and the reader's own message never moves
  *  across. */
-function useReader(enabled = true): PublicPrincipal | null | undefined {
-  const viewer = useSharedCrewViewer(enabled)
-  const mode = useSharedCrewMode(false)
-  return viewer.data ?? mode.data?.viewer
+function useReader(enabled = true): Reader {
+  const mode = useSharedCrewMode(false).data
+  const viewer = useSharedCrewViewer(enabled).data ?? mode?.viewer
+  return { viewer, ids: mode?.viewer?.id === viewer?.id ? mode?.viewer_ids : undefined }
 }
 
 function useOtherSender(author: PublicPrincipal): SenderDrawing {

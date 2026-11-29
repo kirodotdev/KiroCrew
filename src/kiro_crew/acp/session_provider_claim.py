@@ -16,6 +16,8 @@ from __future__ import annotations
 import time
 from typing import TYPE_CHECKING
 
+from kiro_crew import kas_registry_loopback
+
 if TYPE_CHECKING:
     from kiro_crew.acp.session_handle import WatchdogSettings
     from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -71,6 +73,10 @@ def rekey(
     # subagent's stubs must not be re-pointed at the slot that claimed the
     # runtime. Empty (the gateway injected no stubs, or an older session)
     # falls back to the PID-wide re-target this always did.
+    #
+    # The registry loopback site claims the children it relays to as this chat
+    # from here on: the new key and the new channel move together.
+    kas_registry_loopback.name_channel(getattr(self._handle, "stub_session_token", ""), channel_id)
     _sp.schedule_claim(
         self._runtime._mcp_gateway_socket,
         self._runtime.pid,

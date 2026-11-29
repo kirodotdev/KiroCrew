@@ -11,7 +11,7 @@ import { emitSlotRead } from '../lib/slotReadRelay'
 import { copySessionLink } from '../utils/shareUrl'
 import { useMoveSlotToFolder } from './useMoveSlotToFolder'
 import { loadChatConfig } from '../pages/chat/ChatSettings'
-import { closeConfirmPrompt } from '../lib/closeConfirmPrompt'
+import { decideClosePrompt } from '../lib/closeConfirmPrompt'
 import { cachedViewerIds } from './sharedCrew/cachedViewer'
 import { askAppConfirm } from '../lib/appConfirm'
 import { forgetClosedSessionRef, rememberClosedSession, trackClosedSessionClose } from '../lib/recentlyClosedSessions'
@@ -511,12 +511,12 @@ export function useSessionActions(mode?: string, opts?: {
   // The sidebar row ✕ and every session menu close land here. A busy session
   // always asks, on the same rule as Cmd+W (`closeBusyReasons`); an idle one
   // keeps the user's `confirmCloseSession` setting, and a chat another person
-  // in a shared Crew started always asks. The prompt names what made it ask
+  // in a shared Crew started always asks, as does a conductor whose close takes
+  // open workers (`decideClosePrompt`). The prompt names what made it ask
   // (`closeConfirmPrompt`). The question is the in-app
   // dialog, never the browser's native confirm(): in the desktop app that one
   // can leave the window unable to take input once it closes.
   const close = useCallback((slotKey: string) => {
-    const ask = closeConfirmPrompt(store.getState(), slotKey, { settingOn: loadChatConfig().confirmCloseSession, viewerIds: cachedViewerIds() })
     const closeSlot = () => {
       // Recorded as the close is dispatched, not on `fulfilled` (which trails
       // the peer session's transcript load); a refused close drops the record.
@@ -525,8 +525,11 @@ export function useSessionActions(mode?: string, opts?: {
       trackClosedSessionClose(ref, close.then(action => deleteSlot.fulfilled.match(action)))
       void close.then(action => { if (deleteSlot.rejected.match(action)) forgetClosedSessionRef(ref) })
     }
-    if (ask === null) { closeSlot(); return }
-    void askAppConfirm(ask).then(ok => { if (ok) closeSlot() })
+    // A conductor with workers asks the server how many its close takes first.
+    decideClosePrompt(store.getState, slotKey, { settingOn: loadChatConfig().confirmCloseSession, viewerIds: cachedViewerIds() }, ask => {
+      if (ask === null) { closeSlot(); return }
+      void askAppConfirm(ask).then(ok => { if (ok) closeSlot() })
+    })
   }, [dispatch])
 
   return { duplicate, forkError, clearForkError, toggleRead, togglePin, toggleMutesOpened, toggleMuted, toggleSourceLinksOff, copyLink, move, reload, close }

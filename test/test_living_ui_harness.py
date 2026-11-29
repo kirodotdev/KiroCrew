@@ -30,6 +30,9 @@ from skill_script_helpers import load_skill_script
 
 from kiro_crew import dashboard_frame
 
+# One worker for this module's node children, not several at once.
+pytestmark = pytest.mark.xdist_group(name="node_probe_living_ui_harness")
+
 ROOT = Path(__file__).resolve().parents[1]
 HARNESS = ROOT / "src" / "kiro_crew" / "builtin_skills" / "living-ui" / "scripts" / "harness.py"
 WEB = ROOT / "website" / "src"

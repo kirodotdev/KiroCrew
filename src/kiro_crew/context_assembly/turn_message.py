@@ -32,6 +32,7 @@ from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
 from kiro_crew.context_assembly import turn as _turn
+from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -113,6 +114,7 @@ def build_message(
     tab_notices: list[Callable[[bool], None]] | None = None,
     include_channel_history: bool = True,
     quick_prompts: bool = True,
+    shared_crew: bool = False,
 ) -> tuple[str, HookResult]:
     """Build the full message with context and hook processing.
 
@@ -130,6 +132,11 @@ def build_message(
     Pass *request_prefix_context* for generated procedure/persona context
     that must appear before the current-request boundary while the actual
     user slice remains the final prompt bytes.
+
+    Set *shared_crew* on a turn of a Crew several people use: the message then
+    says, before the request (after the ``[CURRENT USER]`` line when
+    *user_display_name* is passed), that a stored fact about a person may be
+    about someone else (``shared_crew.speaker.TURN_NOTE``).
 
     Pass *user_text_range* — the ``(start, end)`` bounds of the user's own
     typed text within *text* — to have the EXACT bounds of that text in the
@@ -909,6 +916,14 @@ def build_message(
         )
     ):
         parts.append(_aws_block)
+    # A conductor's worker's MCP servers, so it dispatches instead of saying it
+    # lacks one. Once per window and again when the names change.
+    if not minimal_context and (
+        _worker_block := _worker_mcp.turn_block(
+            self, session_key, agent, member, rebuilt=is_new_session or needs_reinjection
+        )
+    ):
+        parts.append(_worker_block)
 
     # Reset the per-session skill-body record on any turn that owns the one-shot
     # window-rebuild flag (fresh session or first turn after a compaction), match
@@ -1212,6 +1227,13 @@ def build_message(
             parts.append(
                 f"[CURRENT USER] {ctx._neutralize_structural_markers(user_display_name)}\n"
             )
+        if shared_crew:
+            # One memory serves everyone on a Shared Crew, so a stored name, email
+            # or role may be another person's. Said on every turn: the person
+            # typing can change inside one session.
+            from kiro_crew.shared_crew.speaker import TURN_NOTE
+
+            parts.append(TURN_NOTE)
         # This is the sole minting point for reply-format authority. Scrub
         # the JOINED already-assembled prefix unconditionally, so
         # non-interactive automation and markers split across adjacent

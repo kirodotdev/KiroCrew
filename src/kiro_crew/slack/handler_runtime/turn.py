@@ -901,6 +901,9 @@ async def _run_turn(turn: _SlackTurn) -> bool:
                 user_text_range=_user_text_range,
                 context_provider=client,
                 tab_notices=_tab_notices,
+                # Commands off reaches a Slack turn only from an option tap, whose
+                # label the model wrote: a leading quick-prompt token goes as written.
+                quick_prompts=turn.interpret_commands,
                 _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             )
         else:

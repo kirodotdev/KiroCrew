@@ -185,6 +185,16 @@ Go to **Features → OAuth & Permissions → Bot Token Scopes** and add:
 The `emoji:read` bot scope is deliberately **not** in the shipped manifest.
 Add it only if you want custom workspace emojis to appear in the emoji picker.
 
+`canvases:write` is offered on a commented line of the manifest (the code
+channels switch adds it for you). Uncomment it, or add the scope in Slack, and
+reinstall, if you use Conductor threads (`slack.thread_conductor`): Kiro Crew
+then also keeps the work in progress of every Conductor thread of a channel in
+one canvas it makes there, named **Conductor work board** and shown as a tab of
+the channel, so nobody has to scroll a thread to find the work board. Each
+thread's board links it. Kiro Crew writes only that canvas, never the channel's
+own canvas or one a person made, and sets it to read-only for the channel.
+Without the scope the work board stays a message in each thread.
+
 > **Upgrading an existing app?** Adding a scope to the manifest does not
 > retroactively grant it: Slack only grants new scopes when the app is
 > **reinstalled** to the workspace. After adding scopes (or importing an

@@ -675,6 +675,15 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "acp/kas_bundle.py::_open_tar",
         "acp/kas_bundle.py::_probe_node",
         "acp/kas_bundle.py::_run_tool",
+        # The registry loopback site (Crew's own MCP servers on a KAS session under
+        # an MCP registry). `_Bridge.start` runs one session's recorded launch of
+        # a Crew control-plane server: only a `KIROCREW_BIN_MCP_SERVERS` name is
+        # recorded, only when it carries the session token Crew stamps on the stub
+        # entries it wrote for that session (`attach_stub_session_token`), and only
+        # for the engine process the kernel names as the caller. The command is the
+        # gateway rewriter's stub launch, which the engine would otherwise start
+        # itself; the stub then asks gatewayd for the backend, as it does there.
+        "dashboard/registry_loopback_site.py::start",
         # The offline run of an authored dashboard page (``dashboard_verify``). The argv
         # is fixed: a system Python and a browser path, each from a fixed list of system
         # locations and each past the strict provider-executable check (root-owned, not a
@@ -932,6 +941,16 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # computer-use.md § Known limitations) — not a new plane.
         "computer_use/launch_windows.py::spawn_detached",
         "computer_use/launch_macos.py::spawn_detached",
+        # The upstream desktop driver child: argv is the installed, hash-verified
+        # pinned binary plus the fixed ``mcp`` verb; env is the allowlist fence in
+        # ``driver_runtime/env.py``; cwd its private home. Tool calls travel on its
+        # pipes as data, never as argv, and only a closed allowlist of tool names.
+        "computer_use/driver_runtime/supervisor.py::_default_spawn",
+        # Linux app launch: the argv is the Exec line of a root-owned desktop entry
+        # in a root-owned system directory, resolved to a root-owned program, with
+        # every field code removed; the caller supplies only the NAME that selects
+        # the entry (pinned by test_computer_use_linux_apps.py).
+        "computer_use/driver_runtime/linux_apps.py::spawn_detached",
         # NOT subprocess spawns: the AST heuristic matches ``asyncio.run``
         # (attribute ``run`` on base ``asyncio``). Both sites drive an in-process
         # coroutine from the loop-less CLI entry point; the network I/O is

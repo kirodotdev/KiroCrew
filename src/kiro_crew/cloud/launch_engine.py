@@ -268,6 +268,38 @@ class RealLaunchEngine:
                 halt()
         return result.instance_id
 
+    def resume_provision(
+        self,
+        *,
+        tag: str,
+        profile: str,
+        region: str,
+        on_progress: Optional[Callable[[str], None]] = None,
+    ) -> str:
+        """The instance of the stack a launch stopped by a gateway restart had started.
+
+        Never creates a stack: the restart may have come before, during or after the
+        create, and a second stack for one launch bills twice. A stack AWS is still
+        creating is waited on; one that is not complete with an instance after that
+        raises, so the launch fails and its rollback runs as for any failed provision.
+        """
+        halt = _start_progress_poller(tag, profile, region, on_progress) if on_progress else None
+        try:
+            stack = ec2.describe(tag, profile, region)
+            if stack.get("stack_status") == "CREATE_IN_PROGRESS":
+                ec2.wait_for_create(tag, profile, region)
+                stack = ec2.describe(tag, profile, region)
+        finally:
+            if halt is not None:
+                halt()
+        status = stack.get("stack_status") or "not found"
+        if status not in ec2._COMPLETE_STATES or not stack.get("instance_id"):
+            raise AWSError(
+                f"Kiro Crew restarted during this setup, and the stack {ec2.stack_name(tag)} "
+                f"did not finish creating ({status})."
+            )
+        return str(stack["instance_id"])
+
     def begin_signin(
         self,
         *,

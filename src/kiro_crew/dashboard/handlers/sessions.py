@@ -458,12 +458,13 @@ _usage_cache_vault_fp = ""
 #: compares it with the refresh's own so a failed refresh after a switch between
 #: two users of one Identity Center org keeps nothing of the previous user.
 _usage_cache_user_id: str | None = None
-#: The vault-path ``signin_required`` marker currently cached, paired with the
-#: vault's :meth:`~kiro_crew.auth.store.TokenStore.write_stamp` taken BEFORE the
-#: attempt that produced it. Held by reference (``is``), so a marker any other
+#: The vault-path ``signin_required`` or ``api_key`` marker currently cached, paired
+#: with the vault's :meth:`~kiro_crew.auth.store.TokenStore.write_stamp` taken BEFORE
+#: the attempt that produced it. Held by reference (``is``), so a marker any other
 #: path publishes never inherits the stamp. ``None`` when the cache is not such a
 #: marker. See :func:`_signin_marker_is_stale`.
 _vault_signin_marker: tuple[dict[str, object], str] | None = None
+_STAMPED_REASONS = frozenset({_REASON_SIGNIN_REQUIRED, _REASON_API_KEY})
 #: The sign-in identity the GET last saw (:func:`track_kiro_identity`) and the opaque tag
 #: of the account it last provably moved to. Beside the cache, never in it.
 _usage_account_fp = ""
@@ -632,9 +633,9 @@ def _cache_vault_failure(
     ``vault_fp``: it describes that account, see :func:`_names_account`).
 
     ``stamp`` is the vault's write stamp taken before the attempt. A
-    ``signin_required`` marker records it, so the poll can tell that the vault
-    has been rewritten since (a fresh sign-in) and refresh at once instead of
-    serving "sign in again" for the rest of the interval.
+    ``signin_required`` or ``api_key`` marker records it, so the poll can tell that
+    the vault has been rewritten since (a fresh sign-in) and refresh at once instead
+    of serving "sign in again", or the key, for the rest of the interval.
     """
     global _usage_cache, _usage_cache_ts, _vault_signin_marker
     if (
@@ -649,7 +650,7 @@ def _cache_vault_failure(
     if reason is not None:
         unavailable["reason"] = reason
     _publish_usage(unavailable, vault_fp=vault_fp if _names_account(unavailable) else "")
-    if reason == _REASON_SIGNIN_REQUIRED and stamp is not None:
+    if reason in _STAMPED_REASONS and stamp is not None:
         _vault_signin_marker = (unavailable, stamp)
 
 
@@ -662,21 +663,22 @@ async def _vault_write_stamp() -> str:
 
 
 async def _signin_marker_is_stale(payload: dict[str, object]) -> bool:
-    """True when ``payload`` says "sign in again" but the vault changed since.
+    """True when ``payload`` says "sign in again" (or names the key) but the vault changed since.
 
     Only consulted while the vault owns usage. The cached reading is otherwise
     replaced only by the timed refresh, and an identity change is the only other
     trigger; signing back in to the SAME account changes neither, so the pill
     kept "sign in again" for up to ``_USAGE_REFRESH_SECS`` after a good sign-in.
+    An ``api_key`` marker goes the same way: a sign-in then wins over the key.
 
     A vault-path marker carries the write stamp taken before its attempt: any
-    later write (a sign-in, a sign-out) makes it stale. A ``signin_required``
-    marker with no stamp came from the kiro-cli path, which says nothing about
+    later write (a sign-in, a sign-out) makes it stale. Such a marker with no
+    stamp came from the kiro-cli path, which says nothing about
     Crew's sign-in, so it is stale too. A sign-in that stays broken never
     rewrites the vault, so the steady state costs one ``stat`` per poll and no
     API call.
     """
-    if payload.get("reason") != _REASON_SIGNIN_REQUIRED:
+    if payload.get("reason") not in _STAMPED_REASONS:
         return False
     marker = _vault_signin_marker
     if marker is None or marker[0] is not payload:
@@ -866,7 +868,9 @@ async def _refresh_from_vault() -> None:
     stamp = await _vault_write_stamp()
     before = await _vault_fingerprint()
     if not before:
-        _cache_vault_failure("", _REASON_SIGNIN_REQUIRED, stamp=stamp)
+        # The engine signs in with KIRO_API_KEY, whose balance nothing here reads.
+        keyed, _ignored = await asyncio.to_thread(_kas_bundle.api_key_state, warn=False)
+        _cache_vault_failure("", _REASON_API_KEY if keyed else _REASON_SIGNIN_REQUIRED, stamp=stamp)
         return
 
     async def _failed(reason: str | None) -> None:
