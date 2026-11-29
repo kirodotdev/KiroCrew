@@ -135,8 +135,8 @@ high bound is still open (section 10, question 5).
 3. Use a lifetime per backend, from evidence. A backend whose lifetime Crew
    cannot know is skipped, not guessed.
 4. Never compete with the user or the agent: no idle compaction while a turn,
-   tool, approval, question card, subagent, pending injection or armed monitor
-   loop is live. A message that arrives during one waits for a single
+   tool, approval, question card, subagent or pending injection is live, or
+   while an armed monitor loop is due before the cache expires. A message that arrives during one waits for a single
    compaction round-trip at most, and that wait is stated (section 5.5).
 5. At most one idle compaction per idle stretch, deduplicated with the
    threshold compaction.
@@ -271,8 +271,13 @@ tests drive it without real time.
    reserved turn and an empty queue, no question card or approval is pending
    for it, no subagent is attached or queued (the existing fail-closed probe),
    no workflow run for the session is unfinished, no completion injection is
-   pending, the session is not recycling, and no auto-nudge or monitor loop is
-   armed on the slot.
+   pending, the session is not recycling, and no auto-nudge or monitor loop
+   armed on the slot is due before the cache expires. The manager hands the
+   dashboard probe the seconds the cache has left; an active loop refuses when
+   its `next_due_ts` falls within them, or when it has no deadline (a fire in
+   flight) or the time left is unknown. A loop due later starts its next tick
+   on a cold cache either way, so the chat compacts between ticks (open
+   question 3).
 5. The cache is still warm: the last request's start plus the backend's cache
    lifetime is still in the future on the timer's clock. A timer callback the
    event loop delivered late (a paused loop or a suspended host) can run after
@@ -572,9 +577,10 @@ compaction per idle stretch per eligible session.
    compaction cost. Should a backend with a longer cache, such as codex, get
    its own floor once its compaction cost is measured?
 2. Should channel threads be eligible behind the same setting in Phase 1?
-3. Should an armed monitor loop block idle compaction outright, or only when it
-   is due to fire before the cache lifetime ends? The design blocks outright,
-   which is the cheaper and safer default.
+3. Answered: an armed monitor loop blocks idle compaction only when it is due
+   to fire before the cache lifetime ends (section 5.4, item 4). Blocking
+   outright left a chat with a 12- to 15-minute loop on a 5-minute cache
+   paying a cold full-history turn on every tick.
 4. Should a message that arrives while an idle compaction runs cancel it,
    once each compactable harness is shown to leave the conversation intact
    when its `/compact` is cancelled?
