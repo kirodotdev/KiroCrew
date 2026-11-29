@@ -48,6 +48,9 @@ export interface SlackConfigData extends SlackCodeSwitchFields {
   auto_link_sessions?: boolean
   /** `slack.show_in_session_list`: list conversations that start in Slack in the session list (off by default). */
   show_in_session_list?: boolean
+  /** `slack.conductor_mode`, "Always use conductor mode": null (or absent) while
+   *  unset, when new code channels follow `code_channel_defaults.conductor_mode`. */
+  conductor_mode?: boolean | null
   /** `slack.code_channel_dispatch`: let a code channel's conductor hand work to
    *  worker sessions. The sub-toggle under Code channels; off when unset. */
   code_channel_dispatch?: boolean
@@ -76,6 +79,8 @@ export interface SlackConfigData extends SlackCodeSwitchFields {
   /** Whether `config.local.json` sets `slack.code_channel_defaults.conductor_mode`:
    *  `pinned` or `unreadable` disables the switch (the PUT refuses a change). */
   code_channel_conductor_mode_overlay_state?: 'pinned' | 'unreadable' | 'absent'
+  /** The same for `slack.conductor_mode`. */
+  conductor_mode_overlay_state?: 'pinned' | 'unreadable' | 'absent'
   /** The agents the code-channel default-agent picker offers; null when they
    *  could not be listed. */
   code_channel_agents?: string[] | null
@@ -220,6 +225,8 @@ export interface SlackConfigSave extends Partial<Record<SlackCodeSwitchKey, bool
   auto_link_sessions?: boolean
   /** `slack.show_in_session_list`: list conversations that start in Slack in the session list (off by default). */
   show_in_session_list?: boolean
+  /** `slack.conductor_mode`; sent only when changed. */
+  conductor_mode?: boolean
   /** Sent only when changed; turning Code channels on never sends it. */
   code_channel_dispatch?: boolean
   /** Keys sent replace the stored value (null clears); omitted keys are kept. */

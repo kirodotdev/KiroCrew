@@ -251,9 +251,12 @@ _SPLIT_HELPERS: dict[str, str] = {
 #: ``requester`` on ``post_linked_approval`` (the shared user whose message opened
 #: the linked slot's turn may answer its card), and the keyword-only
 #: ``thread_trust`` on ``post_linked_approval`` and ``_build_approval_blocks`` (a
-#: Conductor thread's conductor's card reads "Trust this thread"), and ``bot`` on
-#: ``_persist_channel_config`` (``!channel bot`` saves a channel's Bot).
-_BASE_SHAPE_DIGEST = "e2ecdfe2a66ef54328c857e4d83b699250b0cd285da4c1b07060d99374284828"
+#: Conductor thread's conductor's card reads "Trust this thread"), ``bot`` on
+#: ``_persist_channel_config`` (``!channel bot`` saves a channel's Bot), and the
+#: keyword-only ``conductor_by_default`` and ``typed_text`` on
+#: ``maybe_handle_keyword_command`` (whether ``slack.conductor_mode`` may start a
+#: Conductor thread here, and the typed text that is its goal).
+_BASE_SHAPE_DIGEST = "ba575a0f494f8eef2c04102bb753291413c8b0fc97b2b9cc44b93bd591f05fd4"
 
 #: Definitions that stay in the facade file, each because a repository guard, a
 #: contract or the import-time body reads it there. The reason per entry is in

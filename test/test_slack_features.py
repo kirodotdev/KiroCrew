@@ -183,6 +183,40 @@ class TestConductorAgent:
     def test_an_unreadable_config_reads_as_off(self) -> None:
         assert features.code_channel_conductor_agent(object()) is None
 
+    @pytest.mark.parametrize(
+        ("new", "old", "expected"),
+        [
+            # slack.conductor_mode, once set, wins over the earlier key both ways.
+            (True, False, "kirocrew-conductor"),
+            (False, True, None),
+            # Unset (or malformed): the earlier code-channel key decides, as before.
+            (None, True, "kirocrew-conductor"),
+            ("yes", True, "kirocrew-conductor"),
+            (None, False, None),
+        ],
+    )
+    def test_slack_conductor_mode_wins_over_the_earlier_key_once_set(
+        self, new: object, old: bool, expected: str | None
+    ) -> None:
+        raw: dict = {"code_channel_defaults": {"conductor_mode": old}}
+        if new is not None:
+            raw["conductor_mode"] = new
+        cfg = SimpleNamespace(
+            slack=_build_slack_config(raw), agent=SimpleNamespace(crew_mode_agent="")
+        )
+        assert features.code_channel_conductor_agent(cfg) == expected
+
+    @pytest.mark.parametrize(("new", "old"), [(False, True), (True, False)])
+    def test_a_config_local_pin_of_the_earlier_key_decides_over_the_new_one(
+        self, new: bool, old: bool
+    ) -> None:
+        raw = {"conductor_mode": new, "code_channel_defaults": {"conductor_mode": old}}
+        cfg = SimpleNamespace(
+            slack=_build_slack_config(raw), agent=SimpleNamespace(crew_mode_agent="")
+        )
+        got = features.code_channel_conductor_agent(cfg, earlier_pinned=True)
+        assert got == ("kirocrew-conductor" if old else None)
+
 
 class TestFindFolder:
     def test_by_id(self) -> None:

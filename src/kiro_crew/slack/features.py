@@ -397,16 +397,24 @@ def conductor_mode_offered() -> bool:
     return not local_enable_locked("feature_previews")
 
 
-def code_channel_conductor_agent(cfg: Any, *, agent_cfg: Any = None) -> str | None:
+def code_channel_conductor_agent(
+    cfg: Any, *, agent_cfg: Any = None, earlier_pinned: bool = False
+) -> str | None:
     """The agent "Always use conductor mode" runs new code channels on, or ``None`` when off.
 
-    On only while ``code_channel_defaults.conductor_mode`` is ``True`` in *cfg* AND
-    this build offers conductor mode; then it is the conductor mode agent
+    On only while the switch is ``True`` in *cfg* (``slack.conductor_mode`` once it
+    is set, else the earlier ``code_channel_defaults.conductor_mode``; with
+    *earlier_pinned*, ``config.local.json`` sets the earlier key and it decides, so
+    a ``config.json`` value never beats that pin) AND this build offers conductor
+    mode; then it is the conductor mode agent
     (:func:`kiro_crew.crew_mode.crew_mode_agent`, ``agent.crew_mode_agent``), read
     from *agent_cfg* when given (a caller whose *cfg* keeps only its own section
     live passes the live config), else from *cfg*.
     """
-    if not code_channel_defaults(cfg).conductor_mode or not conductor_mode_offered():
+    stored = getattr(_slack_section(cfg), "conductor_mode", None)
+    earlier = code_channel_defaults(cfg).conductor_mode
+    on = stored if isinstance(stored, bool) and not earlier_pinned else earlier
+    if not on or not conductor_mode_offered():
         return None
     from kiro_crew import crew_mode
 

@@ -172,15 +172,17 @@ async def resolve_session_spec(state: Any, cfg: Any, *, origin_thread_ts: str = 
     from kiro_crew.config import live
 
     agent_cfg = live.snapshot() or cfg
-    conductor_agent = features.code_channel_conductor_agent(cfg, agent_cfg=agent_cfg)
-    if conductor_agent:
-        from kiro_crew.dashboard.slack_code_settings import conductor_overlay_unreadable
+    from kiro_crew.dashboard.slack_code_settings import conductor_overlay_state
 
-        if await asyncio.to_thread(conductor_overlay_unreadable):
-            # config.local.json cannot be read, so whether it turns the switch off
-            # is unknown: off, read now (the live config may keep an older copy).
-            logger.info("code channel: config.local.json unreadable; conductor mode off")
-            conductor_agent = None
+    overlay = await asyncio.to_thread(conductor_overlay_state)
+    conductor_agent = features.code_channel_conductor_agent(
+        cfg, agent_cfg=agent_cfg, earlier_pinned=overlay == "pinned"
+    )
+    if conductor_agent and overlay == "unreadable":
+        # config.local.json cannot be read, so whether it turns the switch off
+        # is unknown: off, read now (the live config may keep an older copy).
+        logger.info("code channel: config.local.json unreadable; conductor mode off")
+        conductor_agent = None
     default_agent = await asyncio.to_thread(resolved_default_agent, agent_cfg)
     if not defaults.folder and state is not None and hasattr(state, "read_folders"):
         # Zero-config: file into the "Code channels" folder, created on first

@@ -494,9 +494,13 @@ again, the channel instead gets a **Resume** button that only you can press.
 A new code channel starts on the default agent: the **Agent** set here, else the default
 folder's own default agent, else your default agent (`agent.default_agent`, or `kirocrew`).
 
-**Always use conductor mode** (`slack.code_channel_defaults.conductor_mode`, under the default
-folder, off by default) runs every new code channel in conductor mode on the conductor mode agent
-(`agent.crew_mode_agent`, `kirocrew-conductor` unless you set another). While it is on it
+**Always use conductor mode** (`slack.conductor_mode`, in the page's **Behavior** section, off
+by default) starts every new Slack thread as a Conductor thread, with its first message as the
+goal, wherever `!conductor` would start one (`slack.thread_conductor` on, and
+`slack.thread_conductor_public_channels` for a public channel). It also runs every new code
+channel in conductor mode on the conductor mode agent
+(`agent.crew_mode_agent`, `kirocrew-conductor` unless you set another). While it is unset, new
+code channels follow the earlier `slack.code_channel_defaults.conductor_mode`. While it is on it
 overrides the **Agent** set here and the folder's agent, and the **Agent** menu is disabled; the
 agent you picked there is kept for when you turn it off. Channels already running keep their
 agent. A conductor hands work to helper agents, so it also needs **Let code channels start
