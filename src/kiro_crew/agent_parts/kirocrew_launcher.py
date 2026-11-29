@@ -25,6 +25,7 @@ if TYPE_CHECKING:
         logger,
         mkdirs_owner_only,
         platform_compat,
+        resolved_command_casing,
         write_text_owner_only,
     )
 
@@ -314,8 +315,11 @@ def _resolve_kirocrew_bin() -> str:
     except Exception:
         logger.debug("kirocrew exec-prefix bin check failed", exc_info=True)
 
-    # 4. PATH lookup (also validated)
-    found = shutil.which("kirocrew")
+    # 4. PATH lookup (also validated). On Windows ``shutil.which`` spells the
+    #    appended extension as ``PATHEXT`` does (``kirocrew.EXE``); the on-disk
+    #    spelling keeps this step equal to steps 1-3 (``kirocrew.exe``) and to
+    #    what the rewriter's absolute-command check hands gatewayd.
+    found = resolved_command_casing(shutil.which("kirocrew"))
     if found and _usable(found):
         _KIROCREW_BIN = found
         return _KIROCREW_BIN
