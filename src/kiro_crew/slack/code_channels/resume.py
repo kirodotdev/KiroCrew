@@ -72,6 +72,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import quote
 
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.slack.code_channels import resume_thread, surface, thread_runtime
 from kiro_crew.slack.code_channels.binding import code_channels_on, live_config
 from kiro_crew.slack.code_channels.store import Binding, store
@@ -1134,7 +1135,10 @@ def _label(verb: str, state: Any, keys: list[str]) -> str:
     who = _names(state, keys) if len(keys) == 1 else _sessions(len(keys))
     who = who.replace("&lt;", "<").replace("&gt;", ">").replace("&amp;", "&")  # plain_text
     label = f"{verb} {who}"
-    return label if len(label) <= 75 else label[:74] + "…"
+    if len(label) <= 75:
+        return label
+    cut = _grapheme_boundary(label, 74) or 74  # not inside a flag, accent or sign
+    return label[:cut] + "…"
 
 
 def _session_links(state: Any, keys: list[str]) -> str:
@@ -1159,7 +1163,10 @@ def _names(state: Any, keys: list[str]) -> str:
         title = str(getattr(slot, "title", "") or key)
         titles.append(title.replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;"))
     text = ", ".join(titles)
-    return text if len(text) <= 300 else text[:299] + "…"
+    if len(text) <= 300:
+        return text
+    cut = _grapheme_boundary(text, 299) or 299  # not inside a flag, accent or sign
+    return text[:cut] + "…"
 
 
 def _trust_on(conductor: Any) -> bool:
