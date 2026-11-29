@@ -438,6 +438,12 @@ Crew's sealed gate extension registers each entry with pi's built-in MCP support
 (`pi.registerMcpServer`, from `PI_MIN_VERSION`). A same-named server in pi's own
 `mcp.json`, user-level or a trusted project's, outranks that registration, so the
 extension refuses its tools (`acp/harness/pi.py`, `test_pi_gate_extension_mcp.py`).
+A Bot worker's spawn and its read-back tell the extension that the session's grant
+is the handed-off servers, and the extension then runs pi's MCP support itself
+(`createMcpExtension`, exported from `PI_MIN_VERSION` on) with no config of its
+own. An extension that registers `/mcp` takes the place of pi's built-in MCP
+support, so the built-in one, which reads pi's `mcp.json` files, does not run in
+that session, and a same-named entry in them refuses nothing there. A chat keeps it.
 
 pi takes a mid-turn steer without the adapter. pi-acp 0.0.34 serves no steer verb,
 and a `session/prompt` sent during a turn is queued and runs as the next turn; pi's
