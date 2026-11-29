@@ -162,6 +162,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/members/{slug}/held-limits/release"): RouteAccess(
         "members.held_limits.release", UNSTABLE
     ),
+    # Owner dashboard only (handlers/workflows.py): 403 for an app token and an internal
+    # caller; reads one step's in-memory transcript, writes nothing.
+    ("GET", "/api/workflows/runs/{run_id}/agents/{agent_id}/transcript"): RouteAccess(
+        "workflows.step_transcript.read", UNSTABLE
+    ),
     # Machine owner only (dashboard/handlers/yolo_ack.py); 403 for anyone else.
     ("GET", "/api/chat/yolo-ack"): RouteAccess("chat.yolo_ack.read", UNSTABLE),
     # Machine owner only; writes the owner's yolo_ack.json record.

@@ -3936,7 +3936,10 @@
         "failed_with_error": "失敗：{{error}}",
         "result": "結果",
         "unknown_error": "不明なエラー",
-        "waiting_for_events": "イベント待機中…"
+        "waiting_for_events": "イベント待機中…",
+        "no_transcript": "このステップのトランスクリプトは保持されていません。",
+        "transcript_dropped": "短く保つため、このトランスクリプトの前半部分は削除されました。",
+        "transcript_load_failed": "このステップのトランスクリプトを読み込めませんでした。"
       },
       "workflowSourcePanel": {
         "cancel": "キャンセル",

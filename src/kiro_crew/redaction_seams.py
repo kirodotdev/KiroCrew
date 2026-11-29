@@ -268,6 +268,10 @@ ALWAYS_REDACTED_SITES: Mapping[str, str] = MappingProxyType(
             "and stored for the dashboard's update notice, so a skipped pass would keep a "
             "fragment"
         ),
+        "workflows/agent_exec.py": (
+            "step_on_event fills a workflow step's kept transcript, which a teammate reads and "
+            "whose bound cuts it after the pass, so a skipped pass would keep a fragment"
+        ),
     }
 )
 

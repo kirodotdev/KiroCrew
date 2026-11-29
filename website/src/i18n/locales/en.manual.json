@@ -977,7 +977,10 @@
         "cancelled": "Cancelled",
         "result": "Result",
         "failed_with_error": "Failed: {{error}}",
-        "unknown_error": "unknown error"
+        "unknown_error": "unknown error",
+        "no_transcript": "No transcript is kept for this step.",
+        "transcript_dropped": "Earlier parts of this transcript were dropped to keep it short.",
+        "transcript_load_failed": "Couldn't load this step's transcript."
       },
       "workflowSourcePanel": {
         "invalid_script": "Invalid script",
