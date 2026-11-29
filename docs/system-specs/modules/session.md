@@ -2754,7 +2754,10 @@ against sweep completeness, and are torn down at `close_all`.
   leftovers before they signal and end them the same way once the root is gone
   (`runtime_tree_kill.kill_ending_session_leftovers`), so a job a closed chat's
   shell already left does not outlive it, and a recycle through either leaves
-  `end_after_recycle` nothing to end. A job whose shell is still running at that
+  `end_after_recycle` nothing to end. So does every other `AcpClient` stop of a
+  live agent (a gate tripwire, a stalled tool or stdin, a steer loop that ignored
+  its cancel, a failed start or fresh conversation; `_kill_process_ending_leftovers`),
+  which no shutdown follows for the process it stopped. A job whose shell is still running at that
   read is in the live tree, so this step does not read or end it. Ending is
   Linux only, as the pinned terminator is; macOS reports and its teardown leaves
   them running.

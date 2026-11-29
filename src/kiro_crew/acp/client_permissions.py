@@ -937,7 +937,7 @@ async def _tripwire_session_config(self: AcpClient, msg: JsonRpcMessage) -> None
         )
     except Exception:  # pragma: no cover - audit is best-effort
         logger.debug("session-config tripwire: audit failed", exc_info=True)
-    await self._kill_process(force=True)
+    await self._kill_process_ending_leftovers(force=True)
     try:
         acp_tool_gate.enforce_runtime_routing(
             self.backend,
@@ -1048,7 +1048,7 @@ async def _tripwire_mimocode_governed_mcp(
         _scrub_observed(issue),
         self._session_id,
     )
-    await self._kill_process(force=True)
+    await self._kill_process_ending_leftovers(force=True)
     try:
         acp_tool_gate.enforce_runtime_routing(self.backend, issue, remedy=remedy)
     except acp_tool_gate.ToolGateUnroutable as exc:
@@ -1196,7 +1196,7 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
         )
     except Exception:  # pragma: no cover - audit is best-effort
         logger.debug("pi gate: audit of the tripwire failed", exc_info=True)
-    await self._kill_process(force=True)
+    await self._kill_process_ending_leftovers(force=True)
     # The remedy is per harness because the unpinned link differs: pi's is the
     # adapter that must keep running Crew's launcher and forwarding dialogs, and
     # this harness's is the plugin composition its own launcher performs.

@@ -164,6 +164,7 @@ _MEMBERS: dict[str, tuple[str, object, str, str]] = {
     "_judge_activated_model": ("function", True, "b60c5fea256e", "client_model_selection"),
     "_judges_permission_requests": ("property", False, "a6632a57e602", "client_class"),
     "_kill_process": ("function", True, "6134da811033", "client_lifecycle"),
+    "_kill_process_ending_leftovers": ("function", True, "2f17f8f4d73a", "client_lifecycle"),
     "_last_steer_monotonic": ("data", False, "", ""),
     "_local_settings_exclusion": ("function", False, "9b2f6da70957", "client_class"),
     "_maybe_audit_tool_call": ("function", True, "7518800ca3bd", "client_tool_events"),
