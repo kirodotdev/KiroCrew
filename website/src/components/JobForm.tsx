@@ -156,6 +156,9 @@ function parseJobDefaults(job?: CronJob) {
   return { name: job.name, message: job.message, agent: job.agent || '', model: job.model || '', channel: job.channel || '', telegramTarget, savedTelegramTarget: telegramTarget, approvalMode: job.approval_mode || '', silent: job.silent || false, strictSchedule: job.strict_schedule || false, hideInChat: job.hide_in_chat || false, minimalContext: job.minimal_context || false, chatFolderId: job.chat_folder_id || '', newChatPerRun: job.new_chat_per_run || false, jobKind: jobKindOf(job), schedMode, intVal, intUnit, weekDays, weekTime, cronExpr: cronRaw, onceAt: '', savedTimeoutSecs: job.timeout_secs || DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(job.timeout_secs || DEFAULT_RUN_LIMIT_SECS) }
 }
 
+/** True when the typed cron text has the five fields the save check asks for. */
+const hasFiveCronFields = (text: string) => text.trim().split(/\s+/).length === 5
+
 /** Build the API body from form state. Returns null if validation fails (sets error). */
 function buildBody(
   f: ReturnType<typeof parseJobDefaults>,
@@ -237,7 +240,7 @@ function buildBody(
     if (tz !== null) body.timezone = tz
   } else {
     const expr = f.cronExpr.trim()
-    if (expr.split(/\s+/).length !== 5) { setError(i18nT('components.jobForm.enter_a_valid_5_field_cron_expression')); return null }
+    if (!hasFiveCronFields(expr)) { setError(i18nT('components.jobForm.enter_a_valid_5_field_cron_expression')); return null }
     body.cron = expr
     if (tz !== null) body.timezone = tz
   }
@@ -519,6 +522,15 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
     set(value)
     if (value && error === i18nT(key)) setError('')
   }
+  // A schedule refusal is stale once the schedule is fixed, or once the mode it
+  // was about is no longer shown.
+  const clearScheduleError = (key: string) => {
+    if (error === i18nT(key)) setError('')
+  }
+  const clearModeErrors = () => {
+    clearScheduleError('components.jobForm.select_at_least_one_day')
+    clearScheduleError('components.jobForm.enter_a_valid_5_field_cron_expression')
+  }
   const editName = editRequired(setName, 'components.jobForm.name_is_required')
   const editMsg = editRequired(setMsg, 'components.jobForm.message_is_required')
   useEffect(() => {
@@ -780,7 +792,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
     }
   }
 
-  const toggleDay = (d: number) => setWeekDays(prev => prev.includes(d) ? prev.filter(x => x !== d) : [...prev, d].sort())
+  const toggleDay = (d: number) => {
+    setWeekDays(prev => prev.includes(d) ? prev.filter(x => x !== d) : [...prev, d].sort())
+    if (!weekDays.includes(d)) clearScheduleError('components.jobForm.select_at_least_one_day')
+  }
 
   // Expose submit to parent via ref
   if (submitRef) submitRef.current = submit
@@ -961,7 +976,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           options={['interval', 'weekly', 'cron', ...(job ? [] : ['once'])]}
           optionLabels={[i18nT('components.jobForm.every_interval'), i18nT('components.jobForm.weekly_schedule'), i18nT('components.jobForm.cron_expression'), ...(job ? [] : [i18nT('components.jobForm.once')])]}
           value={schedMode}
-          onChange={v => setSchedMode(v as 'interval' | 'weekly' | 'cron' | 'once')}
+          onChange={v => { setSchedMode(v as 'interval' | 'weekly' | 'cron' | 'once'); clearModeErrors() }}
           aria-label={i18nT('components.jobForm.schedule')}
           {...uiLocation('schedule.edit-when')}
         />
@@ -1001,7 +1016,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           {/* Plain text, not an ErrorNotice: see `onceHint`. */}
           {onceHint && <span id="jobform-once-hint" className="text-[11px] text-text">{onceHint}</span>}
         </>) : (<>
-          <Input aria-label={i18nT('components.jobForm.cron_expression')} value={cronExpr} onChange={e => setCronExpr(e.target.value)} placeholder="0 9 * * 1-5" />
+          <Input aria-label={i18nT('components.jobForm.cron_expression')} value={cronExpr} onChange={e => { setCronExpr(e.target.value); if (hasFiveCronFields(e.target.value)) clearScheduleError('components.jobForm.enter_a_valid_5_field_cron_expression') }} placeholder="0 9 * * 1-5" />
           {tzSelect}
         </>)}
         </>)}
