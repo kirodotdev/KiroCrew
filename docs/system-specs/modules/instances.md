@@ -1695,11 +1695,15 @@ chat and back does not turn it on. An absent `signinOnLaunch` means on; an
 untouched form still has no draft. A successful launch drops only the draft it
 used, including that toggle, and preserves edits made while the request ran.
 
-**A restart does not resume a launch — it terminalizes it.** The worker is a
-daemon thread, so a gateway restart takes it with the process while the job file
-still reads `running`. `LaunchJobStore.reap_orphans()` runs on first store use in
-a new process and marks every non-terminal job it does not own as `failed`
-("interrupted"), because the alternative is worse than an error: a progress card
+**A restart resumes a launch its engine can resume, and terminalizes the rest.**
+The worker is a daemon thread, so a gateway restart takes it with the process
+while the job file still reads `running`. On first store use in a new process, a
+job a restart stopped after provisioning began and before its crew connected
+runs again on a new worker when its lane's engine has `resume_provision` (the
+built-in EC2 lane does): it waits for the stack the launch started instead of
+creating one ([cloud.md](cloud.md), the `launch_job.py` row). Then
+`LaunchJobStore.reap_orphans()` marks every other non-terminal job it does not own
+as `failed` ("interrupted"), because the alternative is worse than an error: a progress card
 that can never advance, and a `cancel` that returns 200 while signalling a thread
 that no longer exists. Ownership is tracked (`adopt()`) so a live process never
 reaps its own in-flight jobs. The CloudFormation stack may well have completed in
