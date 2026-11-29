@@ -13,7 +13,7 @@ skipping` for pull request after pull request -- the backstop taken out by its
 own cost, exactly when a frozen status could not be corrected by anything else.
 
 GraphQL bills against a SEPARATE pool, and one query carries all three facts for
-a page of pull requests. So the whole scan is a handful of requests and the
+a page of pull requests. So the whole scan stays off the REST pool and the
 sweep no longer competes with the lanes it exists to unfreeze.
 
 Page size starts at 25 and that number is measured, not chosen for tidiness:

@@ -5443,7 +5443,7 @@ Two subtleties:
 
   So completions are delivered by `pr-readiness-sweep.yml`, every 5 minutes (GitHub's
   shortest schedule). It scans every open pull request over GraphQL -- a separate pool
-  from the REST budget the lanes share, a handful of requests for the whole open set --
+  from the REST budget the lanes share --
   and dispatches a recompute for exactly the heads on which a monitored check completed
   after the current verdict was published: 37 heads in a measured 15-minute window,
   against 282 completion events. A pending is examined once it is at least the publish
