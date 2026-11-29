@@ -668,7 +668,8 @@ async def handle_blob_proxy(request: web.Request) -> web.Response:
     # and the same-repo credential carve-out decision at fetch time.  The lookup
     # reads local sync caches only (never fetches), so it is cheap and safe here.
     entry = await asyncio.to_thread(get_registry_app_by_repo, repo) if repo else None
-    # Look up the registry entry's branch; fall back to query param or main
+    # A ``ref`` in the query wins; without one, the registry entry's branch, else main.
+    # Owner credentials still attach only to the entry's configured branch (below).
     ref = request.query.get("ref", "")
     if not ref:
         ref = entry.get("branch", "main") if entry else "main"
