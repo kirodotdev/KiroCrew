@@ -209,7 +209,9 @@ _TOOL_READ_PATH_KEYS = ("path", "file_path", "filePath", "paths", "files")
 
 #: A whitespace/quote-delimited token ending in the skill basename — how a skill
 #: read appears inside a shell command (``cat /x/SKILL.md``). Anchored on the
-#: basename so it cannot match an arbitrary argument.
+#: basename so it cannot match an arbitrary argument. The read credit applies it
+#: to every reading segment, beside the shell's own words: the words add a quoted
+#: path holding a space, and this match keeps an unquoted Windows path whole.
 _SHELL_SKILL_PATH_RE = re.compile(r"""[^\s"'|;&><]+SKILL\.md""")
 
 

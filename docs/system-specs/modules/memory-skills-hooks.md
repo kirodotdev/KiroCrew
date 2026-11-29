@@ -6205,7 +6205,13 @@ would re-create the very mention-as-use conflation that keeps the searches tally
 out of `score()`, and would let a skill-maintenance session push an unread skill
 up the ranking. The shell path attributes a verb **per command segment**
 (`_shell_segments_reading_content`), so `cat a.txt && rm x/SKILL.md` does not
-read as a `cat` of the skill; the structured path allowlists content-returning
+read as a `cat` of the skill. Segments and words are read the way the shell
+reads them (`_split_shell_segments`, `_shell_words`): a separator inside quotes
+does not split a segment, and a quoted or escaped path holding a space is one
+word, so `cat '/home/Jo Smith/skills/x/SKILL.md'` is credited. The raw-segment
+`_SHELL_SKILL_PATH_RE` match stays a candidate beside the words, because a POSIX
+word drops an unquoted backslash and a Windows path is made of them. The
+structured path allowlists content-returning
 tools (`_CONTENT_READ_TOOLS`), so an edit or grep tool carrying a `path` is not
 mistaken for a delivery. kiro-cli's own `read` batches its targets as
 `{"operations": [{"mode": "Line", "path": ...}]}`, and only a `Line` operation
