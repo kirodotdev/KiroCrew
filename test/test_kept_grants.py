@@ -227,6 +227,7 @@ class TestTheUserStopMark:
         disable = MagicMock(side_effect=_disable)
         monkeypatch.setattr(cli_server.service_controller, "disable_service", disable)
         monkeypatch.setattr(cli_server, "sel", MagicMock())
+        monkeypatch.setattr(cli_server, "is_default_home", lambda: True)  # the service's home
         assert cli_server._service_cmd(SimpleNamespace(service_action="disable")) == rc
         disable.assert_called_once()
         assert mark.exists() == (earlier or kept)
@@ -251,24 +252,43 @@ class TestTheUserStopMark:
 
         monkeypatch.setattr(cli_server.service_controller, "disable_service", _disable)
         monkeypatch.setattr(cli_server, "sel", MagicMock())
+        monkeypatch.setattr(cli_server, "is_default_home", lambda: True)  # the service's home
         with pytest.raises(KeyboardInterrupt):
             cli_server._service_cmd(SimpleNamespace(service_action="disable"))
         assert mark.exists() == (earlier or stop_sent)
 
-    def test_service_disable_under_sudo_refuses_before_marking_or_stopping(
-        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    @pytest.mark.parametrize(
+        ("under_sudo", "default_home", "reason"),
+        [
+            (True, True, "under_sudo"),  # the data home is root's
+            (False, False, "not_service_home"),  # a KIROCREW_HOME the service does not use
+        ],
+    )
+    def test_service_disable_from_another_data_home_refuses_before_marking_or_stopping(
+        self,
+        home: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        under_sudo: bool,
+        default_home: bool,
+        reason: str,
     ) -> None:
-        # Under sudo the mark would land in root's data home, not the gateway's.
+        # The mark would land in a home the stopped gateway never reads.
         from kiro_crew import cli_server
 
-        monkeypatch.setenv("SUDO_USER", "alice")
-        monkeypatch.setattr(cli_server.os, "geteuid", lambda: 0, raising=False)
+        if under_sudo:
+            monkeypatch.setenv("SUDO_USER", "alice")
+            monkeypatch.setattr(cli_server.os, "geteuid", lambda: 0, raising=False)
+        else:
+            monkeypatch.delenv("SUDO_USER", raising=False)
+        monkeypatch.setattr(cli_server, "is_default_home", lambda: default_home)
         disable = MagicMock(return_value=(0, True))
         monkeypatch.setattr(cli_server.service_controller, "disable_service", disable)
-        monkeypatch.setattr(cli_server, "sel", MagicMock())
+        sel = MagicMock()
+        monkeypatch.setattr(cli_server, "sel", sel)
         assert cli_server._service_cmd(SimpleNamespace(service_action="disable")) == 1
         disable.assert_not_called()
         assert not _record_path(home, kept_grants.USER_STOP_FILE).exists()
+        assert _audits(sel) == [("service_disable", "denied", f"rc=1 reason={reason}")]
 
     def test_a_gateway_without_a_dashboard_keeps_and_records_yolo_too(self) -> None:
         # The headless server boot runs the same restore, which arms the recorder.

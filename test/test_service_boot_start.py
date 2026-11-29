@@ -82,6 +82,7 @@ def test_service_disable_and_enable_parse(action) -> None:
 def test_service_disable_and_enable_dispatch_and_audit(monkeypatch, sel_rec, action, fn) -> None:
     result = (1, False) if action == "disable" else 1
     monkeypatch.setattr(cli_server.service_controller, fn, lambda _on_stop=None: result)
+    monkeypatch.setattr(cli_server, "is_default_home", lambda: True)  # the service's home
     assert cli_server._service_cmd(argparse.Namespace(service_action=action)) == 1
     assert sel_rec.operations == [f"service_{action}"]
     assert sel_rec.calls[0]["outcome"] == "error"
