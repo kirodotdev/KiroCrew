@@ -916,6 +916,11 @@ async def handle_message_transport(
         # Publish this turn's session identity so managed MCP tools resolve
         # X-Session-Key; one shared writer lives in messaging.identity.
         await publish_turn_identity(sessions, session_key)
+        # A shared user's message marks this session so its Crew tools stay off the
+        # owner's data; the owner's own clears it (slack.turn_requester).
+        from kiro_crew.slack.turn_requester import note_slack_turn
+
+        note_slack_turn(session_key, user_id)
 
         # ── Thread parent, for a Slack-born session opened inside a thread ──
         # A reply in a thread this conversation did not start -- the owner

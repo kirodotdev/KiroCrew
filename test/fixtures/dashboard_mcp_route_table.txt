@@ -27,6 +27,7 @@ POST /api/spawn/{agent_id}/retry api_spawn_retry
 POST /api/spawn/{agent_id}/continue api_spawn_continue
 POST /api/spawn/{agent_id}/steer api_spawn_steer
 POST /api/spawn/{agent_id}/release api_spawn_release
+POST /api/sessions/history-access api_history_access
 HEAD /api/lessons api_lessons
 GET /api/lessons api_lessons
 POST /api/lessons api_lessons_create

@@ -897,6 +897,7 @@ def _linked(running: bool = True) -> tuple[MagicMock, MagicMock]:
     slot = MagicMock()
     type(slot).running = PropertyMock(return_value=running)
     slot.key = "slot1"
+    slot.linked_session_key = ""
     slot.is_closing = False
     slot.executor = "local"
     slot._queue = []

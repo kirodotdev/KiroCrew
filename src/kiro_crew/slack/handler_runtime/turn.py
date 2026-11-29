@@ -942,6 +942,17 @@ async def _run_turn(turn: _SlackTurn) -> bool:
         # them is rebound past this point. Its spec hooks are the template's, so a
         # channel bound to a Crew record is gated by the agent the record runs.
         turn.session_key = session_key
+        # The prompt opens below: a shared user's message marks this session so its
+        # Crew tools stay off the owner's data, and the owner's own typed words clear
+        # it unless a dashboard tab on the session has text queued or a turn under way
+        # (a button's or card's answer carries the agent's text, so it does not).
+        from kiro_crew.slack.turn_requester import note_slack_turn
+
+        note_slack_turn(
+            session_key,
+            user_id,
+            typed=turn.interpret_commands and turn.action_context is None,
+        )
         turn._agent = _agent
         turn.spec_agent = _context_agent
         turn.answer = answer

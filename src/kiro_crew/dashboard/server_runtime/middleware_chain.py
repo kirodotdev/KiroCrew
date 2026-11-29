@@ -264,6 +264,10 @@ def _install_dashboard_middlewares(
     from kiro_crew.dashboard.entry_gate import entry_gate_middleware
     from kiro_crew.dashboard.headless import HEADLESS_KEY, api_only_middleware
     from kiro_crew.dashboard.redaction_audience import redaction_audience_middleware
+    from kiro_crew.dashboard.shared_turn import (
+        shared_turn_arrival_middleware,
+        shared_turn_owner_data_middleware,
+    )
 
     # Explicit middleware ordering — self-documenting and immune to future insertions
     app.middlewares[:] = [
@@ -277,6 +281,9 @@ def _install_dashboard_middlewares(
         # request is in flight cannot unmark it (dashboard/card_send.py). The latency
         # layer above awaits nothing before it calls this one.
         card_turn_arrival_middleware,
+        # Beside it, for the same reason: which sessions a Slack shared user drives
+        # as the request arrives (dashboard/shared_turn.py).
+        shared_turn_arrival_middleware,
         # The relay-path header rule (dashboard/kiro_relay): a request the in-process
         # relay client handed over is verified and served with every x-kiro-relay-*
         # header removed, before any barrier or auth layer reads a header; every
@@ -291,16 +298,17 @@ def _install_dashboard_middlewares(
         # so on a request the rule admitted this layer has nothing to drop.
         relay_header_strip_middleware,
         # The entry port (dashboard/entry_gate.py): a request that arrived on it is
-        # marked and held to the Crew API. Only the four layers above run first: route
-        # latency, the card turn mark, the relay-path rule (which reads headers and can
-        # refuse) and the relay-header strip. Outer to the deny-audit boundary, the web
+        # marked and held to the Crew API. Only the five layers above run first: route
+        # latency, the card turn mark, the shared-user arrival record, the relay-path
+        # rule (which reads headers and can refuse) and the relay-header strip. Outer
+        # to the deny-audit boundary, the web
         # origin routers and every barrier inside them, so each sees the request as
         # forwarded and none serves another origin on this port.
         entry_gate_middleware,
         # Outer to every barrier that can refuse, so a pre-audit 403 is recorded
         # by POSITION rather than by each deny site remembering to. Inner to the
-        # latency middleware, the card turn mark, the two relay-header layers and
-        # the entry gate only, which keeps the
+        # latency middleware, the card turn mark, the shared-user arrival record,
+        # the two relay-header layers and the entry gate only, which keeps the
         # latency layer's "times the FULL in-gateway handling" contract intact.
         deny_audit_middleware,
         # Inner to the deny-audit boundary and outer to the host canonicalization
@@ -345,6 +353,10 @@ def _install_dashboard_middlewares(
         # a turn started by a Dashboard card hands no work to another session or job
         # (dashboard/card_send.py).
         card_turn_delegation_middleware,
+        # Inner to token auth (it reads ``internal_auth``): a session a Slack shared
+        # user drives does not reach the owner's other conversations, memory,
+        # artifacts, runs or schedules (dashboard/shared_turn.py).
+        shared_turn_owner_data_middleware,
         # Inner to token auth (it reads the ``app`` claim) and to the audit
         # record: every /api/chat/slots/{slot}/* route takes one app-ownership
         # decision here before its handler runs (dashboard/slot_ownership.py).
@@ -398,10 +410,11 @@ def _install_api_middlewares(
     """Install the headless (``--slack-only``) API server's middleware chain on *app*.
 
     At parity with :func:`_install_dashboard_middlewares` over the MCP route surface
-    both servers mount: route latency outermost, then the relay-path header rule, the
-    client-sent relay-header strip just inside it, the deny-audit boundary, the
-    ``Host`` barrier, CSRF, token auth with no SPA shell, the redaction audience, the
-    SEL request audit and the per-slot ownership checkpoint.
+    both servers mount: route latency outermost, then the shared-user arrival record,
+    the relay-path header rule, the client-sent relay-header strip just inside it, the
+    deny-audit boundary, the ``Host`` barrier, the compressed-body refusal, CSRF,
+    token auth with no SPA shell, the redaction audience, the SEL request audit, the
+    shared-user owner-data refusal and the per-slot ownership checkpoint.
     ``_register_workflow_lifecycle`` appends its gate after it.
     """
     # SEL audit middleware — log mutating MCP tool calls
@@ -446,15 +459,23 @@ def _install_api_middlewares(
         return await handler(request)  # type: ignore[operator]
 
     from kiro_crew.dashboard.redaction_audience import redaction_audience_middleware
+    from kiro_crew.dashboard.shared_turn import (
+        shared_turn_arrival_middleware,
+        shared_turn_owner_data_middleware,
+    )
 
-    # Explicit ordering mirrors start_dashboard: latency → relay rule → relay strip →
-    # deny-audit → host → csrf → token → redaction audience → audit.
+    # Explicit ordering mirrors start_dashboard: latency → shared-user arrival →
+    # relay rule → relay strip → deny-audit → host → compressed body → csrf → token →
+    # redaction audience → audit → shared-user refusal → slot ownership.
     app.middlewares[:] = [
         # Outermost: privacy-safe, bounded-cardinality per-route latency (rec #1).
         # The MCP routes are registered AFTER this assignment, so the middleware
         # captures its route-template set LAZILY on the first request (by which
         # point every route is registered) — see make_route_latency_middleware.
         make_route_latency_middleware(),
+        # Same shared-user arrival record as the dashboard chain: a Slack-only
+        # gateway serves the same tools to the same turns.
+        shared_turn_arrival_middleware,
         # Same relay-path header rule as the dashboard chain. This server builds no
         # relay ingress, so the layer hands every request on to the strip below.
         relay_ingress_middleware(strict_internal_paths=_STRICT_INTERNAL_API_PATHS),
@@ -483,6 +504,8 @@ def _install_api_middlewares(
         # Same audience rule as the dashboard chain, right after token auth.
         redaction_audience_middleware,
         sel_audit_middleware,
+        # Same owner-data refusal as the dashboard chain.
+        shared_turn_owner_data_middleware,
         # Same per-slot app-ownership checkpoint as the dashboard chain, so a
         # per-slot route registered on this server is decided the same way.
         slot_ownership_middleware,

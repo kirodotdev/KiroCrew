@@ -671,6 +671,7 @@ def test_the_whole_census_holds_the_known_rebinds_and_an_owner_s_definitions() -
 _DASHBOARD_CHAIN = (
     ("route_latency_middleware", "make_route_latency_middleware.<locals>."),
     ("card_turn_arrival_middleware", "card_turn_arrival_middleware"),
+    ("shared_turn_arrival_middleware", "shared_turn_arrival_middleware"),
     ("_relay_ingress", "relay_ingress_middleware.<locals>."),
     ("relay_header_strip_middleware", "relay_header_strip_middleware"),
     ("entry_gate_middleware", "entry_gate_middleware"),
@@ -686,6 +687,7 @@ _DASHBOARD_CHAIN = (
     ("redaction_audience_middleware", "redaction_audience_middleware"),
     ("sel_audit_middleware", "_install_dashboard_middlewares.<locals>."),
     ("card_turn_delegation_middleware", "card_turn_delegation_middleware"),
+    ("shared_turn_owner_data_middleware", "shared_turn_owner_data_middleware"),
     ("slot_ownership_middleware", "slot_ownership_middleware"),
     ("spa_fallback", "_install_dashboard_middlewares.<locals>."),
     ("_workflow_ready", "_register_workflow_lifecycle.<locals>."),
@@ -695,6 +697,7 @@ _DASHBOARD_CHAIN = (
 )
 _API_CHAIN = (
     ("route_latency_middleware", "make_route_latency_middleware.<locals>."),
+    ("shared_turn_arrival_middleware", "shared_turn_arrival_middleware"),
     ("_relay_ingress", "relay_ingress_middleware.<locals>."),
     ("relay_header_strip_middleware", "relay_header_strip_middleware"),
     ("deny_audit_middleware", "_make_deny_audit_middleware.<locals>."),
@@ -704,6 +707,7 @@ _API_CHAIN = (
     ("middleware", "token_auth_middleware.<locals>."),
     ("redaction_audience_middleware", "redaction_audience_middleware"),
     ("sel_audit_middleware", "_install_api_middlewares.<locals>."),
+    ("shared_turn_owner_data_middleware", "shared_turn_owner_data_middleware"),
     ("slot_ownership_middleware", "slot_ownership_middleware"),
     ("team_config_middleware", "team_config_middleware"),
     ("_workflow_ready", "_register_workflow_lifecycle.<locals>."),

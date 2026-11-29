@@ -777,6 +777,11 @@ def _hands_off_queue_on_exit(
         )
         if card_mark is not None:
             card_mark.__enter__()
+        # The owner's own dashboard words end a Slack shared user's hold on the
+        # session's owner-data tools (slack.turn_requester).
+        from kiro_crew.slack.turn_requester import note_dashboard_turn
+
+        note_dashboard_turn(state, slot, kwargs)
         # A Stop pressed while fair admission or the turn's preparation waits
         # finds this runner here and ends it (``_preparing_turn``). An
         # agent-started turn is left out: its cycle already runs natively, and
