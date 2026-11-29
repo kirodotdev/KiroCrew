@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 import yaml
+from ai_review_workflows_helpers import _bash
 
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
@@ -158,6 +159,11 @@ def _git(repo: Path, *args: str) -> None:
 
 
 def test_the_listing_names_deleted_files_and_both_names_of_a_move(steps, tmp_path) -> None:
+    # The job runs the step in Git Bash; on Windows the first `bash` on PATH can be
+    # the WSL launcher, which runs nothing.
+    bash = _bash()
+    if bash is None:
+        pytest.skip("the listing step needs Bash (Git Bash on Windows)")
     # A pull_request run checks out the merge commit, whose first parent is the
     # base branch's tip; the listing must name only what the pull request changed.
     repo = tmp_path / "repo"
@@ -187,9 +193,9 @@ def test_the_listing_names_deleted_files_and_both_names_of_a_move(steps, tmp_pat
     listed = tmp_path / "changed.txt"
     step = _step(steps, "List the files this pull request changed")
     subprocess.run(
-        ["bash", "-c", step["run"]],
+        [bash, "-c", step["run"]],
         cwd=repo,
-        env={**os.environ, "CHANGED_FILE": str(listed)},
+        env={**os.environ, "CHANGED_FILE": listed.as_posix()},
         check=True,
         capture_output=True,
         **UTF8_TEXT,
