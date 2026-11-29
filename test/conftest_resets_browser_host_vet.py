@@ -29,6 +29,6 @@ def _no_browser_host_lookups(_floor_monkeypatch):
             return ["93.184.215.14"]
 
         _floor_monkeypatch.setattr(vet, "resolve", _public)
-        _floor_monkeypatch.setattr(vet, "proxied", lambda: False)
+        _floor_monkeypatch.setattr(vet, "proxied", lambda _url: False)
         _floor_monkeypatch.setattr(vet, "_cache", {})
     yield

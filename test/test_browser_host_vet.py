@@ -52,7 +52,7 @@ def lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return ANSWERS[host]
 
     monkeypatch.setattr(host_vet, "resolve", resolve)
-    monkeypatch.setattr(host_vet, "proxied", lambda: False)
+    monkeypatch.setattr(host_vet, "proxied", lambda _url: False)
     monkeypatch.setattr(host_vet, "_cache", {})
     return asked
 
@@ -85,27 +85,43 @@ def test_a_name_with_only_public_answers_passes_with_them(lookups: list[str]) ->
     assert lookups == ["public.example"], "folded as the browser reads the host"
 
 
-def test_an_unresolved_name_is_admitted_and_not_cached(lookups: list[str]) -> None:
-    """As before the lookup existed: a network whose names resolve elsewhere keeps working."""
+def test_an_unresolved_name_is_admitted_and_the_failure_is_cached(lookups: list[str]) -> None:
+    """As before the lookup existed; one op checks a page several times, so a failure
+    is reused within the TTL rather than costing a timeout at each check."""
     assert run(host_vet.check_url("https://nowhere.example/")) == host_vet.HostCheck(False, ())
     run(host_vet.check_url("https://nowhere.example/"))
-    assert lookups == ["nowhere.example", "nowhere.example"]
+    assert lookups == ["nowhere.example"]
 
 
 def test_nothing_is_resolved_while_a_proxy_is_configured(
     lookups: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(host_vet, "proxied", lambda: True)
+    monkeypatch.setattr(host_vet, "proxied", lambda _url: True)
     assert run(host_vet.check_url("http://loop.example/")) is None
     assert run(host_vet.landing_inward("http://loop.example/", lambda: _REMOTE_LOOP)) is False
     assert lookups == []
 
 
-def test_the_proxy_probe_reads_urllibs_settings(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(host_vet.urllib.request, "getproxies", lambda: {"https": "http://p:3128"})
-    assert host_vet._proxy_configured() is True
-    monkeypatch.setattr(host_vet.urllib.request, "getproxies", lambda: {"ftp": "http://p:21"})
-    assert host_vet._proxy_configured() is False
+@pytest.mark.parametrize(
+    ("url", "bypass", "carried"),
+    [
+        ("https://a.example/", "", True),
+        ("http://a.example/", "", False),  # only HTTPS has a proxy: HTTP connects directly
+        ("https://a.example/", "a.example", False),
+        ("https://a.example/", "*", False),
+    ],
+)
+def test_a_proxy_counts_only_for_its_scheme_and_outside_its_bypass_list(
+    monkeypatch: pytest.MonkeyPatch, url: str, bypass: str, carried: bool
+) -> None:
+    for name in ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY", "http_proxy", "HTTP_PROXY"):
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setenv("https_proxy", "http://127.0.0.1:3128")
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
+    if bypass:
+        monkeypatch.setenv("no_proxy", bypass)
+        monkeypatch.setenv("NO_PROXY", bypass)
+    assert host_vet._proxy_carries(url) is carried
 
 
 def test_a_lookup_that_times_out_counts_as_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -113,7 +129,7 @@ def test_a_lookup_that_times_out_counts_as_unresolved(monkeypatch: pytest.Monkey
         raise asyncio.TimeoutError  # what the lookup's wait_for raises past its budget
 
     monkeypatch.setattr(host_vet, "resolve", timed_out)
-    monkeypatch.setattr(host_vet, "proxied", lambda: False)
+    monkeypatch.setattr(host_vet, "proxied", lambda _url: False)
     monkeypatch.setattr(host_vet, "_cache", {})
     assert run(host_vet.check_url("https://slow.example/")) == host_vet.HostCheck(False, ())
 
@@ -327,7 +343,7 @@ def test_http_get_pins_a_public_name_to_the_approved_addresses(
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://public.example/a"}))
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://nowhere.example/a"}))
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://93.184.215.14/a"}))
-    monkeypatch.setattr(host_vet, "proxied", lambda: True)
+    monkeypatch.setattr(host_vet, "proxied", lambda _url: True)
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://lan.example/a"}))
     sent = [kw.get("addresses") for h, kw in browser.calls if h == "http_get"]
     assert sent == [

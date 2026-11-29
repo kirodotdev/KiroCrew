@@ -14,10 +14,10 @@ working. An IP literal needs no lookup: the gate already judged it.
 A name that does not resolve here is admitted, as it was before this check: a
 network whose names only resolve elsewhere keeps browsing. Its page is judged
 after it loads instead, by the address the browser connected to
-(:func:`remote_is_inward`, from CDP's ``Network.responseReceived``). When this
-computer names an HTTP(S) proxy (:func:`proxied`) nothing is resolved at all: the
-proxy, not this computer, reaches the host, and a connection's remote address is
-the proxy's. ``http_get`` makes its own connection, so it pins the connection to
+(:func:`remote_is_inward`, from CDP's ``Network.responseReceived``). A URL an
+HTTP(S) proxy carries (:func:`_proxy_carries`: one named for its scheme, host not
+bypassed) is not resolved at all: the proxy, not this computer, reaches the host,
+and a connection's remote address is the proxy's. ``http_get`` makes its own connection, so it pins the connection to
 the addresses this lookup approved (``helper_worker._local_http_get``).
 
 shortcut: a name that answers this lookup with a public address and the browser's
@@ -69,18 +69,23 @@ async def _getaddrinfo(host: str) -> Sequence[str]:
     return [str(info[4][0]) for info in infos]
 
 
-def _proxy_configured() -> bool:
-    """Whether this computer names an HTTP(S) proxy (the environment, or the OS settings)."""
+def _proxy_carries(url: str) -> bool:
+    """Whether *url* goes through an HTTP(S) proxy: one named for its scheme, not bypassed.
+
+    urllib's own reading (the environment and the OS settings, with their bypass
+    list), which is also what ``http_get``'s worker connects by.
+    """
     try:
-        found = urllib.request.getproxies()
+        parts = urlsplit(url)
+        proxy = urllib.request.getproxies().get(parts.scheme.lower())
+        return bool(proxy) and not urllib.request.proxy_bypass(parts.hostname or "")
     except Exception:  # noqa: BLE001 - an unreadable setting names no proxy
         return False
-    return bool(found.get("http") or found.get("https"))
 
 
 #: The resolver and the proxy probe; tests replace them.
 resolve: Callable[[str], Awaitable[Sequence[str]]] = _getaddrinfo
-proxied: Callable[[], bool] = _proxy_configured
+proxied: Callable[[str], bool] = _proxy_carries
 #: host -> (when it was resolved, the addresses).
 _cache: dict[str, tuple[float, tuple[str, ...]]] = {}
 
@@ -92,14 +97,13 @@ async def _lookup(host: str, now: Callable[[], float] = time.monotonic) -> tuple
     if hit is not None and stamp - hit[0] < CACHE_TTL_S:
         return hit[1]
     try:
-        answers = await asyncio.wait_for(resolve(host), RESOLVE_TIMEOUT_S)
+        answers: Sequence[str] = await asyncio.wait_for(resolve(host), RESOLVE_TIMEOUT_S)
     except (OSError, UnicodeError, ValueError, asyncio.TimeoutError):
-        return ()  # not cached: the next op asks again
+        answers = ()  # cached too: an op checks a page several times, each a timeout
     addresses = tuple(dict.fromkeys(str(a) for a in answers))
-    if addresses:
-        if len(_cache) >= CACHE_MAX:
-            _cache.clear()
-        _cache[host] = (stamp, addresses)
+    if len(_cache) >= CACHE_MAX:
+        _cache.clear()
+    _cache[host] = (stamp, addresses)
     return addresses
 
 
@@ -107,11 +111,12 @@ async def check_url(url: str) -> HostCheck | None:
     """Resolve *url*'s host when the gate admitted it by name; ``None`` when it did not.
 
     ``None`` means there is nothing to judge: an IP literal (already judged), a URL
-    the gate refuses, an operator-listed loopback origin, or any URL while a proxy is
-    configured. A name that does not resolve is not ``inward`` and has no addresses.
+    the gate refuses, an operator-listed loopback origin, or a URL a proxy carries
+    (:func:`_proxy_carries`). A name that does not resolve is not ``inward`` and has no
+    addresses.
     """
     host = url_gate.public_dns_name(url)
-    if host is None or await asyncio.to_thread(proxied):
+    if host is None or await asyncio.to_thread(proxied, url):
         return None
     addresses = await _lookup(host)
     return HostCheck(any(address_is_not_public(a) for a in addresses), addresses)
