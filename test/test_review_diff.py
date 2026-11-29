@@ -599,7 +599,7 @@ def test_the_scope_diff_job_holds_nothing_worth_reaching() -> None:
     assert upload["uses"] in _pins("actions/upload-artifact", SCOPE_LANE)
     code = _code(_diff_step(SCOPE_LANE)["run"])
     (call,) = [ln for ln in code if "python3 " in ln]
-    assert '"$BASE_SHA...$HEAD_SHA" > "$PATCH"' in call
+    assert '"$diff_base...$HEAD_SHA" > "$PATCH"' in call
 
 
 def test_generate_reads_only_the_diff_the_diff_job_built() -> None:
@@ -635,3 +635,57 @@ def test_generate_reads_only_the_diff_the_diff_job_built() -> None:
     names = [str(s.get("name") or s.get("uses") or "") for s in steps]
     creds = next(i for i, n in enumerate(names) if "configure-aws-credentials" in n)
     assert names.index(download["name"]) < names.index(check["name"]) < creds
+
+
+@_real_git
+def test_the_scope_lane_reads_a_rebased_branch_from_its_base_branch(tmp_path: Path) -> None:
+    """A stale event `base.sha` puts no base-branch commit in the scope or the patch.
+
+    The event's `base.sha` can be older than the commit a rebased branch sits on, and
+    a three-dot range from it names every base commit in between as this change.
+    Here one of those touched the security surface, which would put a docs-only pull
+    request in scope and hand the reviewer a file it never changed.
+    """
+    origin = _Repo(tmp_path / "origin")
+    stale = origin.commit({".github/scripts/review_diff.py": BUILDER.read_text(encoding="utf-8")})
+    origin.commit({"src/kiro_crew/security/landed_on_main.py": "landed = 1\n"})
+    origin.git("switch", "-q", "-c", "topic")
+    head = origin.commit({"docs/rebased.md": "rebased\n"})
+    # The lane's base checkout: every branch fetched, the event's base.sha checked out.
+    work = tmp_path / "work"
+    origin.git("clone", "-q", str(origin.path), str(work))
+    origin.git("-C", str(work), "checkout", "-q", "--detach", stale)
+    output = tmp_path / "github-output"
+    output.write_text("", encoding="utf-8")
+    patch = tmp_path / "authentic.patch"
+    env = {
+        **origin.env,
+        # The step's bare `python3` must reach a real interpreter, not a version-manager shim.
+        "PATH": f"{Path(sys.executable).parent}{os.pathsep}{os.environ['PATH']}",
+        "BASE_SHA": stale,
+        "BASE_REF": "main",
+        "HEAD_SHA": head,
+        "FORCED": "false",
+        "GITHUB_OUTPUT": str(output),
+        "PATCH": str(patch),
+        "RUNNER_TEMP": str(tmp_path),
+    }
+    scope = next(s for s in _steps(SCOPE_LANE) if s.get("name") == "Resolve review scope")
+    steps = (_diff_step(SCOPE_LANE), scope)
+    for step in steps:
+        res = subprocess.run(
+            ["bash", "-c", str(step["run"])],
+            cwd=work,
+            env=env,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            timeout=FALLBACK_TIMEOUT_SECS,
+        )
+        assert res.returncode == 0, (step["name"], res.stdout, res.stderr)
+    assert output.read_text(encoding="utf-8").splitlines() == ["in_scope=false"]
+    headers = [s.split("\n", 1)[0] for s in _sections(patch.read_text(encoding="utf-8"))]
+    assert headers == ["diff --git a/docs/rebased.md b/docs/rebased.md"]
+    # One range start for both, so the scope cannot skip what the patch shows.
+    starts = [[ln for ln in _code(s["run"]) if ln.startswith("diff_base=")] for s in steps]
+    assert len(starts[0]) == 1 and starts[0] == starts[1], starts
