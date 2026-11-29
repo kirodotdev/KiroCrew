@@ -15,7 +15,7 @@ import { useSortableTable } from '../hooks/useSortableTable'
 import { useScrollEdges } from '../hooks/useScrollEdges'
 import { useArmedDelete } from '../hooks/useArmedDelete'
 import SortableHeader from '../components/SortableHeader'
-import { EVENTS, KAS_ONLY_EVENTS, AGENT_REQUESTED_EVENTS } from './hookEventWireValues'
+import { EVENTS, KAS_ONLY_EVENTS, AGENT_REQUESTED_EVENTS, TOOL_MATCHER_EVENTS } from './hookEventWireValues'
 import HookLaneMatcherHelp, { laneSelector } from './HookLaneMatcherHelp'
 
 import { i18nT } from '../i18n/t'
@@ -50,6 +50,8 @@ const EVENT_STYLE: Record<string, string> = {
   FileDeleted: 'bg-warn-subtle text-warn-text border-warn/30',
   UserTriggered: 'bg-accent/15 text-accent border-accent/30',
   SessionLaneChanged: 'bg-accent/15 text-accent border-accent/30',
+  ApprovalRequested: 'bg-warn-subtle text-warn-text border-warn/30',
+  ApprovalDecided: 'bg-warn-subtle text-warn-text border-warn/30',
 }
 
 const EVENT_BADGE: Record<string, 'ok' | 'err' | 'warn' | 'aim'> = {
@@ -59,6 +61,7 @@ const EVENT_BADGE: Record<string, 'ok' | 'err' | 'warn' | 'aim'> = {
   FileCreated: 'ok', FileEdited: 'ok', FileDeleted: 'warn',
   UserTriggered: 'ok',
   SessionLaneChanged: 'ok',
+  ApprovalRequested: 'warn', ApprovalDecided: 'warn',
 }
 
 const EVENT_ORDER = Object.fromEntries(EVENTS.map((e, i) => [e, i]))
@@ -172,7 +175,7 @@ function HookForm({ hook, onSave, onCancel }: {
   const [command, setCommand] = useState(hook?.command || '')
   const [skills, setSkills] = useState<string[]>(hook?.skills || [])
   const [timeout, setTimeout_] = useState(hook?.timeout || 30)
-  const isToolHook = event === 'PreToolUse' || event === 'PostToolUse'
+  const isToolHook = TOOL_MATCHER_EVENTS.includes(event)
   // A lane matcher keys on a tag id inside `added:<id>;`, so a glob copied from the
   // generic `*deploy*` hint matches nothing, or matches leaving the lane as well.
   const isLaneGlob = event === 'SessionLaneChanged' && matcherMode === 'glob'

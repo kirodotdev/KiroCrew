@@ -159,7 +159,7 @@ the harness's decision, not something this product reimplements.
 A hook is a shell command bound to an event. It can inject context, inspect a
 tool call before it runs, or block it outright.
 
-### The six events
+### The eight events
 
 | Event | Fires | Exit 0 does |
 |---|---|---|
@@ -169,6 +169,8 @@ tool call before it runs, or block it outright.
 | `PostToolUse` | after a tool ran | nothing |
 | `Stop` | the turn ends | usually nothing — but see the continuation contract below |
 | `SessionLaneChanged` | a dashboard user moves a session between board lanes, or starts one in a folder whose tags include a lane — an agent's move fires nothing | nothing |
+| `ApprovalRequested` | the approval card for a dashboard chat turn's own tool call starts waiting for an answer | nothing (notify-only, see [The approval events](#the-approval-events)) |
+| `ApprovalDecided` | that card is answered or ends, after its `ApprovalRequested` run finished | nothing (notify-only) |
 
 A spawned sub-agent fires `AgentSpawn` (on a new session) and `UserPromptSubmit`
 (with the task its parent wrote) before its prompt is sent, and their exit-0
@@ -321,6 +323,33 @@ map is a closed set of its own five names, and a spec carrying a sixth key does
 not load at all, so a hook saved against one of these triggers is kept here and
 left out of that file.
 
+### The approval events
+
+`ApprovalRequested` and `ApprovalDecided` tell a script that a dashboard chat
+turn is waiting for you, for a status light, a desk display or a phone ping.
+They are notify-only: both ignore exit code and stdout, and both run as their own
+task, off the prompt's path, so a hook can neither answer the card nor hold it up.
+
+`ApprovalRequested` fires once when the approval card for the turn's own tool
+call starts waiting. `ApprovalDecided` fires once when that card is answered or
+ends, only for a card that fired `ApprovalRequested`, and always after that run
+has finished. Its `decision` is `approved`, `rejected` or `expired` (nobody
+answered: the window ran out, or the turn ended under the open card).
+`approved` means the prompt was approved; the call can still be refused after
+that.
+
+Both read `hook_event_name`, `cwd`, `session_key`, `request_id` and `tool_name`
+on stdin, plus `decision` on `ApprovalDecided`. `tool_name` is the tool's own
+name, never the call's title or command line, and there is no tool input and no
+sub-agent key. A prompt is named by `session_key` and `request_id` together,
+because `request_id` alone repeats across sessions. A matcher filters on the tool
+name, as on `PreToolUse`.
+
+They are Hooks-page events only: an agent spec or a `~/.kiro/hooks` file cannot
+name them. They fire nothing for approval cards raised outside the chat's own
+turn (a spawned sub-agent's, a scheduled run's or a task run's), for an MCP
+server's request for input, or for approvals asked in a messaging-channel turn.
+
 ### What a hook runs
 
 A hook's `command` is one shell command line, stored in `~/.kiro/crew/hooks.json`.
@@ -403,7 +432,7 @@ A hook's fields:
 
 | Field | Means |
 |---|---|
-| `event` | one of the twelve above |
+| `event` | one of the fourteen above |
 | `matcher` | what the hook filters on; empty means every call, or every message |
 | `matcher_mode` | `glob` (default), `regex`, or `contains` — read only for the message events, never for a tool matcher |
 | `command` | the shell line |
@@ -412,13 +441,14 @@ A hook's fields:
 | `enabled` | off hooks stay on disk and never fire |
 
 **A tool matcher and a message matcher are matched differently.** On
-`PreToolUse` and `PostToolUse` the matcher is compared against the tool name with
+`PreToolUse`, `PostToolUse`, `ApprovalRequested` and `ApprovalDecided` the
+matcher is compared against the tool name with
 a fixed glob-style vocabulary — an exact name, `prefix*`, `*suffix`,
 `*contains*`, or `*` for everything, with `|` between plain tool names
 (`fs_write|execute_bash` meets either tool, and the whole text is still one
 pattern too, so the shell command `ls|wc` meets `ls|wc`; a matcher holding a glob
 character or a space is not split) — and `matcher_mode` is not consulted at all.
-The form knows this and hides the mode control for those two events. On
+The form knows this and hides the mode control for those four events. On
 `UserPromptSubmit`, `AgentSpawn` and `Stop` the matcher runs against the message
 or the final assistant text, and on `SessionLaneChanged` against the lane tokens
 the transition produced (`added:<id>;` and `removed:<id>;`); in all four

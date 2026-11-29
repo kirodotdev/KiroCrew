@@ -304,7 +304,9 @@ async def api_hook_test(request: web.Request) -> web.Response:
     # circular import: kiro_crew.hooks pulls dashboard state at module load, so
     # this handler defers the import to call time (matches _get_hook_store above).
     from kiro_crew.hooks import (  # noqa: F811
+        HOOK_EVENT_APPROVAL_DECIDED,
         HOOK_EVENT_SESSION_LANE_CHANGED,
+        HOOK_EVENTS_APPROVAL,
         HOOK_EVENT_STOP,
         HOOK_EVENT_USER_PROMPT_SUBMIT,
         run_script_hook,
@@ -355,6 +357,18 @@ async def api_hook_test(request: web.Request) -> web.Response:
             "added": ["done"],
             "removed": ["review"],
         }
+    elif hook.event in HOOK_EVENTS_APPROVAL:
+        # Test has no prompt, so the session, request and tool are placeholders,
+        # in the shape a live fire sends (``approval_hooks``).
+        hook_event = {
+            "hook_event_name": hook.event,
+            "cwd": os.getcwd(),
+            "session_key": "dashboard:chat-1",
+            "request_id": "1",
+            "tool_name": "write",
+        }
+        if hook.event == HOOK_EVENT_APPROVAL_DECIDED:
+            hook_event["decision"] = "approved"
     result = await run_script_hook(hook, context, hook_event)
     _sel().log_tool_invocation(
         session_key="dashboard:hook_test",

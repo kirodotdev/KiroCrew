@@ -8304,6 +8304,43 @@ other events stalling anyway. It remains a CALLER-side workaround: the cause-lev
 resolution, or a cached fingerprint, in the owning module. Synchronous callers outside this module still
 resolve inline and still stall.
 
+### `ApprovalRequested` / `ApprovalDecided` - notify-only approval events (`hook_approval_events.py`)
+
+Decided in #44088 (`docs/decisions/2026-11-29-approval-prompts-fire-two-notify-only-hook-events.md`).
+Both are in `HOOK_EVENTS` (the dashboard approval prompt fires them) and in
+`ALLOWED_HOOK_EVENTS`, and both are absent from `_VALID_HOOK_EVENTS` and from
+`kas_wire._CREW_EVENT_TO_ACP_TRIGGER`: they are Hooks-page events only, so an agent
+spec or a `~/.kiro/hooks` file cannot name them, and the #41937 decision that
+`PermissionRequest` stays unsupported is unchanged. `ALLOWED_HOOK_EVENTS` now
+carries fourteen names; the enterprise policy language's `hookEvent` enum keeps
+its twelve, and `test_enterprise_policy_translate_terms.py` pins these two as the
+only difference.
+
+**Call sites.** `permission_prompt._on_permission_prompt` schedules
+`ApprovalRequested` in the branch where the card will really wait (after
+`schedule_pending_approval`, before the `wait_for`), and `ApprovalDecided` in the
+prompt's `finally`, beside `crew_log_emit.on_approval_decided`, only when the first
+was scheduled. Each fire is its own `asyncio` task, held in the gateway's `_background_tasks` set (else `hook_approval_events._TASKS`), as `schedule_pending_approval` holds its own;
+the prompt never awaits it, and the second awaits the first before it runs, so a
+hook sees the two in order. A request that is not the turn's own (`native_child_call`
+or a `sub_session_id`) fires neither.
+
+**Payload.** `hook_event_name`, `cwd`, `session_key`, `request_id`, `tool_name`
+(the request's canonical tool name, never its title or command), and on
+`ApprovalDecided` `decision`: `approved` (the outcome `approved` or
+`approved_trust_reads`), `expired` (`DENY_CAUSE_APPROVAL_TIMEOUT`, or the turn
+cancelled under the open card), else `rejected`. No tool input, no sub-agent key.
+The matcher is a tool matcher (`ScriptHookStore.fire` branches on
+`HOOK_EVENTS_APPROVAL` beside the two tool events), matched on the names
+`pre_tool_match_names` gives, as on `PreToolUse`.
+
+**Notify-only.** Exit code and stdout are ignored, and any error is logged at
+WARNING and swallowed in the task, so a hook cannot answer, block or delay the card.
+
+**Not fired:** approval cards raised outside the chat's own turn (a spawned
+sub-agent's, a scheduled run's or a task run's), an MCP server's request for
+input, and approvals asked in a messaging-channel turn.
+
 ### User kiro-cli Hooks (`agent.kiro_hooks` in `config.json`)
 
 User-defined kiro-cli hooks that persist across `kirocrew update`. Follows the

@@ -34,12 +34,26 @@ export const EVENTS = [
   'PostToolUse',
   'Stop',
   'SessionLaneChanged',
+  'ApprovalRequested',
+  'ApprovalDecided',
   'PreTaskExecution',
   'PostTaskExecution',
   'FileCreated',
   'FileEdited',
   'FileDeleted',
   'UserTriggered',
+]
+
+/**
+ * The events whose matcher is a TOOL matcher (on the tool name, no mode), as
+ * `ScriptHookStore.fire` branches: the two tool events and the two notify-only
+ * approval events (#44088).
+ */
+export const TOOL_MATCHER_EVENTS = [
+  'PreToolUse',
+  'PostToolUse',
+  'ApprovalRequested',
+  'ApprovalDecided',
 ]
 
 /**
