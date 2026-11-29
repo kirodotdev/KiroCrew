@@ -5250,7 +5250,11 @@ rather than passed `?allow=unscannable` — and refuses a URL outside the API ba
 so the bearer token cannot be sent elsewhere. The `update` verb fires when a scan
 clears and is acted on only once every file reads a safe quarantine state; a
 pending scan is deliberately NOT dedup-marked, so the later clearing update is
-not mistaken for a redelivery. Outbound: `client.send_file` takes the validated
+not mistaken for a redelivery. The turn deletes the downloaded temp files when
+it ends, so its persist passes the pictures (`IngestResult.image_paths`) to
+`ConversationLog.append(ingested_images=...)` and the user row names a copy kept
+with the session ([history](history.md#inline-image-attachments-chat_attachmentspy)).
+Outbound: `client.send_file` takes the validated
 BYTES from `messaging.outbound_files`, never a path — re-opening the path would
 resolve the name a second time and could upload something no gate saw. One file
 per message is Webex's limit, so a run of files is a run of messages.
