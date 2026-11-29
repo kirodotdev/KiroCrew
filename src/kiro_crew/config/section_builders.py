@@ -884,6 +884,9 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
         thread_conductor_public_channels=section.read(
             "thread_conductor_public_channels", _safe_bool
         ),
+        # Only a real boolean is a choice: anything else reads as unset, which opens
+        # no Conductor thread and leaves new code channels to the earlier key.
+        conductor_mode=mode if isinstance(mode := section.get("conductor_mode"), bool) else None,
         # Default False: an unparseable value must never add user scopes or PKCE.
         slack_mcp=section.read("slack_mcp", _safe_bool),
         code_channel_defaults=_build_code_channel_defaults(slack_data.get("code_channel_defaults")),

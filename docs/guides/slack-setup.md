@@ -494,14 +494,29 @@ again, the channel instead gets a **Resume** button that only you can press.
 A new code channel starts on the default agent: the **Agent** set here, else the default
 folder's own default agent, else your default agent (`agent.default_agent`, or `kirocrew`).
 
-**Always use conductor mode** (`slack.code_channel_defaults.conductor_mode`, under the default
-folder, off by default) runs every new code channel in conductor mode on the conductor mode agent
+**Always use conductor mode** (`slack.conductor_mode`, under **Behavior** on the Slack settings
+page, off by default) runs every new code channel in conductor mode on the conductor mode agent
 (`agent.crew_mode_agent`, `kirocrew-conductor` unless you set another). While it is on it
 overrides the **Agent** set here and the folder's agent, and the **Agent** menu is disabled; the
 agent you picked there is kept for when you turn it off. Channels already running keep their
 agent. A conductor hands work to helper agents, so it also needs **Let code channels start
 helper agents**; the card warns while that is off. The LTS edition has no conductor mode, so
 there the switch is hidden and a saved on has no effect.
+
+The same switch makes every new Slack thread start as a Conductor thread, with its first
+message as the goal, as `!conductor` sent there does. That happens only where `!conductor`
+works for the sender: Conductor threads are on (`slack.thread_conductor`), and a public
+channel also has `slack.thread_conductor_public_channels`. Anywhere else, and in a thread
+that already has a chat, the thread starts or stays a normal chat.
+
+If you turned on the earlier switch in the code-channel defaults
+(`slack.code_channel_defaults.conductor_mode`), new code channels keep conductor mode until
+you choose here, and no thread becomes a Conductor thread before you choose it. The switch is
+drawn on and says only new code channels follow it so far: **Cover new Slack threads too**
+covers both, and turning the switch off stops it for code channels.
+
+A first message that carries a file other than a picture starts a normal chat, where the file
+is read.
 
 To run a channel on a different
 agent, use either of these in the channel:
