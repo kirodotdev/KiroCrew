@@ -86,6 +86,9 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # ``_claude_inline_settings`` instead -- see _exclude_foreign_local_settings.
         self._claude_local_settings_excluded = False
         self._claude_inline_settings: dict[str, Any] | None = None
+        # Whether the last session envelope sent left the project tier in, so
+        # Claude Code loads the project's own memory files (_claude_session_meta).
+        self._claude_project_memory_loaded = False
         # The chat notice when the exclusion runs a requested ``auto`` in
         # ``default`` (_exclude_foreign_local_settings); "" otherwise.
         self.claude_mode_pinned_notice = ""
@@ -238,6 +241,13 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # silently destroy the newer one.
         ClaudeAcpClient._restore_aside_without_clobber(aside, path, moved_ident)
         return None
+
+    @property
+    def loads_project_memory(self) -> bool:
+        """Whether the last ``session/new`` or ``session/load`` envelope sent carried no
+        ``settingSources``, so the adapter's default user, project and local sources
+        apply and Claude Code loads the project's ``CLAUDE.md`` files itself."""
+        return getattr(self, "_claude_project_memory_loaded", False)
 
     @property
     def _permission_surface_governed(self) -> bool:
