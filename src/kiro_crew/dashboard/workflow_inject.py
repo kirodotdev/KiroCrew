@@ -413,6 +413,45 @@ def _seed_turn_timeout(state: DashboardState, slot: Any, meta: Optional[dict]) -
     )
 
 
+def _mint_result_tab(
+    state: DashboardState,
+    name: str,
+    origin: str,
+    agent: str,
+    agent_kind: str,
+    execution: Any,
+    line: Optional[dict],
+) -> Any:
+    """Mint the result tab of a closed chat *origin* from the run's *execution* record.
+
+    *agent* and *agent_kind* are the record's agent; *line* is the chat's readable
+    metadata line, ``None`` when unread. A tab that joins a live tab holding an
+    agent (an earlier result tab on the same chat) keeps that tab's whole agent unit,
+    store included, so neither the line's unit, older than a switch the live tab has
+    not saved yet, nor the run's store is written; a lone tab gets the run's store.
+    """
+    from kiro_crew.dashboard.slot_persistence.metadata_values import (
+        _mark_source_links_off_unread,
+        _restore_source_links_off,
+    )
+    from kiro_crew.dashboard.transcript_binding import agent_holders, joined_agent_holder
+
+    held = agent_holders(state)
+    slot = state.get_or_create_slot(
+        name=name, agent=agent, linked_session_key=origin, memory_mode=execution.memory_mode
+    )
+    _seed_turn_timeout(state, slot, line)
+    if not joined_agent_holder(slot, held):
+        slot.memory_store = execution.store.legacy_name
+        _seed_line_binding(slot, line or {}, agent_kind)
+    # The chips-off switch comes from the same read, or stays on disk.
+    if line is not None:
+        _restore_source_links_off(slot, line)
+    else:
+        _mark_source_links_off_unread(slot)
+    return slot
+
+
 async def inject_bound_workflow_result(
     state: DashboardState, run_id: str, snapshot: dict, *, on_injected=None
 ) -> bool:
@@ -505,26 +544,11 @@ async def inject_bound_workflow_result(
             if slot is None:
                 if _fallback_slot_at_cap(state, run_id):
                     return False
-                slot = state.get_or_create_slot(
-                    name=fallback_name,
-                    agent=agent,
-                    linked_session_key=origin,
-                    memory_mode=execution.memory_mode,
+                line = limit_meta if limit_readable else None
+                slot = _mint_result_tab(
+                    state, fallback_name, origin, agent, agent_kind, execution, line
                 )
-                slot.memory_store = execution.store.legacy_name
-                _seed_turn_timeout(state, slot, limit_meta if limit_readable else None)
-                minted_line = limit_meta if limit_readable else {}
-                _seed_line_binding(slot, minted_line, agent_kind)
-                # The chips-off switch comes from the same read, or stays on disk.
-                from kiro_crew.dashboard.slot_persistence.metadata_values import (
-                    _mark_source_links_off_unread,
-                    _restore_source_links_off,
-                )
-
-                if limit_readable:
-                    _restore_source_links_off(slot, limit_meta)
-                else:
-                    _mark_source_links_off_unread(slot)
+                minted_line = line or {}
             on_injected = None
         delivered = dict(snapshot)
         delivered["memory_mode"] = execution.memory_mode
