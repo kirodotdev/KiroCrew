@@ -1497,7 +1497,7 @@ change card; `find_capabilities`, which reads what the Bot's worker has and
 could be given (with Dynamic capabilities off, only its server names); `goal_read`, `key_result_progress` and `save_goal_report`, which
 read and write the calling
 Bot's own goal record directly; `save_notes`, which replaces its own
-briefing; `memory_list`, which reads one page of its own facts or experiences;
+briefing; `memory_list`, which reads one page of its own facts, experiences or lessons;
 `propose_memory_changes`, which only offers a card of deletes and edits to
 them). An existing spec gains
 the ref and those grants once

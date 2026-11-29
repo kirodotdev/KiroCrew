@@ -4990,6 +4990,8 @@
       "memory_delete_episode": "Delete experience",
       "memory_edit_fact": "Edit fact",
       "memory_edit_episode": "Edit experience",
+      "memory_delete_lesson": "Delete lesson",
+      "memory_edit_lesson": "Edit lesson",
       "memory_now": "Current",
       "memory_new": "New",
       "memory_last_ticked": "Decline the card to keep this one too.",

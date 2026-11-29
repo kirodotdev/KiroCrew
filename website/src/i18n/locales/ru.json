@@ -11521,6 +11521,8 @@
       "memory_delete_episode": "Удалить опыт",
       "memory_edit_fact": "Изменить факт",
       "memory_edit_episode": "Изменить опыт",
+      "memory_delete_lesson": "Удалить урок",
+      "memory_edit_lesson": "Изменить урок",
       "memory_now": "Текущее",
       "memory_new": "Станет",
       "memory_last_ticked": "Чтобы сохранить и эту запись, отклони карточку.",

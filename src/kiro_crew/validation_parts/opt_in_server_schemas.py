@@ -796,8 +796,14 @@ MCP_MATE_SCHEMAS: dict[str, ToolSchema] = {
     "memory_list": ToolSchema(
         tool_name="memory_list",
         fields=[
+            # ``change_card_memory.MEMORY_KINDS``, spelled out: importing it here
+            # would load it before every server's tool list.
             FieldSpec(
-                "kind", str, required=True, max_len=8, allowed=frozenset({"fact", "episode"})
+                "kind",
+                str,
+                required=True,
+                max_len=9,
+                allowed=frozenset({"fact", "episode", "directive"}),
             ),
             FieldSpec("query", str, max_len=200),
             FieldSpec("sort", str, max_len=16),

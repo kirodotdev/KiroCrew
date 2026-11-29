@@ -11268,6 +11268,8 @@
       "memory_delete_episode": "Supprimer l'expérience",
       "memory_edit_fact": "Modifier le fait",
       "memory_edit_episode": "Modifier l'expérience",
+      "memory_delete_lesson": "Supprimer la leçon",
+      "memory_edit_lesson": "Modifier la leçon",
       "memory_now": "Actuel",
       "memory_new": "Nouveau",
       "memory_last_ticked": "Refuse la carte pour garder aussi ce souvenir.",

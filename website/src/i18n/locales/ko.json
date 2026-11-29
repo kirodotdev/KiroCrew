@@ -10762,6 +10762,8 @@
       "memory_delete_episode": "경험 삭제",
       "memory_edit_fact": "사실 편집",
       "memory_edit_episode": "경험 편집",
+      "memory_delete_lesson": "학습 내용 삭제",
+      "memory_edit_lesson": "학습 내용 편집",
       "memory_now": "현재",
       "memory_new": "변경 후",
       "memory_last_ticked": "이 메모리도 유지하려면 카드를 거절하세요.",

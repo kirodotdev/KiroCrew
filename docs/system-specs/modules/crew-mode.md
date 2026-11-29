@@ -3366,7 +3366,7 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   reminder keeps its readings-led chat message, since there is no page to put
   them on.
 - the **`crewmate.memory` card** (`propose_memory_changes`, `change_card_memory.py`):
-  how a Bot cleans up its own facts and experiences on the user's word. It reads
+  how a Bot cleans up its own facts, experiences and lessons on the user's word. It reads
   them first with `memory_list` (`POST /api/member/self/memory/list`,
   `handlers/member_memory_self.py`: one kind per page, each row's id, its text as
   the Memory page shows it, dates, confidence or importance, and `last_used`, when
@@ -3389,8 +3389,18 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   `memory_not_editable` when the editor would refuse one (a value the Memory page
   hides, a protected field, blocked text); unticking that row lets the rest build.
   Both routes are hooked but write no Global memory line.
-  No Undo: the Memory page keeps an edited record's versions. Lessons keep their
-  own `learn_*` tools.
+  No Undo: the Memory page keeps an edited record's versions. A lesson (kind
+  `directive`) is named by its memory key (`lesson.<hash>`), the id the Memory
+  page's routes select it by, so it needs no stored id of its own. `memory_list`
+  gives its rule as `text` and its `negative`, `repo_scope` and `applies` when set;
+  its card row shows the rule with its NOT clause and scope, which tell two lessons
+  with one rule apart. An edit sends the Memory page's own lesson replacement (the
+  stored value with only `rule` changed, `change_card_memory.edit_operation`), so its
+  category, NOT clause, scope and tier stay, and the row shows the same NOT clause
+  and scope after the new rule. A lesson stored as one `<rule> — NOT: <clause>`
+  string is split by the lesson codec (`_lesson_fields_for_row`), and its edit
+  rewrites it as a mapping under the same key, the upgrade `write_lesson` makes.
+  `learn_remove` (substring) and `learn_update` (tier) are unchanged.
 - the **`crewmate.dashboard_page` card** (`offer_dashboard_page`): the one way a
   Bot on a TEMPLATE page -- one the person adopted, or the page named for it
   -- comes to replace it. `goal_reminder.dashboard_line` gives such a Bot, in

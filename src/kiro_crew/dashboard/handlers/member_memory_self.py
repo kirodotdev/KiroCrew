@@ -1,7 +1,7 @@
 """HTTP routes behind a bot's own memory tools on ``kirocrew-mate``.
 
 * ``POST /api/member/self/memory/list`` (``memory_list``): one page of the calling
-  bot's own facts or experiences, with ids, dates, when recall last used an
+  bot's own facts, experiences or lessons, with ids, dates, when recall last used an
   experience, and confidence or importance. A read, admitted on any turn in the
   bot's own dashboard thread, like ``goal_read``.
 * ``propose_memory_changes`` goes through ``POST /api/member/self/propose``
