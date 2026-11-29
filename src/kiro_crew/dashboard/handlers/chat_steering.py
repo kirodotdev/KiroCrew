@@ -188,11 +188,16 @@ def _plan_blocking(
 
 
 def _resolved_str(path: str) -> str:
-    """*path* resolved, the spelling :mod:`kiro_crew.steering_off` stores."""
+    r"""*path* resolved, the spelling :mod:`kiro_crew.steering_off` stores.
+
+    Without Windows' ``\\?\`` prefix, like every other steering identity.
+    """
     from pathlib import Path
 
+    from kiro_crew.platform_compat_links import strip_extended_length_prefix
+
     try:
-        return str(Path(path).resolve())
+        return strip_extended_length_prefix(str(Path(path).resolve()))
     except (OSError, RuntimeError):
         return path
 
