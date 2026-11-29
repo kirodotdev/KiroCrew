@@ -9,8 +9,9 @@ What is pinned, one guarantee per test group:
   and kept on disk afterwards;
 * staging is created exclusively: a file already at the staging name is refused and
   left as it was, and a ``<dest>.part`` beside the destination is never touched;
-* cleanup removes only what the fetch created: a name the fetch did not create, or
-  one swapped out from under it, is left in place;
+* cleanup removes only what the fetch created: a name the fetch did not create, one
+  swapped out from under it, or a later file given the inode number of one it removed,
+  is left in place;
 * verify before visible: a digest or size mismatch leaves the destination's old file
   as it was (same bytes, same inode) and no staging file behind;
 * containment: an absolute, ``..`` or reserved ``dest`` is refused before anything is
@@ -359,6 +360,34 @@ def test_cleanup_removes_only_a_file_this_fetch_created(tmp_path: Path) -> None:
         assert (folder / "swapped").read_bytes() == b"foreign"
 
         where.discard_own("absent")
+
+
+def test_a_file_given_a_removed_files_inode_number_is_not_ours(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    folder = tmp_path / "folder"
+    folder.mkdir()
+    create = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_NOFOLLOW", 0) | _O_BINARY
+    with platform_compat.pinned_directory(folder) as pin:
+        where = download_sdk._OwnFiles(
+            Path(pin.path), pin.fileno(), relative=platform_compat.IS_POSIX
+        )
+        os.close(where.open("mine", create, 0o600))
+        freed = _identity(folder / "mine")
+        where.unlink("mine")
+
+        # The filesystem hands the freed inode number to another writer's next file.
+        (folder / "foreign").write_bytes(b"foreign")
+        foreign = _identity(folder / "foreign")
+        real = asset_downloader.file_identity
+        monkeypatch.setattr(
+            asset_downloader,
+            "file_identity",
+            lambda st: freed if real(st) == foreign else real(st),
+        )
+        where.discard_own("foreign")
+        assert (folder / "foreign").is_file(), "discard_own removed another writer's file"
+        assert (folder / "foreign").read_bytes() == b"foreign"
 
 
 # --------------------------------------------------------------------------- #
