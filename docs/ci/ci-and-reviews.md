@@ -5399,7 +5399,12 @@ status plus one `readiness:` label**.
   required status — and a record whose author the collaborators permission API
   does not confirm as a writer is ignored, exactly as `codex-review.yml`'s
   adjudication ledger ignores it, so the gate never blocks on a record that holds
-  no downgrade power. A comment that carries the disposition prefix but a marker
+  no downgrade power. Before a read counts as failed, this gate and the
+  supersession gate below retry it by `gh_retry`'s rules: three attempts, 2 s then
+  4 s apart, and no retry for a permanent HTTP 4xx (a 429 and a rate-limit 403
+  excepted) or the exhausted primary rate limit. The supersession gate starts no
+  retry past its own time budget.
+  A comment that carries the disposition prefix but a marker
   the gate cannot parse blocks only while it names the current head (or a head
   the gate cannot read) and the same writer has posted no later well-formed
   record for that lane and span. Otherwise the gate prints it under `notices`
