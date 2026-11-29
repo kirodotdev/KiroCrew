@@ -38,6 +38,12 @@ class _PagedRows:
     def read_messages(self, key):
         return list(self.rows)
 
+    def chained_keys(self, key):
+        return []
+
+    def rotation_generation(self, key):
+        return 0
+
 
 def _row(i: int, content: str, *, role: str = "user", day: int = 1, **meta) -> dict:
     row = {"role": role, "content": content, "ts": f"2026-11-{day:02d}T10:00:{i % 60:02d}+00:00"}
@@ -678,6 +684,39 @@ async def test_an_app_that_does_not_own_the_slot_is_refused(real_log):
     status, _ = await _get(app, "/api/chat/slots/dashboard:chat-1/history/search?q=plum")
 
     assert status == 404
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("route", ["history/search?q=plum", "history/around?start=0&end=3"])
+async def test_row_layout_holds_across_appends_and_changes_with_a_rotation(
+    tmp_path, monkeypatch, route
+):
+    from kiro_crew.dashboard import chat_history_cached
+
+    monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 2000)
+    monkeypatch.setattr("kiro_crew.history._SESSION_KEEP_LINES", 3)
+    monkeypatch.setattr(shs, "slot_history_key", lambda slot: slot.key)
+    # The paged scan answers every read here; the cache path has its own test.
+    monkeypatch.setattr(chat_history_cached, "start_build", lambda _log, _key: False)
+    key = "dashboard:chat-1"
+    log = ConversationLog(base_dir=tmp_path)
+    log.append(key, "user", "where is the plum report")
+    app = _app(log, {key: _slot(key)})
+    path = f"/api/chat/slots/{key}/{route}"
+
+    _, first = await _get(app, path)
+    log.append(key, "assistant", "the plum report is in docs")
+    _, appended = await _get(app, path)
+    generation = log.rotation_generation(key)
+    for i in range(100):
+        log.append(key, "user", f"plum filler {i:03d} with enough text to rotate " * 4)
+        if log.rotation_generation(key) != generation:
+            break
+    assert log.rotation_generation(key) != generation, "fixture must rotate"
+    _, rotated = await _get(app, path)
+
+    assert first.get("row_layout") and first.get("row_layout") == appended.get("row_layout")
+    assert rotated.get("row_layout") != first.get("row_layout")
 
 
 @pytest.mark.asyncio

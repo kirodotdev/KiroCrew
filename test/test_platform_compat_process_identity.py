@@ -929,6 +929,12 @@ class TestPidLivenessPosix:
     def test_a_pid_wider_than_a_windows_dword_is_unknown(self, monkeypatch, pid):
         """OpenProcess takes a DWORD: a wider stamp must not be truncated into another pid."""
         monkeypatch.setattr(pc, "IS_POSIX", False)
+        monkeypatch.setattr(
+            pc.ctypes,
+            "WinDLL",
+            lambda *_args, **_kwargs: pytest.fail("a pid wider than a DWORD reached kernel32"),
+            raising=False,
+        )
         assert pc.pid_liveness(pid) == pc.PID_UNSIGNALABLE
         assert pc.pid_exists(pid) is True
 

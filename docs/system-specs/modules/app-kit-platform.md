@@ -10824,7 +10824,9 @@ destination, and each guarantee below follows from it.
 - *Only its own files removed.* Every filesystem step of the transfer goes through
   `_OwnFiles`, an `asset_downloader.PinnedTargetDir` that records the identity (device,
   inode) of each file it creates exclusively and removes a name only while the name
-  still has one of those identities; anything else at the name is logged and left. That
+  still has one of those identities; anything else at the name is logged and left. An
+  identity is forgotten once its file is removed, because the filesystem can give the
+  freed inode number to the next file anyone makes in the folder. That
   covers the engine's own refusal cleanup (a stale staging name, an overflow, a digest
   or size mismatch, the post-rename identity check of `install_verified`), and a final
   `discard_own` of the staging name runs on every exit while the lock is held. A

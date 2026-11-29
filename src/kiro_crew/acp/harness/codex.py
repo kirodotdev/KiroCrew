@@ -177,6 +177,7 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_UPDATE,
 )
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
+from kiro_crew.atomic_write import read_bytes_with_retry
 from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.providers.mirrors.codex import drop_unadvertised_transports
 from kiro_crew.sandbox import detect_backend, wrap_argv, wrap_argv_async
@@ -235,12 +236,18 @@ def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, 
     stdlib ``tomllib``, in config.toml order. A missing, unreadable or
     malformed file yields ``{}``, so the caller injects no override; an
     unreadable or malformed one is also logged once (:func:`_log_skipped_config`).
-    Blocking file I/O: call it through ``asyncio.to_thread``.
+    Decoded as ``utf-8-sig``, since codex accepts a file saved with a UTF-8
+    BOM (PowerShell 5.1's ``Out-File -Encoding utf8`` writes one) and a kept
+    U+FEFF would fail the parse; read through :func:`read_bytes_with_retry`,
+    so a Windows sharing violation while another process holds the file is
+    retried within that function's bounded budget (``_REPLACE_MAX_ATTEMPTS``
+    attempts, ``_REPLACE_BACKOFF_SECONDS`` apart) before the file counts as
+    unreadable. Blocking file I/O: call it through ``asyncio.to_thread``.
     """
     try:
         if not config_file.is_file():
             return {}
-        text = config_file.read_text(encoding="utf-8")
+        text = read_bytes_with_retry(config_file).decode("utf-8-sig")
     except UnicodeDecodeError as exc:
         _log_skipped_config(config_file, "undecodable", exc)
         return {}
