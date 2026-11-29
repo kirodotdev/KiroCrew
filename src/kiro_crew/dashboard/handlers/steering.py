@@ -55,6 +55,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
 from kiro_crew.frontmatter import STEERING_LOADER, set_frontmatter_fields, split_frontmatter
 from kiro_crew.hooks import FileTooLargeError, safe_read_file_bytes_nolink
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 from kiro_crew.security import is_sensitive_path, is_sensitive_write_path
 from kiro_crew.slugs import slug_hash_fallback
 
@@ -505,16 +506,21 @@ def _link_trust_base(source: str, root: Path, base_resolved: Path) -> Path:
 
 
 def _target_outside(resolved: Path, link_base: Path) -> bool:
-    """True iff *resolved* lies outside *link_base*, judged from the path alone.
+    r"""True iff *resolved* lies outside *link_base*, judged from the path alone.
 
     No ``stat`` of *resolved*: the caller lists such a link without opening
     its target. A link to the base directory itself is not outside it, and an
-    unresolvable base answers False, so both stay hidden.
+    unresolvable base answers False, so both stay hidden. Windows' ``\\?\``
+    prefix is folded off both sides first, lexically: a resolve racing a swap
+    of the target keeps it, and a target inside its base must not be listed as
+    unreadable for that spelling alone.
     """
     try:
         base_real = link_base.resolve(strict=True)
     except (OSError, RuntimeError):
         return False
+    resolved = strip_extended_length_prefix(resolved)
+    base_real = strip_extended_length_prefix(base_real)
     return resolved != base_real and not str(resolved).startswith(str(base_real) + os.sep)
 
 
@@ -573,8 +579,6 @@ def _contained(candidate: Path, base_resolved: Path) -> bool:
         return False
     # Windows' ``\\?\`` prefix folded off both sides first, so one resolve
     # keeping it is not read as an escape. Lexical only.
-    from kiro_crew.platform_compat import strip_extended_length_prefix
-
     probe_resolved = strip_extended_length_prefix(probe_resolved)
     base_resolved = strip_extended_length_prefix(base_resolved)
     return probe_resolved == base_resolved or base_resolved in probe_resolved.parents

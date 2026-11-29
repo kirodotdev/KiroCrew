@@ -541,6 +541,101 @@ async def test_folder_scan_expands_only_selected_files(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_folder_scan_folds_a_prefixed_resolve_out_of_the_include_set(tmp_path, monkeypatch):
+    from pathlib import Path
+
+    from kiro_crew.knowledge.store import KnowledgeStore
+
+    folder = tmp_path / "docs"
+    (folder / "parts").mkdir(parents=True)
+    part = folder / "parts" / "part.adoc"
+    part.write_text("SELECTED-PART", encoding="utf-8")
+    (folder / "README.adoc").write_text("= Readme\ninclude::parts/part.adoc[]\n", encoding="utf-8")
+    # The walk's resolve of the part keeps the ``\\?\`` prefix, as on Windows;
+    # the reader's realpath of the include candidate is plain.
+    real_resolve = Path.resolve
+    target = real_resolve(part)
+
+    def prefixed_part(self, strict=False):
+        out = real_resolve(self, strict=strict)
+        return Path("\\\\?\\" + str(out)) if out == target else out
+
+    monkeypatch.setattr(Path, "resolve", prefixed_part)
+    store = KnowledgeStore(str(tmp_path / "kb.db"))
+    try:
+        source_id = store.add_source("docs", "local_folder", str(folder))
+        pipeline = _ReadingPipeline(store, source_id)
+        source = {
+            "id": source_id,
+            "uri": str(folder),
+            "source_type": "local_folder",
+            "properties": json.dumps({}),
+        }
+        await FolderWatcher(store, pipeline).scan_source(source)
+    finally:
+        store.close()
+
+    assert os.path.normcase(str(target)) in pipeline.calls["README.adoc"]
+    assert "SELECTED-PART" in pipeline.texts["README.adoc"]
+
+
+def test_walk_folds_a_prefixed_realpath_out_of_the_unseen_set(tmp_path, monkeypatch):
+    locked = tmp_path / "locked"
+    real_realpath = os.path.realpath
+
+    def prefixed_locked(path, *a, **k):
+        out = real_realpath(path, *a, **k)
+        return "\\\\?\\" + out if out == str(locked) else out
+
+    def unlistable_walk(root, onerror=None, **_kwargs):
+        onerror(PermissionError(13, "denied", str(locked)))
+        return iter(())
+
+    monkeypatch.setattr(os.path, "realpath", prefixed_locked)
+    monkeypatch.setattr(folder_watcher.os, "walk", unlistable_walk)
+    unlisted: set[str] = set()
+    unseen_real: set[str] = set()
+    FolderWatcher(None, None)._walk(
+        str(tmp_path), unlisted=unlisted, unlisted_real=unseen_real, **walk_filters({})
+    )
+    assert unlisted == {str(locked)}
+    assert unseen_real == {os.path.normcase(str(locked))}
+
+
+@pytest.mark.asyncio
+@pytest.mark.skipif(os.name != "nt", reason="only Windows walks a \\\\?\\ root")
+async def test_folder_scan_under_an_extended_length_root_expands(tmp_path):
+    from kiro_crew.knowledge.store import KnowledgeStore
+
+    folder = tmp_path / "docs"
+    (folder / "parts").mkdir(parents=True)
+    (folder / "parts" / "part.adoc").write_text("SELECTED-PART", encoding="utf-8")
+    (folder / "README.adoc").write_text("= Readme\ninclude::parts/part.adoc[]\n", encoding="utf-8")
+    uri = "\\\\?\\" + os.path.realpath(folder)
+    store = KnowledgeStore(str(tmp_path / "kb.db"))
+    try:
+        source_id = store.add_source("docs", "local_folder", uri)
+        pipeline = _ReadingPipeline(store, source_id)
+        source = {
+            "id": source_id,
+            "uri": uri,
+            "source_type": "local_folder",
+            "properties": json.dumps({}),
+        }
+        await FolderWatcher(store, pipeline).scan_source(source)
+        # The record names the target in the plain spelling the include set uses.
+        targets = _targets(store, source_id, os.path.join(uri, "README.adoc"))
+    finally:
+        store.close()
+
+    readme = pipeline.texts["README.adoc"]
+    assert "SELECTED-PART" in readme and "include::" not in readme
+    part = os.path.normcase(os.path.realpath(folder / "parts" / "part.adoc"))
+    assert part in pipeline.calls["README.adoc"]
+    assert targets == [part]
+
+
+@pytest.mark.asyncio
 @pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symlinks")
 async def test_name_repointed_after_the_walk_cannot_admit_a_rejected_file(tmp_path, monkeypatch):
     from kiro_crew.knowledge.store import KnowledgeStore

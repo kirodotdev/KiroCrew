@@ -138,7 +138,13 @@ channel's turn honours it, and passes it as `steering_off` beside `steering_dirs
 through `build_session_context` and
 `post_compaction_parts` to one writer: `_load_steering_resources`, the Claude Code
 `[Steering resources]` load, at session start and after compaction, which leaves
-those documents out. The same load also serves Codex, but only a Claude Code chat
+those documents out. Every identity in this exchange (the load's `resolved`, the
+plan's `_resolved_target` and Claude memory targets, the handler's `_resolved_str`,
+and the store's records on the way in and out) is spelled without Windows' `\\?\`
+prefix (`platform_compat.strip_extended_length_prefix`, lexical), so a `\\?\`
+project directory or a racing resolve cannot list a loaded document as not loaded or
+inject one the chat switched off; a record written under the prefixed spelling is
+read as the plain one. The same load also serves Codex, but only a Claude Code chat
 honours the set: the Claude Code backend reads neither steering tree itself, so
 that load is the one sender Crew can name for an in-tree file there, and a Codex
 chat's list offers no switch, so a set stored while the chat ran on Claude Code
