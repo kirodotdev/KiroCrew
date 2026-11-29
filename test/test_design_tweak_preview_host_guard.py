@@ -10,7 +10,7 @@ from __future__ import annotations
 
 import socket
 import threading
-from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+from http.server import BaseHTTPRequestHandler
 from typing import Any
 
 import pytest
@@ -129,7 +129,8 @@ def _request(port: int, host: str | None, path: str = "/src/app.js", extra: str 
 def _proxy_pair():
     seen: list[str] = []
     handler = type("_BoundUpstream", (_Upstream,), {"seen": seen})
-    upstream = ThreadingHTTPServer(("127.0.0.1", 0), handler)
+    # The backend's own server class: it skips the getfqdn lookup in server_bind.
+    upstream = server._Server(("127.0.0.1", 0), handler)
     upstream.daemon_threads = True
     threading.Thread(target=upstream.serve_forever, daemon=True).start()
     proxy, url = server._start_inject_proxy(f"http://127.0.0.1:{upstream.server_address[1]}")
