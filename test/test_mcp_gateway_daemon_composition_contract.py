@@ -475,6 +475,8 @@ class TestControlFrameBytes:
             "owner_pid",
             "owner_port",
             "owner_port_unverifiable",
+            "shared_roots",
+            "tab_tenancy",
             "pid",
             "start_time",
             "gateway_path",
