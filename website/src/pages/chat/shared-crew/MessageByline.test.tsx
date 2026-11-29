@@ -7,7 +7,7 @@ import { api } from '../../../api/client'
 import { ALL_UNAVAILABLE } from '../../../api/sharedCrewUi'
 import type { CrewModeResponse } from '../../../api/sharedCrewMode'
 import { useSharedCrewCapabilities, useSharedCrewViewer } from '../../../hooks/sharedCrew/useSharedCrew'
-import { MessageByline, MessageSenderName, OtherSenderBubble, SpeakerHeading, useUserRowSpeaker } from './MessageByline'
+import { MessageByline, MessageSenderName, OtherSenderBubble, SpeakerHeading, useUserRowSpeaker, useUserRowSpeakers } from './MessageByline'
 
 vi.mock('../../../api/client', () => ({ api: { sharedCrewViewer: vi.fn(), sharedCrewCapabilities: vi.fn(), sharedCrewMode: vi.fn(), sharedCrewPeople: vi.fn(), listApps: vi.fn(async () => []) } }))
 const viewer = vi.mocked(api.sharedCrewViewer)
@@ -245,6 +245,17 @@ describe('useUserRowSpeaker', () => {
     mount(<Spoken meta={relay} sessions={sessions} />, null)
     expect(spoken()).toEqual(['Research session'])
     expect(owned()).toEqual(['false'])
+  })
+
+  it('resolves a whole list as it resolves each row', async () => {
+    const rows = [{ meta: authored('p_bob', 'Bob') }, { meta: authored('p_cy', 'Cy') }, { meta: { turnActor: 'app', appLabel: 'notes-app' } }, { meta: {} }]
+    function List() {
+      const said = useUserRowSpeakers(rows, 's1')
+      return <>{said.map((s, i) => <span key={i} data-testid="spoken" data-own={String(s.own)}>{s.speaker}</span>)}</>
+    }
+    mount(<List />, [SLOT])
+    await waitFor(() => expect(spoken()).toEqual(['You', 'Cy', 'notes-app', 'You']), { timeout: CHAIN_TIMEOUT_MS })
+    expect(owned()).toEqual(['true', 'false', 'false', 'true'])
   })
 })
 

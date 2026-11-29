@@ -620,6 +620,105 @@ describe('useTranscriptAnnouncement sent messages', () => {
     expect(announcementTail([{ role: 'assistant', content: 'plain', cls: '' }])?.content).toBe('plain')
   })
 
+  describe('rows a poll adds above the tail', () => {
+    type Tail = Parameters<typeof useTranscriptAnnouncement>[0]
+    type Priors = NonNullable<Parameters<typeof useTranscriptAnnouncement>[8]>
+    const bo = { speaker: 'Bo', own: false }
+    const user = (mid: string, content: string, speaker = bo) => ({ row: { role: 'user', content, meta: { mid } }, speaker })
+    const reply = (mid: string, content: string) => ({ row: { ...settled(content), meta: { mid } }, speaker: YOU })
+    function mount(tail: Tail, priors: Priors, running = false) {
+      return renderHook(
+        ({ tail, priors, running, count }) => useTranscriptAnnouncement(tail, running, undefined, 'embed', undefined, count, YOU, true, priors),
+        { initialProps: { tail, priors, running, count: priors.length + 1 } },
+      )
+    }
+
+    it('speaks another sender\'s message that arrived with its reply, once', () => {
+      const { result, rerender } = mount({ ...settled('old reply'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      expect(result.current.announcement).toBe('')
+      const page = { tail: { ...settled('Here it is'), meta: { mid: 'r1' } }, priors: [user('u0', 'old ask'), reply('r0', 'old reply'), user('u1', 'Send the plan')], running: false }
+      rerender({ ...page, count: 4 })
+      expect(result.current.announcement).toBe('Bo: Send the plan\nKiro Crew: Here it is')
+      // The next page, and the reader's own send that follows, never repeat it.
+      rerender({ ...page, count: 5 })
+      act(() => { result.current.announceSent('thanks') })
+      expect(result.current.announcement).toBe('You: thanks')
+    })
+
+    it('speaks every new row of a larger batch in order, a reply above the tail included', () => {
+      const { result, rerender } = mount({ ...settled('old reply'), meta: { mid: 'r0' } }, [])
+      rerender({
+        tail: { ...settled('Second answer'), meta: { mid: 'r2' } },
+        priors: [user('u1', 'First ask'), reply('r1', 'First answer'), user('u2', 'Second ask', { speaker: 'Ann', own: false })],
+        running: false, count: 5,
+      })
+      expect(result.current.announcement)
+        .toBe('Bo: First ask\nKiro Crew: First answer\nAnn: Second ask\nKiro Crew: Second answer')
+    })
+
+    it('waits on a row read as the reader\'s own, and speaks it once it names a teammate', () => {
+      const { result, rerender } = mount({ ...streaming, meta: { mid: 's0' } }, [], true)
+      rerender({ tail: { ...streaming, meta: { mid: 's0' } }, priors: [user('u1', 'from Bo', YOU)], running: true, count: 2 })
+      expect(result.current.announcement).toBe('')
+      rerender({ tail: { ...streaming, meta: { mid: 's0' } }, priors: [user('u1', 'from Bo')], running: true, count: 2 })
+      // Held through the turn, so the streaming tail does not clear it.
+      expect(result.current.announcement).toBe('Bo: from Bo')
+    })
+
+    it('speaks every row of a batch of any size, and a row that waited behind many later ones', () => {
+      const asks = Array.from({ length: 6 }, (_, i) => user(`u${i + 1}`, `ask ${i + 1}`))
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [])
+      rerender({ tail: { ...settled('done'), meta: { mid: 'r1' } }, priors: [user('w', 'pending', YOU), ...asks], running: false, count: 8 })
+      expect(result.current.announcement).toBe(`${asks.map(a => `Bo: ${a.row.content}`).join('\n')}\nKiro Crew: done`)
+      rerender({ tail: { ...settled('done'), meta: { mid: 'r1' } }, priors: [user('w', 'pending'), ...asks], running: false, count: 8 })
+      expect(result.current.announcement).toBe('Bo: pending')
+    })
+
+    it('never speaks the reader\'s own rows or the rows of the loaded page', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [user('u0', 'old ask')])
+      rerender({ tail: { ...settled('done'), meta: { mid: 'r1' } }, priors: [user('u0', 'old ask'), user('u1', 'mine', YOU)], running: false, count: 3 })
+      expect(result.current.announcement).toBe('Kiro Crew: done')
+    })
+
+    it('never speaks older history a wider window adds above the rows already seen', () => {
+      const tail = { ...settled('answer'), meta: { mid: 'r1' } }
+      const { result, rerender } = mount(tail, [user('u1', 'ask')])
+      rerender({ tail, priors: [user('u0', 'old ask'), reply('r0', 'old reply'), user('u1', 'ask')], running: false, count: 4 })
+      expect(result.current.announcement).toBe('')
+      // A row appended after them is still new.
+      rerender({ tail: { ...settled('next'), meta: { mid: 'r2' } }, priors: [user('u0', 'old ask'), reply('r0', 'old reply'), user('u1', 'ask'), reply('r1', 'answer')], running: false, count: 5 })
+      expect(result.current.announcement).toBe('Kiro Crew: next')
+    })
+
+    it('never speaks older history a wider window adds above a one-row page', () => {
+      const tail = { ...settled('answer'), meta: { mid: 'r1' } }
+      const { result, rerender } = mount(tail, [])
+      rerender({ tail, priors: [user('u0', 'old ask'), reply('r0', 'old reply')], running: false, count: 3 })
+      expect(result.current.announcement).toBe('')
+    })
+
+    it('speaks a settled reply above a later turn that is still streaming, in order', () => {
+      const { result, rerender } = mount({ ...settled('old'), meta: { mid: 'r0' } }, [])
+      rerender({
+        tail: { ...streaming, meta: { mid: 's2' } },
+        priors: [user('u1', 'First ask'), reply('r1', 'First answer'), user('u2', 'Second ask')],
+        running: true, count: 5,
+      })
+      expect(result.current.announcement).toBe('Bo: First ask\nKiro Crew: First answer\nBo: Second ask')
+    })
+
+    it('never speaks the history page that loads after a send took the baseline', () => {
+      const { result, rerender } = renderHook(
+        ({ tail, priors, loaded }: { tail: Tail; priors: Priors; loaded: boolean }) =>
+          useTranscriptAnnouncement(tail, false, undefined, 'embed', undefined, priors.length + 1, YOU, loaded, priors),
+        { initialProps: { tail: undefined as Tail, priors: [] as Priors, loaded: false } },
+      )
+      act(() => { result.current.announceSent('hi') })
+      rerender({ tail: { role: 'user', content: 'hi', meta: { mid: 'u9' } }, priors: [user('u0', 'old ask'), reply('r0', 'old reply')], loaded: true })
+      expect(result.current.announcement).toBe('You: hi')
+    })
+  })
+
   it('names an attachment by its file name, never its marker or path', () => {
     expect(sentSpokenSource('review this\n[attached_file 1] /home/u/docs/report.pdf\n[attached_dir 2] /home/u/src/'))
       .toBe('review this\nreport.pdf\nsrc')

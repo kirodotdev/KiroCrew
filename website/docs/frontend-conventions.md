@@ -488,7 +488,11 @@ Rules:
   rows, so `aria-live` on the scroller would announce old messages again. New
   messages are spoken through the one stable, offscreen polite live region in
   `TranscriptLiveRegion`, with `useTranscriptAnnouncement` deciding when its
-  text changes. Small status regions that update in place still use
+  text changes. It judges the newest row; a polling host (the app embed,
+  `app-sdk/embedPriorRows.ts`) also passes every row above it, each with its
+  heading's speaker (`useUserRowSpeakers`), and each one new by identity that sits
+  after the rows already seen is spoken in order ahead of the newest; older
+  history a wider window adds is recorded silently. Small status regions that update in place still use
   `aria-live="polite"`.
 - A navigation rail (a column of buttons that each open a section or page) gives the
   row of the open destination `aria-current="page"` and no other row. A class or an
