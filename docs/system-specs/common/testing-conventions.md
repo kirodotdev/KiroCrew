@@ -4419,6 +4419,16 @@ test that patches a step behind such a cache rebinds the cache to a fresh dict w
 `test_sandbox_interpreter_enoent_retry.py` does. To prove the fix, pre-fill the cache
 in a plugin: the test must fail on the old code and pass on the new.
 
+**A scalar memo leaks the same way, and the ratchet does not see it.**
+`test_process_cache_floor_ratchet.py` counts only empty containers with a cache-like
+name, so a `_NAME: str | None = None` that a function fills with `global` needs its floor
+entry by hand. `agent._KIROCREW_BIN` keeps the first resolved `kirocrew` launcher: a test
+that patched a resolution step left the `shutil.which` answer there, which Windows spells
+`kirocrew.EXE`, while the install step names `kirocrew.exe`. A later
+`test_mcp_gateway_control_plane_repair.py` test on the same worker then compared the
+managed launch in one spelling with the stub's in the other. The floor entry is
+`_forget_resolved_kirocrew_bin` in `test/conftest_resets_launcher.py`.
+
 **Sharding does not just scatter this class, it hides it — so a full-suite run is the wrong
 place to be finding it.** `ci.yml` assigns whole files to Linux/Windows shards
 before import (every platform assigns whole files), and a leaker only damages tests
