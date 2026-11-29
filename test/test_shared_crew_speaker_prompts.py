@@ -70,6 +70,10 @@ def _message(tmp_path, **kwargs: Any) -> str:
 
 
 class TestTurnMessage:
+    # A busy host adds a [RESOURCES] advisory with a live load figure, so two builds
+    # a moment apart could differ: see the fixture for the advisory it pins off.
+    pytestmark = pytest.mark.usefixtures("ample_host_resources")
+
     def test_a_channel_style_turn_names_the_person_and_carries_the_note(self, tmp_path) -> None:
         # A caller that knows the sender's display name (a channel) passes it.
         message = _message(tmp_path, user_display_name="Bob", shared_crew=True)
