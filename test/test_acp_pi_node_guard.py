@@ -160,8 +160,8 @@ def test_a_node_in_pis_npm_prefix_is_found_when_pi_is_linked_from_elsewhere(tmp_
     assert choice.argv == (in_prefix, script)
 
 
-def test_an_absolute_node_shebang_is_checked_too(tmp_path) -> None:
-    old = _fake_node(tmp_path / "opt", "16.0.0")
+def test_an_absolute_node_shebang_is_checked_too(tmp_path, interpreter_root) -> None:
+    old = _fake_node(interpreter_root / "opt", "16.0.0")
     pi_bin = _fake_pi(tmp_path / "prefix", shebang=f"#!{old}")
     choice = choose_pi_node(pi_bin, _FLOOR, _path(tmp_path / "empty"))
     assert old in choice.issue and "v16.0.0" in choice.issue
