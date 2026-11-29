@@ -8,6 +8,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.messaging.attachments import Attachment
@@ -898,7 +899,7 @@ class TestInlineImage:
         )
         chart = tmp_path / "chart.png"
         chart.write_bytes(_PNG)
-        reply = f"Here it is:\n\n![chart]({chart})"
+        reply = f"Here it is:\n\n![chart]({md_image_dest(chart)})"
         provider = FakeProvider(
             [AcpEvent(kind=EVENT_TEXT_CHUNK, text=reply), AcpEvent(kind=EVENT_COMPLETE)]
         )

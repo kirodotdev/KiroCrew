@@ -11,6 +11,7 @@ import asyncio
 import base64
 
 import pytest
+from image_destination_helpers import md_image_dest
 from messaging_privacy_mode_helpers import session_map_fixture  # noqa: F401
 from messaging_privacy_mode_helpers import _land_on_disk, _Sessions
 from test_weixin_dispatch import FakeClient, FakeProvider, _make, _msg
@@ -93,7 +94,7 @@ def test_an_inline_picture_is_sent_after_the_text_only_when_allowed(
     chart.write_bytes(_PNG)
     client = ImageClient()
     renderer = _image_renderer(tmp_path, client, allowed=allowed, root=root)
-    _render(renderer, f"Here:\n\n![c]({chart})")
+    _render(renderer, f"Here:\n\n![c]({md_image_dest(chart)})")
 
     if allowed and root:
         assert [s["text"] for s in client.sent] == ["Here:"]
@@ -101,7 +102,7 @@ def test_an_inline_picture_is_sent_after_the_text_only_when_allowed(
         assert _fake_upload == [_PNG]
         assert client.images[0]["to"] == "userA"
     else:
-        assert [s["text"] for s in client.sent] == [f"Here:\n\n![c]({chart})"]
+        assert [s["text"] for s in client.sent] == [f"Here:\n\n![c]({md_image_dest(chart)})"]
         assert client.images == [] and _fake_upload == []
 
 
@@ -113,16 +114,16 @@ def test_a_picture_outside_the_upload_root_keeps_its_path(tmp_path, _fake_upload
     client = ImageClient()
     r = _image_renderer(tmp_path, client, root=False)
     r.authorize_upload_root(str(root))
-    _render(r, f"![c]({outside})")
+    _render(r, f"![c]({md_image_dest(outside)})")
     assert client.images == [] and _fake_upload == []
-    assert str(outside) in client.sent[0]["text"]
+    assert md_image_dest(outside, angle_wrapped=True) in client.sent[0]["text"]
 
 
 def test_a_picture_only_answer_sends_just_the_picture(tmp_path, _fake_upload):
     chart = tmp_path / "chart.png"
     chart.write_bytes(_PNG)
     client = ImageClient()
-    _render(_image_renderer(tmp_path, client), f"![c]({chart})")
+    _render(_image_renderer(tmp_path, client), f"![c]({md_image_dest(chart)})")
     assert client.sent == []
     assert client.order == ["image"]
 
@@ -131,7 +132,7 @@ def test_a_failed_picture_names_its_path(tmp_path, _fake_upload):
     chart = tmp_path / "chart.png"
     chart.write_bytes(_PNG)
     client = ImageClient(fail_images=True)
-    _render(_image_renderer(tmp_path, client), f"Here:\n\n![c]({chart})")
+    _render(_image_renderer(tmp_path, client), f"Here:\n\n![c]({md_image_dest(chart)})")
     assert client.sent[0]["text"] == "Here:"
     assert "未能发送" in client.sent[1]["text"] and str(chart) in client.sent[1]["text"]
 
@@ -150,7 +151,7 @@ def test_a_lost_failure_report_after_a_delivered_answer_does_not_fail_the_turn(
         return await working(**kw)
 
     client.send_message = _text_once
-    _render(_image_renderer(tmp_path, client), f"Here:\n\n![c]({chart})")
+    _render(_image_renderer(tmp_path, client), f"Here:\n\n![c]({md_image_dest(chart)})")
     assert [s["text"] for s in client.sent] == ["Here:"]
 
 
@@ -165,7 +166,7 @@ def test_a_failed_picture_only_answer_still_fails_when_its_report_is_lost(tmp_pa
 
     client.send_message = _down
     with pytest.raises(RuntimeError):
-        _render(_image_renderer(tmp_path, client), f"![c]({chart})")
+        _render(_image_renderer(tmp_path, client), f"![c]({md_image_dest(chart)})")
 
 
 @pytest.mark.parametrize("restricted", [False, True])
@@ -178,7 +179,7 @@ def test_dispatcher_binds_the_session_cwd_and_honours_the_upload_ceiling(
     monkeypatch.setattr("kiro_crew.weixin.transport_dispatch.uploads_restricted", _ceiling)
     chart = tmp_path / "chart.png"
     chart.write_bytes(_PNG)
-    provider = FakeProvider(f"Plotted.\n\n![chart]({chart})")
+    provider = FakeProvider(f"Plotted.\n\n![chart]({md_image_dest(chart)})")
     provider.cwd = str(tmp_path)
     d, _, _ = _make(tmp_path, provider=provider)
     client = ImageClient()
@@ -187,7 +188,7 @@ def test_dispatcher_binds_the_session_cwd_and_honours_the_upload_ceiling(
     asyncio.run(d.handle_message(_msg("plot it")))
 
     if restricted:
-        assert [s["text"] for s in client.sent] == [f"Plotted.\n\n![chart]({chart})"]
+        assert [s["text"] for s in client.sent] == [f"Plotted.\n\n![chart]({md_image_dest(chart)})"]
         assert client.images == []
     else:
         assert [s["text"] for s in client.sent] == ["Plotted."]
@@ -217,7 +218,9 @@ def test_dispatcher_admits_the_sessions_own_scratch_but_not_another(
     shot.write_bytes(_PNG)
     foreign = other / "shot.png"
     foreign.write_bytes(_PNG + b"\0")
-    provider = FakeProvider(f"Done.\n\n![a]({shot})\n\n![b]({foreign})")
+    provider = FakeProvider(
+        f"Done.\n\n![a]({md_image_dest(shot)})\n\n![b]({md_image_dest(foreign)})"
+    )
     provider.cwd = str(cwd)
     provider.work_scratch_dir = mine
     d, _, _ = _make(tmp_path, provider=provider)
@@ -228,7 +231,10 @@ def test_dispatcher_admits_the_sessions_own_scratch_but_not_another(
 
     assert _fake_upload == [_PNG]
     assert len(client.sent) == 1
-    assert str(foreign) in client.sent[0]["text"] and str(shot) not in client.sent[0]["text"]
+    assert (
+        md_image_dest(foreign, angle_wrapped=True) in client.sent[0]["text"]
+        and md_image_dest(shot, angle_wrapped=True) not in client.sent[0]["text"]
+    )
 
 
 @pytest.mark.asyncio

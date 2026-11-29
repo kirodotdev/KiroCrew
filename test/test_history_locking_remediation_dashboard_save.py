@@ -12,6 +12,8 @@ from __future__ import annotations
 import time
 from pathlib import Path
 
+from image_destination_helpers import md_image_dest
+
 from kiro_crew.history import ConversationLog
 
 
@@ -644,7 +646,7 @@ class TestForeignFoldMidIdentity:
         disk_entries = [
             {
                 "role": "assistant",
-                "content": f"see ![shot]({stored})",
+                "content": f"see ![shot]({md_image_dest(stored)})",
                 "ts": "TY",
                 "meta": {"mid": "m-img"},
             }
@@ -656,7 +658,7 @@ class TestForeignFoldMidIdentity:
         window_entries = [
             {
                 "role": "assistant",
-                "content": f"see ![shot]({scratch})",
+                "content": f"see ![shot]({md_image_dest(scratch)})",
                 "ts": "TZ",
                 "meta": {"mid": "m-img"},
             }
@@ -671,7 +673,7 @@ class TestForeignFoldMidIdentity:
         # The allowance is for preserved images only: a same-id line whose TEXT
         # differs is still uncorroborated and still preserved.
         slot._frozen_prefix_cache = None
-        window_entries[0]["content"] = f"look ![shot]({scratch})"
+        window_entries[0]["content"] = f"look ![shot]({md_image_dest(scratch)})"
         _prefix, foreign, _dropped = _frozen_prefix_and_foreign_appends(
             slot, path, 0, window_entries, archive_dedup=lambda lines: None
         )

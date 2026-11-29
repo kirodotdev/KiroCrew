@@ -122,7 +122,9 @@ def test_only_space_tab_and_parentheses_are_both_path_characters_and_token_break
 def test_a_picture_in_a_plus_folder_reaches_the_model_and_leaves_replayed_history(tmp_path):
     folder = tmp_path / "g++"
     folder.mkdir()
-    picture = folder / "shot.png"
+    # The channel writer's mkstemp name: on a line of its own it is stripped even when
+    # the temp folder holds a space, which a bare path in prose is not.
+    picture = folder / "tmpab12cd34.png"
     picture.write_bytes(_PNG)
 
     blocks = build_prompt_blocks(f"look at {picture} please")

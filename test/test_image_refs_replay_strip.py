@@ -43,6 +43,7 @@ import tempfile
 import time
 
 import pytest
+from image_destination_helpers import md_image_dest
 from named_cases_helpers import named_cases
 
 import kiro_crew
@@ -99,7 +100,7 @@ def _png(tmp_path, name="shot.png"):
 
 
 def _dest(p):
-    """The spelling the dashboard composer serializes into a markdown destination.
+    """The path the dashboard composer serializes into a destination, inside any ``<...>``.
 
     Forward slashes on both hosts: a destination cannot carry raw backslashes
     (CommonMark eats a backslash before punctuation) and Windows file APIs
@@ -113,7 +114,7 @@ def _dest(p):
 class TestStripImageRefs:
     def test_markdown_reference_loses_its_path(self, tmp_path):
         p = _png(tmp_path)
-        out = strip_image_refs(f"here is the failing screen ![shot]({_dest(p)})")
+        out = strip_image_refs(f"here is the failing screen ![shot]({md_image_dest(p)})")
 
         assert out == f"here is the failing screen {STRIPPED_IMAGE_MARKER}"
         assert _dest(p) not in out
@@ -122,16 +123,15 @@ class TestStripImageRefs:
         # A caption is indistinguishable from a description: left in, it is
         # prose asserting what a picture the model cannot see contained.
         p = _png(tmp_path)
-        out = strip_image_refs(f"![the login page error]({_dest(p)})")
+        out = strip_image_refs(f"![the login page error]({md_image_dest(p)})")
 
         assert "login page error" not in out
         assert out == STRIPPED_IMAGE_MARKER
 
-    def test_bare_path_loses_its_path(self, tmp_path):
+    def test_bare_path_loses_its_path(self):
         # The shape a Slack or Telegram inbound message appends: a native path,
         # not a markdown destination.
-        p = _png(tmp_path)
-        out = strip_image_refs(f"look at this\n{p}")
+        out = strip_image_refs(f"look at this\n{_ABS_A}")
 
         assert out == f"look at this\n{STRIPPED_IMAGE_MARKER}"
 
@@ -145,9 +145,8 @@ class TestStripImageRefs:
             ("see {p}.Then we moved on", True),
         ],
     )
-    def test_bare_path_requires_a_complete_image_name(self, tmp_path, template, strip):
-        p = _dest(_png(tmp_path))
-        text = template.format(p=p)
+    def test_bare_path_requires_a_complete_image_name(self, template, strip):
+        text = template.format(p=_ABS_A)
         expected = template.format(p=STRIPPED_IMAGE_MARKER) if strip else text
         assert strip_image_refs(text) == expected
 
@@ -166,13 +165,10 @@ class TestStripImageRefs:
 
         assert strip_image_refs(text) == text
 
-    def test_two_paths_glued_by_cjk_text_are_one_reference(self, tmp_path):
+    def test_two_paths_glued_by_cjk_text_are_one_reference(self):
         # Nothing in the text tells a conjunction from a directory component, so
         # the glued spelling is one token; a space or fullwidth comma keeps two.
-        a = _dest(_png(tmp_path, "a.png"))
-        b = _dest(_png(tmp_path, "b.png"))
-
-        assert strip_image_refs(f"看 {a}和{b}") == f"看 {STRIPPED_IMAGE_MARKER}"
+        assert strip_image_refs(f"看 {_ABS_A}和{_ABS_B}") == f"看 {STRIPPED_IMAGE_MARKER}"
 
     def test_two_windows_paths_glued_by_cjk_text_are_one_reference(self, monkeypatch):
         # Same contract under the Windows grammar: the second path's drive
@@ -187,14 +183,13 @@ class TestStripImageRefs:
         assert strip_image_refs(text) == f"看 {STRIPPED_IMAGE_MARKER}"
 
     @pytest.mark.parametrize("glue", ["\u2014", "\u2013", "\u2192", "\u2022", "\u30fb"])
-    def test_two_paths_glued_by_punctuation_are_two_references(self, tmp_path, glue):
+    def test_two_paths_glued_by_punctuation_are_two_references(self, glue):
         # Punctuation separates the two; only the first stands alone (after
         # whitespace), so the bare-path pass strips that one and leaves the
         # second as written, exactly as it did before the glue rules.
-        a = _dest(_png(tmp_path, "a.png"))
-        b = _dest(_png(tmp_path, "b.png"))
+        text = f"look {_ABS_A}{glue}{_ABS_B}"
 
-        assert strip_image_refs(f"look {a}{glue}{b}") == f"look {STRIPPED_IMAGE_MARKER}{glue}{b}"
+        assert strip_image_refs(text) == f"look {STRIPPED_IMAGE_MARKER}{glue}{_ABS_B}"
 
     def test_two_paths_glued_by_an_emoji_keep_their_text(self, tmp_path):
         # No path starts after a symbol and the first is vetoed by the later
@@ -279,15 +274,13 @@ class TestStripImageRefs:
             left_alone, lambda n: (" /a" * (n if n < 200 else n // 4)) + ".png~"
         )
 
-    def test_a_path_component_after_an_image_suffix_is_stripped_whole(self, tmp_path):
-        p = _dest(_png(tmp_path))
-
-        assert strip_image_refs(f"see {p}版本/final.jpg") == f"see {STRIPPED_IMAGE_MARKER}"
+    def test_a_path_component_after_an_image_suffix_is_stripped_whole(self):
+        assert strip_image_refs(f"see {_ABS_A}版本/final.jpg") == f"see {STRIPPED_IMAGE_MARKER}"
 
     def test_every_reference_in_one_row_is_replaced(self, tmp_path):
         a = _png(tmp_path, "a.png")
         b = _png(tmp_path, "b.jpg")
-        out = strip_image_refs(f"first ![a]({_dest(a)}) then ![b]({_dest(b)}) done")
+        out = strip_image_refs(f"first ![a]({md_image_dest(a)}) then ![b]({md_image_dest(b)}) done")
 
         assert _dest(a) not in out
         assert _dest(b) not in out
@@ -760,7 +753,10 @@ class TestReplayedHistoryCarriesNoImage:
 
     def _rows(self, dest) -> list[dict]:
         return [
-            {"role": "user", "content": f"here is the failing screen ![shot]({dest})"},
+            {
+                "role": "user",
+                "content": f"here is the failing screen ![shot]({md_image_dest(dest)})",
+            },
             {"role": "assistant", "content": "I see a red panel with a stack trace."},
             {"role": "user", "content": "and now the second one"},
             {"role": "assistant", "content": "Understood."},
@@ -804,7 +800,7 @@ class TestReplayedHistoryCarriesNoImage:
         # The role label replay puts in front of a row's first line removes its
         # indent, so a marker kept there as indented code would attach again.
         p = _png(tmp_path)
-        rows = [{"role": "user", "content": f"{indent}![shot]({_dest(p)})\nthanks"}]
+        rows = [{"role": "user", "content": f"{indent}![shot]({md_image_dest(p)})\nthanks"}]
         replay = build_session_replay(_Log(rows), "k")
         blocks = build_prompt_blocks(replay, allow_image=True)
 
