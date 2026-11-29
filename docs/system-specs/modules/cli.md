@@ -501,7 +501,12 @@ worse than a refusal, so that loop still fails hard.
 
 Retention reads those reasons as a **class**, not by name, through one predicate,
 `pinned_fs.omits_wanted_data()`. `symlink` and `not_regular` are screened on every run by
-design, so a bundle that screened one is complete; everything else means the archive
+design, so a bundle that screened one is complete. `not_regular` means a non-regular file
+or a hardlink (more than one link), never a file with no link left: that is a source a
+writer renamed over after `copy_file_pinned` opened it, so the copy opens the name again
+(at most three opens in all, every check, `expected_src_ident` included, re-run on the
+new file) and reports `identity_changed` when it is still replaced, or when a caller's
+own `src_fd` was renamed over. Everything else means the archive
 may lack data or a consistent database copy it was asked to carry. After a run in the
 second class, `--keep` prunes an older bundle only when that bundle is known to lack
 every path this run omitted (`snapshot_archive._bundle_lacks_all`): its manifest is
