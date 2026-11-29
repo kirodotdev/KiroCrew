@@ -34,7 +34,7 @@ export function isStandaloneReopenEnabled(): boolean {
 
 const MAX_ROUTE_LENGTH = 2048
 /** Routes that belong to another window or are not pages to reopen. */
-const EXCLUDED_PREFIXES = ['/popout', '/embed', '/worlds-popout', '/api']
+const EXCLUDED_PREFIXES = ['/popout', '/embed', '/api']
 /** Query parameters that may carry a credential; never stored or replayed. */
 const SENSITIVE_PARAM = /token|auth|secret|password|key|code|ticket|session_id/i
 const PROBE_ORIGIN = 'https://standalone.invalid'

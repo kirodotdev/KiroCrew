@@ -67,20 +67,6 @@ type ManifestKeys = {
 }
 
 export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
-  'agent-worlds': {
-    displayName: 'apps.agentWorlds.manifest.display_name',
-    description: 'apps.agentWorlds.manifest.description',
-    pageLabel: 'apps.agentWorlds.manifest.page_label',
-    highlights: [
-      'apps.agentWorlds.manifest.highlight_1',
-      'apps.agentWorlds.manifest.highlight_2',
-      'apps.agentWorlds.manifest.highlight_3',
-      'apps.agentWorlds.manifest.highlight_4',
-      'apps.agentWorlds.manifest.highlight_5',
-    ],
-    useCases: ['apps.agentWorlds.manifest.use_case_1'],
-    configuration: ['apps.agentWorlds.manifest.configuration_1'],
-  },
   'auto-improvement': {
     displayName: 'apps.autoImprovement.manifest.display_name',
     description: 'apps.autoImprovement.manifest.description',

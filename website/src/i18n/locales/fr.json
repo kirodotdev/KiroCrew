@@ -519,20 +519,6 @@
       "refused_page_title": "Impossible de charger {{route}}",
       "retry": "Réessayer"
     },
-    "agentWorlds": {
-      "manifest": {
-        "description": "Transforme tes agents en cours d’exécution en personnages d’une scène animée en pixel art : un coup d’œil suffit pour savoir à quel point Kiro Crew est occupé. Chaque agent actif apparaît sous forme de sprite qui réagit quand une tâche démarre et quand elle se termine, dans des scènes thématiques allant du bureau classique à la tour du magicien ou au laboratoire sous-marin. Détache la scène dans sa propre fenêtre pour la garder sur un second écran pendant que tu travailles.",
-        "display_name": "Agent Worlds",
-        "highlight_1": "Vue en direct des agents en cours d’exécution, sous forme de personnages plutôt que de liste",
-        "highlight_2": "Scènes thématiques, dont Bureau, Repaire des pandas, Réseau neuronal, Tour du magicien et Labo des profondeurs",
-        "highlight_3": "Détache la scène dans une fenêtre séparée pour un second écran ; le choix de scène reste synchronisé",
-        "highlight_4": "Retient la scène que tu as choisie d’une visite à l’autre",
-        "highlight_5": "Purement une visualisation — elle ne change jamais ce que font tes agents",
-        "page_label": "Mondes",
-        "use_case_1": "Garde sous les yeux, sur un second écran, les agents actifs, les tâches cron et les sous-agents pendant que l'équipe travaille.",
-        "configuration_1": "Active l'app, ouvre Agent Worlds, choisis une scène et détache-la éventuellement dans une fenêtre séparée ; aucun identifiant ni service externe n'est requis."
-      }
-    },
     "autoImprovement": {
       "findingDetail": {
         "build": "build",
@@ -12023,38 +12009,6 @@
       "workflows": "Workflows",
       "crewlog": "Journal de session"
     },
-    "useSceneInteraction": {
-      "all_slots_are_occupied": "Tous les emplacements sont occupés",
-      "approve": "Approuver",
-      "click_for_thread": "cliquez pour le fil",
-      "close_thread_view": "Fermer la vue du fil",
-      "couldn_t_load_messages": "Impossible de charger les messages",
-      "create_a_new_chat_session_a_new_agent_joins_this": "Créer une nouvelle session de chat — un nouvel agent rejoint ce monde",
-      "cron": "Cron{{detail}}",
-      "cron_running": "Cron · en cours",
-      "deny": "Refuser",
-      "idle": "Inactif",
-      "kiro_is_working": "kiro travaille…",
-      "loading_thread": "Chargement du fil…",
-      "message": "Message {{name}}",
-      "message_sent": "Message envoyé",
-      "message_this_agent": "Écrire à cet agent…",
-      "needs_approval": "nécessite une approbation :",
-      "new_session": "+ Nouvelle session",
-      "no_messages_yet": "Aucun message pour l'instant",
-      "open_chat": "Ouvrir le chat",
-      "recent_messages_for": "Messages récents pour {{name}}",
-      "retry": "Réessayer",
-      "retry_sending_message": "Réessayer l’envoi du message",
-      "send": "Envoyer",
-      "send_message": "Envoyer le message",
-      "sending_message": "Envoi du message",
-      "steer_this_agent": "Réorienter cet agent…",
-      "subagent": "Sous-agent{{detail}}",
-      "summoning": "invocation…",
-      "waiting_on_approval": "En attente d'approbation :",
-      "working": "En cours"
-    },
     "useSessionActions": {
       "close_confirm": {
         "title": "Fermer cette session ?",
@@ -19327,81 +19281,6 @@
       "show_comments": "Afficher les commentaires",
       "v": "v"
     },
-    "scenes": {
-      "config": {
-        "office_label": "Bureau",
-        "office_desc": "Bureau classique en pixel art",
-        "panda_label": "Repaire des pandas",
-        "panda_desc": "Espace de travail dans une forêt de bambous, rien que des pandas",
-        "neural_label": "Réseau neuronal",
-        "neural_desc": "Carte des constellations",
-        "wizard_label": "Tour du sorcier",
-        "wizard_desc": "Laboratoire d’alchimie",
-        "underwater_label": "Laboratoire abyssal",
-        "underwater_desc": "Station sous-marine",
-        "mission_label": "Mission Control",
-        "mission_desc": "Centre des opérations de la NASA",
-        "serengeti_label": "Point d’eau",
-        "serengeti_desc": "Savane du Serengeti avec girafes, phacochères et éléphants",
-        "ghost_label": "Repaire hanté de Kiro",
-        "ghost_desc": "Fantômes Kiro avec chapeaux, lunettes et capes"
-      },
-      "ghostScene": {
-        "friendly_hauntings_only": "hantises amicales uniquement",
-        "kiro_ghost_haunt_animation": "Animation du fantôme Kiro",
-        "kiro_ghost_haunt_text_overlay": "Superposition de texte du fantôme Kiro",
-        "kiro_haunt": "Repaire hanté de Kiro"
-      },
-      "missionControl": {
-        "missionControlScene": {
-          "lv_level_title": "Niv.{{level}} {{title}}",
-          "mission_control_scene": "Scène du centre de contrôle"
-        }
-      },
-      "neuralConstellationScene": {
-        "active": "actif",
-        "idle": "inactif",
-        "neural_constellation_animation": "Animation de constellation neuronale",
-        "neural_constellation_text_overlay": "Superposition de texte de la constellation neuronale",
-        "neural_network": "Réseau neuronal"
-      },
-      "officeScene": {
-        "active": "Actif",
-        "agent_office": "Bureau des agents",
-        "done": "Terminé",
-        "headquarters": "quartier général",
-        "no_tasks": "Aucune tâche",
-        "office_scene": "Scène de bureau",
-        "office_scene_labels": "Étiquettes de la scène de bureau",
-        "to_do": "À faire"
-      },
-      "pandaOfficeScene": {
-        "panda_den": "🐼 Repaire des pandas",
-        "panda_office_scene": "Scène du bureau des pandas",
-        "panda_office_scene_labels": "Étiquettes de la scène du bureau des pandas"
-      },
-      "underwaterLabScene": {
-        "deep_sea_lab": "Laboratoire abyssal",
-        "research_station": "station de recherche",
-        "underwater_lab_scene": "Scène du laboratoire sous-marin",
-        "underwater_lab_scene_labels": "Étiquettes de la scène du laboratoire sous-marin"
-      },
-      "wateringHoleScene": {
-        "on_the_savanna": "{{n}}/{{total}} dans la savane",
-        "watering_hole": "Point d’eau",
-        "watering_hole_scene": "Scène du point d’eau",
-        "watering_hole_scene_labels": "Étiquettes de la scène du point d’eau"
-      },
-      "wizardTowerScene": {
-        "arcane_academy": "Académie des arcanes",
-        "casting": "incantation",
-        "empty": "vide",
-        "i_see": "Je vois !",
-        "resting": "au repos",
-        "wizard_tower_scene": "Scène de la tour du magicien",
-        "wizard_tower_spell_text": "Texte de sort de la tour du magicien"
-      }
-    },
     "schedulePage": {
       "actions": "Actions",
       "owning_session_help": "Une tâche sans session propriétaire est invisible pour cron_list dans le chat et se gère depuis cette page ou la CLI.",
@@ -23578,31 +23457,6 @@
       "webhook_settings_are_unavailable": "Les réglages des webhooks sont indisponibles",
       "webhooks": "Webhooks",
       "unassigned": "Non attribuée"
-    },
-    "worldsPage": {
-      "agent_worlds": "Agent Worlds",
-      "focus_popout": "Afficher la fenêtre détachée",
-      "hide_controls": "Masquer les commandes",
-      "playing_in_popout_window": "Lecture dans la fenêtre détachée",
-      "pop_out_to_separate_window": "Détacher dans une fenêtre séparée",
-      "show_controls": "Afficher les commandes",
-      "agents_present_one": "{{n}} agent présent",
-      "agents_present_many": "{{n}} agents présents",
-      "agents_present_other": "{{n}} agents présents",
-      "agents_active_one": "{{n}} actif",
-      "agents_active_many": "{{n}} actifs",
-      "agents_active_other": "{{n}} actifs",
-      "slots_open_one": "{{n}} emplacement libre",
-      "slots_open_many": "{{n}} emplacements libres",
-      "slots_open_other": "{{n}} emplacements libres",
-      "summary": "{{present}} · {{active}} · {{open}}",
-      "scene_label": "Scène",
-      "scene_button": "Scène {{label}} : {{desc}}"
-    },
-    "worldsPopout": {
-      "hide_controls": "Masquer les commandes",
-      "show_controls": "Afficher les commandes",
-      "scene_label": "Scène"
     },
     "membersPage": {
       "drawer_delegated_working": "Tâches déléguées en cours",

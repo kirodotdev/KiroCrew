@@ -181,8 +181,6 @@ const CONVERTED = [
   'guide/GuideLayer.tsx',
   'pages/ProjectsPage.tsx',
   'pages/SessionsPage.tsx',
-  'pages/WorldsPage.tsx',
-  'pages/WorldsPopout.tsx',
   'pages/chat-sidebar/BroadcastPanel.tsx',
   'pages/chat-sidebar/SearchDock.tsx',
   'pages/chat-sidebar/sessionCleanup.tsx',

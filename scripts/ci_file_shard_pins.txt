@@ -2,7 +2,6 @@
 # From 7 run(s). Each listed file runs on the shard named; every
 # other file keeps its path-hash shard (scripts/ci_file_shards.py).
 # shards: 8
-6 src/kiro_crew/apps/builtins/agent_worlds/tests/test_manifest.py
 6 src/kiro_crew/apps/builtins/auto_improvement/tests/test_agent_discovery_focus.py
 5 src/kiro_crew/apps/builtins/auto_improvement/tests/test_agent_runner_deny_notice.py
 8 src/kiro_crew/apps/builtins/auto_improvement/tests/test_ai_agent_discovery_helpers.py

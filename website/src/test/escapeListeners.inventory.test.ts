@@ -94,7 +94,6 @@ const PREDATES_STACK = [
   'hooks/useMessageSearch.ts',
   'hooks/usePanelToggleShortcuts.ts',
   'hooks/useQuickSearchShortcut.ts',
-  'hooks/useSceneInteraction.tsx',
   'lib/quietFocusReturn.ts',
   'linkPreview/LinkPreviewLayer.tsx',
   'messageActions/MessageActionLayer.tsx',

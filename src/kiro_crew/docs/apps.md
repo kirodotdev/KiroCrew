@@ -2,7 +2,7 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Seventeen apps ship inside the Kiro Crew package (Papyrus,
+backend process. Sixteen apps ship inside the Kiro Crew package (Papyrus,
 Mochi, Dev Fleet, Notes and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
@@ -102,7 +102,6 @@ Each line below is drawn from the app's own manifest description.
 |---|---|
 | **Mochi** (`mochi`) | A desktop companion that lives on your screen, watches pages and feeds for you, and taps you on the shoulder only when something changed. |
 | **Crew Companion** (`crew-companion`) | Paces your day: break nudges, plain-language reminders, a short breathing exercise, and session-finished alerts. Reminders are understood in English, Chinese and Korean (picked from the text's script, not the UI language); an unclear time gets a "when?" prompt instead of a guess. |
-| **Agent Worlds** (`agent-worlds`) | Turns your running agents into characters in an animated pixel-art scene, so a glance tells you how busy Kiro Crew is. |
 
 Mochi and Crew Companion need the Kiro Crew **desktop app** for their own windows;
 enabling them from a browser works, but the window does not appear. Workflows is
@@ -190,7 +189,7 @@ After the switch the app updates and uninstalls like any App Store app, and once
 uninstalled it stays uninstalled.
 
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
-From Project, Meetings and PPTX Maker no longer ship one.
+From Project, Meetings, PPTX Maker and Agent Worlds no longer ship one.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro

@@ -519,20 +519,6 @@
       "refused_page_title": "Não foi possível carregar {{route}}",
       "retry": "Tentar novamente"
     },
-    "agentWorlds": {
-      "manifest": {
-        "description": "Transforma seus agentes em execução em personagens de uma cena animada em pixel art, para você saber num relance o quanto o Kiro Crew está ocupado. Cada agente ativo aparece como um sprite que reage conforme o trabalho começa e termina, em cenas temáticas que vão de um escritório clássico a uma torre de mago ou um laboratório submarino. Abra em uma janela separada para deixá-la em uma segunda tela enquanto você trabalha.",
-        "display_name": "Agent Worlds",
-        "highlight_1": "Visão ao vivo de quais agentes estão em execução, como personagens em vez de uma lista",
-        "highlight_2": "Cenas temáticas, incluindo Office, Panda Den, Neural Net, Wizard Tower e Deep Lab",
-        "highlight_3": "Abra em uma janela separada para um segundo monitor; a escolha da cena continua sincronizada",
-        "highlight_4": "Lembra a cena que você escolheu entre visitas",
-        "highlight_5": "É apenas uma visualização — nunca muda o que seus agentes fazem",
-        "page_label": "Mundos",
-        "use_case_1": "Mantenha em uma segunda tela uma visão rápida dos agentes ativos, tarefas cron e subagentes enquanto a equipe trabalha.",
-        "configuration_1": "Ative o app, abra o Agent Worlds, escolha uma cena e, se quiser, abra-a em uma janela separada; não são necessárias credenciais nem serviços externos."
-      }
-    },
     "autoImprovement": {
       "findingDetail": {
         "build": "build",
@@ -12023,38 +12009,6 @@
       "workflows": "Workflows",
       "crewlog": "Registro da sessão"
     },
-    "useSceneInteraction": {
-      "all_slots_are_occupied": "Todos os slots estão ocupados",
-      "approve": "Aprovar",
-      "click_for_thread": "clique para ver a thread",
-      "close_thread_view": "Fechar visualização da thread",
-      "couldn_t_load_messages": "Não foi possível carregar as mensagens",
-      "create_a_new_chat_session_a_new_agent_joins_this": "Criar uma nova sessão de chat — um novo agente entra neste mundo",
-      "cron": "Cron{{detail}}",
-      "cron_running": "Cron · em execução",
-      "deny": "Recusar",
-      "idle": "Inativo",
-      "kiro_is_working": "kiro está trabalhando…",
-      "loading_thread": "Carregando thread…",
-      "message": "Mensagem {{name}}",
-      "message_sent": "Mensagem enviada",
-      "message_this_agent": "Envie uma mensagem para este agente…",
-      "needs_approval": "precisa de aprovação:",
-      "new_session": "+ Nova sessão",
-      "no_messages_yet": "Nenhuma mensagem ainda",
-      "open_chat": "Abrir chat",
-      "recent_messages_for": "Mensagens recentes de {{name}}",
-      "retry": "Tentar novamente",
-      "retry_sending_message": "Tentar enviar a mensagem novamente",
-      "send": "Enviar",
-      "send_message": "Enviar mensagem",
-      "sending_message": "Enviando mensagem",
-      "steer_this_agent": "Direcione este agente…",
-      "subagent": "Subagente{{detail}}",
-      "summoning": "invocando…",
-      "waiting_on_approval": "Aguardando aprovação:",
-      "working": "Trabalhando"
-    },
     "useSessionActions": {
       "close_confirm": {
         "title": "Fechar esta sessão?",
@@ -19327,81 +19281,6 @@
       "show_comments": "Mostrar comentários",
       "v": "v"
     },
-    "scenes": {
-      "config": {
-        "office_label": "Escritório",
-        "office_desc": "Escritório clássico em pixel art",
-        "panda_label": "Covil dos Pandas",
-        "panda_desc": "Espaço de trabalho em uma floresta de bambu, só pandas",
-        "neural_label": "Rede Neural",
-        "neural_desc": "Mapa de constelações",
-        "wizard_label": "Torre do Mago",
-        "wizard_desc": "Laboratório de alquimia",
-        "underwater_label": "Laboratório das Profundezas",
-        "underwater_desc": "Estação subaquática",
-        "mission_label": "Mission Control",
-        "mission_desc": "Centro de operações da NASA",
-        "serengeti_label": "Bebedouro",
-        "serengeti_desc": "Savana do Serengeti com girafas, javalis-africanos e elefantes",
-        "ghost_label": "Assombração Kiro",
-        "ghost_desc": "Fantasmas Kiro de chapéu, óculos e capa"
-      },
-      "ghostScene": {
-        "friendly_hauntings_only": "só assombrações amigáveis",
-        "kiro_ghost_haunt_animation": "Animação da assombração do fantasma Kiro",
-        "kiro_ghost_haunt_text_overlay": "Sobreposição de texto do fantasma Kiro",
-        "kiro_haunt": "Assombração Kiro"
-      },
-      "missionControl": {
-        "missionControlScene": {
-          "lv_level_title": "Nv.{{level}} {{title}}",
-          "mission_control_scene": "Cena do centro de controle"
-        }
-      },
-      "neuralConstellationScene": {
-        "active": "ativo",
-        "idle": "ocioso",
-        "neural_constellation_animation": "Animação da constelação neural",
-        "neural_constellation_text_overlay": "Sobreposição de texto da constelação neural",
-        "neural_network": "Rede Neural"
-      },
-      "officeScene": {
-        "active": "Ativo",
-        "agent_office": "Escritório dos Agentes",
-        "done": "Concluído",
-        "headquarters": "sede",
-        "no_tasks": "Sem tarefas",
-        "office_scene": "Cena do escritório",
-        "office_scene_labels": "Rótulos da cena do escritório",
-        "to_do": "A Fazer"
-      },
-      "pandaOfficeScene": {
-        "panda_den": "🐼 Covil dos Pandas",
-        "panda_office_scene": "Cena do escritório dos pandas",
-        "panda_office_scene_labels": "Rótulos da cena do escritório dos pandas"
-      },
-      "underwaterLabScene": {
-        "deep_sea_lab": "Laboratório das Profundezas",
-        "research_station": "estação de pesquisa",
-        "underwater_lab_scene": "Cena do laboratório submarino",
-        "underwater_lab_scene_labels": "Rótulos da cena do laboratório submarino"
-      },
-      "wateringHoleScene": {
-        "on_the_savanna": "{{n}}/{{total}} na savana",
-        "watering_hole": "Bebedouro",
-        "watering_hole_scene": "Cena do bebedouro",
-        "watering_hole_scene_labels": "Rótulos da cena do bebedouro"
-      },
-      "wizardTowerScene": {
-        "arcane_academy": "Academia Arcana",
-        "casting": "conjurando",
-        "empty": "vazio",
-        "i_see": "Entendi!",
-        "resting": "descansando",
-        "wizard_tower_scene": "Cena da torre do mago",
-        "wizard_tower_spell_text": "Texto do feitiço da torre do mago"
-      }
-    },
     "schedulePage": {
       "actions": "Ações",
       "owning_session_help": "Um job sem sessão proprietária é invisível para o cron_list no chat e é gerenciado a partir desta página ou da CLI.",
@@ -23578,31 +23457,6 @@
       "webhook_settings_are_unavailable": "As configurações de webhook estão indisponíveis",
       "webhooks": "Webhooks",
       "unassigned": "Sem responsável"
-    },
-    "worldsPage": {
-      "agent_worlds": "Agent Worlds",
-      "focus_popout": "Focar janela destacada",
-      "hide_controls": "Ocultar controles",
-      "playing_in_popout_window": "Reproduzindo na janela destacada",
-      "pop_out_to_separate_window": "Abrir em janela separada",
-      "show_controls": "Mostrar controles",
-      "agents_present_one": "{{n}} agente presente",
-      "agents_present_many": "{{n}} agentes presentes",
-      "agents_present_other": "{{n}} agentes presentes",
-      "agents_active_one": "{{n}} ativo",
-      "agents_active_many": "{{n}} ativos",
-      "agents_active_other": "{{n}} ativos",
-      "slots_open_one": "{{n}} slot livre",
-      "slots_open_many": "{{n}} slots livres",
-      "slots_open_other": "{{n}} slots livres",
-      "summary": "{{present}} · {{active}} · {{open}}",
-      "scene_label": "Cena",
-      "scene_button": "Cena {{label}}: {{desc}}"
-    },
-    "worldsPopout": {
-      "hide_controls": "Ocultar controles",
-      "show_controls": "Mostrar controles",
-      "scene_label": "Cena"
     },
     "membersPage": {
       "drawer_delegated_working": "Tarefas delegadas em execução",

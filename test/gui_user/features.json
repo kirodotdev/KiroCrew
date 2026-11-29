@@ -3,17 +3,17 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 164,
+    "nightly": 163,
     "native-only": 13,
     "needs-secret": 25,
     "excluded": 24,
-    "total": 268
+    "total": 267
   },
   "priorities": {
     "P0": 10,
-    "P1": 35,
-    "P2": 159,
-    "P3": 63
+    "P1": 37,
+    "P2": 158,
+    "P3": 62
   },
   "per_feature": {
     "chat": {
@@ -67,7 +67,7 @@
     },
     "members": {
       "smoke": 0,
-      "nightly": 3,
+      "nightly": 4,
       "native-only": 0,
       "needs-secret": 0,
       "excluded": 0
@@ -81,7 +81,7 @@
     },
     "connections": {
       "smoke": 1,
-      "nightly": 0,
+      "nightly": 1,
       "native-only": 0,
       "needs-secret": 1,
       "excluded": 0
@@ -125,19 +125,12 @@
       "smoke": 3,
       "nightly": 10,
       "native-only": 2,
-      "needs-secret": 6,
+      "needs-secret": 5,
       "excluded": 2
     },
     "task-runner": {
       "smoke": 1,
       "nightly": 0,
-      "native-only": 0,
-      "needs-secret": 0,
-      "excluded": 0
-    },
-    "worlds": {
-      "smoke": 0,
-      "nightly": 1,
       "native-only": 0,
       "needs-secret": 0,
       "excluded": 0
@@ -256,7 +249,7 @@
     },
     "developer": {
       "smoke": 0,
-      "nightly": 12,
+      "nightly": 11,
       "native-only": 0,
       "needs-secret": 0,
       "excluded": 0
@@ -3614,7 +3607,7 @@
         "seed": "apps-installed",
         "members": [],
         "feature_flags": [],
-        "notes": "The seed gives fixture-notes a ui.pages route, so it has an Apps rail row and /apps/fixture-notes opens; it shows the 'Agent-only app' notice because a seed ships no UI bundle. For an app-owned page body, stage the fixture-notes-ui app described in chat-app-contributed-panel-tabs and open /apps/fixture-notes-ui, which renders its page.mjs text. Sample two or three builtin routes (e.g. /worlds, /channels). Installed apps do not highlight Discover or Library; orphaned apps tint warn."
+        "notes": "The seed gives fixture-notes a ui.pages route, so it has an Apps rail row and /apps/fixture-notes opens; it shows the 'Agent-only app' notice because a seed ships no UI bundle. For an app-owned page body, stage the fixture-notes-ui app described in chat-app-contributed-panel-tabs and open /apps/fixture-notes-ui, which renders its page.mjs text. Sample two or three builtin routes (e.g. /channels, /projects). Installed apps do not highlight Discover or Library; orphaned apps tint warn."
       },
       "runnable": "nightly",
       "estimated_steps": 2,
@@ -3947,37 +3940,6 @@
         "app-task-runner-compose-plan"
       ],
       "component": "website/src/pages/ProjectsPage.tsx"
-    },
-    {
-      "id": "app-agent-worlds-scene",
-      "feature": "worlds",
-      "title": "Agent Worlds: open the 3D scene page, switch scene, pop out",
-      "user_story": "As a user running several agents, I want an ambient 3D scene of my crew with switchable themes, so that I can see at a glance how busy Kiro Crew is.",
-      "start_url": "/worlds",
-      "entry_path": "Enable Agent Worlds in App Store > Rail > Worlds (/worlds via BuiltinAppRoute) > scene picker (office, ghost, panda, underwater, wizard tower, watering hole, neural constellation, mission control) > popout",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "App is defaultEnabled=false; enable via App Store or fixture. WebGL via three.js; scene choice persists in localStorage; pop-out uses window.open (WorldsPopout.tsx)."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 3,
-      "rationale": "Pure visualization over the live agent list, no external service. WebGL renders under SwiftShader in headless Chromium but pixels are nondeterministic; assert canvas presence and picker state only.",
-      "source": [
-        "website/src/pages/WorldsPage.tsx",
-        "website/src/pages/WorldsPopout.tsx",
-        "website/src/pages/scenes/config.tsx",
-        "website/src/App.tsx",
-        "src/kiro_crew/apps/builtins/agent_worlds/app.json",
-        "website/src/apps/builtinRegistry.ts"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "worlds-3d-scenes-page",
-        "app-agent-worlds-scene"
-      ],
-      "component": "website/src/pages/WorldsPage.tsx"
     },
     {
       "id": "dev-fleet-page",

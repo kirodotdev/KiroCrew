@@ -33,7 +33,6 @@ const PINNED: Record<string, Counts> = {
   'src/components/commandPalette/providers/actionsProvider.ts': { startMode: 1, other: 0 },
   'src/components/commandPalette/providers/recentsProvider.ts': { startMode: 1, other: 0 },
   'src/components/milestones/useMilestones.ts': { startMode: 1, other: 0 },
-  'src/hooks/useSceneInteraction.tsx': { startMode: 1, other: 0 },
   'src/lib/createdChatView.ts': { startMode: 0, other: 1, reason: 'forwards its caller’s arguments' },
   'src/pages/SessionsPage.tsx': { startMode: 1, other: 0 },
   'src/pages/chat-sidebar/create.ts': { startMode: 1, other: 2, reason: 'createLocalChat forwards its caller’s arguments; an app-contributed New menu row' },

@@ -50,7 +50,7 @@ import { persistedSendIds, pruneDeliveredAttempts } from './sendAttempts'
  *  - `announceOnMissing`: a USER-FACING gesture on a reference to a listed
  *    session — the sidebar rows, the command palette recents, the command
  *    bar's session picker, the notification panel's go-to-chat buttons, the
- *    keyboard session jump, the worlds scene. On a 404 the thunk then says
+ *    keyboard session jump. On a 404 the thunk then says
  *    why the gesture did nothing and evicts the gone entry synchronously via
  *    `removeSlotOptimistic` (#6372) — but only when the selection escapes the
  *    gone key (the rejected reducer restores a differing `slotSwitchOrigin`);

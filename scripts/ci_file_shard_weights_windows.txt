@@ -2,7 +2,6 @@
 # From 5 run(s). Each line is a file's measured test seconds (setup, call
 # and teardown, summed over workers). scripts/ci_file_shards.py spreads a
 # --file-shard-targets list by them; a file not listed gets the median.
-0.369 src/kiro_crew/apps/builtins/agent_worlds/tests/test_manifest.py
 9.811 src/kiro_crew/apps/builtins/auto_improvement/tests/test_agent_discovery_focus.py
 0.428 src/kiro_crew/apps/builtins/auto_improvement/tests/test_agent_runner_deny_notice.py
 0.580 src/kiro_crew/apps/builtins/auto_improvement/tests/test_ai_agent_discovery_helpers.py
