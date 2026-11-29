@@ -91,6 +91,11 @@ export interface IssueLinkedChange {
   issueKey?: string
 }
 
+/** A Jira custom field that has a value. `value` is markdown, like the description. */
+export interface IssueCustomField {
+  id: string; name: string; value: string
+}
+
 /** Reaction tallies. Null on providers (or issues) that report none. */
 export interface IssueReactions {
   total: number; plus1: number; minus1: number; laugh: number; hooray: number
@@ -122,6 +127,8 @@ export interface IssueSource {
   reactions: IssueReactions | null
   comments: IssueComment[]
   linkedChanges: IssueLinkedChange[]
+  /** Jira only: the custom fields the host's `jira_auth` entry loads, in display order. */
+  customFields?: IssueCustomField[]
   /** Sections potentially incomplete because a provider request failed or hit a limit. */
   partialSections?: string[]
   /** The subset of `partialSections` whose provider read failed (not a limit). */

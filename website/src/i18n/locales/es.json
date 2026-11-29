@@ -8043,6 +8043,7 @@
       "could_not_load_this_issue": "No se pudo cargar esta incidencia",
       "description": "Descripción",
       "due": "Vence {{time}}",
+      "fields": "Campos",
       "issue_sections": "Secciones del issue",
       "issues": "Issues",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "{{productName}} usa la CLI local de tu proveedor para cargar los issues.",

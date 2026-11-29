@@ -8043,6 +8043,7 @@
       "could_not_load_this_issue": "Impossible de charger ce ticket",
       "description": "Description",
       "due": "Échéance {{time}}",
+      "fields": "Champs",
       "issue_sections": "Sections de l’issue",
       "issues": "Issues",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "{{productName}} utilise la CLI locale de ton fournisseur pour charger les issues.",

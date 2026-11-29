@@ -7625,6 +7625,7 @@
       "could_not_load_this_issue": "このイシューを読み込めませんでした",
       "description": "説明",
       "due": "期限 {{time}}",
+      "fields": "フィールド",
       "issue_sections": "イシューセクション",
       "issues": "イシュー",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "{{productName}} はローカルプロバイダー CLIを使用してイシューを読み込みます。",
