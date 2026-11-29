@@ -500,6 +500,15 @@ lets all your chats use one copy of a server instead, which saves memory when ma
 chats are open. A shared copy runs outside each chat's sandbox, with your access, so
 share a server only if you added it yourself and its command is what you expect.
 
+A shared copy still works in each chat's own folder. A relative folder argument,
+such as `repo_path`, points into the calling chat's folder, and a required one left
+out is filled with it. When the server asks for its roots, Kiro Crew answers with the
+folders of the dashboard chats using it. A browser server that can open a tab per
+caller gives each chat its own tab; one that drives a single page keeps one copy
+per chat. All these chats are yours, so a shared server that reads files can read
+any of their folders. With Shared Crew on, or when a messaging, cron or terminal
+chat uses the server, a server that asks for its roots keeps one copy per chat.
+
 **Turn on MCP server sharing** is the switch on the
 **Share MCP servers across chats** card at the top of the page
 (`mcp_gateway.enabled`). The card's diagram
