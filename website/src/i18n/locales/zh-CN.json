@@ -23004,7 +23004,7 @@
       "profile_worker_own_model_fallback": "{{name}} 自己的模型",
       "profile_worker_effort_same_hint": "推理强度 {{effort}}，与 {{name}} 相同。",
       "profile_worker_cap": "同时运行的工作会话",
-      "profile_worker_cap_hint": "{{name}} 同时最多能运行的工作会话数。只有你能修改，{{name}} 不能。",
+      "profile_worker_cap_hint": "{{name}} 同时最多能保持打开的会话数：工作会话，以及在它们之下打开的每个会话。会话在关闭前一直计数，即使工作已经完成；达到上限后，新会话会被拒绝，直到有会话关闭。你自己与 {{name}} 的对话和子代理运行不计入。只有你能修改，{{name}} 不能。",
       "profile_worker_cap_none": "不限",
       "schedule_up_next": "下一次",
       "schedule_in": "{{time}}后运行",

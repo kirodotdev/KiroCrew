@@ -24190,7 +24190,7 @@
       "profile_worker_own_model_fallback": "el propio modelo de {{name}}",
       "profile_worker_effort_same_hint": "Esfuerzo de razonamiento {{effort}}, igual que {{name}}.",
       "profile_worker_cap": "Workers a la vez",
-      "profile_worker_cap_hint": "El máximo de workers que {{name}} puede ejecutar a la vez. Solo tú puedes cambiarlo, no {{name}}.",
+      "profile_worker_cap_hint": "Cuántas sesiones puede tener abiertas {{name}} a la vez: sus workers y cada sesión que se abre bajo ellos. Una sesión cuenta hasta que se cierra, aunque su trabajo haya terminado, y al llegar al límite se rechaza una nueva hasta que se cierre otra. Tus propios chats con {{name}} y las ejecuciones de subagentes no cuentan. Solo tú puedes cambiarlo, no {{name}}.",
       "profile_worker_cap_none": "Sin límite",
       "schedule_up_next": "A continuación",
       "schedule_in": "Se ejecuta en {{time}}",

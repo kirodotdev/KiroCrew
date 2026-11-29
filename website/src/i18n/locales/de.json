@@ -23597,7 +23597,7 @@
       "profile_worker_own_model_fallback": "das eigene Modell von {{name}}",
       "profile_worker_effort_same_hint": "Denkaufwand {{effort}}, genau wie {{name}}.",
       "profile_worker_cap": "Worker gleichzeitig",
-      "profile_worker_cap_hint": "So viele Worker kann {{name}} höchstens gleichzeitig laufen lassen. Nur du kannst das ändern, nicht {{name}}.",
+      "profile_worker_cap_hint": "So viele Sitzungen kann {{name}} höchstens gleichzeitig offen halten: seine Worker und jede Sitzung, die unter ihnen geöffnet wird. Eine Sitzung zählt, bis sie geschlossen ist, auch wenn ihre Arbeit erledigt ist, und ist die Grenze erreicht, wird eine neue abgelehnt, bis eine geschlossen wird. Deine eigenen Chats mit {{name}} und Läufe von Unteragenten zählen nicht. Nur du kannst das ändern, nicht {{name}}.",
       "profile_worker_cap_none": "Keine Grenze",
       "schedule_up_next": "Als Nächstes",
       "schedule_in": "Läuft in {{time}}",

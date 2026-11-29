@@ -1168,10 +1168,14 @@ describe('CrewProfileSettings sessions list', () => {
 })
 
 describe('CrewProfileSettings workers at once', () => {
-  it('reads No limit when the record sets none, and says only the owner changes it', () => {
+  it('reads No limit when the record sets none, and says what it counts and that only the owner changes it', () => {
     setup(member())
     expect(rowValue('max_workers')).toHaveTextContent('No limit')
-    expect(open('max_workers')).toHaveTextContent('The most workers oncall can run at the same time. Only you can change this, not oncall.')
+    expect(open('max_workers')).toHaveTextContent(
+      'How many sessions oncall can keep open at once: its workers and every session opened under them. ' +
+      'A session counts until it is closed, even when its work is done, and at the limit a new one is refused until one closes. ' +
+      "Your own chats with oncall and sub-agent runs don't count. Only you can change this, not oncall.",
+    )
     expect(checked('max_workers')).toHaveAccessibleName('No limit')
   })
 

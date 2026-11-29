@@ -23004,7 +23004,7 @@
       "profile_worker_own_model_fallback": "{{name}} 自身のモデル",
       "profile_worker_effort_same_hint": "推論の深さは {{effort}} で、{{name}} と同じです。",
       "profile_worker_cap": "同時に開けるワーカー",
-      "profile_worker_cap_hint": "{{name}} が同時に実行できるワーカーの上限です。変更できるのはあなただけで、{{name}} は変更できません。",
+      "profile_worker_cap_hint": "{{name}} が同時に開いておけるセッションの上限です。対象はそのワーカーと、その下で開かれるすべてのセッションです。セッションは作業が終わっても閉じるまで数えられ、上限に達すると、どれかが閉じるまで新しいセッションは拒否されます。あなた自身の {{name}} とのチャットと、サブエージェントの実行は数えません。変更できるのはあなただけで、{{name}} は変更できません。",
       "profile_worker_cap_none": "上限なし",
       "schedule_up_next": "次回",
       "schedule_in": "{{time}}後に実行",
