@@ -215,6 +215,11 @@ class CronJob:
     # already redacted, so its history row's trace shows it whatever the run's
     # outcome. Reset at the start of every run.
     run_output: str = ""
+    # Runtime-only (never serialized): the redacted title of the tool call whose
+    # approval THIS run is waiting on, set by the gateway's cron approver
+    # (``fields.approval_wait_marker``) while the prompt is open, so a deadline
+    # that ends the run during the wait names it. Reset at the start of every run.
+    awaiting_approval: str = ""
     last_result: str | None = None
     # Epoch at which ``last_result`` was produced, written by
     # :meth:`set_run_result` and PERSISTED. Carries the run's identity for
