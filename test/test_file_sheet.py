@@ -68,7 +68,7 @@ async def test_returns_cell_grid_with_sheet_names(tmp_path, mock_sel):
     f.write_bytes(_workbook_bytes(populate))
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={f}")
+            resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 200
             body = await resp.json()
     assert [s["name"] for s in body["sheets"]] == ["DCF", "Assumptions"]
@@ -348,7 +348,7 @@ async def test_rejects_non_zip_magic(tmp_path, mock_sel):
     f.write_bytes(b"not a zip at all")
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={f}")
+            resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 415
 
 
@@ -363,7 +363,7 @@ async def test_zip_that_is_not_a_workbook_answers_422(tmp_path, mock_sel):
     f.write_bytes(buf.getvalue())
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={f}")
+            resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 422
             assert "cannot parse" in (await resp.json())["error"]
 
@@ -384,7 +384,7 @@ async def test_rejects_sensitive_path(tmp_path):
          patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True), \
          patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={f}")
+            resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 403
 
 
@@ -393,7 +393,7 @@ async def test_missing_file_answers_404(tmp_path, mock_sel):
     ghost = tmp_path / "ghost.xlsx"
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(ghost)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={ghost}")
+            resp = await client.get("/api/file-sheet", params={"path": str(ghost)})
             assert resp.status == 404
 
 
@@ -404,7 +404,7 @@ async def test_oversized_file_answers_413(tmp_path, mock_sel):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
          patch("kiro_crew.dashboard.handlers.files._MAX_UPLOAD_BYTES", 8):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-sheet?path={f}")
+            resp = await client.get("/api/file-sheet", params={"path": str(f)})
             assert resp.status == 413
 
 

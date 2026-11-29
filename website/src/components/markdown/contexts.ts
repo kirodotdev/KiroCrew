@@ -224,8 +224,9 @@ export const SessionActionCtx = createContext<SessionActions>({})
 export type ClosedSessionActions = {
   lookup?: (key: string) => Promise<{ key: string; title: string } | null>
   /** Resumes the session after checking again that it still exists, and says
-   *  so itself when it cannot. `gone` tells the chip to drop. */
-  open?: (session: { key: string; title: string }) => Promise<'opened' | 'gone' | 'failed'>
+   *  so itself when it cannot. `gone` tells the chip to drop; `superseded`
+   *  (a later pick owns the pane) ends the click quietly. */
+  open?: (session: { key: string; title: string }) => Promise<'opened' | 'gone' | 'failed' | 'superseded'>
 }
 export const ClosedSessionCtx = createContext<ClosedSessionActions>({})
 
@@ -269,8 +270,8 @@ export const ParagraphNoticeSlotCtx = createContext<HTMLElement | null>(null)
 /**
  * The jump a sent message's `>` quote offers back to the reply it quotes.
  * Called with the quote's markdown source; returns the jump, or null when no
- * reply holds those words. Provided only by a sent message on the main chat
- * (`UserMessage`), so a quote everywhere else gets no jump control.
+ * reply holds those words. Provided only by a sent message (`UserMessage`)
+ * whose host offers the jump, so a quote everywhere else gets no jump control.
  */
 export type QuoteJumpFor = (quoted: string) => (() => void) | null
 export const QuoteJumpCtx = createContext<QuoteJumpFor | null>(null)

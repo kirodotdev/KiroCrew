@@ -64,7 +64,7 @@
     {
       "id": "e14-focus-mode",
       "body": "Hide distractions with **Focus mode** or `⌥⇧M` (`Alt+Shift+M`).",
-      "requires": ["desktop"],
+      "requires": ["focus_mode"],
       "source": "https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/data/tips_curated.json"
     }
   ]

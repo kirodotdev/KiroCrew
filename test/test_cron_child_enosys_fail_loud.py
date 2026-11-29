@@ -286,4 +286,7 @@ class TestChildFailsLoudEndToEnd:
             cron_home, "def run(ctx):\n    print('side effect', flush=True)\n"
         )
         result = run_script_sandboxed(script_path + ":run", "job-id", timeout=120)
-        assert result == {"status": "ok"}, f"healthy run changed shape: {result!r}"
+        assert result == {
+            "status": "ok",
+            "output": "side effect",
+        }, f"healthy run changed shape: {result!r}"

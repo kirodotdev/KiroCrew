@@ -142,7 +142,7 @@ Each PR lands green on the existing suites; no behavior change until ⑤.
 - Migrating Slack's event path onto the runtime (only the boot orchestrator moves).
 - Process isolation for channel plugins.
 - A generic auth-flow plugin primitive (QR-style flows stay in-tree).
-- Media pipelines (tracked separately; the weixin AES-CDN envelope remains unshipped).
+- Media pipelines (tracked separately; Weixin's AES-CDN envelope is channel-local, `weixin/media.py` for inbound media and `weixin/media_upload.py` for outbound pictures).
 
 ## 7. Open questions
 

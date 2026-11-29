@@ -32,7 +32,7 @@ vi.mock('../api/client', async () => ({
   },
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
 import type { AcpBackendProbe } from '../api/client'

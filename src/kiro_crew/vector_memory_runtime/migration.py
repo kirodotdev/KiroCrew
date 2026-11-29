@@ -11,6 +11,7 @@ value from episode text. Nothing here opens the database.
 
 from __future__ import annotations
 
+import codecs
 import json
 import re
 from collections.abc import Iterator
@@ -19,6 +20,7 @@ from typing import TYPE_CHECKING, Any
 
 from kiro_crew.lesson_validation import authored_lesson_applies
 from kiro_crew.project_scope import scope_is_admissible
+from kiro_crew.user_json import strip_utf8_bom
 
 if TYPE_CHECKING:
     from kiro_crew.platform.interfaces import MemoryFiles
@@ -46,14 +48,17 @@ def legacy_lessons(path: Path) -> Iterator[tuple[Any, Any, Any, Any, str | None]
     is normalized READ-safely (``authored_lesson_applies``, not the write path's
     raising form): this reads the file directly, so a hand-edited or
     future-schema value must migrate the row as unstated rather than abort.
+    A leading UTF-8 byte-order mark is dropped first, as ``LessonStore`` does, so
+    the first row of a file saved "UTF-8 with BOM" migrates.
     """
+    content = path.read_bytes().removeprefix(codecs.BOM_UTF8)
     try:
-        lines: list[str | None] = list(path.read_text(encoding="utf-8").splitlines())
+        lines: list[str | None] = list(content.decode("utf-8").splitlines())
     except UnicodeDecodeError:
         # One bad byte costs only its own line, like a line that does not parse;
         # a file that decodes reads exactly as before.
         lines = []
-        for raw in path.read_bytes().splitlines():
+        for raw in content.splitlines():
             try:
                 lines.append(raw.decode("utf-8"))
             except UnicodeDecodeError:
@@ -87,8 +92,12 @@ def legacy_lessons(path: Path) -> Iterator[tuple[Any, Any, Any, Any, str | None]
 
 
 def preference_bullets(files: MemoryFiles, path: Path) -> Iterator[str]:
-    """The non-empty ``- `` bullet texts of ``preferences.md``, in file order."""
-    for line in files.read_text(path).splitlines():
+    """The non-empty ``- `` bullet texts of ``preferences.md``, in file order.
+
+    One leading UTF-8 byte-order mark is dropped: ``str.strip`` keeps U+FEFF, so it
+    would hide a bullet on line 1.
+    """
+    for line in strip_utf8_bom(files.read_text(path)).splitlines():
         line = line.strip()
         if not line.startswith("- "):
             continue
@@ -120,10 +129,11 @@ def project_entries(files: MemoryFiles, path: Path) -> Iterator[tuple[str, str, 
     A ``- name: ...`` bullet opens a project; a later plain bullet is a detail of
     the most recent one. A plain bullet before any project yields nothing, and a
     detail bullet whose text is blank yields ``("detail", "", project)``, which the
-    migration counts as skipped.
+    migration counts as skipped. One leading UTF-8 byte-order mark is dropped, as in
+    :func:`preference_bullets`.
     """
     current_project = ""
-    for line in files.read_text(path).splitlines():
+    for line in strip_utf8_bom(files.read_text(path)).splitlines():
         line = line.strip()
         if line.startswith("- ") and ":" in line:
             name = line[2:].split(":")[0].strip()

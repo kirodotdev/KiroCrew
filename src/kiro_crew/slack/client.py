@@ -229,6 +229,20 @@ class SlackClientOps(ABC):
         """A message's permalink (``chat.getPermalink``), or ``""`` when unavailable."""
         return ""
 
+    async def create_canvas(self, channel: str, title: str, markdown: str) -> str:
+        """Make a canvas of the app's own, shown as a tab of *channel*; its id."""
+        return ""
+
+    async def replace_canvas(self, channel: str, canvas_id: str, markdown: str) -> None:
+        """Replace the whole document of a canvas :meth:`create_canvas` made for *channel*."""
+
+    async def set_canvas_read_only(self, channel: str, canvas_id: str) -> None:
+        """Lower *channel*'s access to the canvas to read."""
+
+    async def canvas_permalink(self, canvas_id: str) -> str:
+        """A canvas's permalink (``files.info``), or ``""`` when unavailable."""
+        return ""
+
     @abstractmethod
     async def upload_file(
         self,
@@ -741,6 +755,48 @@ class RealSlackClient(SlackClientOps):
         self._inject_team(channel, kwargs)
         resp = await self._web.chat_getPermalink(**kwargs)
         return str(resp.get("permalink") or "")
+
+    async def create_canvas(self, channel: str, title: str, markdown: str) -> str:
+        """``canvases.create`` with *channel* as the channel it is tabbed in.
+
+        The canvas is the app's own: no canvas a person made is named here.
+        """
+        require_channel(channel)
+        resp = await self._web.canvases_create(
+            title=title,
+            channel_id=channel,
+            document_content={"type": "markdown", "markdown": markdown},
+        )
+        return str(resp.get("canvas_id") or "")
+
+    async def replace_canvas(self, channel: str, canvas_id: str, markdown: str) -> None:
+        """``canvases.edit`` with one ``replace`` of the whole document.
+
+        Only for a canvas :meth:`create_canvas` made: a whole-document replace
+        of any other canvas would delete what people wrote in it.
+        """
+        require_channel(channel)
+        await self._web.canvases_edit(
+            canvas_id=canvas_id,
+            changes=[
+                {
+                    "operation": "replace",
+                    "document_content": {"type": "markdown", "markdown": markdown},
+                }
+            ],
+        )
+
+    async def set_canvas_read_only(self, channel: str, canvas_id: str) -> None:
+        """``canvases.access.set``: *channel*'s members read the canvas, only the app edits it."""
+        require_channel(channel)
+        await self._web.canvases_access_set(
+            canvas_id=canvas_id, access_level="read", channel_ids=[channel]
+        )
+
+    async def canvas_permalink(self, canvas_id: str) -> str:
+        resp = await self._web.files_info(file=canvas_id)
+        file = resp.get("file")
+        return str(file.get("permalink") or "") if isinstance(file, dict) else ""
 
     async def views_publish(self, user_id: str, view: dict) -> None:
         await self._web.views_publish(user_id=user_id, view=view)

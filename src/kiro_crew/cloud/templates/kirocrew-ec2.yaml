@@ -489,6 +489,9 @@ Resources:
       #   the clone URL ends option parsing: defense-in-depth so a repo/ref
       #   value can't be interpreted as a git flag (both are AllowedPattern-
       #   validated already; the separator costs nothing).
+      #   This phase runs 5-6 minutes, so it echoes that estimate and the
+      #   retry as `--- ` phase lines, and the launcher also streams
+      #   install.sh's `[n/m] <step>` headers: a user sees which step it is on.
       #   KIROCREW_REQUIRE_FRONTEND=1 makes install.sh exit non-zero on a
       #   failed frontend build (non-fatal by default, for local CLI users) --
       #   which is what lets the retry actually re-run it. install.sh is
@@ -690,6 +693,7 @@ Resources:
             || fail "kiro-cli did not install (the chat backend would not work)"
 
           echo "--- fetching + installing KiroCrew ---"
+          echo "--- this phase usually takes 5-6 min ---"
           # S3 source preferred, git clone fallback. Values are inlined into a
           # script file to dodge sudo env_reset: see "Source fetch" above.
           cat > /tmp/kcfetch.sh <<KCFETCH
@@ -716,7 +720,7 @@ Resources:
           export KIROCREW_REQUIRE_FRONTEND=1
           # One retry on a cold first boot: see "Source fetch" above.
           if ! bash install.sh --voice; then
-            echo "install.sh failed on first attempt - settling then retrying once"
+            echo "--- install.sh failed once; retrying ---"
             sleep 20
             bash install.sh --voice
           fi

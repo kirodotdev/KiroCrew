@@ -59,6 +59,15 @@ _SETTLED_TEXT = {
         "not wait for it. Tell the user it is switched off (it can be switched on "
         "from the MCP page) and do what you can of the task without it."
     ),
+    "secret_withheld": (
+        "MCP server {server} is on, but Kiro Crew held it back from this session "
+        "because its env holds a secret:// reference, which only the MCP gateway "
+        "resolves, so its tools are not available. Do not wait for it, and do not "
+        "tell the user to switch it on. Tell them why it was held back: to use it, "
+        "turn on Share for it in MCP Servers, Sharing tab, so the gateway starts it, "
+        "check that the secret it names is stored in the Crew vault, then start a new "
+        "chat. Do what you can of the task without it."
+    ),
     "registry_dropped": (
         "MCP server {server} was left out by the organization's MCP registry and "
         "will not start in this session. Tell the user so and do what you can of "

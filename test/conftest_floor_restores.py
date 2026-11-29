@@ -1,6 +1,7 @@
 """What a test leaves running or rebound, retired or put back: background
 workers and loop leftovers joined before the pins lift, telemetry exporters, the
-logging globals, the hooks dispatcher, and Windows proactor finalizers.
+logging globals, the hooks dispatcher, the adoption pin table's caches, and Windows
+proactor finalizers.
 
 Part of the rootdir ``conftest.py``'s host-mutation floor. That file loads this module by
 path and binds the names it needs, so pytest registers every fixture and hook here as
@@ -165,6 +166,26 @@ def _cancel_session_tree_checkpoints() -> None:
     if reset is not None:
         with contextlib.suppress(Exception):
             reset()
+
+
+def _forget_crew_log_slot_index() -> None:
+    """Drop the crew-log slot index once this test's ``tmp_path`` is gone.
+
+    The index reuses a header it proved for a unit name under a root it knows by
+    (path, device, inode) (``store_units._PROVED_ROWS``). A passing test's ``tmp_path``
+    is removed at its teardown, and pytest cuts the directory name to 30 characters, so
+    the next case of a parametrized test gets the same numbered path, and ext4 hands the
+    freed inodes back. A unit of the same id in the next test's home would then be filed
+    under the slot the earlier test's header named. Clearing ``_slot_index`` alone would
+    do, since both other caches are checked against it by identity; all three are
+    cleared so neither depends on that.
+    """
+    store_units = sys.modules.get("kiro_crew.crew_log.store_units")
+    if store_units is None:
+        return
+    store_units._slot_index = None
+    store_units._SLOT_INDEX_TRUST[0] = None
+    store_units._PROVED_ROWS[0] = None
 
 
 #: How long the executor join waits before giving up on a wedged job. Long enough for
@@ -641,6 +662,74 @@ def _restore_boot_wired_globals():
         module = sys.modules.get(entry[0])
         if module is not None:
             setattr(module, entry[1], before.get(entry))
+
+
+# ── the adoption pin table's caches are re-filled after a test changes them ──
+
+
+#: The zero-argument ``lru_cache``s that hold what the former built-in adoption pin table
+#: says, as ``(module, function)``, in re-fill order: the second reads the first.
+_ADOPTION_PIN_CACHES: tuple[tuple[str, str], ...] = (
+    # The validated table, read from ``_PINS_PATH`` or the ``HARNESS_PINS_ENV`` file.
+    ("kiro_crew.apps.builtin_adoption_pins", "load_adoption_pins"),
+    # The agent-tool deny universe, which holds the tools a pin row froze.
+    ("kiro_crew.apps.app_agent_tools", "shipped_tools"),
+)
+
+
+def _adoption_pin_cache(entry: tuple[str, str]):
+    """The ``lru_cache`` *entry* names, or None when there is none to read.
+
+    None when its module is not imported, or when a stand-in that a wider-scoped patch
+    still holds is in its place.
+    """
+    cached = getattr(sys.modules.get(entry[0]), entry[1], None)
+    return cached if hasattr(cached, "cache_info") else None
+
+
+def _held_by(cached):
+    """What *cached* holds, read as a cache hit, or None when it holds nothing."""
+    return cached() if cached is not None and cached.cache_info().currsize else None
+
+
+@floor_guard
+def _clear_adoption_pin_caches():
+    """Re-fill each cache in ``_ADOPTION_PIN_CACHES`` that the test changed.
+
+    ``load_adoption_pins`` reads the table once per process, since the wheel file is
+    immutable. A test that repoints it (``install_pins``, a ``HARNESS_PINS_ENV`` table)
+    clears the cache on its way in, but its ``monkeypatch`` undo puts only the path back,
+    so the fixture table stays cached. A later test on the worker then reads that table
+    in place of the shipped one: a pinned app whose wheel copy is deleted loses the
+    declarations its row froze, and the sandbox drops the names they protect. Which test
+    reads it depends on the xdist schedule.
+
+    So a cache that holds another object after the test than before it is cleared and
+    filled again at once, from the shipped table the undo put back, and a failed re-fill
+    leaves it empty. Left empty, the next test would read the table itself, and a test
+    that patches ``Path.read_text`` for the whole process reads its own patch there. A
+    test that never touched a cache costs it two cache hits and no read. The change is
+    told by the object the cache holds, read as a hit: ``cache_clear()`` zeroes
+    ``cache_info()``, so after a clear and one fill its counters read as untouched.
+
+    A rootdir floor, so it tears down after the test's own ``monkeypatch`` is undone; a
+    ``test/conftest_resets*.py`` guard tears down while the fixture path still holds.
+    Its name puts it in the first segment, which tears down after
+    ``_reset_platform_context``, so ``shipped_tools`` re-fills under the standalone
+    context. ``builtin_adoption_pins._frozen_document`` parses only the text it is
+    handed, and the raw read ``_pin_table_names`` is keyed on the table's path, the
+    shipped one or a test's own ``tmp_path``, so neither is here. Modules are reached
+    through ``sys.modules``, so a worker that never imported one imports nothing here.
+    """
+    held = [_held_by(_adoption_pin_cache(entry)) for entry in _ADOPTION_PIN_CACHES]
+    yield
+    for entry, before in zip(_ADOPTION_PIN_CACHES, held):
+        cached = _adoption_pin_cache(entry)
+        if cached is None or _held_by(cached) is before:
+            continue
+        cached.cache_clear()
+        with contextlib.suppress(Exception):
+            cached()
 
 
 # ── logger levels go back after every test ──────────────────────────

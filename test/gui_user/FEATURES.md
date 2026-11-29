@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 272 | 42 | 166 | 13 | 27 | 24 |
+| **All features** | 268 | 42 | 164 | 13 | 25 | 24 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -42,7 +42,7 @@ under `scenarios/` says how the lane checks it.
 | Artifacts (`artifacts`) | 10 | 1 | 5 | 0 | 3 | 1 |
 | File viewer & project files (`files`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
-| Apps & App Store (`apps`) | 26 | 3 | 12 | 2 | 7 | 2 |
+| Apps & App Store (`apps`) | 22 | 3 | 10 | 2 | 5 | 2 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Worlds (3D scenes) (`worlds`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Dev Fleet (`dev-fleet`) | 1 | 0 | 1 | 0 | 0 | 0 |
@@ -63,7 +63,7 @@ under `scenarios/` says how the lane checks it.
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
 | Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 161 · P3 64. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 159 · P3 62. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -248,8 +248,6 @@ Priorities: P0 10 · P1 37 · P2 161 · P3 64. Deduped from 387 raw records.
 | P2 | `app-design-tweak-annotate` | As a frontend developer, I want to preview my local web app, right-click elements in Edit mode, and send a batch of visual comments, so that the agent makes source-mapped edits. | `/design-tweak` | rich | nightly | 7 |
 | P2 | `app-file-explorer-browse` | As a user, I want to open a directory on the gateway host and read a file in a tab, so that I can inspect files without leaving the dashboard. | `/file-explorer` | rich | nightly | 4 |
 | P2 | `app-md-notebook-attach-edit` | As a writer, I want to attach an existing markdown folder as a vault and edit a note in place, so that my notes stay versioned and portable beside the agent. | `/md-notebook` | rich | nightly | 6 |
-| P2 | `app-personal-shopper-start-advice` | As a shopper, I want to save my preferences and start a conversation with the advisor agent, so that I get store research without it ever buying anything. | `/personal-shopper` | rich | nightly | 4 |
-| P2 | `app-project-scaffolder-create-folders` | As a developer with a monorepo, I want to scan a project directory and tick sub-projects, so that matching sidebar folders are created without duplicates. | `/project-scaffolder` | rich | nightly | 5 |
 | P2 | `app-spec-builder-requirements` | As an engineer, I want to turn a feature idea into Requirements -> Design -> Tasks with an embedded agent and approve each stage, so that an execution session builds the approved plan. | `/spec-builder` | rich | nightly | 7 |
 | P2 | `app-workflows-validate-run` | As an orchestrator, I want to validate a dynamic-workflow script and run it, so that I watch phases and agent events stream without arbitrary Python executing. | `/workflows` | apps-installed | nightly | 5 |
 | P2 | `apps-detail` | As a user, I want one app's manifest, config, permissions and uninstall in one page, so that I can audit and manage it. | `/apps/library` | apps-installed | nightly | 3 |
@@ -474,9 +472,7 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | needs-secret | `app-aws-control-drive` | apps | AWS Control: view account health and browse the S3 cloud drive | Every meaningful surface (account health, drive listing, share links) requires live AWS credentials and an S3 bucket the user owns; the target has no network and no credentials. |
 | needs-secret | `app-code-review-sage-review-pr` | apps | Code Review Sage: add a repo and review a pull request | Repository discovery, PR listing, and draft review staging all go through the authenticated gh CLI against GitHub. |
 | needs-secret | `app-issue-radar-connect-triage` | apps | Issue Radar: connect a repository and triage issues | Repository connection, issue caching, and every write go through authenticated provider CLIs; only the welcome carousel is reachable without them. |
-| needs-secret | `app-meetings-live-transcribe` | apps | Meetings: start a meeting and capture live transcript with notes | The primary flow needs a working STT backend (an optional heavy install the no-network target cannot fetch) and a calendar/audio source; only the empty meeting list and settings views render from fixtures, and that is n… |
 | needs-secret | `app-ops-mission-control-board` | apps | Ops Mission Control: configure a provider and work an incident on the board | Primary flow needs a real monitoring provider credential; a signed generic webhook could degrade this to nightly but the board is empty without a configured provider. |
-| needs-secret | `app-pptx-maker-studio` | apps | PPTX Maker: open the studio, browse the library, and start a deck chat | The primary flow (start a deck chat, watch preview) requires the engine download and MCP tools that need network, which the target does not have; the Decks/Library/Settings views render headless but are not the primary … |
 | needs-secret | `chat-channel-mirroring` | channels | Channel mirroring | Linking requires a real messaging-provider token to list channel targets; the menu shell alone renders without one. |
 | needs-secret | `settings-channel-connect-slack` | channels | Connect Slack in the Slack channel panel | Requires real bot tokens; form rendering is nightly-testable. |
 | needs-secret | `settings-channels-feishu-wecom-configure` | channels | Configure Feishu / WeCom channels | Requires real platform app credentials to verify a connection. |

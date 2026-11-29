@@ -242,7 +242,8 @@ class TestHandleApp:
 
         from plugin_import_helpers import _package, _skill
 
-        from kiro_crew.cli_commands import _handle_app, _handle_app_import, _shell_quoted
+        from kiro_crew.cli_commands import _handle_app, _handle_app_import
+        from kiro_crew.shell_quoting import shell_quoted
 
         work = tmp_path / "First Last" / "work"
         _handle_app(
@@ -257,10 +258,10 @@ class TestHandleApp:
         _handle_app_import(argparse.Namespace(source=str(root), name=None, out=str(out)))
 
         lines = [line.strip() for line in capsys.readouterr().out.splitlines()]
-        assert _shell_quoted(str(app_dir)) != str(app_dir)
-        assert f"cd {_shell_quoted(f'{app_dir}/ui')}" in lines
-        assert f"kirocrew app install {_shell_quoted(str(app_dir))}" in lines
-        assert f"Run: kirocrew app install {_shell_quoted(str(out))}" in lines
+        assert shell_quoted(str(app_dir)) != str(app_dir)
+        assert f"cd {shell_quoted(f'{app_dir}/ui')}" in lines
+        assert f"kirocrew app install {shell_quoted(str(app_dir))}" in lines
+        assert f"Run: kirocrew app install {shell_quoted(str(out))}" in lines
 
 
 class TestFileOnlyInstallRegistration:

@@ -32,12 +32,14 @@ Only that run is replaced.
 from __future__ import annotations
 
 import unicodedata
-from bisect import bisect_left
+from bisect import bisect_right
 
 from .charsets import (
     ALNUM,
     B64STD,
     DIGITS,
+    KEY_CHARS,
+    KEY_MAX,
     ascii_lower,
     breaks_word,
     cached,
@@ -49,8 +51,6 @@ from .checks import is_placeholder, reads_as_example_words
 from .model import PLAN_TAGS, TAIL_B64RUN, Hit
 from .table import TABLE, KnownKeyRow
 
-KEY_CHARS = ALNUM + "_-."
-KEY_MAX = 64
 LEAD_MAX = 64
 MAX_BLANKS = 8
 SECRET_LEN = 40
@@ -247,10 +247,11 @@ def _reads_as_code(value: str, key: str, context: str) -> bool:
 
 
 def _closes(rd: _Reader, e: int, closer: str) -> bool:
-    """Whether *closer* closes the value at *e*, read as written: a quote (``"``,
-    ``\\"``) closes only as the quote that opened it was written, and a closing tag only
-    as ``</key>`` written in ASCII."""
-    return all(rd.raw(e + k) == ch for k, ch in enumerate(closer))
+    """Whether *closer* closes the value at *e*: a quote (``"``, ``\\"``) closes only as
+    the quote that opened it was written, and a closing tag ``</key>`` on a ``<`` as
+    written, the rest of it read as the key was (through the fold in the CJK pass)."""
+    rest = rd.at if closer.startswith("</") else rd.raw
+    return rd.raw(e) == closer[0] and all(rest(e + k) == ch for k, ch in enumerate(closer[1:], 1))
 
 
 def _literal_gate(
@@ -433,7 +434,6 @@ def _read_input(
     gate = row.gate
     # XML element.
     if "xml_element" in row.inputs and prev == "<" and nxt == ">":
-        # The closing tag is read as written, in ASCII, in both passes.
         close = "</" + key + ">"
         if gate == "secret_literal":
             # A written value ends at its own closing tag (``<token>`` in prose is no
@@ -529,11 +529,10 @@ def detect_known_keys(
     The text is read as written first, exactly as a text with no CJK in it. A text that
     holds a full-width form, or CJK text right before a key, is then read again through
     the fold with the CJK rules (:class:`_Reader`). That pass only adds: every hit as
-    written is kept, and a hit of the CJK pass is kept when it overlaps no hit as
-    written and no hit as written starts at its key, or when it reaches at least to the
-    end of every hit as written it overlaps and past at least one of them. Resolve
-    masks overlapping hits as their union, so a text the first pass masks is masked at
-    least as far. The open units of both passes hold the stream.
+    written is kept, and a hit of the CJK pass is kept unless it lies inside one hit as
+    written, which resolve keeps or drops alike, so the merge drops no character either
+    pass reads. Resolve masks overlapping hits as their union, so a text the first pass
+    masks is masked at least as far. The open units of both passes hold the stream.
     """
     if not rows:
         return [], []
@@ -554,33 +553,17 @@ def detect_known_keys(
     if not _names_a_key(wide_low, rows):
         return hits, opens
     more, more_opens, _ = _scan(_Reader(wide, final, text), wide_low, rows)
-    starts = {ks for ks, _ in found}
-    # Hits as written by start, with the largest end so far. They can overlap each
-    # other (a key inside another key's value), so each CJK hit walks back from the
-    # last one that starts before its end until no earlier one can reach its start.
-    # Each value has a length bound, so the walk stays short.
+    # Hits as written by start, with the largest end so far: a CJK hit lies inside one
+    # of them exactly when some hit starting at or before it reaches its end.
     by_start = sorted(hits, key=lambda h: h.start)
     begins = [h.start for h in by_start]
     reach: list[int] = []
     for h in by_start:
         reach.append(max(reach[-1], h.end) if reach else h.end)
     added: list[Hit] = []
-    for ks, hit in more:
-        over: list[Hit] = []
-        j = bisect_left(begins, hit.end) - 1
-        while j >= 0 and reach[j] > hit.start:
-            if by_start[j].end > hit.start:
-                over.append(by_start[j])
-            j -= 1
-        if not over:
-            if ks not in starts:
-                added.append(hit)
-        elif all(h.end <= hit.end for h in over) and any(
-            hit.start < h.start or h.end < hit.end for h in over
-        ):
-            # A longer read of a value the first pass masked only the head of
-            # (``password=＂abc,def＂``, where the head holds the quote): resolve masks
-            # the union, so no hit as written shrinks.
+    for _, hit in more:
+        i = bisect_right(begins, hit.start) - 1
+        if i < 0 or reach[i] < hit.end:
             added.append(hit)
     return hits + added, opens + more_opens
 

@@ -1133,6 +1133,16 @@ describe('useSceneInteraction — pending approval bar', () => {
     expect(apiMocks.decideApproval).toHaveBeenCalledWith(TARGET, 'reject')
   })
 
+  it('offers Deny alone on a first-use AWS card, whose account and role this strip cannot show', async () => {
+    renderScene({
+      sources: [source({ id: 'slot-a', pendingApproval: { tool: 'aws_access', requestId: 'req-9', target: TARGET, rejectOnly: true } })],
+    })
+    await clickAt(100, 100)
+    expect(screen.getByText(/aws_access/)).toBeInTheDocument()
+    expect(screen.queryByRole('button', { name: i18nT('hooks.useSceneInteraction.approve') })).not.toBeInTheDocument()
+    expect(screen.getByRole('button', { name: i18nT('hooks.useSceneInteraction.deny') })).toBeInTheDocument()
+  })
+
   // A failed decide renders through ErrorNotice (role="alert"), keeps the
   // caught error so the notice says which failure it was, and offers no agent
   // hand-off: the composer below may hold an unsent draft.

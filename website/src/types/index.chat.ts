@@ -726,6 +726,10 @@ export interface SubagentActivity {
   childSession?: string
   status: 'pending' | 'running' | 'tool' | 'done' | 'error' | 'stopped'
   streaming: string; lastTool: string
+  /** The agent's reasoning, from `subagent_thinking` frames, drawn above the
+   *  card's Output. Client-only and bounded, as the chat's own thinking is: no
+   *  snapshot or done frame carries it. */
+  thinking?: string
   startedAt: number; elapsed: number; credits?: number; error?: string
   /** The finished run's dollar cost, from a harness that bills in dollars. */
   costUsd?: number
@@ -943,6 +947,10 @@ export interface PendingApproval {
   request_id: string
   /** "1" when the slot approve route would honor a `trust` decision for it. */
   trust_grantable?: string
+  /** "1" on a first-use AWS card: `tool_input` is the server's own text (the
+   *  account and role the request resolved to), so a form shows it beside the
+   *  approving choice or offers none. */
+  aws_first_use?: string
 }
 
 export interface SubagentInfo {

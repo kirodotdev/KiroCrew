@@ -78,9 +78,10 @@ logger = logging.getLogger("kiro_crew.dashboard.handlers.work_ledger")
 async def api_work_brief(request: web.Request) -> web.Response:
     """GET /api/work-ledger/brief — the ONE item this session was dispatched for.
 
-    Title, acceptance, round, the conductor's latest decision, and this worker's
-    own last status/summary. Deliberately not the conductor's goal and not a
-    sibling's anything: a worker has no reason to see its peers.
+    Title, acceptance, round, the conductor's latest decision, this worker's
+    own last status/summary, and its own session key. Deliberately not the
+    conductor's goal and not a sibling's anything: a worker has no reason to see
+    its peers.
     """
     key, refusal = await _caller_key(request, "work_brief")
     if refusal is not None:
@@ -130,7 +131,8 @@ async def api_work_brief(request: web.Request) -> web.Response:
     _audit(key, "work_brief", "ok", resources=item_id)
     # The call got through, so an earlier undelivered one stops being reported.
     await asyncio.to_thread(work_ledger.clear_undelivered, key)
-    return web.json_response({"brief": brief})
+    # The caller's own key, never another session's (RFC §Visibility model).
+    return web.json_response({"brief": {**brief, "session_key": key}})
 
 
 #: A route refusal rather than a store code: the store never sees the report.

@@ -10,6 +10,7 @@ import tempfile
 from pathlib import Path
 from typing import Any
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlencode
 
 import pytest
 
@@ -776,22 +777,22 @@ class TestHTTPHandler:
         assert same.count(home) == 1
 
     def test_resolve_endpoint(self, tmp_tree):
-        responses = self._make_request(f"/resolve?path={tmp_tree}/file.txt")
+        responses = self._make_request("/resolve?" + urlencode({"path": f"{tmp_tree}/file.txt"}))
         assert responses[0][0] == 200
         assert responses[0][1]["exists"] is True
 
     def test_tree_endpoint(self, tmp_tree):
-        responses = self._make_request(f"/tree?path={tmp_tree}&depth=1")
+        responses = self._make_request("/tree?" + urlencode({"path": str(tmp_tree), "depth": "1"}))
         assert responses[0][0] == 200
         assert "entries" in responses[0][1]
 
     def test_read_endpoint(self, tmp_tree):
-        responses = self._make_request(f"/read?path={tmp_tree}/file.txt")
+        responses = self._make_request("/read?" + urlencode({"path": f"{tmp_tree}/file.txt"}))
         assert responses[0][0] == 200
         assert responses[0][1]["content"] == "hello world"
 
     def test_read_sensitive_blocked(self, tmp_tree):
-        responses = self._make_request(f"/read?path={tmp_tree}/.ssh/id_rsa")
+        responses = self._make_request("/read?" + urlencode({"path": f"{tmp_tree}/.ssh/id_rsa"}))
         assert responses[0][0] == 403
 
     def test_git_status_sandbox_unavailable(self, tmp_tree):
@@ -813,7 +814,7 @@ class TestHTTPHandler:
             )
 
         with patch.object(server, "wrap_argv", _no_backend):
-            responses = self._make_request(f"/git-status?path={tmp_tree}")
+            responses = self._make_request("/git-status?" + urlencode({"path": str(tmp_tree)}))
         assert len(responses) == 1
         code, body = responses[0]
         assert code == 503
@@ -822,7 +823,9 @@ class TestHTTPHandler:
         assert body["remedy"] == "enable_user_namespaces"
 
     def test_search_endpoint(self, tmp_tree):
-        responses = self._make_request(f"/search?path={tmp_tree}&q=hello")
+        responses = self._make_request(
+            "/search?" + urlencode({"path": str(tmp_tree), "q": "hello"})
+        )
         assert responses[0][0] == 200
         assert len(responses[0][1]["results"]) == 1
 
@@ -843,7 +846,9 @@ class TestHTTPHandler:
             patch.object(server, "validate_provider_executable", refuse),
         ):
             for q in ("hello", ""):
-                responses = self._make_request(f"/search?path={tmp_tree}&q={q}")
+                responses = self._make_request(
+                    "/search?" + urlencode({"path": str(tmp_tree), "q": q})
+                )
                 code, body = responses[0]
                 assert code == 200
                 assert body["engine"] == "python", body
@@ -859,7 +864,7 @@ class TestHTTPHandler:
             patch.object(server, "_rg_executable", lambda: None),
             patch.object(server, "MAX_SEARCH_RESULTS", 2),
         ):
-            return self._make_request(f"/search?path={root}&q=needle")
+            return self._make_request("/search?" + urlencode({"path": str(root), "q": "needle"}))
 
     def test_search_not_truncated_when_matches_exactly_fill_cap(self, tmp_tree):
         """Exactly MAX_SEARCH_RESULTS matches means nothing was cut off, so the
@@ -879,7 +884,7 @@ class TestHTTPHandler:
         assert body["truncated"] is True, body
 
     def test_complete_endpoint(self, tmp_tree):
-        responses = self._make_request(f"/complete?path={tmp_tree}/")
+        responses = self._make_request("/complete?" + urlencode({"path": f"{tmp_tree}/"}))
         assert responses[0][0] == 200
         names = {e["name"] for e in responses[0][1]["entries"]}
         assert "file.txt" not in names  # kind=dir by default
@@ -896,7 +901,9 @@ class TestHTTPHandler:
             return real_is_dir(self, *args, **kwargs)
 
         with patch.object(Path, "is_dir", boom):
-            responses = self._make_request(f"/complete?path={tmp_tree}/&kind=dir")
+            responses = self._make_request(
+                "/complete?" + urlencode({"path": f"{tmp_tree}/", "kind": "dir"})
+            )
         assert responses[0][0] == 200
         names = {e["name"] for e in responses[0][1]["entries"]}
         assert "subdir" in names  # readable dir still completes
@@ -906,8 +913,8 @@ class TestHTTPHandler:
         like the trailing-slash form instead of reducing to its parent — which
         is legitimately outside the allow-list — and 403ing (issue regression:
         the path bar sends the bare home path on first load)."""
-        bare = self._make_request(f"/complete?path={tmp_tree}")
-        slashed = self._make_request(f"/complete?path={tmp_tree}/")
+        bare = self._make_request("/complete?" + urlencode({"path": str(tmp_tree)}))
+        slashed = self._make_request("/complete?" + urlencode({"path": f"{tmp_tree}/"}))
         assert bare[0][0] == 200
         assert slashed[0][0] == 200
         assert bare[0][1]["entries"] == slashed[0][1]["entries"]
@@ -917,7 +924,7 @@ class TestHTTPHandler:
     def test_complete_partial_name_still_prefix_matches(self, tmp_tree):
         """A partial name inside an allowed dir keeps the dirname+prefix split
         (the bare-directory normalization must not swallow it)."""
-        responses = self._make_request(f"/complete?path={tmp_tree}/sub")
+        responses = self._make_request("/complete?" + urlencode({"path": f"{tmp_tree}/sub"}))
         assert responses[0][0] == 200
         body = responses[0][1]
         assert body["prefix"] == "sub"
@@ -929,7 +936,7 @@ class TestHTTPHandler:
         no-trailing-slash contract (prefix-match against siblings) — the
         bare-directory normalization applies only when the dirname parent is
         outside the allowed roots, which only a root itself can be."""
-        responses = self._make_request(f"/complete?path={tmp_tree}/subdir")
+        responses = self._make_request("/complete?" + urlencode({"path": f"{tmp_tree}/subdir"}))
         assert responses[0][0] == 200
         body = responses[0][1]
         assert body["parent"] == str(tmp_tree)
@@ -942,7 +949,7 @@ class TestHTTPHandler:
         when it exists: the fix normalizes the input, it does not widen the
         allow-list."""
         outside = tmp_tree.parent
-        responses = self._make_request(f"/complete?path={outside}")
+        responses = self._make_request("/complete?" + urlencode({"path": str(outside)}))
         assert responses[0][0] == 403
 
     def test_complete_bare_root_recovery_audits_no_denial(self, tmp_tree):
@@ -956,7 +963,7 @@ class TestHTTPHandler:
             events.append((operation, resources, outcome))
 
         with patch.object(server, "_sel_audit", record):
-            responses = self._make_request(f"/complete?path={tmp_tree}")
+            responses = self._make_request("/complete?" + urlencode({"path": str(tmp_tree)}))
         assert responses[0][0] == 200
         assert [e for e in events if e[2] == "denied"] == []
         assert events == [("complete", str(tmp_tree), "granted")]
@@ -971,7 +978,7 @@ class TestHTTPHandler:
 
         outside = tmp_tree.parent
         with patch.object(server, "_sel_audit", record):
-            responses = self._make_request(f"/complete?path={outside}")
+            responses = self._make_request("/complete?" + urlencode({"path": str(outside)}))
         assert responses[0][0] == 403
         denied = [e for e in events if e[2] == "denied"]
         assert len(denied) == 1
@@ -981,10 +988,10 @@ class TestHTTPHandler:
         """A sensitive directory typed bare never lists its children, and the
         response shape does not reveal whether it exists (same keys as any
         other prefix query)."""
-        existing = self._make_request(f"/complete?path={tmp_tree}/.ssh")
+        existing = self._make_request("/complete?" + urlencode({"path": f"{tmp_tree}/.ssh"}))
         assert existing[0][0] == 200
         assert existing[0][1]["entries"] == []
-        absent = self._make_request(f"/complete?path={tmp_tree}/.nosuchdir")
+        absent = self._make_request("/complete?" + urlencode({"path": f"{tmp_tree}/.nosuchdir"}))
         assert absent[0][0] == 200
         assert set(existing[0][1].keys()) == set(absent[0][1].keys())
 
@@ -994,7 +1001,9 @@ class TestHTTPHandler:
 
     def test_oversized_image_returns_binary(self, tmp_tree):
         """Images exceeding max_bytes should return binary=True, not garbage."""
-        responses = self._make_request(f"/read?path={tmp_tree}/image.png&max_bytes=10")
+        responses = self._make_request(
+            "/read?" + urlencode({"path": f"{tmp_tree}/image.png", "max_bytes": "10"})
+        )
         assert responses[0][0] == 200
         assert responses[0][1]["binary"] is True
         assert responses[0][1]["content"] == ""
@@ -1010,7 +1019,7 @@ class TestHTTPHandler:
         # Go through do_GET so an escaping exception surfaces as the route's
         # real reply (its catch-all answers 500) rather than a test error.
         handler: Any = server.FileExplorerHandler.__new__(server.FileExplorerHandler)
-        handler.path = f"/read?path={big}&max_bytes=1024"
+        handler.path = "/read?" + urlencode({"path": str(big), "max_bytes": "1024"})
         handler.headers = {}
         responses: list = []
         handler._json = lambda code, payload: responses.append((code, payload))

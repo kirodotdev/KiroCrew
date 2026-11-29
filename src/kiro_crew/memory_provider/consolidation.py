@@ -47,7 +47,7 @@ _EXTRACTION_PROMPT = (
     "At most 5.\n"
     '4. "lessons": array of {"rule": "...", "applies": "always" | "on_topic"} for '
     "corrections the user taught without asking to remember them. At most 5. "
-    "{lesson_rule}\n\n"
+    "{lesson_rule}{several_people}\n\n"
     "## Conversation to Process\n{conversation}\n\nRespond with ONLY valid JSON, no "
     "markdown fences."
 )
@@ -148,9 +148,14 @@ async def publish(
         # Crew's own path, so a slice that starts inside a code fence is not stripped again.
         conversation = "\n".join(_fmt_message(m, prestripped=prestripped) for m in rows)
         tier_mode = _tier_policy.configured_mode()
-        prompt = _EXTRACTION_PROMPT.replace(
-            "{lesson_rule}", _tier_policy.prompt_rule_for(tier_mode)
-        ).replace("{conversation}", conversation)
+        from kiro_crew.shared_crew.speaker import extraction_block
+
+        # The conversation goes in last, so text in it is never read as a placeholder.
+        prompt = (
+            _EXTRACTION_PROMPT.replace("{lesson_rule}", _tier_policy.prompt_rule_for(tier_mode))
+            .replace("{several_people}", extraction_block(rows, keyed=False))
+            .replace("{conversation}", conversation)
+        )
         failure = ""
         try:
             result = await consolidator._call_llm(prompt, session_key=key)
@@ -166,9 +171,22 @@ async def publish(
                 return refused
             return None
         # The lesson origin gate and tier policy Crew's own write path applies, on the
-        # rows the model read, before any lesson becomes a provider item.
+        # rows the model read, before any lesson becomes a provider item. The tier
+        # policy's quotes are scored with Crew's own embedder when one is open; with none, no
+        # quote backs its rule. Nothing is logged here, so shadow sends no quote call.
+        quotes = None
+        if _tier_policy.quotes_in_answer(tier_mode):
+            crew_store = getattr(consolidator, "_vector_store", None)
+            quotes = await _tier_policy.gather_quotes(
+                result,
+                rows,
+                ask=None,
+                embed=getattr(crew_store, "embed_lesson", None),
+            )
         result = gate_consolidation_lessons(result, rows, _origin_mode(), session_key=key).result
-        result = _tier_policy.apply_tier_policy(result, rows, tier_mode, session_key=key).result
+        result = _tier_policy.apply_tier_policy(
+            result, rows, tier_mode, session_key=key, quotes=quotes
+        ).result
         extracted = extracted_items(result)
         from kiro_crew.history_consolidation import _lesson_extraction_disabled
 

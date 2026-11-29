@@ -102,7 +102,7 @@ import { allToolCallsReturned, transcriptActivityKey, turnSentHere } from './cha
 import { TOGGLE_RECT } from './chat/SessionFlyout'
 
 
-import type { ParsedSubagentCompletion } from './chat/subagentCompletion'
+import type { ParsedSubagentCompletion } from '../lib/subagentCompletion'
 import { sessionTitleRoster } from '../utils/sessionRoster'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
 
@@ -159,8 +159,6 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   } = useChatPageEnvironment({
     embedded, embedMode, popout,
   })
-  // The sessions-only embed renders no transcript, so its active slot stays off screen.
-  useEffect(() => (embedMode === 'sessions' ? undefined : holdChatTranscriptMount()), [embedMode])
   // Tool-call ids already routed to a tab, so re-renders of the same app don't
   // yank focus back to the panel on every streaming update.
   useEffect(() => {
@@ -352,6 +350,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     resizedInfo, setResizedInfo,
   } = staging
   usePinnedScrollOrigin(chatPaneEl)
+  // The sessions-only embed renders no transcript, so its active slot stays off
+  // screen; a pane hidden by its container is off screen too.
+  useEffect(() => (embedMode === 'sessions' ? undefined : holdChatTranscriptMount(chatPaneEl)), [embedMode, chatPaneEl])
   const { reconcileFileChipsRef, onComposerDraftCommit, noCarryCreateIdsRef } = useComposerDraftLifecycle({
     activeSlot,
     stores: draftStores,
@@ -738,7 +739,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // offer to turn Crew Mode off, since the server refuses that once a message was
   // sent (`crew_mode_locked`) and the loaded rows are the only way to know.
   const hasUserMessage = slotLoading || messages.some(m => m.role === 'user')
-  const { crewModeEligible, crewModeOn, crewModeChosen, crewModeLeaving, crewModeSwitching, turnOnCrewMode, crewModeMidChat, turnOffCrewMode, leaveCrewModeTo, openTaskBoard } = useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, switchAgent, openView: tabsCtl.openView, autoOpenBoard: autoOpenConductorBoard })
+  // The first-entry Board waits while a split is open, as for the config read: a pane's own switch
+  // opens none, so the pane that holds this session gets its Board once the split closes.
+  const { crewModeEligible, crewModeOn, crewModeChosen, crewModeLeaving, crewModeSwitching, turnOnCrewMode, crewModeMidChat, turnOffCrewMode, leaveCrewModeTo, openTaskBoard } = useCrewModeSwitch({ currentSlot, defaultAgent, hasUserMessage, switchAgent, openView: tabsCtl.openView, autoOpenBoard: splitMode && splitFeatureEnabled ? undefined : autoOpenConductorBoard })
   // A conductor mode root that may still leave its conductor lists the agent
   // templates only: the gateway refuses a Bot there (`crew_mode_locked`).
   const pickerAgents = leaveCrewModeTo ? filteredAgents.filter(a => a.selection_kind !== 'member') : filteredAgents
@@ -802,7 +805,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const announceAttachmentChange = useCallback((text: string) => {
     setAttachmentAnnouncement(prev => ({ text, nonce: prev.nonce + 1 }))
   }, [])
-  const { clampOutOfTokens, handleAddToContext, removeFileChip, removeDirChip, selectPickedFile, mentionKeyEdit, optimizerMentionGuard, mentionEditRange } = useFileMentionActions({
+  const { clampOutOfTokens, handleAddToContext, removeFileChip, removeDirChip, replacePendingFiles, selectPickedFile, mentionKeyEdit, optimizerMentionGuard, mentionEditRange } = useFileMentionActions({
     staging,
     inputRef,
     setInput,
@@ -838,7 +841,9 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   // isolated (no error row, no text back in the box: the card is where the
   // result shows) and `onOutcome` hears what it came to. A `false` with no
   // undelivered call (a send that stopped before the POST) did not go out.
-  const { composeSend } = useStableCallbackProps({ composeSend: (text: string, slot: string, onOutcome: (o: ComposeSendOutcome, reason?: string) => void, files: readonly string[] = []): ComposeSendResult | null => {
+  // A `queue` send (the MCP sign-in notice's button) never steers: it queues
+  // behind a running turn as its own message.
+  const { composeSend } = useStableCallbackProps({ composeSend: (text: string, slot: string, onOutcome: (o: ComposeSendOutcome, reason?: string) => void, files: readonly string[] = [], queue = false): ComposeSendResult | null => {
     // A split view draws a composer per cell (ChatPane takes its own cards).
     if ((splitMode && splitFeatureEnabled) || !slot || slot !== activeSlotRef.current || composerSlotRef.current !== slot) return null
     const stopState = currentSlot?.stop_state
@@ -850,7 +855,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
     }
     // The composer's own busy reading (a turn, or only sub-agents running), so
     // the card steers, queues or starts a turn exactly where its Send would.
-    const flag = busySteerFlag({ slotKey: slot, busy: composerBusy, turnRunning: !!slotRunning, stopState, jevAutoConsented, busyMode: currentCrewRoot && currentSlot ? 'steer-only' : undefined })
+    const flag = queue ? false : busySteerFlag({ slotKey: slot, busy: composerBusy, turnRunning: !!slotRunning, stopState, jevAutoConsented, busyMode: currentCrewRoot && currentSlot ? 'steer-only' : undefined })
     // The refusal's framed reason too: an isolated send shows it nowhere else.
     let undelivered: 'refused' | 'indeterminate' | undefined
     let why: string | undefined
@@ -888,7 +893,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
   const {
     shownModel, _pinShownModel, chipDefault, modelMarker, effortSupported, effortLevelsOverride, effortAutoNote,
     _modelPinAgent, _modelPinActive, _modelPinPinned, pinModelToAgentMut,
-    defaultEffort, effectiveEffort,
+    defaultEffort, effectiveEffort, effortNotOffered,
     _slotProject, projectGit, projectGitError, projectBranch,
   } = useComposerChips({
     currentSlot,
@@ -1201,7 +1206,7 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
       chatContainerRef={chatContainerRef} closedSessionActions={closedSessionActions} sidebarFolderActions={sidebarFolderActions}
     >
       <SessionsSidebarChrome
-        embedMode={embedMode} mode={mode} activeSlot={activeSlot} connected={connected} creatingSlot={creatingSlot} dispatch={dispatch} filteredSlots={filteredSlots} personSlots={personSlots} isMobile={isMobile}
+        embedMode={embedMode} mode={mode} activeSlot={activeSlot} transcriptShown={renderedTranscript.loaded} connected={connected} creatingSlot={creatingSlot} dispatch={dispatch} filteredSlots={filteredSlots} personSlots={personSlots} isMobile={isMobile}
         keyboardInset={keyboardInset} mobileNavRail={mobileNavRail} surfaceUnreadSlots={surfaceUnreadSlots} titleInTopbar={titleInTopbar} topbarSlot={topbarSlot} topbarTrailSlot={topbarTrailSlot}
         vv={vv} activityOpen={activityOpen} selectFromSidebar={selectFromSidebar} history={history} historyHasMore={historyHasMore} navigateToEmbeddedSlot={navigateToEmbeddedSlot}
         openEmbeddedCrewWindow={openEmbeddedCrewWindow} splitMode={splitMode} defaultAgent={defaultAgent} installedAgents={installedAgents} sidebarAgents={sidebarAgents} sidebarChoices={sidebarChoices}
@@ -1256,6 +1261,8 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
             // would be rejected and blank that pane until reconnect.
             onFolderOpen={connected ? handleFolderOpen : undefined}
             onOpenCrewTab={handleOpenCrewTab}
+            // The single-chat surface's own sign-in rule (transcriptRendering).
+            noSignIn={embedded || popout}
             onClose={() => setSplitMode(false)}
             onCollapse={(slot, anchorTs, anchorMid, gesture) => {
               // A session reference the user may be told about (split-pane
@@ -1332,10 +1339,10 @@ export default function ChatPage({ mode, embedded, embedMode, popout, noUrlSync 
               activeFolderName={activeFolderName} anchorSessionControl={anchorSessionControl} openSessionControl={openSessionControl} refreshSessionControlStatuses={refreshSessionControlStatuses}
               sessionControlKey={sessionControlKey} sessionControlRect={sessionControlRect} sessionControls={sessionControls} setOpenSessionControl={setOpenSessionControl}
               activeAgentName={activeAgentName} attachmentAnnouncement={attachmentAnnouncement} clampOutOfTokens={clampOutOfTokens} handleAddToContext={handleAddToContext}
-              mentionKeyEdit={mentionKeyEdit} optimizerMentionGuard={optimizerMentionGuard} mentionEditRange={mentionEditRange} removeDirChip={removeDirChip} removeFileChip={removeFileChip} selectPickedFile={selectPickedFile}
+              mentionKeyEdit={mentionKeyEdit} optimizerMentionGuard={optimizerMentionGuard} mentionEditRange={mentionEditRange} removeDirChip={removeDirChip} removeFileChip={removeFileChip} replacePendingFiles={replacePendingFiles} selectPickedFile={selectPickedFile}
               followupAddToSession={followupAddToSession} followupStartInNewChat={followupStartInNewChat} followupStartInWorktree={followupStartInWorktree} displayMode={displayMode}
               _modelPinActive={_modelPinActive} _modelPinAgent={_modelPinAgent} _modelPinPinned={_modelPinPinned} _pinShownModel={_pinShownModel} _slotProject={_slotProject}
-              defaultEffort={defaultEffort} effectiveEffort={effectiveEffort} effortLevelsOverride={effortLevelsOverride} effortSupported={effortSupported} effortAutoNote={effortAutoNote} modelMarker={modelMarker}
+              defaultEffort={defaultEffort} effectiveEffort={effectiveEffort} effortNotOffered={effortNotOffered} effortLevelsOverride={effortLevelsOverride} effortSupported={effortSupported} effortAutoNote={effortAutoNote} modelMarker={modelMarker}
               pinModelToAgentMut={pinModelToAgentMut} projectBranch={projectBranch} projectGit={projectGit} projectGitError={projectGitError} shownModel={shownModel}
               cardOwnsRecovery={cardOwnsRecovery} resumeAfterSignIn={resumeAfterSignIn} continuable={continuable} continuing={continuing} handleContinue={handleContinue} interrupted={interrupted} dockGutter={dockGutter} dockRef={dockRef}
               endQuoteFlight={endQuoteFlight} flyingQuote={flyingQuote} inputAreaRef={inputAreaRef} isAtBottom={isAtBottom} answerQuestionCard={answerQuestionCard}

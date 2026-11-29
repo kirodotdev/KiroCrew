@@ -475,7 +475,8 @@ class IdleCompaction:
             if callable(injection) and injection(key):
                 return "injection"
             probe = getattr(owner, "_idle_compaction_blocker", None)
-            blocker = probe(key) if callable(probe) else "no_activity_probe"
+            left = self._cache_left(key, session.provider)
+            blocker = probe(key, left) if callable(probe) else "no_activity_probe"
         except Exception:
             self._coordinator._deps.logger.debug(
                 "Session %s idle activity probe failed", key, exc_info=True
@@ -483,14 +484,11 @@ class IdleCompaction:
             return "probe_error"
         return blocker if isinstance(blocker, str) and blocker else None
 
-    def _cache_expired_ago(self, key: str, provider: Any) -> float | None:
-        """Seconds since *provider*'s prompt cache expired, or ``None`` while it lives.
+    def _cache_left(self, key: str, provider: Any) -> float | None:
+        """Seconds until *provider*'s prompt cache expires (negative once it has).
 
         The anchor is the arm's own: the last request's start plus the cache
-        lifetime, on the injected clock. A fire the event loop delivered late
-        (a paused loop, a suspended host) would otherwise compact after the cache
-        is gone, which saves nothing and announces a reason that is false. An
-        anchor that cannot be read is not evidence of expiry.
+        lifetime, on the injected clock. ``None`` when either cannot be read.
         """
         floor = provider_request_floor(provider)
         lifetime = self._coordinator._deps.prompt_cache_lifetime_secs(provider)
@@ -498,8 +496,18 @@ class IdleCompaction:
             return None
         # The anchor and the injected clock both pause while the host is
         # suspended; the cache's lifetime does not, so add the suspended time.
-        ago = self.timers.clock() - (floor + lifetime) + self.timers.suspended_since_arm(key)
-        return ago if ago >= 0 else None
+        return floor + lifetime - self.timers.clock() - self.timers.suspended_since_arm(key)
+
+    def _cache_expired_ago(self, key: str, provider: Any) -> float | None:
+        """Seconds since *provider*'s prompt cache expired, or ``None`` while it lives.
+
+        A fire the event loop delivered late (a paused loop, a suspended host)
+        would otherwise compact after the cache is gone, which saves nothing and
+        announces a reason that is false. An anchor that cannot be read is not
+        evidence of expiry.
+        """
+        left = self._cache_left(key, provider)
+        return abs(left) if left is not None and left <= 0 else None
 
     async def compact_if_idle(self, key: str, *, generation: int | None = None) -> str:
         """Compact *key* once because it went idle, or say why not.

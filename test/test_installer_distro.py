@@ -1597,15 +1597,16 @@ def test_a_stop_during_a_failure_branch_restore_keeps_the_venv(
         ]
     )
     env = {**os.environ, "PATH": f"{stubs}{os.pathsep}{os.environ.get('PATH', '')}"}
-    proc = subprocess.Popen(
-        ["sh", "-c", script],
-        cwd=tmp_path,
-        env=env,
-        start_new_session=True,
-        stderr=subprocess.PIPE,
-        text=True,
-        encoding="utf-8",
-    )
+    with unblocked_signals():
+        proc = subprocess.Popen(
+            ["sh", "-c", script],
+            cwd=tmp_path,
+            env=env,
+            start_new_session=True,
+            stderr=subprocess.PIPE,
+            text=True,
+            encoding="utf-8",
+        )
     try:
         wait_until(
             phase.exists,

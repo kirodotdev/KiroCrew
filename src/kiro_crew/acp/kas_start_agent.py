@@ -11,7 +11,11 @@ them: measured, 35 s with 60 MCP servers against 2 s with none.
 The order cannot be changed in one declaration without changing what a server
 means. Sent in the array, the agent's servers would reach every sub-agent of
 the session; sent in the block, Kiro Crew's would lose the declaration site
-that proves a connected server is this session's own.
+that proves a connected server is this session's own. (On an engine that reads
+a session-level server's start budget, the agent's own stdio servers it reaches
+whole do travel in the array, behind Kiro Crew's, and each other agent of the
+batch excludes them: ``hoist_servers_for_session``. The rest of its block still
+queues here.)
 
 So the session starts in :data:`START_AGENT_ID`, an agent that declares no
 server and mounts no tool. The engine then queues the array alone. The

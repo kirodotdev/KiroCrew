@@ -261,6 +261,13 @@ def _tested_range_label(low: tuple[int, int, int], high: tuple[int, int, int]) -
     return f"{low[0]}.{low[1]}.x"
 
 
+def backend_tested_range_label(backend: str) -> str:
+    """*backend*'s tested range in the words :func:`untested_version_issue` uses,
+    ``""`` for a backend with none."""
+    range_and_fix = _TESTED_VERSION_RANGES.get(backend)
+    return _tested_range_label(*range_and_fix[0]) if range_and_fix else ""
+
+
 def untested_version_issue(backend: str, agent_version: str) -> str:
     """The notice for an *agent_version* outside *backend*'s tested range, else ``""``.
 
@@ -1425,7 +1432,7 @@ async def _settle_orphan_steers(self: AcpClient) -> None:
             self._session_id,
         )
         self._orphan_steers = set()
-        await self._kill_process(force=True)
+        await self._kill_process_ending_leftovers(force=True)
         raise AcpProcessDied("a steer's own turn did not stop on cancel; agent killed to recover")
 
 

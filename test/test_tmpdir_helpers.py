@@ -12,12 +12,14 @@ import os
 import shutil
 import tempfile
 import unicodedata
+from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 
 import pytest
+import tmpdir_helpers
 from tmpdir_helpers import _SHORT_TMP_ROOT_ENV as SHORT_TMP_ROOT_ENV
-from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base
+from tmpdir_helpers import SHORT_TMP_PREFIX, short_tmp_base, whitespace_free_dir
 
 from kiro_crew import platform_compat
 
@@ -96,6 +98,63 @@ class TestShortTmpBase:
             assert probe.read_text(encoding="utf-8") == "ok"
         finally:
             shutil.rmtree(base, ignore_errors=True)
+
+
+class TestWhitespaceFreeDir:
+    """Where a test plants an interpreter it names on a ``#!`` line.
+
+    The kernel ends that interpreter at the first whitespace, so the directory handed back
+    must hold none, whatever ``TMPDIR`` the run was given.
+    """
+
+    def test_a_path_without_whitespace_is_used_as_is(self):
+        clean = Path("/srv/work/clean")
+        with whitespace_free_dir(clean) as root:
+            assert root == clean
+
+    def test_a_path_holding_whitespace_moves_under_the_short_root(self, monkeypatch):
+        short_root = Path("/short/root")
+        allocated = short_root / (SHORT_TMP_PREFIX + "shebang-123")
+        is_allocated = False
+
+        @contextmanager
+        def temporary_directory(*, prefix, dir, ignore_cleanup_errors):
+            nonlocal is_allocated
+            assert prefix == SHORT_TMP_PREFIX + "shebang-"
+            assert dir == str(short_root)
+            assert ignore_cleanup_errors is True
+            is_allocated = True
+            try:
+                yield str(allocated)
+            finally:
+                is_allocated = False
+
+        monkeypatch.setattr(tmpdir_helpers, "short_tmp_base", lambda: str(short_root))
+        monkeypatch.setattr(tmpdir_helpers.os.path, "isdir", lambda path: Path(path) == short_root)
+        monkeypatch.setattr(
+            tmpdir_helpers.os.path, "realpath", lambda path, *args, **kwargs: str(path)
+        )
+        monkeypatch.setattr(tmpdir_helpers.tempfile, "TemporaryDirectory", temporary_directory)
+        monkeypatch.setattr(Path, "is_dir", lambda path: path == allocated and is_allocated)
+        monkeypatch.setattr(Path, "exists", lambda path: path == allocated and is_allocated)
+
+        with whitespace_free_dir(Path("/host temp/s pace")) as root:
+            assert root.is_dir()
+            assert not any(char.isspace() for char in str(root)), root
+            assert root == root.resolve()
+            assert root.parent == short_root
+            assert root.name.startswith(SHORT_TMP_PREFIX + "shebang-")
+        assert not root.exists()
+
+    def test_no_root_free_of_whitespace_falls_back_to_tmp_path(self, monkeypatch, tmp_path):
+        """No skip: a test that needs the move then fails on its own assertion, by name."""
+        spaced_root = tmp_path / "short root"
+        spaced_root.mkdir()
+        monkeypatch.setenv(SHORT_TMP_ROOT_ENV, str(spaced_root))
+        spaced = tmp_path / "s pace"
+        with whitespace_free_dir(spaced) as root:
+            assert root == spaced
+        assert list(spaced_root.iterdir()) == []
 
 
 # --- the predicates the ratchets share -------------------------------------------------

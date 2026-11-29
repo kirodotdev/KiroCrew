@@ -197,6 +197,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         first_linked_ancestor unlink_link_or_junction _windows_handle_identity
         _windows_file_identity opened_file_identity opened_path_identity_matches _WIN_DELETE
         _WIN_FILE_WRITE_ATTRIBUTES _WIN_GENERIC_READ _WIN_GENERIC_WRITE
+        _WIN_FILE_APPEND_DATA _WIN_SYNCHRONIZE
         _WIN_FILE_SHARE_READ_WRITE _WIN_FILE_SHARE_READ _WIN_OPEN_EXISTING
         _WIN_FILE_FLAG_BACKUP_SEMANTICS _WIN_FILE_FLAG_OPEN_REPARSE_POINT
         _WIN_FILE_ATTRIBUTE_DIRECTORY _WIN_FILE_ATTRIBUTE_REPARSE_POINT
@@ -268,7 +269,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _WINDOWS_TCP_STATE_LISTEN _WINDOWS_TCP_STATE_ESTABLISHED _WINDOWS_TCP_TABLE_MAX_BYTES
         _WINDOWS_ERROR_INSUFFICIENT_BUFFER _windows_tcp_owner_rows get_tcp_peer_pid
         listening_pid_tool listening_pid_tool_available PortListener
-        _LOOPBACK_COVERING_ADDRESSES _LSOF_TIMEOUT_SECS _normalize_local_address
+        _LOOPBACK_COVERING_ADDRESSES _LSOF_TIMEOUT_SECS _PROC_NET_TCP_PASSES _normalize_local_address
         address_covers_loopback loopback_owner_pids probe_port_listeners
         _linux_loopback_listener_inodes _windows_loopback_listener_owner_pids
         process_owns_loopback_listener process_owns_port_listener find_port_listeners

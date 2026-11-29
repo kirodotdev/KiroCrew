@@ -77,6 +77,7 @@ describe('a number is never glued to a unit literal', () => {
     const diag = [
       "devLog('SETTLE.end', `${n} frames ${Math.round(elapsed)}ms`)",
       "devLog('DEB.noIntent', `sinceHard=${Math.round(since)}ms`)",
+      "paneLog('ws-close', { code, age: opened ? `${(ms / 1000).toFixed(1)}s` : 'not-opened' })",
     ].join('\n')
     expect(unitLiteralHits('diag.ts', diag)).toEqual([])
   })

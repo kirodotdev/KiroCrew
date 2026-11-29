@@ -24,13 +24,21 @@ Defects a linked thread showed on mirrored turns:
 * a tool step with no purpose line showed its raw ``@server/tool`` id; it now
   reads the dashboard row's derived title ("Wait", "Git status");
 * the task stream named no recipient user, which an org-wide install refuses,
-  so every mirrored turn fell back to ``chat.update``; it now names the owner.
+  so every mirrored turn fell back to ``chat.update``; it now names the owner;
+* the task stream stayed where the turn's first tool opened it, so a message a
+  person sent in the thread while the turn ran sat below the moving steps and
+  read as not picked up. The next step after such a message now opens a fresh
+  stream under it;
+* on claude, a step kept the stub title of the call's first frame
+  ("Terminal") after its ``tool_call_update`` renamed the dashboard row; the
+  open step now takes the refined title under the same task id.
 """
 
 from __future__ import annotations
 
 import ast
 import inspect
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -42,20 +50,25 @@ from slot_ownership_checkpoint_helpers import (  # noqa: F401 -- fixtures are re
     chat_run_fixture,
     state_fixture,
 )
-from turn_harness import Do, Raise, TurnContext, TurnScript, run_turn
+from turn_harness import Do, Raise, ScriptedProvider, TurnContext, TurnScript, run_turn
 
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
     EVENT_TEXT_CHUNK,
     EVENT_TOOL_CALL,
+    EVENT_TOOL_CALL_UPDATE,
     STOP_REASON_END_TURN,
     AcpEvent,
 )
+from kiro_crew.agent_sdk.backends import ACP_BACKEND_CLAUDE, ACP_BACKEND_KIRO
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.crew_log import emit_turn as crew_log_emit
 from kiro_crew.dashboard.chat_runner import _prepare_mirror_msg
 from kiro_crew.slack.client import SlackClientOps
 from kiro_crew.slack.format import escape_mrkdwn_keep_links, mirror_prompt_echo
+from kiro_crew.slack.stream_window import note_thread_message
 from kiro_crew.testing.wait import async_wait_until
+from kiro_crew.tool_call_title import derive_tool_call_title
 
 _DONE = AcpEvent(kind=EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 _ANSWER = AcpEvent(kind=EVENT_TEXT_CHUNK, text="the reply")
@@ -358,6 +371,112 @@ async def test_a_refused_stream_leaves_the_line_up_until_the_answer() -> None:
     ]
     assert names.index("start_stream") < names.index("delete_message") < answer_at
     assert _surviving_thinking(slack) == []
+
+
+def _a_person_writes(thread_ts: str = "thread-1") -> Do:
+    """The route takes in a message in the linked channel's *thread_ts* mid-turn."""
+    return Do(lambda ctx: note_thread_message("C-1", thread_ts))
+
+
+def _step_cards(slack: _SlackRecorder) -> list[tuple[str, str, str]]:
+    """``(stream ts, task id, status)`` of every task card, in order."""
+    return [(a["ts"], a["task_id"], a["status"]) for n, a in slack.calls if n == "append_task"]
+
+
+def _streams(slack: _SlackRecorder) -> list[str]:
+    """The ts of every stream opened, in order."""
+    return [
+        f"start_stream-ts-{i + 1}" for i, (n, _) in enumerate(slack.calls) if n == "start_stream"
+    ]
+
+
+_SECOND_TOOL = AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="t2", title="read_2", tool_kind="read")
+
+
+@pytest.mark.asyncio
+async def test_a_message_in_the_thread_moves_the_next_step_below_it() -> None:
+    slack = await _linked_turn(
+        [_TOOL, _a_person_writes(), _SECOND_TOOL, _ANSWER, _DONE], owner_id="U0OWNER"
+    )
+    first, second = _streams(slack)
+    # The step that ran before the message ends complete on the old stream; the
+    # one after it is drawn only on the new one.
+    assert _step_cards(slack) == [
+        (first, "tool_1", "in_progress"),
+        (first, "tool_1", "complete"),
+        (second, "tool_2", "in_progress"),
+        (second, "tool_2", "complete"),
+    ]
+    names = [name for name, _ in slack.calls]
+    stops = [a["ts"] for n, a in slack.calls if n == "stop_stream"]
+    assert stops == [first, second]
+    # The old stream is closed before the new one opens at the thread's end.
+    reopened = [i for i, n in enumerate(names) if n == "start_stream"][1]
+    assert names.index("stop_stream") < reopened
+    moved = slack.calls[reopened][1]
+    assert (moved["channel"], moved["thread_ts"], moved["user_id"]) == (
+        "C-1",
+        "thread-1",
+        "U0OWNER",
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_message_that_lands_while_the_stream_opens_is_below_it() -> None:
+    class _WrittenToWhileOpening(_SlackRecorder):
+        def __getattr__(self, name: str) -> Any:
+            call = super().__getattr__(name)
+            if name != "start_stream":
+                return call
+
+            async def _start(*args: Any, **kwargs: Any) -> str:
+                if "start_stream" not in [n for n, _ in self.calls]:
+                    note_thread_message("C-1", "thread-1")
+                return await call(*args, **kwargs)
+
+            return _start
+
+    slack = _WrittenToWhileOpening()
+    await _linked_turn([_TOOL, _ANSWER, _DONE], slack=slack)
+    first, second = _streams(slack)
+    # The first stream is above the message, so the step is drawn only below it.
+    assert _step_cards(slack) == [(second, "tool_1", "in_progress"), (second, "tool_1", "complete")]
+    assert [a["ts"] for n, a in slack.calls if n == "stop_stream"] == [first, second]
+
+
+@pytest.mark.asyncio
+async def test_a_message_in_another_thread_leaves_the_stream_where_it_is() -> None:
+    slack = await _linked_turn([_TOOL, _a_person_writes("thread-2"), _SECOND_TOOL, _ANSWER, _DONE])
+    assert len(_streams(slack)) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_stream_slack_refuses_after_a_move_ends_the_step_list() -> None:
+    class _RefusesTheSecondStream(_SlackRecorder):
+        def __getattr__(self, name: str) -> Any:
+            call = super().__getattr__(name)
+            if name != "start_stream":
+                return call
+
+            async def _start(*args: Any, **kwargs: Any) -> str | None:
+                ts = await call(*args, **kwargs)
+                opened = [n for n, _ in self.calls].count("start_stream")
+                return ts if opened == 1 else None
+
+            return _start
+
+    slack = _RefusesTheSecondStream()
+    third = AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="t3", title="read_3", tool_kind="read")
+    await _linked_turn(
+        [_TOOL, _a_person_writes(), _SECOND_TOOL, third, _ANSWER, _DONE], slack=slack
+    )
+    first = _streams(slack)[0]
+    # The old list is closed once and complete; no later step is drawn anywhere,
+    # and the stream is not asked for again on the next tool.
+    assert _step_cards(slack) == [(first, "tool_1", "in_progress"), (first, "tool_1", "complete")]
+    assert [a["ts"] for n, a in slack.calls if n == "stop_stream"] == [first]
+    assert len(_streams(slack)) == 2
+    assert [a["text"] for n, a in slack.calls if n == "post_message"][-1] == "the reply"
 
 
 @pytest.mark.asyncio
@@ -901,6 +1020,203 @@ async def test_a_purpose_line_still_wins() -> None:
     assert _task_titles(slack) == ["Waiting for CI"]
 
 
+# ── A refined title renames the open step in place ───────────────────────────
+
+
+class _Claude(ScriptedProvider):
+    capabilities = capabilities_for(ACP_BACKEND_CLAUDE)
+
+
+# claude announces a Bash call before its input has streamed ...
+_STUB = AcpEvent(
+    kind=EVENT_TOOL_CALL, tool_call_id="t1", title="Terminal", tool_kind="execute", is_shell=True
+)
+# ... and sends the real title once it has.
+_REFINED = AcpEvent(
+    kind=EVENT_TOOL_CALL_UPDATE,
+    tool_call_id="t1",
+    title="touch made.txt",
+    tool_input='{"command": "touch made.txt"}',
+    raw_tool_params={"command": "touch made.txt"},
+    is_shell=True,
+)
+
+
+class _Kiro(ScriptedProvider):
+    capabilities = capabilities_for(ACP_BACKEND_KIRO)
+
+
+async def _claude_turn(
+    events: list[Any], provider: type[ScriptedProvider] = _Claude
+) -> _SlackRecorder:
+    slack = _SlackRecorder()
+
+    def _linked(ctx: TurnContext) -> None:
+        ctx.state.slack_client = slack
+        ctx.state.sessions.set_slack_link("dashboard:chat-1", "thread-1", "C-1")
+
+    await run_turn(TurnScript(events=events, setup=_linked, provider=provider))
+    return slack
+
+
+def _task_sends(slack: _SlackRecorder) -> list[tuple[str, str, str]]:
+    return [
+        (args["task_id"], args["title"], args["status"])
+        for name, args in slack.calls
+        if name == "append_task"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_refined_title_renames_the_open_step_under_the_same_task_id() -> None:
+    slack = await _claude_turn([_STUB, _REFINED, _ANSWER, _DONE])
+    refined = derive_tool_call_title(
+        title="touch made.txt", raw_input='{"command": "touch made.txt"}', is_shell=True
+    ).title
+    assert refined and refined != "Terminal"
+    assert _task_sends(slack) == [
+        ("tool_1", "Terminal", "in_progress"),
+        ("tool_1", refined, "in_progress"),
+        ("tool_1", refined, "complete"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_update_that_keeps_the_title_sends_no_extra_step() -> None:
+    again = AcpEvent(
+        kind=EVENT_TOOL_CALL_UPDATE,
+        tool_call_id="t1",
+        title="Terminal",
+        tool_kind="execute",
+        is_shell=True,
+    )
+    slack = await _claude_turn([_STUB, again, _ANSWER, _DONE])
+    assert _task_sends(slack) == [
+        ("tool_1", "Terminal", "in_progress"),
+        ("tool_1", "Terminal", "complete"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_refinement_leaves_a_purpose_titled_step_alone() -> None:
+    stub = AcpEvent(
+        kind=EVENT_TOOL_CALL,
+        tool_call_id="t1",
+        title="Terminal",
+        tool_kind="execute",
+        is_shell=True,
+        tool_purpose="Make the marker file",
+    )
+    slack = await _claude_turn([stub, _REFINED, _ANSWER, _DONE])
+    assert _task_sends(slack) == [
+        ("tool_1", "Make the marker file", "in_progress"),
+        ("tool_1", "Make the marker file", "complete"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_a_refinement_the_fence_withholds_sends_no_rename(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from kiro_crew.dashboard import chat_runner
+
+    def _fence(ctx: TurnContext) -> None:
+        monkeypatch.setattr(chat_runner, "cross_surface_withheld", lambda state, slot: True)
+
+    slack = await _claude_turn([_STUB, Do(_fence), _REFINED, _ANSWER, _DONE])
+    assert [title for _, title, _ in _task_sends(slack)] == ["Terminal"]
+
+
+@pytest.mark.asyncio
+async def test_a_backend_that_does_not_refine_titles_keeps_the_stub() -> None:
+    # kiro-cli's closing update can name a failed call with the bare tool name.
+    slack = await _claude_turn([_STUB, _REFINED, _ANSWER, _DONE], provider=_Kiro)
+    assert _task_sends(slack) == [
+        ("tool_1", "Terminal", "in_progress"),
+        ("tool_1", "Terminal", "complete"),
+    ]
+
+
+@pytest.mark.asyncio
+async def test_an_update_naming_no_kind_is_titled_with_the_calls_kind() -> None:
+    stub = AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="r1", title="Read File", tool_kind="read")
+    refined = AcpEvent(
+        kind=EVENT_TOOL_CALL_UPDATE,
+        tool_call_id="r1",
+        title="Read note.txt",
+        tool_input='{"file_path": "/work/note.txt"}',
+        raw_tool_params={"file_path": "/work/note.txt"},
+    )
+    expected = derive_tool_call_title(
+        title="Read note.txt", kind="read", raw_input='{"file_path": "/work/note.txt"}'
+    ).title
+    without_kind = derive_tool_call_title(
+        title="Read note.txt", raw_input='{"file_path": "/work/note.txt"}'
+    ).title
+    assert expected != without_kind, "the fixture must tell the call's kind apart"
+    slack = await _claude_turn([stub, refined, _ANSWER, _DONE])
+    assert [title for _, title, _ in _task_sends(slack)] == ["Read File", expected, expected]
+
+
+@pytest.mark.asyncio
+async def test_a_refined_raw_command_is_scrubbed_like_a_channel_step() -> None:
+    command = "BUILD_MODE=fast make -C /opt/project/build all"
+    refined = AcpEvent(
+        kind=EVENT_TOOL_CALL_UPDATE,
+        tool_call_id="t1",
+        title=command,
+        tool_input=json.dumps({"command": command}),
+        raw_tool_params={"command": command},
+        is_shell=True,
+    )
+    slack = await _claude_turn([_STUB, refined, _ANSWER, _DONE])
+    renamed = [title for _, title, _ in _task_sends(slack)][1]
+    assert renamed != "Terminal"
+    assert "BUILD_MODE=" not in renamed
+    assert "/opt/project" not in renamed
+
+
+@pytest.mark.asyncio
+async def test_an_update_carrying_only_input_still_renames_the_step() -> None:
+    # claude refines a Grep call by streaming its rawInput with no new title.
+    stub = AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="g1", title="grep", tool_kind="search")
+    refined = AcpEvent(
+        kind=EVENT_TOOL_CALL_UPDATE,
+        tool_call_id="g1",
+        tool_input='{"pattern": "TODO", "path": "src"}',
+        raw_tool_params={"pattern": "TODO", "path": "src"},
+    )
+    expected = derive_tool_call_title(
+        title="grep", kind="search", raw_input='{"pattern": "TODO", "path": "src"}'
+    ).title
+    assert expected != "grep"
+    slack = await _claude_turn([stub, refined, _ANSWER, _DONE])
+    assert [title for _, title, _ in _task_sends(slack)] == ["grep", expected, expected]
+
+
+@pytest.mark.asyncio
+async def test_a_later_update_naming_only_a_kind_keeps_the_refined_title() -> None:
+    kind_only = AcpEvent(
+        kind=EVENT_TOOL_CALL_UPDATE, tool_call_id="t1", tool_kind="execute", is_shell=True
+    )
+    slack = await _claude_turn([_STUB, _REFINED, kind_only, _ANSWER, _DONE])
+    titles = [title for _, title, _ in _task_sends(slack)]
+    assert titles[0] == "Terminal"
+    assert titles[1:] == [titles[1]] * 2 and titles[1] != "Terminal"
+
+
+@pytest.mark.asyncio
+async def test_a_refinement_of_an_earlier_call_leaves_the_steps_alone() -> None:
+    second = AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="t2", title="Read File", tool_kind="read")
+    slack = await _claude_turn([_STUB, second, _REFINED, _ANSWER, _DONE])
+    assert [title for _, title, _ in _task_sends(slack)] == [
+        "Terminal",
+        "Terminal",
+        "Read File",
+        "Read File",
+    ]
+
+
 # ── A script cron's send_to_session is the cron's turn, not a person's ───────
 
 
@@ -937,8 +1253,8 @@ class TestAScriptCronSendIsTheCrons:
         await async_wait_until(lambda: chat_run.await_count or chat_run.call_count, timeout=5)
         kwargs = chat_run.call_args.kwargs
         assert kwargs.get("_turn_actor") == actor
-        # Authority is unchanged: only who the turn is filed under moves.
-        assert kwargs["_directive_user_origin"] is True
+        # Nobody typed a cron's send, so it carries no user-origin directive either.
+        assert kwargs["_directive_user_origin"] is (not creator)
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("creator, actor", [("cron:job-1", "cron"), ("", None)])

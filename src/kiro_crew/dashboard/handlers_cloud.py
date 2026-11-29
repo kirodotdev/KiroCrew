@@ -60,7 +60,11 @@ from kiro_crew.loop_lock import LoopBoundLock
 from kiro_crew.platform.defaults import RecipientMoved
 from kiro_crew.platform.interfaces import BUILTIN_PROVISIONER_ID
 from kiro_crew.platform.provisioner_listing import offered_provisioners
-from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
+from kiro_crew.sandbox import (
+    REMEDY_USERNS_CAP_ZERO,
+    SandboxCeilingUnsealable,
+    SandboxUnavailableError,
+)
 from kiro_crew.sel import sel
 from kiro_crew.validation import ValidationError
 
@@ -192,17 +196,54 @@ async def _astore(state: "DashboardState") -> lj.LaunchJobStore:
 
     The reap globs the job dir and rewrites what it finds, so it must not run on
     the event loop — the first cloud request after a restart would otherwise
-    stall every other request and the heartbeat behind it. The flag is set before
-    awaiting so a burst of concurrent requests triggers exactly one reap.
+    stall every other request and the heartbeat behind it. Every request that
+    arrives before it ends waits on ``_reap_lock``, so exactly one reap runs and
+    none reads a job it is about to rewrite.
+
+    A launch the restart stopped mid-setup is resumed first when its engine can
+    (:func:`_resume_launch`); the worker owns it, so the reap leaves it alone.
     """
     store = _store(state)
-    if not getattr(state, "cloud_launch_reaped", False):
-        state.cloud_launch_reaped = True
-        try:
-            await _in_executor(store.reap_orphans)
-        except OSError as e:  # a read-only or missing store must not break the route
-            logger.warning("Could not reap orphaned launch jobs: %s", e)
+    if getattr(state, "cloud_launch_reaped", False):
+        return store
+    async with _reap_lock(state):
+        if not getattr(state, "cloud_launch_reaped", False):
+            try:
+                for job in await _in_executor(store.interrupted_launches):
+                    await _resume_launch(state, job)
+                await _in_executor(store.reap_orphans)
+            except OSError as e:  # a read-only or missing store must not break the route
+                logger.warning("Could not reap orphaned launch jobs: %s", e)
+            finally:
+                state.cloud_launch_reaped = True
     return store
+
+
+def _reap_lock(state: "DashboardState") -> LoopBoundLock:
+    """Held across the first request's resume and reap; see :func:`_astore`.
+
+    Not ``_launch_lock``: create and sign-in restart call ``_astore`` holding that
+    one, and it is not re-entrant.
+    """
+    lock = getattr(state, "cloud_launch_reap_lock", None)
+    if lock is None:
+        lock = LoopBoundLock()
+        state.cloud_launch_reap_lock = lock
+    return lock
+
+
+async def _resume_launch(state: "DashboardState", job: lj.LaunchJob) -> None:
+    """Drive *job* again when its lane's engine has ``resume_provision``.
+
+    A lane without one, or any fault resolving it, leaves the job to the reap,
+    which fails it as before.
+    """
+    try:
+        engine = await _in_executor(functools.partial(_engine, state, job.provider_id))
+        if getattr(engine, "resume_provision", None) is not None:
+            _start_worker(state, job, engine)
+    except Exception:  # noqa: BLE001 - one lane's fault must not stop the reap
+        logger.warning("Could not resume launch job %s; reaping it", job.id, exc_info=True)
 
 
 def _provisioners() -> list:
@@ -407,7 +448,9 @@ def _sandbox_unavailable_response(
 
     The sentence follows ``exc.kind``: only ``no_backend`` means this host has no
     sandbox. ``transient`` clears on a retry, and ``foreign_sandbox`` means an
-    outer sandbox confines the gateway while the host's own sandbox is fine.
+    outer sandbox confines the gateway while the host's own sandbox is fine. A
+    ``REMEDY_USERNS_CAP_ZERO`` remedy is named first, for any kind: the probe read
+    ``user.max_user_namespaces`` as 0, so no retry clears it.
     """
     logger.warning(
         "cloud %s: aws call refused by the sandbox (kind=%s, detail=%s); returning 503",
@@ -417,7 +460,13 @@ def _sandbox_unavailable_response(
     )
     _audit(op, "failure", request_id=request_id, error=f"sandbox_unavailable: {exc.detail}")
     not_sent = "nothing was sent to AWS and your credentials were not checked."
-    if exc.kind == "transient":
+    if exc.remedy == REMEDY_USERNS_CAP_ZERO:
+        reason = (
+            "user namespaces are disabled on this host (user.max_user_namespaces=0), so "
+            f"the sandbox for the aws command cannot start and {not_sent} Run "
+            "`kirocrew doctor` in a terminal for the fix."
+        )
+    elif exc.kind == "transient":
         reason = (
             "the sandbox for the aws command hit a temporary limit, so "
             f"{not_sent} Try again in a moment."

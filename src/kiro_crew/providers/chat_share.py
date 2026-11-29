@@ -288,13 +288,21 @@ _DSH_CONFIG_FILES = (
 
 
 def _dsh_home(env: Mapping[str, str]) -> Path | None:
-    """The dsh home a child launched with *env* reads, or None when it cannot be named."""
+    """The dsh home a child launched with *env* reads, or None when it cannot be named.
+
+    ``.dsh`` under ``HOME``, else under the OS home when ``HOME`` is unset, as on Windows.
+    """
     home = env.get("DSH_HOME")
     if home:
         path = Path(home)
         return path if path.is_absolute() else None
     user_home = env.get("HOME")
-    return Path(user_home) / ".dsh" if user_home else None
+    if user_home is not None:
+        return Path(user_home) / ".dsh" if user_home else None
+    try:
+        return Path.home() / ".dsh"
+    except (RuntimeError, KeyError):
+        return None
 
 
 def _dsh_key_env_names(home: Path) -> set[str] | None:

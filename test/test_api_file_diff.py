@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import ntpath
 import shutil
 import subprocess
 from unittest.mock import MagicMock, patch
+from urllib.parse import urlencode
 
 import pytest
 from aiohttp import web
@@ -16,6 +18,7 @@ from push_guard_helpers import _fixture_git_env
 from kiro_crew.dashboard.handlers import files as files_mod
 from kiro_crew.dashboard.handlers.files import api_file_diff
 from kiro_crew.platform import redact_via_context as redact
+from kiro_crew.platform import update_governance
 from kiro_crew.security import redaction_switch
 from kiro_crew.security.redaction import redact_credentials
 from kiro_crew.testing.synthetic_credentials import aws_secret, github_classic
@@ -59,7 +62,7 @@ BEARER_LINE = '"Authorization": "Bearer ' + PLACEHOLDER + '"'
 
 def _req(path: str = "") -> make_mocked_request:
     """Create a mocked GET request with ?path= query param."""
-    url = f"/api/file-diff?path={path}" if path else "/api/file-diff"
+    url = "/api/file-diff?" + urlencode({"path": path}) if path else "/api/file-diff"
     req = make_mocked_request("GET", url, app=as_owner(web.Application()))
     # The owner: /api/file-diff is owner-gated, and these tests are about the
     # diff, not the gate.
@@ -697,6 +700,33 @@ async def test_a_form_feed_line_stays_one_patch_line(tmp_path, git_seed):
     lines = body["diff"].split("\n")
     first = next(i for i, ln in enumerate(lines) if ln.startswith("@@"))
     assert lines[first + 1:] == [" a", " \x0cb", "-c", "+C"]
+
+
+@pytest.mark.asyncio
+@requires_git
+@pytest.mark.parametrize("name", ["sub/f.txt", "a/b/f.txt"])
+async def test_a_subfolder_file_keeps_its_baseline_with_windows_separators(
+    tmp_path, git_seed, monkeypatch, name
+):
+    """``HEAD:sub\\f.txt`` made git exit 128, so the file showed as wholly added.
+
+    Driven through ``ntpath``'s ``relpath`` and separator so the Windows spelling
+    is asserted on every platform. Those are the stdlib's own, and the cached
+    ``safe.directory`` read runs git from ``os.sep``, so it caches into a throwaway.
+    """
+    (tmp_path / name).parent.mkdir(parents=True)
+    f = _commit_then_write(tmp_path, git_seed, name, "a\nb\n", "a\nB\n")
+    monkeypatch.setattr(update_governance, "_safe_directory_cache", {})
+    monkeypatch.setattr(files_mod.os, "sep", ntpath.sep)
+    monkeypatch.setattr(files_mod.os.path, "relpath", ntpath.relpath)
+
+    with patch("kiro_crew.dashboard.handlers.files._sel", return_value=_mock_sel()):
+        body = json.loads((await api_file_diff(_req(str(f)))).body)
+
+    assert body["status"] == "modified"
+    assert body["original"] == "a\nb\n"
+    changed = [ln for ln in body["diff"].splitlines() if ln[:1] in "+-"]
+    assert changed == [f"--- a/{name}", f"+++ b/{name}", "-b", "+B"]
 
 
 @pytest.mark.asyncio

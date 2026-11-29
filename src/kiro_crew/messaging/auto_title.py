@@ -69,6 +69,7 @@ from collections.abc import Awaitable, Callable
 from typing import Any, NamedTuple
 
 from kiro_crew.acp.types import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
+from kiro_crew.agent_sdk.drivers.acp_vocab import RefusalHopText
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly.markers import neutralize_untrusted_text
 from kiro_crew.label_guard import (
@@ -252,7 +253,9 @@ def build_title_prompt(user_msg: str, assistant_msg: str) -> str:
 def clean_title(raw: str) -> str:
     """Reduce a model reply to a storable title, or ``""`` for no title.
 
-    Keeps the first line only, trims quoting and trailing punctuation, drops
+    Keeps the first line only (leading whitespace and blank lines dropped
+    first, so a reply that opens with a blank line still keeps its title),
+    trims quoting, trailing punctuation and a carriage return, drops
     angle brackets (they open a link in Slack's mrkdwn and a tag in Telegram's
     HTML, and a title is rendered as-is on both), then redacts and caps. Returns
     ``""`` for an empty reply or the SKIP verdict, which the caller treats as
@@ -265,8 +268,8 @@ def clean_title(raw: str) -> str:
     written to the Slack thread itself when a ``set_channel_title`` hook is
     passed, so a refusal stored here renames a conversation other people see.
     """
-    first_line = raw.split("\n")[0]
-    title = first_line.strip("\"'. \t")
+    first_line = raw.lstrip().split("\n")[0]
+    title = first_line.strip("\"'. \t\r")
     title = title.replace("<", "").replace(">", "")
     if not title or is_verdict_reply(title, (TITLE_SKIP_VERDICT,)):
         return ""
@@ -466,7 +469,9 @@ async def _key_no_longer_names_our_record(
 async def _stream_title(client: Any, prompt: str, *, source: str) -> str:
     """Run *prompt* on *client*, rejecting every tool it asks for."""
     text = ""
+    refusal = RefusalHopText()
     async for event in client.stream(prompt):
+        text = refusal.fold(event, text)
         if event.kind == EVENT_TEXT_CHUNK:
             text += event.text
         elif event.kind == EVENT_PERMISSION_REQUEST:

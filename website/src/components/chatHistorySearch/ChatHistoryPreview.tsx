@@ -21,7 +21,9 @@ import { Btn } from '../ui'
 export const AROUND_ROWS = 8
 export const MORE_ROWS = 20
 
-interface Range { start: number; end: number; total: number; hasEarlier: boolean; rows: ChatMessage[] }
+/** `layout` is the first read's `row_layout`; `moved` is set once a later read
+ *  came from another layout, which ends paging for this open of the hit. */
+interface Range { start: number; end: number; total: number; hasEarlier: boolean; rows: ChatMessage[]; layout: string; moved?: boolean }
 
 const noop = () => {}
 
@@ -62,7 +64,10 @@ export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, o
       const got = await api.chatHistoryAround(slotKey, Math.max(0, start), Math.max(0, end), ctl.signal, which === 'first' ? hit.mid : undefined)
       if (ctl.signal.aborted) return
       setRange(prev => {
-        if (which === 'first' || !prev) return { start: got.start, end: got.end, total: got.total, hasEarlier: got.has_earlier, rows: got.messages }
+        if (which === 'first' || !prev) return { start: got.start, end: got.end, total: got.total, hasEarlier: got.has_earlier, rows: got.messages, layout: got.row_layout }
+        // Read from other rows than the ones shown (a rotation, rewind or
+        // regenerate): its offsets no longer continue them, so it is dropped.
+        if (got.row_layout !== prev.layout) return { ...prev, moved: true }
         if (which === 'earlier') return { ...prev, start: got.start, total: got.total, hasEarlier: got.has_earlier, rows: [...got.messages, ...prev.rows] }
         return { ...prev, end: got.end, total: got.total, rows: [...prev.rows, ...got.messages] }
       })
@@ -134,7 +139,7 @@ export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, o
             <ErrorNotice variant="inline" message={i18nT('components.chatHistorySearch.preview_error')} askAgent onHandoff={onHandoff} testId="chat-history-preview-error" />
           </div>
         )}
-        {range && range.hasEarlier && (
+        {range && range.hasEarlier && !range.moved && (
           <div className="flex justify-center py-1">
             <Btn disabled={loading !== null} onClick={() => read(range.start - MORE_ROWS, range.start, 'earlier')}>
               <ChevronUp className="lucide-inline" aria-hidden />
@@ -149,7 +154,7 @@ export default function ChatHistoryPreview({ slotKey, hit, query = '', onBack, o
             </SearchHighlightContext.Provider>
           </JumpRevealContext.Provider>
         )}
-        {range && range.end < range.total && (
+        {range && range.end < range.total && !range.moved && (
           <div className="flex justify-center py-1">
             <Btn disabled={loading !== null} onClick={() => read(range.end, range.end + MORE_ROWS, 'later')}>
               <ChevronDown className="lucide-inline" aria-hidden />

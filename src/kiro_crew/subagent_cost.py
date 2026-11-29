@@ -348,6 +348,15 @@ def read_cap_costs(
     return typical, heavy_peak
 
 
+def _sample_time(rec: dict) -> float:
+    """*rec*'s ``ts`` for ordering; a stamp that is not a finite number reads as 0 (the log is agent-writable)."""
+    ts = rec.get("ts", 0)
+    # An int sorts as given, however large: comparing an int with a float never raises.
+    if type(ts) is int or (type(ts) is float and math.isfinite(ts)):
+        return ts
+    return 0
+
+
 def compact_cost_log(window: int = _DEFAULT_WINDOW) -> None:
     """FIFO-trim the log to the last ``window`` samples per (agent, shared) (atomic).
 
@@ -384,7 +393,7 @@ def compact_cost_log(window: int = _DEFAULT_WINDOW) -> None:
     kept: list[dict] = [rec for vals in by_agent.values() for rec in vals]
     if len(kept) >= total:
         return  # nothing to trim
-    kept.sort(key=lambda r: r.get("ts", 0))  # preserve chronological order
+    kept.sort(key=_sample_time)  # preserve chronological order
     text = "".join(json.dumps(r, ensure_ascii=False) + "\n" for r in kept)
     path = _cost_log_path()
     try:

@@ -508,6 +508,7 @@ async def _turn_persist_and_settle(turn: _ChatTurn) -> None:
             turn_boundary=_turn_msg_boundary,
             model=_turn_model,
             ttft_ms=_ttft_visible.ms,
+            first_event_ms=turn._first_event.ms,
             turn_start_mid=_turn_start_mid,
             retries=sum(slot._turn_retries.values()) if _prompt_depth == 0 else 0,
             cache_rewrite=turn._turn_cache_rewrite,

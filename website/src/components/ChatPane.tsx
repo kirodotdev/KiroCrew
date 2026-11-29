@@ -4,6 +4,7 @@ import CrewApprovalCards, { MateApprovalCards } from './crew/CrewApprovalCards'
 import MateWorkerQuestions from './crew/MateWorkerQuestions'
 import { CrewSteerUnrecordedNotice, CrewWorkerComposerGate } from './crew/CrewWorkerComposerGate'
 import { CrewModeComposerChip } from './crew/CrewModeMarks'
+import { useChatPaneCrewModeChip } from './ChatPaneCrewModeChip'
 import { useCrewRoot } from './crew/useCrewRoot'
 import { X } from 'lucide-react'
 import { SplitGlyph } from './SplitGlyph'
@@ -145,6 +146,7 @@ export default function ChatPane({
   onHistorySearchOpenChange,
   onHistorySearchOpener,
   hideEmptyHint,
+  noSignIn = false,
   openSideChat,
   leading,
   onFileOpen,
@@ -588,7 +590,7 @@ export default function ChatPane({
   const pickerModels = useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch, dashCfg })
   const {
     installedAgents, displayAgents, agentChoices, defaultAgent, paneAgentName, queryClient, navigate, agentDD, selectionCapabilitiesQ, codexPairModels,
-    jevRouteOn, modelDD, anchorAgentBtn, anchorModelBtn, shownModel, effortSupported, defaultEffort, effectiveEffort,
+    jevRouteOn, modelDD, anchorAgentBtn, anchorModelBtn, shownModel, effortSupported, defaultEffort, effectiveEffort, effortNotOffered,
     chipDefault, modelMarker,
   } = pickerModels
   // The pane header carries the same session colour as the sidebar row, read
@@ -718,6 +720,7 @@ export default function ChatPane({
 
   const pickerActions = useChatPanePickerActions({ slotKey, paneSlot, dispatch, queryClient, codexPairModels, agentDD, modelDD, templatesOnly: pickerModels.templatesOnly })
   const { switchError, setSwitchError } = pickerActions
+  const crewChip = useChatPaneCrewModeChip({ paneSlot, defaultAgent, switchAgent: pickerActions.switchAgent, newSession: transcriptLoaded && allMessages.length === 0 && !olderHasMore && !running && !pendingQuestion, hasUserMessage: !transcriptLoaded || olderHasMore || paneHasUserMessage })
 
   const {
     uploadError, setUploadError, uploadHint, setUploadHint, sendHeld, uploadMutation,
@@ -749,9 +752,9 @@ export default function ChatPane({
   // press: the composer's default busy decision with this pane's own composer
   // inputs (never the flipped chord), so it steers where Send would steer.
   autoSubmitRef.current = () => {
-    // A crew member of a closed conductor sends nothing (its box is off): stop
-    // the dictation and keep its text, as an upload hold does in doSend.
-    if (paneCrewRootClosed) { composerRef.current?.voice()?.disarmForSend(); return }
+    // A box that is off (a crew member of a closed conductor, or held for the Conductor Mode
+    // switch) sends nothing: stop the dictation and keep its text, as an upload hold does in doSend.
+    if (paneCrewRootClosed || crewChip.hold !== undefined) { composerRef.current?.voice()?.disarmForSend(); return }
     // An attachment still uploading holds the composer: doSend owns that hold
     // (it ends the dictation and sends nothing) and doSteer has no copy of it.
     if (isComposerSendHeld(slotKey)) { doSend(); return }
@@ -778,9 +781,10 @@ export default function ChatPane({
         d.result = 'staged'
         return
       }
-      const flag = busySteerFlag({ slotKey, busy, turnRunning: running, stopState: paneStopState, jevAutoConsented, busyMode: composerBusyMode })
+      // A `queue` send (the MCP sign-in notice's button) never steers.
+      const flag = d.queue === true ? false : busySteerFlag({ slotKey, busy, turnRunning: running, stopState: paneStopState, jevAutoConsented, busyMode: composerBusyMode })
       d.result = 'pending'
-      doSend(text, flag, d.onOutcome, files)
+      doSend(text, flag, d.onOutcome, files, d.queue === true)
     }
     window.addEventListener(COMPOSE_SEND_EVENT, handler)
     return () => window.removeEventListener(COMPOSE_SEND_EVENT, handler)
@@ -836,7 +840,7 @@ export default function ChatPane({
   // The slot whose playback the browser blocked, as the crewmate's
   // VoicePlaybackNotice reports it; its replies reveal their action rows.
   const [voiceRecoverySlot, setVoiceRecoverySlot] = useState<string | null>(null)
-  const { listMessages, renderers, unfold } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, resume, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true })
+  const { listMessages, renderers, unfold } = useChatPaneRenderers({ slotKey, busyMode, onFileOpen, onFolderOpen, onOpenCrewTab, crewmate, crewmateTranscript, onSessionOpen, sessions, activeSession, messages, foldBefore, resume, noSignIn, revealActions: voiceRecoverySlot === slotKey, linkPreviews: dashCfg?.link_previews === true })
   // ⌘F / Ctrl+F opens the chat's history search while this pane offers it.
   const search = useMessageSearch(slotKey, findInChat)
   const { open: openSearch, close: closeSearch } = search
@@ -1097,6 +1101,7 @@ export default function ChatPane({
             onQuote={onQuote}
             onQuoteMessage={messageQuote.quoteMessage}
             onJumpToQuote={quoteJump.onJumpToQuote}
+            onJumpToQuotedText={quoteJump.quoteJumpFor}
             onAsk={onAsk}
             threads={threads}
             onFileOpen={onFileOpen}
@@ -1388,6 +1393,7 @@ export default function ChatPane({
             shape as ChatPage's inputAreaRef). */}
         {quoteFlight && <FlyingQuote text={quoteFlight.text} from={quoteFlight.from} targetRef={inputAreaRef} onComplete={endQuoteFlight} />}
         <div ref={inputAreaRef} className="relative z-10 dock-inert">
+        {crewChip.row}
         {crewModeRoot(paneSlot) && <CrewApprovalCards root={slotKey} />}
         {/* A crewmate thread: the approvals and question cards of the sessions it
             dispatched (their `mate_root`), so none waits unseen. */}
@@ -1399,14 +1405,14 @@ export default function ChatPane({
             <MateWorkerQuestions key={slotKey} root={slotKey} />
           </div>
         )}
-        {paneCrewRoot ? (
+        <div className="px-4 mx-auto w-full" style={{ maxWidth: 'var(--mc-input-width, 900px)' }}>{paneCrewRoot ? (
           <CrewWorkerComposerGate root={paneCrewRoot} worker={slotKey} workerTitle={title}
             waitingForApproval={!!paneSlot?.pending_approval} />
         ) : (
           // Without the gate (a build without conductor mode, LTS) a send the server still
           // took as a steer can come back unrecorded: say so here.
           <CrewSteerUnrecordedNotice worker={slotKey} workerTitle={title} />
-        )}
+        )}</div>
         <Composer
           ref={composerRef}
           slotKey={slotKey}
@@ -1429,8 +1435,8 @@ export default function ChatPane({
             />
           ) : undefined}
           slotApprovalChrome={crewApprovalDecidableHere(paneSlot, 'worker_split_pane')}
-          disabled={paneCrewRootClosed}
-          lockedPlaceholder={paneCrewRootClosed ? '' : undefined}
+          disabled={paneCrewRootClosed || crewChip.hold !== undefined}
+          lockedPlaceholder={paneCrewRootClosed ? '' : crewChip.hold}
           sentMessages={sentMessages}
           // A chat bound to a Session Environment runs in its workspace, so a `!`
           // command would land on this machine instead: refused like a remote
@@ -1481,6 +1487,7 @@ export default function ChatPane({
           agentSource={installedAgents.find((a) => a.name === paneAgentName)?.source}
           modelName={shownModel}
           reasoningEffort={effectiveEffort}
+          effortNotOffered={effortNotOffered}
           effortIsDefault={!paneSlot?.reasoning_effort && !legacyCodexEffort(paneSlot?.model || '', '', codexPairModels) && !!defaultEffort}
           // Effort is edited inside the model picker below; the chip only
           // names the level in force.
@@ -1496,13 +1503,12 @@ export default function ChatPane({
           contextUsedTokens={contextTokens?.used}
           contextWindowTokens={contextTokens?.window || provider.getContextWindow(shownModel)}
           derivePctFromUsed={contextTokens?.used != null && contextTokens.window == null}
-          // The conductor mode bolt in the agent spot, as ComposerDockView draws it, and
-          // before the first message too: a pane has no chip row to hold the pressed chip.
-          // On a crew member it names the role.
-          agentBadge={showsAsCrewMode(paneSlot) ? <CrewModeComposerChip /> : paneCrewRoot ? <CrewModeComposerChip worker /> : undefined}
+          // The conductor mode bolt in the agent spot, as ComposerDockView draws it (none
+          // while the pressed chip above stands for it); on a crew member it names the role.
+          agentBadge={crewChip.pressed ? undefined : showsAsCrewMode(paneSlot) ? <CrewModeComposerChip /> : paneCrewRoot ? <CrewModeComposerChip worker /> : undefined}
           // A Crew Mode root with a message offers no switch, preview on or off: the raw
           // `crew_mode_root` stamp is the gateway's own lock (`crew_mode_locked`).
-          onAgentClick={!agentLocked && (panePickerKept || !showsAsCrewMode(paneSlot))
+          onAgentClick={!agentLocked && (panePickerKept || !showsAsCrewMode(paneSlot)) && !crewChip.turningOn
             && !(paneHasUserMessage && !!paneSlot?.crew_mode_root) && provider.capabilities.agentTemplates ? (rect, trigger) => { anchorAgentBtn(rect, trigger); agentDD.setOpen(!agentDD.open) } : undefined}
           onModelClick={(rect, trigger) => { anchorModelBtn(rect, trigger); modelDD.setOpen(!modelDD.open) }}
           approvalMode={displayMode}

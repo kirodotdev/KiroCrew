@@ -211,6 +211,15 @@ class CronJob:
     # script's Skip(), so its history row is marked idle and the Logs tab can
     # hide it. Reset at the start of every run.
     idle_run: bool = False
+    # Runtime-only (never serialized): the end of what THIS script run printed,
+    # already redacted, so its history row's trace shows it whatever the run's
+    # outcome. Reset at the start of every run.
+    run_output: str = ""
+    # Runtime-only (never serialized): the redacted title of the tool call whose
+    # approval THIS run is waiting on, set by the gateway's cron approver
+    # (``fields.approval_wait_marker``) while the prompt is open, so a deadline
+    # that ends the run during the wait names it. Reset at the start of every run.
+    awaiting_approval: str = ""
     last_result: str | None = None
     # Epoch at which ``last_result`` was produced, written by
     # :meth:`set_run_result` and PERSISTED. Carries the run's identity for
@@ -352,8 +361,11 @@ class CronJob:
     model: str = ""  # per-job model override (canonical key or provider id); "" = inherit
     # The CHAT sidebar folder (``folders.json``) the job's ``cron-{id}`` tab is
     # filed into; "" = not filed. Independent of ``folder_id``, which groups the
-    # job's ROW on the Schedule page. PERSISTENT jobs only: the store refuses it
-    # with ``persistent_session=False`` (no job-wide tab). Filing adds to
+    # job's ROW on the Schedule page. A ``new_chat_per_run`` job files each
+    # run's newly minted ``cron-<id>-<run>`` tab here instead (later runs only;
+    # tabs earlier runs opened are never moved). The store refuses it on any
+    # other stateless job (no tab), and clears it when an update leaves a filed
+    # job with no tab without naming the folder. Filing adds to
     # delivery, never replaces it. CONTRACT: an id with no matching folder MUST
     # be treated as "not filed"; the run still delivers and the skip is recorded
     # once (``cron_inject.chat_folder_for_minted_tab``).

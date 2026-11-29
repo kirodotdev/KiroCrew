@@ -25,7 +25,7 @@ vi.mock('../api/client', async () => ({
   },
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, type KiroPrerequisiteStatus } from '../api/client'
 import { status } from './KiroPrerequisiteGateTestUtils'

@@ -13,6 +13,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 from cli_helpers import (  # noqa: F401 -- the autouse fixtures register by import
     _doctor_reads_current_tz_data,
+    _doctor_reads_no_installed_service,
     _doctor_reads_the_warm_probe_cache,
     _healthy_agent_file,
     _noop_probe_server,
@@ -404,12 +405,12 @@ def _patch_path():
 def _git_resolvable():
     """Pin git's resolution so these tests do not depend on the host's layout.
 
-    The probe resolves git from fixed system directories, and on Windows git lives
-    under ``C:\\Program Files\\Git``, so the real lookup would decline before the mocked
+    The probe resolves git from fixed install directories only, so on a host that
+    keeps git elsewhere the real lookup would decline before the mocked
     ``subprocess.run``.
     """
     with patch(
-        "kiro_crew.platform.update_capability.trusted_system_bin",
+        "kiro_crew.platform.update_capability.trusted_git_bin",
         return_value="/usr/bin/git",
     ):
         yield

@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, afterEach, vi } from 'vitest'
 import type { ChatMessage } from '../../types'
-import { installHighlightApiStub, registeredRanges } from '../../test/highlightApiStub'
+import { installHighlightApiStub, paintedText, registeredRanges } from '../../test/highlightApiStub'
 import { MAX_INDENT_COLS, capWhitespaceRuns } from '../../utils/markdownDepthBound'
 import { findQuotedReply, quoteMarkRef, quotedTextRange } from './quotedReply'
 
@@ -117,5 +117,19 @@ describe('quoteMarkRef', () => {
     expect(registeredRanges('mc-quote-mark')[0].startContainer.textContent).toBe('Install Kiro Crew first')
     ref(null)
     expect(registeredRanges('mc-quote-mark')).toEqual([])
+  })
+
+  it('keeps each ref to its own words, so one pane releasing its mark leaves another pane marked', () => {
+    const paneA = bubble('<div class="message-bubble"><p>Install Kiro Crew first</p></div>')
+    const paneB = bubble('<div class="message-bubble"><p>Then open the dashboard</p></div>')
+    const refA = quoteMarkRef('> Kiro Crew')
+    const refB = quoteMarkRef('> dashboard')
+    refA(paneA)
+    refB(paneB)
+    expect(paintedText('mc-quote-mark')).toEqual(['Kiro Crew', 'dashboard'])
+    refA(null)
+    expect(paintedText('mc-quote-mark')).toEqual(['dashboard'])
+    refB(null)
+    expect(paintedText('mc-quote-mark')).toEqual([])
   })
 })

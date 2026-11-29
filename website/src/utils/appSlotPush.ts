@@ -45,12 +45,13 @@ const SLOT_CHANGE_FRAMES: ReadonlySet<string> = new Set([
 const KEY_SLOT_FRAMES: ReadonlySet<string> = new Set(['slot_title'])
 
 /** Slot-list row fields that move with what the slot-detail read returns: a
- *  new row, a turn that starts, stops or ends, the queue, a pending approval.
+ *  new row, a turn that starts, stops or ends, the queue, a pending approval,
+ *  a wait only the full chat shows.
  *  A row can enter a slot with no slot-scoped frame (a send whose sender drew
  *  it, as the gateway assumes of a `?ws=1` send without `meta.sendId`), but the
  *  slot list still restates these fields. An app token receives the same row
  *  for its own slot (`ws_event_scope.filter_slots_for_app`). */
-const SLOT_ROW_FIELDS = ['messages', 'running', 'stopping', 'queue_depth', 'pending_approval'] as const
+const SLOT_ROW_FIELDS = ['messages', 'running', 'stopping', 'queue_depth', 'pending_approval', 'needs_full_chat'] as const
 
 type RowFacts = Partial<Pick<ChatSlot, typeof SLOT_ROW_FIELDS[number]>>
 

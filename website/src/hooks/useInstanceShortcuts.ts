@@ -44,6 +44,7 @@ import { visibleInstanceTabs } from '../components/InstanceTabBar'
 import { useSelectInstance } from './useSelectInstance'
 import { postToHost } from '../lib/hostRelay'
 import { relayPaneBridge, useRelayTabs } from '../lib/relayCrewPanes'
+import { safeGetItem } from '../utils/safeStorage'
 import { IS_MAC, SHORTCUTS_ENABLED_KEY, INSTANCE_SHORTCUTS } from './useKeyboardShortcuts'
 
 /** Highest digit the chord claims — exactly the advertised registry entries. */
@@ -60,7 +61,7 @@ function chordIndex(e: KeyboardEvent): number {
   return parseInt(code.charAt(5)) - 1 // Digit1 -> 0 (Local), Digit2 -> 1, ...
 }
 
-const shortcutsEnabled = () => localStorage.getItem(SHORTCUTS_ENABLED_KEY) !== '0'
+const shortcutsEnabled = () => safeGetItem(SHORTCUTS_ENABLED_KEY) !== '0'
 
 export function useInstanceShortcuts() {
   const warm = useAppSelector(s => s.instances.warm)

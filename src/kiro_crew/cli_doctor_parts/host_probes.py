@@ -15,6 +15,7 @@ see :mod:`kiro_crew.cli_doctor_parts`.
 from __future__ import annotations
 
 import asyncio
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -31,6 +32,7 @@ if TYPE_CHECKING:
         credential_vendor_server_ids,
         dep_sync,
         format_node_version,
+        inject_kiro_cli_api_key,
         intent_probe,
         is_aws_cli_v1,
         node_too_old_message,
@@ -54,6 +56,10 @@ def _kiro_cli_signed_in() -> bool | None:
     Absent binary is ``None`` rather than ``False`` for the same reason -- the
     kiro-cli row above already reports the install, and "not signed in" would send
     someone to ``kiro-cli login`` before there is a ``kiro-cli`` to run it.
+
+    The child gets the environment a session spawn gets: this shell's, plus the
+    ``KIRO_API_KEY`` the data home's ``.env`` holds. A key kept only there signs
+    every session in, so a probe without it would report a working host signed out.
     """
     binary = resolve_kiro_cli()
     if not binary:
@@ -65,6 +71,7 @@ def _kiro_cli_signed_in() -> bool | None:
             [binary, "whoami"],
             capture_output=True,
             timeout=10,
+            env=inject_kiro_cli_api_key(dict(os.environ)),
             **UTF8_TEXT,
         )
     except Exception:

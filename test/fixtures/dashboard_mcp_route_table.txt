@@ -53,6 +53,7 @@ POST /api/mediated-secret-capability api_mediated_secret_capability
 POST /api/mediated-secret-request api_mediated_secret_request
 POST /api/connection-proxy api_connection_proxy
 DELETE /api/connection-proxy api_connection_proxy
+POST /api/aws-access api_aws_access
 HEAD /api/crew-board api_work_ledger_board
 GET /api/crew-board api_work_ledger_board
 POST /api/crew-board/action api_work_ledger_board_action
@@ -100,6 +101,7 @@ POST /api/guide/observe api_guide_observe
 POST /api/member/self/update api_member_self_update
 POST /api/member/self/propose api_member_self_propose
 POST /api/members/{slug}/self-changes/{change_id}/undo api_member_self_undo
+POST /api/member/self/memory/list api_member_self_memory_list
 POST /api/member/self/capabilities api_member_self_capabilities
 GET /api/members/{slug}/goals api_member_goals_get
 DELETE /api/members/{slug}/goals/key-results/{kr_id} api_member_goals_key_result_delete
@@ -219,6 +221,8 @@ GET /api/crew-sessions/read api_crew_sessions_read
 POST /api/session-control/queue api_session_control_queue
 HEAD /api/session-control/crews api_session_control_crews
 GET /api/session-control/crews api_session_control_crews
+HEAD /api/session-control/worker-capabilities api_session_control_worker_capabilities
+GET /api/session-control/worker-capabilities api_session_control_worker_capabilities
 POST /api/session-control/run-queued api_session_control_run_queued
 HEAD /api/browser/status api_browser_harness_status
 GET /api/browser/status api_browser_harness_status
@@ -320,6 +324,8 @@ HEAD /api/artifacts/{slug} api_artifact_detail
 GET /api/artifacts/{slug} api_artifact_detail
 HEAD /api/artifacts/{slug}/asset api_artifact_asset
 GET /api/artifacts/{slug}/asset api_artifact_asset
+HEAD /api/artifacts/{slug}/docx api_artifact_docx
+GET /api/artifacts/{slug}/docx api_artifact_docx
 PATCH /api/artifacts/{slug} api_artifact_update
 DELETE /api/artifacts/{slug} api_artifact_delete
 POST /api/artifacts/{slug}/settle api_artifact_settle_blank

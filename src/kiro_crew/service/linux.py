@@ -627,6 +627,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _home_for_user,
         _linger_enabled,
         _sd_quote,
+        _unit_program,
         linger_warning_for_service_account,
         render_unit,
         user_unit_file_path,

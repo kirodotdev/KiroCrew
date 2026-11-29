@@ -35,6 +35,8 @@ from __future__ import annotations
 from collections import OrderedDict
 from collections.abc import Iterable
 
+from kiro_crew.imessage.plaintext import _grapheme_boundary
+
 #: Most spellings remembered at once. A session is stored under every spelling its
 #: rows use (bare slot key, ``dashboard:`` key, channel alias), so this is a few
 #: hundred sessions -- far more than are ever cited by a still-open child at once.
@@ -55,7 +57,8 @@ def remember(spellings: Iterable[str], title: object, *, placeholder: str) -> No
     A blank title, a non-string and *placeholder* (the not-yet-titled text) are
     ignored, so a session that has not been named yet never overwrites a name it
     had, and is never recorded as one. A title longer than :data:`_MAX_TITLE_CHARS`
-    is kept cut to that length with a trailing ellipsis.
+    is kept cut to that length with a trailing ellipsis, ahead of any character the
+    cut would split (a flag, a letter and its accent, a Thai or Hindi sign).
     """
     if not isinstance(title, str):
         return
@@ -63,7 +66,8 @@ def remember(spellings: Iterable[str], title: object, *, placeholder: str) -> No
     if not title or title == placeholder:
         return
     if len(title) > _MAX_TITLE_CHARS:
-        title = title[: _MAX_TITLE_CHARS - 1].rstrip() + "…"
+        cut = _grapheme_boundary(title, _MAX_TITLE_CHARS - 1) or (_MAX_TITLE_CHARS - 1)
+        title = title[:cut].rstrip() + "…"
     for spelling in spellings:
         if not isinstance(spelling, str) or not spelling:
             continue

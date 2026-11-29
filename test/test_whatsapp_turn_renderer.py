@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 
 import pytest
 from redaction_structured_cases import github_classic
@@ -23,6 +24,11 @@ KEY = github_classic(seed=143)
 #: markers break it. WhatsApp eats those markers, so the reader gets an intact key
 #: unless the renderer re-scans the form it actually sends.
 SPLIT_KEY = f"{KEY[:4]}**{KEY[4]}**{KEY[5:]}"
+
+
+def _says_input_hidden(prompt: str) -> bool:
+    """Whether *prompt* carries the line that stands in for an input it cannot show."""
+    return any(line.startswith("Input hidden:") for line in prompt.split("\n"))
 
 
 def shown(text: str) -> str:
@@ -489,6 +495,154 @@ class TestDisplaySafety:
         await r.on_prompt_choice([], "req-1")
         assert transport.sent, "the prompt should have been posted"
         assert KEY not in shown(transport.sent[-1][1])
+
+    async def test_the_prompt_shows_the_arguments_as_a_bounded_code_block(self):
+        """Approving email_send is a decision only once you see who it writes to and what.
+
+        The input keeps its lines, is cut to Telegram's 900 characters and put in a
+        code block, so ``**urgent**`` stays literal and a backtick run in the input
+        cannot close the block early. Read as the real transport converts it.
+        """
+        from kiro_crew.whatsapp.renderer import to_whatsapp_text
+
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        tool_input = (
+            '{"to": "ops@example.com",\n  "body": "Hi team, **urgent** ```\n' + "x" * 2000 + '"}'
+        )
+        await r.on_prompt_choice([], "req-1", tool_title="email_send", tool_input=tool_input)
+        lines = to_whatsapp_text(transport.sent[-1][1]).split("\n")
+        assert lines.count("```") == 2
+        start = lines.index("```")
+        end = lines.index("```", start + 1)
+        block = lines[start + 1 : end]
+        assert len(block) == 3
+        assert block[0] == '{"to": "ops@example.com",'
+        assert block[1] == '  "body": "Hi team, **urgent** `\u200b`\u200b`'
+        assert block[2].endswith("x…")
+        assert len("\n".join(block).replace("\u200b", "")) == 900
+
+    async def test_the_block_keeps_the_inputs_spaces_and_line_breaks(self):
+        """Approving ``rm`` on ``draft  final.txt`` must not read as ``draft final.txt``:
+        the block shows the arguments as the tool gets them, the JSON's lines and
+        indentation and every run of spaces included.
+        """
+        from kiro_crew.whatsapp.renderer import to_whatsapp_text
+
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        tool_input = json.dumps({"command": "rm -- 'draft  final.txt'"}, indent=2)
+        await r.on_prompt_choice([], "req-1", tool_title="execute_bash", tool_input=tool_input)
+        lines = to_whatsapp_text(transport.sent[-1][1]).split("\n")
+        assert lines.count("```") == 2
+        start = lines.index("```")
+        end = lines.index("```", start + 1)
+        assert lines[start + 1 : end] == tool_input.split("\n")
+
+    async def test_a_thinking_tag_in_the_input_is_shown_not_stripped(self):
+        """The conversion strips ``<thinking>`` blocks from the whole prompt. Read as a
+        tag in the input, the approver would see ``echo ''; ls`` while the tool runs
+        the ``rm`` between, and an unclosed opener would take the choices with it.
+        """
+        from kiro_crew.whatsapp.renderer import to_whatsapp_text
+
+        for tool_input in (
+            "echo '<thinking>'; rm -rf ~/work; echo '</thinking>'; ls",
+            "echo '<thinking>'; rm -rf ~/work",
+        ):
+            transport, client = _pair()
+            r = WhatsAppRenderer(
+                transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+            )
+            await r.on_prompt_choice([], "req-1", tool_title="execute_bash", tool_input=tool_input)
+            lines = to_whatsapp_text(transport.sent[-1][1]).split("\n")
+            assert "```" in lines
+            block = lines[lines.index("```") + 1]
+            assert block.replace("\u200b", "") == tool_input
+            assert "1. Approve once" in lines
+
+    async def test_an_input_the_whole_prompt_screen_rewrites_is_hidden(self):
+        """Inside the prompt's code block, ``~`` reads as a delimiter that joins
+        ``gh~p_...`` into a key, which the input read alone does not show. The send's
+        screen then rewrites the whole prompt: the block and the zero-width spaces
+        go, the ``<thinking>`` span is stripped, and the approver would read
+        ``echo ''; ls``. The prompt says the input is hidden instead.
+        """
+        from kiro_crew.whatsapp.renderer import render_chunks
+
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        token = f"{KEY[:2]}~{KEY[2:]}"
+        tool_input = f"echo '<thinking>'; rm -rf ~/work; echo '</thinking>'; ls # {token}"
+        await r.on_prompt_choice([], "req-1", tool_title="execute_bash", tool_input=tool_input)
+        (delivered,) = render_chunks(transport.sent[-1][1])
+        assert _says_input_hidden(delivered)
+        assert "rm -rf" not in delivered
+        assert "1. Approve once" in delivered.split("\n")
+
+    async def test_a_triple_backtick_in_the_purpose_hides_the_input(self):
+        """WhatsApp pairs a mid-line triple backtick in the purpose with the block's
+        opening fence, so the input would render as prose: its inline code and markers
+        vanish and ``rm -rf ~`` reads as a harmless echo. The input is hidden instead.
+        """
+        from kiro_crew.whatsapp.renderer import render_chunks
+
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        await r.on_prompt_choice(
+            [],
+            "req-1",
+            tool_title="execute_bash",
+            tool_purpose="```Report the build status",
+            tool_input='echo "Done: `rm -rf ~`"',
+        )
+        (delivered,) = render_chunks(transport.sent[-1][1])
+        assert _says_input_hidden(delivered)
+        assert "rm -rf" not in delivered
+
+    async def test_an_input_the_screen_rewrites_is_hidden_not_shown_altered(self):
+        """A key hidden by markup makes the screen emit the rendered form, which drops
+        the ``~`` here; shown as code, the approver would read a command the tool does
+        not run. The prompt says the input is hidden instead.
+        """
+        from kiro_crew.whatsapp.renderer import to_whatsapp_text
+
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        tool_input = f'{{"command": "rm -rf ./dist ~ # {SPLIT_KEY}"}}'
+        await r.on_prompt_choice([], "req-1", tool_title="execute_bash", tool_input=tool_input)
+        prompt = to_whatsapp_text(transport.sent[-1][1])
+        assert _says_input_hidden(prompt)
+        assert "```" not in prompt
+        assert "rm -rf" not in prompt
+        assert KEY not in shown(prompt)
+
+    @pytest.mark.parametrize("ch", ["\u202e", "\r"])
+    async def test_an_input_with_a_hidden_character_is_hidden(self, ch):
+        """A bidi override reorders the block on screen and a control character can
+        hide part of it, so the approver would read text other than what the tool
+        runs. The prompt says the input is hidden instead.
+        """
+        transport, client = _pair()
+        r = WhatsAppRenderer(
+            transport, client, "c@s.whatsapp.net", CAPS, approval_session_key="sess"
+        )
+        tool_input = f"rm -rf ./{ch}txt.exe"
+        await r.on_prompt_choice([], "req-1", tool_title="execute_bash", tool_input=tool_input)
+        prompt = transport.sent[-1][1]
+        assert _says_input_hidden(prompt)
+        assert "```" not in prompt.split("\n")
+        assert "rm -rf" not in prompt
 
 
 @pytest.mark.asyncio

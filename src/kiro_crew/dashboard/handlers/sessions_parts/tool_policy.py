@@ -43,6 +43,7 @@ from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_listing_gateway import session_listing_body
 from kiro_crew.mcp_listing_relay import CODE_PARAM, LISTING_PARAM, PLACE_PARAM
+from kiro_crew.mcp_shared_policy import ID_PATTERN_STARTS
 from kiro_crew.platform import redact_log_via_context
 
 # The family logs under the facade's name, which log filters and caplog assertions key on.
@@ -292,6 +293,12 @@ def _policy_answer(
     ``include`` entry, overriding any per-tool entry for it: that server lists
     nothing and refuses every call. The key itself is not answered.
 
+    Each spec ``excludedTools`` entry that starts with ``@``, ``*`` or ``?`` joins
+    ``exclude`` as written, and every managed server refuses each of its own tools
+    whose ``@<server>/<tool>`` id it matches (``ToolPolicy.excludes``), on every
+    harness, including those that mount a server whole. A written ``exclude`` that
+    is not a list of names is left as written: the servers refuse calls on it.
+
     Raises :class:`ManagedToolPolicyUnreadable` for an opt-in that is present
     but not a bool, or an ``excludeServers`` that is present but not a list of
     server names: the operator wrote something there and whether it narrows
@@ -331,6 +338,15 @@ def _policy_answer(
         include[server] = []
     if include:
         answer[POLICY_INCLUDE_KEY] = include
+    excluded = config.get("excludedTools")
+    patterns = [
+        entry
+        for entry in (excluded if isinstance(excluded, list) else ())
+        if isinstance(entry, str) and entry.startswith(ID_PATTERN_STARTS)
+    ]
+    written = answer.get("exclude", [])
+    if patterns and isinstance(written, list) and all(isinstance(t, str) for t in written):
+        answer["exclude"] = list(dict.fromkeys([*written, *patterns]))
     return answer
 
 

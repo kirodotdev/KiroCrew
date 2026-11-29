@@ -264,10 +264,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # ``data/state/`` and empties the PAT here; the registry and settings copies it keeps
     # for a rollback, and the marker that closes the copy, stay behind this mask.
     _MD_NOTEBOOK_STAGING_LEAF,
-    # Browser session material an earlier version's browser CLI wrote: a storage
-    # state (cookies), its extension token and three retired markers. No reader is
-    # left in the tree, and nothing creates them any more; they stay masked because
-    # a file left on disk from that version still holds the owner's sessions. The
+    # Browser session material from an earlier version's browser integration: a
+    # cookie jar, the storage state built from it, the extension token and two
+    # retired markers. No reader is left in the tree, and nothing creates them any
+    # more; they stay masked because a file left on disk from that version still
+    # holds the owner's sessions. The
     # live browser paths are the Harness leaves below; ``browser-snapshots`` (the
     # agent's own screenshots) is deliberately visible.
     "browser-cookies.txt",
@@ -595,6 +596,10 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # as the consent records here: this kernel write-denial is the load-bearing
     # half, since the shell gate matches no paths.
     "chat_steering_off.json",
+    # The owner's acknowledgement of the YOLO confirmation (``yolo_ack``). A writable
+    # record lets an agent pre-satisfy the confirmation the owner's next YOLO pick
+    # would show; the gateway's owner-only route is the only writer.
+    "yolo_ack.json",
     # The owner's Shared Crew preview switch. A writable record lets an
     # auto-approved agent choose whether the Crew opens to other people on its
     # next start. The read-only mount is the load-bearing half; the shell gate
@@ -761,6 +766,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # the gateway port and a per-bridge token, no vendor credential. Sealed for the
     # ``kas-mcp-launch`` reason: a write would choose what a later bridge connects as.
     "crew-oauth-bridge",
+    # The AWS hand-out helper (``aws_vend.helper.HELPER_LEAF``): the script a session's
+    # AWS SDK runs as its ``credential_process``. It holds no secret. A session must
+    # run it and must never replace it: a write would choose what every later ``aws``
+    # command in every chat runs with that chat's hand-out bearer in its environment.
+    # Pre-created and no-follow for the ``pi-gate`` reasons above.
+    "aws-handout",
     # The app dev-mode AUTHORIZATION record (operator grants binding each dev
     # app to its resolved ui root — see apps/dev_mode.py). Sealing it makes
     # "operator, not agent" kernel-enforced: a sandboxed process cannot mint,
@@ -1133,6 +1144,11 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # pin and an approval Crew's gate minted for that session, tool and arguments.
     # Read-gate fenced, so the agent's own file tools still cannot open it.
     "crew-oauth-bridge",
+    # The AWS hand-out helper. An enforced harness's child is exactly the session
+    # whose AWS files the mask hides, so its SDK must be able to run the helper. It
+    # is one script with no secret in it; the bearer it presents is in the child's
+    # own environment.
+    "aws-handout",
     # The KAS engine bundle a sandboxed KAS process must read and execute. The only
     # entry here the read gate also fences, so the only one whose exclusion changes
     # what an enforced child can open; the rest are already outside the mask. (The
@@ -1178,6 +1194,10 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # nothing about the agent's own ceiling, and the gateway reads it outside the
     # sandbox. The risk is a write, answered by the read-only seal.
     "chat_steering_off.json",
+    # The owner's YOLO confirmation acknowledgement: one boolean, no credential, and
+    # the gateway reads it outside the sandbox. The risk is a write, answered by the
+    # read-only seal.
+    "yolo_ack.json",
     # The owner's MCP message-body fields: server, tool and field names, no
     # credential. The risk is a write, answered by the read-only seal.
     "mcp_body_fields.json",

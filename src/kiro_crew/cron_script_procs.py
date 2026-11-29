@@ -19,6 +19,7 @@ import signal
 import subprocess
 import threading
 import time
+from typing import Any
 
 from kiro_crew import platform_compat
 
@@ -255,7 +256,7 @@ def _kill_proc_group(proc: subprocess.Popen) -> None:
         pass
 
 
-def _drain_after_kill(proc: subprocess.Popen, job_id: str | None) -> None:
+def _drain_after_kill(proc: subprocess.Popen, job_id: str | None) -> tuple[Any, Any] | None:
     """Reap a SIGKILLed child's pipes without leaking fds or hijacking the result.
 
     ``communicate(timeout=5)`` can ITSELF raise ``TimeoutExpired``: the child
@@ -267,9 +268,12 @@ def _drain_after_kill(proc: subprocess.Popen, job_id: str | None) -> None:
     ``raise`` / ``return``. Closing the pipes has to happen either way:
     ``Popen._communicate`` closes them as a side effect of reaching EOF, which
     is exactly the path not taken here, and nothing else ever closes them.
+
+    Returns the ``(stdout, stderr)`` the child wrote before it died, or None
+    when the drain itself timed out.
     """
     try:
-        proc.communicate(timeout=5)
+        return proc.communicate(timeout=5)
     except subprocess.TimeoutExpired:
         logger.warning(
             "Post-kill drain timed out (5s) for cron %s (pid %s); the child "
@@ -284,3 +288,4 @@ def _drain_after_kill(proc: subprocess.Popen, job_id: str | None) -> None:
                     pipe.close()
                 except OSError:
                     pass
+    return None

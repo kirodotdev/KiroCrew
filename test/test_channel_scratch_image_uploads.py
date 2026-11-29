@@ -135,6 +135,27 @@ def _wecom(cwd: str, scratch: str) -> Send:
     return send
 
 
+def _weixin(cwd: str, scratch: str) -> Send:
+    from kiro_crew.weixin.transport import WEIXIN_CAPABILITIES
+    from kiro_crew.weixin.turn_renderer import WeixinRenderer
+
+    r = WeixinRenderer(
+        MagicMock(),
+        "u1",
+        WEIXIN_CAPABILITIES,
+        ctx_store=MagicMock(),
+        account_id="acct1",
+        uploads_allowed=True,
+    )
+    r.authorize_upload_root(cwd, scratch_root=scratch)
+
+    async def send(text: str) -> int:
+        _, files = await r._extract_uploads(text)
+        return len(files)
+
+    return send
+
+
 def _teams(cwd: str, scratch: str) -> Send:
     from kiro_crew.teams.renderer import TeamsRenderer
     from kiro_crew.teams.transport import TEAMS_CAPABILITIES
@@ -213,6 +234,7 @@ CHANNELS: dict[str, Callable[[str, str], Send]] = {
     "telegram": _telegram,
     "webex": _webex,
     "wecom": _wecom,
+    "weixin": _weixin,
     "teams": _teams,
     "whatsapp": _whatsapp,
     "feishu": _feishu,

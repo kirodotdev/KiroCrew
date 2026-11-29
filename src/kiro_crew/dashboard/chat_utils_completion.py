@@ -9,6 +9,7 @@ patch; this module never imports it.
 from __future__ import annotations
 
 import logging
+import time
 import uuid
 from typing import Any
 
@@ -24,6 +25,9 @@ logger = logging.getLogger("kiro_crew.dashboard.chat_utils")
 
 #: The generation every chat_chunk of this process carries (see chunk_generation).
 _CHUNK_GENERATION: str = uuid.uuid4().hex[:8]
+
+#: The wall clock a loop's ``next_due_ts`` is read against; tests freeze it here.
+_wall_clock = time.time
 
 
 def chunk_generation() -> str:
@@ -410,7 +414,9 @@ def wire_session_subagent_probe(state: DashboardState) -> None:
     wire_session_idle_compaction_probe(state)
 
 
-def idle_compaction_blocker(state: DashboardState, session_key: str) -> str | None:
+def idle_compaction_blocker(
+    state: DashboardState, session_key: str, cache_left_secs: float | None = None
+) -> str | None:
     """What keeps *session_key*'s chat from being idle, or ``None`` when nothing does.
 
     The dashboard half of the ``session.idle_compaction`` check: the manager
@@ -418,7 +424,8 @@ def idle_compaction_blocker(state: DashboardState, session_key: str) -> str | No
     for the signals only the dashboard holds. Synchronous and in-memory, because
     the manager reads it in the step it commits the compaction. A session with no
     open tab is refused too: no one is about to return to it through the
-    dashboard.
+    dashboard. *cache_left_secs* is how long the prompt cache still lives
+    (``None`` when unknown); an active loop refuses only when it fires within it.
     """
     slot_key = dashboard_slot_key(session_key)
     slot = state.get_slot(slot_key) if slot_key else None
@@ -448,9 +455,25 @@ def idle_compaction_blocker(state: DashboardState, session_key: str) -> str | No
 
     service = get_instance()
     loop = service.get_by_slot(slot.key) if service is not None else None
-    if loop is not None and loop.active:
+    if loop is not None and loop.active and _loop_fires_before(loop, cache_left_secs):
         return "monitor_loop"
     return None
+
+
+def _loop_fires_before(loop: Any, cache_left_secs: float | None) -> bool:
+    """Whether *loop*'s next fire can come while the prompt cache still lives.
+
+    A tick inside the cache lifetime reuses the warm cache, so compacting first
+    would only add a model call. A tick after it starts cold either way, so the
+    chat may compact between ticks. A loop with no deadline (``next_due_ts`` 0:
+    a fire in flight, or a countdown not yet started) or an unknown lifetime
+    counts as firing soon. ``next_due_ts`` is wall-clock and the cache time is
+    measured on the monotonic clock, so only the two durations are compared,
+    never the two timestamps.
+    """
+    if cache_left_secs is None or loop.next_due_ts <= 0:
+        return True
+    return bool(loop.next_due_ts - _wall_clock() <= cache_left_secs)
 
 
 def wire_session_idle_compaction_probe(state: DashboardState) -> None:
@@ -461,4 +484,4 @@ def wire_session_idle_compaction_probe(state: DashboardState) -> None:
     """
     setter = getattr(state.sessions, "set_idle_compaction_probe", None)
     if callable(setter):
-        setter(lambda session_key: idle_compaction_blocker(state, session_key))
+        setter(lambda session_key, left: idle_compaction_blocker(state, session_key, left))

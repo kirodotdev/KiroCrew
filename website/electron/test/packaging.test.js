@@ -234,6 +234,22 @@ describe("macOS bundle naming", () => {
     );
     assert.doesNotMatch(buildScript, /-c\.mac\.extendInfo\.CFBundleName=/);
   });
+
+  // electron-builder's mac packager deletes the two license files that sit next
+  // to Electron.app in the Electron zip; Linux and Windows keep them.
+  it("copies Electron's LICENSE and LICENSES.chromium.html into Resources", () => {
+    const mappings = (pkg.build.mac.extraResources || []).map(({ from, to }) => `${from} -> ${to}`);
+    for (const required of [
+      "node_modules/electron/dist/LICENSE -> LICENSE.electron.txt",
+      "node_modules/electron/dist/LICENSES.chromium.html -> LICENSES.chromium.html",
+    ]) {
+      assert.ok(mappings.includes(required), `build.mac.extraResources lacks ${required}`);
+    }
+    assert.match(
+      buildScript,
+      /if \[ "\$OS" = "darwin" \]; then\n(?:\s*#.*\n)*\s*node node_modules\/electron\/install\.js\n\s*EB_ARGS\+=\( --mac \)/
+    );
+  });
 });
 
 

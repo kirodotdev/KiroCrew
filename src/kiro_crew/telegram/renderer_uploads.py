@@ -18,6 +18,7 @@ import logging
 import os
 from typing import TYPE_CHECKING
 
+from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.messaging.outbound_files import (
     ExtractLimits,
     OutboundFile,
@@ -179,7 +180,11 @@ async def _send_uploads(self: TelegramRenderer, files: list[OutboundFile]) -> No
     # references are redacted against the rendered form. Markup that concealed
     # a secret loses its formatting rather than its redaction — the documented
     # direction of that trade.
-    restored = _display_safe("\n".join(f"![{item.alt or 'image'}]({item.path})" for item in files))
+    references = (
+        f"![{item.alt or 'image'}]({_encode_destination(item.path, angle_wrapped=False)})"
+        for item in files
+    )
+    restored = _display_safe("\n".join(references))
     # A single truncated bubble keeps only what fits under the cap, so with
     # several failed images the LATER references vanish silently. Measuring
     # the cap in code points also mismatches Telegram's UTF-16 count, so

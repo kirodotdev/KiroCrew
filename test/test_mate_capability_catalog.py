@@ -289,6 +289,8 @@ def test_a_registry_server_takes_the_official_install_plan(crewmate, proposed, m
     [
         ({"additions": [{"server": "jira", "source": "gateway"}]}, "already_has"),
         ({"additions": [{"server": "nope", "source": "gateway"}]}, "not_on_gateway"),
+        # Always on unless switched off (computer use), so "switched off" is the answer.
+        ({"additions": [{"server": "kirocrew-computer", "source": "gateway"}]}, "not_on_gateway"),
         ({"additions": [{"skill": "release"}]}, "already_has"),
         ({"additions": [{"skill": "unknown"}]}, "unknown_skill"),
         ({"additions": [{"server": "github", "source": "capability"}]}, "invalid_additions"),
@@ -327,6 +329,17 @@ def test_a_gateway_server_the_user_switched_off_is_not_added(crewmate, proposed,
     _thread(state)
     status, body = _ask(state, {"additions": [{"server": "github", "source": "gateway"}]})
     assert (status, body["code"]) == (400, "not_on_gateway")
+    assert proposed == []
+
+
+@pytest.mark.parametrize("server", ["kirocrew-dashboard", "kirocrew-work"])
+def test_one_of_crews_own_servers_is_refused_as_crews_own_not_as_absent(crewmate, proposed, server):
+    state = FakeState()
+    _thread(state)
+    status, body = _ask(state, {"additions": [{"server": server, "source": "gateway"}]})
+    assert (status, body["code"]) == (400, "crew_server")
+    assert server in body["error"]
+    assert "absent" not in body["error"]
     assert proposed == []
 
 

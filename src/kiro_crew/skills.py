@@ -94,6 +94,7 @@ from kiro_crew.skill_runtime import listing as _listing
 from kiro_crew.skill_runtime import read_credit as _read_credit
 from kiro_crew.skill_runtime import search as _search
 from kiro_crew.skill_runtime import versions as _versions
+from kiro_crew.skill_runtime.authoring import SkillHasNestedSkills
 from kiro_crew.skill_runtime.catalog import (  # noqa: F401
     _GLOB_CHARS,
     _builtin_dir_app_name,
@@ -455,6 +456,9 @@ class SkillsLoader:
             int,
             tuple[list[tuple[str, Path, str | None]], tuple[frozenset[str], frozenset[str]], list],
         ] = {}
+        #: ``(path, fingerprint) -> resolves into a shipped root``; see
+        #: ``skills_selection._is_user_authored``.
+        self._shipped_root_memo: dict[tuple[str, str], bool] = {}
         # (canonical key, allowed) pairs already audited, so the enforcement
         # record is written on first use rather than once per message.
         self._audited_projects: set[tuple[str, bool]] = set()
@@ -823,7 +827,12 @@ class SkillsLoader:
         return _authoring._write_skill_md(skill_file, content, dir_fd=dir_fd)
 
     def delete_skill(self, name: str) -> bool:
-        """Delete a skill directory.  Returns True if found and removed."""
+        """Delete a skill directory.  Returns True if found and removed.
+
+        Raises :class:`SkillHasNestedSkills` when other skills are installed
+        under it: a delete removes exactly the skill it names. A folder under it
+        that cannot be read raises its ``OSError`` before anything is removed.
+        """
         if not self._safe_name(name):
             return False
         skill_dir = self._dir / name
@@ -883,6 +892,7 @@ class SkillsLoader:
                         e.name
                     ) != os.path.normcase("SKILL.md"):
                         files.append(e.path)
+        SkillHasNestedSkills.refuse_if_any(name, skill_dir)
         stuck: list[str] = []
         gone = (
             all(rmtree_force(d, failures=stuck) for d in subdirs)
@@ -1265,6 +1275,7 @@ class SkillsLoader:
         *,
         discovery_only: bool = False,
         required_parts_out: list[str] | None = None,
+        index_counts_out: dict[str, int] | None = None,
     ) -> str:
         """Build a bounded directory over the agent's resolved available set.
 
@@ -1281,6 +1292,7 @@ class SkillsLoader:
             project_body_budget,
             discovery_only=discovery_only,
             required_parts_out=required_parts_out,
+            index_counts_out=index_counts_out,
         )
 
     def _legacy_context(

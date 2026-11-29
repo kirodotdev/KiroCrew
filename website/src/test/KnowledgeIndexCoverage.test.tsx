@@ -489,6 +489,16 @@ describe('KnowledgePage — bulk actions', () => {
     expect(await screen.findByText('Copied!')).toBeInTheDocument()
   })
 
+  it('gives the selection bar buttons a resting fill and a strong edge on its tint', async () => {
+    await selectFlatItem()
+    for (const name of ['Archive', 'Delete', /Copy Content/]) {
+      const button = screen.getByRole('button', { name })
+      expect(button).toHaveClass('bg-bg-elevated', 'border-border-strong')
+      expect(button).not.toHaveClass('bg-transparent')
+      expect(button).not.toHaveClass('border-border')
+    }
+  })
+
   it('clears the selection from the bar', async () => {
     await selectFlatItem()
     await userEvent.click(screen.getByRole('button', { name: 'Clear' }))
@@ -555,6 +565,17 @@ describe('KnowledgePage — graph tab', () => {
     await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
     await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }))
     expect(await screen.findByText('No items found')).toBeInTheDocument()
+  })
+
+  it('gives the entity box clear button a resting fill and a strong edge on its tint', async () => {
+    render(<KnowledgePage />, { wrapper: Wrapper })
+    await userEvent.click(await screen.findByRole('tab', { name: /Graph View/ }))
+    await userEvent.click(await screen.findByRole('button', { name: 'stub-graph-pick' }))
+    await screen.findByText('Items mentioning:')
+    const clear = screen.getByRole('button', { name: 'Clear entity selection' })
+    expect(clear).toHaveClass('bg-bg-elevated', 'border-border-strong')
+    expect(clear).not.toHaveClass('bg-transparent')
+    expect(clear).not.toHaveClass('border-border')
   })
 
   it('clearing the entity selection removes the section', async () => {

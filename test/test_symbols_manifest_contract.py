@@ -57,6 +57,9 @@ from kiro_crew.subprocess_utf8 import UTF8_TEXT
 from kiro_crew.testing import wait
 from kiro_crew.testing.wait import default_timeout
 
+# One worker for this module's node children, not several at once.
+pytestmark = pytest.mark.xdist_group(name="node_probe_symbols_manifest_contract")
+
 ROOT = Path(__file__).resolve().parents[1]
 WORKFLOW = ROOT / ".github" / "workflows" / "build-desktop.yml"
 WINDOWS_WORKFLOW = ROOT / ".github" / "workflows" / "build-windows.yml"

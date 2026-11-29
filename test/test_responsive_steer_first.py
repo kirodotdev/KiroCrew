@@ -152,6 +152,44 @@ async def test_turn_ending_during_grace_never_cancels_and_requeues_once(env, clo
 
 
 @pytest.mark.asyncio
+async def test_a_steered_send_names_its_sender_on_the_frame_and_the_requeued_entry(env, clock):
+    """A teammate's send into a crewmate's running turn names its server-derived
+    sender on the steer frame and, once requeued, on the entry and its frame: an
+    open window draws a frame with no sender as its reader's own."""
+    from kiro_crew.shared_crew.attribution import author_meta
+    from kiro_crew.shared_crew.contracts import ACTOR_REQUEST_KEY, ActorContext, Transport
+    from kiro_crew.shared_crew.identity import ssm_principal
+
+    state, slot, request, _cfg, _binding, claims = env
+    claims[ACTOR_REQUEST_KEY] = ActorContext(
+        principal=ssm_principal("b0ae764d1587", "Sam"), request_id="req", transport=Transport.HTTP
+    )
+    sam = author_meta(claims[ACTOR_REQUEST_KEY])
+    _steerable(slot)
+    state.broadcast_ws = MagicMock()
+    await _send(request, slot, "Also check the changelog", "send-sam")
+
+    def frames(kind):
+        return [
+            c.args[1] for c in state.broadcast_ws.call_args_list if c.args and c.args[0] == kind
+        ]
+
+    (steer,) = frames("steer_push")
+    assert steer["meta"]["author"] == sam
+    turn = rc.turn_state(slot)
+    grace = turn.grace
+    turn.owner = None
+    turn.cancel_grace()
+    await asyncio.wait_for(asyncio.gather(grace, return_exceptions=True), timeout=30)
+    chat_runner._requeue_unconsumed_steers(state, slot)
+    clock.release.set()
+    assert slot._queue[0]["meta"]["author"] == sam
+    (push,) = frames("queue_push")
+    assert push["meta"]["author"] == sam
+    slot.task.cancel()
+
+
+@pytest.mark.asyncio
 async def test_burst_shares_one_grace_timer_and_one_cancel(env, clock):
     state, slot, request, *_ = env
     wires = _steerable(slot)

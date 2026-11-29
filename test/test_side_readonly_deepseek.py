@@ -31,6 +31,9 @@ from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 from kiro_crew.providers.acp import AcpProvider
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_TEXT_CHUNK, LLMEvent
 
+# One worker for this module's node children, not several at once.
+pytestmark = pytest.mark.xdist_group(name="node_probe_side_readonly_deepseek")
+
 _FIXTURE = (
     Path(__file__).parent / "fixtures" / "acp_frames" / "deepseek" / "side-read-only-live.jsonl"
 )

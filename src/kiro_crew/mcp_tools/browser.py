@@ -55,6 +55,7 @@ from kiro_crew.browser_harness.governance import DENIED_CODE, DENIED_TEXT
 from kiro_crew.browser_harness.op_classes import HARNESS_HELPER_OPS
 from kiro_crew.browser_harness.op_classes import reads_only as _reads_only
 from kiro_crew.browser_harness.ops import SLOW_OPS
+from kiro_crew.chat_attachments import _encode_destination
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.mcp_caller import heartbeat_fields
 from kiro_crew.mcp_shared import DeferredTool
@@ -296,7 +297,8 @@ def _result_text(op: str, result: Any) -> str:
             return _redacted(f"Browser {op}: popup closed{_popup_note(result)}")[:_RESULT_CAP]
     if op == "screenshot":
         path = str(result.get("path", ""))
-        text = f"Browser screenshot saved: {path}\nShow it with ![screenshot]({path})"
+        markup = f"![screenshot]({_encode_destination(path, angle_wrapped=False)})"
+        text = f"Browser screenshot saved: {path}\nShow it with {markup}"
         # The gateway's own fixed text (ops.py) naming an option it left out.
         warning = result.get("warning")
         if isinstance(warning, str) and warning:

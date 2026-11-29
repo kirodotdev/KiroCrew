@@ -1,6 +1,6 @@
 """Helpers and opt-in fixtures a test imports or requests by name: reparse
 links, host-absolute paths, environment and walk ceilings, store and loader closers,
-short socket dirs, and pinned host readings.
+short socket dirs, interpreter roots a ``#!`` line can name, and pinned host readings.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own and ``from conftest import ...`` keeps working;
@@ -329,6 +329,19 @@ def short_sock_dir(tmp_path):
         yield pathlib.Path(path)
     finally:
         shutil.rmtree(path, ignore_errors=True)
+
+
+@pytest.fixture
+def interpreter_root(tmp_path):
+    """``tmp_path``, or a stand-in for it, whose paths a ``#!`` line can name.
+
+    See ``tmpdir_helpers.whitespace_free_dir``: under a ``TMPDIR`` holding a space, a
+    planted interpreter goes under the run's short root instead.
+    """
+    from tmpdir_helpers import whitespace_free_dir
+
+    with whitespace_free_dir(tmp_path) as root:
+        yield root
 
 
 @pytest.fixture

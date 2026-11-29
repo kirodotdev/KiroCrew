@@ -193,6 +193,10 @@ class StubSession:
         self.init_result: Optional[dict] = None
         #: Successful reconnects so far, for logging and the audit record.
         self.reconnects: int = 0
+        #: Set when a reconnect reached a gateway that has stopped serving this
+        #: server (it was switched off sharing): the gateway answered, so the
+        #: terminal error must not say it stopped responding.
+        self.target_withdrawn: bool = False
         self._subscribed: bool = False
         self._line_q: Optional["asyncio.Queue[bytes]"] = None
         #: Lines already taken off the queue that no pump has forwarded yet.
@@ -602,6 +606,15 @@ async def run_bridge(
             # Best-effort stop signal; the daemon thread is never joined, so
             # shutdown never blocks on it regardless.
             if writer_thread is not None:
+                queued, failed = write_q.qsize(), writer_failed.is_set()
+                if queued or failed:
+                    # Frames kiro-cli may never get: the stub can exit before
+                    # the writer drains them, or the writer is already gone.
+                    logger.info(
+                        "stub stdout pump ended: queued_frames=%d writer_failed=%s",
+                        queued,
+                        failed,
+                    )
                 try:
                     write_q.put_nowait(None)
                 except queue.Full:

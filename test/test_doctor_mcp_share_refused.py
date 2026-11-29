@@ -305,6 +305,18 @@ def test_unreadable_or_corrupt_store_never_reports_healthy(store_file, capsys, w
     assert issues == ["MCP launch approvals cannot be read: sharing state unknown"]
 
 
+def test_an_unreadable_store_in_a_spaced_data_home_is_named_whole(tmp_path, monkeypatch, capsys):
+    """The path is longer than a wrapped line, so a wrap free to break at its spaces has to."""
+    path = tmp_path / "My Projects (Team) + Shared" / ".kiro" / "crew" / "approvals.json"
+    path.parent.mkdir(parents=True)
+    path.write_text("{not json", encoding="utf-8")
+    monkeypatch.setattr(launch_approval, "approvals_path", lambda home=None: path)
+
+    mcp._doctor_mcp_share_refused(_cfg(), [])
+
+    assert str(path) in capsys.readouterr().out
+
+
 def test_absent_store_is_not_a_read_problem(store_file):
     assert launch_approval.approvals_store_problem() is None
     store_file.write_text("  \n", encoding="utf-8")

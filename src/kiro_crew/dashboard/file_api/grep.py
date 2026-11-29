@@ -134,7 +134,7 @@ def _grep_sensitive_globs(root: str) -> list[str]:
     return args
 
 
-def _grep_hit(path: str, line: int, preview: str, label: str = "") -> dict:
+def _grep_hit(path: str, line: int, preview: str, label: str = "", query: str = "") -> dict:
     """One result row.
 
     ``label`` names the location INSIDE a document; a text hit has none.
@@ -148,16 +148,32 @@ def _grep_hit(path: str, line: int, preview: str, label: str = "") -> dict:
     credential-shaped, which is why the file API's listings redact paths too. The
     sensitive-path fence covers credential STORES, not a secret pasted into an
     ordinary file. Redaction runs BEFORE the cut: half a token matches no pattern.
+
+    ``query`` is the text the search matched. A match that does not fit inside the
+    first ``_GREP_PREVIEW_CHARS`` characters of a long line (a minified script, a
+    log line, a long paragraph) would otherwise leave a preview that does not
+    contain it, so the window then starts a fifth of the cap before the match and a
+    leading ``…`` says the head was dropped. It is found in the REDACTED text with
+    the searches' own rule (a literal, case-folded); a match the redactor removed,
+    or a fold that changes the text's length, keeps the head cut.
     """
     from kiro_crew.security import redact as redact_composed
 
     safe = redact_composed(preview.rstrip("\r\n"))
+    shown = safe[:_GREP_PREVIEW_CHARS]
+    if query:
+        folded = safe.lower()
+        needle = query.lower()
+        found = folded.find(needle) if len(folded) == len(safe) else -1
+        start = found - _GREP_PREVIEW_CHARS // 5
+        if found >= 0 and found + len(needle) > _GREP_PREVIEW_CHARS and start > 0:
+            shown = "…" + safe[start : start + _GREP_PREVIEW_CHARS - 1]
     hit: dict = {
         # Segment-wise so two paths that both redact to a tag stay two rows; a
         # clean path is returned byte-for-byte.
         "file": redact_path_segments(path, redact),
         "line": line,
-        "preview": safe[:_GREP_PREVIEW_CHARS],
+        "preview": shown,
     }
     if label:
         from kiro_crew.security import redact as redact_composed
@@ -287,7 +303,7 @@ def _grep_rg_teardown(
         pass  # already reaped; raising here would cost the caller its answer
 
 
-def _grep_rg_hit_of(record_line: str) -> dict | None:
+def _grep_rg_hit_of(record_line: str, query: str = "") -> dict | None:
     """One ``rg --json`` line as a hit, or None when it is not a reportable match."""
     try:
         record = json.loads(record_line)
@@ -301,7 +317,7 @@ def _grep_rg_hit_of(record_line: str) -> dict | None:
     if not path or is_sensitive_path(path):
         return None
     text = (data.get("lines") or {}).get("text") or ""
-    return _grep_hit(path, int(data.get("line_number", 0)), text)
+    return _grep_hit(path, int(data.get("line_number", 0)), text, query=query)
 
 
 def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] | None:
@@ -406,7 +422,7 @@ def _grep_rg(root: str, query: str, deadline: float) -> tuple[list[dict], bool] 
             if record_line == _GREP_RG_OVERSIZE:
                 oversize += 1
                 continue
-            hit = _grep_rg_hit_of(record_line)
+            hit = _grep_rg_hit_of(record_line, query)
             if hit is not None:
                 out.append(hit)
         if capped:
@@ -496,7 +512,7 @@ def _grep_python(root: str, query: str, deadline: float) -> tuple[list[dict], bo
             # By "\n" alone, as ripgrep counts: `splitlines` also breaks on \f, \v, a bare \r.
             for number, line in enumerate(raw.decode("utf-8", errors="replace").split("\n"), 1):
                 if pattern.search(line):
-                    out.append(_grep_hit(full, number, line))
+                    out.append(_grep_hit(full, number, line, query=query))
                     break
     return out, False
 
@@ -673,7 +689,7 @@ def _grep_docs(root: str, query: str, deadline: float, taken: int) -> tuple[list
                 line_start = text.rfind("\n", 0, position) + 1
                 line_end = text.find("\n", position)
                 preview = text[line_start:] if line_end < 0 else text[line_start:line_end]
-                out.append(_grep_hit(full, 0, preview.strip(), label=label))
+                out.append(_grep_hit(full, 0, preview.strip(), label=label, query=query))
                 break
     return out, skipped, doc_truncated
 

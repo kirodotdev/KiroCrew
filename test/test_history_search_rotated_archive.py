@@ -143,10 +143,40 @@ def test_an_archive_record_past_the_cap_is_skipped_and_the_rest_still_ranks(tmp_
     seg.write_text(lines[0] + huge + "".join(lines[1:]), encoding="utf-8")
     monkeypatch.setattr(history_archive_text, "_SEGMENT_RECORD_CAP", 1024)
 
-    texts = list(history_archive_text.iter_rotated_texts(tmp_path, "alpha"))
+    texts = [text for _row, text in history_archive_text.iter_rotated_texts(tmp_path, "alpha")]
 
     assert not any("durian" in t for t in texts)
     assert any("tamarind" in t for t in texts)
+
+
+def test_a_row_an_interrupted_rotation_left_in_two_files_is_searched_once(
+    tmp_path, _floor_monkeypatch
+):
+    # A crash between a rotation's archive write and its live rewrite leaves the
+    # archived rows in the live file too, and the next rotation archives them
+    # again. Search reads each row once, as the paging corpus serves it.
+    _floor_monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 1 << 20)
+    log = ConversationLog(base_dir=tmp_path)
+    for i in range(6):
+        # Rows with a delivery id match on it; rows without one match on their bytes.
+        log.append("alpha", "user", f"guava row {i}", mid=f"m{i}" if i % 2 else None)
+    rows = log._path("alpha").read_text(encoding="utf-8").splitlines(keepends=True)[1:]
+    history_files._archive_lines("alpha", rows[:3], "rotate", base=tmp_path)
+
+    def search_texts():
+        return list(log._iter_message_texts("alpha"))
+
+    def paging_texts():
+        return [m["content"] for m in log.read_messages_chained_full("alpha")]
+
+    guava = [f"guava row {i}" for i in range(6)]
+    assert search_texts() == paging_texts() == guava
+
+    _floor_monkeypatch.setattr("kiro_crew.history._SESSION_MAX_BYTES", 400)
+    filler = "a filler message long enough to rotate the transcript again"
+    log.append("alpha", "user", filler)
+    assert len(list((tmp_path / "archive").glob("alpha__*.jsonl"))) == 2, "fixture must re-archive"
+    assert search_texts() == paging_texts() == [*guava, filler]
 
 
 def test_semantic_chunks_stored_before_the_archive_was_read_are_rebuilt(tmp_path):

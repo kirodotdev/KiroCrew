@@ -9,6 +9,7 @@ from __future__ import annotations
 import http.client
 import importlib
 import json
+import logging
 import re
 import socket
 import ssl
@@ -102,6 +103,21 @@ class TestInstallId:
         monkeypatch.setattr(beacon, "config_dir", denied)
         assert beacon.install_id(create=False) == ""
         assert beacon.install_id(create=True) == beacon._IN_MEMORY_ID
+
+    def test_process_local_fallback_warns_once(self, _isolated_home, monkeypatch, caplog):
+        """An id that cannot persist is logged once per process; the status probe stays quiet."""
+
+        def denied():
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(beacon, "config_dir", denied)
+        with caplog.at_level(logging.WARNING, logger=beacon.logger.name):
+            assert beacon.install_id(create=False) == ""
+            assert beacon.install_id() == beacon._IN_MEMORY_ID
+            assert beacon.install_id() == beacon._IN_MEMORY_ID
+        assert [r.getMessage() for r in caplog.records if r.name == beacon.logger.name] == [
+            "install id is process-local; reason=PermissionError"
+        ]
 
     def test_corrupt_id_is_regenerated(self, _isolated_home):
         (_isolated_home / beacon.INSTALL_ID_FILE).write_text("not-a-valid-id")

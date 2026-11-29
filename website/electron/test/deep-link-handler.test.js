@@ -124,6 +124,44 @@ describe("createDeepLinkHandler", () => {
     assert.ok(!logs[0].includes("SECRETVALUE"));
   });
 
+  it("an applied link logs its route kind and nothing the link carried", () => {
+    const links = [
+      ["kirocrew://", "bare"],
+      ["kirocrew://chat?sid=cos-quick-chat", "chat"],
+      ["kirocrew://chat?crew=lab-box&sid=chat-3-1785870239", "chat"],
+      ["kirocrew://apps/detail/keeb-crew", "apps"],
+      ["kirocrew://remote-crew/add?host=devbox&user=pat&port=5480&name=Lab", "settings"],
+      ["kirocrew://members?member=Code%20Reviewer", "members"],
+    ];
+    for (const [url, kind] of links) {
+      const logs = [];
+      const h = createDeepLinkHandler({ deliver: fakeDeliver().fn, log: (m) => logs.push(m) });
+      h.navigateReady();
+      assert.equal(h.handleUrl(url), true, url);
+      assert.deepEqual(logs, [`deep link: applied route kind=${kind}`], url);
+    }
+  });
+
+  it("a held link logs the hold, then the applied line once the dashboard acks", () => {
+    const logs = [];
+    const h = createDeepLinkHandler({ deliver: fakeDeliver().fn, log: (m) => logs.push(m) });
+    h.handleUrl("kirocrew://chat?sid=held");
+    assert.deepEqual(logs, ['deep link: dashboard not ready, holding route "/chat?sid=held"']);
+    h.navigateReady();
+    assert.deepEqual(logs.slice(1), ["deep link: applied route kind=chat"]);
+  });
+
+  it("a link no window took writes no applied line", () => {
+    const logs = [];
+    const h = createDeepLinkHandler({ deliver: fakeDeliver({ value: false }).fn, log: (m) => logs.push(m) });
+    h.navigateReady();
+    assert.equal(h.handleUrl("kirocrew://"), false);
+    assert.deepEqual(logs, []);
+    h.handleUrl("kirocrew://chat?sid=c");
+    assert.equal(logs.length, 1);
+    assert.match(logs[0], /holding route/);
+  });
+
   it("handleArgv ignores an argv without a link", () => {
     const { fn, calls } = fakeDeliver();
     const h = createDeepLinkHandler({ deliver: fn });

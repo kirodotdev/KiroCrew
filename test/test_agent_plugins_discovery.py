@@ -310,8 +310,8 @@ class TestSkills:
         assert rec.skills[0].path == os.path.realpath(root / "shared" / "s")
 
 
-# Nesting this deep exhausts the JSON and YAML parsers' stacks while staying far
-# under every size cap.
+# Nesting this deep exhausts the JSON parser's stack and is far past the YAML
+# loader's nesting cap, yet stays under every size cap.
 _DEEP_JSON = "[" * 100_000
 _DEEP_YAML = "a: " + "[" * 50_000
 

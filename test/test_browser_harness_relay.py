@@ -380,6 +380,7 @@ async def test_a_create_context_opens_the_daemon_s_tab_in_that_context_only(
     skip = (
         "Target.attachToTarget",
         "Emulation.setFocusEmulationEnabled",
+        "Network.enable",
         "Target.setDiscoverTargets",
     )
     sent = [m.get("params") for m in browser.seen if m["method"] not in skip]

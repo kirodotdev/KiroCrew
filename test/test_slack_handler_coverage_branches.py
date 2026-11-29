@@ -686,7 +686,7 @@ class TestHandleMessageKeywordDispatch:
             ),
             pytest.param(
                 "!agent kirocrew",
-                "Owner-only command.",
+                "Only the owner can use that.",
                 id="test_owner_only_command_denied_for_a_stranger",
             ),
         ],

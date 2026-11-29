@@ -159,6 +159,24 @@ async def _init_services(self: GatewayOrchestrator) -> None:
     sync verifies user-owned trees before replacing them, so it runs as a
     tracked background task in a worker thread and never gates readiness.)
     """
+    from kiro_crew.project_mcp_approvals import begin_boot_migration
+
+    # The folder list is read here, before any project pick can add to it; the
+    # scan of those folders scales with them, so it runs on a tracked task. A
+    # session check waits briefly for it and otherwise holds.
+    migration_scan = await asyncio.to_thread(begin_boot_migration)
+    if migration_scan is not None:
+        # Handed to the executor now, so a check that waits for it is never left
+        # waiting on a scan that did not start.
+        scan_done = asyncio.get_running_loop().run_in_executor(None, migration_scan)
+
+        async def _await_migration() -> None:
+            await scan_done
+
+        migration_task = asyncio.create_task(_await_migration())
+        self._background_tasks.add(migration_task)
+        migration_task.add_done_callback(self._background_tasks.discard)
+
     if not self._slack_enabled:
         logger.info("Slack not configured — starting without the Slack gateway")
 
@@ -1411,6 +1429,7 @@ async def run(self: GatewayOrchestrator) -> None:
             )
             from kiro_crew.dashboard.bind_refresh import restart_if_bind_refused
             from kiro_crew.dashboard.origin import withdraw_refused_origins
+            from kiro_crew.dashboard.tailnet import running_tailnet_https_port
             from kiro_crew.dashboard.tailnet_serve import (
                 revoke_if_governance_now_pins_off,
             )
@@ -1430,7 +1449,14 @@ async def run(self: GatewayOrchestrator) -> None:
             # written under a looser ceiling keeps auto-approving what the fleet has
             # since forbidden.
             _tailnet_port = self._dashboard_port
-            register_post_install_hook(lambda: revoke_if_governance_now_pins_off(_tailnet_port))
+            _https_port = self._cfg.dashboard.tailscale.https_port
+            if self._dashboard_runner is not None:
+                _https_port = running_tailnet_https_port(self._dashboard_runner.app)
+            register_post_install_hook(
+                lambda: revoke_if_governance_now_pins_off(
+                    _tailnet_port, startup_https_port=_https_port
+                )
+            )
             if self._dashboard_runner is not None:
                 _app, _loop = self._dashboard_runner.app, asyncio.get_running_loop()
                 register_post_install_hook(lambda: withdraw_refused_origins(_app, _loop))
@@ -1621,9 +1647,12 @@ async def run(self: GatewayOrchestrator) -> None:
                 print(line)
 
             # Auto-open dashboard — skip on headless remote sessions
+            from kiro_crew.dashboard.urls import is_ssm_session
+
             _is_ssh = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
+            _is_remote = _is_ssh or is_ssm_session()
             _has_display = bool(os.environ.get("DISPLAY") or os.environ.get("WAYLAND_DISPLAY"))
-            _skip_open = _is_ssh and not _has_display and sys.platform != "darwin"
+            _skip_open = _is_remote and not _has_display and sys.platform != "darwin"
             if self._no_open or not self._cfg.dashboard.auto_open_browser:
                 pass  # suppressed via --no-open flag or config
             elif _skip_open:

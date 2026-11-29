@@ -28,6 +28,7 @@ import re
 import time
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew import kas_registry_loopback
 from kiro_crew.acp import kas_agent_config_error
 from kiro_crew.acp import kas_mcp_lazy_sign_in as _lazy_sign_in
 from kiro_crew.acp import kas_secret_storage, kas_shared_model_picker
@@ -41,6 +42,7 @@ from kiro_crew.acp.runtime_frame_accounting import (
     is_unread_session_start_notice,
 )
 from kiro_crew.acp.runtime_host_requests import _UNREGISTERED_REJECT_REASON
+from kiro_crew.acp.session_frame_queue import drop_superseded_if_parked
 from kiro_crew.acp.session_handle import AcpFrameTooLarge, AcpModeNotFound, AcpRuntimeError
 from kiro_crew.acp.structured_error_data import OVERSIZE_REPLY_DATA
 from kiro_crew.acp.transport_framing import (
@@ -56,6 +58,7 @@ from kiro_crew.acp.types import (
 )
 from kiro_crew.agent_spec_format import NATIVE_SKILL_ALIAS_PREFIX
 from kiro_crew.config.paths import kiro_agents_dir
+from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.json_line import parse_json_object_line
 from kiro_crew.metrics.events import CHILD_PERMISSION_ROUTED, emit_counter
 
@@ -116,7 +119,8 @@ def _oversize_frame_message(size: int) -> str:
     return (
         f"The agent backend's reply was {size:,} bytes, over Kiro Crew's "
         f"{_STDOUT_BUFFER_LIMIT:,}-byte frame limit, so it was dropped. On kiro-cli, a "
-        "session/new or session/load reply lists every agent in ~/.kiro/agents with its "
+        "session/new or session/load reply lists every agent in "
+        f"{_home_relative(kiro_agents_dir())} with its "
         "description and welcomeMessage, so an agent package whose specs carry very large "
         "welcomeMessage text is the usual cause: trim those fields, or remove agents you "
         "do not use."
@@ -709,6 +713,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
                 # reads it off the session's queue later and whether or not a
                 # turn is running.
                 self._fold_mcp_frame(session_id, msg)
+                if msg.id is None:
+                    # Kept here: these arrive before the session they name is
+                    # registered, and its start reads them if its servers fail.
+                    kas_registry_loopback.note_sandbox_frame(msg.method, msg.params)
             if msg.id is None and msg.method == METHOD_KAS_CUSTOM_AGENT_CONFIG_ERROR:
                 # An agent file kiro-cli skipped. It arrives before the
                 # session/new response, while the session it names is not
@@ -782,8 +790,10 @@ async def _reader_loop(self: AcpRuntime) -> None:
                         self._note_switched_model(session_id, msg.params)
                     self._session_activity_at[session_id] = time.monotonic()
                     # An idle session holds every frame until its next turn:
-                    # its catalogs share one copy with the frames before it.
+                    # its catalogs share one copy with the frames before it,
+                    # and a parked queue keeps one of each re-sent state.
                     self._repeated_payloads.share(msg)
+                    drop_superseded_if_parked(queue, msg)
                     await queue.put(msg)
                 elif (
                     _announced_owner is not None

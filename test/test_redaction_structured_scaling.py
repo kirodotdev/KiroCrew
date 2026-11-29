@@ -1,70 +1,39 @@
-"""The structured engine's merge steps stay linear in the number of hits and values.
+"""The credential plan stays linear in the number of ``token=`` and ``Bearer`` values.
 
-A tool result with many ``token=`` values, each led by a detector hit, once made
-:func:`compat._token_param_gaps` compare every value with every hit, and
-:func:`compat._bearer_gaps` and :func:`compat._joined` did the same: about 9 s for a
-954 KB result, on the gateway loop. These tests count the work instead of timing
-it, so a slow runner cannot make them flaky.
+A tool result can hold thousands of ``token=`` or ``Authorization: Bearer`` values, each
+over a detector hit, and the plan checks each ``token`` value against the other Secret
+hits (``compat._exempting_tokens``). Comparing every value with every hit costs about 9 s
+for a 954 KB result, on the gateway loop. These tests count the work instead of timing it,
+so a slow runner cannot make them flaky.
 """
 
 from __future__ import annotations
 
+import pytest
+from redaction_structured_cases import assert_linear_work
+
 from kiro_crew.security import redaction
-from kiro_crew.security.redaction_structured.model import Hit
 from kiro_crew.testing.synthetic_credentials import github_classic
 
-_N = 2_000
-#: Generous: the work is a few steps per hit and per value. The quadratic code
-#: does about ``_N * _N / 2`` (2,000,000) here.
-_BOUND = 50 * _N
+_TOK = github_classic(seed=5)
+_TAG = redaction.REDACTED_CREDENTIAL_TAG
+
+#: (head, tail) around a token on one line; the whole value after the head is masked.
+_LINES = {
+    "token_param": ("https://h.example/p?token=", ".tail"),
+    "bearer": ("Authorization: Bearer ", "~tail"),
+}
 
 
-class _CountingList(list):
-    """A list that counts the items read from it, by iteration or membership test."""
-
-    reads = 0
-
-    def __iter__(self):
-        for item in super().__iter__():
-            self.reads += 1
-            yield item
-
-    def __contains__(self, item: object) -> bool:
-        self.reads += len(self)
-        return super().__contains__(item)
+@pytest.mark.parametrize("name", _LINES)
+def test_each_value_over_a_detector_hit_is_masked(name: str) -> None:
+    head, tail = _LINES[name]
+    text = f"{head}{_TOK}{tail}\n" * 3
+    assert redaction.redact_credentials(text)[0] == f"{head}{_TAG}\n" * 3
 
 
-def _hit(start: int, end: int) -> Hit:
-    return Hit(start, end, "github_classic", "credential", "github", "checksum")
-
-
-def _token_values(n: int) -> tuple[str, list[Hit]]:
-    """``n`` lines of ``?token=<token>.tail``, with a hit over each token."""
-    tok = github_classic(seed=5)
-    parts: list[str] = []
-    hits: list[Hit] = []
-    pos = 0
-    for i in range(n):
-        head = f"https://h.example/p{i}?token="
-        parts.append(f"{head}{tok}.tail\n")
-        hits.append(_hit(pos + len(head), pos + len(head) + len(tok)))
-        pos += len(parts[-1])
-    return "".join(parts), hits
-
-
-def _bearer_values(n: int) -> tuple[str, list[Hit]]:
-    """``n`` lines of ``Authorization: Bearer <token>~tail``, with a hit over each token."""
-    tok = github_classic(seed=6)
-    parts: list[str] = []
-    hits: list[Hit] = []
-    pos = 0
-    for _i in range(n):
-        head = "Authorization: Bearer "
-        parts.append(f"{head}{tok}~tail\n")
-        hits.append(_hit(pos + len(head), pos + len(head) + len(tok)))
-        pos += len(parts[-1])
-    return "".join(parts), hits
-
-
-def _spans(hits: list[Hit]) -> list[tuple[int, int, str]]:
-    return [(h.start, h.end, redaction.REDACTED_CREDENTIAL_TAG) for h in hits]
+@pytest.mark.parametrize("name", _LINES)
+def test_many_values_over_detector_hits_cost_linear_work(name: str) -> None:
+    head, tail = _LINES[name]
+    unit = f"{head}{_TOK}{tail}\n"
+    assert_linear_work(lambda n: (unit * (n // len(unit) + 1))[:n], redaction.redact_credentials)

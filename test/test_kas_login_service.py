@@ -146,7 +146,68 @@ async def test_status_unauthenticated(tmp_path, monkeypatch):
         "has_refresh_token": False,
         "refresh_rejected": False,
         "usable": False,
+        "profile": None,
     }
+
+
+_COMPANY_PROFILE_ARN = "arn:aws:codewhisperer:eu-central-1:123456789012:profile/ABCDEF123456"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("identity", ["identity_center", "external_idp"])
+async def test_status_names_the_region_and_account_of_a_company_profile(
+    tmp_path, monkeypatch, identity
+):
+    monkeypatch.setenv("KIRO_AUTH_TRANSPORT", "device")
+    store = TokenStore(tmp_path)
+    store.save(
+        KasToken(
+            access_token="at",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            provider="Enterprise" if identity == "identity_center" else "ExternalIdp",
+            identity=identity,
+            profile_arn=_COMPANY_PROFILE_ARN,
+        )
+    )
+    status = await KasLoginService(store, session=_FakeSession()).status()
+    assert status["profile"] == {"region": "eu-central-1", "account": "123456789012"}
+    # The Region and account only, never the ARN itself.
+    assert _COMPANY_PROFILE_ARN not in status.values()
+
+
+@pytest.mark.asyncio
+async def test_status_names_no_profile_for_a_social_sign_in(tmp_path, monkeypatch):
+    # A social sign-in's profile is Kiro's own, so its account is not the user's.
+    monkeypatch.setenv("KIRO_AUTH_TRANSPORT", "device")
+    store = TokenStore(tmp_path)
+    store.save(
+        KasToken(
+            access_token="at",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            provider="Google",
+            identity="social",
+            profile_arn=_COMPANY_PROFILE_ARN,
+        )
+    )
+    status = await KasLoginService(store, session=_FakeSession()).status()
+    assert status["profile"] is None
+
+
+@pytest.mark.asyncio
+async def test_status_names_no_profile_for_an_unparseable_company_arn(tmp_path, monkeypatch):
+    monkeypatch.setenv("KIRO_AUTH_TRANSPORT", "device")
+    store = TokenStore(tmp_path)
+    store.save(
+        KasToken(
+            access_token="at",
+            expires_at=datetime.now(timezone.utc) + timedelta(hours=1),
+            provider="Enterprise",
+            identity="identity_center",
+            profile_arn="arn:aws:x",
+        )
+    )
+    status = await KasLoginService(store, session=_FakeSession()).status()
+    assert status["profile"] is None
 
 
 @pytest.mark.asyncio

@@ -25,7 +25,6 @@ import base64
 import json
 import logging
 import math
-import os
 import time
 import unicodedata
 import uuid
@@ -37,7 +36,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 
-from kiro_crew.http_proxy import proxy_for_url
+from kiro_crew.http_proxy import env_or_system_proxy, proxy_for_url
 from kiro_crew.messaging.split import truncate_utf8 as _truncate_utf8
 
 logger = logging.getLogger(__name__)
@@ -335,7 +334,8 @@ class WebexClient:
         self._device_pin = pin
         self._device_base = self._device_pin or _DEVICE_BASE
         self._api_base = api_base.rstrip("/")
-        self._proxy = proxy or _resolve_proxy()
+        # ``""`` is a proxy the caller resolved off the loop as "connect directly".
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._session: aiohttp.ClientSession | None = None
         self._session_lock: asyncio.Lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -1336,9 +1336,5 @@ async def _write_stream(resp: Any, dest: str) -> None:
 
 
 def _resolve_proxy() -> str | None:
-    """Resolve an outbound proxy from the environment, if set."""
-    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
-        val = os.environ.get(var)
-        if val:
-            return val
-    return None
+    """Resolve an outbound proxy from the environment, then the OS proxy settings."""
+    return env_or_system_proxy()

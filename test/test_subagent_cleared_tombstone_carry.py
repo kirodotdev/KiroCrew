@@ -9,6 +9,7 @@ Every test keeps its state under tmp_path.
 from __future__ import annotations
 
 import json
+import logging
 
 import pytest
 
@@ -81,4 +82,19 @@ def test_clearing_a_run_with_no_tombstone_changes_nothing():
     assert not (d / st._CLEARED_TOMBSTONE).exists()
 
     st.write_tombstone("stop0003", cause="gateway_restart", recovery_action="partial")
+    assert "outcome" not in json.loads((d / "tombstone.json").read_text())
+
+
+def test_a_rewrite_over_an_unreadable_tombstone_warns_once(caplog):
+    """The unreadable record's ending is still lost, now with one WARNING per process."""
+    d = _run("stop0004")
+    with caplog.at_level(logging.WARNING, logger=st.logger.name):
+        st.write_tombstone("stop0004", cause="stopped", recovery_action="none", outcome="stopped")
+        st.write_tombstone("stop0004", cause="delivered", recovery_action="none")
+        for _ in range(2):
+            (d / "tombstone.json").write_text("{not json", encoding="utf-8")
+            st.write_tombstone("stop0004", cause="gateway_restart", recovery_action="partial")
+    assert [r.getMessage() for r in caplog.records if r.name == st.logger.name] == [
+        "tombstone replaced without its prior outcome"
+    ]
     assert "outcome" not in json.loads((d / "tombstone.json").read_text())

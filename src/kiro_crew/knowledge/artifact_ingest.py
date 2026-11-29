@@ -536,6 +536,10 @@ async def ingest_artifact(
             # -- the same branch that reports status 'completed' below -- and
             # persists the ownership row there (see _record_ownership).
             on_committed=_record_ownership,
+            # An item edited during this read keeps the old group, which the row
+            # then names under this content's hash: the reconcile skips the
+            # unchanged artifact, and its next change replaces the kept edit.
+            keep_edited_group=True,
             # Recorded inside the gate's own hop: by the time it reports a refusal
             # it has already committed the delete and the location claim, and a
             # cancellation between here and a post-hoc write would leave both

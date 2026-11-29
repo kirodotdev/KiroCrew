@@ -1409,7 +1409,7 @@ def test_placeholder_source_env_mirrors_the_forwarder_filters(monkeypatch) -> No
 # kiro-cli spawns MCP entries on Windows through ``cmd.exe /C``, which strips the outer
 # quotes once a line holds more than two, so a quoted ``Program Files`` interpreter
 # becomes ``C:\Program``. Stub flags ride in the base64url envelope, so only ``command``
-# needs a metacharacter-free spelling (the 8.3 short form).
+# needs a metacharacter-free spelling (the 8.3 short form, when it has none).
 
 
 @pytest.fixture(autouse=True)
@@ -1436,7 +1436,9 @@ def test_wrapped_argv_is_cmd_safe_under_a_spaced_interpreter_path(
     """Every element of a wrapped entry's launch argv is free of cmd.exe
     metacharacters when a short form exists for the interpreter path."""
     exe = _program_files_interpreter(tmp_path)
-    short = exe.replace("Program Files", "PROGRA~1").replace("Kiro Crew", "KIROCR~1")
+    # A clean short form, whatever the temp root holds. One that keeps a cmd
+    # metacharacter is test_short_form_still_unsafe_falls_back_to_the_original.
+    short = "C:\\PROGRA~1\\KIROCR~1\\python.exe"
     monkeypatch.setattr(sys, "executable", exe)
     monkeypatch.setattr("kiro_crew.mcp_gateway.rewriter.platform_compat.IS_WINDOWS", True)
     monkeypatch.setattr("kiro_crew.platform_compat.short_path_name", lambda p: short)

@@ -11,6 +11,8 @@ from __future__ import annotations
 import importlib.util
 import json
 import os
+import re
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -61,6 +63,37 @@ class TestSkillDoc:
         assert "never auto-installed" in body
         assert "npx playwright install chromium" in body
         assert "ffmpeg" in body
+
+    def test_run_command_parses_in_bash_and_powershell(self) -> None:
+        """One run command per shell, one line each (PowerShell has no backslash
+        continuation), through ``KIROCREW_RUNTIME_PYTHON`` (a desktop install has
+        no ``python3`` on PATH), and the same command apart from shell spelling."""
+        body = SKILL.read_text(encoding="utf-8")
+        fences = re.findall(r"^[ \t]*```(\w*)[ \t]*\n(.*?)^[ \t]*```", body, flags=re.S | re.M)
+        runs = [(lang, text) for lang, text in fences if "record_browser.py" in text]
+        langs = sorted(lang for lang, _ in runs)
+        assert langs == ["bash", "powershell"], f"run command fences: {langs}"
+        cmd = {}
+        for lang, text in runs:
+            lines = text.strip().splitlines()
+            assert len(lines) == 1, f"{lang} run command spans {len(lines)} lines"
+            assert not lines[0].endswith("\\"), f"{lang} run command ends in a backslash"
+            cmd[lang] = lines[0].strip()
+        bash, pwsh = cmd["bash"], cmd["powershell"]
+        assert bash.startswith('"$KIROCREW_RUNTIME_PYTHON" -B ')
+        assert pwsh.startswith("& $env:KIROCREW_RUNTIME_PYTHON -B ")
+        assert "$KIROCREW_SCRATCH/" in bash
+        assert "$env:KIROCREW_SCRATCH/" in pwsh
+        assert "$KIROCREW_SCRATCH/" not in pwsh
+
+        def normalise(line: str) -> str:
+            line = line.removeprefix("& ").replace(
+                '"$KIROCREW_RUNTIME_PYTHON"', "$KIROCREW_RUNTIME_PYTHON"
+            )
+            line = line.replace("$env:", "$")
+            return re.sub(r"--project \S+", "--project <dir>", line)
+
+        assert normalise(bash) == normalise(pwsh)
 
     def test_driver_and_runner_ship_together(self) -> None:
         assert RUNNER.is_file()
@@ -212,6 +245,44 @@ class TestConversionRecipe:
         assert mod._ffmpeg() is None or isinstance(mod._ffmpeg(), str)
         src = RUNNER.read_text(encoding="utf-8")
         assert "webm only" in src, "ffmpeg-absent path must still deliver the webm"
+
+
+def _windows_which(cmd, mode=os.F_OK | os.X_OK, path=None):
+    """shutil.which as Windows runs it: the current directory first, each name with PATHEXT."""
+    for entry in [os.curdir, *(path or os.environ.get("PATH", "")).split(os.pathsep)]:
+        for ext in (".COM", ".EXE", ".BAT", ".CMD"):
+            if os.path.isfile(os.path.join(entry, cmd + ext)):
+                return os.path.join(entry, cmd + ext)
+    return None
+
+
+class TestToolLookup:
+    def test_windows_lookup_skips_the_working_directory(self, tmp_path: Path, monkeypatch) -> None:
+        """node and ffmpeg come from PATH, never from the folder the script runs in."""
+        mod = _load_runner()
+        cwd, node_dir, ffmpeg_dir = tmp_path / "cwd", tmp_path / "node-dir", tmp_path / "ffmpeg-dir"
+        for d, names in [
+            (cwd, ["node.CMD", "ffmpeg.CMD"]),
+            (node_dir, ["node.CMD"]),
+            (ffmpeg_dir, ["ffmpeg.CMD"]),
+        ]:
+            d.mkdir()
+            for name in names:
+                (d / name).write_text("@echo off\n", encoding="utf-8")
+        node, ffmpeg = str(node_dir / "node.CMD"), str(ffmpeg_dir / "ffmpeg.CMD")
+        later_path = os.pathsep.join([os.curdir, str(ffmpeg_dir)])
+        monkeypatch.chdir(cwd)
+        monkeypatch.setenv("PATH", str(node_dir))
+        monkeypatch.delenv("PATHEXT", raising=False)
+        monkeypatch.delenv("NoDefaultCurrentDirectoryInExePath", raising=False)
+        if sys.platform != "win32":
+            monkeypatch.setattr(shutil, "which", _windows_which)
+            monkeypatch.setattr(os, "name", "nt")
+        assert os.path.normcase(mod._probe_node()) == os.path.normcase(node)
+        assert mod._ffmpeg() is None
+        # A relative PATH entry names the working directory too, so it is not asked either.
+        monkeypatch.setenv("PATH", later_path)
+        assert os.path.normcase(mod._ffmpeg() or "") == os.path.normcase(ffmpeg)
 
 
 @pytest.mark.skipif(

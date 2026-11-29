@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { act, cleanup, render, screen } from '@testing-library/react'
+import { act, cleanup, render, screen, waitFor } from '@testing-library/react'
 import React from 'react'
 import AppPage from './AppPage'
 
@@ -28,10 +28,15 @@ const announce = (app: string) => window.dispatchEvent(new CustomEvent('mc:app-r
 afterEach(() => { cleanup(); vi.resetAllMocks() })
 
 async function openNotInstalled() {
+  const subscribe = vi.spyOn(window, 'addEventListener')
   getApp.mockRejectedValueOnce(notFound())
   render(<AppPage />)
   const surface = await screen.findByTestId('app-surface')
   expect(surface.getAttribute('data-app')).toBe('')
+  // The page subscribes in a passive effect, which a loaded runner can flush
+  // after this view is on screen; an announcement made before then reaches no listener.
+  await waitFor(() => expect(subscribe).toHaveBeenCalledWith('mc:app-reload', expect.any(Function)))
+  subscribe.mockRestore()
   return surface
 }
 

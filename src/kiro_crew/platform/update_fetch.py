@@ -119,6 +119,8 @@ def _prepare_isolated_fetch(
     """
     from kiro_crew import agent_scratch
 
+    # Isolated even for a fetch under the operator's config: that fetch applies its
+    # `insteadOf` rewrites to this URL itself, so a pre-rewritten URL would get two.
     url = resolve_remote_url(proj, fetch_env=git_command_env(), remote=remote)
     if not url:
         logger.warning("Update fetch: no usable URL for remote %s", remote)
@@ -249,7 +251,10 @@ async def fetch_and_pin_upstream(
     fetch opens a ref transaction).
 
     So the fetch runs against a THROWAWAY git dir this builds and owns, whose
-    config carries only our pins and names no hook, while its objects are
+    config carries only our pins and names no hook (an *env* built with
+    ``git_command_env(human_transport=True)`` also reads the operator's global
+    config, as ``kirocrew update``'s own fetch does; the hook pins still apply),
+    while its objects are
     deposited straight into *proj*'s own object store (``GIT_OBJECT_DIRECTORY``)
     so the caller reads and resets against *proj*. The fetched tip is returned as
     an OID the caller uses directly; no ref in *proj* is written, so there is no

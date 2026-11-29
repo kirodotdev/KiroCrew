@@ -165,6 +165,10 @@ class HostTokenSource(Protocol):
         """
         ...
 
+    def relay_ready(self) -> None:
+        """A host connection reached ``ready``; a source that reports it says so soon."""
+        ...
+
     async def aclose(self) -> None:
         """Stop any renewals in the background and release what the source holds."""
         ...
@@ -193,6 +197,9 @@ class UnavailableHostTokenSource:
         connected: Optional[RelayConnected],
         people: Optional[ConnectedPeople] = None,
     ) -> None:
+        return None
+
+    def relay_ready(self) -> None:
         return None
 
     async def aclose(self) -> None:

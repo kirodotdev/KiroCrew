@@ -378,6 +378,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _IO_REPARSE_TAG_NAME_SURROGATE,
         _ISJUNCTION,
         _WIN_DELETE,
+        _WIN_FILE_APPEND_DATA,
         _WIN_FILE_ATTRIBUTE_DIRECTORY,
         _WIN_FILE_ATTRIBUTE_NORMAL,
         _WIN_FILE_ATTRIBUTE_READONLY,
@@ -394,6 +395,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
         _WIN_GENERIC_WRITE,
         _WIN_OPEN_ALWAYS,
         _WIN_OPEN_EXISTING,
+        _WIN_SYNCHRONIZE,
         PINNED_TREE_MAX_DEPTH,
         PinnedDirectory,
         _is_junction_fallback,
@@ -551,6 +553,7 @@ if TYPE_CHECKING:  # the forwarded names, visible to type checkers and IDEs
     from kiro_crew.platform_compat_ports import (  # noqa: F401
         _LOOPBACK_COVERING_ADDRESSES,
         _LSOF_TIMEOUT_SECS,
+        _PROC_NET_TCP_PASSES,
         _WINDOWS_ERROR_INSUFFICIENT_BUFFER,
         _WINDOWS_TCP_STATE_ESTABLISHED,
         _WINDOWS_TCP_STATE_LISTEN,

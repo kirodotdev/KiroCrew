@@ -1,4 +1,4 @@
-import { safeSetItem } from './safeStorage'
+import { safeGetItem, safeSetItem } from './safeStorage'
 import { mergeRecoveredDraft } from './chatDrafts'
 import { knowledgeEnvelopeEndInRow } from './knowledgeEnvelope'
 /**
@@ -815,9 +815,8 @@ function nextStoreSeq(store: Store): number {
 }
 
 function readStore(): Store {
-  if (typeof localStorage === 'undefined') return {}
   try {
-    const raw = localStorage.getItem(STORE_KEY)
+    const raw = safeGetItem(STORE_KEY)
     if (!raw) return {}
     const parsed = JSON.parse(raw)
     if (typeof parsed !== 'object' || !parsed) return {}
@@ -835,7 +834,6 @@ function readStore(): Store {
 }
 
 function writeStore(store: Store): void {
-  if (typeof localStorage === 'undefined') return
   // Bound the store on three axes, newest-first so the most recent pastes
   // always survive: (1) drop TTL-expired entries, (2) cap entry count, and
   // (3) cap total serialized bytes via a byte-aware LRU. The newest entry is

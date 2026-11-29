@@ -28,6 +28,7 @@ from redaction_structured_cases import github_classic
 
 from kiro_crew.browser_harness import ops as harness_ops
 from kiro_crew.mcp_tools import browser as mod
+from kiro_crew.messaging.outbound_files import md_destination
 from kiro_crew.testing.links import make_dir_link
 from kiro_crew.validation import build_tool_response
 
@@ -497,6 +498,31 @@ def test_screenshot_result_is_the_path_and_how_to_show_it() -> None:
         "Browser screenshot saved: /tmp/shots/a.png",
         "Show it with ![screenshot](/tmp/shots/a.png)",
     ]
+
+
+@pytest.mark.parametrize(
+    ("path", "destination"),
+    [
+        ("/srv/shared files/.kiro/crew/shots/a.png", "/srv/shared files/.kiro/crew/shots/a.png"),
+        ("/data/shots(1/a.png", "/data/shots(1/a.png"),
+        ("/data/shots)/a.png", "/data/shots)/a.png"),
+        (r"D:\data\.kiro\crew\shots\a.png", "D:/data/.kiro/crew/shots/a.png"),
+        (r"D:\shared files\.kiro\crew\shots\a.png", "D:/shared files/.kiro/crew/shots/a.png"),
+    ],
+)
+def test_the_markup_to_show_a_screenshot_reads_back_as_its_file(
+    path: str, destination: str
+) -> None:
+    """The hint's markup reads back as the file.
+
+    A space or a lone parenthesis needs the ``<...>`` form, and a Windows path is written
+    with ``/`` because the dashboard's CommonMark parser drops the backslash in ``\\.kiro``.
+    """
+    saved, show = mod._result_text("screenshot", {"ok": True, "path": path}).splitlines()
+    assert saved == f"Browser screenshot saved: {path}"
+    opener = "Show it with ![screenshot]("
+    assert show.startswith(opener), show
+    assert md_destination(show[len(opener) :]) == destination
 
 
 def _shots() -> Path:

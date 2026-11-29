@@ -16,6 +16,7 @@ The Older-sessions pane shows the complement of the open tabs. Each property has
 
 from __future__ import annotations
 
+import asyncio
 import json
 from unittest.mock import MagicMock
 
@@ -399,11 +400,13 @@ async def test_user_only_drops_a_never_used_session(tmp_path) -> None:
     rows both stay: only "no title and no rows" is dropped.
     """
     log = ConversationLog(base_dir=tmp_path)
-    log.update_metadata("dashboard:chat-3-1790874654", {"agent": "kirocrew"})
-    log.update_metadata("dashboard:named", {"title": "Planning"})
+    await asyncio.to_thread(
+        log.update_metadata, "dashboard:chat-3-1790874654", {"agent": "kirocrew"}
+    )
+    await asyncio.to_thread(log.update_metadata, "dashboard:named", {"title": "Planning"})
     log.append("dashboard:used", "user", "hello")
     log.append("dashboard:reply-only", "assistant", "a cron-style reply")
-    log.update_metadata("dashboard:reply-only", {"agent": "kirocrew"})
+    await asyncio.to_thread(log.update_metadata, "dashboard:reply-only", {"agent": "kirocrew"})
 
     body = await _call(_real_request(log, {"user_only": "1"}))
 

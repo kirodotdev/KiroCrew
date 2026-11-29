@@ -16,6 +16,9 @@ DIGITS = string.digits
 UPPER = string.ascii_uppercase
 LOWER = string.ascii_lowercase
 ALNUM = UPPER + LOWER + DIGITS
+#: The characters and the longest length of a known key's name.
+KEY_CHARS = ALNUM + "_-."
+KEY_MAX = 64
 
 ALPHABETS: dict[str, str] = {
     "base62": DIGITS + UPPER + LOWER,

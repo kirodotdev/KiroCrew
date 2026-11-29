@@ -37,6 +37,12 @@ provable -- <reason>`` -- and writes ``<git-dir>/prepare-pr-prove.json``, which
 The named tests are those of the changed test files that fail with the production
 hunks reverted; a control test that passes both ways is not named and stays valid.
 
+A revert that turns no test red is ``uncaught`` and makes the verdict NOT_PROVEN, unless
+every path it reverted is prose or a frontend test and no test opened one of them: that
+revert reads ``unprovable``, and a change whose reverts are all unprovable exits 10 as a
+test-only change. A test that opens one either catches its revert, which proves the
+change, or leaves it ``uncaught``.
+
 Exit 11 is for a change whose only tests are frontend tests AND whose production files are
 all under ``website/``. A backend fix that carries a frontend test exits 10 with no line:
 "prove.py runs Python only" is not why its Python change goes unproven.
@@ -52,26 +58,35 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+from collections.abc import Sequence
 from pathlib import Path
 from typing import Any, Optional
 
-# argv[0] resolution and the batch-launcher guard every git call applies, from
-# _tool_argv.py beside this script, by path and without writing bytecode.
-_SPEC = importlib.util.spec_from_file_location(
-    "_prepare_pr_prove_tool_argv",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tool_argv.py"),
-)
-if _SPEC is None or _SPEC.loader is None:  # pragma: no cover - defensive
-    raise ImportError("cannot import kirocrew-prepare-pr sibling _tool_argv.py")
-_tool_argv = importlib.util.module_from_spec(_SPEC)
-_WRITES_BYTECODE, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-try:
-    _SPEC.loader.exec_module(_tool_argv)
-finally:
-    sys.dont_write_bytecode = _WRITES_BYTECODE
+
+def _sibling(filename: str, name: str) -> Any:
+    """``filename`` beside this script, loaded by path and without writing bytecode."""
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    )
+    if spec is None or spec.loader is None:  # pragma: no cover - defensive
+        raise ImportError("cannot import kirocrew-prepare-pr sibling " + filename)
+    module = importlib.util.module_from_spec(spec)
+    writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = writes_bytecode
+    return module
+
+
+# argv[0] resolution and the batch-launcher guard every git call applies.
+_tool_argv = _sibling("_tool_argv.py", "_prepare_pr_prove_tool_argv")
+# How --base is read, the same in every prepare-pr script.
+_base_ref = _sibling("_base_ref.py", "_prepare_pr_prove_base_ref")
 
 # Emitted into the temp dir and put on PYTHONPATH so pytest reports its own
 # counts.  Reading pytest's report objects is both safer and more precise than
@@ -82,10 +97,49 @@ finally:
 _REPORTER_PLUGIN = """
 import json
 import os
+import sys
 
 import pytest
 
-_counts = {"failures": 0, "errors": 0, "tests_run": 0, "failed_ids": []}
+_counts = {"failures": 0, "errors": 0, "tests_run": 0, "failed_ids": [], "opened": []}
+
+
+def _watched_paths():
+    listing = os.environ.get("PROVE_WATCHED")
+    if not listing:
+        return {}
+    with open(listing, encoding="utf-8", errors="surrogateescape") as fh:
+        names = [p for p in fh.read().split("\\0") if p]
+    return {os.path.normcase(os.path.realpath(p)): p for p in names}
+
+
+# The prose and frontend tests prove.py watches, which no test is expected to read: the
+# report names each one a test opened, under the name prove.py gave it.
+_WATCHED = _watched_paths()
+_WATCHED_NAMES = frozenset(os.path.basename(p) for p in _WATCHED)
+
+
+def _note_an_open_of_a_watched_file(event, args):
+    if event != "open" or not args:
+        return
+    # An audit hook that raises fails the open it observes, so nothing here may raise.
+    try:
+        path = os.path.normcase(os.fsdecode(args[0]))
+        if os.path.basename(path) not in _WATCHED_NAMES:
+            return
+        name = _WATCHED.get(os.path.normcase(os.path.realpath(path)))
+        if name is not None and name not in _counts["opened"]:
+            _counts["opened"].append(name)
+    except Exception:
+        return
+
+
+# shortcut: the hook sees an open in this process whose last path component is the watched
+# file's own name, resolving a relative name against the working directory. A read through a
+# child process, a symlink of another name or a dir_fd goes unseen, and a weak test of it
+# reads unprovable; widen the watch if such a test turns up.
+if _WATCHED:
+    sys.addaudithook(_note_an_open_of_a_watched_file)
 
 # A failure at phase call is only evidence that an assertion observed the bug if
 # the exception WAS an assertion.  Reverting production code can just as easily
@@ -147,7 +201,9 @@ EXIT_ENV = 2
 # The REMOTE base, deliberately.  A local `main` that has fallen behind makes the
 # diff include hunks already upstream; reverting those can turn some other
 # commit's test red and report this change PROVEN on evidence it did not earn.
-DEFAULT_BASE = "origin/main"
+# Spelled in full because git reads a short `origin/main` as a local branch of
+# that name first, when one exists.
+DEFAULT_BASE = "refs/remotes/origin/main"
 
 # Per-run wall-clock ceiling.  A proof is meant to cost seconds over one or two
 # files; a run that reaches this bound is reported as an environment fault
@@ -294,14 +350,13 @@ def is_test_path(path: str) -> bool:
 
 
 def is_doc_path(path: str) -> bool:
-    """True for paths whose reversion no test could ever observe.
+    """True for prose: a ``.md``, ``.rst`` or ``.txt`` file, or any path under ``docs/``.
 
-    Prose cannot change behaviour, so reverting a documentation hunk alone can
-    never turn a test red.  Counting that as ``uncaught`` would make --per-hunk
-    report NOT_PROVEN on any change that updates its own spec -- which this
-    repo's AGENTS.md mandates in the same commit -- burying the real uncaught
-    code hunks in doc noise.  Note this is narrower than "non-Python": JSON and
-    config ARE reverted, because a limit or flag change is behaviour-bearing.
+    A revert of prose that no test opens is no gap in the change's tests. Counting it as
+    ``uncaught`` would report NOT_PROVEN on any change that updates its own spec, which
+    this repo's AGENTS.md mandates in the same commit. This is narrower than
+    "non-Python": JSON and config are behaviour-bearing, so an uncaught revert of one
+    stays ``uncaught``.
     """
     lowered = path.lower()
     return lowered.endswith((".md", ".rst", ".txt")) or lowered.startswith("docs/")
@@ -319,8 +374,18 @@ def is_frontend_test_path(path: str) -> bool:
     )
 
 
+def needs_no_python_test(path: str) -> bool:
+    """True for prose and frontend tests: a change to one needs no Python test of its own.
+
+    Such a path is still reverted, and the run watches whether a test opens it. A test
+    that does is taken to test it, so a revert it misses reads ``uncaught``; a revert of
+    only such paths that no test opened reads ``unprovable``.
+    """
+    return is_doc_path(path) or is_frontend_test_path(path)
+
+
 def is_docs_or_config(path: str) -> bool:
-    """True for prose and configuration, which no Python test observes."""
+    """True for prose and configuration."""
     return is_doc_path(path) or path.lower().endswith(_CONFIG_SUFFIXES)
 
 
@@ -395,10 +460,16 @@ def split_hunks(patch: str) -> list[tuple[str, str]]:
     return out
 
 
-def run_pytest(worktree: Path, test_files: list[str], report: Path) -> Optional[int]:
+def run_pytest(
+    worktree: Path, test_files: list[str], report: Path, watched: Sequence[str] = ()
+) -> Optional[int]:
     """Run only *test_files* in *worktree*, writing a JSON count file to *report*.
 
     Returns pytest's exit code, or None if it exceeded the time bound.
+
+    *watched* are paths relative to *worktree*; the report names each one a test opened
+    (``read_opened``). They go to the reporter in a file, not in the environment, because
+    a change can touch more paths than one environment variable holds on Windows.
 
     ``-n0`` and the addopts override are deliberate: xdist ordering across one or
     two files buys nothing and makes per-hunk attribution unreproducible.
@@ -415,6 +486,9 @@ def run_pytest(worktree: Path, test_files: list[str], report: Path) -> Optional[
     """
     plugin_dir = report.parent
     (plugin_dir / "_prove_reporter.py").write_text(_REPORTER_PLUGIN, encoding="utf-8")
+    watch_list = report.with_name(report.stem + ".watched")
+    if watched:
+        watch_list.write_text("\0".join(watched), encoding="utf-8", errors="surrogateescape")
     cmd = [
         sys.executable,
         "-m",
@@ -435,6 +509,7 @@ def run_pytest(worktree: Path, test_files: list[str], report: Path) -> Optional[
         "PYTHONDONTWRITEBYTECODE": "1",
         "PYTHONPATH": str(plugin_dir),
         "PROVE_REPORT": str(report),
+        "PROVE_WATCHED": str(watch_list) if watched else "",
     }
     try:
         r = subprocess.run(
@@ -476,6 +551,22 @@ def read_failed_ids(report: Path) -> list[str]:
         return []
     ids = data.get("failed_ids", [])
     return [i for i in ids if isinstance(i, str)] if isinstance(ids, list) else []
+
+
+def read_opened(report: Path) -> list[str]:
+    """The watched paths a test opened in the run that wrote *report*, as they were given.
+
+    Raises rather than answering "none": an empty answer reads every uncaught revert of
+    prose as unprovable, so a report that cannot say must not pass for one that says none.
+    """
+    try:
+        data = json.loads(report.read_text(encoding="utf-8"))
+    except (OSError, ValueError) as exc:
+        raise EnvironmentError(f"pytest wrote no usable report at {report}: {exc}") from exc
+    opened = data.get("opened")
+    if not isinstance(opened, list):
+        raise EnvironmentError(f"the report at {report} has no list of opened paths")
+    return [p for p in opened if isinstance(p, str)]
 
 
 def escape_name(name: str) -> str:
@@ -556,12 +647,132 @@ def dirty_among(changed: list[str], repo: Path) -> list[str]:
     return [ln[3:].strip() for ln in out.splitlines() if ln.strip()]
 
 
+def resolve_base(repo: Path, base: str) -> str:
+    """The ref ``--base`` diffs against: a branch name means its ``origin`` copy.
+
+    Read by ``_base_ref.base_revision``, as every prepare-pr script reads its base. A
+    local ``main`` in a long-lived clone can sit weeks behind its remote; diffing against
+    it sweeps every commit main gained since into the change under proof, and the
+    baseline then runs tests the change never touched. A local branch with an ``origin``
+    copy is still reachable by its full name, ``refs/heads/<name>``, for a stacked base
+    not pushed yet.
+    """
+    return _base_ref.base_revision(base, lambda args: _git(args, repo).returncode)
+
+
+# `worktree add --lock --reason` first shipped in this git. An older one writes only
+# git's own reason, "added with --lock", so a run it leaves behind is never cleared.
+_LOCK_REASON_GIT = (2, 33)
+# The lock's reason names the run, so a later run can tell the worktree of a run that
+# was killed from one that is still going. A PID names one process only on its own
+# host and platform and in its own PID namespace, so the reason carries all three.
+_LOCK_OWNER = "kirocrew-prepare-pr prove.py"
+_LOCK_REASON_RE = re.compile(re.escape(_LOCK_OWNER) + r" pid=([1-9][0-9]*) at (\S+)")
+
+
+def _pid_scope() -> Optional[str]:
+    """Where this process's PID names one process, or None when that cannot be told.
+
+    The host, the platform and, on Linux, the PID namespace. A Linux process that cannot
+    read its own namespace cannot tell a PID in it from one in another, so it names no
+    run and judges none.
+    """
+    namespace = "-"
+    if sys.platform == "linux":
+        try:
+            namespace = os.readlink("/proc/self/ns/pid")
+        except OSError:
+            return None
+    return f"{socket.gethostname()}/{sys.platform}/{namespace}"
+
+
+def _lock_reason() -> Optional[str]:
+    scope = _pid_scope()
+    return None if scope is None else f"{_LOCK_OWNER} pid={os.getpid()} at {scope}"
+
+
+def _git_version(repo: Path) -> tuple[int, int]:
+    match = re.search(r"(\d+)\.(\d+)", _git(["version"], repo).stdout)
+    return (int(match.group(1)), int(match.group(2))) if match else (0, 0)
+
+
+def _add_locked_worktree(repo: Path, worktree: Path, commit: str) -> subprocess.CompletedProcess:
+    """Check *commit* out at *worktree*, locked until the run removes it.
+
+    `git worktree prune` from another checkout of this repository drops every unlocked
+    entry whose directory it cannot see, and a process in another sandbox or on another
+    mount cannot see this private temp directory. Without the entry every later git call
+    in the worktree fails.
+    """
+    lock = ["--lock"]
+    reason = _lock_reason()
+    if reason is not None and _git_version(repo) >= _LOCK_REASON_GIT:
+        lock += ["--reason", reason]
+    return _git(["worktree", "add", "-q", *lock, "--detach", str(worktree), commit], repo)
+
+
+def _pid_is_gone(pid: int) -> bool:
+    """True only when ``platform_compat.pid_liveness`` finds no process with *pid*.
+
+    A PID it cannot signal (another user's, or one too wide for the OS's PID type) reads as
+    alive and is never cleared. The helper asks ``OpenProcess`` on Windows, where
+    ``os.kill(pid, 0)`` ends the process it names. Run as a bare file with no ``kiro_crew``
+    importable, no PID can be proven gone, so nothing is cleared.
+    """
+    try:
+        # Imported here, not at the top: a standalone run has no kiro_crew.
+        from kiro_crew import platform_compat
+    except ImportError:
+        return False
+    return platform_compat.pid_liveness(pid) == platform_compat.PID_DEAD
+
+
+def _clear_killed_runs(repo: Path) -> None:
+    """Unlock and remove each proof worktree that a run on this host left when it was killed.
+
+    A run killed before its cleanup leaves its worktree locked, and nothing else ever
+    clears a locked entry. Only an entry whose reason this script wrote, in this PID
+    scope, naming a PID no process has, is removed: a running proof, a lock someone else
+    took and an entry from another host, platform or PID namespace are all left alone.
+    """
+    scope = _pid_scope()
+    if scope is None:
+        return
+    listing = _git(["worktree", "list", "--porcelain"], repo)
+    if listing.returncode != 0:
+        return
+    # Split on "\n" only: git ends its lines there and prints a path unquoted, so a path
+    # can hold any other character splitlines() would break on.
+    for record in listing.stdout.split("\n\n"):
+        lines = record.split("\n")
+        path = next((ln[len("worktree ") :] for ln in lines if ln.startswith("worktree ")), "")
+        reason = next((ln[len("locked ") :] for ln in lines if ln.startswith("locked ")), "")
+        owner = _LOCK_REASON_RE.fullmatch(reason)
+        if not path or owner is None or owner.group(2) != scope:
+            continue
+        if not _pid_is_gone(int(owner.group(1))):
+            continue
+        result = _git(["worktree", "unlock", path], repo)
+        if result.returncode == 0:
+            result = _git(["worktree", "remove", "--force", path], repo)
+        if result.returncode:
+            detail = result.stderr.strip()
+            print(
+                f"prove: could not clear the worktree a killed run left at {path}: {detail}",
+                file=sys.stderr,
+            )
+        else:
+            print(f"prove: cleared the worktree a killed run left at {path}", file=sys.stderr)
+
+
 def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
     """Run the proof on *commit* and return a result record; see module docstring for exits.
 
     *commit* is diffed against the merge base and checked out in the throwaway
     worktree, so a HEAD that moves during the run changes nothing here.
     """
+    _clear_killed_runs(repo)
+    base = resolve_base(repo, base)
     # "--" is required: without it a base like "--octopus" is parsed as a git
     # option, merge-base returns HEAD, and the empty diff that follows reports
     # NOTHING_TO_PROVE for a change that has plenty to prove.
@@ -623,11 +834,15 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
     tmp = Path(tempfile.mkdtemp(prefix="kc-prove-"))
     worktree = tmp / "wt"
     try:
-        r = _git(["worktree", "add", "-q", "--detach", str(worktree), commit], repo)
+        r = _add_locked_worktree(repo, worktree, commit)
         if r.returncode != 0:
             raise EnvironmentError(f"worktree add failed: {r.stderr.strip()}")
 
-        baseline = run_pytest(worktree, tests, tmp / "baseline.json")
+        # Watched in the baseline run, where the tree holds the whole change: a test that
+        # reads one of these opens it there, even one that checks it exists first.
+        watched = [p for p in prod if needs_no_python_test(p)]
+        baseline_report = tmp / "baseline.json"
+        baseline = run_pytest(worktree, tests, baseline_report, watched)
         if baseline is None:
             raise ProveTimeout(f"baseline run exceeded {PYTEST_TIMEOUT_SECS}s")
         if baseline != 0:
@@ -638,23 +853,10 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
                 "so a red mutated run cannot be attributed",
                 "tests": tests,
             }
+        read_by_a_test = set(read_opened(baseline_report))
 
         results: list[dict[str, Any]] = []
         for idx, (label, mutation) in enumerate(mutations):
-            # Per-hunk only: a documentation hunk is unfalsifiable, so reverting
-            # it would always read "uncaught". Bucket it separately instead of
-            # letting prose drive a NOT_PROVEN verdict.
-            if per_hunk and is_doc_path(label.rsplit(":", 1)[0]):
-                results.append(
-                    {
-                        "hunk": label,
-                        "outcome": "unprovable",
-                        "failures": 0,
-                        "errors": 0,
-                        "tests_run": 0,
-                    }
-                )
-                continue
             applied = _git_apply(["-R"], mutation, worktree)
             if applied.returncode != 0:
                 raise EnvironmentError(f"could not revert {label}: {applied.stderr.strip()}")
@@ -666,10 +868,16 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
 
             failures, errors, total = read_outcome(report)
             failed = read_failed_ids(report)
+            reverted_paths = [label.rsplit(":", 1)[0]] if per_hunk else prod
+            needs_no_proof = read_by_a_test.isdisjoint(reverted_paths) and all(
+                needs_no_python_test(p) for p in reverted_paths
+            )
             if failures:
                 outcome = "caught"
             elif errors:
                 outcome = "inconclusive"
+            elif needs_no_proof:
+                outcome = "unprovable"
             else:
                 outcome = "uncaught"
             results.append(
@@ -692,6 +900,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
 
         uncaught = [r for r in results if r["outcome"] == "uncaught"]
         inconclusive = [r for r in results if r["outcome"] == "inconclusive"]
+        caught = [r for r in results if r["outcome"] == "caught"]
         if uncaught:
             verdict, code = "NOT_PROVEN", EXIT_NOT_PROVEN
             reason = "the tests still pass with the bug reintroduced"
@@ -700,6 +909,9 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
             reason = (
                 "the mutated run only errored at collection, so no assertion " "observed the bug"
             )
+        elif not caught:
+            verdict, code = "NOTHING_TO_PROVE", EXIT_NOTHING_TO_PROVE
+            reason = "test-only change: no test reads the prose or frontend tests it changes"
         else:
             verdict, code = "PROVEN", EXIT_PROVEN
             reason = "an assertion failed with the bug reintroduced"
@@ -708,7 +920,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
             for test_id in row.get("failed", []):
                 if test_id not in named:
                     named.append(test_id)
-        return {
+        result = {
             "verdict": verdict,
             "exit": code,
             "reason": reason,
@@ -716,7 +928,12 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
             "named": named,
             "results": results,
         }
+        if verdict == "NOTHING_TO_PROVE":
+            result["proof_reason"] = REASON_TEST_ONLY
+        return result
     finally:
+        # Unlocked first: `worktree remove` refuses a locked worktree.
+        _git(["worktree", "unlock", str(worktree)], repo)
         _git(["worktree", "remove", "--force", str(worktree)], repo)
         shutil.rmtree(tmp, ignore_errors=True)
 
@@ -724,7 +941,11 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument(
-        "--base", default=DEFAULT_BASE, help=f"base ref to diff against (default: {DEFAULT_BASE})"
+        "--base",
+        default=DEFAULT_BASE,
+        help="base to diff against; a branch name reads its origin copy when there is one "
+        "and origin/<name> always does, as in the other prepare-pr scripts; "
+        f"refs/heads/<name> names the local branch (default: {DEFAULT_BASE})",
     )
     ap.add_argument(
         "--per-hunk",

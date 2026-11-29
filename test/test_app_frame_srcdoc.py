@@ -27,6 +27,9 @@ from test_app_frame import MINT, PID, _client, _mint  # noqa: F401  (shared fixt
 from kiro_crew.apps import app_frame as lp
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
+# One worker for this module's node children, not several at once.
+pytestmark = pytest.mark.xdist_group(name="node_probe_app_frame_srcdoc")
+
 APP = "cards-app"
 
 

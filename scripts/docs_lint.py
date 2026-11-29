@@ -257,6 +257,7 @@ CODE_COUPLED_DOCS: dict[str, tuple[str, ...]] = {
     "src/kiro_crew/docs/discord-integration.md": ("website/src/pages/settings/DiscordPanel.tsx",),
     "src/kiro_crew/docs/feishu-integration.md": ("website/src/pages/settings/FeishuPanel.tsx",),
     "src/kiro_crew/docs/imessage-integration.md": ("website/src/pages/settings/IMessagePanel.tsx",),
+    "src/kiro_crew/docs/security-model.md": ("website/src/pages/settings/SecurityPanel.tsx",),
     "src/kiro_crew/docs/slack-integration.md": ("website/src/pages/settings/SlackPanel.tsx",),
     "src/kiro_crew/docs/teams-integration.md": ("website/src/pages/settings/TeamsPanel.tsx",),
     "src/kiro_crew/docs/telegram-integration.md": ("website/src/pages/settings/TelegramPanel.tsx",),
@@ -407,10 +408,6 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
         "dist/acp-agent.js",
         # playwright-core's own browser registry, inside the npm dependency.
         "playwright-core/browsers.json",
-        # Relative to ENGINE_ROOT -- `engine_root()` is
-        # ~/.kiro/crew/apps/pptx-maker/data/vendor/sdpm, a checkout `provision.py`
-        # installs at runtime. Two backend comments cite it the same way.
-        "skill/sdpm/api.py",
         #
         # -- ANOTHER REPOSITORY.
         #
@@ -432,6 +429,11 @@ _UNRESOLVABLE_REF_OK: frozenset[str] = frozenset(
 _CODE_REF_IGNORE_SUBSTRINGS: tuple[str, ...] = (
     # Electron's own repository layout, cited to explain an accelerator string.
     "docs/api/accelerator.md",
+    # PPTX Maker's spec, which left core with its wheel copy. Papyrus's wheel copy
+    # (`backend/tectonic.py`) still cites it for the no-system-package decision, which
+    # PPTX Maker's own repository now records. That copy changes only after its app
+    # repository does, and it leaves core with Papyrus's own deletion; drop this then.
+    "docs/system-specs/modules/pptx-maker.md",
 )
 _CODE_REF_IGNORE_PATH_PARTS: tuple[str, ...] = (
     # Review-bot fixtures embed arbitrary diff paths as test DATA.
@@ -1337,6 +1339,7 @@ sys.modules.pop("docs_lint_fact_checks", None)
 sys.modules.pop("docs_lint_selftest", None)
 from docs_lint_fact_checks import (  # noqa: E402,F401
     _ANCHOR_SCOPE_PREFIX,
+    _ANGLE_PLACEHOLDER_RE,
     _ATX_HEADING_RE,
     _BASELINE_HEADER,
     _COORDINATE_SUFFIX,
@@ -1349,6 +1352,7 @@ from docs_lint_fact_checks import (  # noqa: E402,F401
     _EXTERNAL_TARGET_COORDINATE_DOCS,
     _FENCED_TASK_SPEC_RE,
     _FORWARD_LOOKING_DOC_PREFIXES,
+    _HISTORY_RECORD_DOC_PREFIXES,
     _HTML_TAG_RE,
     _IDENT_CAMEL_RE,
     _IDENT_CODE_FILES,
@@ -1357,6 +1361,7 @@ from docs_lint_fact_checks import (  # noqa: E402,F401
     _IDENT_MIN_LEN,
     _IDENT_PLACEHOLDER_PREFIXES,
     _IDENT_SNAKE_RE,
+    _IDENT_SPEC_RENDERED_DOCS,
     _IDENT_STOPWORDS,
     _IDENT_TOKEN_RE,
     _INLINE_CODE_SPAN_RE,
@@ -1395,6 +1400,7 @@ from docs_lint_fact_checks import (  # noqa: E402,F401
     _read_baseline,
     _render_prose,
     _Slugger,
+    _spec_identifiers,
     _write_baseline,
     apply_baseline,
     check_anchors,

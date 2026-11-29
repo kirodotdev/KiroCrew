@@ -17,6 +17,7 @@ from __future__ import annotations
 
 import json
 import logging
+from collections import OrderedDict
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -208,6 +209,48 @@ def _approx_window_payload_bytes(window: list[dict]) -> int:
     return total
 
 
+#: What the save turned each live row's text into, and the text it was before:
+#: ``(saved, written)`` by row id. The save points a row's pictures at the
+#: session's stored copies, and a reader that must judge the paths the agent wrote
+#: asks :func:`text_as_written`. For the rows this process saved, and bounded on
+#: both counts: past the row cap the oldest goes first, and a row whose two texts
+#: together pass the character cap is not kept. Either row is read as it stands.
+_AS_WRITTEN: OrderedDict[str, tuple[str, str]] = OrderedDict()
+_AS_WRITTEN_CAP = 128
+_AS_WRITTEN_MAX_CHARS = 128 * 1024
+
+
+def _note_text_as_written(mid: str | None, *, written: str, saved: str) -> None:
+    """Remember that the save turned the row *mid*'s text from *written* into *saved*."""
+    if not mid:
+        return
+    earlier = _AS_WRITTEN.pop(mid, None)
+    if earlier is not None and written.startswith(earlier[0]):
+        # An earlier save already moved the pictures at the start of this text:
+        # what the agent wrote there is what that save started from.
+        written = earlier[1] + written[len(earlier[0]) :]
+    if len(saved) + len(written) > _AS_WRITTEN_MAX_CHARS:
+        return
+    while len(_AS_WRITTEN) >= _AS_WRITTEN_CAP:
+        _AS_WRITTEN.popitem(last=False)
+    _AS_WRITTEN[mid] = (saved, written)
+
+
+def text_as_written(mid: str | None, content: str) -> str:
+    """The text the row *mid* held before the save pointed its pictures at stored copies.
+
+    Only while the row still starts with exactly what that save put there (text a
+    held run added after it stays as it is): a row changed in any other way, or
+    one this process did not save, answers *content*. So each picture reference
+    reads back as the path that same reference was written with. The answer is
+    text to judge, never a grant: the caller's own gates decide what it may send.
+    """
+    saved, written = _AS_WRITTEN.get(mid or "", ("", ""))
+    if saved and content.startswith(saved):
+        return written + content[len(saved) :]
+    return content
+
+
 @redaction_seams.in_seam(redaction_seams.TRANSCRIPT)
 def _build_message_entry_uncached(
     m: dict, *, attachments: tuple[Path, str] | None = None
@@ -272,6 +315,7 @@ def _build_message_entry_uncached(
             if rewritten != content:
                 if m.get("content") == content:
                     m["content"] = rewritten
+                    _note_text_as_written(cp.row_mid(m), written=content, saved=rewritten)
                 content = rewritten
         content, _ = cp.redact_exfiltration_urls(content)
         content, _ = cp.redact_credentials(content)

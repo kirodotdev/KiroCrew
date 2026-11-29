@@ -28,6 +28,8 @@ from kiro_crew.cron_script import run_script_sandboxed
 
 # A body's own JSON summary, shaped like the launcher's ``done`` status.
 _STATUS_SHAPED = "    print(json.dumps({'status': 'done', 'found': 0}), flush=True)\n"
+# The same line as the run keeps it in its printed output.
+_PRINTED = '{"status": "done", "found": 0}'
 
 
 @pytest.fixture(autouse=True)
@@ -82,7 +84,7 @@ async def test_a_status_shaped_line_from_the_body_does_not_remove_a_recurring_jo
 async def test_a_body_that_prints_a_status_shaped_line_and_returns_is_an_ok_run(tmp_path):
     result = _run_body(tmp_path, "def check(ctx):\n" + _STATUS_SHAPED)
 
-    assert result == {"status": "ok"}
+    assert result == {"status": "ok", "output": _PRINTED}
     gw, job = await _fire_recurring(result)
     gw.cron_svc.remove_job_async.assert_not_called()
     assert job.last_status == "ok"
@@ -96,7 +98,7 @@ async def test_done_raised_by_the_body_still_removes_the_job(tmp_path):
         "def check(ctx):\n" + _STATUS_SHAPED + "    raise Done('finished')\n",
     )
 
-    assert result == {"status": "done", "message": "finished"}
+    assert result == {"status": "done", "message": "finished", "output": _PRINTED}
     gw, _job = await _fire_recurring(result)
     gw.cron_svc.remove_job_async.assert_called_once_with(
         "sj1", actor="cron", source="cron", one_shot_path="cron_gateway"
@@ -106,7 +108,7 @@ async def test_done_raised_by_the_body_still_removes_the_job(tmp_path):
 def test_a_partial_last_line_from_the_body_does_not_corrupt_the_status(tmp_path):
     result = _run_body(tmp_path, "def check(ctx):\n    sys.stdout.write('progress 3/3')\n")
 
-    assert result == {"status": "ok"}
+    assert result == {"status": "ok", "output": "progress 3/3"}
 
 
 def test_a_body_that_rebinds_stdout_still_reports_its_status(tmp_path):

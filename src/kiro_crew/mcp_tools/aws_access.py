@@ -1,0 +1,50 @@
+"""The ``aws_access`` tool: ask for AWS access in the calling chat.
+
+A thin call to the gateway. The handler resolves nothing and holds nothing: it
+sends the two arguments, for the strictly verified calling session, to
+``/api/aws-access``. The gateway answers only when its own permission gate
+recorded a person's approval for this very call (``aws_vend.state``); a call that
+was pre-approved, or approved by anything that never asked a person, is refused
+there, so no spec and no approval mode can turn this tool into a yes.
+
+The reply holds the account, the role or user, and a command prefix. It never
+holds a credential.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from typing import Any
+
+from kiro_crew import mcp_core
+from kiro_crew.mcp_tools.catalog.aws_access import schemas  # noqa: F401
+
+_TIMEOUT_S = 90.0
+
+
+def aws_access(name: str, args: dict[str, Any]) -> str:
+    profile = args.get("profile") or ""
+    task = args.get("task") or ""
+    if not isinstance(profile, str) or not isinstance(task, str):
+        return "Error: profile and task must be text."
+    sk, err = mcp_core.require_strict_session_key(
+        "Refused: this session's identity could not be verified strictly, so it "
+        "cannot be given AWS access. Sub-agents inherit no session identity of "
+        "their own -- ask from the parent session instead."
+    )
+    if err:
+        return err
+    d = mcp_core._post(
+        "/api/aws-access", {"profile": profile, "task": task}, session_key=sk, timeout=_TIMEOUT_S
+    )
+    if not isinstance(d, dict):
+        return "Error: the gateway did not answer. No AWS access was given."
+    if d.get("ok") is True and isinstance(d.get("text"), str):
+        return d["text"]
+    reason = d.get("reason") or d.get("error") or "the gateway refused the request"
+    return f"No AWS access: {reason}"
+
+
+HANDLERS: dict[str, Callable[[str, dict[str, Any]], str]] = {
+    "aws_access": aws_access,
+}

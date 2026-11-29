@@ -50,6 +50,8 @@ if TYPE_CHECKING:
         is_echo,
         is_wait_identity,
         logger,
+        message_landed_since,
+        messages_noted,
         redact,
         redact_credentials,
         redact_exfiltration_urls,
@@ -258,6 +260,18 @@ def _resolve_comment_hold(bracket_hold: str, accumulated: str) -> tuple[str, str
     return "", bracket_hold
 
 
+def _shown_tool_name(title: str) -> str:
+    """A tool call's title as the thread shows it: no ``Running:`` lead, redacted."""
+    tool_name, _ = redact_exfiltration_urls(title.removeprefix("Running: "))
+    tool_name, _ = redact_credentials(tool_name)
+    return tool_name
+
+
+def _tool_line(tool_name: str) -> str:
+    """The line a tool call adds to the answer when the turn does not stream."""
+    return f"\n🫆 `{tool_name}`\n"
+
+
 async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) -> None:
     """Update a Slack message, truncating if too long.
 
@@ -428,6 +442,10 @@ class _AnswerStream:
         # ``stream_clock()`` reading when the live stream was opened; 0 when none is open. Slack
         # ends a stream 10 minutes after it starts (``stream_window``).
         self.stream_started_at = 0.0
+        # ``messages_noted()`` count when the live stream was opened; None when none
+        # is open. A message recorded after it sits below the stream.
+        self.stream_messages_noted: int | None = None
+        self.text_since_step = False
         self.renewal: asyncio.Task | None = None  # the ``renew_if_due`` in flight, if any
         self.rotated_ts: list[str] = []  # stream messages ``rotate`` replaced, oldest first
         self.thinking_ts: str | None = None  # 💭 reasoning placeholder, posted above the answer
@@ -488,6 +506,11 @@ class _AnswerStream:
         self.active_task_id = ""  # current in-progress task
         self.active_task_title = ""  # display title (purpose or tool name)
         self.active_task_has_details = False  # opened with the tool name as details
+        self.active_task_has_purpose = False  # titled with its call's purpose
+        # What a refined title (``on_tool_title``) renames: the running call's
+        # ``tool_call_id`` and, when the turn does not stream, the line it added.
+        self.active_tool_call_id = ""
+        self.tool_line = ""
         self.tool_start_time = 0.0  # monotonic time when current tool started
         self.tool_timer_task: asyncio.Task | None = None  # periodic elapsed-time updater
         self.status_dirty = False  # True when status needs reset to base on next text chunk
@@ -523,6 +546,9 @@ class _AnswerStream:
                     "Slack stop_stream failed during rotation — abandoning old stream",
                     exc_info=True,
                 )
+        # Read before the request: a message that lands while Slack opens the
+        # stream is below it.
+        noted = messages_noted()
         try:
             new_ts = await self.slack.start_stream(
                 self.channel,
@@ -539,9 +565,11 @@ class _AnswerStream:
                 self.rotated_ts.append(self.stream_ts)
             self.stream_ts = new_ts
             self.stream_started_at = stream_clock()
+            self.stream_messages_noted = noted
             logger.info("Stream rotated: new ts=%s", new_ts)
         else:
             self.stream_started_at = 0.0
+            self.stream_messages_noted = None
             self.use_slack_stream = False
             logger.warning("Stream rotation failed — falling back to chat.update")
         return new_ts
@@ -631,6 +659,7 @@ class _AnswerStream:
 
     async def _deliver(self, safe: str) -> bool:
         """Put already-redacted text on the stream, rotating once on a refusal."""
+        self.text_since_step = True
         await self.renew_if_due()
         assert self.stream_ts is not None
         if self.move_back is not None:
@@ -792,7 +821,9 @@ class _AnswerStream:
         # session failure — on a turn that is still live and will finish. The
         # card is decorative (no answer text is withheld), so swallow the failure
         # here, logging the traceback at WARNING for diagnosis.
-        await self.renew_if_due()
+        # A closing card stays on the message that showed its step; the next
+        # running one is what goes below a newer message.
+        await self.renew_if_due(step=status == "in_progress")
         if not self.stream_ts:
             return False
         try:
@@ -803,7 +834,7 @@ class _AnswerStream:
             logger.warning("Slack append_task failed — skipping progress card", exc_info=True)
             return False
 
-    async def renew_if_due(self) -> None:
+    async def renew_if_due(self, *, step: bool = False) -> None:
         """Move to a fresh stream before Slack's 10-minute limit closes this one.
 
         Slack would close it itself and mark the running step's card as an error
@@ -812,6 +843,11 @@ class _AnswerStream:
         again on the new one, so the reader sees it go on rather than fail. Not
         once the final copy is taken (``finishing``): the seal owns the stream
         from there.
+
+        A caller drawing a running step (``step``) also moves once a person's
+        message has landed in the thread below this stream, so the steps go on
+        under that message. Text never moves for one: an answer already being
+        written stays in one piece above it.
 
         One renewal at a time: a caller that comes while one is under way waits
         for it, ``finish`` included, so its card or text lands on the new
@@ -827,7 +863,17 @@ class _AnswerStream:
                 self.finishing
                 or not self.use_slack_stream
                 or not self.stream_ts
-                or not stream_due_for_renewal(self.stream_started_at, stream_clock())
+                or not (
+                    stream_due_for_renewal(self.stream_started_at, stream_clock())
+                    or (
+                        step
+                        # The elapsed refresh outlives its tool; it must not split a reply.
+                        and not self.text_since_step
+                        and message_landed_since(
+                            self.channel, self.reply_ts, self.stream_messages_noted
+                        )
+                    )
+                )
             ):
                 return
             renewal = self.renewal = asyncio.ensure_future(self._renew())
@@ -845,7 +891,7 @@ class _AnswerStream:
                 )
             except Exception:
                 logger.warning("Slack append_task failed closing a renewed stream", exc_info=True)
-        logger.info("Slack stream near its 10-minute limit — renewing")
+        logger.info("Renewing the Slack stream: its age, or a newer message below it")
         if await self.rotate() and task_id:
             assert self.stream_ts is not None
             try:
@@ -937,6 +983,7 @@ class _AnswerStream:
         # from the first TEXT_CHUNK or TOOL_CALL event. A raise is the same
         # event as a None return — streaming is unavailable — so map it onto
         # the existing demotion path below.
+        noted = messages_noted()  # before the request, as in ``rotate``
         try:
             self.stream_ts = await self.slack.start_stream(
                 self.channel,
@@ -949,6 +996,7 @@ class _AnswerStream:
             self.stream_ts = None
         self.use_slack_stream = self.stream_ts is not None
         self.stream_started_at = stream_clock() if self.use_slack_stream else 0.0
+        self.stream_messages_noted = noted if self.use_slack_stream else None
         if not self.use_slack_stream:
             # ``SlackClient.start_stream`` swallows its own errors and returns
             # None, but the ``chat.update`` fallback below goes through the base
@@ -995,10 +1043,12 @@ class _AnswerStream:
 
     async def release_quoted_hold(self) -> None:
         """Project what the text holds back, before a tool call, an approval prompt or
-        the turn's end breaks it off, so it is never lost: the line the quoted-marker
-        filter holds, then the turn's held opening unless it is the whole alternation
-        placeholder, which is dropped."""
-        held = self.quoted_filter.flush()
+        the turn's end breaks it off, so it is never lost: the text the steer-ack
+        filter holds behind a frame still waiting for its own ``]``, the line the
+        quoted-marker filter holds, then the turn's held opening unless it is the
+        whole alternation placeholder, which is dropped."""
+        steered = "".join(payload for kind, payload in self.steer_filter.flush() if kind == "text")
+        held = (self.quoted_filter.feed(steered) if steered else "") + self.quoted_filter.flush()
         if held:
             await self._hold_opening(held)
         opening = self.echo_held
@@ -1106,12 +1156,12 @@ class _AnswerStream:
     async def on_tool_call(self, event: LLMEvent) -> None:
         """Project a tool call the provider is already running: show its task card (or
         an inline line without streaming), and seal the message before a ``wait``."""
-        tool_name = event.title.removeprefix("Running: ")
-        tool_name, _ = redact_exfiltration_urls(tool_name)
-        tool_name, _ = redact_credentials(tool_name)
+        tool_name = _shown_tool_name(event.title)
         tool_kind = event.tool_kind or ""
         tool_detail = event.tool_purpose or tool_kind
-        tool_status = f"\n🫆 `{tool_name}`\n"
+        tool_status = _tool_line(tool_name)
+        self.active_tool_call_id = event.tool_call_id or ""
+        self.tool_line = ""
         # Keyed on the tool's programmatic identity when the transport
         # sent one (same rule as SlackRenderer); the title compare is the
         # fallback for a frame without ``_meta.kiro``.
@@ -1154,13 +1204,16 @@ class _AnswerStream:
                 await self.append_task(self.active_task_id, _ct, "complete")
                 self.active_task_id = ""
             # Renewed before the new step is named, so a renewal never carries a
-            # step the old message did not show.
-            await self.renew_if_due()
+            # step the old message did not show. A review channel draws no steps,
+            # so a newer message moves nothing there.
+            self.text_since_step = False
+            await self.renew_if_due(step=self.channel_activation != ACTIVATION_REVIEW)
             self.task_counter += 1
             self.active_task_id = f"tool_{self.task_counter}"
             self.active_task_title = event.tool_purpose or tool_name
             self.active_task_title, _ = redact_exfiltration_urls(self.active_task_title)
             self.active_task_title, _ = redact_credentials(self.active_task_title)
+            self.active_task_has_purpose = bool(event.tool_purpose)
             _details = tool_name if tool_detail else ""
             self.active_task_has_details = bool(_details)
             await self.append_task(
@@ -1172,6 +1225,7 @@ class _AnswerStream:
             self.start_tool_timer()
         else:
             self.accumulated += tool_status
+            self.tool_line = tool_status
             # ``stream_ts`` may be None here: ``ensure_started``
             # demoted (``use_slack_stream`` False) AND its chat.update
             # fallback post failed, so there is no placeholder to edit.
@@ -1252,6 +1306,41 @@ class _AnswerStream:
             if self.carried:
                 # The next text continues that run, so no gap goes between them.
                 self.tool_gap = False
+
+    async def on_tool_title(self, event: LLMEvent) -> None:
+        """Rename the running call's step with the title its ``tool_call_update`` sends.
+
+        ``_run_turn`` calls this only on a backend whose capabilities say
+        ``refines_tool_call_titles``, and it acts only for the call ``on_tool_call``
+        showed last. The open card takes the title in place (same task id) unless
+        its call's purpose titles it; without a stream the call's line is rewritten
+        while it still ends the answer. A closed card, a line that text has
+        followed and the ``is using …`` status keep what they showed.
+        """
+        if not event.tool_call_id or event.tool_call_id != self.active_tool_call_id:
+            return
+        tool_name = _shown_tool_name(event.title)
+        if not tool_name:
+            return
+        if self.use_slack_stream:
+            if (
+                self.active_task_id
+                and not self.active_task_has_purpose
+                and tool_name != self.active_task_title
+            ):
+                self.active_task_title = tool_name
+                await self.append_task(self.active_task_id, tool_name, "in_progress")
+        elif self.tool_line and self.accumulated.endswith(self.tool_line):
+            line = _tool_line(tool_name)
+            if line == self.tool_line:
+                return
+            self.accumulated = self.accumulated[: -len(self.tool_line)] + line
+            self.tool_line = line
+            if self.stream_ts and self.channel_activation != ACTIVATION_REVIEW:
+                await _safe_update(
+                    self.slack, self.channel, self.stream_ts, redact(self.accumulated) + _CURSOR
+                )
+                self.last_edit = time.monotonic()
 
     def take_carried(self) -> None:
         """Put the text carried across a ``wait`` back into the answer.

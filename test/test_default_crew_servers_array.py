@@ -216,11 +216,12 @@ def test_no_app_server_is_added_on_these_mirrors(custom, monkeypatch, granted):
     ids=["star-one-tool", "named-one-tool", "per-tool-grant"],
 )
 def test_a_control_plane_server_the_spec_names_still_mounts_whole(custom, spec):
-    """Pins the per-tool residual these mirrors had before Crew added any server: when
-    the spec's own ``tools`` names ``kirocrew-core``, the array re-adds it whole
-    (``session_mcp_servers``) and no per-tool entry narrows it. Deferred, and stated
-    in agent-spec-fields.md and the agent-host-contract row; a change that narrows it
-    updates both and this test."""
+    """When the spec's own ``tools`` names ``kirocrew-core``, the array re-adds it whole
+    (``session_mcp_servers``): these mirrors mount a server with every tool. A per-tool
+    ``excludedTools`` entry is held by the server itself instead, through the managed tool
+    policy (``test_managed_tool_policy_include.TestExcludedToolsJoinExclude``); a per-tool
+    grant narrows only with ``honourToolRefs``. Stated in agent-spec-fields.md and the
+    agent-host-contract row; a change to either updates both and this test."""
     custom(spec)
     assert "kirocrew-core" in _claude_names("mine")
     codex = codex_projection("mine", session_key="dashboard:chat-1")

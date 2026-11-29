@@ -17,6 +17,7 @@ import { api } from '../../api/client'
 import { isNotFoundError } from '../../api/apiError'
 import { useLanguage } from '../../i18n/LanguageProvider'
 import { useIsMobile } from '../../hooks/useIsMobile'
+import { useFocusModeOffered } from '../../hooks/useFocusMode'
 import { clientSpeechAvailable } from '../../lib/clientSpeech'
 import { useTerminalEnabled } from '../../utils/terminalRegistry'
 import { useTerminalPoppedOut } from '../../utils/terminalPopout'
@@ -83,6 +84,7 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
   splitSend: boolean
 }): ReadonlySet<string> {
   const mobile = useIsMobile()
+  const focusMode = useFocusModeOffered(mobile)
   const terminal = useTerminalEnabled()
   const terminalPoppedOut = useTerminalPoppedOut()
   // Read lazily: the recorder module is not part of the first load.
@@ -96,8 +98,10 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
   return useMemo(() => {
     const env = new Set<string>()
     // A phone gets every tip whose controls it has; the desktop-only ones
-    // (Split View, the Terminal rail, Focus mode) stay off.
+    // (Split View, the Terminal rail) stay off. Focus mode has its own key: a
+    // touch screen at desktop width does not offer it either.
     if (!mobile) env.add('desktop')
+    if (focusMode) env.add('focus_mode')
     if (splitSend) env.add('split_send')
     if (hasFinePointer()) env.add('keyboard')
     if (commandBar === true) env.add('command_bar')
@@ -108,7 +112,7 @@ export function useThinkingTipEnv({ projectDir, localSession, splitSend }: {
     if (microphone) env.add('microphone')
     if (clientSpeechAvailable()) env.add('speech_playback')
     return env
-  }, [mobile, splitSend, terminal, terminalPoppedOut, commandBar, localSession, projectDir, microphone])
+  }, [mobile, focusMode, splitSend, terminal, terminalPoppedOut, commandBar, localSession, projectDir, microphone])
 }
 
 /** Whether this browser can record, read from the lazily loaded recorder

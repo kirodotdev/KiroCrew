@@ -180,7 +180,11 @@ function inCssContext(chain, sf) {
       // earlier frame (`SETTLE.end 34 frames 617ms`), so the `ms` in it is not copy
       // any more than a `console.log`'s is -- the same reasoning, and the same
       // exemption, as `callees.exclude` gives it in eslint.i18n.config.js.
-      if (/^devLog$/.test(callee)) return true
+      // `paneLog(event, fields)` is the same class: one `console.info` line
+      // (`[pane] ws-close code=1006 ... age=4.1s`) that the desktop app journals into
+      // gateway-launch.log, grepped by its fixed `key=value` shape. One definition
+      // exists, `lib/paneLog.ts`, which renders nothing.
+      if (/^(devLog|paneLog)$/.test(callee)) return true
     }
     // Tagged template: useMotionTemplate`...`
     if (ts.isTaggedTemplateExpression(n) && /MotionTemplate/.test(n.tag.getText(sf))) return true

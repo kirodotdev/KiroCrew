@@ -1137,6 +1137,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _OWED_TOMBSTONE_MAX_BYTES,
         _OWED_TOMBSTONES_MAX,
         _SLOW_LOG_MAX_BYTES,
+        _UNREADABLE_PRIOR_LOGGED,
         _check_result_available,
         _create_exclusive,
         _owe_tombstone,

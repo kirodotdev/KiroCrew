@@ -14,6 +14,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+from spawn_test_helpers import unblocked_signals
+
 from kiro_crew.testing.wait import wait_until
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -165,15 +167,16 @@ class TestCIProgress(unittest.TestCase):
             "    time.sleep(30)\n",
             encoding="utf-8",
         )
-        proc = subprocess.Popen(
-            self.command("-n0"),
-            cwd=self.root,
-            env=self.environment(),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            text=True,
-            encoding="utf-8",
-        )
+        with unblocked_signals():
+            proc = subprocess.Popen(
+                self.command("-n0"),
+                cwd=self.root,
+                env=self.environment(),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                text=True,
+                encoding="utf-8",
+            )
         try:
             wait_until(
                 lambda: (self.root / "ready").exists() or proc.poll() is not None,

@@ -91,7 +91,7 @@ The list is its own file, `src/kiro_crew/data/tips_exploratory.json`, separate f
 | `e09-voice-input` | Voice input | `microphone` |
 | `e12-shell-command` | Run one command with `! command` | `local_session`, `terminal_docked` |
 | `e13-read-aloud` | More > Read aloud on a finished reply | `speech_playback` |
-| `e14-focus-mode` | Focus mode, Option+Shift+M or Alt+Shift+M | `desktop` |
+| `e14-focus-mode` | Focus mode, Option+Shift+M or Alt+Shift+M | `focus_mode` |
 
 ### When it shows
 

@@ -59,15 +59,17 @@ def _clear_pins():
 
 
 @pytest.fixture
-def world(tmp_path, monkeypatch):
+def world(interpreter_root, monkeypatch):
     """A hermetic search path plus a stand-in for the system bin directories.
 
     Returns the tuple ``(system_dir, user_dir)``: ``user_dir`` comes FIRST on the
-    search path, which is the ordering the issue reports on a real host.
+    search path, which is the ordering the issue reports on a real host. Both sit
+    under ``interpreter_root`` because the interpreter-chain tests name their
+    programs on ``#!`` lines.
     """
 
-    system_dir = tmp_path / "usr" / "bin"
-    user_dir = tmp_path / "home" / ".local" / "bin"
+    system_dir = interpreter_root / "usr" / "bin"
+    user_dir = interpreter_root / "home" / ".local" / "bin"
     system_dir.mkdir(parents=True)
     user_dir.mkdir(parents=True)
 
@@ -673,6 +675,7 @@ class TestNonRegularFiles:
         name_grant.pin_human_approval("tool run")
         refusal = name_grant.name_grant_refusal("tool run")
         assert refusal is not None
+        assert str(fifo) in refusal.detail
 
     def test_the_regular_file_predicate_rejects_a_fifo(self, world):
         _, user_dir = world
@@ -1361,9 +1364,11 @@ class TestInterpreterChain:
         name_grant.pin_human_approval("tool run")
         assert name_grant.name_grant_refusal("tool run") is None
 
-    def test_interpreter_inside_an_agent_tree_is_refused(self, world, tmp_path, monkeypatch):
+    def test_interpreter_inside_an_agent_tree_is_refused(
+        self, world, interpreter_root, monkeypatch
+    ):
         _, user_dir = world
-        checkout = tmp_path / "checkout"
+        checkout = interpreter_root / "checkout"
         planted = _program(checkout / "bin", "myrunner")
         script = user_dir / "tool"
         script.write_text(f"#!{planted}\n")

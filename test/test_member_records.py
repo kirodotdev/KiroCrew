@@ -10,6 +10,7 @@ once, never lost, never promoted again after the move is sealed.
 from __future__ import annotations
 
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -28,6 +29,8 @@ from kiro_crew.apps import bot_grant_store, protected_app_state
 from kiro_crew.config.paths import data_home
 from kiro_crew.dashboard import (
     crew_api_approval_records,
+    crew_api_conversations,
+    crew_api_event_records,
     crew_api_response_records,
     local_authorization,
 )
@@ -130,6 +133,8 @@ def test_the_spelled_names_match_their_owners() -> None:
         protected_app_state.APP_STARTUP_KIND,
         crew_api_approval_records.APPROVALS_KIND,
         crew_api_response_records.RESPONSES_KIND,
+        crew_api_conversations.CONVERSATIONS_KIND,
+        crew_api_event_records.EVENTS_KIND,
     )
     assert member_records.MIGRATED_KINDS == (
         members.RULES_DIR_NAME,
@@ -422,3 +427,67 @@ def test_a_fresh_home_seals_with_nothing_to_move(home) -> None:
     assert sorted(os.listdir(home / "member-records")) == sorted(
         [member_records.LOCK_NAME, member_records.MIGRATION_MARKER]
     )
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="a mode-0 directory is readable here"
+)
+def test_a_masked_records_directory_reads_unsealed_and_stays_unreadable(home, monkeypatch) -> None:
+    """A sandboxed child whose entry point dropped the marker hits the mask.
+
+    It must not raise out of every record path, and it must not loosen anything: the
+    move reads unsealed and is not attempted, a kind with old records still refuses,
+    a spawn from there is still refused, and no record becomes readable.
+    """
+    contents = _write_all_three()
+    _as_old_layout(home, contents)
+    # Seal the move again, then mask the directory, so only the mask makes it unsealed.
+    root = home / member_records.MEMBER_RECORDS_LEAF
+    (root / member_records.MIGRATION_MARKER).write_text("1\n")
+    before = sorted(os.listdir(root))
+    monkeypatch.setattr(member_records, "last_failure", "")
+    root.chmod(0)
+    try:
+        assert member_records.ensure_migrated() is False
+        assert "is not readable" in member_records.last_failure
+        with pytest.raises(member_records.RecordsNotMoved):
+            member_records.records_dir("member-rules")
+        assert protected_app_state.owner_disabled("fixture"), "an unreadable disable stands"
+        with pytest.raises(PermissionError):
+            protected_app_state.read_grants_text("fixture")
+        with pytest.raises(sandbox.SandboxCeilingUnsealable, match="is not readable"):
+            sandbox._member_records_move()
+    finally:
+        root.chmod(0o700)
+    assert sorted(os.listdir(root)) == before, "nothing was written under the mask"
+    for kind in contents:
+        assert (home / "trust" / kind / f"{_SLUG}.json").exists(), kind
+
+
+def _is_file_as_python_314(self, *, follow_symlinks=True):
+    """``Path.is_file()`` as Python 3.14 answers it: ``False`` for any ``stat`` error."""
+    try:
+        return stat.S_ISREG(os.stat(self, follow_symlinks=follow_symlinks).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="a mode-0 directory is readable here"
+)
+def test_a_masked_records_directory_reads_unsealed_on_python_314(home, monkeypatch) -> None:
+    """3.14's ``Path.is_file()`` swallows the ``EACCES``; the mask must still be named."""
+    root = home / member_records.MEMBER_RECORDS_LEAF
+    root.mkdir(parents=True, exist_ok=True)
+    (root / member_records.MIGRATION_MARKER).write_text("1\n")
+    monkeypatch.setattr(Path, "is_file", _is_file_as_python_314)
+    monkeypatch.setattr(member_records, "last_failure", "")
+    moves: list[Path] = []
+    monkeypatch.setattr(member_records, "migrate_from_trust", lambda r, _t: moves.append(r))
+    root.chmod(0)
+    try:
+        assert member_records.ensure_migrated() is False
+    finally:
+        root.chmod(0o700)
+    assert "is not readable" in member_records.last_failure
+    assert moves == [], "no move is attempted under the mask"

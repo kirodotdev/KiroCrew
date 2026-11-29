@@ -471,7 +471,10 @@ function selectToolRowView(s: RootState, slot: string | undefined, message: Chat
   const denyOverrideCommand = hasPendingPerm && perm?.meta?.deny_override_rule
     ? String(perm.meta?.deny_override_command || '') || label
     : ''
-  return { ...entry, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
+  // A waiting first-use AWS card: the row shows the card's text (the resolved
+  // account and role), not the words the agent asked with.
+  const input = hasPendingPerm && perm?.meta?.aws_first_use === '1' ? String(perm.meta.tool_input || '') : entry.input
+  return { ...entry, input, isDone, mcpApp, isNewestRow, runMembers, approvedByUser, hasPendingPerm, denyOverrideCommand, runOutputs, waitSlotKey, waitState, focused, projectDir }
 }
 
 type ToolRowView = ReturnType<typeof selectToolRowView>

@@ -23,7 +23,7 @@ from aiohttp import web
 from aiohttp.test_utils import make_mocked_request
 from redaction_structured_cases import github_classic
 
-from kiro_crew import agent
+from kiro_crew import agent, ledger_wake
 from kiro_crew import work_ledger as wl
 from kiro_crew.agent_files import (
     CONDUCTOR_AGENT_FILENAME,
@@ -549,6 +549,107 @@ async def test_a_second_session_send_does_not_replace_the_first_answer(tmp_path,
     assert item.decision == ANSWER
     assert item.decided_at == first.decided_at
     assert len([d for d in recorded if d.get("action") == "decide"]) == 1
+
+
+def _newest_done_repeats(item_id: str) -> bool:
+    """Whether the wake gate reads the newest report as a repeat of the event before it.
+
+    ``ledger_wake.repeats_status`` over the real event log: the same call the probe
+    and the push path make on the event right before the newest report."""
+    events = wl.read_events(PIPELINE, item_id)
+    newest = max(i for i, e in enumerate(events) if e.kind == "report")
+    before = events[newest - 1]
+    return ledger_wake.repeats_status(before.kind, before.status, events[newest].status)
+
+
+@pytest.mark.asyncio
+async def test_a_steer_after_done_makes_the_next_done_wake(tmp_path, monkeypatch):
+    """A conductor that steers a ``done`` worker for one more fix with
+    ``session_send`` alone gets a ``decide`` stamp, so the worker's next ``done``
+    follows a conductor write and wakes the conductor instead of reading as a repeat."""
+    recorded: list[dict[str, Any]] = []
+    item_id, slots = await _board_with_blocked_item(tmp_path, monkeypatch, recorded)
+    await _report(slots, {"status": "done", "summary": "fixed", "artifacts": {"commit": "abc123"}})
+
+    steer = "your commit includes .pyc files; amend it and report done"
+    resp = await _session_send(monkeypatch, slots, caller=PIPELINE, target=WORKER, message=steer)
+    assert resp.status == 200, resp.text
+    item = wl.read_work_item(PIPELINE, item_id)
+    assert item is not None and item.decision == steer and item.decided_at is not None
+    assert len([d for d in recorded if d.get("action") == "decide"]) == 1
+
+    await _report(
+        slots, {"status": "done", "summary": "amended", "artifacts": {"commit": "def456"}}
+    )
+    assert _newest_done_repeats(item_id) is False
+
+
+@pytest.mark.asyncio
+async def test_a_send_to_a_done_item_waiting_on_a_person_does_not_stamp(tmp_path, monkeypatch):
+    """A ``done`` item whose conductor recorded an ``ask`` for the person: a message
+    to its worker is no answer to that ask, so the ask stays and no decide is written."""
+    recorded: list[dict[str, Any]] = []
+    item_id, slots = await _board_with_blocked_item(tmp_path, monkeypatch, recorded)
+    await _report(slots, {"status": "done", "summary": "fixed", "artifacts": {"commit": "abc123"}})
+    resp = await routes.api_work_ledger_record(
+        _ledger_request(
+            {"action": "ask", "item_id": item_id, "what": "approve the fix?"}, PIPELINE, slots
+        )
+    )
+    assert resp.status == 200, resp.text
+
+    resp = await _session_send(
+        monkeypatch, slots, caller=PIPELINE, target=WORKER, message="hold until approval"
+    )
+    assert resp.status == 200, resp.text
+    item = wl.read_work_item(PIPELINE, item_id)
+    assert item is not None and item.ask is not None
+    assert item.decided_at is None and not item.decision
+    assert [d for d in recorded if d.get("action") == "decide"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_stale_ask_before_done_does_not_hold_back_the_steer(tmp_path, monkeypatch):
+    """An ``ask`` recorded on an earlier wait, then superseded by the worker's
+    ``done`` report, does not stand: a steer after that ``done`` is stamped, so the
+    worker's next ``done`` still wakes the conductor."""
+    recorded: list[dict[str, Any]] = []
+    item_id, slots = await _board_with_blocked_item(tmp_path, monkeypatch, recorded)
+    resp = await routes.api_work_ledger_record(
+        _ledger_request(
+            {"action": "ask", "item_id": item_id, "what": "which branch?"}, PIPELINE, slots
+        )
+    )
+    assert resp.status == 200, resp.text
+    await _report(slots, {"status": "done", "summary": "fixed", "artifacts": {"commit": "abc123"}})
+    stale = wl.read_work_item(PIPELINE, item_id)
+    assert stale is not None and stale.ask is not None
+
+    steer = "your commit includes .pyc files; amend it and report done"
+    resp = await _session_send(monkeypatch, slots, caller=PIPELINE, target=WORKER, message=steer)
+    assert resp.status == 200, resp.text
+    item = wl.read_work_item(PIPELINE, item_id)
+    assert item is not None and item.decision == steer and item.decided_at is not None
+    assert len([d for d in recorded if d.get("action") == "decide"]) == 1
+
+    await _report(
+        slots, {"status": "done", "summary": "amended", "artifacts": {"commit": "def456"}}
+    )
+    assert _newest_done_repeats(item_id) is False
+
+
+@pytest.mark.asyncio
+async def test_a_second_done_without_a_steer_is_still_a_repeat(tmp_path, monkeypatch):
+    """No conductor write between two ``done`` reports: the second is no news."""
+    recorded: list[dict[str, Any]] = []
+    item_id, slots = await _board_with_blocked_item(tmp_path, monkeypatch, recorded)
+    await _report(slots, {"status": "done", "summary": "fixed", "artifacts": {"commit": "abc123"}})
+    await _report(
+        slots, {"status": "done", "summary": "tests added", "artifacts": {"commit": "abc124"}}
+    )
+
+    assert _newest_done_repeats(item_id) is True
+    assert [d for d in recorded if d.get("action") == "decide"] == []
 
 
 @pytest.mark.asyncio

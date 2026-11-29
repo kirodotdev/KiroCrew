@@ -24,6 +24,9 @@ import pytest
 
 from kiro_crew.acp.client_claude_session import CLAUDE_ACP_SETTING_SOURCES_MIN_VERSION
 
+# One worker for this module's node children, not several at once.
+pytestmark = pytest.mark.xdist_group(name="node_probe_installer_pins")
+
 REPO_ROOT = Path(__file__).resolve().parents[1]
 ACP_PIN_JSON = REPO_ROOT / "packaging" / "acp-adapters" / "package.json"
 ACP_PIN_LIB = REPO_ROOT / "scripts" / "lib" / "acp-adapter-pin.sh"

@@ -23,11 +23,11 @@ outside the pooling budget.
   question forever.
 - **Managed followers.** When `kirocrew-core` is stubbed (by the roster or an
   override), Kiro Crew's other caller-aware managed servers are stubbed with it:
-  `MANAGED_STUB_FOLLOWERS` in `config/integration_sections.py` (guide, mate, panel,
-  dashboard, work, crew-log, debug). `_resolve_stub_base` is the roster plus those
-  followers, and it is the layer overrides apply to. `kirocrew-computer` does not
-  follow (tenant-nonce gated), and neither does `kirocrew-cron` (outside what this
-  layer was measured on). The roster on disk never gains the followers. Because
+  `MANAGED_STUB_FOLLOWERS` in `config/integration_sections.py` (cron, guide, mate,
+  panel, dashboard, work, crew-log, debug). `_resolve_stub_base` is the roster plus
+  those followers, and it is the layer overrides apply to. `kirocrew-computer` does
+  not follow (tenant-nonce gated), and neither does `kirocrew-secrets` (opt-in,
+  credential-bearing, outside what this layer was measured on). The roster on disk never gains the followers. Because
   a follower's default moves with the leader, MCP Management always stores a
   follower toggle as an override instead of pruning it, so a later toggle of
   `kirocrew-core` cannot undo it.
@@ -282,6 +282,14 @@ requires the token that hashes to the name.
   where `ping` and `tools/list` bypass the queue and answer healthy while tool
   calls serialise. That defect is tracked separately and is not introduced here,
   but the separate stub decision widens the set of paths that can hit it.
+
+- **Per-caller work on a shared backend.** A shared backend runs in the neutral
+  folder, so the gateway scopes each call to its caller instead of adding a pool
+  dimension: relative folder arguments, `roots/list` answered with every attached
+  chat's folder, one `tools/call` at a time for a server with state-changing
+  tools, and a browser tab per caller. Each serialized call waits for the ones
+  ahead of it. Rules: `mcp-shareability.md` ("Serving several chats' folders",
+  "Serialized co-tenancy").
 
 ## Out of scope
 

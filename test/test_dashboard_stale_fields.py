@@ -21,12 +21,12 @@ from __future__ import annotations
 
 import json
 import shutil
-import subprocess
 import time
 from datetime import datetime, timezone
 from typing import Any
 
 import pytest
+from node_vm_child import NodeVmChild
 
 from kiro_crew import dashboard_agentic, dashboard_frame
 from kiro_crew.artifact_store import dashboard_package as dp
@@ -39,6 +39,19 @@ from kiro_crew.dashboard_templates.manifest import ManifestError, parse_manifest
 SLUG = "code-reviewer"
 MEMBER = "Code Reviewer"
 DAY = 24 * 3600
+
+# One ``node`` serves every case in this module, so the module stays on one worker.
+pytestmark = pytest.mark.xdist_group(name="node_child_dashboard_stale_fields")
+_NODE = NodeVmChild()
+
+
+@pytest.fixture(scope="module", autouse=True)
+def _node_child():
+    """Always reap the module's one ``node``."""
+    try:
+        yield
+    finally:
+        _NODE.close()
 
 
 def _iso(epoch: float) -> str:
@@ -318,6 +331,7 @@ def _run_frame(read: dict[str, Any], names: list[str], start_ms: int, after: str
         pytest.skip("node is needed to execute the frame bootstrap")
     program = "\n".join(
         (
+            '"use strict";',
             f"const ISLAND = {json.dumps(json.dumps(read))};",
             f"const NAMES = {json.dumps(names)};",
             f"const START = {start_ms};",
@@ -326,16 +340,7 @@ def _run_frame(read: dict[str, Any], names: list[str], start_ms: int, after: str
             after,
         )
     )
-    done = subprocess.run(
-        [node, "--input-type=module"],
-        input=program,
-        capture_output=True,
-        text=True,
-        encoding="utf-8",
-        timeout=60,  # flake-ok: a hang bound on one node run, not a wait for an event
-    )
-    assert done.returncode == 0, done.stderr
-    return json.loads(done.stdout.strip().splitlines()[-1])
+    return _NODE.run(program)
 
 
 class TestTheFrameMark:

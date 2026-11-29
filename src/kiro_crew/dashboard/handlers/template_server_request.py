@@ -417,7 +417,18 @@ async def api_cards_agent_request_server(request: web.Request) -> web.Response:
         )
     except CatalogAdditionError as exc:
         _audit(sk, OP_REQUEST_SERVER, "denied", exc.code)
-        return _deny(400, exc.code, exc.message)
+        message = exc.message
+        if (
+            exc.code == "crew_server"
+            and mount_only
+            and body.get("server") in MANAGED_MOUNT_ONLY_SETS
+        ):
+            # The owner's Settings switch mounts these two on the default agent.
+            message += (
+                ", or ask the user to turn it on for this agent under "
+                "Settings > Developer > Agent MCP servers"
+            )
+        return _deny(400, exc.code, message)
     if ":" in name and not await asyncio.to_thread(_users_own_server, name):
         _audit(sk, OP_REQUEST_SERVER, "denied", "app_server")
         return _deny(

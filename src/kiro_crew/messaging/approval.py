@@ -54,6 +54,12 @@ from dataclasses import dataclass
 from typing import Any, Callable, Optional
 
 from kiro_crew.constants import DENY_CAUSE_APPROVAL_TIMEOUT, DENY_CAUSE_APPROVAL_UNDELIVERABLE
+from kiro_crew.messaging.approval_scan import (
+    _BACKTICK_PAIR_RE,
+    APPROVAL_INPUT_CHARS,
+    _has_hidden_chars,
+    bounded_scan,
+)
 from kiro_crew.messaging.display_safety import redact_for_display
 from kiro_crew.messaging.renderer import mcp_identity_line, new_approval_nonce, nonce_eq
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
@@ -107,6 +113,7 @@ RECEIPT_DENIED = "Denied."
 RECEIPT_TRUSTED = "Trusted for this session; later tools run without asking."
 RECEIPT_EXPIRED = "That approval request already timed out. Ask again if you still want it."
 TIMEOUT_NOTICE = "No answer in time, so I denied the tool."
+INPUT_HIDDEN = "Input hidden: it cannot be shown exactly as the tool gets it."
 
 
 @dataclass
@@ -390,16 +397,17 @@ def abandon_approval(session_key: str, request_id: Any) -> None:
 
 
 def _screened(text: str) -> str:
-    """A tool title or purpose, screened for what the CHANNEL will show.
+    """A tool title, purpose or input, screened for what the CHANNEL will show.
 
-    Both are agent-authored: the model chooses the tool name and writes the
-    purpose, so either can carry a credential or an exfiltration URL, and this
+    All are agent-authored: the model chooses the tool name, writes the purpose
+    and the arguments, so any can carry a credential or an exfiltration URL, and this
     prompt puts them straight into a chat message. Screening happens HERE rather
     than being left to each caller because that is the whole reason this helper is
     in the shared layer: a channel adopting the typed-reply ladder inherits the
     guarantee instead of re-deriving it, and a caller that forgets leaks on a
     security prompt of all places. A channel that screens again at its own sink is
-    merely redundant, which costs a regex pass on two short strings.
+    merely redundant, which costs a regex pass on two short strings and a bounded
+    head of the input.
     """
     safe, _ = redact_for_display(text or "", _redact_all)
     return safe
@@ -412,17 +420,47 @@ def _redact_all(text: str) -> str:
     return out
 
 
+def approval_input_lines(tool_input: str) -> str:
+    """The prompt's lines for a tool's arguments, as Markdown; ``""`` for no input.
+
+    *tool_input* (the request's own redacted input) is screened, cut to
+    ``APPROVAL_INPUT_CHARS`` and shown in a code block as written, its line breaks,
+    indentation and runs of spaces kept, so its markup does not render, no
+    backtick in it can close the block and no ``<thinking>`` tag in it is removed
+    as reasoning by a channel's converter. A code block reads as exactly what the
+    tool gets, so the input is shown only when the screen left it as the plain
+    redactor does; when markup hid a key, the screen emits the rendered form, which
+    drops link targets and markup the tool still gets, and :data:`INPUT_HIDDEN`
+    stands in for it, as it does for a control or format character, such as a bidi
+    override, which would make the block read other than what the tool gets.
+    """
+    if not tool_input.strip():
+        return ""
+    shown = bounded_scan(tool_input, _screened)
+    if shown != bounded_scan(tool_input, _redact_all):
+        return INPUT_HIDDEN
+    if len(shown) > APPROVAL_INPUT_CHARS:
+        shown = shown[: APPROVAL_INPUT_CHARS - 1].rstrip() + "…"
+    if _has_hidden_chars(shown):
+        return INPUT_HIDDEN
+    # Zero-width spaces the approver cannot see: after a backtick that meets
+    # another, and after every "<", so no tag reads as a reasoning block.
+    shown = _BACKTICK_PAIR_RE.sub("`\u200b", shown).replace("<", "<\u200b")
+    return f"```\n{shown}\n```"
+
+
 def build_approval_prompt(
-    tool_title: str, tool_purpose: str = "", mcp_identity: tuple[str, str] = ("", "")
+    tool_title: str,
+    tool_purpose: str = "",
+    mcp_identity: tuple[str, str] = ("", ""),
+    input_lines: str = "",
 ) -> str:
-    """The numbered prompt text for one permission request.
+    """The numbered prompt text for one permission request, as Markdown.
 
     Names the tool, the MCP server and tool it runs as when *mcp_identity* (the
-    renderer's trusted ``prompt_mcp_identity``) names a server, and its stated
-    purpose. ``OutputEvent`` does carry the tool's redacted INPUT, but this prompt
-    does not show it yet, so it cannot show the command line -- a real limit on how
-    informed this consent is, and the reason :data:`APPROVAL_CHOICE_LABELS` offers
-    "Trust this session" rather than anything broader.
+    renderer's trusted ``prompt_mcp_identity``) names a server, its stated
+    purpose, and then *input_lines*, the tool's arguments as
+    :func:`approval_input_lines` (or the channel) writes them.
     """
     lines = [PROMPT_HEADER, ""]
     lines.append(f"Tool: {_screened(tool_title) or 'unknown'}")
@@ -431,6 +469,8 @@ def build_approval_prompt(
         lines.append(identity)
     if tool_purpose:
         lines.append(f"Purpose: {_screened(tool_purpose)}")
+    if input_lines:
+        lines.append(input_lines)
     lines.append("")
     for ordinal, label in enumerate(APPROVAL_CHOICE_LABELS, start=1):
         lines.append(f"{ordinal}. {label}")

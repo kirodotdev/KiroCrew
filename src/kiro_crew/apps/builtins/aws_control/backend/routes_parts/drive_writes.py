@@ -9,6 +9,7 @@ import shutil
 import subprocess
 import tempfile
 from pathlib import Path
+from typing import IO, Any, Callable, TypeVar
 
 from aiohttp import web
 
@@ -44,6 +45,8 @@ from kiro_crew.deploy.engine import AWSError
 #: Drives created before the policy existed get it on their first upload here.
 _TLS_POLICY_CHECKED: set[str] = set()
 
+_T = TypeVar("_T")
+
 
 async def _confirm_tls_policy(bucket: str, profile: str, region: str, account: str) -> None:
     """Best effort, once per drive per process.
@@ -68,6 +71,38 @@ async def _confirm_tls_policy(bucket: str, profile: str, region: str, account: s
         )
 
 
+async def _settle(worker: asyncio.Future[Any]) -> None:
+    """Wait until *worker* is done, absorbing any further cancel meanwhile."""
+    while not worker.done():
+        try:
+            await asyncio.wait({worker})
+        except asyncio.CancelledError:
+            continue
+
+
+def _close(sink: IO[bytes]) -> None:
+    sink.close()
+
+
+async def _to_thread_settled(func: Callable[[], _T], *, undo: Callable[[_T], object]) -> _T:
+    """Run *func* off the loop; a cancel during the hop undoes what it made.
+
+    Cancelling ``asyncio.to_thread`` does not stop its thread, so a cancel here
+    leaves the caller before it holds the result, and the thread still makes the
+    dir or opens the file. Shield the hop and, on a cancel, wait for the thread,
+    run *undo* on its result (also waited for), then re-raise.
+    """
+    worker = asyncio.ensure_future(asyncio.to_thread(func))
+    try:
+        return await asyncio.shield(worker)
+    except asyncio.CancelledError:
+        await _settle(worker)
+        # A failed hop made nothing; the cancel is what propagates either way.
+        if not worker.cancelled() and worker.exception() is None:
+            await _settle(asyncio.ensure_future(asyncio.to_thread(undo, worker.result())))
+        raise
+
+
 async def _handle_drive_upload(request: web.Request) -> web.Response:
     ctx = await _require_drive(request)
     if isinstance(ctx, web.Response):
@@ -86,14 +121,19 @@ async def _handle_drive_upload(request: web.Request) -> web.Response:
     # NOT a `with TemporaryDirectory()`: its __exit__ runs shutil.rmtree
     # SYNCHRONOUSLY on the event loop, and deleting a 512 MB spool is exactly
     # the stall every other touch of this file is offloaded to avoid.
-    tmp = await asyncio.to_thread(tempfile.mkdtemp, prefix="kc-upload-")
+    tmp = await _to_thread_settled(
+        lambda: tempfile.mkdtemp(prefix="kc-upload-"),
+        undo=lambda path: shutil.rmtree(path, True),
+    )
     try:
         spool = Path(tmp) / "upload.bin"
         received = 0
         # Every touch of the spool file is offloaded: a 512 MB upload writing
         # synchronously from the handler would stall the gateway event loop
-        # for the whole transfer (open/close included — close flushes).
-        sink = await asyncio.to_thread(open, spool, "wb")
+        # for the whole transfer (open/close included — close flushes). A cancel
+        # in the open hop closes the file before the rmtree below runs: Windows
+        # cannot delete a file that is still open.
+        sink = await _to_thread_settled(lambda: open(spool, "wb"), undo=_close)
         try:
             async for chunk in request.content.iter_chunked(1 << 20):
                 received += len(chunk)

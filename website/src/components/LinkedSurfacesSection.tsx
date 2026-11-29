@@ -11,6 +11,8 @@ import { channelBrandLabel } from '../utils/channelOrigin'
 import { parseErrorCode } from '../utils/errorReport'
 import { ChannelBrandIcon } from './ChannelBrandIcon'
 import ErrorNotice, { ErrorNoticeMenuItem } from './ErrorNotice'
+import { useAskingNavigate } from './NavigationLeaveGuard'
+import { settingsPath } from './settingsPath'
 import { ContextMenuItem } from './ui/context-menu'
 import { DropdownMenuItem } from './ui/dropdown-menu'
 import { slotRowByKey } from '../store/slotIndex'
@@ -172,6 +174,7 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
   const targetsErrorId = useId()
   const rowErrorIdPrefix = useId()
   const dispatch = useAppDispatch()
+  const navigate = useAskingNavigate()
   const slot = useAppSelector(s => slotRowByKey(s.dashboard.slots, slotKey))
   // No synthesized Slack row. The wire emits a Slack row on exactly the condition
   // it reports `slack_linked`, and the row is what carries `paused` — a row
@@ -550,6 +553,15 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
     })
   }
 
+  // Discord ignores every message until it has an allowed user ID, and with
+  // thread IDs alone it lists threads and no DM, so nothing said why nothing
+  // came back. Read off the list as the server sends it, whatever this session
+  // is bound to: the list gains no placeholder, because it also decides who
+  // the channel's owner is.
+  const discordTargets = (channel === undefined ? targets ?? [] : []).filter(t => t.channel_type === 'discord')
+  const discordNeedsUserId = discordTargets.length > 0
+    && !discordTargets.some(t => t.target_id.startsWith('user:'))
+
   return (
     <>
       {/* A failed target load must not look like an empty target list: the
@@ -826,6 +838,24 @@ export default function LinkedSurfacesSection({ slotKey, variant, channel, witho
         )}
         </Fragment>
       ))}
+      {discordNeedsUserId && (
+        <Item
+          onSelect={() => {
+            navigate(settingsPath({ tab: 'channels', sub: 'discord', highlight: 'channels.allowed-user-ids-discord' }))
+          }}
+        >
+          <ChannelBrandIcon channel="discord" size={13} />
+          <span className="flex min-w-0 flex-col">
+            <span className="truncate">
+              {i18nT('components.linkedSurfacesSection.discord_add_user_id')}
+            </span>
+            {/* Wraps rather than widening the menu: it is a sentence, not a tail. */}
+            <span className="max-w-[240px] whitespace-normal text-[11px] text-muted">
+              {i18nT('components.linkedSurfacesSection.discord_add_user_id_why')}
+            </span>
+          </span>
+        </Item>
+      )}
     </>
   )
 }

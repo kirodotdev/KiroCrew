@@ -363,10 +363,10 @@ def finish_settings_mcp(agent: dict[str, Any]) -> dict[str, Any]:
     KAS cannot match is carried as written (the session-start notice names it).
     An entry without a stamp is returned as is.
 
-    Only Crew's own servers are hoisted into the session-level array, on
-    ``session/new`` and ``session/load`` alike, so every user server the block
-    keeps gets the ``timeout`` here (the hoist stamps Crew's own, and each pooled
-    broker stub with this same budget, in their ``_meta.kiro``).
+    Every user server the block keeps gets the ``timeout`` here. A server the
+    hoist moves to the session-level array carries a ``_meta.kiro.timeout``
+    instead: Crew's own 120 s, and this same budget for each pooled broker stub
+    and, on an engine that reads it there, each of the agent's stdio servers.
     """
     stamp = agent.get(CREW_SETTINGS_MCP_KEY)
     if not isinstance(stamp, dict):

@@ -102,3 +102,99 @@ def _fresh_kas_env_left_out_marks():
     marks = getattr(launch, "_LEFT_OUT_LOGGED", None)
     if marks is not None:
         marks.clear()
+
+
+@per_test_guard
+def _fresh_backend_tmp_socket_room_warnings(_floor_monkeypatch):
+    """Start each test with no low socket room warning given, and room to spare.
+
+    ``mcp_gateway.backend_tmp._warned_roots`` holds the managed roots whose low
+    socket room warning this process logged, so a root an earlier test on the same
+    worker warned about would silence this test's warning. And whether a path is
+    too long depends on how long this runner's temp folder is, so every failed
+    probe's error would gain a hint on one runner and not on another. The budget is
+    pinned out of reach here; the socket room tests put the real one back.
+    """
+    from kiro_crew.mcp_gateway import backend_tmp
+
+    _floor_monkeypatch.setattr(backend_tmp, "_warned_roots", set(), raising=False)
+    _floor_monkeypatch.setattr(backend_tmp, "_SUN_PATH_BYTES", sys.maxsize, raising=False)
+
+
+@per_test_guard
+def _reset_operator_deny_unlisted_servers():
+    """Start each test with no server waiting for a tool list to get its grants.
+
+    ``platform.operator_deny_grants`` remembers, process-wide, each server a grant
+    writer found withheld by a deny rule with no cached tool list, so the rebuild
+    runs again once the list arrives. One test's server would otherwise make a later
+    test's session start rebuild a spec it never scheduled.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.platform.operator_deny_grants")
+        if module is not None:
+            with module._UNLISTED_LOCK:
+                module._UNLISTED.clear()
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _reset_mcp_folder_scope_folders():
+    """Start each test with no chat folders recorded by the MCP gateway.
+
+    ``mcp_gateway.folder_scope`` keeps each session's folder from its claim
+    frame. Tests reuse session keys with their own ``tmp_path`` folders, so a
+    folder one test left would scope the next test's calls to the wrong place.
+    """
+
+    def clear():
+        module = sys.modules.get("kiro_crew.mcp_gateway.folder_scope")
+        if module is not None:
+            module.forget_session_folders()
+        scope = sys.modules.get("kiro_crew.mcp_gateway.backend_caller_scope")
+        if scope is not None:
+            # The owner's Shared Crew answer is daemon-wide: a test that set it
+            # would otherwise open roots sharing for the next.
+            scope.set_shared_roots(False)
+            scope.set_tab_tenancy(False)
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
+
+
+@per_test_guard
+def _cold_registry_loopback():
+    """Start each test with no registry loopback session, listener or child recorded.
+
+    ``kas_registry_loopback`` keeps its session table and its governed and
+    listening flags process-wide, and ``dashboard.registry_loopback_site`` its
+    runner, sweeper and children. A session left by one test names an engine pid
+    to the next, a flag left set marks a later test's servers as pointers, and a
+    runner bound on a closed loop makes a later ``start()`` answer True without
+    listening.
+    """
+
+    def clear():
+        loopback = sys.modules.get("kiro_crew.kas_registry_loopback")
+        if loopback is not None:
+            loopback._reset_for_tests()
+        site = sys.modules.get("kiro_crew.dashboard.registry_loopback_site")
+        if site is not None:
+            site._BRIDGES.clear()
+            site._RUNNER = site._SWEEPER = site._WEB_RUNNER = None
+            site._WEB_PORT = 0
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()

@@ -27,6 +27,8 @@ from kiro_crew.vector_memory_runtime import migration as _migration
 from kiro_crew.vector_memory_runtime.embedding import _EmbeddingVector
 
 if TYPE_CHECKING:
+    from pathlib import Path
+
     from kiro_crew.vector_memory import VectorMemoryStore
 
 # The store's own logger: callers and tests filter on it by name.
@@ -162,6 +164,16 @@ def _import_confidence(raw: object, replacement: float, *, writer: str = "memory
     return float(clamped)
 
 
+def _skip_undecodable(path: Path, counts: dict[str, int]) -> None:
+    """Count legacy *path*, which is not UTF-8 text, as one skipped item and name it."""
+    counts["skipped"] += 1
+    logger.warning(
+        "Legacy memory file %s is not UTF-8 text and was not migrated; "
+        "re-save it as UTF-8 and run `kirocrew memory migrate`",
+        path,
+    )
+
+
 def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     """Migrate Global V1 Markdown and JSONL learning into its vector store."""
 
@@ -225,7 +237,13 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     # ── Preferences ──
     prefs_path = base / "preferences.md"
     if files.exists(prefs_path):
-        for text in _migration.preference_bullets(files, prefs_path):
+        # Read whole before any write: a file that does not decode costs only itself.
+        try:
+            bullets = list(_migration.preference_bullets(files, prefs_path))
+        except UnicodeDecodeError:
+            _skip_undecodable(prefs_path, counts)
+            bullets = []
+        for text in bullets:
             # Try smart key-value extraction
             parsed = self._parse_preference(text)
             if parsed:
@@ -248,7 +266,12 @@ def migrate_from_markdown(self: VectorMemoryStore) -> dict[str, int]:
     # ── Projects ──
     proj_path = base / "projects.md"
     if files.exists(proj_path):
-        for kind, text, project in _migration.project_entries(files, proj_path):
+        try:
+            entries = list(_migration.project_entries(files, proj_path))
+        except UnicodeDecodeError:
+            _skip_undecodable(proj_path, counts)
+            entries = []
+        for kind, text, project in entries:
             if kind == "project":
                 if self.set_semantic("project.name", text, 0.85, "migration") is None:
                     counts["semantic"] += 1

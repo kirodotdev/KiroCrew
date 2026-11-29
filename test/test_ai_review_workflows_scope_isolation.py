@@ -796,10 +796,16 @@ class TestNoCredentialedScopeJobMaterializesTheChangeUnderReview:
         Both lanes: on the fork lane `in_scope=false` publishes a green check-run, so a
         failed diff would pass a fork tightening unmeasured.
         """
-        for lane in ("security-scope-review.yml", "fork-security-scope-review.yml"):
+        # The same-repo range starts at the base branch the checkout fetched; the
+        # fork lane's base.sha is read from the pulls API when the job runs.
+        ranges = {
+            "security-scope-review.yml": '"$diff_base...$HEAD_SHA"',
+            "fork-security-scope-review.yml": '"$BASE_SHA...$HEAD_SHA"',
+        }
+        for lane, rng in ranges.items():
             body = str(_step_by_name(lane, "generate", "Resolve review scope")["run"])
             assert "could not diff" in body, f"{lane}: a failed surface diff is not reported"
-            assert 'git diff --name-only "$BASE_SHA...$HEAD_SHA"' in body, lane
+            assert f"git diff --name-only {rng}" in body, lane
             assert "rc=$?" in body, f"{lane}: the surface diff's exit status is not captured"
             assert '2>/dev/null || true)"' not in body, (
                 f"{lane}: the surface diff still swallows its own failure into an "

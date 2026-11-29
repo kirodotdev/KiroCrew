@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.config.memory_sections import lesson_extraction_enabled
+from kiro_crew.context_assembly import inclusion
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.learn import Lesson
 from kiro_crew.llm_helpers import stream_and_collect_json
@@ -69,6 +70,13 @@ async def decompose_recording_refusal(
     its stack trace to DEBUG. A plain function rather than a ``TaskRunner`` member: the
     runner's member set is frozen.
     """
+    # The planning and replan turns get the run's memory scope, like its steps. Named
+    # only when it is not the default, so a full-memory run calls exactly as before.
+    groups, shadow = inclusion.run_scope(run.include_memory, run.memory_default)
+    if groups is not None:
+        kwargs.setdefault("context_groups", groups)
+    if shadow:
+        kwargs.setdefault("memory_shadow", shadow)
     try:
         return await runner._decompose(*args, **kwargs)
     except (SandboxCeilingUnsealable, SandboxUnavailableError) as exc:

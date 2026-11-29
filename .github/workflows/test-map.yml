@@ -122,6 +122,10 @@ jobs:
     if: ${{ !cancelled() && needs.shard.result == 'success' }}
     runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
     timeout-minutes: 15
+    # `actions: read` for the drift step's read of the last published bundle.
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -161,3 +165,16 @@ jobs:
           path: test-selection.json.gz
           if-no-files-found: error
           retention-days: 30
+
+      # Evidence for a person, never a gate: how far the map moved since the last
+      # published one, among files the diff between the two commits did not touch.
+      # It fetches that bundle as ci.yml's shadow step does, which is why this job
+      # reads actions. `continue-on-error` keeps a failed read or a hung
+      # interpreter from failing the run, since a reader trusts the bundle only
+      # from a successful one.
+      - name: Compare with the last published map
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python scripts/ci_test_map_drift.py --last test-selection.json.gz >> "$GITHUB_STEP_SUMMARY"

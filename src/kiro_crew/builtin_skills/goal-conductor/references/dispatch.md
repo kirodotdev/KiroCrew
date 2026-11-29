@@ -32,13 +32,20 @@ read `<crew-home>/skills/kirocrew-dev/kirocrew-prepare-pr/SKILL.md` (`<crew-home
 `KIROCREW_HOME` when set, else `~/.kiro/crew`) and follow its loop to drive
 the PR to review-ready. Optional — the worker's own method is fine too.
 
-**A seed relies on the worker's own rules.** `kirocrew-worker` and a Bot's worker already carry the coding rules (smallest complete change, no unasked-for code, one test for new logic where the repo has tests, end the report with what was skipped) and the five-line first report (Ask, State, Items with acceptance, Not doing, Risks, then keep going). A seed for any other agent states both.
+**A seed relies on the worker's own rules.** `kirocrew-worker` and a Bot's worker already carry the coding rules (smallest complete change, no unasked-for code, one test for new logic where the repo has tests, end the report with what was skipped) and the five-line first report (Ask, State, Items with acceptance, Not doing, Risks, then keep going; skipped on an item of `budget: 15m` or less that opens no pull request). A seed for any other agent states both.
 
 **A large item's seed may name `workflow_run`.** When the item has many phases
 or pieces AND a failed piece should re-run alone, add one line: run it with
 `workflow_run` (check `workflow_library_list` first), pass any checkout to every
 step as `ctx.agent(cwd=)`, and put the run id in `artifacts`. Otherwise the
 worker orders its own steps. You still never call `workflow_run` yourself.
+
+**Trigger skills (optional).** When the item should load a skill on its own wording
+(a PR or CR procedure, for one), pass `skills: ["<key>", ...]` to `work_dispatch`:
+only those keys can trigger in the worker, and only while `skills.max_triggered` is above 0.
+The list makes a key eligible to trigger and loads nothing by itself: a listed skill
+loads on a turn whose wording matches its triggers. When the first turn needs the
+skill, word the seed to match its triggers or name it with `$<key>`.
 
 ## Which agent: depth, sessions, specialist crews
 

@@ -281,13 +281,25 @@ class ApprovalMint:
     whatever optional withdrawal check the caller did or did not pass.
     """
 
-    __slots__ = ("_connection_token", "_gate_event", "_generation", "_session_key", "_token")
+    __slots__ = (
+        "_aws_token",
+        "_connection_token",
+        "_gate_event",
+        "_generation",
+        "_owner",
+        "_session_key",
+        "_token",
+    )
 
-    def __init__(self, session_key: str, gate_event: Any) -> None:
+    def __init__(self, session_key: str, gate_event: Any, owner: Any = None) -> None:
         self._session_key = session_key
         self._gate_event = gate_event
+        # The session's own transport object, which an AWS access approval keeps
+        # so a later hand-out can check the session is still on its process.
+        self._owner = owner
         self._token = ""
         self._connection_token = ""
+        self._aws_token = ""
         self._generation = _cancel_generation_of(session_key) if session_key else 0
 
     @property
@@ -297,7 +309,13 @@ class ApprovalMint:
         Every other approval mints nothing, so a transport hands it no extra
         write check and its answer is sent exactly as before.
         """
-        return self._is_mediated() or self._is_connection()
+        return self._is_mediated() or self._is_connection() or self._is_aws_access()
+
+    def _is_aws_access(self) -> bool:
+        """The AWS access tool (``aws_vend``), by the transport's trusted identity."""
+        from kiro_crew.aws_vend import state as aws_state
+
+        return self._gate_event is not None and aws_state.is_access_call(self._gate_event)
 
     def _is_mediated(self) -> bool:
         event = self._gate_event
@@ -311,6 +329,16 @@ class ApprovalMint:
     def for_connection(self) -> bool:
         """Whether this approval is for a Crew-owned Connection's tool."""
         return self._is_connection()
+
+    @property
+    def once_only(self) -> bool:
+        """Whether the harness is answered allow-once whatever was pressed.
+
+        A Crew-owned Connection's tool and the AWS access tool: an allow-always
+        would stop the harness asking, and the next call would then reach a route
+        that refuses it for want of an approval.
+        """
+        return self.for_connection or self._is_aws_access()
 
     def _is_connection(self) -> bool:
         """A tool of a Crew-owned Connection this session reaches through its bridge.
@@ -339,6 +367,18 @@ class ApprovalMint:
                 self._session_key, self._gate_event
             )
             return
+        if self._is_aws_access():
+            from kiro_crew.aws_vend import state as aws_state
+
+            # Recorded only for a call the hold saw (``aws_vend.hold``), so an
+            # approval a rung wrote without asking it authorizes nothing.
+            self._aws_token = aws_state.note_approval(
+                self._session_key, self._gate_event, self._owner
+            )
+            if self._aws_token and _cancel_generation_of(self._session_key) != self._generation:
+                aws_state.revoke_approval(self._aws_token)
+                self._aws_token = ""
+            return
         token = mint_for_gate_event(self._session_key, self._gate_event)
         if not token:
             return
@@ -355,6 +395,10 @@ class ApprovalMint:
             from kiro_crew.connections import crew_oauth_proxy
 
             crew_oauth_proxy.revoke_approval(self._connection_token)
+        if self._aws_token and not sent:
+            from kiro_crew.aws_vend import state as aws_state
+
+            aws_state.revoke_approval(self._aws_token)
         # A token is only ever minted from a non-None gate event.
         if self._token and not sent:
             revoke_minted(self._session_key, self._gate_event.tool_call_id, self._token)
@@ -380,6 +424,10 @@ def invalidate_call(session_key: str, tool_call_id: str) -> None:
         for tok, grant in list(_active.items()):
             if grant.session_key == session_key and grant.tool_call_id == tool_call_id:
                 _active.pop(tok, None)
+    # Outside the lock: the AWS hand-out state has its own.
+    from kiro_crew.aws_vend import state as aws_state
+
+    aws_state.invalidate_call(session_key, tool_call_id)
 
 
 def invalidate_session(session_key: str) -> None:
@@ -407,9 +455,11 @@ def invalidate_session(session_key: str) -> None:
         for tok in [t for t, g in _active.items() if g.session_key == session_key]:
             _active.pop(tok, None)
     # Outside the lock: the connection proxy has its own.
+    from kiro_crew.aws_vend import state as aws_state
     from kiro_crew.connections import crew_oauth_proxy
 
     crew_oauth_proxy.invalidate_session(session_key)
+    aws_state.invalidate_session(session_key)
 
 
 def _cancel_generation_of(session_key: str) -> int:

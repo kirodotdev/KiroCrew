@@ -27,7 +27,7 @@ from pathlib import Path
 from typing import Any
 
 from kiro_crew.apps.builtins.auto_research.campaign import LOGGER_NAME, storage, untrusted
-from kiro_crew.knowledge.ingestion import ImportChunkBudgetError
+from kiro_crew.knowledge.ingestion import FileTooLargeError, ImportChunkBudgetError
 from kiro_crew.knowledge.store import PENDING_REASON_IMPORT_BUDGET, PENDING_REASON_PROP
 
 try:
@@ -580,6 +580,7 @@ async def _ingest_findings(pipeline: Any, store: Any, uri: str, sid: str, cid: s
         # re-read.
         logger.warning("Findings ingestion deferred by import budget for %s: %s", cid, exc)
         await asyncio.to_thread(_mark_pending)
-    except Exception:
-        logger.exception("Research findings ingestion failed for %s", cid)
+    except Exception as exc:
+        if not isinstance(exc, FileTooLargeError):  # the pipeline already warned
+            logger.exception("Research findings ingestion failed for %s", cid)
         await asyncio.to_thread(_mark_error)

@@ -599,13 +599,14 @@ export function useSceneInteraction(
             <span style={{ color: '#fb0', flex: 1, overflow: 'hidden', textOverflow: 'ellipsis', whiteSpace: 'nowrap', display: 'flex', alignItems: 'center', gap: 4 }}>
               <Pause size={10} style={{ flexShrink: 0 }} aria-hidden /> {i18nT('hooks.useSceneInteraction.waiting_on_approval')} {src.pendingApproval.tool}
             </span>
-            <button
+            {/* This strip names the tool only, so a first-use AWS card is approved on the chat's own card. */}
+            {!src.pendingApproval.rejectOnly && <button
               onClick={() => resolvePendingApproval(threadView.agent, 'approve')}
               disabled={approvalState === 'resolving'}
               style={{ background: '#1e4620', border: '1px solid #3a7a3d', borderRadius: 4, color: '#8f8', fontSize: 10, padding: '2px 8px', cursor: 'pointer' }}
             >
               {i18nT('hooks.useSceneInteraction.approve')}
-            </button>
+            </button>}
             <button
               onClick={() => resolvePendingApproval(threadView.agent, 'reject')}
               disabled={approvalState === 'resolving'}

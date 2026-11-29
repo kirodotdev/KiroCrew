@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 from cron_gateway_integration_helpers import _make_gw_for_llm, _make_llm_job, _run_llm_callback
 
+from kiro_crew.cron_service.fields import cancelled_wait_raises
 from kiro_crew.llm_helpers import LLMEvent
 from kiro_crew.slack.handler import _build_approval_blocks, _PendingApproval
 from kiro_crew.testing.synthetic_credentials import github_classic
@@ -178,7 +179,10 @@ async def test_a_single_agent_cron_passes_its_name_id_and_agent() -> None:
     await _run_llm_callback(gw, job)
 
     gw._interactive_approval.assert_any_call(
-        "cron", requester="cron job de322632, agent doc-writer: backfill-weekly-doc"
+        "cron",
+        requester="cron job de322632, agent doc-writer: backfill-weekly-doc",
+        # A wait its deadline cancels raises, rather than answering as a refusal.
+        on_host_decision=cancelled_wait_raises,
     )
 
 
@@ -191,3 +195,5 @@ async def test_each_step_of_a_sequence_names_its_own_agent() -> None:
 
     requested = [c.kwargs.get("requester") for c in gw._interactive_approval.call_args_list]
     assert requested == ["cron job s1, agent seq-a: relay", "cron job s1, agent seq-b: relay"]
+    hosts = [c.kwargs.get("on_host_decision") for c in gw._interactive_approval.call_args_list]
+    assert hosts == [cancelled_wait_raises, cancelled_wait_raises]

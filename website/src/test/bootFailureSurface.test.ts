@@ -105,6 +105,7 @@ function harness(opts: {
     'boot-failure-next-build': make('boot-failure-next-build', null, true),
     'boot-failure-detail': make('boot-failure-detail'),
     'boot-failure-retry': make('boot-failure-retry'),
+    'boot-loading': make('boot-loading'),
   }
   let listener: ((e: unknown) => void) | null = null
   let rejectionListener: ((e: unknown) => void) | null = null
@@ -303,6 +304,14 @@ describe('the shell reveals a failure panel when the bundle never runs', () => {
     expect(h.nodes['boot-failure'].hidden).toBe(false)
     // Unhiding has to supply display, since the tag deliberately omits it.
     expect(h.nodes['boot-failure'].style.display).toBe('flex')
+  })
+
+  it('takes the loading sign down with it, so the page never says "Loading" beside the alert', () => {
+    const h = harness({ rootHasChildren: false, embedded: false })
+    expect(h.nodes['boot-loading'].style.display).toBe('')
+    h.failModule()
+    expect(h.nodes['boot-failure'].hidden).toBe(false)
+    expect(h.nodes['boot-loading'].style.display).toBe('none')
   })
 
   it('names the module that failed, so the report is actionable', () => {

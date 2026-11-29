@@ -8,7 +8,8 @@ The agent half of two ``kirocrew-mate`` tools, under the strict
   what this gateway has loaded that the worker lacks, and -- given a ``query`` --
   what the MCP registry offers, through the same search the MCP page runs
   (:func:`handlers.mcp_discover.search_registry`). Data only; a read, so any
-  turn in the crewmate's own thread may ask.
+  turn in the crewmate's own thread may ask. With the crewmate's Dynamic
+  capabilities off it answers only :func:`mate_capability_catalog.lookup`.
 * :func:`additions_to_draft` turns the ``additions`` a ``request_capabilities``
   draft names into the operations of a ``crewmate.capabilities`` card
   (:mod:`handlers.member_self`). The card applies them to the crewmate's own
@@ -35,6 +36,7 @@ from aiohttp import web
 from kiro_crew import mate_capability_catalog as catalog_mod
 from kiro_crew.dashboard.guide_runs import GuideError
 from kiro_crew.dashboard.handlers.guide import _audit, _deny, _json_body, _refusal
+from kiro_crew.mcp_cleanup import OPT_IN_BIN_MCP_SERVERS
 
 logger = logging.getLogger(__name__)
 
@@ -219,6 +221,7 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
     from kiro_crew import crewmate_dynamic_capabilities
     from kiro_crew.dashboard.handlers.mcp_discover import search_registry
     from kiro_crew.dashboard.handlers.member_self import _caller_member
+    from kiro_crew.mate_worker import WorkerKitUnreadable
 
     try:
         slot_key, sk = await _resolve(request)
@@ -230,25 +233,37 @@ async def api_member_self_capabilities(request: web.Request) -> web.Response:
         _audit(sk, OP_FIND_CAPABILITIES, "denied", "not a Bot thread")
         return _deny(403, "not_a_crewmate", "only a Bot, in its own chat, can read this")
     member, _store = who
-    if not await asyncio.to_thread(crewmate_dynamic_capabilities.enabled_for, member):
-        # The crewmate-driven capability path, this crewmate's own preview
-        # (``kiro_crew.crewmate_dynamic_capabilities``), read on every call, so a
-        # Turn on takes effect at once even in a running session.
-        _audit(sk, OP_FIND_CAPABILITIES, "denied", "dynamic_capabilities_off")
-        return _deny(
-            403,
-            "dynamic_capabilities_off",
-            "Dynamic capabilities (a Preview) is off for you, so the catalog is not "
-            "read; ask with request_capabilities, which offers the user the Preview",
-        )
     query = body.get("query", "")
     if not isinstance(query, str) or len(query) > _QUERY_MAX:
         return _deny(400, "invalid_query", f"'query' is text of at most {_QUERY_MAX} characters")
+    if not await asyncio.to_thread(crewmate_dynamic_capabilities.enabled_for, member):
+        # The crewmate-driven capability path, this crewmate's own preview
+        # (``kiro_crew.crewmate_dynamic_capabilities``), read on every call, so a
+        # Turn on takes effect at once even in a running session. Off, only the
+        # read every conductor has stays: the worker's server names, or a yes/no
+        # for a query. Nothing here leads to a card.
+        if len(query) > catalog_mod.LOOKUP_QUERY_MAX:
+            return _deny(
+                400,
+                "invalid_query",
+                f"'query' is text of at most {catalog_mod.LOOKUP_QUERY_MAX} characters",
+            )
+        try:
+            spec = await asyncio.to_thread(catalog_mod.worker_spec, member)
+        except WorkerKitUnreadable as exc:
+            logger.warning("worker kit of %s unreadable: %s", member, exc)
+            return _deny(409, "worker_kit_unreadable", "your worker's settings cannot be read now")
+        _audit(sk, OP_FIND_CAPABILITIES, "ok")
+        return web.json_response(await asyncio.to_thread(catalog_mod.lookup, spec, query))
     if not await asyncio.to_thread(_is_mate, member):
         return _no_file()
     service = _service(request.app)
     catalog = await asyncio.to_thread(service._mate_catalog, member)
-    spec = await asyncio.to_thread(catalog_mod.worker_spec, member)
+    try:
+        spec = await asyncio.to_thread(catalog_mod.worker_spec, member)
+    except WorkerKitUnreadable as exc:
+        logger.warning("worker kit of %s unreadable: %s", member, exc)
+        return _deny(409, "worker_kit_unreadable", "your worker's settings cannot be read now")
     answer: dict[str, Any] = {
         "worker": catalog_mod.worker_has(spec, catalog),
         "gateway": await asyncio.to_thread(catalog_mod.gateway_lacks, spec, catalog),
@@ -337,7 +352,8 @@ async def resolve_server(
     The one place a named server becomes a launch line, shared by a crewmate's
     ``request_capabilities`` and any session's ``request_server``: the agent names
     a server, never a command. ``source: "gateway"`` copies this gateway's own
-    entry for *name* (present and switched on); ``source: "registry"`` takes the
+    entry for *name* (present and switched on; else ``not_on_gateway``, or
+    ``crew_server`` for one of Kiro Crew's own opt-in servers); ``source: "registry"`` takes the
     official registry's install plan for *registry_id*, the spec
     ``/api/mcp/discover/install`` would write, under the name that install would
     give it. A card's params reach the agent that asked, so a gateway entry's env
@@ -363,6 +379,15 @@ async def resolve_server(
             raise catalog_mod.AdditionError("invalid_additions", "'server' names a server")
         entry = await asyncio.to_thread(_find_server_spec_anywhere, name)
         if not isinstance(entry, dict) or not await asyncio.to_thread(_switched_on, name):
+            if name in OPT_IN_BIN_MCP_SERVERS:
+                # Crew's own opt-in servers are not on the MCP page, so "absent"
+                # would read as a broken install.
+                raise catalog_mod.AdditionError(
+                    "crew_server",
+                    f"{name} is one of Kiro Crew's own servers: a session has it only "
+                    "when its agent, mode or work item comes with it, so it cannot be "
+                    "requested; carry on with the tools this chat has",
+                )
             raise catalog_mod.AdditionError(
                 "not_on_gateway",
                 f"this gateway runs no MCP server named {name} (absent or switched off)",
@@ -436,8 +461,16 @@ async def additions_to_draft(
             "no_crewmate_file",
             "this Bot has no worker settings of its own yet, so nothing can be added",
         )
+    from kiro_crew.mate_worker import WorkerKitUnreadable
+
     catalog = await asyncio.to_thread(_service(app)._mate_catalog, member)
-    spec = await asyncio.to_thread(catalog_mod.worker_spec, member)
+    try:
+        spec = await asyncio.to_thread(catalog_mod.worker_spec, member)
+    except WorkerKitUnreadable as exc:
+        logger.warning("worker kit of %s unreadable: %s", member, exc)
+        raise catalog_mod.AdditionError(
+            "worker_kit_unreadable", "your worker's settings cannot be read now"
+        ) from None
     has = catalog_mod.worker_has(spec, catalog)
     have_servers = {s["name"] for s in has["servers"]}
     have_skills = set(has["skills"])

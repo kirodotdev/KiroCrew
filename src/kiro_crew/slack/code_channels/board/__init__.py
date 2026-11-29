@@ -6,15 +6,18 @@ workspace's own per-channel refresh (no second publisher):
 
 * **The board** (:mod:`.publisher`): one pinned message, edited in place: a
   context line ("Work board · updated HH:MM UTC") and the bold summary
-  ("2 working · 1 waiting on you · 1 of 4 done"), then Slack's plan block with
-  one task per worker -- title, state, the current call or last report line,
-  its PR and CI. The goal and round are not shown. A worker that waits on a
-  person gets one threaded reply mentioning the owner.
+  ("1 needs you · 2 working · 1 of 4 done"), then Slack's plan block with
+  one task per worker, most urgent first -- its state word and title, then the
+  current call or last report line, its PR and CI. The goal and round are not
+  shown. A worker that waits on a person gets one threaded reply mentioning the
+  owner.
 * **The Code tab** (``workspace.service._build_diff``): the combined change, the
   channel's own diff, then each worker's commits under a header naming it.
 * **The wrap-up** (:func:`outcome_lines`): one outcome line per worker.
 * **The context bar** (``workspace.context_bar``): one Workers item with the
   board's counts (:func:`.model.bar_label`), linked to the pinned board.
+* **A Conductor thread's canvas** (:mod:`.canvas`): the work in progress of every
+  Conductor thread of an ordinary channel, in one canvas the app makes there.
 
 Slack's ``agents.sessions.setStatus`` takes no text in a code channel (it has no
 ``loading_messages``), so the aggregate lives in the board header; the native
@@ -402,11 +405,12 @@ def reset_for_tests() -> None:
         handle.cancel()
     _timers.clear()
     from kiro_crew.slack.code_channels import tabs
-    from kiro_crew.slack.code_channels.board import publisher, stops, thread_board
+    from kiro_crew.slack.code_channels.board import canvas, publisher, stops, thread_board
 
     tabs.reset_for_tests()
     stops.reset_for_tests()
     thread_board.reset_for_tests()
+    canvas.reset_for_tests()
     for table in (
         publisher._last_edit,
         publisher._failures,
@@ -563,7 +567,7 @@ async def publish(binding: Any, snapshot: Any) -> str:
     own tabs (Workers, Code and each PR's) from what is recorded as ours.
     """
     from kiro_crew.slack.code_channels import surface, tabs
-    from kiro_crew.slack.code_channels.board import links, publisher, source
+    from kiro_crew.slack.code_channels.board import canvas, links, publisher, source
     from kiro_crew.slack.code_channels.surface_store import get_async
 
     link_for = await asyncio.to_thread(links.link_builder)
@@ -616,6 +620,11 @@ async def publish(binding: Any, snapshot: Any) -> str:
             # changed since the check above.
             _publish_aggregate(state, binding, None)
             return _refused_word(surface.dashboard_state(), binding)
+        if thread and snapshot is not None:
+            # The channel's canvas of its Conductor work first, so the board
+            # sent right after links it.
+            await canvas.sync(binding, snapshot, link_for=link_for, admits=admits)
+            linked = canvas.tabs(binding)
         done = await publisher.publish(
             binding,
             snapshot,
@@ -647,7 +656,15 @@ async def publish(binding: Any, snapshot: Any) -> str:
         # and never hiding that error. The Workers tab's own gap or backoff
         # rides the same re-arm (the sooner of the two).
         try:
-            delays = [d for d in (publisher.take_retry(channel), tabs.take_retry(channel)) if d > 0]
+            delays = [
+                d
+                for d in (
+                    publisher.take_retry(channel),
+                    tabs.take_retry(channel),
+                    canvas.take_retry(channel),
+                )
+                if d > 0
+            ]
             if delays and not cancelled:
                 _schedule(channel, delay=min(delays))
         except Exception:

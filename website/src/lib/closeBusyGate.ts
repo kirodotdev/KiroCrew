@@ -21,6 +21,20 @@ import { slotRowByKey } from '../store/slotIndex'
  */
 export type CloseBusyReason = 'approval' | 'turn' | 'subagents' | 'queue' | 'workflow' | 'goal_loop' | 'monitor' | 'work'
 
+/**
+ * How many open sessions are stamped with `slotKey` as their `crew_root` or
+ * `mate_root`. Zero means a close takes none (the server closes only stamped
+ * sessions); otherwise the real count is the server's (`closeWorkerCount`).
+ * Read raw, not through `crewRootOf`: the server follows its own stamps.
+ */
+export function openWorkerCount(state: RootState, slotKey: string): number {
+  let count = 0
+  for (const s of state.dashboard.slots) {
+    if (s.key !== slotKey && (s.crew_root === slotKey || s.mate_root === slotKey)) count++
+  }
+  return count
+}
+
 /** Reasons that come from a `hasLiveSessionWork` term. */
 const LIVE_WORK_REASONS: ReadonlySet<CloseBusyReason> = new Set(['approval', 'turn', 'subagents', 'queue', 'workflow'])
 

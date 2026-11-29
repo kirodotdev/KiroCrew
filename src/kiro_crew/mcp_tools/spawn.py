@@ -36,11 +36,9 @@ from kiro_crew.mcp_tools.spawn_parts.listing import spawn_list, spawn_status
 from kiro_crew.mcp_tools.spawn_parts.session_memory import session_memory_lines
 from kiro_crew.mcp_tools.spawn_parts.wave import _SA_ERROR_MAX_CHARS, spawn_sub_agents
 from kiro_crew.spawn_label import normalize_spawn_label
-from kiro_crew.subagent import (  # noqa: F401 - the last two are read by spawn_parts.schemas
-    AGENT_INTERNAL_CODE,
-    AGENT_NOT_AVAILABLE_CODE,
-    AGENT_NOT_FOUND_CODE,
+from kiro_crew.subagent_standalone import (  # noqa: F401 - the last two are read by spawn_parts.schemas
     agent_matches_allowlist,
+    agent_refusal_codes,
     parent_spawn_allowlists,
     resolve_max_subagents,
 )
@@ -54,6 +52,9 @@ from kiro_crew.validation import (
 )
 
 logger = logging.getLogger(__name__)
+
+#: The refusal wire codes (plain strings), bound once as the facade import bound them.
+AGENT_INTERNAL_CODE, AGENT_NOT_AVAILABLE_CODE, AGENT_NOT_FOUND_CODE = agent_refusal_codes()
 
 #: Bound on one ``/api/spawn/lost`` report posted from a deferred's ``cancel()``
 #: or ``abandon()``, which the dispatch loop runs on its own thread: a gateway
@@ -213,7 +214,15 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     # true, so only the raw call can say which block the caller named.
     raw = mcp_core.current_call_raw_args()
     named_true = [g for g in ("memory", "lessons") if raw.get(f"include_{g}") is True]
+    # A call that names no include_memory leaves it to agent.subagent_memory, which
+    # the gateway reads (``memory_default``). A crew delegation runs on that
+    # member's own store, which the parent cannot brief from, so it keeps memory.
+    # A call reached with no tools/call in flight has no raw args: its own count.
+    memory_default = not isinstance(
+        (raw or (args if isinstance(args, dict) else {})).get("include_memory"), bool
+    )
     args = validate_tool_args(args, SPAWN_RUN_SCHEMA)
+    memory_default = memory_default and not (args.get("crew") or args.get("target_member"))
 
     tasks = args.get("tasks")
     task = args.get("task")
@@ -417,6 +426,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             body["silent"] = True
         if not inc_memory:
             body["include_memory"] = False
+        elif memory_default:
+            body["memory_default"] = True
         if not inc_lessons:
             body["include_lessons"] = False
         if not inc_project:
@@ -1011,6 +1022,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
         SCOPE_GLOBAL,
         _kiro_agents_dir,
         _read_agent_spec,
+        is_internal_agent_spec,
         list_agents,
         spec_is_toolless,
     )
@@ -1029,12 +1041,11 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew.platform import redact_via_context as redact  # noqa: F401
     from kiro_crew.security import redact_credentials, redact_exfiltration_urls  # noqa: F401
     from kiro_crew.spawn_label import SPAWN_LABEL_MAX_CHARS  # noqa: F401
-    from kiro_crew.subagent import (  # noqa: F401
+    from kiro_crew.subagent_read_collected import post_mark_collected  # noqa: F401
+    from kiro_crew.subagent_standalone import (  # noqa: F401
         format_subagent_usage,
-        is_internal_agent_spec,
         visible_agent_names,
     )
-    from kiro_crew.subagent_read_collected import post_mark_collected  # noqa: F401
     from kiro_crew.subagent_wait_reasons import queued_wait_text  # noqa: F401
     from kiro_crew.validation import (  # noqa: F401
         MAX_LONG_STRING,

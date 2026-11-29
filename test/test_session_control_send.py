@@ -838,19 +838,20 @@ async def test_the_reply_leg_consults_the_fence_before_publishing(tmp_path):
     # to retarget between them.
     assert "slot=slot" in deliver_calls[0], deliver_calls[0]
     # EVERY other cross-surface publication asks: Slack is an audience too, and it
-    # resolves its thread owner live. Three sites -- the Slack reply, the mid-turn
-    # tool stream, and the teardown's final task append, which would otherwise
-    # publish a title whose in-progress append was withheld.
+    # resolves its thread owner live. Four sites -- the Slack reply, the mid-turn
+    # tool stream, the rename a refined tool title sends to the open step, and the
+    # teardown's final task append, which would otherwise publish a title whose
+    # in-progress append was withheld.
     asks = src.count("cross_surface_withheld(state, slot)")
-    assert asks == 3, f"expected three fenced Slack publication sites, found {asks}"
+    assert asks == 4, f"expected four fenced Slack publication sites, found {asks}"
     # Each Slack site publishes to the thread it cached at turn start, not to the
     # live binding, so each ALSO judges that destination as the room it is
     # (`slack_publication_withheld`): a thread unlinked mid-turn is in neither side
     # of the live comparison, yet the cached destination still receives the reply.
     destination_asks = src.count("not slack_publication_withheld(")
     assert (
-        destination_asks == 3
-    ), f"expected three destination-judged Slack sites, found {destination_asks}"
+        destination_asks == 4
+    ), f"expected four destination-judged Slack sites, found {destination_asks}"
 
 
 @pytest.mark.asyncio

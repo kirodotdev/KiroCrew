@@ -331,6 +331,44 @@ async def test_a_step_cancelled_while_waiting_for_a_slot_leaves_no_queued_row(
 
 
 @pytest.mark.asyncio
+async def test_a_step_queued_on_the_lane_does_not_start_once_a_sibling_paused_the_run(
+    tmp_path: Path, store: TaskStore, clock: Clock
+) -> None:
+    """Two steps of one wave park on a cap-one lane. The first ends with an
+    ``[OPTIONS:]`` ask and pauses the run; the second, granted the slot it frees,
+    ends its row and stays PENDING for a Resume instead of running its turn."""
+    adm = _admission(store, clock, cap=1)
+    provider = _provider(
+        lambda n, msg: _done("Need a choice.\n[OPTIONS: Go on | Skip]" if n == 1 else "Done.")
+    )
+    runner = _runner(tmp_path, provider, adm)
+    asks = Step(index=1, title="asks", description="d1")
+    queued = Step(index=2, title="queued", description="d2")
+    run = _run(tmp_path, asks, queued)
+    runner._runs["r1"] = run
+    await runner._taskq_begin_run(run)
+    await adm.lane.acquire("another-step")  # both steps park, granted in this order
+    steps = []
+    for parked, step in enumerate((asks, queued), 1):
+        steps.append(asyncio.create_task(runner._execute_single_task(run, step)))
+        for _ in range(20):
+            await settle_store_writes(store)
+            if adm.lane.waiting == parked:
+                break
+        assert adm.lane.waiting == parked
+    adm.lane.release("another-step")
+
+    assert await await_until(asyncio.gather(*steps)) == [False, False]
+
+    assert run.status == "paused"
+    assert len(provider.calls) == 1  # the queued step never ran a turn
+    assert [s.status for s in (asks, queued)] == [StepStatus.PENDING, StepStatus.PENDING]
+    row = store.get("taskrunner:r1:task2")
+    assert row.state == m.CANCELLED and row.lease_owner is None
+    assert adm.lane.running == 0 and adm.lane.waiting == 0
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("held", ["running mark", "start publication"])
 async def test_a_step_cancelled_before_its_body_starts_frees_its_slot(
     tmp_path: Path, store: TaskStore, clock: Clock, monkeypatch, held

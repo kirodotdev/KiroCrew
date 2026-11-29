@@ -254,6 +254,12 @@ def _install(
     monkeypatch.setattr(release_worktree, "_checkout_filter", _filter)
 
 
+def _shell_quoted(path: str) -> str:
+    from kiro_crew.shell_quoting import shell_quoted
+
+    return shell_quoted(path)
+
+
 @pytest.fixture(autouse=True)
 def _default_agent_tier(_floor_monkeypatch):
     """Resolve the agent tier to ``standard`` by default, so the composition tests do
@@ -702,7 +708,7 @@ async def test_a_worktree_add_timeout_removes_nothing_and_says_how_to_clear_it(r
     dest = release_worktree.worktree_path(repo)
     assert got["ok"] is False and got["code"] == "git_failed"
     assert "may still be finishing" in got["error"]
-    assert f"git worktree remove -f -f {dest}" in got["error"]
+    assert f"git worktree remove -f -f {_shell_quoted(dest)}" in got["error"]
     assert not any(
         a[:2] in (["worktree", "remove"], ["worktree", "prune"]) for a in fake.run_git_calls
     )
@@ -719,7 +725,7 @@ async def test_a_refused_tree_git_cannot_remove_is_left_with_how_to_clear_it(rep
     got = await release_worktree.create_release_worktree()
     dest = release_worktree.worktree_path(repo)
     assert got["ok"] is False and got["code"] == "git_failed"
-    assert f"git worktree remove -f -f {dest}" in got["error"]
+    assert f"git worktree remove -f -f {_shell_quoted(dest)}" in got["error"]
     assert Path(dest).is_dir(), "the tree was deleted by path after git refused to remove it"
     assert ["worktree", "prune"] not in fake.run_git_calls
 

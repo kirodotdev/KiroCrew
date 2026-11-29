@@ -37,7 +37,7 @@ from telegram_parity_helpers import (  # noqa: F401 -- the autouse fixture regis
 from test_telegram import _dispatcher
 
 from conftest import host_abs
-from kiro_crew.messaging.outbound_files import OutboundFile
+from kiro_crew.messaging.outbound_files import OutboundFile, md_destination
 from kiro_crew.telegram.client import (
     REACTION_EMOJI,
     TelegramClient,
@@ -304,6 +304,24 @@ class TestOutboundImages:
         # The text bubble has already landed, so recovery must not repeat it —
         # this is where re-posting the whole source doubled the answer.
         assert sum(text.count("Here it is.") for text in landed) == 1
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("folder", ["my shots", "shots(1", "shots)"])
+    async def test_a_failed_upload_names_the_picture_in_markup_that_reads_back(
+        self, folder: str
+    ) -> None:
+        renderer, client = _renderer()
+        renderer.authorize_upload_root(_UPLOAD_ROOT)
+        client.media_fails = True
+        picture = _png(f"{folder}/chart.png")
+        renderer._extract_uploads = AsyncMock(  # type: ignore[method-assign]
+            return_value=("Here it is.", [picture])
+        )
+        renderer._buf = ["Here it is."]
+        await renderer.on_done()
+        [recovery] = [text for text, _ in client.sent if "Couldn't upload" in text]
+        opener = "![chart]("
+        assert md_destination(recovery[recovery.index(opener) + len(opener) :]) == picture.path
 
     @pytest.mark.asyncio
     async def test_a_failed_upload_keeps_a_concealed_credential_redacted(self) -> None:

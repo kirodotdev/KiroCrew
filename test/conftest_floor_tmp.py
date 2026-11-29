@@ -19,7 +19,7 @@ import tempfile
 from time import gmtime, strftime
 
 import pytest
-from conftest_floor_home import _tmp_root_prefix_for_run
+from conftest_floor_home import _managed_root_over, _tmp_root_prefix_for_run
 
 #: A short, path-shaped temp prefix for Darwin. macOS resolves the per-user temp dir to
 #: ``/var/folders/<2 chars>/<30 random chars>/T``, which is both LONG and free of any
@@ -49,19 +49,65 @@ _SHORT_TMP_BASE = "/tmp"
 
 
 def _prefer_short_tmp_base() -> None:
-    """Point this run's temp base at :data:`_SHORT_TMP_BASE` on Darwin.
+    """Point this run's temp base somewhere short AND outside every managed data home.
 
     Called from ``pytest_configure``, which is early enough: pytest resolves its
     ``basetemp`` lazily from ``tempfile.gettempdir()`` on the first ``mktemp`` /
     ``getbasetemp()``, and that cannot happen before a fixture runs. Both the module
     global and the env vars are set, because ``gettempdir()`` MEMOISES into
     ``tempfile.tempdir`` and a spawned child reads the env instead.
+
+    :func:`_short_tmp_base_target` decides where, for two reasons:
+
+    * **Darwin**, always, for the ``AF_UNIX`` ``sun_path`` and redaction path-length
+      limits on :data:`_SHORT_TMP_BASE` described above.
+    * **Any platform** whose base resolves UNDER a managed data home. A Kiro Crew agent
+      sets ``TMPDIR`` to its session scratch under ``~/.kiro/crew/scratch``, so pytest's
+      ``tmp_path`` -- the directory a member test hands a crew member as its project
+      ``cwd`` -- lands inside ``~/.kiro/crew``. ``member_essential_context`` refuses a
+      project workspace under a managed root (that is where managed memory lives), so
+      such a member test fails for an agent run and passes in CI, which uses ``/tmp``.
+      Moving the base out of every managed root puts ``tmp_path`` where CI's already is.
+      This leaves that product guard untouched; it only keeps the suite's own temp base
+      off the roots the guard protects. Trade-off: a relocated base sits under the
+      platform temp root, not the agent's gateway-reclaimed scratch, so a run killed
+      before teardown leaves its root for the platform's own temp cleanup, the same place
+      CI already relies on.
     """
-    if sys.platform != "darwin" or not os.path.isdir(_SHORT_TMP_BASE):
+    target = _short_tmp_base_target()
+    if target is None:
         return
-    tempfile.tempdir = _SHORT_TMP_BASE
+    tempfile.tempdir = target
     for name in _TMP_ENV_VARS:
-        os.environ[name] = _SHORT_TMP_BASE
+        os.environ[name] = target
+
+
+def _short_tmp_base_target() -> "str | None":
+    """Where :func:`_prefer_short_tmp_base` should point the base, or ``None`` to leave it.
+
+    Darwin takes :data:`_SHORT_TMP_BASE` unconditionally, as before. Otherwise the base is
+    left alone UNLESS it resolves under a managed data home, in which case it moves to
+    :data:`_SHORT_TMP_BASE` when that is itself outside every managed root.
+
+    Keyed on :func:`_managed_root_over`, the raw data-home containment, NOT
+    :func:`_overlaps_a_real_data_home`, which exempts this run's own scratch -- exactly
+    the base that has to move here.
+
+    shortcut: ``/tmp`` is the only neutral base, so a run whose base is under a managed
+    root on a host without ``/tmp`` (Windows) is left where it is. No such run exists
+    today -- CI and dev use ``/tmp`` or a runner temp outside the data home, and the agent
+    case this fixes is Linux. Add a platform-default fallback here if a Windows agent ever
+    points ``TMPDIR`` under the data home.
+    """
+    if sys.platform == "darwin" and os.path.isdir(_SHORT_TMP_BASE):
+        return _SHORT_TMP_BASE
+    if (
+        _managed_root_over(pathlib.Path(tempfile.gettempdir())) is not None
+        and os.path.isdir(_SHORT_TMP_BASE)
+        and _managed_root_over(pathlib.Path(_SHORT_TMP_BASE)) is None
+    ):
+        return _SHORT_TMP_BASE
+    return None
 
 
 # ``_TMP_ROOT_PREFIX`` and ``_tmp_root_prefix_for_run`` are defined in

@@ -20,10 +20,10 @@ from kiro_crew.shared_crew.decisions import (
     decisions_for,
     open_and_broadcast,
     question_decision_id,
+    running_turn_initiator,
     settle_after_wait,
     state_approval_decision_id,
     system_initiator,
-    turn_initiator,
 )
 
 _Redactor = Callable[[str], tuple[str, object]]
@@ -146,6 +146,7 @@ class ApprovalCoordinator:
         task_index: int | None = None,
         on_host_decision: Callable[[str], object] | None = None,
         person_only: bool = False,
+        aws_first_use: str = "",
     ) -> bool:
         """Wait for a person's answer; an expired or cancelled wait answers ``False``.
 
@@ -153,6 +154,7 @@ class ApprovalCoordinator:
         ``DENY_CAUSE_APPROVAL_TIMEOUT`` before an expiry's ``False``, and a
         cancellation is raised to it, because nobody refused. *person_only* marks
         a request a trust grant's sweep must leave open (``web_ask_rule``).
+        *aws_first_use* is a first-use AWS card's mark (``person_ask.aws_card_mark``).
         """
         loop = asyncio.get_running_loop()
         future: asyncio.Future[bool] = loop.create_future()
@@ -174,6 +176,8 @@ class ApprovalCoordinator:
         }
         if person_only:
             record["person_only"] = True
+        if aws_first_use:
+            record["aws_first_use"] = aws_first_use
         if run_task_id and isinstance(task_index, int) and not isinstance(task_index, bool):
             # A task gate names its run and task as fields, so a project page
             # finds its own run's gate in the global listing without reading
@@ -428,9 +432,8 @@ class ApprovalCoordinator:
 
 
 def _question_initiator(state: Any, slot_key: str) -> Principal:
-    """Who started the turn that asked: the latest user message's author."""
-    slot = getattr(state, "_slots", {}).get(slot_key)
-    return turn_initiator(getattr(slot, "messages", None))
+    """Who started the turn that asked (``running_turn_initiator``)."""
+    return running_turn_initiator(getattr(state, "_slots", {}).get(slot_key))
 
 
 #: Retained outcomes cover one ask per live dashboard slot; terminal entries yield first.

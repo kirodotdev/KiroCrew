@@ -10,7 +10,10 @@ With no NAME it prints each model's exact ``--model`` string, its label and a
 default marker. With NAME it says whether the name is in the list and, when it
 is not, the closest names. ``--json`` prints the same data for scripts. A
 degraded gateway answer (signed out, list unavailable) is reported with the
-gateway's own message and exits 1, as the picker shows its notice.
+gateway's own message and exits 1, as the picker shows its notice. A cold
+answer (``auto`` alone marked ``"cold": true`` until a session records the
+account's list) is reported the same way: that row is not the account's list,
+so no name is judged against it, as the picker keeps a pinned name while cold.
 
 shortcut: the gateway serves a cached list without saying how old it is, so this
 command cannot flag a stale list; add an age field to ``/api/models`` when a
@@ -39,6 +42,9 @@ from kiro_crew.terminal_safe import safe_terminal_line
 # (a missing bundle, no sandbox) is printed without inviting a retry.
 _SIGNED_OUT_CODES = frozenset({"kiro_prerequisite_required", "kas_bundle_sign_in_required"})
 _RETRYABLE_CODES = frozenset({"model_list_unavailable", "model_list_revalidating"})
+# Only a route that starts no probe marks its answer cold, so the list fills
+# when a session starts, not by waiting.
+_NOT_RECORDED = "model list not recorded yet for this account; start a chat, then try again"
 _AUTO = "auto"
 
 
@@ -93,6 +99,17 @@ def check_name(name: str, names: list[str]) -> tuple[bool, list[str]]:
     return False, [by_fold[c] for c in close]
 
 
+def _marked_cold(payload: object) -> bool:
+    """Whether any ``/api/models`` row carries ``"cold": true``, as the picker reads it.
+
+    The mark is on the lone ``auto`` row ``models_kas_bundle._cold_response``
+    serves while no session has recorded the signed-in account's list.
+    """
+    return isinstance(payload, list) and any(
+        isinstance(row, dict) and row.get("cold") is True for row in payload
+    )
+
+
 def _fetch(port: int) -> tuple[object | None, str]:
     """GET ``/api/models`` from the gateway: ``(payload, "")`` or ``(None, error)``."""
     req = urllib.request.Request(
@@ -102,7 +119,10 @@ def _fetch(port: int) -> tuple[object | None, str]:
     try:
         # The gateway answers a cold catalog within its own 10 s bound.
         with _gateway_send(req, port, 20, "cli_models_list") as resp:
-            return json.loads(resp.read()), ""
+            payload = json.loads(resp.read())
+        if _marked_cold(payload):
+            return None, _NOT_RECORDED
+        return payload, ""
     except _peer_refusal() as exc:
         return None, f"gateway ownership not verified: {exc}"
     except urllib.error.HTTPError as exc:

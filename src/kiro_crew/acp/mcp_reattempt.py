@@ -31,14 +31,33 @@ same turn-start re-attempt, from the same per-server budget.
 :func:`is_sse_fallback_failure` reads the one failure KAS reports for a remote OAuth
 server it holds no grant for, the error its legacy SSE fallback gets back; the
 KAS sign-in probe (``session_handle_mcp._probe_mcp_sign_in``) runs only on it.
+
+:func:`sandbox_refusal_hint` reads one failure no re-attempt can cure: the engine
+refusing, under an organization's sandbox rule, every server it would start
+itself. The readiness barrier's start error carries its wording.
+
+:func:`retried_over_loopback` is the one re-attempt of a whole session start:
+when the engine refused Crew's own stdio servers under an organization's sandbox
+rule (:class:`SandboxRuleRefusal`, decided by
+``kas_registry_loopback.sandbox_rule_refused``), the start runs once more with
+them as web entries on Crew's loopback site.
 """
 
 from __future__ import annotations
 
+import functools
+import logging
 import re
+from collections.abc import Awaitable, Callable
+from typing import Any
 
+from kiro_crew import platform_compat
+from kiro_crew.acp.session_handle_runtime_contract import AcpRuntimeError
 from kiro_crew.acp.transport_errors import is_auth_failure_output
+from kiro_crew.kas_registry_loopback import LOOPBACK_HOST
 from kiro_crew.mcp_gateway.backend_handshake import INITIALIZE_DEADLINE_REASON
+
+logger = logging.getLogger(__name__)
 
 #: Re-attempts per server per session. Each is one connect attempt of a server
 #: that is already failed or dropped, so a server that never recovers costs at
@@ -145,3 +164,76 @@ def is_sse_fallback_failure(error_message: object) -> bool:
     (``SSE error: Non-200 status code (405)``), with any status code.
     """
     return isinstance(error_message, str) and _SSE_NON_200 in error_message
+
+
+#: The engine's ``errorMessage`` for a server it refused to start itself under an
+#: organization's sandbox rule. Matched whole, so any other wording gets no hint.
+_SANDBOX_REFUSAL = "Your organization requires the sandbox for MCP servers, and it is not running."
+
+
+def sandbox_refusal_hint(state: object, error_message: object) -> str:
+    """What the engine's sandbox refusal means, for a start error; ``""`` otherwise.
+
+    The engine refuses every server it would start itself, and a start error
+    names only the first required one, so it reads as that one server's own
+    fault. The hint never advises a step that would drop the organization's rule.
+    """
+    if state != "failed" or error_message != _SANDBOX_REFUSAL:
+        return ""
+    return (
+        " This is Kiro's organization sandbox rule, not a fault in the named server:"
+        " from Kiro CLI 3.7, Kiro refuses to start every Kiro Crew tool server when"
+        " your organization requires Kiro's sandbox, or when Kiro could not read your"
+        " organization's rules, and that sandbox is not running. Turning the named"
+        " server off will not help; check with your organization's admin."
+    )
+
+
+class SandboxRuleRefusal(AcpRuntimeError):
+    """A start whose stdio servers of Crew's the engine refused under the sandbox rule."""
+
+
+def retried_over_loopback(
+    start: Callable[..., Awaitable[Any]],
+) -> Callable[..., Awaitable[Any]]:
+    """Run a session start once more, with web entries, after a :class:`SandboxRuleRefusal`.
+
+    Wraps ``create_session`` and ``load_session``. The refused start has freed
+    its session by the time it raises. Every start decides for itself, from its
+    own frames: nothing is remembered, so a later start whose rules the engine
+    cannot read is not sent web entries. Without a listener, and on Windows,
+    the refusal stands.
+    """
+
+    @functools.wraps(start)
+    async def run(self: Any, *args: Any, **kwargs: Any) -> Any:
+        try:
+            return await start(self, *args, **kwargs)
+        except SandboxRuleRefusal:
+            if platform_compat.IS_WINDOWS:
+                # shortcut: only kiro-cli's engine refuses today, and on Windows the
+                # engine below kiro-cli is not looked for (``loopback_peer.engine_pid``),
+                # so the site would refuse it. The refusal stands there until it is.
+                raise
+            from kiro_crew.dashboard import registry_loopback_site  # noqa: PLC0415
+
+            port = await registry_loopback_site.web_port()
+            if not port:
+                raise
+            logger.info(
+                "the organization's sandbox rule refused Crew's stdio MCP servers on "
+                "runtime pid %s; starting the session with them as web entries on %s:%s",
+                self.pid,
+                LOOPBACK_HOST,
+                port,
+            )
+            return await start(self, *args, **{**kwargs, "crew_web_port": port})
+
+    # Name the wrapper's code after the method, as the Bot-chat start record
+    # above it does (a coroutine's and a task's repr print it).
+    code = run.__code__  # type: ignore[attr-defined]
+    if hasattr(code, "co_qualname"):
+        run.__code__ = code.replace(  # type: ignore[attr-defined]
+            co_name=start.__name__, co_qualname=start.__code__.co_qualname  # type: ignore[attr-defined]
+        )
+    return run

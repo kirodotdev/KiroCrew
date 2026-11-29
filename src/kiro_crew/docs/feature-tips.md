@@ -19,7 +19,7 @@ While a turn runs, the "Thinking…" line can also show one short tip about a da
 - One tip is picked at random when the turn starts and stays until the turn ends. It does not change mid-turn.
 - A tip shows only when its control works where you are: for example, the microphone tip needs a browser that can record, and the terminal tips need Terminal turned on.
 - They show in the dashboard chat, not in an embedded or popped-out chat or a temporary session.
-- On a phone (a window under 768 px wide) the tip sits on its own line under "Thinking…". It shows only when it fits on that one line; a longer tip is not shown. Tips for desktop-only controls (Split View, the Terminal rail, Focus mode) never show on a phone.
+- On a phone (a window under 768 px wide) the tip sits on its own line under "Thinking…". It shows only when it fits on that one line; a longer tip is not shown. Tips for desktop-only controls (Split View, the Terminal rail, Focus mode) never show on a phone. The Focus mode tip does not show on a touch screen at any width either, because Focus mode is not offered there.
 - Hover the tip and click its X to dismiss it for good. The Feature Tips switch turns these off too.
 - Showing or dismissing one does not start the card's cadence gate.
 

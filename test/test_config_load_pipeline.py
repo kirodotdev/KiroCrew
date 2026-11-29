@@ -295,6 +295,30 @@ class TestBuildConfig:
             loader.ExternalRegistryConfig(repo="fixture/repo", branch="mainline")
         ]
 
+    def test_a_jira_auth_entry_keeps_its_custom_field_list_even_when_empty(self, tmp_path, caplog):
+        rows = [
+            {
+                "host": "a.example",
+                "custom_fields": [
+                    " customfield_1 ",
+                    "customfield_1",
+                    "customfield_2,-comment",
+                    "customfield_x",
+                    "customfield_\u00b2",
+                    "Acceptance Criteria",
+                    "-comment",
+                    7,
+                    "",
+                ],
+            },
+            {"host": "b.example", "custom_fields": []},
+            {"host": "c.example", "custom_fields": None},
+        ]
+        caplog.set_level(logging.WARNING, logger=_LOGGER)
+        cfg = loader.build_config(_document(tmp_path, {"dashboard": {"jira_auth": rows}}))
+        assert [e.custom_fields for e in cfg.dashboard.jira_auth] == [["customfield_1"], [], None]
+        assert "'Acceptance Criteria'" in caplog.text
+
     def test_an_omitted_pool_size_reads_the_constant_at_call_time(self, tmp_path, monkeypatch):
         monkeypatch.setattr(loader, "DEFAULT_POOL_SIZE", 3)
         assert loader.build_config(_document(tmp_path, {"session": {}})).session.pool_size == 3

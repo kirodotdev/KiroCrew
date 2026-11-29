@@ -132,7 +132,7 @@ _FORK_LANE_MARKER_PREFIX = "<!-- ai-review-fork-lane run="
 MAX_RERUN_ATTEMPTS = 3
 
 # Wall-clock bound, in seconds, on every child process. The sweep runs in a
-# shared concurrency group with a 15-minute job timeout, so one hung ``gh`` call
+# shared concurrency group with a 30-minute job timeout, so one hung ``gh`` call
 # would otherwise hold that group for every PR until the job is killed. A
 # timed-out call is treated like any other failed read: report, move on, retry
 # next tick. A paginated read or the disposition gate's comment walk fits well

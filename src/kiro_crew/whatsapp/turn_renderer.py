@@ -48,8 +48,10 @@ from kiro_crew.constants import (
     strip_control_comments,
 )
 from kiro_crew.messaging.approval import (
+    INPUT_HIDDEN,
     TIMEOUT_NOTICE,
     abandon_approval,
+    approval_input_lines,
     build_approval_prompt,
     open_approval,
 )
@@ -73,6 +75,7 @@ from kiro_crew.whatsapp.group_gate import SILENCE_SENTINEL
 from kiro_crew.whatsapp.renderer import (
     _redact_all,
     display_safe_text,
+    render_chunks,
     render_chunks_off_loop,
 )
 
@@ -115,6 +118,29 @@ def _is_silence(body: str) -> bool:
     visible, _ = strip_thinking_tags(body, strip_whitespace=True, hide_partial=True)
     bare = visible.strip().strip("`*_~. ")
     return not bare or bare == SILENCE_SENTINEL
+
+
+def _approval_prompt(title: str, purpose: str, identity: tuple[str, str], tool_input: str) -> str:
+    """The screened approval prompt, its input block kept only as the send delivers it.
+
+    The send converts and screens the whole prompt again (``render_chunks``), and a
+    rewrite there (a key the whole text shows, or a reduction) can reach the block,
+    which the approver reads as exactly what the tool gets. So the block stays only
+    when the one chunk WhatsApp receives carries it unchanged and holds no other
+    triple backtick, which WhatsApp would pair with a fence even mid-line (a title or
+    purpose can carry one); otherwise :data:`INPUT_HIDDEN` takes its place.
+    Blocking: run it off the loop.
+    """
+    block = approval_input_lines(tool_input)
+    prompt = display_safe_text(build_approval_prompt(title, purpose, identity, block))
+    if block.startswith("```"):
+        sent = render_chunks(prompt)
+        whole = len(sent) == 1 and f"\n{block}\n" in f"\n{sent[0]}\n"
+        if not whole or sent[0].count("```") != 2:
+            prompt = display_safe_text(
+                build_approval_prompt(title, purpose, identity, INPUT_HIDDEN)
+            )
+    return prompt
 
 
 class WhatsAppRenderer(Renderer):
@@ -485,7 +511,7 @@ class WhatsAppRenderer(Renderer):
         and purpose are taken as a PAIR: a permission is not always preceded by its
         own titled tool call, so a remembered name can be the previous tool's, and
         pairing a supplied title with a remembered purpose would describe two
-        different tools in one prompt.
+        different tools in one prompt. ``tool_input`` is always the event's own.
 
         The prompt's own message id is KEPT, because the ball is now in the
         operator's court and this channel declares ``edit=True``: on a timeout the
@@ -506,14 +532,15 @@ class WhatsAppRenderer(Renderer):
             on_timeout=self._announce_approval_timeout,
         )
         try:
-            # Screened, not sent through ``_send``: the tool title and purpose are
-            # model-authored and reach the chat with no scan of their own, but this
+            # Screened, not sent through ``_send``: the tool title, purpose and input
+            # are model-authored and reach the chat with no scan of their own, but this
             # is a prompt rather than the reply, so it must not set ``delivered``
             # and start a group cooldown for an answer nobody has given yet.
-            self._prompt_id = await self._transport.send_message(
-                self._chat,
-                display_safe_text(build_approval_prompt(title, purpose, self.prompt_mcp_identity)),
+            # Off-loop: the input's screen can read a whole large write.
+            prompt = await asyncio.to_thread(
+                _approval_prompt, title, purpose, self.prompt_mcp_identity, tool_input
             )
+            self._prompt_id = await self._transport.send_message(self._chat, prompt)
         except Exception:
             # The entry is opened before the send because the send is what can
             # fail. Leaving it behind would let the NEXT message the operator

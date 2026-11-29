@@ -106,10 +106,14 @@ No component carries chat history (`sessions/*.jsonl`, the dashboard's chats).
 Restoring `config` prints a warning that chats from the source machine will not
 appear.
 
-Crew agent templates in `<kiro home>/agents` (`~/.kiro/agents`) are not carried
-either, by `kirocrew snapshot` or by the dashboard export. The dashboard names
-the templates your crews use that the export leaves out, and on import names the
-ones this machine is missing.
+`kirocrew snapshot` does not carry the crew agent templates in `<kiro home>/agents`
+(`~/.kiro/agents`) either. The dashboard export carries the ones your crews use when
+its "Include agent templates" box is on. Keys and passwords in their tool settings
+(environment values, headers, sign-in secrets) are blanked out, so fill them in after
+you import; anything inside a command or web address is copied as is. After an
+export the dashboard names the templates your crews use that it left out (all of
+them with the box off), and on import it names the ones this machine is missing.
+A memory-only export carries none and names none.
 
 The servers you add on the MCP Servers page are kept in `mcp.json` in the data
 home, which rides in `config`. The dashboard export does not carry that file, and

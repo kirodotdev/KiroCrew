@@ -2,13 +2,21 @@
 
 from __future__ import annotations
 
+import asyncio
+import importlib
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from tapped_option_helpers import quick_prompt_cr  # noqa: F401
+from tapped_option_helpers import BODY, LABEL, recording_builder
 
+from conftest import MockSlackClient
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY
 from kiro_crew.slack import handler
+from kiro_crew.slack import interactions as ix
+from kiro_crew.slack.format import OPTIONS_ACTION_PREFIX
 from kiro_crew.slack.handler_runtime import dispatch
+from kiro_crew.testing.wait import await_until
 
 pytestmark = pytest.mark.asyncio
 
@@ -200,3 +208,60 @@ async def test_a_closed_owner_on_another_agent_refuses_a_bang_label() -> None:
 
     assert await refused(interpret_commands=False) is True
     assert await refused(interpret_commands=True) is False
+
+
+def _options_click(label: str) -> tuple[dict, dict]:
+    """A single-click OPTIONS press on *label*, in thread ``t1`` (linked to no slot)."""
+    button = {
+        "type": "button",
+        "action_id": f"{OPTIONS_ACTION_PREFIX}0",
+        "text": {"type": "plain_text", "text": label},
+        "value": label,
+    }
+    payload = {
+        "user": {"id": "U1"},
+        "team": {"id": "T1"},
+        "message": {
+            "ts": "m1",
+            "thread_ts": "t1",
+            "blocks": [{"type": "actions", "elements": [button]}],
+        },
+    }
+    return payload, dict(button)
+
+
+@pytest.mark.usefixtures("quick_prompt_cr")
+async def test_a_tapped_option_in_an_unlinked_thread_sends_its_quick_prompt_label_as_written(
+    tmp_path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The press runs the real turn: the prompt the context build returns carries the
+    label word for word, while the same text typed still loads the quick prompt."""
+    handler.set_owner_id("U1")
+    handler.set_allowed_users([{"slack_id": "U1"}])
+    builder = recording_builder(tmp_path)
+    sessions = importlib.import_module("test_thread_parent_context").FakeSessionManager()
+    orch = MagicMock()
+    orch.slack = MockSlackClient()
+    orch.sessions, orch.ctx_builder, orch.dashboard_state = sessions, builder, None
+    orch.cron_svc = orch.conv_log = orch.consolidator = None
+    orch.subagent_mgr = orch.task_runner = None
+    orch._handler_tasks = set()
+    monkeypatch.setattr(ix, "_orch", orch)
+    monkeypatch.setattr(ix, "is_allowed_user", lambda uid: True)
+
+    payload, action = _options_click(LABEL)
+    await ix._handle_options(payload, action, "C1", "m1")
+    await await_until(asyncio.gather(*orch._handler_tasks), what="the tapped option's turn")
+    assert builder.requests() == [LABEL]
+
+    await handler.handle_message(
+        orch.slack,
+        sessions,
+        "C1",
+        LABEL,
+        thread_ts="t2",
+        msg_ts="t2.1",
+        user_id="U1",
+        context_builder=builder,
+    )
+    assert BODY in builder.built[-1]

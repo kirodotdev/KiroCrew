@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import contextlib
+import logging
 import os
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
@@ -91,6 +92,21 @@ def test_get_pending_returns_body_and_scripts(loader):
     # Pending scripts are NOT executable.
     sf = loader._pending_root() / "with-script" / "scripts" / "run.py"
     assert not (os.stat(sf).st_mode & 0o111)
+
+
+def test_an_unreadable_candidate_file_warns_once_without_its_path(loader, caplog):
+    """An undecodable SKILL.md still reads as no candidate, now with one WARNING per process."""
+    _stage(loader, "undecodable")
+    _stage(loader, "readable")
+    (loader._pending_root() / "undecodable" / "SKILL.md").write_bytes(b"\xff\xfe not utf-8")
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.skills"):
+        assert loader.get_pending_skill("undecodable") is None
+        assert loader.get_pending_skill("undecodable") is None
+        assert loader.get_pending_skill("readable") is not None
+    assert [r.getMessage() for r in caplog.records if "unreadable;" in r.getMessage()] == [
+        "pending skill unreadable; step=skill_md error=UnicodeDecodeError"
+    ]
+    assert str(loader._pending_root()) not in caplog.text
 
 
 def test_approve_promotes_and_marks_scripts_executable(loader):

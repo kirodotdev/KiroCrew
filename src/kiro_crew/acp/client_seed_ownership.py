@@ -10,7 +10,7 @@ Each function here whose first parameter is ``self`` is a ``ClaudeAcpClient`` me
 class binds it by name, so it reads and writes the session's own state on the instance,
 and a patch of the method on the class or on an instance reaches every caller.
 
-Instance fields written: ``_claude_settings_authored``,
+Instance fields written: ``_claude_project_memory_loaded``, ``_claude_settings_authored``,
 ``_claude_settings_claim_unrevoked``, ``_claude_settings_shared``,
 ``_claude_settings_written``, ``_claude_worker_builtin_tools``,
 ``_permission_surface_share_validated``.
@@ -733,6 +733,8 @@ def _reset_settings_seed_state(self: ClaudeAcpClient) -> None:
     self._claude_settings_shared = False
     self._permission_surface_share_validated = False
     self._claude_worker_builtin_tools = None
+    # The project memory the last envelope let load died with the process.
+    self._claude_project_memory_loaded = False
 
 
 async def _discard_settings_seed(self: ClaudeAcpClient) -> None:

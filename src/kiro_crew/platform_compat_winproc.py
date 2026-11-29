@@ -435,7 +435,7 @@ def descendant_termination_handles(
             # OpenProcess failure (including ACCESS_DENIED) is not proof of
             # death. Require a fresh, successful FULL snapshot and account for
             # surviving entries that still reference a vanished candidate.
-            # Enumeration errors propagate; pid_exists(False) is ambiguous.
+            # Enumeration errors propagate.
             fresh_map = _windows_process_parent_map()
             remaining = unopened.intersection(fresh_map)
             opened_here = set(opened)

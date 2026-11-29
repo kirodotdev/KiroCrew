@@ -696,6 +696,18 @@ class TestDocumentPass:
         _write_docx(root / "street.docx", ["Straße"])
         assert _files(await _grep(root, "strasse")) == set()
 
+    def test_a_match_past_the_preview_cut_stays_in_a_document_preview(self, tmp_path):
+        """The window around a late match is the one the text engines use (see
+        ``test_file_grep_preview.py``); this is the document pass's own caller of it."""
+        paragraph = "x" * 600 + " needleword " + "y" * 50
+        _write_docx(tmp_path / "long.docx", [paragraph])
+        hits, skipped, truncated = f._grep_docs(
+            str(tmp_path), "needleword", f.time.monotonic() + 30, 0
+        )
+        assert (skipped, truncated) == (0, False)
+        # The paragraph ends inside the window, so the preview is shorter than the cap.
+        assert [h["preview"] for h in hits] == ["…" + paragraph[521:]]
+
 
 # ── helpers ──────────────────────────────────────────────────────────────────
 
@@ -1178,7 +1190,7 @@ class TestTheQueryTravelsInTheBody:
     @pytest.mark.asyncio
     async def test_a_get_with_the_query_in_the_url_is_not_a_route(self, tree):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-grep?root={tree}&q=needle")
+            resp = await client.get("/api/file-grep", params={"root": str(tree), "q": "needle"})
             assert resp.status == 405
 
     @pytest.mark.asyncio

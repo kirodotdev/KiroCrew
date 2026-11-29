@@ -313,7 +313,21 @@ must see, but never saves it as its last-good list, and reads again every 8
 seconds with no failure notice. That is `modelListHealth`'s cold flag, kept
 apart from `degraded`: the failure notices read only `degraded`, and the
 composer chip and the split-pane picker read either before they call a pinned
-model unavailable, so a pin keeps its name while the list is cold. A failed read
+model unavailable, so a pin keeps its name while the list is cold. The held list
+(the browser's last-good copy of the configured list, `kc.acp.models.v1`: 24 h,
+stamped with the account tag and with the route, the raw `agent.acp_backend` and
+`agent.kas_bundle` the page's config names, dropped on a backend switch or
+sign-in change) is also what every picker shows before a page's first answer
+arrives (`useAvailableModels`'s `placeholderData`, configured list only), and
+only for the route it was saved under: the route the config names once it is
+read, and before that the route this browser's config last named
+(`kc.acp.route.v1`), so a reload shows it at once and a config answer naming
+another route swaps it for that route's list or `auto`. A switch made in this
+browser is recorded as it lands, so it never shows the old route's models; a slow
+`/api/models` never leaves the picker on `auto` alone, and the live read still
+runs and replaces it. A list whose route changed while it was in flight is not
+saved, and a failed read never falls back to another route's list. A held list found when the page loads sets the same cold flag
+until that first live answer, so it cannot call a pin unavailable either. A failed read
 while cold still falls back to the held list, as every failed read does, and
 each re-read still goes through kiro-cli's readiness gate, which probes kiro-cli
 again at most every 30 seconds. One cold read there keeps the gate's 503
@@ -629,6 +643,19 @@ the claude backend advertised that alias, so the adapter resolves its own curren
 model rather than the registry's versioned id. With a cold cache, or a backend that
 advertises only versioned ids, the registry fold applies.
 
+Every passthrough alias is also listed on a registry row (`haiku` on
+`haiku-5.5-1m`, as `opus` and `sonnet` are on their rows), and that row answers
+what the bare spelling cannot. It carries the alias's `supports_effort`: a
+version-less `haiku` has no version for `effort.haiku_supports_effort` to read, so
+the row that owns the alias decides, and a Haiku spelling no row owns stays
+refused. And it makes the versioned spellings (`claude-haiku-5.5`,
+`claude-haiku-5-5`) the claude backend's own vocabulary, so a pin spelled that way
+stays in scope on claude instead of being read as chosen for kiro, translates to
+the row's provider id, and reaches an adapter that advertises only the alias as
+`haiku` through the version-less-alias fallback above. Without the row the two
+checks disagree: the alias pins but drops the effort, and the versioned id keeps
+the effort but is scoped out.
+
 Three more sites apply the same rule on the wire, and one on the picker:
 `AcpClient._apply_startup_model`, `apply_configured_model` for a session on a
 shared runtime (above), the warm-pool post-claim switch in `session_allocation.py`
@@ -753,6 +780,36 @@ its own once the cache refreshes with a list that carries it.
   the dashboard resets the session so a cold start runs the inherited level or none.
   The dashboard's clear passes `every_model=True`, so a live clear also drops the
   levels stored for models the session ran before, as the reset would.
+- A Default the dashboard records without that live clear still reaches kiro-cli,
+  which reads its level from the workspace `cli.json` at spawn. Mid-turn, the
+  route defers the push but runs `forget_effort` at once: the stored levels and
+  the model's `cli.json` entry go, with no RPC under the turn, and the session's
+  recorded override drops. With no live session (or a live clear that raised, a
+  model that takes no effort, a rebind), it sets `slot._effort_overlay_clear`,
+  persisted beside the effort as `effort_overlay_clear`. The slot's next dashboard
+  spawn (`dashboard/effort_overlay_mark.py`) passes it as `clear_effort_overlay`,
+  bypasses the warm pool, and the provider's start removes that model's entry
+  before it reads the file back (`_clear_default_overlay_entry`); the mark drops
+  once that clear lands. A Bot chat's follow clear marks a chat that held a level
+  the same way.
+  An unpinned (`auto`) session is not covered: it has no model id until kiro-cli
+  names one at spawn. A chat that never picked a level is unmarked and still
+  mirrors the file.
+- A slot keeps a level the serving model does not offer, for a model that does.
+  Where the harness advertises its vocabulary (`ACP_BACKENDS_EFFORT_FROM_ADVERTISED_OPTION`),
+  a live session's `selection-capabilities` answer then adds `effort_unapplied`
+  (the slot's level, or with no pick the level it inherits through
+  `resolve_session_effort`) and `effort_running`: the effort option's `currentValue`,
+  else the level the session resolves, else `""` when the model decides
+  (`AcpProvider.effort_left_unapplied`). With no pick the answer also carries
+  `effort_inherited: true`, and a chip with no pick trusts only such a pair.
+  The composer, split-pane and crew-window chips name the running level
+  (`Model decides` when it has no name) and say on their face that the pick is
+  not offered (`High · Max not offered`); their title and accessible name say it
+  in full, and the picker keeps showing the pick.
+  A session start that drops a stored level logs `ACP stored effort not applied`.
+  Where the level rides the model (kiro-cli, claude, codex) none of these fields
+  is reported: a kiro-cli refusal keeps the slot's level as before.
 - The chat composer reads `GET /api/chat/slots/{slot}/selection-capabilities` for
   the active ACP session's backend, effort support, and ordered effort levels. A
   missing session answers `known: false`. Where the level rides the model
@@ -766,7 +823,9 @@ its own once the cache refreshes with a list that carries it.
   30 seconds, and a model or agent switch invalidates it immediately. Where the
   harness carries a session option (goose, pi) or a model pair (codex), a live
   session on that harness runs a model of its own, and its levels can follow that
-  model. It reports a definite `false` only when its build advertises no effort
+  model. The session read is the crew's own (a slot that picked that crew, never a
+  template slot of the same name), else the newest on that harness; a template
+  slot reads the newest. It reports a definite `false` only when its build advertises no effort
   option. An option offering `off` alone, or no level, reports `null` with no
   levels: that is the other session's model speaking (goose does this per model).
   A pair-id harness with the option reports `effort_supported: null` and keeps

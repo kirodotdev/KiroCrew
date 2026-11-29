@@ -54,7 +54,6 @@ import json
 import logging
 import os
 import re
-import shlex
 import stat
 import threading
 from collections.abc import Collection
@@ -242,14 +241,6 @@ def kas_offered() -> bool:
         return False
 
 
-def _shell_quoted(path: Path) -> str:
-    """*path* as one shell argument: POSIX single quotes, or Windows double quotes."""
-    text = str(path)
-    if os.name == "nt":
-        return f'"{text}"' if any(c.isspace() for c in text) else text
-    return shlex.quote(text)
-
-
 def _home_relative(path: Path) -> str:
     """*path* as ``~/...`` when it sits under the home directory, else absolute."""
     try:
@@ -277,8 +268,9 @@ def _ordinary_mode_explanation(agent: str, *, kiro_cli_engine: bool = False) -> 
     """
     from kiro_crew.agent import kiro_agents_dir_path
     from kiro_crew.agent_discovery import _read_agent_spec
+    from kiro_crew.shell_quoting import shell_quoted
 
-    display = f"~/.kiro/agents/{agent}.json"
+    display = f"{_home_relative(kiro_agents_dir_path())}/{agent}.json"
     missing = (
         f"its {display} is likely missing.",
         "Run `kirocrew setup --agent-only` to materialize the agent config.",
@@ -304,7 +296,7 @@ def _ordinary_mode_explanation(agent: str, *, kiro_cli_engine: bool = False) -> 
     # directory away from ``~/.kiro/agents``, and the command has to validate the
     # file kiro-cli dropped, not a copy at the default path.
     display = _home_relative(target)
-    validate = f"`kiro-cli agent validate --path {_shell_quoted(target)}`"
+    validate = f"`kiro-cli agent validate --path {shell_quoted(target)}`"
     if isinstance(data, dict):
         for key, alias in _ALIASED_SPEC_KEYS:
             if key in data and alias in data:

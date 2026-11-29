@@ -232,7 +232,7 @@ export function LinkCard({ meta, href, icon }: { meta: LinkMeta; href: string; i
             {meta.title || meta.domain}
           </span>
           {meta.description && (
-            <span className="mt-0.5 block text-[13px] leading-snug text-muted line-clamp-2">
+            <span className="mt-0.5 text-[13px] leading-snug text-muted line-clamp-2">
               {meta.description}
             </span>
           )}

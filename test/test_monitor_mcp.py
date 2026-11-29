@@ -15,6 +15,15 @@ def test_monitor_watch_does_not_offer_an_unenforced_evidence_scope():
     assert "evidence_scope" not in schema["inputSchema"]["properties"]
 
 
+def test_monitor_stop_says_a_woken_turn_re_arms_with_update_not_a_replacement():
+    description = next(i for i in control.schemas() if i["name"] == "monitor_stop")["description"]
+
+    assert "re-arm or revise it with monitor_update" in description
+    assert "not monitor_stop then monitor_start or monitor_watch" in description
+    assert "once that turn stops the loop that woke it" in description
+    assert "the turn may not start a replacement" in description
+
+
 def test_monitor_watch_is_stateless_and_canonical(gateway_posts):
     with patch("kiro_crew.mcp_core._resolve_session_key_strict", return_value="dashboard:chat-1"):
         result = mcp_core._call_tool(

@@ -26,6 +26,7 @@ import {
 } from '../../lib/searchErrorCause'
 import { cn } from '../../lib/utils'
 import { useColumnResize } from '../../hooks/useColumnResize'
+import { safeGetItem } from '../../utils/safeStorage'
 import { PierreWorkspaceTree, type TreeReveal } from '../../pierre/tree'
 import { mergeTreeMatches } from '../../lib/treeSearchMatches'
 import { treeIsPartial } from '../../pierre/treeFolderListings'
@@ -611,7 +612,7 @@ export default function FileBrowserRail({ projectDir, onFileOpen, onAddToContext
   const rail = useColumnResize(
     RAIL_W_KEY,
     () => {
-      const v = parseInt(localStorage.getItem(RAIL_W_KEY) || '', 10)
+      const v = parseInt(safeGetItem(RAIL_W_KEY) || '', 10)
       return Number.isFinite(v) ? Math.min(RAIL_MAX_W, Math.max(RAIL_MIN_W, v)) : RAIL_MIN_W
     },
     RAIL_MIN_W,

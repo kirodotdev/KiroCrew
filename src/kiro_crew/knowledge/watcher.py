@@ -354,6 +354,7 @@ class KnowledgeWatcher:
                                         on_committed=_record_committed,
                                         on_duplicate=_record_refused,
                                         count_toward_import_budget=False,
+                                        keep_edited_group=True,
                                     )
                                 except FileTooLargeError:
                                     # Warning already logged by the pipeline (names the file

@@ -26,8 +26,12 @@ import shutil
 import subprocess
 from pathlib import Path
 from types import SimpleNamespace
+from urllib.parse import urlencode
 
 import pytest
+from cloud_staging_walk_helpers import (  # noqa: F401 -- the fixture registers by import
+    host_directories_out_of_the_staging_walk,
+)
 from git_maintenance_helpers import git_maintenance_off_entries
 
 pytestmark = [
@@ -437,6 +441,7 @@ class TestBuildSourceFingerprint:
 # ---------------------------------------------------------------- cloud source tarball
 
 
+@pytest.mark.usefixtures("host_directories_out_of_the_staging_walk")
 class TestCloudSourceTarball:
     def test_fixed_key_programs_do_not_run(self, tmp_path):
         from kiro_crew.cloud import source
@@ -580,7 +585,9 @@ class TestDashboardFileDiff:
         from kiro_crew.dashboard.handlers.files import api_file_diff
 
         req = make_mocked_request(
-            "GET", f"/api/file-diff?path={path}", app=as_owner(web.Application())
+            "GET",
+            "/api/file-diff?" + urlencode({"path": str(path)}),
+            app=as_owner(web.Application()),
         )
         req["user"] = "local-app"
         req["app"] = ""

@@ -70,7 +70,8 @@ export function HostSandboxUnavailableCard({ meta, onContinue, continuing, owner
             : i18nT('pages.chat.errorCard.host_sandbox_teammate_unnamed')}
       </div>
       <div className="flex flex-wrap items-center gap-2">
-        <Btn onClick={onCopy} title={i18nT('pages.chat.errorCard.copy_details_hint')} aria-live="polite" data-testid="error-card-copy-details">
+        {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
+        <Btn className="border-border-strong bg-bg-elevated" onClick={onCopy} title={i18nT('pages.chat.errorCard.copy_details_hint')} aria-live="polite" data-testid="error-card-copy-details">
           <CopyIcon size={12} className="lucide-inline shrink-0" aria-hidden="true" />
           {copy === 'copied'
             ? i18nT('pages.chat.errorCard.copy_details_done')

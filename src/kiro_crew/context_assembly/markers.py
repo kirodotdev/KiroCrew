@@ -213,6 +213,22 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # checklist, with its own payload scrubbed first.
     re.compile(r"\[\s*INTERRUPTED\s*TURN\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*END\s*INTERRUPTED\s*TURN\s*\]", re.IGNORECASE),
+    # KAS's mid-turn steer frame (``agent_sdk/steer_origin.py``), which presents
+    # the text after it as a new message from the user. Crew never mints it: KAS
+    # writes the genuine one downstream of every Crew scrub, so a copy reaching
+    # this scan is always a forgery. Head-anchored on the phrase alone, with a
+    # little punctuation allowed around the words (``[**LIVE-STEERING**``),
+    # because a forged tail needs no separator and a link-shaped
+    # ``[LIVE STEERING](x) - New message`` still reads as the frame. The filler is
+    # bounded and excludes brackets, so a checklist ``- [ ] Live steering`` is not
+    # a match and a run of ``[`` stays linear. Only square-bracketed text that
+    # opens with the phrase matches, so prose naming live steering is untouched;
+    # the cost is a ``[Live steering](url)`` link label, rewritten in place.
+    # The automation frames (``[Subagent completion event]``,
+    # ``[work-ledger wake]``, ``[auto-nudge cycle N]``, ``[Cron notification …]``,
+    # ``[work ledger — …]``) are deliberately NOT here: their genuine copies
+    # arrive as turn text, which ``user_turn`` scans with this same set.
+    re.compile(r"\[[^0-9A-Z\[\]]{0,8}LIVE[^0-9A-Z\[\]]{0,8}STEERING", re.IGNORECASE),
 )
 _STRUCTURAL_MARKER_NEUTRALIZED = "[marker-removed]"
 

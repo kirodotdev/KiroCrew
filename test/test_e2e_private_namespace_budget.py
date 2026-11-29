@@ -83,6 +83,19 @@ def test_per_wait_budgets_alone_overrun_the_backstop():
     assert waits * constants["_PER_WAIT_SECONDS"] > _pytest_timeout()
 
 
+def test_the_lane_compiles_the_product_before_its_timed_boot():
+    """The gateway boot must read bytecode, not compile `src/kiro_crew` in its window."""
+    runs = [step.get("run", "") for step in _job()["steps"]]
+    timed = next(i for i, run in enumerate(runs) if "test_private_workflow_memory.py" in run)
+    warm = [
+        run
+        for run in runs[:timed]
+        if "-m compileall" in run and "src/kiro_crew" in run and "kirocrew/pycache" in run
+    ]
+
+    assert warm, runs[:timed]
+
+
 def test_every_wait_is_bounded_by_the_shared_budget():
     """No wait may compute its own deadline straight from the clock."""
     source = MODULE.read_text(encoding="utf-8")

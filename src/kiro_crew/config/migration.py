@@ -224,8 +224,12 @@ def base_shared_access_verify_due(path: Path) -> bool:
     to write. This reads the base file, and only when the merged view already looks
     due, so an ordinary load pays nothing. An unreadable file is never due.
     """
+    # Function-local: this module sits under the loader_* owners and imports none
+    # of them at module scope (test_config_module_boundaries pins the layering).
+    from kiro_crew.config.loader_locations import read_config_text
+
     try:
-        raw = json.loads(path.read_text(encoding="utf-8"))
+        raw = json.loads(read_config_text(path))
     except (OSError, ValueError):
         return False
     return isinstance(raw, dict) and shared_access_verify_due(raw) is not None

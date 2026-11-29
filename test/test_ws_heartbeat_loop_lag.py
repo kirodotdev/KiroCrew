@@ -20,6 +20,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from kiro_crew.dashboard import ws_heartbeat
+from kiro_crew.dashboard.ws_close_log import CLOSE_SIDE_KEY
 from kiro_crew.dashboard.ws_heartbeat import LagTolerantWebSocketResponse
 from kiro_crew.testing.wait import async_wait_until, await_until
 
@@ -148,6 +149,8 @@ class TestSilentPeer:
             await async_wait_until(lambda: ws.closed)
 
             assert ws.close_code == 1006
+            # The close line in ``ws_close_log`` names the heartbeat as the side.
+            assert ws.get(CLOSE_SIDE_KEY) == "heartbeat"
             writer.close()
         finally:
             await server.close()

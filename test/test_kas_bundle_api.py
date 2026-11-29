@@ -85,6 +85,8 @@ async def test_status_reports_the_pin_and_nothing_installed(cfg, monkeypatch):
         "error": "",
         "host_unsupported": "",
         "route": None,
+        "api_key_in_use": False,
+        "api_key_ignored": False,
         "chat_needs_sign_in": False,
         "engine_choice": "kiro_cli",
         "choice_saved": False,
@@ -210,6 +212,72 @@ async def test_status_says_when_a_new_chat_needs_crews_sign_in(
     assert body["chat_needs_sign_in"] is expected
 
 
+#: A made-up value in the key's place: no test here holds a real key.
+_FAKE_KEY = "fake-key-for-tests-only"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("key", "backend", "machine", "bundle", "lacks", "applies", "owner", "expected"),
+    [
+        (False, "kas", False, True, True, True, True, (False, False, True)),
+        (True, "kas", False, True, True, False, True, (False, True, True)),
+        (True, "kas", False, True, False, True, True, (True, False, False)),
+        (True, "kas", False, True, False, False, True, (False, True, False)),
+        (True, "kiro", False, True, True, True, True, (False, False, False)),
+        (True, "kas", False, False, False, True, True, (False, False, False)),
+        (True, "kas", True, True, True, True, True, (False, False, True)),
+        (True, "kas", False, True, True, True, False, (False, False, False)),
+    ],
+    ids=[
+        "no-key",
+        "key-set-not-used",
+        "key-signs-in",
+        "stored-sign-in-wins",
+        "kiro-cli-harness",
+        "relay-route",
+        "machine-mode",
+        "non-owner",
+    ],
+)
+async def test_status_says_what_a_set_api_key_does_on_crews_engine(
+    cfg, monkeypatch, key, backend, machine, bundle, lacks, applies, owner, expected
+):
+    """Two flags for the owner: the engine signs in with the key, or the key is set
+    and the engine is started without it. ``chat_needs_sign_in`` stays the route's own
+    answer (*lacks*), and the key itself is never in the reply."""
+    from kiro_crew.agent_sdk import kas_machine
+    from kiro_crew.auth import bridge
+
+    cfg.acp_backend = backend
+    if key:
+        monkeypatch.setenv("KIRO_API_KEY", _FAKE_KEY)
+    else:
+        monkeypatch.delenv("KIRO_API_KEY", raising=False)
+    monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
+    monkeypatch.setattr(kas_bundle, "kas_route", lambda *a, **k: SimpleNamespace(bundle=bundle))
+    monkeypatch.setattr(kas_bundle, "bundle_route_lacks_sign_in", lambda: lacks)
+    monkeypatch.setattr(
+        kas_machine, "configured_machine_auth", lambda: object() if machine else None
+    )
+    polled: list[bool] = []
+    monkeypatch.setattr(
+        bridge,
+        "api_key_sign_in_applies",
+        lambda environ, *, warn=True: polled.append(warn) or applies,
+    )
+    resp = await handler.api_kas_bundle_status(_FakeRequest(owner=owner))
+    body = _body(resp)
+    assert (
+        body["api_key_in_use"],
+        body["api_key_ignored"],
+        body["chat_needs_sign_in"],
+    ) == expected
+    assert _FAKE_KEY.encode() not in resp.body
+    # The dashboard polls this reply: the check never logs at WARNING for it.
+    assert True not in polled
+
+
 @pytest.mark.asyncio
 async def test_the_install_reply_carries_the_sign_in_need_too(cfg, monkeypatch):
     """The dashboard stores this reply in the status's cache entry, so a reply
@@ -292,6 +360,54 @@ async def test_install_is_owner_only(cfg, monkeypatch):
     resp = await handler.api_kas_bundle_install(_FakeRequest(owner=False))
     assert resp.status == 403
     assert _body(resp)["code"] == "owner_only"
+
+
+def _request_as(user, *, app=""):
+    """A request from *user* while ``U_OWNER`` is the configured owner."""
+    req = _FakeRequest()
+    req.app["state"].owner_id = "U_OWNER"
+    req._items = {"app": app, "user": user} if app is not None else {}
+    return req
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("subject", ["local-app", "local-startup"])
+async def test_a_session_from_before_the_owner_is_told_to_sign_in_again(cfg, monkeypatch, subject):
+    # Signed in before an owner was configured: still refused, and the refusal is the
+    # 401 the other owner gates give it, so the dashboard asks for a new sign-in.
+    monkeypatch.setattr(
+        kas_bundle, "install_pinned", lambda *a, **k: pytest.fail("a stale session installed")
+    )
+    req = _request_as(subject)
+    resp = await handler.api_kas_bundle_install(req)
+    assert resp.status == 401
+    assert _body(resp)["code"] == "stale_session_reauth"
+    assert handler._STATE_KEY not in req.app
+
+
+@pytest.mark.asyncio
+async def test_with_an_owner_configured_only_the_owner_installs(cfg, monkeypatch):
+    # Another user, an app token and a caller with no credential keep 403
+    # ``owner_only``; the owner's own new session starts the install.
+    calls = []
+    monkeypatch.setattr(
+        kas_bundle,
+        "install_pinned",
+        lambda base_url, **k: calls.append(base_url)
+        or SimpleNamespace(version=KAS_PIN_VERSION, root="/engines/kas"),
+    )
+    monkeypatch.setattr(kas_bundle, "installed_bundle", lambda **k: None)
+    for user, app in (("U_SOMEONE_ELSE", ""), ("U_OWNER", "some-app"), ("", None)):
+        resp = await handler.api_kas_bundle_install(_request_as(user, app=app))
+        assert resp.status == 403
+        assert _body(resp)["code"] == "owner_only"
+    assert calls == []
+
+    req = _request_as("U_OWNER")
+    resp = await handler.api_kas_bundle_install(req)
+    assert resp.status == 202
+    await req.app[handler._STATE_KEY]["task"]
+    assert calls == ["https://h.test"]
 
 
 @pytest.mark.asyncio

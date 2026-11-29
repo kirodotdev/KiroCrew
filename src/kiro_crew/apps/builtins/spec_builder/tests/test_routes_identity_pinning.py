@@ -427,7 +427,7 @@ async def test_controls_reject_a_stale_client_identity(tmp_path, monkeypatch):
     try:
         ex = await client.post(f"{_BASE}/specs/c/execute", json={"spec_dir": stale})
         st = await client.post(f"{_BASE}/specs/c/stop", json={"spec_dir": stale})
-        rm = await client.delete(f"{_BASE}/specs/c?spec_dir={stale}")
+        rm = await client.delete(f"{_BASE}/specs/c", params={"spec_dir": stale})
     finally:
         await client.close()
 

@@ -46,6 +46,7 @@ def _kas_provider(recorded: dict[str, str]):
         native_context_documents=dict(recorded),
         native_steering=True,
         member_dispatch_mounted=None,
+        loads_project_memory=False,
         served_model="",
     )
 

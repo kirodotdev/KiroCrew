@@ -124,19 +124,23 @@ class TestStreamProgress:
             "=== KiroCrew bootstrap starting Fri Nov 13 12:00:00 UTC 2026 ===",  # brand-ok
             "--- installing Node.js ---",
             "--- fetching + installing KiroCrew ---",  # brand-ok
+            # install.sh's step header, so the long install phase shows its sub-step.
+            "  [3/5] Build",
             "BOOTSTRAP FAILED: install.sh failed",
         ]
         noise = [
+            "  [1/5]Dependencies",
+            "  → Building frontend (website/)…",
             ".dist.next-29160-922f8f64/assets/heic-to-B9edJ3jv.js  3,150.90 kB │ gzip: 791.62 kB",
             "  git switch -",
             "Updating files:   6% (1616/26049)",
             "npm warn deprecated inflight@1.0.6: This module is not supported",
         ]
         # The second poll's markers sit under more than six raw lines, as on a real build.
-        polls = [[markers[0], noise[2], markers[1]], noise * 3 + [markers[2]] + noise * 3]
+        polls = [[markers[0], noise[2], markers[1]], noise * 3 + markers[2:4] + noise * 3]
         # install.sh's spinner rewrites one line with bare \r frames; a phase line can follow it.
         spinner = "\r  ⠋ Installing npm packages & building React app…\r"
-        polls[1].insert(len(noise), spinner + markers[3])
+        polls[1].insert(len(noise), spinner + markers[4])
 
         def run_on_this_host(instance_id, command, profile, region, **kwargs):
             with setup_log.open("a", encoding="utf-8") as fh:
@@ -160,7 +164,7 @@ class TestStreamProgress:
 
         out = capsys.readouterr().out
         box_lines = [ln.strip() for ln in out.splitlines() if "[box]" in ln]
-        assert sorted(box_lines) == sorted(f"[box] {m}" for m in markers)
+        assert sorted(box_lines) == sorted(f"[box] {m.strip()}" for m in markers)
         for raw in noise + [spinner]:
             assert raw.strip() not in out
         assert out.count("full log: /var/log/kirocrew-setup.log on the instance") == 1
@@ -273,7 +277,7 @@ def test_the_bootstrap_log_tail_is_best_effort(monkeypatch, outcome, expected):
     assert wizard._fetch_bootstrap_log(*ARGS) == expected
     args, kwargs = run.call_args
     assert (args[0], args[2:]) == ("i-0abc", ("dev", "us-east-1"))
-    assert "< /var/log/kirocrew-setup.log | grep -aE '^(=== |--- |BOOTSTRAP FAILED)'" in args[1]
+    assert "< /var/log/kirocrew-setup.log | grep -aE '^(=== |--- |BOOTSTRAP FAILED|" in args[1]
     assert kwargs == {"run_as": "root", "total_wait": 30}
 
 

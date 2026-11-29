@@ -440,7 +440,7 @@ async def test_native_slack_controls_do_not_wait_for_model_capacity(
         if revoked:
             assert "🔒 YOLO mode disabled." in replies
         if user == "UOTHER":
-            assert "⛔ Owner-only command." in replies
+            assert any(reply.startswith("⛔ Only the owner can use that.") for reply in replies)
     finally:
         release.set()
         if command is not None and not command.done():

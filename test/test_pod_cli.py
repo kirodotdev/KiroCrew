@@ -720,9 +720,26 @@ class TestUpVerb:
         assert "could not read the pod journal" in capsys.readouterr().err
 
 
-def test_a_windows_shell_gets_the_printed_path_in_double_quotes(
-    monkeypatch: pytest.MonkeyPatch,
+@pytest.mark.parametrize("windows", [False, True], ids=["posix", "windows"])
+def test_the_missing_dist_hint_names_the_website_folder_as_one_argument(
+    cfg: PodConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys, windows: bool
 ) -> None:
-    monkeypatch.setattr(rt, "IS_WINDOWS", True)
-    assert pod_cli._shell_quoted(Path("First Last")) == '"First Last"'
-    assert pod_cli._shell_quoted(Path("plain")) == "plain"
+    checkout = tmp_path / "First Last" / "wt"
+    website = str(checkout / "website")
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", windows)
+    monkeypatch.setattr(rt, "validate_new_name", lambda n: n)
+    monkeypatch.setattr(pod_cli, "_require_up_user_bus", lambda n, verb="up": None)
+    monkeypatch.setattr(pod_cli, "_limit_updates", lambda n, a: {})
+    monkeypatch.setattr(pod_cli, "_env_overrides", lambda n, a: {})
+    monkeypatch.setattr(pod_cli, "_resolve_or_die", lambda c, n: checkout)
+    monkeypatch.setattr(pod_cli.prov, "has_venv", lambda co: True)
+    monkeypatch.setattr(pod_cli.prov, "has_dist", lambda co: False)
+    args = argparse.Namespace(name="smoke", seed=None, provision=False)
+    with pytest.raises(SystemExit):
+        pod_cli._up(cfg, args)
+    (hint,) = [line for line in capsys.readouterr().err.splitlines() if "Build it" in line]
+    command = hint.split("Build it (slow, one-time):", 1)[1].strip()
+    if windows:
+        assert command == f'cd "{website}"'
+    else:
+        assert shlex.split(command) == ["cd", website]
