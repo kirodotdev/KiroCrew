@@ -467,7 +467,9 @@ def _loop_fires_before(loop: Any, cache_left_secs: float | None) -> bool:
     would only add a model call. A tick after it starts cold either way, so the
     chat may compact between ticks. A loop with no deadline (``next_due_ts`` 0:
     a fire in flight, or a countdown not yet started) or an unknown lifetime
-    counts as firing soon.
+    counts as firing soon. ``next_due_ts`` is wall-clock and the cache time is
+    measured on the monotonic clock, so only the two durations are compared,
+    never the two timestamps.
     """
     if cache_left_secs is None or loop.next_due_ts <= 0:
         return True
