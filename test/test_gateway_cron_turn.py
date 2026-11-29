@@ -889,3 +889,134 @@ async def test_a_sequence_superseded_after_an_earlier_step_ran_is_not_replayed(
     assert job.last_status == "error"
     assert "'beta'" in (job.last_error or "")
     assert job.consecutive_failures == failures
+
+
+# ── a key no session holds is retired with its run ──────────────────────────
+
+
+def _record_keys(fire: _Fire) -> dict[str, list[str]]:
+    """Record the keys registered, claimed and cleared, and which keys hold a session."""
+    seen: dict[str, list[str]] = {"register": [], "clear": [], "acquire": []}
+    live: set[str] = set()
+    fire.svc.register_active_session_key.side_effect = lambda _id, key: (
+        seen["register"].append(key),
+        fire.calls.append("register"),
+    )
+    fire.svc.clear_active_session_key.side_effect = lambda _id, key: (
+        seen["clear"].append(key),
+        fire.calls.append("clear"),
+    )
+
+    async def _get_or_create(key: str, **kw: Any) -> tuple[Any, bool, bool]:
+        seen["acquire"].append(key)
+        got = await fire._get_or_create(key, **kw)
+        live.add(key)
+        return got
+
+    async def _reset(key: str, **kw: Any) -> bool:
+        done = await fire._reset(key, **kw)
+        if done:
+            live.discard(key)
+        return done
+
+    fire.gw.sessions.get_or_create = AsyncMock(side_effect=_get_or_create)
+    fire.gw.sessions.reset = AsyncMock(side_effect=_reset)
+    fire.gw.sessions.has_session = MagicMock(side_effect=lambda key: key in live)
+    return seen
+
+
+def _stateless_keys(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Mint a fresh run key on every capture, as a stateless job does."""
+    minted = iter(range(1, 100))
+    monkeypatch.setattr(
+        gw_mod,
+        "build_cron_session_context",
+        lambda job: (f"cron:{job.id}:run{next(minted)}", job.message),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_failed_claim_retires_the_runs_key(fire: _Fire) -> None:
+    seen = _record_keys(fire)
+    fire.acquire_errors = [RuntimeError("agent process did not start")]
+
+    with pytest.raises(RuntimeError):
+        await fire.fire(_make_llm_job())
+
+    assert seen["clear"] == seen["register"] == ["cron:lj1"]
+    assert "release" not in fire.names()
+
+
+@pytest.mark.asyncio
+async def test_a_failed_claim_keeps_a_key_a_session_still_holds(fire: _Fire) -> None:
+    _record_keys(fire)
+    fire.gw.sessions.has_session = MagicMock(return_value=True)
+    fire.acquire_errors = [RuntimeError("agent process did not start")]
+
+    with pytest.raises(RuntimeError):
+        await fire.fire(_make_llm_job())
+
+    assert "clear" not in fire.names()
+
+
+@pytest.mark.asyncio
+async def test_a_transient_retry_after_the_claim_runs_and_resets_on_the_runs_key(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stateless_keys(monkeypatch)
+    seen = _record_keys(fire)
+    monkeypatch.setattr(
+        gw_mod,
+        "run_in_embed_pool",
+        AsyncMock(side_effect=[_Transient("throttled"), ("full prompt", None)]),
+    )
+    job = _make_llm_job()
+
+    assert await fire.fire(job) == "Agent response here"
+
+    assert seen["register"] == seen["acquire"] == ["cron:lj1:run1", "cron:lj1:run1"]
+    assert [c.args for c in fire.gw.sessions.reset.await_args_list] == [("cron:lj1:run1",)]
+    assert set(seen["clear"]) == {"cron:lj1:run1"}
+    assert job._cron_retry_session_key is None
+
+
+@pytest.mark.asyncio
+async def test_a_transient_retry_at_the_claim_runs_on_the_runs_key(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stateless_keys(monkeypatch)
+    seen = _record_keys(fire)
+    fire.acquire_errors = [_Transient("throttled")]
+
+    assert await fire.fire(_make_llm_job()) == "Agent response here"
+
+    assert seen["register"] == ["cron:lj1:run1", "cron:lj1:run1"]
+    assert set(seen["clear"]) == {"cron:lj1:run1"}
+
+
+@pytest.mark.asyncio
+async def test_an_acp_death_retry_runs_on_the_runs_key(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _stateless_keys(monkeypatch)
+    seen = _record_keys(fire)
+    fire.acquire_errors = [AcpProcessDied("ACP process pipe broken: Connection lost")]
+    job = _make_llm_job()
+
+    assert await fire.fire(job) == "Agent response here"
+
+    assert seen["register"] == ["cron:lj1:run1", "cron:lj1:run1"]
+    assert set(seen["clear"]) == {"cron:lj1:run1"}
+    assert job._cron_retry_session_key is None
+
+
+@pytest.mark.asyncio
+async def test_a_failed_step_claim_retires_the_steps_key(fire: _Fire) -> None:
+    seen = _record_keys(fire)
+    fire.acquire_errors = [RuntimeError("agent process did not start")]
+
+    with pytest.raises(RuntimeError):
+        await fire.fire(_sequence_job())
+
+    assert seen["register"] == ["cron:lj1:alpha"]
+    assert seen["clear"] == ["cron:lj1:alpha"]
