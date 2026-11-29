@@ -168,6 +168,49 @@ describe('ChatHistorySearch', () => {
     expect(await screen.findByTestId('chat-history-entries')).toBeInTheDocument()
   })
 
+  it('shows the results, not the calendar, when a query is typed while the calendar is open', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    expect(await screen.findByTestId('chat-history-calendar')).toBeInTheDocument()
+
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    expect(await screen.findAllByRole('option')).toHaveLength(2)
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+  })
+
+  it('opens the calendar from the Date entry again after a query was typed and cleared', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await screen.findAllByRole('option')
+    fireEvent.click(screen.getByRole('button', { name: 'Clear search' }))
+
+    expect(await screen.findByTestId('chat-history-entries')).toBeInTheDocument()
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    expect(await screen.findByTestId('chat-history-calendar')).toBeInTheDocument()
+  })
+
+  it('keeps the chosen day on screen as a chip and toggles it off, with the query typed after it', async () => {
+    const { input } = open()
+    fireEvent.click(screen.getByRole('button', { name: 'Date' }))
+    const label = NOW.toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })
+    fireEvent.click(await screen.findByRole('gridcell', { name: label }))
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenLastCalledWith(
+      'chat-7',
+      expect.objectContaining({ q: 'plum', since: dayEpoch(dayKey(NOW)), until: dayEpoch(dayKey(NOW), 1) }),
+      expect.anything(),
+    ))
+    expect(screen.queryByTestId('chat-history-calendar')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Show every day' }))
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenLastCalledWith(
+      'chat-7', expect.objectContaining({ q: 'plum', since: undefined, until: undefined }), expect.anything(),
+    ))
+  })
+
   it('previews a hit in the panel with the rows around it and reads more on request', async () => {
     const { input } = open()
     fireEvent.change(input, { target: { value: 'plum' } })
