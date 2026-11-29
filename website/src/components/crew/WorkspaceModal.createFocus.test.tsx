@@ -40,4 +40,17 @@ describe('WorkspaceModal Create focus', () => {
     expect(document.activeElement).toBe(create)
     expect(create.hasAttribute('aria-disabled')).toBe(false)
   })
+
+  it('clears the name-required hint once a name is typed', async () => {
+    const user = userEvent.setup()
+    render(<WorkspaceModal open workspaceOptions={[]} onCreated={vi.fn()} onClose={vi.fn()} />)
+
+    await user.click(screen.getByRole('button', { name: 'Create' }))
+    expect(screen.getByText('Workspace name is required')).toBeTruthy()
+
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), ' ')
+    expect(screen.getByText('Workspace name is required')).toBeTruthy()
+    await user.type(screen.getByRole('textbox', { name: 'Name' }), 's')
+    expect(screen.queryByText('Workspace name is required')).toBeNull()
+  })
 })
