@@ -95,6 +95,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Loopback or same-user socket plus X-Local-Secret (handlers/core.py); revokes one
     # link's credential family for `kirocrew logout --link`.
     ("POST", "/api/logout/link"): RouteAccess("auth.logout_link.revoke", UNSTABLE),
+    # The DELETE close's gates (chat_api/conductor_close.py); writes nothing, an app
+    # caller gets 0.
+    ("GET", "/api/chat/slots/{slot}/close-preview"): RouteAccess(
+        "chat.close_preview.read", UNSTABLE
+    ),
     # Dashboard user only (chat_folders._toggle_slot_user_flag): 403 for an app token
     # and an internal caller.
     ("PATCH", "/api/chat/slots/{slot}/source-links-off"): RouteAccess(
