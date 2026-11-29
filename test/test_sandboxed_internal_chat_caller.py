@@ -8,6 +8,7 @@ the kernel placement is patched at its one read, ``token_auth_sessionless._calle
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -23,6 +24,9 @@ from kiro_crew.testing.synthetic_credentials import github_classic
 from kiro_crew.testing.wait import async_wait_until
 
 _SECRET = github_classic(seed=77)
+
+#: Seconds a send or its first chunk may take before the test fails by name.
+_READ_BOUND_SECS = 30.0
 
 
 @pytest.fixture(autouse=True)
@@ -89,13 +93,14 @@ async def _send(state, app, headers: dict, message: str = "hi") -> tuple[dict, A
 
     with patch("kiro_crew.dashboard.chat_handlers._run_chat", fake_run_chat):
         async with TestClient(TestServer(app)) as client:
-            resp = await client.post(
-                "/api/chat", json={"slot": "s1", "message": message}, headers=headers, timeout=None
+            resp = await asyncio.wait_for(
+                client.post("/api/chat", json={"slot": "s1", "message": message}, headers=headers),
+                timeout=_READ_BOUND_SECS,
             )
             if resp.content_type != "text/event-stream":
                 return seen, (resp.status, await resp.json())
-            async for _chunk in resp.content.iter_any():
-                break
+            # The first chunk proves the turn ran; a stall fails here by name.
+            await asyncio.wait_for(resp.content.readany(), timeout=_READ_BOUND_SECS)
             resp.close()
             await async_wait_until(lambda: bool(seen), describe=lambda: "turn never started")
             return seen, (resp.status, None)
