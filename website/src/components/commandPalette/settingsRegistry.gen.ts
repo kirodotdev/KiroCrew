@@ -296,14 +296,14 @@ export const SETTINGS_REGISTRY: SettingEntry[] =
     "label": "Always use conductor mode (Slack)",
     "labelKey": "pages.settings.slackPanel.slackCode.conductor_mode",
     "labelSuffix": "Slack",
-    "hint": "Channels already running keep their agent. A conductor hands work to helper agents, so turn on “Let code channels start helper agents” too.",
+    "hint": "A thread starts as a Conductor thread only where `!conductor` works for its sender: Conductor threads must be on (slack.thread_conductor), and a public channel also needs slack.thread_conductor_public_channels. Otherwise it starts as a normal chat. A new code channel also needs “Let code channels start helper agents”, and this overrides its default agent and its folder's agent. Threads and channels already running keep what they have.",
     "tab": "channels",
     "type": "toggle",
     "occurrence": 1,
     "params": {
       "channel": "slack"
     },
-    "configKey": "slack.code_channel_defaults.conductor_mode"
+    "configKey": "slack.conductor_mode"
   },
   {
     "id": "channels.answer-in-group-spaces-webex",
