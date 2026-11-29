@@ -34,6 +34,12 @@ from pathlib import Path
 
 import pytest
 
+from kiro_crew import platform_compat
+from kiro_crew.testing.wait import default_timeout
+
+# One worker for this module's node children, not several at once.
+pytestmark = pytest.mark.xdist_group(name="node_probe_build_desktop_managed_marker")
+
 # Tests that RUN the extracted step need bash and node; the pure-source
 # assertions below run everywhere, Windows CI included.
 runs_the_step = pytest.mark.skipif(
@@ -79,13 +85,16 @@ def _run(tmp_path: Path, marker_env: str | None) -> tuple[subprocess.CompletedPr
         + "\n"
         + 'if [ -f "$ELECTRON_DIR/EXTERNALLY-MANAGED" ]; then cp "$ELECTRON_DIR/EXTERNALLY-MANAGED" "$ELECTRON_DIR/.witness"; fi\n'
     )
-    proc = subprocess.run(
+    # Its own session, so a timeout ends the step's node too, not only bash.
+    proc = platform_compat.run_killing_tree_on_timeout(
         ["bash", "-c", script],
         env=env,
         capture_output=True,
         text=True,
         encoding="utf-8",
         cwd=tmp_path,
+        start_new_session=True,
+        timeout=default_timeout(),
     )
     return proc, electron_dir / "EXTERNALLY-MANAGED"
 
