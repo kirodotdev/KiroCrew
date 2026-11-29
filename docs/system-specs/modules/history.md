@@ -4048,6 +4048,13 @@ Contract:
   reclaimed, overwrite the good persisted path with the dead one. The live UI
   reads the image from disk at view time either way.
 - **Content-addressed**, so one image referenced by many messages is stored once.
+- **The slot save remembers what the row was written as.** When it commits the
+  rewrite it keeps the row's earlier text by row id, and
+  `message_entries.text_as_written(mid, content)` answers it while the row still
+  holds exactly that rewrite. The linked-channel reply mirror reads it
+  ([session](session.md) § cross-surface Delivery), because it must judge the
+  paths the agent wrote. The record is in memory and capped; a row that changed
+  after its save, or that another process saved, is read as it stands.
 - **Idempotent**: a destination already inside the attachments directory is left
   alone, which lets the two boundaries compose and lets the slot save
   re-serialize its window on every flush without re-copying.

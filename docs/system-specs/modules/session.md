@@ -5776,7 +5776,12 @@ THIS conversation (`MessagingTransport.outbound_image_limits(conversation_id,
 thread_id)`, its renderer's own, or `None` where its renderer would send no
 picture there), the shared `upload_gate.uploads_restricted` ceiling, and roots that
 are the live provider's `cwd` and `work_scratch_dir`, peeked with
-`sessions.get_provider`. Each extracted image goes out through the channel's own
+`sessions.get_provider`. The reply is read from its saved rows, where each picture
+names the session's stored copy
+([history](history.md#inline-image-attachments-chat_attachmentspy)), so the read
+(`_turn_reply_segments`) takes each row's text as the agent wrote it
+(`message_entries.text_as_written`) and the gates judge those paths: the
+attachments directory is not a root. Each extracted image goes out through the channel's own
 picture send (`send_outbound_image(conversation_id, file, *, thread_id) -> bool`),
 the call its renderer uses. Every reference that is not sent, because a gate did
 not admit it, extraction refused it, or the upload failed, becomes `Image: <name>` in

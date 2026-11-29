@@ -19,7 +19,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
-from turn_harness import Do, TurnContext, TurnRecord, TurnScript, run_turn
+from turn_harness import Do, ScriptedProvider, TurnContext, TurnRecord, TurnScript, run_turn
 
 from kiro_crew.acp.types import (
     EVENT_COMPLETE,
@@ -521,3 +521,78 @@ class TestMirrorReplyWithATableIsAMarkdownBlock:
         slack = await _run_table_reply(_TABLE_REPLY, _RefusingSlack(unknown))
         assert len(_markdown_posts(slack)) == 1
         assert _reply_posts(slack) == []
+
+
+_PNG = b"\x89PNG\r\n\x1a\n" + b"\x00" * 32
+
+
+class _SlackKeepingUploads(_NoRecipientSlack):
+    """Also keeps what each upload carried: the staged file is gone once the call returns."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.uploads: list[tuple[str, bytes]] = []
+
+    async def upload_file(
+        self, channel: str, thread_ts: str, file: str | bytes, filename: str, title: str
+    ) -> None:
+        data = file if isinstance(file, bytes) else Path(file).read_bytes()
+        self.uploads.append((filename, data))
+
+
+async def _run_linked_reply_from(
+    work: Path, text: str, *, channel: str, typed: bool
+) -> tuple[_SlackKeepingUploads, TurnRecord]:
+    """One turn answering *text*, in a session working in *work* and linked to *channel*."""
+    slack = _SlackKeepingUploads()
+
+    class _WorkingIn(ScriptedProvider):
+        cwd = str(work)
+
+    def _linked(ctx: TurnContext) -> None:
+        ctx.state.slack_client = slack
+        ctx.state.sessions.set_slack_link("dashboard:chat-1", "thread-1", channel)
+
+    script = TurnScript(
+        events=[_text(text), _DONE], setup=_linked, provider=_WorkingIn, user_row=typed
+    )
+    return slack, await run_turn(script)
+
+
+class TestMirrorSendsThePictureTheAgentWrote:
+    """The save points a reply's picture at the session's copy; the mirror judges the path written."""
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("channel", "typed"),
+        [
+            pytest.param("C-1", True, id="channel-thread"),
+            pytest.param("D-OWNER", True, id="owner-dm"),
+            pytest.param("C-1", False, id="turn-nobody-typed"),
+        ],
+    )
+    async def test_a_working_folder_picture_is_uploaded_and_one_from_elsewhere_refused(
+        self, tmp_path: Path, channel: str, typed: bool
+    ) -> None:
+        work = tmp_path / "work"
+        work.mkdir()
+        (work / "chart.png").write_bytes(_PNG)
+        elsewhere = tmp_path / "elsewhere.png"
+        elsewhere.write_bytes(_PNG + b"\x01")
+
+        slack, record = await _run_linked_reply_from(
+            work,
+            f"Both:\n\n![chart]({work / 'chart.png'})\n\n![other]({elsewhere})",
+            channel=channel,
+            typed=typed,
+        )
+
+        # The save ran: the stored row names the session's copy of both pictures.
+        stored = _stored_reply(record)
+        assert stored.count(".attachments/") == 2 and str(work) not in stored
+        # The working-folder picture reached the thread, with the bytes the agent wrote.
+        assert slack.uploads == [("chart.png", _PNG)]
+        # The other is named and refused, and no path on this host is posted.
+        posted = "\n".join(_reply_posts(slack))
+        assert "elsewhere.png not sent: outside the approved workspace" in posted
+        assert str(tmp_path) not in posted and ".attachments" not in posted
