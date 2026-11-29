@@ -185,6 +185,10 @@ async def _no_host_check(_url: str) -> None:
     return None
 
 
+async def _never_inward(_url: str) -> bool:
+    return False
+
+
 #: Ops that accept ``target`` -- the element described in words -- in place of a
 #: ``ref``. Only the optional ``browser.step`` decision hook (``browser_harness.decide``)
 #: can resolve one; without it such a call is refused with ``needs_ref``.
@@ -234,6 +238,9 @@ class OpContext:
     #: The gate's second pass on a host NAME it admitted (``host_vet.check_url``): a
     #: ``HostCheck`` whose ``inward`` refuses the URL, or ``None`` (nothing to judge).
     check_host: Callable[[str], Awaitable[Any]] = _no_host_check
+    #: Whether the bound tab's document at a landing came from a non-public address
+    #: (``host_vet.landing_inward``); never, by default.
+    landing_inward: Callable[[str], Awaitable[bool]] = _never_inward
     #: The app's approved ``browserSites`` when the session is an app's own, so an
     #: app browser recipe judges them again inside its click call; empty otherwise.
     sites: tuple[str, ...] = ()
@@ -744,7 +751,7 @@ async def _refuse_committed_url(ctx: OpContext, url: str) -> dict[str, Any] | No
     browser. The tab is moved to ``about:blank`` so the landed page is not left in
     front of the live view or the next op, and the refusal names the host.
     """
-    if await url_passes(ctx, url):
+    if await url_passes(ctx, url) and not await ctx.landing_inward(url):
         return None
     try:
         await ctx.helper("goto", url="about:blank")

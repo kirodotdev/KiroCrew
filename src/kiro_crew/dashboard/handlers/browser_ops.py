@@ -430,6 +430,11 @@ def build_context(
             raise HelperError("the browser is not running")
         await _GatedRelay(relay, caller_key or session_key).emulate(target_id, method, params)
 
+    def _document_remote() -> Any:
+        relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
+        read = getattr(relay, "document_remote", None)
+        return read(hub.target_of(session_key)) if callable(read) else None
+
     return harness_ops.OpContext(
         helper=helper,
         step=_step,
@@ -446,6 +451,7 @@ def build_context(
             else lambda url: committed_url_allowed(url, own_origins)
         ),
         check_host=host_vet.check_url,
+        landing_inward=lambda url: host_vet.landing_inward(url, _document_remote),
         loop=_loop,
         mark=_mark,
         record=_record,
@@ -506,14 +512,6 @@ def frame_ops(hub: LiveHub, key: str, *, caller_key: str | None = None) -> Any:
         return None
     relay = stream.relay if caller_key is None else _GatedRelay(stream.relay, caller_key)
     return FrameOps(relay, stream.session_id, registry, harness_ops.WALKER_SOURCE)
-
-
-async def _host_refused(op: str, url: str) -> bool:
-    """The gate's second pass on the URL an op asks for, by the rule that op applies."""
-    check = await host_vet.check_url(url)
-    if op == "http_get":
-        return await host_vet.http_get_refused(url, check)
-    return check is not None and check.inward
 
 
 def committed_url_allowed(url: str, own_origins: Iterable[str] = ()) -> bool:
@@ -1258,7 +1256,7 @@ async def run_browser_op(
     # Off the loop: the gate reads the operator's local-origins setting from disk.
     if isinstance(wanted, str) and (
         not await asyncio.to_thread(committed_url_allowed, wanted.strip(), own)
-        or await _host_refused(op, wanted.strip())
+        or getattr(await host_vet.check_url(wanted.strip()), "inward", False)
     ):
         _audit(request, "denied", "url_blocked")
         return harness_ops.refusal("url_blocked", URL_BLOCKED_TEXT), 200

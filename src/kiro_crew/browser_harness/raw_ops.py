@@ -272,14 +272,10 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
         return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
     # A host name is resolved here and the worker connects only to what was approved,
     # so the name cannot be pointed somewhere else between this check and the socket.
-    # An unresolved name goes only to a proxy urllib would use for it (``addresses=[]``
-    # leaves the worker no direct connection), never to a socket of its own.
-    from kiro_crew.browser_harness import host_vet
-
     check = await ctx.check_host(url)
-    if await host_vet.http_get_refused(url, check):
+    if check is not None and check.inward:
         return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
-    pin = {} if check is None else {"addresses": list(check.addresses)}
+    pin = {"addresses": list(check.addresses)} if check is not None and check.addresses else {}
     headers = _headers(args.get("headers"))
     if isinstance(headers, str):
         return _ops.refusal("bad_headers", headers)

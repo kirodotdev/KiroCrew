@@ -301,6 +301,9 @@ class CdpRelay:
         #: The one adopting task per ledgered target, so two callers never attach two
         #: sessions (an override set on one could not be cleared from the other).
         self._adopting: dict[str, asyncio.Task[None]] = {}
+        #: Agent tab -> ``(url, remote address, remote port)`` of its last main-frame
+        #: document response, from ``Network.responseReceived`` on the relay's session.
+        self._doc_remote: dict[str, tuple[str, str, int]] = {}
         self._agent_targets: list[str] = []
         #: Ledgered target -> the browser context it opened in ("" is the default).
         self._target_contexts: dict[str, str] = {}
@@ -513,6 +516,7 @@ class CdpRelay:
             self._agent_targets.remove(target_id)
         self._adopted.pop(target_id, None)
         self._adopting.pop(target_id, None)
+        self._doc_remote.pop(target_id, None)
         self._target_contexts.pop(target_id, None)
 
     # ── per-chat browser contexts ──
@@ -573,6 +577,10 @@ class CdpRelay:
             sid = await self.attach(target_id, self._tab_events(target_id))
             self._adopted[target_id] = sid
             await self.send("Emulation.setFocusEmulationEnabled", {"enabled": True}, sid)
+            # The address each document came from, for the landing check
+            # (``host_vet.remote_is_inward``). A tab without it is judged by URL alone.
+            with contextlib.suppress(CdpError, asyncio.TimeoutError):
+                await self.send("Network.enable", {}, sid)
             if self.on_tab_adopted is not None:
                 await self.on_tab_adopted(target_id, sid)
         except (CdpError, RelayClosed, asyncio.TimeoutError) as exc:
@@ -583,11 +591,32 @@ class CdpRelay:
 
     def _tab_events(self, target_id: str) -> EventCallback:
         async def deliver(msg: dict[str, Any]) -> None:
+            if msg.get("method") == "Network.responseReceived":
+                self._note_document(target_id, msg.get("params"))
+                return
             sid, hook = self._adopted.get(target_id), self.on_tab_event
             if sid is not None and hook is not None:
                 await hook(target_id, sid, msg)
 
         return deliver
+
+    def _note_document(self, target_id: str, params: Any) -> None:
+        """Keep the remote address of *target_id*'s main-frame document response."""
+        if not isinstance(params, dict) or params.get("type") != "Document":
+            return
+        response = params.get("response")
+        if params.get("frameId") != target_id or not isinstance(response, dict):
+            return  # a child frame's document, or no response to read
+        port = response.get("remotePort")
+        self._doc_remote[target_id] = (
+            str(response.get("url") or ""),
+            str(response.get("remoteIPAddress") or ""),
+            port if isinstance(port, int) and not isinstance(port, bool) else 0,
+        )
+
+    def document_remote(self, target_id: str) -> tuple[str, str, int] | None:
+        """``(url, remote address, remote port)`` of the tab's last document, or ``None``."""
+        return self._doc_remote.get(target_id)
 
     def adopted_sessions(self) -> dict[str, str]:
         """Agent tab -> the relay's own session on it."""

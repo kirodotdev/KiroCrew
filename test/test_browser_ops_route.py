@@ -1555,23 +1555,3 @@ async def test_a_host_name_that_resolves_inward_is_never_requested(
     body = await _op("tabs", {"action": "list"})
     assert body["code"] == "redirect_refused", body
     assert sup.calls[-1] == ("goto", {"url": "about:blank"})
-
-
-@pytest.mark.asyncio
-async def test_an_unresolved_name_reaches_http_get_only_through_a_proxy_urllib_uses(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """The route asks the op's own rule, so a proxy-only network keeps ``http_get``;
-    ``navigate`` refuses the same name whatever the proxy says."""
-    from kiro_crew.browser_harness import host_vet
-
-    async def _unresolved(_host: str) -> list[str]:
-        raise OSError("NXDOMAIN")
-
-    monkeypatch.setattr(host_vet, "resolve", _unresolved)
-    monkeypatch.setattr(host_vet, "_cache", {})
-    url = "https://proxied.example/a"
-    for carried in (True, False):
-        monkeypatch.setattr(host_vet, "proxy_carries", lambda _url, c=carried: c)
-        assert await mod._host_refused("http_get", url) is (not carried)
-        assert await mod._host_refused("navigate", url) is True

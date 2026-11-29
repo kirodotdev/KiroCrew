@@ -3,7 +3,8 @@
 ``url_gate`` admits a DNS name by spelling alone; the gateway resolves it, with a
 scripted resolver here, and refuses it when any answer is not a public address.
 Pinned: each inward answer shape, a mixed answer, a public answer, an unresolved
-name (refused; ``http_get`` hands it only to a proxy urllib would use), the operator's loopback origins (never looked up), and every op path that
+name (admitted, then judged by the address its document came from), a configured
+proxy (nothing resolved), the operator's loopback origins (never looked up), and every op path that
 reads the gate: navigate's landing, a redirect, tabs list, ``js`` on a named target,
 ``http_get`` (refused, or pinned to the approved addresses), and the route's check
 before a request.
@@ -21,6 +22,11 @@ import pytest
 from kiro_crew.browser_harness import host_vet, ops, url_gate
 
 PUBLIC = "93.184.215.14"
+#: ``CdpRelay.document_remote`` answers: the document came straight from loopback,
+#: from a public address, or from a proxy on its own port.
+_REMOTE_LOOP = ("http://nowhere.example/", "127.0.0.1", 80)
+_REMOTE_PUBLIC = ("http://nowhere.example/", PUBLIC, 80)
+_REMOTE_PROXY = ("http://nowhere.example/", "10.0.0.2", 3128)
 
 #: host -> the addresses the scripted resolver answers with.
 ANSWERS: dict[str, list[str]] = {
@@ -46,6 +52,7 @@ def lookups(monkeypatch: pytest.MonkeyPatch) -> list[str]:
         return ANSWERS[host]
 
     monkeypatch.setattr(host_vet, "resolve", resolve)
+    monkeypatch.setattr(host_vet, "proxied", lambda: False)
     monkeypatch.setattr(host_vet, "_cache", {})
     return asked
 
@@ -78,28 +85,27 @@ def test_a_name_with_only_public_answers_passes_with_them(lookups: list[str]) ->
     assert lookups == ["public.example"], "folded as the browser reads the host"
 
 
-def test_an_unresolved_name_is_refused_and_not_cached(lookups: list[str]) -> None:
-    """Its addresses were never checked, and the browser may still reach it."""
-    assert run(host_vet.check_url("https://nowhere.example/")) == host_vet.HostCheck(True, ())
+def test_an_unresolved_name_is_admitted_and_not_cached(lookups: list[str]) -> None:
+    """As before the lookup existed: a network whose names resolve elsewhere keeps working."""
+    assert run(host_vet.check_url("https://nowhere.example/")) == host_vet.HostCheck(False, ())
     run(host_vet.check_url("https://nowhere.example/"))
     assert lookups == ["nowhere.example", "nowhere.example"]
 
 
-@pytest.mark.parametrize(
-    ("bypass", "carried"), [("", True), ("nowhere.example", False), ("*", False)]
-)
-def test_urllib_proxy_settings_and_bypass_list_decide_proxy_carries(
-    monkeypatch: pytest.MonkeyPatch, bypass: str, carried: bool
+def test_nothing_is_resolved_while_a_proxy_is_configured(
+    lookups: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    for name in ("no_proxy", "NO_PROXY", "all_proxy", "ALL_PROXY", "http_proxy", "HTTP_PROXY"):
-        monkeypatch.delenv(name, raising=False)
-    monkeypatch.setenv("https_proxy", "http://127.0.0.1:3128")
-    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:3128")
-    if bypass:
-        monkeypatch.setenv("no_proxy", bypass)
-        monkeypatch.setenv("NO_PROXY", bypass)
-    assert host_vet.proxy_carries("https://nowhere.example/a") is carried
-    assert host_vet.proxy_carries("http://nowhere.example/a") is False, "no http proxy named"
+    monkeypatch.setattr(host_vet, "proxied", lambda: True)
+    assert run(host_vet.check_url("http://loop.example/")) is None
+    assert run(host_vet.landing_inward("http://loop.example/", lambda: _REMOTE_LOOP)) is False
+    assert lookups == []
+
+
+def test_the_proxy_probe_reads_urllibs_settings(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(host_vet.urllib.request, "getproxies", lambda: {"https": "http://p:3128"})
+    assert host_vet._proxy_configured() is True
+    monkeypatch.setattr(host_vet.urllib.request, "getproxies", lambda: {"ftp": "http://p:21"})
+    assert host_vet._proxy_configured() is False
 
 
 def test_a_lookup_that_times_out_counts_as_unresolved(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -107,8 +113,9 @@ def test_a_lookup_that_times_out_counts_as_unresolved(monkeypatch: pytest.Monkey
         raise asyncio.TimeoutError  # what the lookup's wait_for raises past its budget
 
     monkeypatch.setattr(host_vet, "resolve", timed_out)
+    monkeypatch.setattr(host_vet, "proxied", lambda: False)
     monkeypatch.setattr(host_vet, "_cache", {})
-    assert run(host_vet.check_url("https://slow.example/")) == host_vet.HostCheck(True, ())
+    assert run(host_vet.check_url("https://slow.example/")) == host_vet.HostCheck(False, ())
 
 
 def test_an_answer_is_reused_within_its_ttl_then_asked_again(lookups: list[str]) -> None:
@@ -151,6 +158,7 @@ class _Browser:
         self.helpers: dict[str, Any] = {}
         self.token = ""
         self.polls = 0
+        self.remote: tuple[str, str, int] | None = None
 
     async def call(self, helper: str, **kwargs: Any) -> Any:
         self.calls.append((helper, kwargs))
@@ -187,12 +195,11 @@ class _Browser:
             sleep=sleep,
             url_allowed=lambda url: url_gate.url_allowed(url, allowed_local, 5476),
             check_host=host_vet.check_url,
+            landing_inward=lambda url: host_vet.landing_inward(url, lambda: self.remote),
         )
 
 
-@pytest.mark.parametrize(
-    "landed", ["http://meta.example/latest", "http://mixed.example/", "http://nowhere.example/"]
-)
+@pytest.mark.parametrize("landed", ["http://meta.example/latest", "http://mixed.example/"])
 def test_a_navigation_that_lands_on_an_inward_name_is_refused_and_left(
     lookups: list[str], tmp_path: Path, landed: str
 ) -> None:
@@ -210,6 +217,50 @@ def test_a_navigation_to_a_public_name_runs_as_before(lookups: list[str], tmp_pa
     out = run(ops.run_op("navigate", {"url": "https://public.example/r"}, browser.ctx(tmp_path)))
     assert out["ok"] is True and out["url"] == "https://public.example/home"
     assert ("goto", {"url": "about:blank"}) not in browser.calls
+
+
+@pytest.mark.parametrize(
+    ("remote", "refused"),
+    [(None, False), (_REMOTE_PUBLIC, False), (_REMOTE_PROXY, False), (_REMOTE_LOOP, True)],
+)
+def test_an_unresolved_name_opens_unless_its_document_came_from_inward(
+    lookups: list[str], tmp_path: Path, remote: Any, refused: bool
+) -> None:
+    browser = _Browser("http://nowhere.example/")
+    browser.helpers["goto"] = {"frameId": "F"}
+    browser.remote = remote
+    out = run(ops.run_op("navigate", {"url": "http://nowhere.example/"}, browser.ctx(tmp_path)))
+    assert out["ok"] is (not refused), out
+    assert (("goto", {"url": "about:blank"}) in browser.calls) is refused
+
+
+def test_a_resolved_name_is_judged_by_its_answers_not_the_remote_address(
+    lookups: list[str], tmp_path: Path
+) -> None:
+    browser = _Browser("https://public.example/")
+    browser.helpers["goto"] = {"frameId": "F"}
+    browser.remote = ("https://public.example/", "10.0.0.2", 443)  # e.g. a proxy on 443
+    out = run(ops.run_op("navigate", {"url": "https://public.example/"}, browser.ctx(tmp_path)))
+    assert out["ok"] is True
+
+
+@pytest.mark.parametrize(
+    ("url", "remote", "inward"),
+    [
+        ("http://a.example/", ("http://a.example/x", "127.0.0.1", 80), True),
+        ("https://a.example/", ("https://a.example/", "[::1]", 443), True),
+        ("http://a.example:8080/", ("http://a.example:8080/", "169.254.1.1", 8080), True),
+        ("http://a.example/", ("http://a.example/", "10.0.0.5", 3128), False),  # a proxy
+        ("http://a.example/", ("http://b.example/", "127.0.0.1", 80), False),  # another doc
+        ("http://a.example/", ("http://a.example/", "", 0), False),  # from the cache
+        ("http://a.example/", ("http://a.example/", PUBLIC, 80), False),
+        ("http://a.example/", None, False),
+    ],
+)
+def test_remote_is_inward_judges_only_a_direct_answer_for_the_same_host(
+    url: str, remote: Any, inward: bool
+) -> None:
+    assert host_vet.remote_is_inward(url, remote) is inward
 
 
 def test_a_listed_loopback_origin_still_opens_and_is_never_looked_up(
@@ -273,14 +324,36 @@ def test_http_get_pins_a_public_name_to_the_approved_addresses(
     monkeypatch.setattr(raw_ops, "_audit", lambda *_a: None)
     browser = _Browser("https://public.example/")
     browser.helpers["http_get"] = "ok"
-    monkeypatch.setattr(host_vet, "proxy_carries", lambda _url: False)
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://public.example/a"}))
-    refused = run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://nowhere.example/a"}))
-    run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://93.184.215.14/a"}))
-    monkeypatch.setattr(host_vet, "proxy_carries", lambda _url: True)
     run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://nowhere.example/a"}))
-    inward = run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://lan.example/a"}))
-    assert inward["code"] == "url_blocked", "a proxy never carries a name that resolved inward"
-    assert refused["code"] == "url_blocked"
+    run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://93.184.215.14/a"}))
+    monkeypatch.setattr(host_vet, "proxied", lambda: True)
+    run(raw_ops.http_get(browser.ctx(tmp_path), {"url": "https://lan.example/a"}))
     sent = [kw.get("addresses") for h, kw in browser.calls if h == "http_get"]
-    assert sent == [ANSWERS["public.example"], None, []], "a proxy gets no direct socket"
+    assert sent == [
+        ANSWERS["public.example"],
+        None,
+        None,
+        None,
+    ], "unresolved and proxied: as before"
+
+
+def test_the_relay_keeps_the_remote_address_of_each_tabs_main_document() -> None:
+    from kiro_crew.browser_harness.relay import CdpRelay
+
+    relay = CdpRelay()
+    deliver = relay._tab_events("T1")
+
+    def event(frame: str, kind: str, ip: str, port: Any = 80) -> dict[str, Any]:
+        response = {"url": "http://a.example/", "remoteIPAddress": ip, "remotePort": port}
+        params = {"frameId": frame, "type": kind, "response": response}
+        return {"method": "Network.responseReceived", "params": params}
+
+    run(deliver(event("T1", "Document", "127.0.0.1")))
+    run(deliver(event("CHILD", "Document", PUBLIC)))  # a child frame's document
+    run(deliver(event("T1", "Script", PUBLIC)))  # not a document
+    assert relay.document_remote("T1") == ("http://a.example/", "127.0.0.1", 80)
+    run(deliver(event("T1", "Document", PUBLIC, port=True)))
+    assert relay.document_remote("T1") == ("http://a.example/", PUBLIC, 0)
+    relay.forget_target("T1")
+    assert relay.document_remote("T1") is None
