@@ -119,14 +119,13 @@ def monitor_start(name: str, args: dict[str, Any]) -> str:
     # the one runaway backstop for a loop whose caller chose no budget.
     raw_max = args.get("max_cycles")
     max_runtime_secs = int(args.get("max_runtime_secs") or runtime_ceiling_secs())
-    # The one escape from gating, and deliberately an opt-OUT. An opt-IN is what
-    # An opt-out is used rather than opt-in: an opt-in default gates everything
-    # and releases nothing (every opt-in mechanism sees zero adoption because
-    # the default never moves), while this releases the minority of loops whose
-    # duty is to act WHILE the subject is quiet (refresh a heartbeat, chase a
-    # silent reviewer, rebase onto a moving base). Those loops otherwise have no
-    # control but the wording of their own instruction, which is a fragile
-    # thing to key a cadence on.
+    # The one escape from gating, and deliberately an opt-OUT: ``gate`` defaults
+    # to on, and ``gate: false`` is for the minority of loops whose duty is to act
+    # WHILE the subject is quiet (refresh a heartbeat, chase a silent reviewer,
+    # rebase onto a moving base), which otherwise have no control but the wording
+    # of their own instruction, a fragile thing to key a cadence on. An opt-in
+    # would leave ungated every loop whose caller never asked, and callers leave
+    # a default in place.
     gate = args.get("gate")
     gate = True if gate is None else bool(gate)
     # Infer from the message AS IT WILL BE STORED. The authorizer redacts
@@ -537,7 +536,7 @@ def monitor_watch(name: str, args: dict[str, Any]) -> str:
             args.get("max_provider_errors") or DEFAULT_MONITOR_PROVIDER_ERRORS
         ),
         "wake_instructions": str(args.get("wake_instructions") or "").strip(),
-        "wake_on_terminal": bool(args.get("wake_on_terminal") or False),
+        "wake_on_terminal": bool(args.get("wake_on_terminal")),
     }
     if also_wake_on:
         payload["also_wake_on"] = also_wake_on

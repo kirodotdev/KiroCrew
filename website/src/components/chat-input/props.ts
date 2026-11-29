@@ -138,6 +138,12 @@ export interface ChatInputProps {
   resizedInfo?: Record<string, ResizeInfo>
   /** Remove a pending file by path */
   onRemoveFile?: (path: string) => void
+  /** Replace the staged files with this list. The prompt stash calls it with
+   *  `[]` when it clears the composer and with the files it kept when it
+   *  restores a draft, so staged files travel with a stashed draft. Staged
+   *  files make the stash refuse like any other attachment unless this prop
+   *  is given or the composer uses its `Composer` root's file pick and remove. */
+  onPendingFilesChange?: (files: string[]) => void
   /**
    * Polite screen-reader announcement for a file chip the composer's own
    * reconciliation un/restaged (a hand-edited or pasted `@mention`), which

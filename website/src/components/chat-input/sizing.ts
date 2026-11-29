@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react'
 import { markComposerResize } from '../../utils/composerResize'
-import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeRemoveItem, safeSetItem } from '../../utils/safeStorage'
 import { usePointerDrag } from '../../hooks/usePointerDrag'
 import { useIsTouchDevice } from '../../hooks/useIsTouchDevice'
 import { useMeasuredHeight } from '../../hooks/useMeasuredHeight'
@@ -327,7 +327,7 @@ export function useManualHeight({ wrapperRef, pendingFilesCount, pendingSessions
 
   const resetHeight = useCallback(() => {
     setManualHeight(null)
-    localStorage.removeItem(INPUT_HEIGHT_LS_KEY)
+    safeRemoveItem(INPUT_HEIGHT_LS_KEY)
     if (wrapperRef.current) { wrapperRef.current.style.height = ''; wrapperRef.current.style.maxHeight = '' }
   }, [wrapperRef])
 

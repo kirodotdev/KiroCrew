@@ -11525,6 +11525,8 @@
       "notice_stashed_touch": "보관했습니다. {{menu}} 메뉴에서 되돌릴 수 있습니다.",
       "restored_last": "보관한 초안을 복원했습니다.",
       "restored_other": "보관한 초안을 복원했습니다. {{count}}개가 남아 있습니다.",
+      "restored_dropped_other": "{{files}}을(를) 더 이상 찾을 수 없어 이를 제외하고 보관한 초안을 복원했습니다.",
+      "restored_nothing_dropped_other": "{{files}}을(를) 더 이상 찾을 수 없어 보관한 이 초안을 삭제했습니다.",
       "save_failed": "초안을 보관하지 못했습니다. 브라우저 저장소가 가득 찼거나 사용할 수 없습니다. 초안은 입력창에 그대로 있습니다.",
       "shortcut_label": "초안 보관 또는 빈 입력창에 복원",
       "stashed_other": "초안을 보관했습니다({{count}}개 보관 중). 입력창이 비어 있을 때 {{chord}}을(를) 누르면 복원되며, 여러 개면 고를 수 있습니다.",

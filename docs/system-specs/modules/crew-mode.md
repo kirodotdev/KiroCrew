@@ -80,7 +80,7 @@ which restates what a member's DM session carries in its context.
 | `src/kiro_crew/dashboard/handlers/agent_catalog.py` | Read-only `/api/agents/catalog` execution choices, with separate member and template namespaces, plus conductor mode's `crew_mode_agent` and `conductor_agents` |
 | `src/kiro_crew/crew_mode.py` | Conductor mode's facts: the configured conductor (`agent.crew_mode_agent`), the one conductor set (every conductor runs conductor mode, `conductor_agents`), the stamp that marks a chat as conductor mode, the known roots and the persisted lineage, which slot rows are conductor mode roots and which are their workers (`stamp_rows`), and the session list's view (`list_view`) |
 | `src/kiro_crew/dashboard/mate_user_actions.py` + `handlers/mate_terminal_run.py` | What the user did with a Bot's card or Run in terminal command, as one queued `[User action]` line on that Bot's own thread ("The user's answer reaches the Bot"); the route is `POST /api/chat/slots/{slot}/terminal-run` |
-| `src/kiro_crew/dashboard/handlers/crew_workers.py` | A conductor mode root's or a Bot thread's worker list (`GET /api/chat/slots/{slot}/crew-workers`), its timeline (`GET .../crew-timeline`) and the person's steer into one worker (`POST .../crew-workers/{worker}/steer`), owner only |
+| `src/kiro_crew/dashboard/handlers/crew_workers.py` | A conductor mode root's or a Bot thread's worker list (`GET /api/chat/slots/{slot}/crew-workers`), its timeline (`GET .../crew-timeline`) and the person's steer into one worker (`POST .../crew-workers/{worker}/steer`), owner only. The steer names its sender (the request's server-derived author; the owner gate admits a Shared Crew teammate too) on its row, its `steer_push` frame and its queue entry, which the drained row and `queue_pop` frame read, as a send from the worker's own composer does |
 | `src/kiro_crew/dashboard/handlers/crew_worker_status.py` | A worker's status in that list (approval, question card, running turn, idle, closed) and its side panel group, from real signals only |
 | `src/kiro_crew/crew_timeline.py` | The timeline's lanes, bars, marks, hand-offs and header, derived from recorded transcript rows only, and the named gaps it does not draw; a lane's credits are the per-turn usage store's for its slot since its first loaded row (`add_billed_credits`), so a turn that ended with no reply still counts |
 | `src/kiro_crew/dashboard/handlers/agent_templates.py` | The Custom agents tab's roster (`/api/agents/templates`), create, delete with reference guard, and the read-only rule the detail PATCH applies to definition edits |
@@ -6337,6 +6337,16 @@ kiro-cli that lacks its engine.
   with the `crewmate_harness_unavailable` reason. Saving it rebuilds the provider
   factory (`refresh_defaults`), and so does an edit outside the dashboard
   (`session_parts.config_apply`).
+- **From the CLI.** `kirocrew agent create|update --backend <id>` stores the pin
+  through the same `harness_pin_rejected` rule (`cli_commands_agent._agent_backend_or_exit`;
+  `--backend=` clears it), exiting 1 with nothing written for any other value.
+  The CLI reads none of the gateway floor's host verdicts (`apply_kas_cli_floor`
+  runs in the gateway alone), so a pin to a harness that floor marked
+  unservable is stored and then refused at the Bot's next session (H17).
+  A harness change re-judges the stored `model` and `worker_model` against the
+  new harness with the offline checks `--model` runs (`_agent_model_or_exit`
+  with the pending pin), and `update` writes only `acp_backend` beside the other
+  changed fields. Pinned by `test/test_cli_agent_backend.py`.
 - **A refusal names what chose the harness.** A `capability_harness_unsupported`
   refusal (a worker's at `session_create`, at `spawn_run` and on its chat's
   error row through `mate_worker.worker_kit_backend_refusal`; a Bot chat's on

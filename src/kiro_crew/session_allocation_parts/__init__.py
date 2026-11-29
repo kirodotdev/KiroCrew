@@ -11,6 +11,8 @@
   flagged for an account change, or one spawned under a looser ``agent.sandbox`` tier.
 * ``pool_claim`` -- the model checks a warm-pool claim makes before it switches the
   claimed process.
+* ``scratch_cwd`` -- whether a resume drops a recorded cwd its new process cannot read
+  (a hidden scratch tree), and the chat notice that it did.
 * ``get_or_create`` -- ``SessionAllocationService.get_or_create``: claim the live session
   for a key, or cold-start one.
 

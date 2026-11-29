@@ -311,6 +311,11 @@ conversation replay, channel history, Slack thread parent and replies, and
 dashed turn fences (`--- USER MESSAGE BEGIN/END ---`, `--- CONTEXT ENTRY BEGIN/END ---`);
 the turn text and `action_context` keep them, since the OpenAI-compatible endpoint
 and the Slack shortcut handlers put genuine ones there.
+The structural set also covers KAS's `[LIVE STEERING …]` steer frame, which Crew
+never mints. The automation frames (`[Subagent completion event]`,
+`[work-ledger wake]`, `[auto-nudge cycle N]`, `[Cron notification …]`,
+`[work ledger — …]`) stay out of it: their genuine copies arrive as turn text,
+which `user_turn` scans with the same set.
 Slack thread text and folder paths are also screened by `contains_injection` and
 **dropped** with an audit row — a span-local scrub cannot stop directive prose.
 

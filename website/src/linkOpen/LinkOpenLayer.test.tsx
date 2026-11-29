@@ -524,6 +524,33 @@ describe('LinkOpenLayer: a page entry opens the app\'s own page', () => {
     expect(here).toBe('/apps/notes')
   })
 
+  // An adopted former built-in keeps its legacy route, which the gateway's
+  // adoption row names and no registry row in this dashboard does.
+  const ADOPTED_APP = {
+    name: 'former-app',
+    enabled: true,
+    origin: 'registry',
+    adoption: { state: 'adopted', legacyNav: { route: '/former-app', icon: '' } },
+    manifest: { ui: { entry: 'dist/index.mjs', pages: [{ route: '/apps/former-app', label: 'Former App' }] } },
+  }
+
+  it("on an adopted former built-in's legacy route, an app's page too, the link stays ordinary", async () => {
+    listApps.mockResolvedValue([PAGE_APP, ADOPTED_APP])
+    rememberChoice('tickets:open', 'tickets.example.com', 'app')
+    await mount('/former-app')
+    expect(click(link())).toBe(false)
+    expect(here).toBe('/former-app')
+  })
+
+  it("on that route with no adopted record naming it, the click is held and opens the app page, as on any page that is not an app's", async () => {
+    listApps.mockResolvedValue([PAGE_APP, { ...ADOPTED_APP, adoption: { state: 'staged' } }])
+    rememberChoice('tickets:open', 'tickets.example.com', 'app')
+    await mount('/former-app')
+    expect(click(link())).toBe(true)
+    await act(async () => { await vi.advanceTimersByTimeAsync(0) })
+    expect(here).toBe(PAGE)
+  })
+
   it('a pop-out that closed while the question was open sends the choice to the browser', async () => {
     listApps.mockResolvedValue([PAGE_APP])
     popouts.out.add('/apps/tickets')
