@@ -32,7 +32,6 @@ call (the browser entry in ``docs/decisions/``):
 
 from __future__ import annotations
 
-import asyncio
 import json
 import logging
 import re
@@ -275,12 +274,11 @@ async def http_get(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     # so the name cannot be pointed somewhere else between this check and the socket.
     # An unresolved name goes only to a proxy urllib would use for it (``addresses=[]``
     # leaves the worker no direct connection), never to a socket of its own.
-    check = await ctx.check_host(url)
-    if check is not None and check.inward:
-        from kiro_crew.browser_harness import host_vet
+    from kiro_crew.browser_harness import host_vet
 
-        if check.addresses or not await asyncio.to_thread(host_vet.proxy_carries, url):
-            return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
+    check = await ctx.check_host(url)
+    if await host_vet.http_get_refused(url, check):
+        return _ops.refusal("url_blocked", "http_get opens public http(s) URLs only")
     pin = {} if check is None else {"addresses": list(check.addresses)}
     headers = _headers(args.get("headers"))
     if isinstance(headers, str):

@@ -118,4 +118,17 @@ async def check_url(url: str) -> HostCheck | None:
     return HostCheck(any(address_is_not_public(a) for a in addresses), addresses)
 
 
-__all__ = ["HostCheck", "check_url", "proxy_carries"]
+async def http_get_refused(url: str, check: HostCheck | None) -> bool:
+    """Whether ``http_get`` refuses *url* given its :func:`check_url` answer.
+
+    An inward answer always refuses. An unresolved name refuses unless urllib would
+    send it through a proxy (:func:`proxy_carries`); the worker then gets
+    ``addresses=[]`` and so no direct connection. The route's check before the op and
+    the op itself both ask this, so they cannot disagree.
+    """
+    if check is None or not check.inward:
+        return False
+    return bool(check.addresses) or not await asyncio.to_thread(proxy_carries, url)
+
+
+__all__ = ["HostCheck", "check_url", "http_get_refused", "proxy_carries"]

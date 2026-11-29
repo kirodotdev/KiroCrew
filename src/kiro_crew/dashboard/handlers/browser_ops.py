@@ -508,6 +508,14 @@ def frame_ops(hub: LiveHub, key: str, *, caller_key: str | None = None) -> Any:
     return FrameOps(relay, stream.session_id, registry, harness_ops.WALKER_SOURCE)
 
 
+async def _host_refused(op: str, url: str) -> bool:
+    """The gate's second pass on the URL an op asks for, by the rule that op applies."""
+    check = await host_vet.check_url(url)
+    if op == "http_get":
+        return await host_vet.http_get_refused(url, check)
+    return check is not None and check.inward
+
+
 def committed_url_allowed(url: str, own_origins: Iterable[str] = ()) -> bool:
     """The navigate gate, judged in the gateway: the URL asked for and where it LANDED.
 
@@ -1250,7 +1258,7 @@ async def run_browser_op(
     # Off the loop: the gate reads the operator's local-origins setting from disk.
     if isinstance(wanted, str) and (
         not await asyncio.to_thread(committed_url_allowed, wanted.strip(), own)
-        or getattr(await host_vet.check_url(wanted.strip()), "inward", False)
+        or await _host_refused(op, wanted.strip())
     ):
         _audit(request, "denied", "url_blocked")
         return harness_ops.refusal("url_blocked", URL_BLOCKED_TEXT), 200
