@@ -670,17 +670,13 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         "acp/kas_bundle.py::_probe_node",
         "acp/kas_bundle.py::_run_tool",
         # The registry loopback site (Crew's own MCP servers on a KAS session under
-        # an MCP registry). `_darwin` runs `lsof` from
-        # `platform_compat.trusted_system_bin` with a fixed argv: the recorded engine
-        # pids and the connection's own port, both integers the gateway holds; no
-        # shell, a 5 s timeout. `_Bridge.start` runs one session's recorded launch of
+        # an MCP registry). `_Bridge.start` runs one session's recorded launch of
         # a Crew control-plane server: only a `KIROCREW_BIN_MCP_SERVERS` name is
         # recorded, only when it carries the session token Crew stamps on the stub
         # entries it wrote for that session (`attach_stub_session_token`), and only
         # for the engine process the kernel names as the caller. The command is the
         # gateway rewriter's stub launch, which the engine would otherwise start
         # itself; the stub then asks gatewayd for the backend, as it does there.
-        "acp/loopback_peer.py::_darwin",
         "dashboard/registry_loopback_site.py::start",
         # The offline run of an authored dashboard page (``dashboard_verify``). The argv
         # is fixed: a system Python and a browser path, each from a fixed list of system

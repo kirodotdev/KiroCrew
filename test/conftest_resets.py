@@ -287,7 +287,7 @@ def _forget_tracing_switch():
 def _cold_registry_loopback():
     """Start each test with no registry loopback session, listener or child recorded.
 
-    ``acp.kas_registry_loopback`` keeps its session table and its governed and
+    ``kas_registry_loopback`` keeps its session table and its governed and
     listening flags process-wide, and ``dashboard.registry_loopback_site`` its
     runner, sweeper and children. A session left by one test names an engine pid
     to the next, a flag left set marks a later test's servers as pointers, and a
@@ -296,13 +296,13 @@ def _cold_registry_loopback():
     """
 
     def clear():
-        loopback = sys.modules.get("kiro_crew.acp.kas_registry_loopback")
+        loopback = sys.modules.get("kiro_crew.kas_registry_loopback")
         if loopback is not None:
             loopback._reset_for_tests()
         site = sys.modules.get("kiro_crew.dashboard.registry_loopback_site")
         if site is not None:
             site._BRIDGES.clear()
-            site._RUNNER = site._SWEEPER = site._STARTING = None
+            site._RUNNER = site._SWEEPER = None
 
     clear()
     try:

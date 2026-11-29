@@ -20,7 +20,7 @@ this machine's loopback, ``http://127.0.0.1:<LOOPBACK_PORT>/mcp/<server>``
 (:mod:`kiro_crew.dashboard.registry_loopback_site`). It carries no header and no
 secret. That site knows which session is calling from the TCP peer alone: the
 peer's socket must belong to a KAS engine process this gateway spawned and that
-hosts exactly one session (:mod:`kiro_crew.acp.loopback_peer`). It then runs the
+hosts exactly one session (:mod:`kiro_crew.loopback_peer`). It then runs the
 very stdio launch, session token included, that the element named. This module
 holds that table.
 
@@ -33,13 +33,13 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Callable, Iterable, Mapping, MutableMapping
+from collections.abc import Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any
 
 from kiro_crew import platform_compat
-from kiro_crew.acp.kas_agents_mcp_servers import MANAGED_MCP_SERVER_NAMES
-from kiro_crew.acp.loopback_peer import engine_pid
+from kiro_crew.loopback_peer import engine_pid
+from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
 logger = logging.getLogger(__name__)
@@ -75,7 +75,7 @@ def engine_resolves_session_pointers(version: str | None) -> bool:
 def _is_control_plane(element: Any) -> bool:
     return (
         isinstance(element, dict)
-        and element.get("name") in MANAGED_MCP_SERVER_NAMES
+        and element.get("name") in KIROCREW_BIN_MCP_SERVERS
         and bool(element.get("command"))
     )
 
@@ -141,28 +141,25 @@ class _Runtime:
 # started pid -> _Runtime
 _TABLE: dict[int, _Runtime] = {}
 _LOCK = threading.Lock()
-_GOVERNED = threading.Event()
-#: Set while this gateway holds the loopback listener (the site sets and clears it).
+#: Set while this gateway holds the loopback listener (the site sets and clears
+#: it). The site binds only where ``agent.mcp_registry_mode`` is declared.
 _LISTENING = threading.Event()
-#: Run once, when a status frame first shows the host is governed (the site's start).
-_on_governed: Callable[[], object] | None = None
 
 
 def marks_pointers(version: str | None, *, relay: bool) -> bool:
     """Whether a session on an engine at *version* sends Crew's servers as pointers.
 
     Only where the catalog entry they then resolve to is answered by this
-    gateway: on a host under an MCP registry, with the loopback listener held by
-    this process (a port another process holds would be handed the calls), and
-    not on the kiro-cli relay on Windows, where the engine below kiro-cli is not
-    looked for (:func:`kiro_crew.acp.loopback_peer.engine_pid`). Anywhere else
-    the elements go out unmarked, as they did before the mark existed.
+    gateway: registry mode is declared and the loopback listener is held by this
+    process (a port another process holds would be handed the calls), and not on
+    the kiro-cli relay on Windows, where the engine below kiro-cli is not looked
+    for (:func:`kiro_crew.loopback_peer.engine_pid`). Anywhere else the
+    elements go out unmarked, as they did before the mark existed.
     """
     return (
         engine_resolves_session_pointers(version)
         and not (relay and platform_compat.IS_WINDOWS)
         and _LISTENING.is_set()
-        and _GOVERNED.is_set()
     )
 
 
@@ -259,7 +256,7 @@ def candidate_pids() -> frozenset[int]:
     Reads the process table, so the site calls it off the event loop. A started
     pid whose process has ended, or that now names another process, is pruned.
     For each one left, the engine is the process found below it
-    (:func:`kiro_crew.acp.loopback_peer.engine_pid`), kept for as long as that
+    (:func:`kiro_crew.loopback_peer.engine_pid`), kept for as long as that
     process lives; the started pid itself stands where none is found.
     """
     with _LOCK:
@@ -317,30 +314,13 @@ def token_live(pid: int, token: str) -> bool:
         return token in _sessions_of(pid)
 
 
-def note_access_mode(mode: Any) -> None:
-    """Record that this host is under an MCP registry.
-
-    *mode* is the ``accessMode`` of a KAS status frame, or ``"registry"`` from
-    the gateway's own start when ``agent.mcp_registry_mode`` declares it.
-    """
-    if mode == "registry" and not _GOVERNED.is_set():
-        _GOVERNED.set()
-        logger.info(
-            "the account's MCP registry is in force on this host; KAS sessions now "
-            "start one per engine process so the loopback site can attest them"
-        )
-        if _on_governed is not None:
-            _on_governed()
-
-
-def when_governed(callback: Callable[[], object]) -> None:
-    """Have *callback* run when a status frame first shows this host is governed."""
-    global _on_governed
-    _on_governed = callback
-
-
 def set_listening(held: bool) -> None:
     """Record whether this gateway holds the loopback listener."""
+    if held and not _LISTENING.is_set():
+        logger.info(
+            "registry mode is declared and the loopback site is up; KAS sessions now "
+            "start one per engine process so the site can attest them"
+        )
     if held:
         _LISTENING.set()
     else:
@@ -348,13 +328,13 @@ def set_listening(held: bool) -> None:
 
 
 def host_is_registry_governed() -> bool:
-    """Whether this host runs KAS under an MCP registry.
+    """Whether this gateway serves Crew's servers to KAS under an MCP registry.
 
-    True once a status frame reported registry mode, or from the gateway's start
-    with ``agent.mcp_registry_mode`` declared. An in-memory flag: the sharing
+    True while it holds the loopback listener, which it binds at start only
+    where ``agent.mcp_registry_mode`` is declared. An in-memory flag: the sharing
     decisions that ask run on the event loop.
     """
-    return _GOVERNED.is_set()
+    return _LISTENING.is_set()
 
 
 def with_loopback_no_proxy(env: MutableMapping[str, str]) -> None:
@@ -370,9 +350,6 @@ def with_loopback_no_proxy(env: MutableMapping[str, str]) -> None:
 
 
 def _reset_for_tests() -> None:
-    global _on_governed
     with _LOCK:
         _TABLE.clear()
-    _GOVERNED.clear()
     _LISTENING.clear()
-    _on_governed = None

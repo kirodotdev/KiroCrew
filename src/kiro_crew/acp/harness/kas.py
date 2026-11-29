@@ -766,7 +766,7 @@ class KasHarness(MembershipHarness):
             kas_machine.drop_engine_env(env, machine)
         # The engine dials Crew's registry loopback site directly, so the site's
         # peer check sees the engine and not a proxy (kas_registry_loopback).
-        from kiro_crew.acp.kas_registry_loopback import with_loopback_no_proxy  # noqa: PLC0415
+        from kiro_crew.kas_registry_loopback import with_loopback_no_proxy  # noqa: PLC0415
 
         with_loopback_no_proxy(env)
         engine_bundle = _runs_crew_engine_bundle(spawned_binary)
@@ -1515,7 +1515,7 @@ class KasHarness(MembershipHarness):
         byte-identical, unless :func:`kas_registry_loopback.marks_pointers` says
         this session's pointers would reach Crew's loopback site.
         """
-        from kiro_crew.acp import kas_registry_loopback as loopback  # noqa: PLC0415
+        from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
 
         bundle = self.bundle_engine_version
         if not loopback.marks_pointers(bundle or self.relay_engine_version, relay=not bundle):

@@ -3917,27 +3917,36 @@ history; that history remains available to a later resume. No first prompt is
 sent on these paths. Harnesses without this opt-in retain their existing
 initialization drain.
 
-### Crew's own servers under an MCP registry (`acp/kas_registry_loopback.py`)
+### Crew's own servers under an MCP registry (`kas_registry_loopback.py`)
 
 `KasHarness.session_mcp_servers` marks each of Crew's own stdio elements
 `_meta.kiro.type: "registry"` (`mark_control_plane_pointers`) only when
 `marks_pointers` says the pointer would reach this gateway, and returns the array
-unchanged otherwise. All four must hold: the engine is at or above
+unchanged otherwise. All three must hold: the engine is at or above
 `POINTER_MIN_ENGINE_VERSION` (0.66.117, the bundle pin; read from
 `KasHarness.bundle_engine_version`, else `relay_engine_version`; a version gate
 because no engine announces `mcpRegistryPointers`, though both 0.66.117 and 0.66.145
-read the mark); the host is governed (`host_is_registry_governed`); this gateway holds
-the loopback listener (`set_listening`, so a port another process holds is never
-handed the calls); and the route is not the kiro-cli relay on Windows, where the
-engine below kiro-cli is not looked for. A host with no registry therefore sends
-what it sent before the mark existed. Read from the pinned engine
+read the mark); this gateway holds the loopback listener (`set_listening`, so a port
+another process holds is never handed the calls); and the route is not the kiro-cli
+relay on Windows, where the engine below kiro-cli is not looked for. The listener is
+bound only where `agent.mcp_registry_mode` is declared, so a host that does not
+declare it sends what it sent before the mark existed. Read from the pinned engine
 (`resolveRegistryEntries`, `clientPointerOutsideRegistryMode`): in registry access
 mode it runs the catalog entry of that name and strips the client's `env` and
 `headers`. The catalog entry is a loopback `streamable-http` remote served by
 `dashboard/registry_loopback_site.py` on `127.0.0.1:LOOPBACK_PORT` (5470), outside the
-dashboard app and its middlewares. `start_when_governed` binds it at gateway start
-on a host with `agent.mcp_registry_mode` declared, else when the first status frame
-reports registry mode (`when_governed`); the dashboard app's cleanup stops it.
+dashboard app and its middlewares. Both gateway entrypoints, `start_dashboard` and
+the headless `start_api_server`, bind it after their own port through
+`dashboard/server_runtime/registry_loopback.py` (`start_if_declared`), which imports
+the site only where the mode is declared, and stop it with the app
+(`register_shutdown`).
+
+A pointer whose name the account's catalog does not hold is not started: the engine
+lists it in `unresolvedRegistryServers`. `mcp_session_report._registry_filtered` reads
+that list as a registry drop only from a status snapshot that also carries the catalog
+(`registryServers`) without the name, since before the catalog has loaded every
+pointer is listed there. A declared host whose catalog lacks the entries therefore
+starts at once without Crew's servers, as it did when they went out unmarked.
 
 `create_session` and `load_session` record the marked elements per started pid and
 session token (`register`) before the request goes out, since the engine connects
@@ -3953,28 +3962,27 @@ sessions.
 
 The process table is read in one place, `candidate_pids`, which the site runs in the
 subprocess executor. It prunes a started pid whose process ended or that now names
-another process, and for each one left finds the engine
-(`loopback_peer.engine_pid`): the one `node` process at or below the started pid,
-found by a walk that stops at every `node` process and kept for as long as that
-process lives. That passes Crew's Linux sandbox launcher, kiro-cli on the relay and a
-host's kiro-cli shims, and never names a process the engine started. Where the walk
-finds none or several, or the host lists neither another process's children nor its
-executable (Windows, a kernel without the per-task `children` files), the started pid
-stands and only it is served. The site attests every request by its TCP peer
-(`acp/loopback_peer.py`: `/proc` on Linux, `lsof` on macOS, `GetExtendedTcpTable` on
-Windows, only over those engine pids, exact pid match), serves only an engine that
-hosts exactly one recorded session (`resolve`), and relays each MCP session to a
-child running that session's own recorded launch. That child is the gateway's, not
-the engine's, so gatewayd does not place it under the runtime the session's claim
-named and refuses its session token. Before each call the site therefore sends
-gatewayd a claim for the child's own pid, with no token and the session key the
-token's signed mapping names (`_Bridge.claim`; the socket comes from the launch's
-stub flags), which names that one connection and leaves the token's binding alone.
-Anything else is 403. `host_is_registry_governed` is an in-memory flag, set by a
-`_kiro/mcp/status` frame with `accessMode: "registry"` (noted by the session report)
-or at gateway start when `agent.mcp_registry_mode` is declared. It
-refuses chat runtime sharing (`mcp_registry_governed`) and sub-agent sharing on a KAS
-host, so the one-session rule holds. `apply_spawn_env` adds the loopback names to the
+another process, and for each one left finds the engine (`loopback_peer.engine_pid`):
+the one `node` process at or below the started pid, found by a walk that stops at
+every `node` process and kept for as long as that process lives. That passes Crew's
+Linux sandbox launcher, kiro-cli on the relay and a host's kiro-cli shims, and never
+names a process the engine started. Where the walk finds none or several, or the host
+lists neither another process's children nor its executable (Windows, a kernel
+without the per-task `children` files), the started pid stands and only it is served.
+The site attests every request by its TCP peer through
+`platform_compat.get_tcp_peer_pid` and serves it only when that pid is one of those
+engines (an exact match) and hosts exactly one recorded session (`resolve`). It
+relays each MCP session to a child running that session's own recorded launch. That
+child is the gateway's, not the engine's: it runs outside the sandbox the engine
+would have started it in, and gatewayd does not place it under the runtime the
+session's claim named, so it refuses the child's session token. Before each call the
+site therefore sends gatewayd a claim for the child's own pid, with no token and the
+session key the token's signed mapping names (`_Bridge.claim`; the socket comes from
+the launch's stub flags), which names that one connection and leaves the token's
+binding alone. A child whose reader has ended is dropped with a 404. Anything else
+is 403. `host_is_registry_governed` is true while the listener is held. It refuses
+chat runtime sharing (`mcp_registry_governed`) and sub-agent sharing on a KAS host,
+so the one-session rule holds. `apply_spawn_env` adds the loopback names to the
 engine's `NO_PROXY`. The user guide's KAS section names the catalog entries and what
 the peer rule does and does not admit.
 

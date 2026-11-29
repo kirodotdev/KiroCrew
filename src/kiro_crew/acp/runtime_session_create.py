@@ -23,8 +23,8 @@ Instance fields read: ``_agent``, ``_agent_capabilities``, ``_agent_version``,
 ``_pending_init_notifications``,
 ``_pid``, ``_pool_lookup``, ``_process``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``, ``_remote_session_servers``, ``_remote_workspace_agents``,
-``_session_label_elements``, ``_start_collect_timeout``, ``_wire_mode_id``, ``_work_dir``,
-``_write_remote_token``.
+``_session_label_elements``, ``_start_collect_timeout``, ``_start_time``, ``_wire_mode_id``,
+``_work_dir``, ``_write_remote_token``.
 """
 
 from __future__ import annotations
@@ -35,13 +35,12 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
-from kiro_crew import session_head
+from kiro_crew import kas_registry_loopback, session_head
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_cli_settings,
     kas_client_secret,
     kas_env_launch,
-    kas_registry_loopback,
     runtime_start,
 )
 from kiro_crew.acp._dispatch import (
@@ -603,7 +602,7 @@ async def create_session(
     # Before the request: under an MCP registry the engine reaches Crew's
     # loopback site for these while it serves session/new (kas_registry_loopback).
     kas_registry_loopback.register(
-        self.pid, wire_servers, str(session_work_dir), started=self._start_time
+        self.pid, wire_servers, str(session_work_dir), started=getattr(self, "_start_time", None)
     )
     from kiro_crew.acp import kas_memory
 

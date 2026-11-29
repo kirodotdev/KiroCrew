@@ -1,6 +1,6 @@
 """The loopback MCP site an account's MCP registry points Crew's servers at.
 
-Why it exists and what the engine does with it: :mod:`kiro_crew.acp.kas_registry_loopback`.
+Why it exists and what the engine does with it: :mod:`kiro_crew.kas_registry_loopback`.
 
 ``http://127.0.0.1:<LOOPBACK_PORT>/mcp/<server>`` speaks MCP streamable HTTP and
 relays each MCP session to its own stdio child: the exact launch, session token
@@ -10,15 +10,15 @@ and none of the dashboard's routes are reachable through it.
 
 Who gets in. A request is served only when the kernel says its TCP peer socket
 belongs to a KAS engine process this gateway spawned and recorded, and that
-process hosts exactly one session (:func:`kiro_crew.acp.loopback_peer.peer_pid`,
-:func:`kiro_crew.acp.kas_registry_loopback.resolve`). Every request is attested,
+process hosts exactly one session (``platform_compat.get_tcp_peer_pid``,
+:func:`kiro_crew.kas_registry_loopback.resolve`). Every request is attested,
 not only ``initialize``, and an MCP session stays bound to the pid that opened
 it. Everything else is answered 403 with no detail: another local process, a
 child the engine spawned (a shell tool has its own pid), a request relayed by a
 local proxy or tunnel (its peer is the proxy), a shared engine process, a
 session already torn down.
 
-The port is bound only on a host under an MCP registry (:func:`start_when_governed`),
+The port is bound only where ``agent.mcp_registry_mode`` is declared (:func:`start`),
 and sessions are marked only while it is held. A child started here is the gateway's
 own, outside the sandbox the engine would have started it in; gatewayd is told which
 session it serves by a claim for the child's pid (:meth:`_Bridge.claim`).
@@ -37,8 +37,8 @@ from typing import Any
 
 from aiohttp import web
 
-from kiro_crew.acp import kas_registry_loopback as reg
-from kiro_crew.acp.loopback_peer import peer_pid
+from kiro_crew import kas_registry_loopback as reg
+from kiro_crew import platform_compat
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway.claim import send_claim
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags
@@ -158,15 +158,19 @@ class _Bridge:
 _BRIDGES: dict[str, _Bridge] = {}
 _RUNNER: web.AppRunner | None = None
 _SWEEPER: asyncio.Task[None] | None = None
-_STARTING: asyncio.Task[bool] | None = None  # held so the deferred start is not collected
 
 
 def _forbidden() -> web.Response:
     return web.Response(status=403, text="forbidden")
 
 
-def _engine_behind(server_port: int, peer_port: int) -> int | None:
-    return peer_pid(server_port, peer_port, reg.candidate_pids())
+def _engine_behind(server: tuple[str, int], peer: tuple[str, int]) -> int | None:
+    """The recorded engine that owns the connection *peer* -> *server*, else None."""
+    engines = reg.candidate_pids()
+    if not engines:
+        return None
+    owner = platform_compat.get_tcp_peer_pid(server, peer)
+    return owner if owner in engines else None
 
 
 async def _attest(request: web.Request) -> int | None:
@@ -179,7 +183,10 @@ async def _attest(request: web.Request) -> int | None:
     if not peer or not sock or peer[0] != reg.LOOPBACK_HOST:
         return None
     return await asyncio.get_running_loop().run_in_executor(
-        subprocess_executor(), _engine_behind, int(sock[1]), int(peer[1])
+        subprocess_executor(),
+        _engine_behind,
+        (str(sock[0]), int(sock[1])),
+        (str(peer[0]), int(peer[1])),
     )
 
 
@@ -321,31 +328,13 @@ def build_app() -> web.Application:
     return app
 
 
-async def start_when_governed(declared: bool) -> None:
-    """Bind now on a host *declared* governed, else once a status frame says it is.
-
-    *declared* is ``agent.mcp_registry_mode`` as the gateway read it at start.
-    A host with no MCP registry never holds the port. Sessions are marked only
-    while this gateway holds it (``kas_registry_loopback.marks_pointers``), so
-    the session whose status frame brings the news is the last one unmarked.
-    """
-    if declared:
-        reg.note_access_mode("registry")
-    if reg.host_is_registry_governed():
-        await start()
-        return
-    loop = asyncio.get_running_loop()
-
-    def _start() -> None:
-        global _STARTING
-        _STARTING = loop.create_task(start(), name="registry-loopback-start")
-
-    # The frame is read on this loop; call_soon_threadsafe holds if that changes.
-    reg.when_governed(lambda: loop.call_soon_threadsafe(_start))
-
-
 async def start() -> bool:
-    """Bind the site on ``127.0.0.1:LOOPBACK_PORT``. False, logged, when the port is held."""
+    """Bind the site on ``127.0.0.1:LOOPBACK_PORT``. False, logged, when the port is held.
+
+    The gateway calls this at start only where ``agent.mcp_registry_mode`` is
+    declared. Sessions are marked only while the port is held
+    (``kas_registry_loopback.marks_pointers``).
+    """
     global _RUNNER, _SWEEPER
     if _RUNNER is not None:
         return True
@@ -371,12 +360,11 @@ async def start() -> bool:
 
 async def stop(_app: web.Application | None = None) -> None:
     """Close the listener and every child. Also the dashboard app's cleanup hook."""
-    global _RUNNER, _SWEEPER, _STARTING
+    global _RUNNER, _SWEEPER
     reg.set_listening(False)
-    for task in (_SWEEPER, _STARTING):
-        if task is not None:
-            task.cancel()
-    _SWEEPER = _STARTING = None
+    if _SWEEPER is not None:
+        _SWEEPER.cancel()
+        _SWEEPER = None
     for sid in list(_BRIDGES):
         await _drop(sid)
     if _RUNNER is not None:

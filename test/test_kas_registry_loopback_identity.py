@@ -19,7 +19,7 @@ from fake_pool_mcp_server import recorded
 from test_mcp_gateway_pool_integ import _FAKE_SERVER, _REPLY_TIMEOUT
 
 from kiro_crew import code_fingerprint as cf
-from kiro_crew.acp import kas_registry_loopback as reg
+from kiro_crew import kas_registry_loopback as reg
 from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import transport
@@ -30,9 +30,9 @@ _SESSION = "dashboard:chat-governed"
 
 
 @pytest.fixture(autouse=True)
-def _no_git_fingerprint(monkeypatch: pytest.MonkeyPatch):
+def _no_git_fingerprint(_floor_monkeypatch):
     """``run_gatewayd`` warms ``code_fingerprint()`` without a git spawn on this checkout."""
-    monkeypatch.setattr(cf, "trusted_git_bin", lambda: None)
+    _floor_monkeypatch.setattr(cf, "trusted_git_bin", lambda: None)
     cf.code_fingerprint.cache_clear()
     yield
     cf.code_fingerprint.cache_clear()

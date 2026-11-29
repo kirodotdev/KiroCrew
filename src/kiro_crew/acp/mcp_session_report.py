@@ -230,24 +230,41 @@ def _server_source(server: dict[str, Any]) -> dict[str, Any] | None:
 #: ``_kiro/mcp/status`` fields in which a registry-governed host names the
 #: servers it dropped instead of starting. Captured on KAS 0.66.62 under an
 #: enterprise MCP registry: ``servers`` stays empty and the dropped managed
-#: server is listed in ``accessModeFilteredServers``. ``unresolvedRegistryServers``
-#: is deliberately not read: no capture shows whether a server listed there is
-#: final or still resolving, and treating a pending one as final would refuse a
-#: start that succeeds today.
+#: server is listed in ``accessModeFilteredServers``.
 REGISTRY_FILTER_FIELDS = ("accessModeFilteredServers",)
+
+#: Where the host names a registry pointer it found no catalog entry for, which
+#: is where Crew's own servers land once they go out as pointers
+#: (``kas_registry_loopback``) on an account whose catalog does not list them.
+#: A name here is final only in a snapshot that also carries the catalog
+#: (``registryServers``) without that name: before the catalog has loaded every
+#: pointer is listed here, and treating a pending one as final would refuse a
+#: start that succeeds. Read from the pinned engine (``@kiro/agent`` 0.66.117,
+#: ``resolveRegistryEntries`` and ``buildMcpStatusNotification``), which sends
+#: ``registryServers`` only when the catalog is not empty; no capture yet.
+REGISTRY_UNRESOLVED_FIELD = "unresolvedRegistryServers"
+REGISTRY_CATALOG_FIELD = "registryServers"
+
+
+def _named(listed: Any) -> list[str]:
+    """The server names of a status list whose items are names or ``{"name": ...}``."""
+    items = listed if isinstance(listed, list) else []
+    names = [item.get("name") if isinstance(item, dict) else item for item in items]
+    return [name for name in names if isinstance(name, str)]
 
 
 def _registry_filtered(params: dict[str, Any], required: tuple[str, ...]) -> dict[str, str]:
     """Required names a status snapshot lists as dropped by the host's registry."""
     found: dict[str, str] = {}
     for key in REGISTRY_FILTER_FIELDS:
-        listed = params.get(key)
-        if not isinstance(listed, list):
-            continue
-        for item in listed:
-            name = item.get("name") if isinstance(item, dict) else item
-            if isinstance(name, str) and name in required:
+        for name in _named(params.get(key)):
+            if name in required:
                 found.setdefault(name, key)
+    if isinstance(params.get(REGISTRY_CATALOG_FIELD), list):
+        catalog = set(_named(params[REGISTRY_CATALOG_FIELD]))
+        for name in _named(params.get(REGISTRY_UNRESOLVED_FIELD)):
+            if name in required and name not in catalog:
+                found.setdefault(name, REGISTRY_UNRESOLVED_FIELD)
     return found
 
 
@@ -363,9 +380,6 @@ class KasMcpReadiness:
             servers = params.get("servers")
             if not isinstance(servers, list):
                 return
-            from kiro_crew.acp.kas_registry_loopback import note_access_mode  # noqa: PLC0415
-
-            note_access_mode(params.get("accessMode"))
             self.states.clear()
             self.errors.clear()
             self.intentionally_hidden.clear()

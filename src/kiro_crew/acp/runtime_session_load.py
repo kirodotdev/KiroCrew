@@ -19,7 +19,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_pool_lookup``, ``_record_keeping_sessions``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``,
 ``_remote_session_servers``, ``_remote_workspace_agents``, ``_session_label_elements``,
-``_wire_mode_id``, ``_work_dir``, ``_write_remote_token``, ``can_release``,
+``_start_time``, ``_wire_mode_id``, ``_work_dir``, ``_write_remote_token``, ``can_release``,
 ``kas_spawn_route``, ``release_session``.
 """
 
@@ -31,14 +31,13 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
-from kiro_crew import session_head
+from kiro_crew import kas_registry_loopback, session_head
 from kiro_crew.acp import (
     batch_guard,
     kas_approve_for_me,
     kas_cli_settings,
     kas_client_secret,
     kas_env_launch,
-    kas_registry_loopback,
 )
 from kiro_crew.acp._dispatch import attach_kas_custom_agents, parse_session_modes
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
@@ -567,7 +566,7 @@ async def load_session(
             wire_servers,
             str(session_work_dir),
             session_id=resume_sid,
-            started=self._start_time,
+            started=getattr(self, "_start_time", None),
         )
         from kiro_crew.acp import kas_memory
 

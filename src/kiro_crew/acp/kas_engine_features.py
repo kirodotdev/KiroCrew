@@ -34,7 +34,7 @@ what it was before the flag existed, so an older engine sees no difference.
   host under an MCP registry the hoisted session-level elements themselves are
   marked, by engine version and not by this flag, which neither the pinned
   0.66.117 engine nor 0.66.145 announces though both read the mark
-  (:func:`kiro_crew.acp.kas_registry_loopback.marks_pointers`).
+  (:func:`kiro_crew.kas_registry_loopback.marks_pointers`).
 
 Only a literal ``True`` counts, like ``kas_wire.CAPABILITY_CHECKPOINTS``.
 """

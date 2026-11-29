@@ -318,7 +318,7 @@ def chat_sharing_ineligible_reason(
     if backend == ACP_BACKEND_KAS and not kas_engine_ready:
         return "kas_engine_not_shareable"
     if backend == ACP_BACKEND_KAS:
-        from kiro_crew.acp.kas_registry_loopback import host_is_registry_governed  # noqa: PLC0415
+        from kiro_crew.kas_registry_loopback import host_is_registry_governed  # noqa: PLC0415
 
         if host_is_registry_governed():
             # The registry loopback site attests a session by its engine process,

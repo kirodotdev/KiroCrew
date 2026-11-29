@@ -416,15 +416,12 @@ for such a client pointer it runs the **catalog** entry of that name with the
 client's `env` and `headers` stripped. So no session token can travel with it.
 
 From engine **0.66.117** (the one Kiro Crew's bundle pins) Kiro Crew marks its
-own session-level elements that way, on a host under a registry only. A host
-with no registry sends them unmarked, exactly as before. Declare the registry
-with `kirocrew config set agent.mcp_registry_mode true` and `kirocrew restart`
-(the flag is read when the gateway starts) so the first chat after a gateway
-start is marked already; without it Kiro Crew learns of the registry
-from the first chat's status frame, so that one chat still goes out unmarked
-and fails as described at the end of this section. Under a
-registry, the administrator lists each Crew server as a `streamable-http` remote
-on the user's loopback, with no header and no secret:
+own session-level elements that way, and only where registry mode is declared:
+`kirocrew config set agent.mcp_registry_mode true`, then `kirocrew restart` (the
+flag is read when the gateway starts). A host that does not declare it sends them
+unmarked, exactly as before. Under a registry, the administrator lists each Crew
+server as a `streamable-http` remote on the user's loopback, with no header and
+no secret:
 
 ```json
 {
@@ -439,9 +436,10 @@ One entry per server name in the tables above (`kirocrew-cron`, `kirocrew-guide`
 `kirocrew-mate`, ... with the same path pattern). The port is fixed: the catalog
 validates `url` before it expands any `${VAR}`, so it cannot be a variable.
 
-On a host under a registry the gateway listens on `127.0.0.1:5470` for this
-alone (not a dashboard route); a host with no registry never opens the port. It
-decides who is calling from the TCP peer:
+Where registry mode is declared the gateway listens on `127.0.0.1:5470` for
+this alone (not a dashboard route), with or without the dashboard
+(`--slack-only` too); any other host never opens the port. It decides who is
+calling from the TCP peer:
 
 | A request from | Answer |
 |---|---|
@@ -451,12 +449,11 @@ decides who is calling from the TCP peer:
 | anything relayed by a local proxy or tunnel (its peer is the relay) | 403 |
 | another OS user's process | 403 (its sockets are not visible to the lookup) |
 
-The peer lookup is `/proc` on Linux, `lsof` on macOS and `GetExtendedTcpTable`
-on Windows, restricted to the engine pids the gateway recorded. To keep the
-one-session rule true, a governed host starts every KAS chat and sub-agent in a
-process of its own (no runtime sharing), and the engine gets the loopback names
-in `NO_PROXY`. A host counts as governed once a KAS status frame reports
-`accessMode: "registry"`, or with `agent.mcp_registry_mode` declared.
+The peer lookup is `/proc` on Linux, `lsof` on macOS and the owner-pid table on
+Windows, and the owner it finds must be one of the engine pids the gateway
+recorded. To keep the one-session rule true, a gateway that holds the port
+starts every KAS chat and sub-agent in a process of its own (no runtime
+sharing), and the engine gets the loopback names in `NO_PROXY`.
 
 What this does not cover:
 
@@ -478,11 +475,16 @@ What this does not cover:
   inject into it. That is the same boundary the session token in the engine's
   environment has today.
 
-Without the catalog entries the engine still drops the servers. When it names
-them in `accessModeFilteredServers`, Kiro Crew acts on that at once instead of
-waiting out the session-start budget: with `agent.mcp_registry_mode` on the
-session starts without them, with it off the start fails straight away with an
-error naming each filtered server.
+Without the catalog entries the engine still does not start the servers, and
+Kiro Crew acts on what it says at once instead of waiting out the session-start
+budget. With `agent.mcp_registry_mode` on, the engine lists a marked server its
+catalog does not hold in `unresolvedRegistryServers`, and once its status also
+lists the catalog the session starts without Kiro Crew's servers. With the mode
+off the servers go out unmarked, the engine names them in
+`accessModeFilteredServers`, and the start fails straight away with an error
+naming each one and the setting to declare. A catalog that is empty or has not
+loaded says nothing final, so that start waits a few seconds before it goes on
+without them.
 
 A muted server is dropped on the same wire for a similar reason: the schema
 accepts `"disabled": true` and then discards it, so Kiro Crew does not declare a

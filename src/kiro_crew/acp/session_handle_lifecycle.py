@@ -295,7 +295,7 @@ async def destroy(self: AcpSessionHandle) -> None:
         from kiro_crew.mcp_gateway.claim import forget_agent_binding
 
         forget_agent_binding(_stub_token)
-        from kiro_crew.acp.kas_registry_loopback import forget as _forget_loopback
+        from kiro_crew.kas_registry_loopback import forget as _forget_loopback
 
         _forget_loopback(_stub_token)
     # Answers this session will never read again must not stay registered on a

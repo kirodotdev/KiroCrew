@@ -1,8 +1,8 @@
 """Crew's own MCP servers on a KAS session of an MCP-registry account.
 
-Covers the pointer marking, the per-engine-process session table, the loopback
-peer attestation (each platform's parser, and the live Linux lookup), and the
-loopback site end to end against a stdio MCP child.
+Covers the pointer marking, the session table, finding the engine below the
+process the gateway started, and the loopback site end to end against a stdio
+MCP child with the live peer lookup.
 """
 
 from __future__ import annotations
@@ -13,15 +13,14 @@ import json
 import os
 import shutil
 import socket
-import struct
 import subprocess
 import sys
 import textwrap
 
 import pytest
 
-from kiro_crew.acp import kas_registry_loopback as reg
-from kiro_crew.acp import loopback_peer
+from kiro_crew import kas_registry_loopback as reg
+from kiro_crew import loopback_peer
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
 
@@ -165,89 +164,21 @@ def test_servers_are_marked_only_where_the_site_would_answer(monkeypatch):
         return reg.marks_pointers(version, relay=relay)
 
     monkeypatch.setattr(reg.platform_compat, "IS_WINDOWS", False)
-    assert not marks(), "a host with no MCP registry sends them unmarked"
-    reg.note_access_mode("registry")
-    assert not marks(), "the listener is not held: a pointer would reach whoever holds the port"
+    # The listener is not held: a host with no registry declared, or a port
+    # another process holds, where a pointer would reach whoever holds it.
+    assert not marks() and not reg.host_is_registry_governed()
     reg.set_listening(True)
-    assert marks() and marks("0.66.145", relay=True)
+    assert marks() and marks("0.66.145", relay=True) and reg.host_is_registry_governed()
     assert not marks("0.66.62", relay=True), "an engine that drops the mark"
     monkeypatch.setattr(reg.platform_compat, "IS_WINDOWS", True)
     assert marks(), "the bundle engine is the recorded process on Windows too"
     assert not marks("0.66.145", relay=True), "the engine below kiro-cli is not looked for there"
 
 
-def test_governed_flag_from_status_frame():
-    reg.note_access_mode("nonRegistry")
-    reg.note_access_mode(None)
-    assert reg._GOVERNED.is_set() is False
-    reg.note_access_mode("registry")
-    assert reg.host_is_registry_governed() is True
-
-
 def test_no_proxy_gets_loopback_once_in_both_spellings():
     env = {"NO_PROXY": "corp.example", "no_proxy": "localhost"}
     reg.with_loopback_no_proxy(env)
     assert env["NO_PROXY"] == env["no_proxy"] == "corp.example,localhost,127.0.0.1"
-
-
-# ── peer attestation: parsers ──
-
-
-def test_proc_net_tcp_parser_matches_the_client_end_only():
-    text = textwrap.dedent("""\
-          sl  local_address rem_address   st tx_queue rx_queue tr tm->when retrnsmt   uid  timeout inode
-           0: 0100007F:1566 00000000:0000 0A 00000000:00000000 00:00000000 00000000  1000        0 111 1
-           1: 0100007F:BE52 0100007F:1566 01 00000000:00000000 00:00000000 00000000  1000        0 222 1
-           2: 0100007F:1566 0100007F:BE52 01 00000000:00000000 00:00000000 00000000  1000        0 333 1
-           3: 0A000001:BE52 0100007F:1566 01 00000000:00000000 00:00000000 00000000  1000        0 444 1
-        """)
-    assert loopback_peer.inode_from_proc_net_tcp(text, 0x1566, 0xBE52) == "222"
-    assert loopback_peer.inode_from_proc_net_tcp(text, 0x1566, 0x1234) is None
-
-
-def test_lsof_parser_needs_the_exact_socket_name():
-    out = "p100\nf5\nn127.0.0.1:5470->127.0.0.1:50000\np200\nf9\nn127.0.0.1:50001->127.0.0.1:5470\n"
-    assert loopback_peer.pid_from_lsof(out, 5470, 50001) == 200
-    assert loopback_peer.pid_from_lsof(out, 5470, 50000) is None  # that is the server end
-
-
-def _row(state, laddr, lport, raddr, rport, pid):
-    addr = lambda a: struct.unpack("<I", socket.inet_aton(a))[0]  # noqa: E731
-    port = lambda p: socket.htons(p)  # noqa: E731
-    return struct.pack("<6I", state, addr(laddr), port(lport), addr(raddr), port(rport), pid)
-
-
-def test_windows_tcp_table_parser():
-    rows = [
-        _row(5, "127.0.0.1", 5470, "127.0.0.1", 50001, 4000),
-        _row(5, "127.0.0.1", 50001, "127.0.0.1", 5470, 4242),
-        _row(5, "10.0.0.1", 50002, "127.0.0.1", 5470, 9999),
-    ]
-    buf = struct.pack("<I", len(rows)) + b"".join(rows)
-    assert loopback_peer.pid_from_tcp_table(buf, 5470, 50001) == 4242
-    assert loopback_peer.pid_from_tcp_table(buf, 5470, 50002) is None
-
-
-def test_no_candidates_answers_none():
-    assert loopback_peer.peer_pid(1, 2, []) is None
-
-
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="live /proc lookup")
-def test_live_linux_lookup_names_the_exact_owner():
-    srv = socket.socket()
-    srv.bind(("127.0.0.1", 0))
-    srv.listen(1)
-    cli = socket.create_connection(srv.getsockname())
-    conn, (_, peer_port) = srv.accept()
-    try:
-        port = srv.getsockname()[1]
-        assert loopback_peer.peer_pid(port, peer_port, [os.getpid()]) == os.getpid()
-        # A pid that does not hold the socket is never named.
-        assert loopback_peer.peer_pid(port, peer_port, [os.getppid()]) is None
-    finally:
-        conn.close()
-        cli.close()
-        srv.close()
 
 
 # ── the loopback site, end to end (Linux: the peer lookup is live) ──
@@ -541,28 +472,72 @@ async def test_site_keeps_each_runtime_to_its_own_session(tmp_path, monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_the_site_binds_only_on_a_governed_host(monkeypatch):
+async def test_sessions_are_marked_only_while_the_site_holds_its_port(monkeypatch):
     from kiro_crew.dashboard import registry_loopback_site as site
 
-    bound = asyncio.Event()
+    monkeypatch.setattr(reg.platform_compat, "IS_WINDOWS", False)
+    monkeypatch.setattr(reg, "LOOPBACK_PORT", 0)  # any free port, not the fixed one
+    assert not reg.marks_pointers("0.66.117", relay=False)
+    try:
+        assert await site.start() is True
+        assert reg.marks_pointers("0.66.117", relay=False) and reg.host_is_registry_governed()
+    finally:
+        await site.stop()
+    assert not reg.marks_pointers("0.66.117", relay=False)
+    assert not reg.host_is_registry_governed()
+
+
+@pytest.mark.asyncio
+async def test_the_site_starts_only_where_registry_mode_is_declared(monkeypatch):
+    from types import SimpleNamespace
+
+    from kiro_crew.dashboard import registry_loopback_site as site
+    from kiro_crew.dashboard.server_runtime import registry_loopback
+
+    started: list[bool] = []
 
     async def _start() -> bool:
-        bound.set()
+        started.append(True)
         return True
 
     monkeypatch.setattr(site, "start", _start)
-    # No registry declared and no status frame yet: the port is left alone.
-    await site.start_when_governed(False)
-    assert not bound.is_set() and not reg.host_is_registry_governed()
-    # The first status frame that reports registry mode binds it.
-    reg.note_access_mode("registry")
-    await asyncio.wait_for(bound.wait(), 30)
+    for undeclared in (False, None, "true"):
+        cfg = SimpleNamespace(agent=SimpleNamespace(mcp_registry_mode=undeclared))
+        await registry_loopback.start_if_declared(cfg)
+    assert started == []
+    await registry_loopback.start_if_declared(
+        SimpleNamespace(agent=SimpleNamespace(mcp_registry_mode=True))
+    )
+    assert started == [True]
 
-    # A host whose config declares the registry binds at once.
-    reg._reset_for_tests()
-    bound.clear()
-    await site.start_when_governed(True)
-    assert bound.is_set() and reg.host_is_registry_governed()
+
+def test_both_gateway_entrypoints_start_and_stop_the_site():
+    """A ``--slack-only`` gateway runs KAS sessions too, so it needs the site as well."""
+    import inspect
+
+    from kiro_crew.dashboard import server
+    from kiro_crew.dashboard.server_runtime import api_entrypoint
+
+    for entrypoint in (server.start_dashboard, api_entrypoint.start_api_server):
+        source = inspect.getsource(entrypoint)
+        assert "registry_loopback.register_shutdown(app)" in source, entrypoint.__name__
+        assert "registry_loopback.start_if_declared(_cfg)" in source, entrypoint.__name__
+
+
+@pytest.mark.asyncio
+async def test_a_port_another_process_holds_leaves_sessions_unmarked(monkeypatch):
+    from kiro_crew.dashboard import registry_loopback_site as site
+
+    held = socket.socket()
+    held.bind(("127.0.0.1", 0))
+    held.listen(1)
+    monkeypatch.setattr(reg, "LOOPBACK_PORT", held.getsockname()[1])
+    try:
+        assert await site.start() is False
+        assert not reg.marks_pointers("0.66.117", relay=False)
+    finally:
+        await site.stop()
+        held.close()
 
 
 @pytest.mark.skipif(not sys.platform.startswith("linux"), reason="live /proc lookup")
