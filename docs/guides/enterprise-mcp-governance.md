@@ -464,7 +464,10 @@ What this does not cover:
   read it: their sessions are marked, and the site finds the engine below
   kiro-cli;
 - the kiro-cli relay on Windows: the engine runs below kiro-cli there and is
-  not looked for, so those sessions are sent unmarked;
+  not looked for, so the site cannot serve those sessions. Their Crew servers
+  keep the registry marker in the agent's own block; once the catalog lists the
+  entries above, an engine that resolves them is refused by the site (not run:
+  read from the code);
 - a second gateway on the same machine, or a port another program holds: only
   the gateway that holds the port marks its sessions, and the other one's start
   without Kiro Crew's servers, as before;
