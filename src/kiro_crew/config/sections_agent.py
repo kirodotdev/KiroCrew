@@ -1767,6 +1767,22 @@ class AgentConfig:
             "every spawn starts with the context it always has.",
         ),
     )
+    subagent_memory: str = field(
+        default="full",
+        metadata=_meta(
+            "Sub-agent Memory",
+            "Whether a child the model starts gets the user's memory (preferences, "
+            "stored facts, history, episodes, memory index): a spawn_run or "
+            "spawn_sub_agents child, a workflow ctx.agent() node, or a task_run step. "
+            "'full' (default) loads it, as always. 'shadow' still loads it and logs, "
+            "per child, the size of each memory block that 'withhold' would leave out. "
+            "'withhold' leaves it out; the child is told to ask memory_recall. A call "
+            "that asks for memory (include_memory=true, ctx.agent(memory=True)) always "
+            "gets it. A spawn or task a person starts, a crew delegation and lessons "
+            "are not changed.",
+            enum=["full", "shadow", "withhold"],
+        ),
+    )
     subagent_max_turns: int = field(
         default=_DEFAULT_SUBAGENT_MAX_TURNS,
         metadata=_meta("SubAgent Max Turns", "Default tool-call budget per subagent."),

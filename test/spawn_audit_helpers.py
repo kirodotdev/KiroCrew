@@ -37,6 +37,12 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # the repo decides where the branch goes; the agent's commits are only read
         # as data, the same objects the hidden check (`_run_check`) then imports.
         "eval/tasks.py::sync_task_branch",
+        # Read-only git on the runner's own bare origin after a run (`rev-parse`,
+        # `log -1 --format=%ct`, `show --stat`, `read-tree` into a throwaway index,
+        # `status --short` with the repo only as `--work-tree`): fixed verbs, refs and
+        # paths the runner created, hooks and fsmonitor off, stdin DEVNULL, a time
+        # limit. The agent's `.git` config is never read, so no command it names runs.
+        "eval/tasks.py::_origin_git",
         # This package's own gateway (`python -P -m kiro_crew gateway --port auto
         # --no-open --no-tunnel`) in the run's fresh data home; it sandboxes the
         # agents it spawns itself.

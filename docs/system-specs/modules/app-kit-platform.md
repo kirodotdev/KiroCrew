@@ -5964,7 +5964,8 @@ the frame, the capability, the fetch or the invocation contract is its own. The 
   window navigates in-app through `useGuardedLeave`, so a host page holding work is
   asked first and a refusal opens nothing. An app's page, and a core pop-out page
   (Projects, Channels), registers no such guard, so while one is on screen
-  (`appRouteOf` with `hasPopoutPage`) a page entry's click is not held unless its
+  (`appRouteOf` with `usePopoutPageCheck`, which also counts an adopted former
+  built-in's legacy route, §33) a page entry's click is not held unless its
   destination is popped out, and a pop-out that closed while the question was open
   sends the choice to the browser. The mint admission above applies to frame entries
   only: an app page is an ordinary component in the dashboard's tree with the
@@ -9521,9 +9522,24 @@ through `useInstalledAppsWhen(true)`, which asks for it when nothing cached it,
 shows the skeleton until an answer is in, renders the adopted copy when the list
 names one for the route, shows an `ErrorNotice` (agent hand-off) with a Retry when
 the list never loaded, and redirects to `/chat` as before only once a loaded list
-names no adopted app for the route. A pop-out
-is offered only for a route with a compiled page (`appRouteOf` with
-`hasBuiltinComponent`), so such an app's rail row shows no pop-out control. The
+names no adopted app for the route. Such a
+legacy route also keeps its pop-out window. `popoutPageCheck`
+(`pages/corePopoutPages.tsx`) adds to `hasPopoutPage` (a compiled page or a core
+pop-out page) every route `adoptedLegacyNav` admits from the `['apps']` list, the
+match `BuiltinAppRoute` renders by, so the route comes from the gateway's adoption
+row, never from a table of app ids in core. The rail row's action (`usePopoutPageCheck`, which reads
+the list the shell's read cached and never fetches it) offers the pop-out at that
+route, and `AppPopoutFrame` mounts `BuiltinAppRoute` for it, which renders the
+adopted copy as above; the window's pinned navigator keeps the app's sub-paths in
+the window with the same judge. A route the registry and the core pages do not
+answer is judged by the window's own list, as the `/apps/<name>` arm is: the loading
+line until it answers, an `ErrorNotice` (agent hand-off) with a Retry when it never
+loaded, and the not-found notice only once a loaded list names no adopted app for
+it. A record that is not an adopted copy (built-in owned, staged, no `legacyNav`, no
+bundle) adds no route, so a route it names pops out exactly as `hasPopoutPage` judges it.
+Pinned by `corePopoutPages.test.ts` (which also scans the seam's code for every
+pinned app id and legacy route), `AppPopoutFrame.test.tsx` and
+`AppPopoutEntryPoints.test.tsx`. The
 app detail page shows the adoption state (`AppDetailAdoptionNotice`): a blocked or
 retrying move with its remedy, a staged move, or an installed copy that needs a newer
 host. A blocked or retrying move is a persisted failure, so it renders through the

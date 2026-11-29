@@ -136,6 +136,7 @@ run_id`.
 async def agent(
     self, prompt: str, *, label=None, phase=None, schema=None, model=None,
     agent=None, effort=None, cwd=None, session=None, nudge=None, backend=None,
+    memory=False,
 ) -> AgentResult
 ```
 
@@ -229,6 +230,15 @@ backend (`<name>@<backend>`), because a live session cannot change harness. With
 `model=`, the session's model comes from the default-model ladder scoped to that
 backend, which is auto when nothing is pinned for it. The spawn and cwd gates and
 the run's memory scope apply as to any other step.
+
+`memory=True` makes the step load the memory group (preferences, stored facts,
+history, episodes, memory index) whatever `agent.subagent_memory` says. Unset, the
+setting decides in `WorkflowMemoryScope.prompt` (`inclusion.child_groups`): `full`
+(default) loads it, `shadow` loads it and logs each memory block's size on the step's
+first turn, `withhold` builds with `CHILD_GROUPS_WITHOUT_MEMORY`. Only a `True` adds
+`memory` to the call's options, so a call that does not ask keeps its replay
+fingerprint. Memory is injected when a session starts, so a named `session=` is scoped
+to it (`<name>#memory`, after any `@<backend>`). The author turn always loads memory.
 
 > Open question: the per-call `nudge` dict is part of the frozen signature and
 > reaches `opts`, but neither shipped `agent_fn` reads it, so today it has no
@@ -1710,6 +1720,7 @@ never spawns `kiro-cli` in tests. Two production adapters:
   A `session=<key>` call bypasses the pool entirely, since it needs a stable named
   session rather than a reset-between-uses worker. So does a `backend=` call: every
   warm worker runs the default harness, so it runs on a one-shot unpooled session.
+  A `memory=True` call does too: warm workers follow the setting.
 
   Per-call `agent` / `model` / `cwd` / `effort` overrides each get their **own** warm
   sub-pool, so a multi-specialist fan-out still gets warm reuse per specialist and

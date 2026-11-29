@@ -14,10 +14,15 @@ from named_cases_helpers import named_cases
 from kiro_crew.acp import chat_runtime_sharing
 from kiro_crew.acp import client as client_mod
 from kiro_crew.acp import kas_bundle as kas_bundle_install
-from kiro_crew.acp.client_turn_control import KIRO_CLI_TESTED_RANGE, untested_version_issue
+from kiro_crew.acp.client_turn_control import (
+    KIRO_CLI_TESTED_RANGE,
+    backend_tested_range_label,
+    untested_version_issue,
+)
 from kiro_crew.acp.harness import kas as kas_harness
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.acp.session_provider import AcpSessionProvider
+from kiro_crew.agent_sdk import kiro_cli_release
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.dashboard import chat_runner
 from kiro_crew.providers.acp import AcpProvider
@@ -49,6 +54,41 @@ def test_an_older_kiro_cli_is_told_to_update(version):
     issue = untested_version_issue(ACP_BACKEND_KIRO, version)
     assert f"kiro-cli {version} is outside the tested range {LABEL}" in issue
     assert "'kiro-cli update'" in issue
+
+
+def test_the_range_label_is_the_one_the_notice_words():
+    assert backend_tested_range_label(ACP_BACKEND_KIRO) == LABEL
+    assert backend_tested_range_label("no-such-backend") == ""
+    assert kiro_cli_release.kiro_cli_tested_range_label() == LABEL
+
+
+def test_doctor_reads_the_chats_own_notice():
+    notice = kiro_cli_release.kiro_cli_untested_version_notice("4.0.0")
+    assert notice == untested_version_issue(ACP_BACKEND_KIRO, "4.0.0") != ""
+    assert kiro_cli_release.kiro_cli_untested_version_notice("3.6.0") == ""
+
+
+@pytest.mark.parametrize(
+    ("read", "engine"),
+    [
+        ("0.66.127", (0, 66, 127)),
+        # The manifest is a file on disk: only its numbers reach a caller that prints.
+        ("\x1b]0;spoof\x07 0.66.127-rc.1\x1b[31m", (0, 66, 127)),
+        (None, None),
+        (OSError(13, "Permission denied"), None),
+    ],
+    ids=["read", "control-text", "no-extract", "raises"],
+)
+def test_the_relay_engine_is_its_parsed_numbers_or_unread(monkeypatch, read, engine):
+    def _read(cli):
+        assert cli == (3, 6, 0)
+        if isinstance(read, BaseException):
+            raise read
+        return read
+
+    monkeypatch.setattr(chat_runtime_sharing, "relay_engine_version", _read)
+
+    assert kiro_cli_release.kas_relay_engine_version((3, 6, 0)) == engine
 
 
 @pytest.mark.parametrize("version", ["4.0.0", "5.2.1"])

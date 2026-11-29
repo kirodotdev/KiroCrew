@@ -1422,11 +1422,14 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
         and slack_reply_client(state, session_key, _mirror_chan, turn=turn)
     ):
         try:
+            from kiro_crew.dashboard.handlers.messaging import _slack_rejected_outright
             from kiro_crew.slack.format import (  # circular: slack.format -> dashboard.state -> chat
                 build_options_blocks,
                 extract_options,
+                markdown_table_parts,
                 render_for_slack,
             )
+            from kiro_crew.slack.no_stream_reply import post_markdown
 
             # Extract the OPTIONS tag from the RAW text, before rendering.
             # It is a plain-text marker, so pulling it off after conversion
@@ -1469,9 +1472,29 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
                 state, session_key, "slack", _mirror_body, _slack_upload_limits
             )
 
-            async def _post_rendered(text: str) -> None:
+            async def _post_text(text: str) -> None:
                 for _part in render_for_slack(text):
                     await state.slack_client.post_message(_mirror_chan, _part, _mirror_post_ts)
+
+            chan: str = _mirror_chan  # the gate's narrowing does not reach a closure
+
+            async def _post_rendered(text: str) -> None:
+                # A reply that holds a table goes out as ``markdown`` blocks, where
+                # Slack draws the table as a grid: its mrkdwn text has no table. A
+                # block Slack refuses is posted as text, so a refusal costs no reply.
+                _table_parts = markdown_table_parts(text)
+                if not _table_parts:
+                    await _post_text(text)
+                for _part in _table_parts:
+                    try:
+                        await post_markdown(state.slack_client, chan, _part, _mirror_post_ts)
+                    except Exception as exc:
+                        if not _slack_rejected_outright(exc):
+                            raise
+                        logger.warning(
+                            "Slack refused a table block; posting it as text", exc_info=True
+                        )
+                        await _post_text(_part)
 
             if _mirror_body or not _mirror_files:
                 await _post_rendered(_mirror_body)
