@@ -2,13 +2,7 @@ import { useEffect } from 'react'
 import { useAppDispatch, useAppStore } from '../../store'
 import { setAgentSwitchNotice } from '../../store/chatSlice'
 import { i18nT } from '../../i18n/t'
-import type { AgentSwitchNotice } from '../../utils/agentSwitchFeedback'
 import { subscribeFullScreenExitHint } from './electronBridge'
-
-/** Is this shell notice the fullscreen hint below? */
-export function isFullScreenExitHint(notice: AgentSwitchNotice | null): notice is AgentSwitchNotice {
-  return notice?.message === i18nT('app.fullscreen_exit_hint')
-}
 
 /**
  * Tell a Windows or Linux desktop user how to leave fullscreen. There it hides
