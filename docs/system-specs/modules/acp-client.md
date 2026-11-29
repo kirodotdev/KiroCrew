@@ -3990,9 +3990,13 @@ session key the token's signed mapping names and the session's channel (`_Bridge
 the socket comes from the launch's stub flags), which names that one connection and
 leaves the token's binding alone. The channel goes along because a claim replaces the
 caller whole, and cron's thread inheritance compares it. A shared runtime's launch
-carries no channel flag, so the record holds the channel: the provider's `reclaim`,
-which pushes the chat's own claim at the start of every turn, names it
-(`name_channel`), and the site reads it per call (`channel_of`). A child whose reader has ended is dropped with a 404. Anything else
+carries no channel flag, so the record holds the channel, and holds it from
+`register` on (`create_session` and `load_session` pass their `channel_id`): gatewayd
+keeps the caller a session key was first claimed with and skips a later claim for
+the same key, so a channel learned on a later turn would never reach the child's
+connection. Only a re-key moves a session to another chat; it changes the key and
+names the new channel (`name_channel`), and gatewayd then takes the site's next
+claim whole. The site reads the record per call (`channel_of`). A child whose reader has ended is dropped with a 404. Anything else
 is 403. `host_is_registry_governed` is true while the listener is held. It refuses
 chat runtime sharing (`mcp_registry_governed`) and sub-agent sharing on a KAS host,
 so the one-session rule holds. While it is held, `apply_spawn_env` adds the loopback

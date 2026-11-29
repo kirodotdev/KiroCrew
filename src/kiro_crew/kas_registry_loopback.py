@@ -122,7 +122,7 @@ class _Session:
     launches: dict[str, Launch]
     #: The ACP session id; ``""`` until ``session/new`` has answered.
     session_id: str
-    #: The channel its chat's claim named; ``""`` until its first turn.
+    #: The channel its chat runs in, from the session's start (or its re-key).
     channel_id: str = ""
 
 
@@ -171,8 +171,14 @@ def register(
     cwd: str,
     session_id: str = "",
     started: str | None = None,
+    channel_id: str = "",
 ) -> int:
     """Record the marked control-plane elements one session sends to the runtime at *pid*.
+
+    *channel_id* is the channel the session's chat runs in, known when the
+    session starts. The site names it in its claim for a relayed child from the
+    first call on: gatewayd keeps the caller a session key was first claimed
+    with, so a channel learned later would never reach it.
 
     *pid* is the process the gateway started and *started* its start id at
     spawn; a record for another process that had the same number is dropped.
@@ -221,7 +227,7 @@ def register(
         sessions = runtime.sessions
         for old in [t for t, s in sessions.items() if s.session_id in ("", session_id)]:
             del sessions[old]
-        sessions[token] = _Session(launches, session_id)
+        sessions[token] = _Session(launches, session_id, channel_id or "")
     return len(launches)
 
 
@@ -234,10 +240,10 @@ def name_session(token: str, session_id: str) -> None:
 
 
 def name_channel(token: str, channel_id: str | None) -> None:
-    """Record the channel the chat of the session recorded as *token* claims it for.
+    """Record the channel of the chat that takes over the session recorded as *token*.
 
-    The site claims a relayed child with it, as each turn's claim does for the
-    stubs the engine starts itself.
+    Only a re-key moves a session to another chat, and it changes the session
+    key with the channel, so gatewayd takes the site's next claim whole.
     """
     with _LOCK:
         for runtime in _TABLE.values():

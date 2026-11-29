@@ -602,7 +602,11 @@ async def create_session(
     # Before the request: under an MCP registry the engine reaches Crew's
     # loopback site for these while it serves session/new (kas_registry_loopback).
     kas_registry_loopback.register(
-        self.pid, wire_servers, str(session_work_dir), started=getattr(self, "_start_time", None)
+        self.pid,
+        wire_servers,
+        str(session_work_dir),
+        started=getattr(self, "_start_time", None),
+        channel_id=channel_id,
     )
     from kiro_crew.acp import kas_memory
 

@@ -167,13 +167,15 @@ def test_a_session_one_runtime_lets_go_stays_recorded_on_another():
 
 
 @pytest.mark.asyncio
-async def test_the_claim_carries_the_channel_the_chats_turn_named(monkeypatch):
+async def test_the_claim_carries_the_channel_the_session_started_with(monkeypatch):
     """A claim replaces the caller whole, and cron's thread inheritance reads its channel.
 
-    A shared runtime's launch carries no channel flag: the chat's own claim,
-    pushed at the start of every turn, is where the channel comes from.
+    From the first claim on: gatewayd keeps the caller a session key was first
+    claimed with, so the channel is recorded with the session, not learned on a
+    later turn. Only a re-key, which changes the key too, names another.
     """
     from types import SimpleNamespace
+    from unittest.mock import MagicMock
 
     import kiro_crew.acp.session_provider as sp_mod
     from kiro_crew.dashboard import registry_loopback_site as site
@@ -188,25 +190,28 @@ async def test_the_claim_carries_the_channel_the_chats_turn_named(monkeypatch):
     monkeypatch.setattr(site, "send_claim", _send_claim)
     monkeypatch.setattr(site, "verify_session_token", lambda token: f"session-of-{token}")
     monkeypatch.setattr(sp_mod, "schedule_claim", lambda *_a, **_k: None)
+    monkeypatch.setattr(sp_mod, "schedule_session_token_publish", lambda *_a, **_k: None)
     pid = os.getpid()
-    reg.register(pid, reg.mark_control_plane_pointers([_element(token="tok")]), "/w")
+    marked = reg.mark_control_plane_pointers([_element(token="tok")])
+    reg.register(pid, marked, "/w", channel_id="C123")
     flags = encode_target_args(["--socket", "/run/gw.sock"])
     launch = reg.Launch("python", ("-m", "stub", f"{STUB_FLAGS_FLAG}={flags}"), (), "", "tok")
     bridge = site._Bridge(server="kirocrew-cron", pid=pid, launch=launch)
     bridge.proc = SimpleNamespace(pid=UNALLOCATABLE_PID)
     await bridge.claim()
 
+    # A turn's own re-claim leaves the record alone; a re-key names the new chat's channel.
     provider = sp_mod.AcpSessionProvider.__new__(sp_mod.AcpSessionProvider)
-    provider._handle = SimpleNamespace(stub_session_token="tok")
-    provider._runtime = SimpleNamespace(_mcp_gateway_socket="/run/gw.sock", _work_dir="/w", pid=pid)
-    provider._session_key, provider._channel_id = "session-of-tok", "C123"
+    provider._handle = MagicMock(stub_session_token="tok")
+    provider._runtime = MagicMock()
+    provider._session_key, provider._channel_id = "session-of-tok", "C-other"
     provider.reclaim()
     await bridge.claim()
+    provider.rekey("session-two", "C999")
+    await bridge.claim()
 
-    assert sent == [
-        ("/run/gw.sock", UNALLOCATABLE_PID, "session-of-tok", None),
-        ("/run/gw.sock", UNALLOCATABLE_PID, "session-of-tok", "C123"),
-    ]
+    assert [claim[3] for claim in sent] == ["C123", "C123", "C999"]
+    assert sent[0] == ("/run/gw.sock", UNALLOCATABLE_PID, "session-of-tok", "C123")
 
 
 def test_a_start_that_never_finished_does_not_count_as_a_session():

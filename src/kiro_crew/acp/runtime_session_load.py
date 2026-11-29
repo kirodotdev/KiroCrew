@@ -631,6 +631,7 @@ async def load_session(
         str(session_work_dir),
         session_id=resume_sid,
         started=getattr(self, "_start_time", None),
+        channel_id=channel_id,
     )
     self._session_inits_in_flight += 1
     loaded_session_id = ""

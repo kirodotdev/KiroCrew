@@ -27,6 +27,13 @@ from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 _SESSION = "dashboard:chat-governed"
+_CHANNEL = "C-thread"
+
+
+def _held(pid: int) -> list[tuple[str, str]]:
+    """The caller gatewayd holds for each stub connection of process *pid*."""
+    return sorted((c.caller.session_key, c.caller.channel_id) for c in gw._CONN_INDEX.get(pid, ()))
+
 
 # One worker with the site's other live-process tests (test_kas_registry_loopback.py).
 pytestmark = pytest.mark.xdist_group(name="kas_registry_loopback_live")
@@ -95,7 +102,8 @@ async def test_a_relayed_server_calls_as_its_session(
     monkeypatch.delenv("KIROCREW_SESSION_KEY", raising=False)
     monkeypatch.delenv("KIROCREW_CHANNEL_ID", raising=False)
     token = claim_mod.mint_stub_session_token()
-    monkeypatch.setattr(site, "verify_session_token", lambda t: _SESSION if t == token else "")
+    keys = {token: _SESSION}
+    monkeypatch.setattr(site, "verify_session_token", lambda t: keys.get(t, ""))
 
     stop = asyncio.Event()
     daemon = asyncio.create_task(
@@ -122,7 +130,8 @@ async def test_a_relayed_server_calls_as_its_session(
         await claim_mod.send_claim(str(sock), runtime.pid, _SESSION, None, token)
         # This process plays the engine: it holds the socket the site looks up.
         element = _stub_element(sock, work_dir, home, token)
-        assert reg.register(os.getpid(), reg.mark_control_plane_pointers([element]), "") == 1
+        marked = reg.mark_control_plane_pointers([element])
+        assert reg.register(os.getpid(), marked, "", channel_id=_CHANNEL) == 1
 
         await server.start_server()
         url = f"http://127.0.0.1:{server.port}/mcp/kirocrew-core"
@@ -149,8 +158,21 @@ async def test_a_relayed_server_calls_as_its_session(
                 assert '"result"' in await resp.text()
             async with http.post(url, json=call, headers={site.SESSION_HEADER: sid}) as resp:
                 assert resp.status == 200 and '"result"' in await resp.text()
+            # The channel too, from the first claim on: gatewayd keeps the caller a
+            # session key was first claimed with, and cron's thread inheritance reads it.
+            child_pid = site._BRIDGES[sid].proc.pid
+            assert _held(child_pid) == [(_SESSION, _CHANNEL)]
 
-        assert recorded(caller_log) == [_SESSION], (
+            # A re-key hands the session to another chat: key and channel move together.
+            keys[token] = "dashboard:chat-next"
+            reg.name_channel(token, "C-next")
+            async with http.post(
+                url, json={**call, "id": 3}, headers={site.SESSION_HEADER: sid}
+            ) as resp:
+                assert resp.status == 200 and '"result"' in await resp.text()
+            assert _held(child_pid) == [("dashboard:chat-next", "C-next")]
+
+        assert recorded(caller_log) == [_SESSION, "dashboard:chat-next"], (
             "the backend was not handed the session: an empty string means gatewayd "
             "refused the relayed stub's token and no claim named the stub itself"
         )
