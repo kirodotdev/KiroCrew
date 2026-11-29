@@ -2352,13 +2352,17 @@ return-code check catches. Two interfaces here did exactly that:
   slot is 3, anchored by slot 8 returning `20.13` (a ViewSize FRACTION, so not a
   percent) and slot 10 returning `1` for `VerticallyScrollable` (a `VARIANT_BOOL`,
   so not a double).
-- `LegacyIAccessiblePattern.DoDefaultAction` at slot 4 is `Select`. The correct slot
-  is 3, anchored by `get_CurrentRole` (slot 10) returning `ROLE_SYSTEM_PUSHBUTTON`
-  on a real Button and `get_CurrentDefaultAction` (slot 15) returning `'Press'` on
-  the same element.
+- `LegacyIAccessiblePattern.DoDefaultAction` at slot 3 is `Select`, which needs a
+  `SELFLAG` argument the call never passes, so it answers `E_INVALIDARG` and presses
+  nothing. The correct slot is 4: the interface's order is `Select` (3),
+  `DoDefaultAction` (4), `SetValue` (5), then the getters from `get_CurrentChildId`
+  (6). `get_CurrentRole` (slot 10, `ROLE_SYSTEM_PUSHBUTTON` on a real Button) and
+  `get_CurrentDefaultAction` (slot 15, `'Press'`) sit after the action slots, so they
+  anchor the getters only. Measured on a real push button: slot 3 returned
+  `0x80070057` with no click, slot 4 returned `S_OK` and raised `BN_CLICKED`.
 
-`test_computer_use_windows_input.py` pins both as numbers with their anchors, so a
-future edit that "tidies" a slot back to the header's apparent order fails.
+`test_computer_use_windows_input.py` pins both as numbers, and checks every bound
+`LegacyIAccessible` slot against the declared member order.
 
 A minimized window is refused up front with its own reason. It is still `IsWindow`
 and still `IsWindowVisible` (that flag means "not explicitly hidden"), and its rect
