@@ -41,6 +41,7 @@ from flake_pattern_shared_total import (
     K21_TRIGGERS,
     k21_shared_total_pin,
 )
+from flake_pattern_silent_park import K24_CASES, K24_TRIGGERS, k24_silent_park_expiry
 from source_corpus import repo_files, repo_root
 from test_ratchet_scope import (
     _GIT_COMMAND_LINE_CONFIG,
@@ -915,6 +916,7 @@ PY_TRIGGERS: dict[str, tuple[str, ...]] = {
     "K19-short-literal-duration-arg": ("(",),
     "K20-on-loop-session-write": ("update_metadata",),
     "K23-read-after-exists-wait": K23_TRIGGERS,
+    "K24-silent-park-expiry": K24_TRIGGERS,
     "K21-shared-total-pin": K21_TRIGGERS,
     "K22-registry-pin": K22_TRIGGERS,
 }
@@ -940,6 +942,7 @@ PY_DETECTORS: dict[str, Callable[..., Iterable[ast.AST]]] = {
     "K19-short-literal-duration-arg": _k19_short_literal_duration_arg,
     "K20-on-loop-session-write": _k20_on_loop_session_write,
     "K23-read-after-exists-wait": k23_read_after_exists_wait,
+    "K24-silent-park-expiry": k24_silent_park_expiry,
     "K21-shared-total-pin": k21_shared_total_pin,
     "K22-registry-pin": k22_registry_pin,
 }
@@ -1403,6 +1406,7 @@ PY_CASES: dict[str, tuple[tuple[str, ...], str]] = {
         "    def seed():\n        log.update_metadata(k, {})\n",
     ),
     "K23-read-after-exists-wait": K23_CASES,
+    "K24-silent-park-expiry": K24_CASES,
     "K21-shared-total-pin": K21_CASES,
     "K22-registry-pin": K22_CASES,
 }
