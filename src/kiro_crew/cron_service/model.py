@@ -356,8 +356,11 @@ class CronJob:
     model: str = ""  # per-job model override (canonical key or provider id); "" = inherit
     # The CHAT sidebar folder (``folders.json``) the job's ``cron-{id}`` tab is
     # filed into; "" = not filed. Independent of ``folder_id``, which groups the
-    # job's ROW on the Schedule page. PERSISTENT jobs only: the store refuses it
-    # with ``persistent_session=False`` (no job-wide tab). Filing adds to
+    # job's ROW on the Schedule page. A ``new_chat_per_run`` job files each
+    # run's newly minted ``cron-<id>-<run>`` tab here instead (later runs only;
+    # tabs earlier runs opened are never moved). The store refuses it on any
+    # other stateless job (no tab), and clears it when an update leaves a filed
+    # job with no tab without naming the folder. Filing adds to
     # delivery, never replaces it. CONTRACT: an id with no matching folder MUST
     # be treated as "not filed"; the run still delivers and the skip is recorded
     # once (``cron_inject.chat_folder_for_minted_tab``).
