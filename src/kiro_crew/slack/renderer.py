@@ -107,6 +107,7 @@ from kiro_crew.slack.reply_pieces import (  # noqa: F401 -- re-exported
     _STREAM_APPEND_MAX,
     PARTIAL_TURN_MARKER,
     _append_pieces,
+    _narration_pieces,
     _reply_construct_open,
 )
 from kiro_crew.slack.step_labels import slack_step_label
@@ -1410,10 +1411,8 @@ class SlackRenderer(
             self._deferred_outcomes.pop(task_id, None)
             return
         title, status = self._task_state.get(task_id, (self._active_task_title, "in_progress"))
-        details = await self._step_details(text, tool_name)
         outcome = self._deferred_outcomes.pop(task_id, "")
-        details = "\n".join(part for part in (details, outcome) if part)
-        await self._append_task(task_id, title, status, details=details)
+        await self._append_step(task_id, title, status, text, tool_name, outcome)
 
     def _close_segment(self) -> str | None:
         """End the text since the last step; return it, raw, as the next step's narration.
@@ -1447,18 +1446,20 @@ class SlackRenderer(
             self._last_segment = segment
         return segment
 
-    async def _step_details(self, narration: str, tool_name: str) -> str:
-        """A step's details: its narration as the reader sees text, then the tool."""
-        shown = (await self._shown(narration)).strip() if narration.strip() else ""
-        if len(shown) > _NARRATION_MAX_CHARS:
-            # Re-floored: a cut can change how what is left reads.
-            shown = _display_safe(shown[: _NARRATION_MAX_CHARS - 1].rstrip() + "…")
-        if shown:
-            # Shown to the reader, so it counts toward the turn's redaction notice.
-            cred_count, url_count = count_redaction_tags(shown)
-            self._redacted_creds += cred_count
-            self._redacted_urls += url_count
-        return "\n".join(part for part in (shown, tool_name) if part)
+    async def _append_step(
+        self, task_id: str, title: str, status: str, text: str, *after: str
+    ) -> None:
+        """Draw a step's details: its narration, in pieces Slack adds up, then *after*."""
+        shown = (await self._shown(text)).strip() if text.strip() else ""
+        # Shown to the reader, so it counts toward the turn's redaction notice.
+        cred_count, url_count = count_redaction_tags(shown)
+        self._redacted_creds += cred_count
+        self._redacted_urls += url_count
+        pieces = _narration_pieces(shown) or [""]
+        for piece in pieces[:-1]:
+            await self._append_task(task_id, title, status, details=piece)
+        details = "\n".join(part for part in (pieces[-1], *after) if part)
+        await self._append_task(task_id, title, status, details=details)
 
     async def on_thinking(self, text: str) -> None:
         # Thinking is surfaced via the thread status indicator, not the stream.
@@ -1518,11 +1519,8 @@ class SlackRenderer(
             self._narration_pending = (self._active_task_id, label, self._stream_ts)
             await self._append_task(self._active_task_id, self._active_task_title, "in_progress")
         else:
-            await self._append_task(
-                self._active_task_id,
-                self._active_task_title,
-                "in_progress",
-                details=await self._step_details(narration or "", label),
+            await self._append_step(
+                self._active_task_id, self._active_task_title, "in_progress", narration or "", label
             )
         self._start_tool_timer()
         # The `wait` tool blocks MCP for up to 30min — finalize the streaming
