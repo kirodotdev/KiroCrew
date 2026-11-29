@@ -2440,6 +2440,15 @@ starts nothing: the launcher exits unstartable and the fallback raises
 `FileNotFoundError`. A command with a directory part is used as given, and
 POSIX keeps `os.execvpe`.
 
+A `.cmd` or `.bat` server is run by `cmd.exe`, which re-reads the command line:
+`&`, `|`, `<` and `>` cut an argument and run or redirect the rest, and `%VAR%`
+expands even inside quotes. So on Windows those two launchers and the daemon's
+pooled spawn (`backend.spawn_backend`) share
+`kas_env_shim.batch_file_argument_refusal` and start no batch-file server whose
+arguments hold one of `kas_env_shim.BATCH_FILE_METACHARACTERS`. The launcher
+exits unstartable with the reason, and the fallback and the pooled spawn raise
+`OSError` (`EINVAL`). Any other program gets its arguments unchanged.
+
 ### Stub argument transport
 
 Generated overlays carry backend arguments as a base64url-encoded UTF-8 JSON
