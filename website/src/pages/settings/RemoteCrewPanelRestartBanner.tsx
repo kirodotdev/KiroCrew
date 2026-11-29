@@ -53,8 +53,10 @@ export function RemoteCrewRestartBanner() {
         <AlertTriangle size={14} className="lucide-inline mt-0.5 shrink-0" />
         <RestartToActivateText />
       </div>
+      {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
       <div className="mt-2">
         <RestartGatewayButton
+          className="border-border-strong bg-bg-elevated"
           pending={restart.isPending}
           restarting={restarting}
           onConfirm={() => restart.mutate()}
