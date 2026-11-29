@@ -35,6 +35,7 @@ from aiohttp import web
 from kiro_crew import mate_capability_catalog as catalog_mod
 from kiro_crew.dashboard.guide_runs import GuideError
 from kiro_crew.dashboard.handlers.guide import _audit, _deny, _json_body, _refusal
+from kiro_crew.mcp_cleanup import OPT_IN_BIN_MCP_SERVERS
 
 logger = logging.getLogger(__name__)
 
@@ -337,7 +338,8 @@ async def resolve_server(
     The one place a named server becomes a launch line, shared by a crewmate's
     ``request_capabilities`` and any session's ``request_server``: the agent names
     a server, never a command. ``source: "gateway"`` copies this gateway's own
-    entry for *name* (present and switched on); ``source: "registry"`` takes the
+    entry for *name* (present and switched on; else ``not_on_gateway``, or
+    ``crew_server`` for one of Kiro Crew's own opt-in servers); ``source: "registry"`` takes the
     official registry's install plan for *registry_id*, the spec
     ``/api/mcp/discover/install`` would write, under the name that install would
     give it. A card's params reach the agent that asked, so a gateway entry's env
@@ -363,6 +365,15 @@ async def resolve_server(
             raise catalog_mod.AdditionError("invalid_additions", "'server' names a server")
         entry = await asyncio.to_thread(_find_server_spec_anywhere, name)
         if not isinstance(entry, dict) or not await asyncio.to_thread(_switched_on, name):
+            if name in OPT_IN_BIN_MCP_SERVERS:
+                # Crew's own opt-in servers are not on the MCP page, so "absent"
+                # would read as a broken install.
+                raise catalog_mod.AdditionError(
+                    "crew_server",
+                    f"{name} is one of Kiro Crew's own servers: a session has it only "
+                    "when its agent, mode or work item comes with it, so it cannot be "
+                    "requested; carry on with the tools this chat has",
+                )
             raise catalog_mod.AdditionError(
                 "not_on_gateway",
                 f"this gateway runs no MCP server named {name} (absent or switched off)",

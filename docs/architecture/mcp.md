@@ -4028,8 +4028,16 @@ change card, and the server is written to the template's additions record
   (`member_capability_catalog.resolve_server`, shared with
   `request_capabilities`): `source: "gateway"` copies a server this gateway runs
   and has switched on, `source: "registry"` takes the official registry's
-  install plan. The server name follows the additions record's own rule, which
-  the card applies too (`template_mcp_additions._check_server`: letters, digits,
+  install plan. A gateway name with no such entry is refused `not_on_gateway`
+  (absent or switched off), except one of Kiro Crew's own opt-in servers
+  (`mcp_cleanup.OPT_IN_BIN_MCP_SERVERS`, such as `kirocrew-dashboard` or
+  `kirocrew-work`): that is refused `crew_server`, which says a session has it
+  only when its agent, mode or work item comes with it. To the default agent or
+  the worker, a refusal for `kirocrew-dashboard` or `kirocrew-debug`
+  (`template_server_request.MANAGED_MOUNT_ONLY_SETS`) adds that the user can turn
+  it on under Settings > Developer > Agent MCP servers. The server name follows
+  the additions record's own rule, which the card applies too
+  (`template_mcp_additions._check_server`: letters, digits,
   `.`, `_`, `-` and a `:` inside the name, up to 64 characters), so a name with
   `/` or `@` is refused with a reason that says it cannot be added to an agent
   template. A name with `:` must be one the user's own MCP config declares and
