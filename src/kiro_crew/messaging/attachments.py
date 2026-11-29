@@ -334,7 +334,8 @@ def _read_text_file(path: str, limit: int) -> tuple[str, str]:
 
     A file that starts with a UTF-16 byte-order mark (what Windows PowerShell
     5.1's ``>`` and ``Out-File`` and Notepad's "Unicode" save) is decoded as
-    UTF-16, any other file as UTF-8, both with ``errors="replace"`` and the
+    UTF-16, any other file as UTF-8 (a leading UTF-8 mark, what Notepad's
+    "UTF-8 with BOM" writes, is dropped), both with ``errors="replace"`` and the
     newline translation of a text-mode ``open``. One handle serves the sniff
     and the read, so the bytes sniffed are the bytes decoded.
 
@@ -342,7 +343,7 @@ def _read_text_file(path: str, limit: int) -> tuple[str, str]:
     with open(path, "rb") as raw:
         utf16 = raw.read(2) in (codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
         raw.seek(0)
-        encoding = "utf-16" if utf16 else "utf-8"
+        encoding = "utf-16" if utf16 else "utf-8-sig"
         with io.TextIOWrapper(raw, encoding=encoding, errors="replace") as fh:
             return _clean_text(fh.read(), limit)
 
