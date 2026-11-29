@@ -19,7 +19,8 @@ from typing import TYPE_CHECKING
 
 from kiro_crew.acp.client import DEFAULT_MODEL, AcpError, AcpProcessDied
 from kiro_crew.acp.session_provider_shared import teardown_confirmed
-from kiro_crew.acp.types import ACP_BACKENDS_SESSION_EVICTION
+from kiro_crew.acp.types import ACP_BACKEND_KAS, ACP_BACKENDS_SESSION_EVICTION
+from kiro_crew.kas_registry_loopback import host_is_registry_governed
 
 if TYPE_CHECKING:
     from kiro_crew.acp.session_provider import AcpSessionProvider
@@ -80,6 +81,13 @@ async def new_conversation(
         # the closed sessions' MCP servers with the process.
         raise NotImplementedError(
             "codex leaves a closed session's MCP servers running, so a fresh "
+            "conversation needs a new process"
+        )
+    if self.backend == ACP_BACKEND_KAS and host_is_registry_governed():
+        # The fresh session would sit beside the old one on this process, and the
+        # registry loopback site refuses a process that hosts two sessions.
+        raise NotImplementedError(
+            "under an MCP registry a KAS process hosts one session, so a fresh "
             "conversation needs a new process"
         )
     if not self._runtime.is_alive():

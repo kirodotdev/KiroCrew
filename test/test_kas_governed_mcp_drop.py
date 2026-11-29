@@ -371,6 +371,24 @@ class TestRegistryFilteredSnapshot:
         await handle.wait_mcp_ready(_REQUIRED, 30.0, governed=True)
         assert handle._mcp_report._failed == list(_REQUIRED)
 
+    @pytest.mark.asyncio
+    async def test_a_drop_after_the_host_said_its_read_failed_records_that(self, monkeypatch):
+        """The start goes on as before; only the reason it records differs."""
+        from kiro_crew.acp.session_handle_mcp import GOVERNANCE_UNREAD_DROP_REASON
+        from kiro_crew.acp.types import METHOD_KAS_MCP_GOVERNANCE_DISABLED
+
+        monkeypatch.setattr(session_handle_mcp, "GOVERNED_SETTLE_SECS", FALLBACK_TIMEOUT_SECS)
+        unread = JsonRpcMessage(
+            method=METHOD_KAS_MCP_GOVERNANCE_DISABLED,
+            params={"sessionId": _SID, "reason": "api_failure"},
+        )
+        msg = _filtered(*_REQUIRED, key="unresolvedRegistryServers")
+        msg.params["registryServers"] = [{"name": "github", "enabled": True}]
+        handle = _handle(unread, msg)
+        await handle.wait_mcp_ready(_REQUIRED, 30.0, governed=True)
+        failures = handle._mcp_report._failures
+        assert all(failures[n] == GOVERNANCE_UNREAD_DROP_REASON for n in _REQUIRED)
+
     def test_the_sessions_own_entry_wins_over_the_list(self):
         ready = KasMcpReadiness(_SID, ("kirocrew-core",))
         ready.record(_filtered("kirocrew-core", servers=(_entry("kirocrew-core", "connecting"),)))

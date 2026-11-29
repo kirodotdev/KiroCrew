@@ -452,8 +452,9 @@ calling from the TCP peer:
 The peer lookup is `/proc` on Linux, `lsof` on macOS and the owner-pid table on
 Windows, and the owner it finds must be one of the engine pids the gateway
 recorded. To keep the one-session rule true, a gateway that holds the port
-starts every KAS chat and sub-agent in a process of its own (no runtime
-sharing), and the engine gets the loopback names in `NO_PROXY`.
+starts every KAS chat, sub-agent, workflow step and task-run step in a process
+of its own (no runtime sharing), a new conversation in a chat restarts that
+chat's process, and the engine gets the loopback names in `NO_PROXY`.
 
 What this does not cover:
 
@@ -495,6 +496,13 @@ off the servers go out unmarked, the engine names them in
 naming each one and the setting to declare. A catalog that is empty or has not
 loaded says nothing final, so that start waits a few seconds before it goes on
 without them.
+
+What the chat shows: where the gateway holds the port, a chat that has Kiro
+Crew's servers shows no registry notice. A chat that started without them shows
+one that names them: that the registry does not list them, or, when Kiro said
+it could not read the organization's MCP settings, that this was the cause and
+a new session may get them. A gateway that does not hold the port keeps the
+notice it showed before, on every chat with the mode on.
 
 ### When the organization requires Kiro's sandbox for MCP servers
 

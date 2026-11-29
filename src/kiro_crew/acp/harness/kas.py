@@ -769,7 +769,9 @@ class KasHarness(MembershipHarness):
         from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
 
         if loopback.host_is_registry_governed():
-            loopback.with_loopback_no_proxy(env)
+            from kiro_crew.browser_harness.env import add_loopback_bypass  # noqa: PLC0415
+
+            add_loopback_bypass(env)
         engine_bundle = _runs_crew_engine_bundle(spawned_binary)
         if engine_bundle:
             # The validated argv owns this endpoint, including after agent.env is merged.
@@ -950,6 +952,9 @@ class KasHarness(MembershipHarness):
 
         # Filled by the projection of the session's own agent, read after the build.
         prereg_clients: dict[str, str] = {}
+        from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
+
+        marks_pointers = loopback.harness_marks_pointers(self)
 
         def _build() -> tuple[
             list[dict[str, Any]],
@@ -1314,7 +1319,10 @@ class KasHarness(MembershipHarness):
                     *spec_notices,
                     prompt_unread_notice(agent, prompt_unread),
                     targets_notice,
-                    withheld_credentials_notice(withheld),
+                    # Marked as registry pointers, Crew's own servers run wherever the
+                    # catalog lists them or no registry governs: the session names the
+                    # ones its start found dropped (``AcpProvider.withheld_credentials_notice``).
+                    withheld_credentials_notice(withheld, own_registry=not marks_pointers),
                 )
                 if n
             )
