@@ -646,14 +646,22 @@ def list_servers() -> list[McpServerInfo]:
         if cached is not None and cached.identity == identity:
             s.auth_challenge = cached.auth_challenge
             s.temp_refusals = [dict(r) for r in cached.temp_refusals]
-            # Crew custody is read live and is not part of the identity: once the
-            # flag is off or chats leave KAS, Crew's grant says nothing about the
-            # runtime's, so the row falls back to "Not verified" until a re-probe.
+            # Crew custody (the bridge's routing) and Crew's grant are read live, not
+            # part of the identity, so a deleted grant or a card taking the server
+            # over shows at once; once custody ends the row reads "Not verified"
+            # until a re-probe.
             from kiro_crew.connections import crew_oauth  # circular: crew_oauth reads list_servers
+            from kiro_crew.connections.oauth_clients import provider_for_server
 
-            if not cached.auth_crew_held or crew_oauth.manages(s.name):
+            if not cached.auth_crew_held:
                 s.auth_grant_present = cached.auth_grant_present
-                s.auth_crew_held = cached.auth_crew_held
+            elif key := crew_oauth.routed_slug(
+                s.name,
+                {"url": s.url, "headers": s.headers, "type": s.declared_type},
+                provider_for_server,
+            ):
+                s.auth_crew_held = True
+                s.auth_grant_present = crew_oauth.holds_grant(key)
         # A registry pointer never has a probe result of its own, so without this
         # it reads "unknown" until the first probe pass -- the same row the probe
         # reports, stated without waiting for one. See ``probe_server``.
