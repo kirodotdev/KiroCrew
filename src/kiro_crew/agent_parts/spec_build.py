@@ -21,6 +21,7 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from kiro_crew.agent import (
         _BUNDLED_CFG_DIR,
+        CrewConfigUnreadable,
         SecurityEvent,
         _mc_config_path,
         agentcore_posture,
@@ -292,6 +293,19 @@ def _prompt_path() -> Path:
     return _shipped_prompt()
 
 
+def _json_object_or_empty(path: Path, text: str) -> dict[str, Any]:
+    """*text* parsed as a JSON object, or ``{}`` with a warning naming *path*."""
+    try:
+        data = loads_user_json(text)
+    except json.JSONDecodeError as exc:
+        logger.warning("Ignoring invalid %s: %s", path, exc)
+        return {}
+    if not isinstance(data, dict):
+        logger.warning("Ignoring %s: top-level JSON is not an object", path)
+        return {}
+    return data
+
+
 def _load_json(path: Path) -> dict[str, Any]:
     """Load a JSON file, returning ``{}`` on any error or non-dict root.
 
@@ -313,16 +327,34 @@ def _load_json(path: Path) -> dict[str, Any]:
         return {}
     try:
         text = read_endorsed_config_text(path) if protected else path.read_text(encoding="utf-8")
-        data = loads_user_json(text)
     except FileNotFoundError:
         return {}
-    except (json.JSONDecodeError, OSError, UnicodeDecodeError) as exc:
+    except (OSError, UnicodeDecodeError) as exc:
         logger.warning("Ignoring invalid %s: %s", path, exc)
         return {}
-    if not isinstance(data, dict):
-        logger.warning("Ignoring %s: top-level JSON is not an object", path)
+    return _json_object_or_empty(path, text)
+
+
+def _load_crew_config(path: Path) -> dict[str, Any]:
+    """The crew's ``config.json`` at *path*, for a reader whose answer is written into a spec.
+
+    Read as :func:`_load_json` reads it (an absent file is no settings, a malformed one
+    is ignored with a warning, a sealed one reads as its endorsed copy), except that a
+    file that is there and cannot be read raises :class:`CrewConfigUnreadable` instead
+    of reading as absent.
+    """
+    from kiro_crew.config.loader_locations import read_endorsed_config_text
+
+    try:
+        text = read_endorsed_config_text(path)
+    except FileNotFoundError:
         return {}
-    return data
+    except UnicodeDecodeError as exc:
+        logger.warning("Ignoring invalid %s: %s", path, exc)
+        return {}
+    except OSError as exc:
+        raise CrewConfigUnreadable(path) from exc
+    return _json_object_or_empty(path, text)
 
 
 def _deep_merge(base: dict, override: dict) -> dict:
@@ -597,7 +629,7 @@ def build_agent_config(*, gated_off: "frozenset[str] | None" = None) -> dict:
     _strip_legacy_denied_commands(config)
 
     # Merge user-defined kiro_hooks from ~/.kiro/crew/config.json (additive).
-    mc_cfg = _load_json(_mc_config_path()) or {}
+    mc_cfg = _load_crew_config(_mc_config_path())
     kiro_hooks._apply_user_kiro_hooks(config, mc_cfg)
 
     # Dynamic fields — always resolved at install time

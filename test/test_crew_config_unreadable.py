@@ -1,0 +1,402 @@
+"""A ``config.json`` that is there but cannot be read never becomes "no settings" in a spec.
+
+Every raw reader of the crew's ``config.json`` is a row of :data:`READERS` with what it
+does when the file cannot be read (``EACCES``, a folder on the way unsearchable, a
+directory in its place):
+
+* ``fails-closed``: the reader's answer is written into an agent spec, so it raises
+  :class:`kiro_crew.agent.CrewConfigUnreadable` and nothing is written. Read as absent,
+  the spec would lose the user's ``agent.kiro_hooks``, the scripts autoimported from
+  ``agent.kiro_hooks_dir`` and the operator's OAuth clients.
+* ``default``: the reader answers its documented default. Each such answer turns a
+  feature off, shows nothing, or keeps a preference at its default; none of them is
+  written into a spec or decides a permission.
+
+Each row has a test that makes the file unreadable with a real ``chmod`` and checks the
+answer, with a readable control. :func:`test_every_raw_config_reader_is_on_the_table`
+fails when a new raw reader appears, or a row's reader is gone.
+"""
+
+from __future__ import annotations
+
+import ast
+import json
+import os
+import sys
+from collections.abc import Iterator
+from contextlib import ExitStack, contextmanager
+from pathlib import Path
+from unittest.mock import patch
+
+import pytest
+from agent_helpers import _pinned_kiro_cli_version  # noqa: F401
+from mcp_merge_helpers import DEFAULT_MANAGED_MCPS as _DEFAULT_MANAGED_MCPS
+from mcp_merge_helpers import bundled_defaults as _bundled_defaults
+
+_REPO = Path(__file__).resolve().parents[1]
+
+pytestmark = [
+    pytest.mark.skipif(sys.platform == "win32", reason="POSIX modes"),
+    pytest.mark.skipif(hasattr(os, "geteuid") and os.geteuid() == 0, reason="root ignores modes"),
+]
+
+#: ``(module under src/kiro_crew, function)`` -> what it does with an unreadable file.
+READERS = {
+    ("agent_parts/spec_build.py", "build_agent_config"): "fails-closed",
+    ("agent.py", "_refresh_dynamic_fields"): "fails-closed",
+    (
+        "agent_materialization/default_spec_commit.py",
+        "_apply_operator_oauth_client",
+    ): "fails-closed",
+    ("agent.py", "resolved_kiro_hooks_dir"): "default",
+    ("agent_materialization/kiro_hooks.py", "unsent_kiro_hook_rows"): "default",
+    ("agent_materialization/managed_mcp.py", "_read_mcp_registry_mode"): "default",
+    ("agent_materialization/mcp_aliases.py", "_connection_tool_aliases_enabled"): "default",
+    ("agent_parts/spec_upgrades.py", "_claim_propagated_model"): "default",
+    ("cli_commands_security.py", "_security"): "default",
+    ("dashboard/handlers/tailnet_mobile.py", "_overlay_overrides"): "default",
+    ("dashboard/handlers/terminal_session.py", "_read_terminal_config"): "default",
+    ("embeddings_settings.py", "_read_memory_config"): "default",
+    ("knowledge/llm_pool.py", "_read_config"): "default",
+    ("metrics/inventory_gauges.py", "read_voice_providers"): "default",
+    ("slack/handler_runtime/commands.py", "_bang_voice"): "default",
+    ("slack/handler_runtime/voice.py", "load_voice_reply_config"): "default",
+    ("slack/handler_runtime/voice.py", "apply_voice_reply_change"): "default",
+    ("slack/handler_runtime/voice.py", "_apply"): "default",
+    ("whatsapp/transport_dispatch.py", "_speak_reply"): "default",
+    ("windows_background_qos.py", "enabled_in_config"): "default",
+}
+
+
+def _raw_config_readers() -> set[tuple[str, str]]:
+    """Every function in ``src`` reading ``config.json`` in a way that can read it as absent.
+
+    That is ``_load_json`` of the crew's config path, and ``read_merged_config_files``
+    without ``strict=True``. ``_load_crew_config``, the reader that raises, is the fix.
+    """
+    found: set[tuple[str, str]] = set()
+    for path in sorted((_REPO / "src" / "kiro_crew").rglob("*.py")):
+        tree = ast.parse(path.read_text(encoding="utf-8"))
+        rel = path.relative_to(_REPO / "src" / "kiro_crew").as_posix()
+        for function in ast.walk(tree):
+            if not isinstance(function, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                continue
+            for node in ast.walk(function):
+                if not isinstance(node, ast.Call):
+                    continue
+                name = ast.unparse(node.func).rsplit(".", 1)[-1]
+                text = ast.unparse(node)
+                if name == "_load_json" and "_mc_config_path" in text:
+                    found.add((rel, function.name))
+                if name == "read_merged_config_files" and not any(
+                    k.arg == "strict" and ast.unparse(k.value) == "True" for k in node.keywords
+                ):
+                    found.add((rel, function.name))
+    return found
+
+
+@pytest.mark.xdist_group(name="tree_scan_crew_config_unreadable")
+def test_every_raw_config_reader_is_on_the_table() -> None:
+    found = _raw_config_readers()
+    fails_closed = {key for key, kind in READERS.items() if kind == "fails-closed"}
+    assert found - set(READERS) == set(), "add each new raw reader to READERS with its kind"
+    assert set(READERS) - fails_closed - found == set(), "remove each row whose reader is gone"
+    assert not found & fails_closed, "a fails-closed reader reads through a fallback again"
+
+
+@contextmanager
+def _unreadable(path: Path) -> Iterator[None]:
+    path.chmod(0)
+    try:
+        yield
+    finally:
+        path.chmod(0o600)
+
+
+def _write(path: Path, document: dict) -> Path:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(document), encoding="utf-8")
+    return path
+
+
+@contextmanager
+def _agent_env(tmp_path: Path, document: dict) -> Iterator[Path]:
+    """The ``kiro_crew.agent`` spec builders pointed at a throwaway config and agents tree."""
+    cfg_dir = _bundled_defaults(tmp_path)
+    kiro_dir = tmp_path / "kiro_agents"
+    kiro_dir.mkdir(exist_ok=True)
+    config = _write(tmp_path / "mc_config.json", document)
+    home = tmp_path / "home"
+    patches = [
+        patch.multiple(
+            "kiro_crew.agent",
+            KIRO_AGENTS_DIR=kiro_dir,
+            _BUNDLED_CFG_DIR=cfg_dir,
+            _KIROCREW_BIN="/usr/bin/kirocrew",
+            _MANAGED_MCP_SERVERS=_DEFAULT_MANAGED_MCPS,
+            _KIRO_MCP_JSON=tmp_path / "fake_kiro_mcp.json",
+            _CC_MCP_JSON=tmp_path / "fake_cc_mcp.json",
+            _DEFAULT_KIRO_HOOKS_DIR=home / ".kiro" / "hooks",
+        ),
+        patch("kiro_crew.agent._user_dir", lambda: tmp_path / "kirocrew_home"),
+        patch("kiro_crew.agent._prompt_path", return_value=cfg_dir / "prompt.md"),
+        patch("kiro_crew.agent._shipped_defaults", return_value=cfg_dir / "defaults.json"),
+        patch("kiro_crew.agent._project_dir", return_value=None),
+        patch("kiro_crew.agent._aim_skill_paths", return_value=[]),
+        patch("kiro_crew.agent.shutil.which", side_effect=lambda c, **kw: c),
+        patch("kiro_crew.agent._mc_config_path", return_value=config),
+    ]
+    with ExitStack() as stack:
+        for each in patches:
+            stack.enter_context(each)
+        yield config
+
+
+def _guard(tmp_path: Path) -> Path:
+    guard = tmp_path / "bin" / "explicit-guard.sh"
+    guard.parent.mkdir(parents=True, exist_ok=True)
+    guard.write_text("#!/bin/sh\nexit 2\n", encoding="utf-8")
+    guard.chmod(0o700)
+    return guard
+
+
+def _hook_commands(spec: dict) -> list[str]:
+    return [
+        str(entry.get("command"))
+        for entries in (spec.get("hooks") or {}).values()
+        if isinstance(entries, list)
+        for entry in entries
+        if isinstance(entry, dict)
+    ]
+
+
+def test_a_spec_build_fails_rather_than_dropping_the_users_hooks(tmp_path: Path) -> None:
+    import kiro_crew.agent as agent_mod
+
+    guard = _guard(tmp_path)
+    document = {"agent": {"kiro_hooks": {"preToolUse": [{"command": str(guard)}]}}}
+    with _agent_env(tmp_path, document) as config:
+        assert str(guard) in _hook_commands(agent_mod.build_agent_config())
+        with _unreadable(config), pytest.raises(agent_mod.CrewConfigUnreadable):
+            agent_mod.build_agent_config()
+
+
+def test_a_spec_refresh_fails_rather_than_dropping_the_users_hooks(tmp_path: Path) -> None:
+    import kiro_crew.agent as agent_mod
+
+    guard = _guard(tmp_path)
+    document = {"agent": {"kiro_hooks": {"preToolUse": [{"command": str(guard)}]}}}
+    with _agent_env(tmp_path, document) as config:
+        refreshed = {"name": "kirocrew", "prompt": "p", "mcpServers": {}, "hooks": {}}
+        agent_mod._refresh_dynamic_fields(refreshed)
+        assert str(guard) in _hook_commands(refreshed)
+        with _unreadable(config), pytest.raises(agent_mod.CrewConfigUnreadable):
+            agent_mod._refresh_dynamic_fields(
+                {"name": "kirocrew", "prompt": "p", "mcpServers": {}, "hooks": {}}
+            )
+
+
+@pytest.mark.parametrize("readable", [True, False], ids=["control", "config-unreadable"])
+def test_a_fork_refresh_under_an_unreadable_config_writes_nothing(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, readable: bool
+) -> None:
+    import kiro_crew.agent as agent_mod
+    from kiro_crew import agent_state
+    from kiro_crew.agent_materialization import fork_refresh
+    from kiro_crew.config.loader import KiroCrewAgentConfig, KiroCrewConfig
+
+    guard = _guard(tmp_path)
+    document = {"agent": {"kiro_hooks": {"preToolUse": [{"command": str(guard)}]}}}
+    with _agent_env(tmp_path, document) as config:
+        spec = tmp_path / "kiro_agents" / "my-crew.json"
+        spec.write_text(
+            json.dumps({"name": "my-crew", "prompt": "p", "mcpServers": {}, "hooks": {}}),
+            encoding="utf-8",
+        )
+        before = spec.read_bytes()
+        agent_state.set_fork_info("my-crew", forked_from="kirocrew", private_to="my-crew")
+        crew = KiroCrewConfig()
+        crew.agents = {"my-crew": KiroCrewAgentConfig(kiro_agent="my-crew")}
+        crew.save()
+        if readable:
+            agent_mod._refresh_forked_templates(gated_off=frozenset())
+        else:
+            with _unreadable(config):
+                agent_mod._refresh_forked_templates(gated_off=frozenset())
+        failed = set(fork_refresh._fork_refresh_failed)
+    if readable:
+        assert "my-crew" not in failed
+        assert str(guard) in spec.read_text(encoding="utf-8")
+    else:
+        assert "my-crew" in failed
+        assert spec.read_bytes() == before
+
+
+def test_an_oauth_client_is_not_resolved_from_an_unreadable_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.agent as agent_mod
+    from kiro_crew.agent_materialization import default_spec_commit
+    from kiro_crew.connections import crew_oauth, oauth_clients
+
+    resolved: list[dict] = []
+    provider = {"slug": "acme"}
+    monkeypatch.setattr(oauth_clients, "keeps_user_client", lambda _name: False)
+    monkeypatch.setattr(oauth_clients, "provider_for_server", lambda _n, _e: provider)
+    monkeypatch.setattr(crew_oauth, "strips_spec_secret", lambda _slug: False)
+    monkeypatch.setattr("kiro_crew.connections.get_provider", lambda _name: None)
+
+    def resolve(_provider: dict, *, config: dict, vault: object) -> None:
+        resolved.append(config)
+        return None
+
+    monkeypatch.setattr(oauth_clients, "resolve_oauth_client", resolve)
+    with _agent_env(tmp_path, {"connections": {"acme": {}}}) as config:
+        default_spec_commit._apply_operator_oauth_client("acme", {"url": "x"}, managed=True)
+        assert resolved == [{"connections": {"acme": {}}}]
+        with _unreadable(config), pytest.raises(agent_mod.CrewConfigUnreadable):
+            default_spec_commit._apply_operator_oauth_client("acme", {"url": "x"}, managed=True)
+    assert len(resolved) == 1
+
+
+def test_the_turns_hooks_folder_reads_as_the_default_from_an_unreadable_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import kiro_crew.agent as agent_mod
+
+    home = (tmp_path / "home").resolve()
+    (home / "my" / "hooks").mkdir(parents=True)
+    monkeypatch.setenv("HOME", str(home))
+    with _agent_env(tmp_path, {"agent": {"kiro_hooks_dir": "~/my/hooks"}}) as config:
+        monkeypatch.setattr(agent_mod, "_DEFAULT_KIRO_HOOKS_DIR", home / ".kiro" / "hooks")
+        assert agent_mod.resolved_kiro_hooks_dir() == home / "my" / "hooks"
+        with _unreadable(config):
+            assert agent_mod.resolved_kiro_hooks_dir() == home / ".kiro" / "hooks"
+
+
+def test_the_hooks_pages_unsent_rows_are_empty_from_an_unreadable_config(
+    tmp_path: Path,
+) -> None:
+    from kiro_crew.agent_materialization import kiro_hooks
+
+    with _agent_env(tmp_path, {"agent": {"kiro_hooks": []}}) as config:
+        assert kiro_hooks.unsent_kiro_hook_rows() == []
+        with _unreadable(config):
+            assert kiro_hooks.unsent_kiro_hook_rows() == []
+
+
+def test_the_registry_mode_fallback_is_off_from_an_unreadable_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew.agent_materialization import managed_mcp
+    from kiro_crew.config import loader
+
+    def broken() -> object:
+        raise RuntimeError("the effective config could not be loaded")
+
+    monkeypatch.setattr(loader.KiroCrewConfig, "load", staticmethod(broken))
+    with _agent_env(tmp_path, {"agent": {"mcp_registry_mode": True}}) as config:
+        assert managed_mcp._mcp_registry_mode() is True
+        with _unreadable(config):
+            assert managed_mcp._mcp_registry_mode() is False
+
+
+def test_the_tool_alias_gate_is_off_from_an_unreadable_config(tmp_path: Path) -> None:
+    from kiro_crew.agent_materialization import mcp_aliases
+
+    with _agent_env(tmp_path, {"connections": {"tool_aliases": True}}) as config:
+        assert mcp_aliases._connection_tool_aliases_enabled() is True
+        with _unreadable(config):
+            assert mcp_aliases._connection_tool_aliases_enabled() is False
+
+
+def test_no_model_ownership_is_claimed_from_an_unreadable_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from kiro_crew import agent_state
+    from kiro_crew.agent_parts import spec_upgrades
+
+    claimed: list[str] = []
+    monkeypatch.setattr(agent_state, "claim_model_managed_if_unset", claimed.append)
+    with _agent_env(tmp_path, {"agent": {"model": "model-a"}}) as config:
+        spec_upgrades._claim_propagated_model({"model": "model-a"}, "kirocrew")
+        assert claimed == ["kirocrew"]
+        with _unreadable(config):
+            spec_upgrades._claim_propagated_model({"model": "model-a"}, "kirocrew")
+    assert claimed == ["kirocrew"]
+
+
+def _crew_config(document: dict) -> Path:
+    from kiro_crew.config import config_path
+
+    return _write(config_path(), document)
+
+
+def test_the_terminal_settings_read_as_none_from_an_unreadable_config() -> None:
+    from kiro_crew.dashboard.handlers import terminal_session
+
+    config = _crew_config({"dashboard": {"terminal": {"enabled": False}}})
+    assert terminal_session._read_terminal_config() == {"enabled": False}
+    with _unreadable(config):
+        assert terminal_session._read_terminal_config() == {}
+
+
+def test_windows_background_qos_is_off_from_an_unreadable_config() -> None:
+    from kiro_crew import windows_background_qos
+
+    config = _crew_config({"agent": {"windows_background_qos": True}})
+    assert windows_background_qos.enabled_in_config() is True
+    with _unreadable(config):
+        assert windows_background_qos.enabled_in_config() is False
+
+
+def test_the_memory_settings_read_as_none_from_an_unreadable_config() -> None:
+    from kiro_crew import embeddings_settings
+
+    config = _crew_config({"memory": {"embedding_idle_evict_secs": 7}})
+    assert embeddings_settings._read_memory_config() == {"embedding_idle_evict_secs": 7}
+    with _unreadable(config):
+        assert embeddings_settings._read_memory_config() == {}
+
+
+def test_the_knowledge_pool_settings_read_as_none_from_an_unreadable_config() -> None:
+    from kiro_crew.knowledge import llm_pool
+
+    config = _crew_config({"knowledge": {"marker": 1}})
+    assert llm_pool._read_config()["knowledge"] == {"marker": 1}
+    with _unreadable(config):
+        assert llm_pool._read_config() == {}
+
+
+def test_the_overlay_rows_are_empty_from_an_unreadable_config() -> None:
+    from kiro_crew.config import config_local_path
+    from kiro_crew.dashboard.handlers import tailnet_mobile
+
+    config = _crew_config({"a": {"b": 2}})
+    _write(config_local_path(), {"a": {"b": 1}})
+    assert tailnet_mobile._overlay_overrides(["a.b"]) == [
+        {"field": "a.b", "local": 1, "applies": 2}
+    ]
+    with _unreadable(config):
+        assert tailnet_mobile._overlay_overrides(["a.b"]) == []
+
+
+def test_the_shared_merged_reader_reads_an_unreadable_file_as_absent_unless_strict() -> None:
+    """The reader every ``read_merged_config_files`` row goes through.
+
+    The rows with no test of their own (the security CLI listing, the voice-provider
+    gauge, the Slack ``!voice`` command and voice settings, the WhatsApp spoken reply)
+    take its answer as "nothing configured" and keep their defaults; none is written
+    into a spec or decides a permission. ``strict=True`` raises instead.
+    """
+    from kiro_crew.config import config_local_path, config_path
+    from kiro_crew.config.loader_locations import read_merged_config_files
+
+    config = _crew_config({"voice_reply": {"enabled": True}})
+    _write(config_local_path(), {"voice_reply": {"provider": "polly"}})
+    with _unreadable(config):
+        assert read_merged_config_files(config_path(), config_local_path()) == {
+            "voice_reply": {"provider": "polly"}
+        }
+        with pytest.raises(PermissionError):
+            read_merged_config_files(config_path(), strict=True)
