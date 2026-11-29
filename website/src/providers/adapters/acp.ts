@@ -118,6 +118,48 @@ function readCachedModels(): ModelInfo[] | null {
   }
 }
 
+const PROVIDER_ID = 'acp'
+
+/** The stored entry and the account tag it is judged against, as one string:
+ *  storage is the only copy of the last-good list, so a page never holds a list
+ *  another tab has replaced or dropped. */
+function storedListKey(): string | null {
+  try {
+    if (typeof localStorage === 'undefined') return null
+    const raw = localStorage.getItem(MODELS_CACHE_KEY)
+    return raw === null ? null : `${seenAccount() ?? ''}\u0000${raw}`
+  } catch {
+    return null
+  }
+}
+
+let savedKey: string | null = null
+let savedModels: ModelInfo[] | null = null
+let savedSince = 0
+let savedUntil = 0
+
+/** The last-good list storage holds right now, or null: the picker offers it
+ *  before the first `/api/models` answer, so a slow network or a cold gateway no
+ *  longer leaves it on `auto` alone. Re-read only when the stored entry or the
+ *  account tag changes, so one stored list is one reference and the pickers'
+ *  memos hold between renders; the 24-hour limit is judged on every read. */
+function savedModelList(): ModelInfo[] | null {
+  const key = storedListKey()
+  if (key !== savedKey) {
+    savedKey = key
+    savedModels = readCachedModels()
+    const entry = readCacheEntry()
+    savedSince = savedModels && entry ? entry.ts : 0
+    savedUntil = savedSince + MODELS_CACHE_TTL_MS
+  }
+  // The same bounds `readCachedModels` applies, re-judged on every read: a list
+  // is not served past the limit, nor after the clock moves back before its stamp.
+  const now = Date.now()
+  return savedModels && now >= savedSince && now <= savedUntil ? savedModels : null
+}
+
+const SAVED_AT_LOAD = savedModelList()
+
 /** Seed `LIVE_WINDOWS` from the persisted list at module load so a cold start
  *  (first paint, before /api/models resolves) already resolves the real window
  *  for the slot's current model. The cached rows carry whatever
@@ -125,10 +167,15 @@ function readCachedModels(): ModelInfo[] | null {
  *  snapshot's, else none. A seeded window lasts until the first live answer
  *  names its id: a list an earlier build saved can carry a guessed window. */
 const SEEDED_WINDOWS = new Set<string>()
-for (const m of readCachedModels() ?? []) {
+for (const m of SAVED_AT_LOAD ?? []) {
   learnWindow(m.name, m.contextWindow ?? 0)
   SEEDED_WINDOWS.add(m.name)
 }
+// A saved list on screen is not yet this account's confirmed list: like a cold
+// answer, it keeps the page reading and keeps a pin the list lacks on the chip
+// (`displayModel` reads the flag), with no failure notice. The first live
+// answer clears it.
+if (SAVED_AT_LOAD) markModelsCold(modelHealthKey(PROVIDER_ID), true)
 
 /** Drop the last-good list. Called when `agent.acp_backend` changes: the cache
  *  is keyed by nothing but time, so after a switch it still holds the PREVIOUS
@@ -269,7 +316,7 @@ function rowMultiplier(m: RawModel): number | undefined {
 }
 
 export class AcpAdapter implements ProviderAdapter {
-  readonly id = 'acp' as const
+  readonly id = PROVIDER_ID
   readonly displayName = 'ACP'
 
   readonly capabilities: ProviderCapabilities = {
@@ -473,6 +520,11 @@ export class AcpAdapter implements ProviderAdapter {
   async updatePlugins(_type: 'agent' | 'skill' | 'mcp') {
     // No bulk-update route exists.
     return { ok: false as const, error: 'plugin update is not supported' }
+  }
+
+  cachedAvailableModels(backend?: string): ModelInfo[] | null {
+    // Only the configured backend's list is saved; another backend's picker gets nothing.
+    return backend === undefined ? savedModelList() : null
   }
 
   async fetchAvailableModels(backend?: string): Promise<ModelInfo[]> {

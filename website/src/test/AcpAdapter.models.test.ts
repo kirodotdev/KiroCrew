@@ -1,4 +1,4 @@
-import { describe, it, expect, vi, beforeEach } from 'vitest'
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import type { Mock } from 'vitest'
 
 // Mock the API client so fetchAvailableModels reads our canned /api/models.
@@ -354,5 +354,112 @@ describe('model-list liveness (self-heal signal)', () => {
 
   it('does not poll an unmarked/unknown provider', () => {
     expect(modelListRefetchInterval({ queryKey: ['available-models', 'other'] })).toBe(false)
+  })
+})
+
+describe('the saved list is offered before the first /api/models answer', () => {
+  // Only the clock is faked: the list's age decides the offer, and the
+  // fresh-module imports below must still resolve.
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ['Date'] })
+    vi.setSystemTime(new Date('2026-01-02T00:00:00Z'))
+  })
+  afterEach(() => {
+    vi.useRealTimers()
+  })
+
+  const savedList = [
+    { name: 'auto', description: '' },
+    { name: 'claude-opus-5', description: 'saved' },
+  ]
+
+  /** A page load with `savedList` in storage, as a page for `account` left it. */
+  async function pageWithSaved(account: string | null, storedAccount = account, ageMs = 60_000) {
+    localStorage.clear()
+    if (storedAccount) localStorage.setItem('kc.acp.account.v1', storedAccount)
+    localStorage.setItem('kc.acp.models.v1', JSON.stringify({
+      ts: Date.now() - ageMs, models: savedList, ...(account ? { account } : {}),
+    }))
+    vi.resetModules()
+    const acp = await import('../providers/adapters/acp')
+    const health = await import('../providers/modelListHealth')
+    const { api: freshApi } = await import('../api/client')
+    return { adapter: new acp.AcpAdapter(), acp, health, freshApi: freshApi.models as ModelsMock }
+  }
+
+  const names = (rows: ModelInfo[] | null) => rows?.map(m => m.name) ?? null
+
+  it('offers this account\'s saved list, held as unconfirmed until a live answer lands', async () => {
+    const { adapter, health, freshApi } = await pageWithSaved('acct-a')
+    expect(names(adapter.cachedAvailableModels())).toEqual(['auto', 'claude-opus-5'])
+    // Unconfirmed: the picker keeps polling and a pin the list lacks keeps its name
+    // (`displayModel` reads the same flag), with no failure notice.
+    expect(health.modelListRefetchInterval({ queryKey: ['available-models', 'acp'] })).toBe(8_000)
+    expect(health.modelsDegraded('acp')).toBe(false)
+
+    freshApi.mockResolvedValue([{ model_name: 'auto' }, { model_name: 'gpt-5.6-sol' }])
+    await adapter.fetchAvailableModels()
+    expect(health.modelListRefetchInterval({ queryKey: ['available-models', 'acp'] })).toBe(false)
+    // The live answer is the saved list from here on.
+    expect(names(adapter.cachedAvailableModels())).toEqual(['auto', 'gpt-5.6-sol'])
+  })
+
+  it('offers nothing on a first run with nothing saved', async () => {
+    localStorage.clear()
+    vi.resetModules()
+    const acp = await import('../providers/adapters/acp')
+    const health = await import('../providers/modelListHealth')
+    expect(new acp.AcpAdapter().cachedAvailableModels()).toBeNull()
+    expect(health.modelListRefetchInterval({ queryKey: ['available-models', 'acp'] })).toBe(false)
+  })
+
+  it('never offers another account\'s saved list', async () => {
+    const { adapter } = await pageWithSaved('acct-a', 'acct-b')
+    expect(adapter.cachedAvailableModels()).toBeNull()
+  })
+
+  it('never offers the configured list for another backend\'s picker', async () => {
+    const { adapter } = await pageWithSaved('acct-a')
+    expect(adapter.cachedAvailableModels('claude')).toBeNull()
+  })
+
+  it('never offers a list older than the 24-hour limit', async () => {
+    const { adapter } = await pageWithSaved('acct-a', 'acct-a', 25 * 60 * 60 * 1000)
+    expect(adapter.cachedAvailableModels()).toBeNull()
+  })
+
+  it('drops the offer when the account switches or the backend changes', async () => {
+    const switched = await pageWithSaved('acct-a')
+    expect(switched.acp.noteKiroAccount('acct-b')).toBe(true)
+    expect(switched.adapter.cachedAvailableModels()).toBeNull()
+
+    const rebacked = await pageWithSaved('acct-a')
+    rebacked.acp.clearCachedModels()
+    expect(rebacked.adapter.cachedAvailableModels()).toBeNull()
+  })
+
+  it('follows a switch another tab handled: the stored list is the only copy', async () => {
+    const { adapter, acp } = await pageWithSaved('acct-a')
+    expect(names(adapter.cachedAvailableModels())).toEqual(['auto', 'claude-opus-5'])
+    // The other tab wrote B's tag and B's list.
+    localStorage.setItem('kc.acp.account.v1', 'acct-b')
+    localStorage.setItem('kc.acp.models.v1', JSON.stringify({
+      ts: Date.now(), models: [{ name: 'auto' }, { name: 'gpt-5.6-sol' }], account: 'acct-b',
+    }))
+    expect(names(adapter.cachedAvailableModels())).toEqual(['auto', 'gpt-5.6-sol'])
+    // This page's own poll then learns the tag; the offer is still B's.
+    acp.noteKiroAccount('acct-b')
+    expect(names(adapter.cachedAvailableModels())).toEqual(['auto', 'gpt-5.6-sol'])
+    // The other tab dropped the list instead (a harness switch).
+    localStorage.removeItem('kc.acp.models.v1')
+    expect(adapter.cachedAvailableModels()).toBeNull()
+  })
+
+  it('hands back one reference per stored list, and drops it once the limit passes', async () => {
+    const { adapter } = await pageWithSaved('acct-a', 'acct-a', 23 * 60 * 60 * 1000)
+    const first = adapter.cachedAvailableModels()
+    expect(adapter.cachedAvailableModels()).toBe(first)
+    vi.setSystemTime(Date.now() + 2 * 60 * 60 * 1000)
+    expect(adapter.cachedAvailableModels()).toBeNull()
   })
 })

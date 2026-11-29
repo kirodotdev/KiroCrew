@@ -313,7 +313,16 @@ must see, but never saves it as its last-good list, and reads again every 8
 seconds with no failure notice. That is `modelListHealth`'s cold flag, kept
 apart from `degraded`: the failure notices read only `degraded`, and the
 composer chip and the split-pane picker read either before they call a pinned
-model unavailable, so a pin keeps its name while the list is cold. A failed read
+model unavailable, so a pin keeps its name while the list is cold. The same flag
+covers the list a page shows before its first `/api/models` answer: the browser
+keeps the last live configured list (`kc.acp.models.v1`, stamped with the
+signed-in account, 24 hours at most), and `useAvailableModelsQuery` offers it
+through the adapter's `cachedAvailableModels` in place of the `auto`-only
+placeholder, marked cold until the first live answer replaces it, so a slow
+network or a cold gateway no longer leaves the picker on `auto` alone. Another
+account's list, another backend's picker (`?backend=`), an expired copy and a
+page with nothing saved all get the placeholder as before, and an account switch
+or a harness switch drops the offered list with the stored one. A failed read
 while cold still falls back to the held list, as every failed read does, and
 each re-read still goes through kiro-cli's readiness gate, which probes kiro-cli
 again at most every 30 seconds. One cold read there keeps the gate's 503

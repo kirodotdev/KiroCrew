@@ -23,7 +23,7 @@ vi.mock('../api/client', () => ({
 }))
 
 vi.mock('../providers', () => ({
-  useProvider: () => ({ id: 'test-provider', fetchAvailableModels }),
+  useProvider: () => ({ id: 'test-provider', fetchAvailableModels, cachedAvailableModels: () => null }),
 }))
 
 const { api } = await import('../api/client')

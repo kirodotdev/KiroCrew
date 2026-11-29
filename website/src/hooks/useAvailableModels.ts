@@ -1,3 +1,4 @@
+import { useMemo } from 'react'
 import { useQuery } from '@tanstack/react-query'
 
 import { useProvider } from '../providers'
@@ -5,7 +6,8 @@ import { modelHealthKey, modelListRefetchInterval, useModelsDegraded } from '../
 import { withAutoFirst } from '../providers/modelList'
 import type { ModelInfo } from '../providers/types'
 
-/** Auto-only list used before the first fetch resolves.
+/** Auto-only list used before the first fetch resolves, when the provider has
+ *  no saved list to offer instead.
  *
  *  `description: ''` for the same reason as `withAutoFirst`: Auto's short label
  *  is a catalog key resolved where it renders, not an English literal living in
@@ -63,13 +65,19 @@ export function useAvailableModelsQuery({ enabled, backend }: AvailableModelsOpt
     refetchInterval: modelListRefetchInterval,
     ...(enabled === undefined ? {} : { enabled }),
   })
+  // The provider's saved list stands in for the live one until the first answer
+  // lands, through the same shape rule. Asked for on every render, so a list an
+  // account switch dropped is gone from the next render on; the provider hands
+  // back one reference per stored list, so the shaped copy is made once per list.
+  const saved = provider.cachedAvailableModels(backend)
+  const savedShaped = useMemo(() => (saved ? withAutoFirst(saved) : null), [saved])
   return {
     // Getters, not a `...query` spread. React Query re-renders an observer
     // only for the result fields it read, and a spread reads every field, so
     // each fetch's `isFetching`/`fetchStatus`/`dataUpdatedAt` flips re-rendered
     // ChatPage and every split pane even when the model list was unchanged.
     // A getter reads its field only when the caller does.
-    get data() { return query.data ?? PLACEHOLDER },
+    get data() { return query.data ?? savedShaped ?? PLACEHOLDER },
     get error() { return query.error },
     get isError() { return query.isError },
     get isFetching() { return query.isFetching },

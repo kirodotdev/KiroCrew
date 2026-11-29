@@ -225,6 +225,9 @@ export interface ProviderAdapter {
 
   /** The configured backend's model list, or `backend`'s own when a session runs another harness. */
   fetchAvailableModels(backend?: string): Promise<ModelInfo[]>
+  /** The saved copy of that list, offered until the first live answer; `null` when
+   *  none is usable for this account and backend, or the provider keeps no copy. */
+  cachedAvailableModels(backend?: string): ModelInfo[] | null
   /** The model's context window in tokens, or 0 when no source knows it. */
   getContextWindow(model: string): number
   getDefaultModel(): string
