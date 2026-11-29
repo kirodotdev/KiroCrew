@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
-"""Evidence the miss ledger keeps beside its rows: flaky files, main-red spans, settled passes.
+"""Beside the miss ledger's rows: flakes, main-red spans, poisoned shards, settled passes.
 
 `scripts/ci_test_selection_ledger.py` decides whether a failure was caused by
-its pull request's diff. Three of its answers need more than the failure's own
+its pull request's diff. Four of its answers need more than the failure's own
 row, and this module holds them, with what a pass knows of the runs it could not
 read. It reads nothing from GitHub itself.
 
@@ -34,6 +34,20 @@ they stand, so a ledger that never settles cannot keep selection on.
 rerun and whose file no other run failed within `FLAKE_DAYS`, is noted
 `one_off`. The note is for display: it clears nothing and changes no count,
 and a person reads the row.
+
+`poisoned_shard`. One bad instant on one worker can turn every later test of a
+shard into a setup error, so that one cause writes a failure row for each of
+hundreds of files. A failed shard job is poisoned when it fails at least
+`POISONED_FILES` test files, at least `POISONED_SHARE` of its messages are one
+text once numbers and addresses are masked, and another shard of its OS in the
+same attempt ended green or failed without that text: a break that shows in
+every shard stays the diff's. A file that only poisoned jobs failed carries the
+id of one such job in its row. The row stays in the ledger, is not caused by the
+diff and is no evidence that its file fails elsewhere, and the summary's miss
+tables and Windows-only failure count show the job as one event. It is decided
+when the run is read, from the messages the pass already holds: a job whose
+messages `gh` did not give whole leaves its run unread or excluded, so it labels
+nothing, and an empty message is no text.
 
 The notes file is JSONL beside the ledger, one object per line:
 
@@ -85,6 +99,7 @@ import os
 import re
 import subprocess
 import sys
+from collections import Counter
 from collections.abc import Callable, Iterator
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -101,7 +116,11 @@ PASS_DAYS = 7
 MAX_NOTES_BYTES = 8 * 1024 * 1024
 MAX_SPAN_FILES = 100
 # The order a row's reasons are listed in.
-REASONS = ("rerun_green", "flake", "main_red", "from_main", "shared")
+REASONS = ("rerun_green", "poisoned_shard", "flake", "main_red", "from_main", "shared")
+# Read from the data: the largest ordinary failure held 6 files a run, one flooded shard 558.
+POISONED_FILES = 50
+POISONED_SHARE = 0.9
+_NUMBER = re.compile(r"0x[0-9a-f]+|\d+", re.IGNORECASE)
 _STAMP = re.compile(r"\d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ")
 _FILE = re.compile(r"[A-Za-z0-9_./-]{1,300}\.py")
 UNREAD_NAME = "unread.jsonl"
@@ -289,6 +308,49 @@ def one_off(row: Row, same_file: list[Row], days: float = FLAKE_DAYS) -> bool:
             for other in same_file
         )
     )
+
+
+def poisoned(shards: list[Row], held: dict[int, dict[str, str]]) -> set[int]:
+    """The failed jobs among one attempt's shards of one OS that one setup error poisoned.
+
+    `held` is each failed job's `{node id: message}`, as the pass read it.
+    """
+    texts = {job: [_NUMBER.sub("#", said) for said in got.values()] for job, got in held.items()}
+    found: set[int] = set()
+    for shard in shards:
+        got = held.get(shard["id"], {})
+        if len({nodeid.split("::", 1)[0] for nodeid in got}) < POISONED_FILES:
+            continue
+        ((text, count),) = Counter(texts[shard["id"]]).most_common(1)
+        if not text or count < POISONED_SHARE * len(got):
+            continue
+        if any(
+            other["id"] != shard["id"]
+            and (
+                other["conclusion"] == "success"
+                or (other["id"] in texts and text not in texts[other["id"]])
+            )
+            for other in shards
+        ):
+            found.add(shard["id"])
+    return found
+
+
+def events(rows: list[Row]) -> list[Row]:
+    """`rows` with the rows of each poisoned shard folded into one, its file cell their count."""
+    count = Counter(row.get("poisoned_shard") for row in rows)
+    out: list[Row] = []
+    for row in rows:
+        shard = row.get("poisoned_shard")
+        if not shard:
+            out.append(row)
+        elif count[shard]:
+            # One line for the job: no single file's tier or label speaks for it.
+            out.append(
+                {**row, "file": f"{count[shard]} files of job {shard}", "tier": "", "label": ""}
+            )
+            count[shard] = 0
+    return out
 
 
 def reasons(row: Row) -> str:

@@ -73,6 +73,7 @@ import logging
 import secrets
 from collections.abc import AsyncIterator, Awaitable, Callable, Collection, Coroutine
 from typing import Any, Protocol
+from urllib.parse import urlsplit
 
 import aiohttp
 from aiohttp import web
@@ -85,6 +86,8 @@ RELAY_ID_BASE = 1_000_000_000
 
 #: How long one relay-owned CDP request may wait for its reply.
 SEND_TIMEOUT_SECS = 15.0
+#: Most hosts one tab's document remote addresses are kept for; the oldest go first.
+DOC_REMOTE_HOSTS_MAX = 64
 
 #: The commands :meth:`CdpRelay.emulate` sends: the ``set_appearance`` and ``resize`` ops.
 EMULATE_METHODS = frozenset(
@@ -301,6 +304,10 @@ class CdpRelay:
         #: The one adopting task per ledgered target, so two callers never attach two
         #: sessions (an override set on one could not be cleared from the other).
         self._adopting: dict[str, asyncio.Task[None]] = {}
+        #: Agent tab -> host -> ``(remote address, remote port)`` of the tab's last
+        #: document response from that host (any frame), from ``Network.responseReceived``
+        #: on the relay's own session.
+        self._doc_remote: dict[str, dict[str, tuple[str, int]]] = {}
         self._agent_targets: list[str] = []
         #: Ledgered target -> the browser context it opened in ("" is the default).
         self._target_contexts: dict[str, str] = {}
@@ -513,6 +520,7 @@ class CdpRelay:
             self._agent_targets.remove(target_id)
         self._adopted.pop(target_id, None)
         self._adopting.pop(target_id, None)
+        self._doc_remote.pop(target_id, None)
         self._target_contexts.pop(target_id, None)
 
     # ── per-chat browser contexts ──
@@ -573,6 +581,10 @@ class CdpRelay:
             sid = await self.attach(target_id, self._tab_events(target_id))
             self._adopted[target_id] = sid
             await self.send("Emulation.setFocusEmulationEnabled", {"enabled": True}, sid)
+            # The address each document came from, for the landing check
+            # (``host_vet.remote_is_inward``). A tab without it is judged by URL alone.
+            with contextlib.suppress(CdpError, asyncio.TimeoutError):
+                await self.send("Network.enable", {}, sid)
             if self.on_tab_adopted is not None:
                 await self.on_tab_adopted(target_id, sid)
         except (CdpError, RelayClosed, asyncio.TimeoutError) as exc:
@@ -583,11 +595,41 @@ class CdpRelay:
 
     def _tab_events(self, target_id: str) -> EventCallback:
         async def deliver(msg: dict[str, Any]) -> None:
+            if msg.get("method") == "Network.responseReceived":
+                self._note_document(target_id, msg.get("params"))
+                return
             sid, hook = self._adopted.get(target_id), self.on_tab_event
             if sid is not None and hook is not None:
                 await hook(target_id, sid, msg)
 
         return deliver
+
+    def _note_document(self, target_id: str, params: Any) -> None:
+        """Keep, per host, the remote address of *target_id*'s document responses."""
+        if not isinstance(params, dict) or params.get("type") != "Document":
+            return
+        response = params.get("response")
+        if not isinstance(response, dict):
+            return
+        try:
+            host = (urlsplit(str(response.get("url") or "")).hostname or "").rstrip(".")
+        except ValueError:
+            return
+        if not host:
+            return
+        port = response.get("remotePort")
+        hosts = self._doc_remote.setdefault(target_id, {})
+        if host not in hosts and len(hosts) >= DOC_REMOTE_HOSTS_MAX:
+            hosts.pop(next(iter(hosts)))
+        hosts.pop(host, None)
+        hosts[host] = (
+            str(response.get("remoteIPAddress") or ""),
+            port if isinstance(port, int) and not isinstance(port, bool) else 0,
+        )
+
+    def document_remote(self, target_id: str, host: str) -> tuple[str, int] | None:
+        """``(remote address, remote port)`` of the tab's last document from *host*, or ``None``."""
+        return self._doc_remote.get(target_id, {}).get(host.lower().rstrip("."))
 
     def adopted_sessions(self) -> dict[str, str]:
         """Agent tab -> the relay's own session on it."""

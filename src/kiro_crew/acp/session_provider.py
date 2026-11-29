@@ -76,7 +76,7 @@ from kiro_crew.acp.types import (
     JsonRpcMessage,
 )
 from kiro_crew.agent_sdk import host_auth
-from kiro_crew.agent_sdk.capabilities import capabilities_for
+from kiro_crew.agent_sdk.capabilities import SessionCapabilities, capabilities_for
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.agent_sdk.tool_gate import ADAPTER_EXPOSED_CREDENTIAL_LEAVES
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS
@@ -1424,6 +1424,12 @@ class AcpSessionProvider(LLMProvider):
         session under the kiro label.
         """
         return self._runtime.acp_backend
+
+    @property
+    def capabilities(self) -> SessionCapabilities:
+        """Same answer as ``AcpProvider.capabilities``, for the bare shared-runtime
+        shape (a task run's session, a sub-agent sharing its parent's runtime)."""
+        return capabilities_for(self.backend)
 
     def settings_withheld_cause(self) -> str:
         """Why Crew's MCP tools are withheld from this session, or ``""``.

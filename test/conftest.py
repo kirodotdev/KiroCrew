@@ -394,6 +394,9 @@ from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest an
 from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_bot_chat_app_tools_state,
 )
+from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_browser_host_lookups,
+)
 from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_computer_use_warning,
 )
@@ -456,6 +459,9 @@ from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_ssm_invite_store,
+)
+from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_text_as_written,
 )
 from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_not_a_pull_request_answers,

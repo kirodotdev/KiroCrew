@@ -264,6 +264,21 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
     expect(app).toHaveAttribute('data-held', 'false')
   })
 
+  it('with the built-in engine off, paints the app at once while the first-run answer is still being read', async () => {
+    nextStatus(firstRun)
+    vi.mocked(api.kasBundleStatus).mockReturnValue(new Promise(() => {}) as never)
+    vi.mocked(api.kasBundleStatus).mockResolvedValueOnce({ engine_choice: 'kiro_cli', chat_needs_sign_in: false } as never)
+    renderGate()
+    await waitFor(() => expect(api.kasBundleStatus).toHaveBeenCalledTimes(2), CHAIN)
+    // The early read's "off" has answered; the hold's own read never does.
+    await act(async () => {
+      await vi.mocked(api.kasBundleStatus).mock.results[0].value
+    })
+    const app = screen.getByText('Dashboard loaded')
+    expect(app).toBeVisible()
+    expect(app).toHaveAttribute('data-held', 'false')
+  })
+
   it('with the built-in engine on, shows the harness setup instead, and Set up later admits', async () => {
     nextStatus(firstRun)
     vi.mocked(api.kasBundleStatus).mockResolvedValue(
