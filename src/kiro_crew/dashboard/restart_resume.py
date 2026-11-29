@@ -18,7 +18,9 @@ boot-time apply), so the first boot after a stop decides once
 (:func:`take_stop_cut_by_update`): when that boot runs another build than the
 stop, it resumes the stop's chats the same way. A stop and start on the same
 build resumes nothing; ``kirocrew resume`` (``kiro_crew.cli_resume``) still acts
-on the record either way.
+on the record either way, and a boot that resumes none of the stop's chats logs
+how many it names and that ``kirocrew resume`` resumes them
+(:func:`log_last_stop`).
 """
 
 from __future__ import annotations
@@ -266,15 +268,41 @@ def read_last_stop() -> list[str]:
     return [] if record is None else record[1]
 
 
+def log_last_stop() -> None:
+    """Log how many chats the last stop's record names and how to resume them.
+
+    Never resumes and never raises: it runs after the planned restart's record is
+    deleted, so a failure must not spend that record's one attempt. A warning, so
+    the default ``agent.log_level`` keeps it. The line carries the stop's time:
+    ``kirocrew resume`` leaves the record and only the next graceful stop
+    replaces its names, so a boot after a crash or an in-app restart finds an older stop's.
+    """
+    try:
+        record = last_stop_record()
+        if record is None or not record[1]:
+            return
+        logger.warning(
+            "%d chat(s) were cut by the last stop (%s). To resume them, run: kirocrew resume",
+            len(record[1]),
+            time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(record[0])),
+        )
+    except Exception:
+        logger.warning("Could not log the last stop's record", exc_info=True)
+
+
 async def resume_after_restart(state: DashboardState) -> None:
     """Resume the recorded chats. Logs every failure and never raises.
 
     The planned restart's chats and, when an update ran since the last stop,
-    that stop's chats, in one run.
+    that stop's chats, in one run. When it resumes none of the stop's chats, it
+    logs them instead (:func:`log_last_stop`).
     """
     try:
         names = await asyncio.to_thread(take_intent)
-        names |= await asyncio.to_thread(take_stop_cut_by_update)
+        cut_by_update = await asyncio.to_thread(take_stop_cut_by_update)
+        if not cut_by_update:
+            await asyncio.to_thread(log_last_stop)
+        names |= cut_by_update
         if not names:
             return
         from kiro_crew.dashboard.chat_resume_all import start_resume_all

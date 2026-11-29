@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import logging
+import os
+import time
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -9,6 +12,8 @@ import pytest
 from slack_gateway_helpers import _mock_context_builder  # noqa: F401
 from slack_gateway_helpers import _restore_update_check_cache  # noqa: F401
 from slack_gateway_helpers import _make_orchestrator, _mock_dashboard_state, _mock_sessions
+
+from kiro_crew.config.sections_agent import AgentConfig
 
 
 @pytest.mark.asyncio
@@ -124,3 +129,108 @@ async def test_a_restart_still_waits_for_approval_writes_after_recording(tmp_pat
 
     waited.assert_awaited_once_with(state)
     assert restart_resume.take_intent() == frozenset({"cut"})
+
+
+def _hints(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.dashboard.restart_resume" and "kirocrew resume" in r.getMessage()
+    ]
+
+
+@pytest.mark.asyncio
+async def test_the_boot_after_a_stop_logs_how_many_chats_it_cut_and_kirocrew_resume(
+    tmp_path, monkeypatch, caplog
+):
+    """A service manager's stop and start prints nothing, so the boot's log names the cut chats."""
+    from kiro_crew.dashboard import chat_resume_all, restart_resume
+
+    monkeypatch.setattr(restart_resume, "intent_path", lambda: tmp_path / "boot.json")
+    monkeypatch.setattr(restart_resume, "last_stop_path", lambda: tmp_path / "stop.json")
+    started = MagicMock(return_value=(202, {"total": 0}))
+    monkeypatch.setattr(chat_resume_all, "start_resume_all", started)
+    orch = _make_orchestrator()
+    orch.dashboard_state = _mock_dashboard_state()
+    orch.dashboard_state._slots = {
+        "cut-a": SimpleNamespace(_turn_in_flight_generation=1),
+        "cut-b": SimpleNamespace(_turn_in_flight_generation=2),
+        "idle": SimpleNamespace(_turn_in_flight_generation=0),
+    }
+    await orch._shutdown()
+    stopped_at = 1_700_000_000
+    os.utime(tmp_path / "stop.json", (stopped_at, stopped_at))
+
+    # The level a default gateway gives the ``kiro_crew`` logger: the line must survive it.
+    default_level = getattr(logging, AgentConfig().log_level)
+    with caplog.at_level(default_level, logger="kiro_crew"):
+        await restart_resume.resume_after_restart(orch.dashboard_state)
+
+    stopped = time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(stopped_at))
+    assert _hints(caplog) == [
+        f"2 chat(s) were cut by the last stop ({stopped}). To resume them, run: kirocrew resume"
+    ]
+    started.assert_not_called()
+    assert restart_resume.read_last_stop() == ["cut-a", "cut-b"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("record", [None, b"[]", b"not json"])
+async def test_a_boot_with_no_stop_record_or_an_empty_one_logs_no_hint(
+    tmp_path, monkeypatch, caplog, record
+):
+    from kiro_crew.dashboard import restart_resume
+
+    monkeypatch.setattr(restart_resume, "intent_path", lambda: tmp_path / "boot.json")
+    monkeypatch.setattr(restart_resume, "last_stop_path", lambda: tmp_path / "stop.json")
+    if record is not None:
+        (tmp_path / "stop.json").write_bytes(record)
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.dashboard.restart_resume"):
+        await restart_resume.resume_after_restart(SimpleNamespace(_slots={}))
+
+    assert _hints(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_the_update_boot_that_resumes_the_stops_chats_logs_no_hint(
+    tmp_path, monkeypatch, caplog
+):
+    """That boot resumes the chats itself, so telling the operator to resume them would be wrong."""
+    from kiro_crew.dashboard import chat_resume_all, restart_resume
+
+    monkeypatch.setattr(restart_resume, "intent_path", lambda: tmp_path / "boot.json")
+    monkeypatch.setattr(restart_resume, "last_stop_path", lambda: tmp_path / "stop.json")
+    started = MagicMock(return_value=(202, {"total": 1}))
+    monkeypatch.setattr(chat_resume_all, "start_resume_all", started)
+    monkeypatch.setattr(restart_resume, "running_build", lambda: "1.0.0")
+    restart_resume.write_last_stop(["cut"])
+    monkeypatch.setattr(restart_resume, "running_build", lambda: "2.0.0")
+
+    with caplog.at_level(logging.INFO, logger="kiro_crew.dashboard.restart_resume"):
+        await restart_resume.resume_after_restart(SimpleNamespace(_slots={}))
+
+    assert started.call_args.kwargs["only"] == frozenset({"cut"})
+    assert _hints(caplog) == []
+
+
+@pytest.mark.asyncio
+async def test_an_unreadable_stop_record_leaves_the_planned_restarts_resume_alone(
+    tmp_path, monkeypatch, caplog
+):
+    """The planned restart's record is deleted before its one attempt, so the hint must not spend it."""
+    from kiro_crew.dashboard import chat_resume_all, restart_resume
+
+    monkeypatch.setattr(restart_resume, "intent_path", lambda: tmp_path / "boot.json")
+    # A directory where the record should be: opening it raises OSError on every platform.
+    (tmp_path / "stop.json").mkdir()
+    monkeypatch.setattr(restart_resume, "last_stop_path", lambda: tmp_path / "stop.json")
+    restart_resume.write_intent(["restarted"])
+    started = MagicMock(return_value=(202, {"total": 1}))
+    monkeypatch.setattr(chat_resume_all, "start_resume_all", started)
+
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.dashboard.restart_resume"):
+        await restart_resume.resume_after_restart(SimpleNamespace(_slots={}))
+
+    assert started.call_args.kwargs["only"] == frozenset({"restarted"})
+    assert "Could not log the last stop's record" in caplog.text
