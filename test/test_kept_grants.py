@@ -255,6 +255,21 @@ class TestTheUserStopMark:
             cli_server._service_cmd(SimpleNamespace(service_action="disable"))
         assert mark.exists() == (earlier or stop_sent)
 
+    def test_service_disable_under_sudo_refuses_before_marking_or_stopping(
+        self, home: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # Under sudo the mark would land in root's data home, not the gateway's.
+        from kiro_crew import cli_server
+
+        monkeypatch.setenv("SUDO_USER", "alice")
+        monkeypatch.setattr(cli_server.os, "geteuid", lambda: 0, raising=False)
+        disable = MagicMock(return_value=(0, True))
+        monkeypatch.setattr(cli_server.service_controller, "disable_service", disable)
+        monkeypatch.setattr(cli_server, "sel", MagicMock())
+        assert cli_server._service_cmd(SimpleNamespace(service_action="disable")) == 1
+        disable.assert_not_called()
+        assert not _record_path(home, kept_grants.USER_STOP_FILE).exists()
+
     def test_a_gateway_without_a_dashboard_keeps_and_records_yolo_too(self) -> None:
         # The headless server boot runs the same restore, which arms the recorder.
         import inspect

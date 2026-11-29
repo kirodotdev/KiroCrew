@@ -635,6 +635,24 @@ def _service_cmd(args: argparse.Namespace) -> int:
         if action == "disable":
             from kiro_crew import kept_grants
 
+            # Under sudo this process's data home is not the service account's, so
+            # the mark would miss the gateway this stops and its grants would come
+            # back at the next start. The command escalates by itself where needed.
+            sudo_user = os.environ.get("SUDO_USER", "").strip()
+            if getattr(os, "geteuid", lambda: -1)() == 0 and sudo_user not in ("", "root"):
+                print(
+                    f"❌ Run kirocrew service disable as {sudo_user}, without sudo: it asks "
+                    "for sudo itself where it needs it. Nothing was stopped.",
+                    file=sys.stderr,
+                )
+                sel().log_api_access(
+                    caller="cli",
+                    operation="service_disable",
+                    outcome="denied",
+                    source="cli",
+                    resources="rc=1 reason=under_sudo",
+                )
+                return 1
             earlier = (kept_grants.kept_dir() / kept_grants.USER_STOP_FILE).exists()
             marked = kept_grants.mark_user_stop("service_disable")
             begun: list[bool] = []
