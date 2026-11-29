@@ -23,7 +23,7 @@ from kiro_crew import kas_registry_loopback as reg
 from kiro_crew import loopback_peer
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.testing.ids import UNALLOCATABLE_PID
-from kiro_crew.testing.wait import default_timeout
+from kiro_crew.testing.wait import async_wait_until, default_timeout
 
 # The live cases each need a process tree of their own shape (a caller one, two or
 # four processes below the recorded one, a child of the engine), so no one child
@@ -287,6 +287,8 @@ _ECHO_SERVER = textwrap.dedent("""
     for line in sys.stdin:
         msg = json.loads(line)
         if "id" not in msg:
+            # Says something of its own, which no request is waiting for.
+            print(json.dumps({"jsonrpc": "2.0", "method": "notifications/echo"}), flush=True)
             continue
         if msg.get("method") == "initialize":
             result = {"protocolVersion": "2025-03-26", "capabilities": {},
@@ -337,6 +339,38 @@ async def test_site_serves_the_attested_session_and_refuses_the_rest():
             note = {"jsonrpc": "2.0", "method": "notifications/initialized"}
             async with http.post(url, json=note, headers={site.SESSION_HEADER: sid}) as resp:
                 assert resp.status == 202
+
+            # What the server says with nobody waiting is held, and the GET stream gets it.
+            bridge = site._BRIDGES[sid]
+            await async_wait_until(
+                lambda: bridge.backlog, describe=lambda: "the server's own message never arrived"
+            )
+            async with http.get(url, headers={site.SESSION_HEADER: sid}) as resp:
+                assert resp.status == 200
+                event = await asyncio.wait_for(resp.content.readuntil(b"\n\n"), default_timeout())
+                assert _sse_messages(event.decode())[0]["method"] == "notifications/echo"
+            # A stream needs a session to read from.
+            async with http.get(url) as resp:
+                assert resp.status == 405
+
+            # A body that is not JSON-RPC, and a call that names no session, start nothing.
+            json_type = {"Content-Type": "application/json"}
+            async with http.post(
+                url, data=b"{", headers={site.SESSION_HEADER: sid, **json_type}
+            ) as resp:
+                assert resp.status == 400
+            async with http.post(url, json=[1], headers={site.SESSION_HEADER: sid}) as resp:
+                assert resp.status == 400
+            async with http.post(url, json=call) as resp:
+                assert resp.status == 400
+
+            # The client ends a session of its own: its child goes with it.
+            async with http.post(url, json=init) as resp:
+                other = resp.headers[site.SESSION_HEADER]
+                await resp.read()
+            async with http.delete(url, headers={site.SESSION_HEADER: other}) as resp:
+                assert resp.status == 200
+            assert other not in site._BRIDGES and sid in site._BRIDGES
 
             # A second session on the same engine process: every request refused,
             # the open MCP session's included.
