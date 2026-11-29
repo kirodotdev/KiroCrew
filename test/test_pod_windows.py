@@ -9,6 +9,7 @@ this user can supervise a pod at all.
 from __future__ import annotations
 
 import html
+import logging
 import re
 import subprocess
 from pathlib import Path
@@ -792,6 +793,56 @@ def test_a_refused_task_create_means_the_pod_backend_is_absent(monkeypatch):
     with pytest.raises(rt.PodError) as exc:
         rt.require_backend()
     assert not isinstance(exc.value, rt.PodBackendAbsent)
+
+
+def _arm_the_real_probe(monkeypatch, raw):
+    monkeypatch.setattr(rt, "IS_MACOS", False)
+    monkeypatch.setattr(rt, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "require_backend", _REAL_REQUIRE_BACKEND)
+    monkeypatch.setattr(win, "IS_WINDOWS", True)
+    monkeypatch.setattr(win, "_PROBE_OK", False)
+    monkeypatch.setattr(win, "schtasks_bin", lambda: r"C:\Windows\System32\schtasks.exe")
+    monkeypatch.setattr(win, "_schtasks_raw", raw)
+
+
+@pytest.mark.parametrize("silent_verb", ["/Create", "/Delete"])
+def test_a_probe_call_that_times_out_is_a_pod_error_not_absent(monkeypatch, silent_verb):
+    """A scheduler that did not answer is no proof of none, as with systemctl."""
+
+    def raw(exe, *args):
+        if args[0] == silent_verb:
+            raise subprocess.TimeoutExpired([exe, *args], 30)
+        return _cp()
+
+    _arm_the_real_probe(monkeypatch, raw)
+    with pytest.raises(rt.PodError, match="Task Scheduler did not answer within 30s") as exc:
+        rt.require_backend()
+    assert not isinstance(exc.value, rt.PodBackendAbsent)
+    assert win._PROBE_OK is False
+
+
+@pytest.mark.parametrize("delete_rc, warnings", [(1, 1), (0, 0)])
+def test_a_refused_probe_delete_passes_the_gate_and_names_the_task(
+    monkeypatch, caplog, delete_rc, warnings
+):
+    """The create proved the gate; a task left behind is logged, once."""
+
+    def raw(exe, *args):
+        if args[0] == "/Delete":
+            return _cp(returncode=delete_rc, stderr="Access is denied." if delete_rc else "")
+        return _cp()
+
+    _arm_the_real_probe(monkeypatch, raw)
+    with caplog.at_level(logging.WARNING, logger="kiro_crew.pod.windows"):
+        rt.require_backend()
+    assert win._PROBE_OK is True
+    logged = [
+        r.getMessage()
+        for r in caplog.records
+        if r.name == "kiro_crew.pod.windows" and r.levelno == logging.WARNING
+    ]
+    assert len(logged) == warnings
+    assert all(r"\KiroCrew\pods\_probe_" in m and "Access is denied." in m for m in logged)
 
 
 def test_install_backend_writes_nothing_on_windows(cfg, monkeypatch):

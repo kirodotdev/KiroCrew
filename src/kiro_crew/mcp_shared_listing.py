@@ -200,7 +200,7 @@ def within_policy(
     relay (``kiro_crew.mcp_listing_relay``), so the two cannot filter differently.
     """
     if policy.excluded:
-        tools = [t for t in tools if t.get("name") not in policy.excluded]
+        tools = [t for t in tools if not policy.excludes(server_name, t.get("name"))]
     included = policy.include_for(server_name)
     if included is not None:
         tools = [t for t in tools if t.get("name") in included]

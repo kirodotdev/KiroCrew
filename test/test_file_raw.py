@@ -59,7 +59,7 @@ async def test_serves_valid_image_formats(tmp_path, mock_sel, ext, data):
     f.write_bytes(data)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["X-Content-Type-Options"] == "nosniff"
 
@@ -71,7 +71,7 @@ async def test_serves_svg(tmp_path, mock_sel, data):
     f.write_bytes(data)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 200
 
 
@@ -89,7 +89,7 @@ async def test_content_disposition_carries_real_filename(tmp_path, mock_sel):
     f.write_bytes(_PDF_HEADER)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 200
             assert resp.headers["Content-Type"] == "application/pdf"
             assert (
@@ -106,7 +106,7 @@ async def test_content_disposition_percent_encodes_the_name(tmp_path, mock_sel):
     f.write_bytes(_PDF_HEADER)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 200
             assert (
                 resp.headers["Content-Disposition"]
@@ -122,7 +122,7 @@ async def test_rejects_non_image_mime(tmp_path, mock_sel):
     f.write_text("not an image")
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 403
             assert "not a recognized format" in (await resp.json())["error"]
 
@@ -134,7 +134,7 @@ async def test_rejects_wrong_magic_bytes(tmp_path, mock_sel):
     f.write_bytes(b"this is not a png file at all")
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 403
             assert "not a recognized format" in (await resp.json())["error"]
 
@@ -152,7 +152,7 @@ async def test_rejects_missing_file(tmp_path, mock_sel):
     missing = str(tmp_path / "nope.png")
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=missing):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={missing}")
+            resp = await client.get("/api/file-raw", params={"path": missing})
             assert resp.status == 404
 
 
@@ -165,7 +165,7 @@ async def test_rejects_symlink(tmp_path, mock_sel):
     link.symlink_to(real)
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(link)):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={link}")
+            resp = await client.get("/api/file-raw", params={"path": str(link)})
             assert resp.status == 403
             assert "symlink" in (await resp.json())["error"]
 
@@ -177,7 +177,7 @@ async def test_rejects_sensitive_path(tmp_path, mock_sel):
     with patch("kiro_crew.dashboard.handlers._validate_dashboard_path", return_value=str(f)), \
          patch("kiro_crew.dashboard.handlers.files.is_sensitive_path", return_value=True):
         async with TestClient(TestServer(_make_app())) as client:
-            resp = await client.get(f"/api/file-raw?path={f}")
+            resp = await client.get("/api/file-raw", params={"path": str(f)})
             assert resp.status == 403
             assert "sensitive" in (await resp.json())["error"]
 
@@ -393,7 +393,7 @@ async def test_the_envelope_still_rejects_a_symlink_for_both(tmp_path):
         ), patch("kiro_crew.sel.sel") as m:
             m.return_value = MagicMock()
             async with TestClient(TestServer(app)) as client:
-                resp = await client.get(f"/api/{route}?path={link}")
+                resp = await client.get(f"/api/{route}", params={"path": str(link)})
                 assert resp.status == 403, route
 
 

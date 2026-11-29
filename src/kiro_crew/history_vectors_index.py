@@ -38,12 +38,21 @@ INDEXED, WITHHELD, GONE, RETRY = "indexed", "withheld", "gone", "retry"
 #:
 #: 2: the size-rotated archive head is read before the live file. Rows stored
 #: before held the live file only, and its unchanged stat still vouches for them.
-CORPUS_VERSION = 2
+#:
+#: 3: each message text is redacted, the text search results show.
+CORPUS_VERSION = 3
 
 
 def chunker_value(tokenizer: "Tokenizer") -> str:
-    """The value ``session_state.chunker`` holds for rows *tokenizer* chunked now."""
-    return f"{tokenizer.signature}|corpus:{CORPUS_VERSION}"
+    """The value ``session_state.chunker`` holds for rows *tokenizer* chunked now.
+
+    It names the loaded redaction rules too: chunks hold the text search results
+    show, redacted under those rules, so a change of rules re-chunks every session.
+    """
+    from kiro_crew.history_index import loaded_rules_marker
+
+    rules = loaded_rules_marker()[:16]
+    return f"{tokenizer.signature}|corpus:{CORPUS_VERSION}|rules:{rules}"
 
 
 class Tokenizer(NamedTuple):
@@ -78,6 +87,7 @@ def _usable_model_path() -> Path | None:
     the embedder: a custom path the resolver rejected is not used, and a path the
     sensitive-path gate covers is never handed over.
     """
+    from kiro_crew import embedding_source_governance as source_gov
     from kiro_crew.embeddings_model import (
         _is_sensitive_model_path,
         default_model_path,
@@ -87,6 +97,8 @@ def _usable_model_path() -> Path | None:
 
     spec = resolve_custom_model()
     if spec is not None and spec.error:
+        return None
+    if spec is None and not source_gov.source_permitted(source_gov.BUNDLED):
         return None
     path = spec.path if spec is not None else default_model_path()
     if _is_sensitive_model_path(path) or not model_file_present(path):

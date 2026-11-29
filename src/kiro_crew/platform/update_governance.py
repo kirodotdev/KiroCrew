@@ -629,9 +629,10 @@ def git_command_env(*, human_transport: bool = False) -> dict[str, str]:
     the home-config isolation is not applied and :data:`_HUMAN_TRANSPORT_KEYS` are
     left unpinned; every other repo-level pin still applies. Such a caller MUST
     also probe with ``repo_exec_config_reason(..., human_transport=True)``, which
-    refuses the repository's own value of those keys, and pass this same env to
-    :func:`resolve_remote_url` so the URL judged is the URL fetched. Every other
-    git call of that update uses the default, isolated env.
+    refuses the repository's own value of those keys, and, when it fetches by
+    remote name, pass this same env to :func:`resolve_remote_url` so the URL judged
+    is the URL fetched (a fetch by URL through ``fetch_and_pin_upstream`` resolves
+    it isolated). Every other git call of that update uses the default, isolated env.
     """
     env = {k: v for k, v in os.environ.items() if k not in _GIT_LOCATION_VARS}
     env.update(git_neutralizer_env(skip=_HUMAN_TRANSPORT_KEYS if human_transport else frozenset()))
@@ -1522,12 +1523,53 @@ def unattended_apply_allowed() -> bool:
     return active_update_pins().unattended_apply
 
 
+def manual_check_operator_transport() -> bool:
+    """Whether a person's update check fetches with the operator's own git config.
+
+    The fetch of a check someone started from the dashboard reads the operator's
+    global git config (credential helper, ssh command, proxy) on a standalone
+    install, as their Update already does, so a private remote that signs in
+    through a helper can be checked. A governed install always keeps that check
+    on the isolated env. Governed means a security policy is installed, an
+    enterprise profile is active, the build is the LTS edition, or the operator
+    turned ``agent.mcp_registry_mode`` on.
+    Every answer that cannot be read is ``False``: the isolated env is the
+    default this widens. The background check never calls this; it is always
+    isolated.
+    """
+    try:
+        from kiro_crew.edition import is_lts
+        from kiro_crew.platform.context import current_context
+
+        ctx = current_context()
+        governed = ctx.governance is not None or ctx.is_enterprise or is_lts()
+    except Exception:
+        logger.debug("governance unreadable; keeping the manual check isolated", exc_info=True)
+        return False
+    if not governed:
+        try:
+            # Function-local: the loader closes an import cycle through the config plane.
+            from kiro_crew.config.loader import KiroCrewConfig
+
+            cfg = KiroCrewConfig.load()
+            if cfg._base_unreadable or cfg._overlay_unreadable or "agent" in cfg.degraded_sections:
+                return False
+            governed = cfg.agent.mcp_registry_mode is True
+        except Exception:
+            logger.debug(
+                "registry mode unreadable; keeping the manual check isolated", exc_info=True
+            )
+            return False
+    return not governed
+
+
 __all__ = [
     "PRIMARY_BRANCHES",
     "git_command_env",
     "git_neutralizer_env",
     "is_primary_branch",
     "commits_ahead",
+    "manual_check_operator_transport",
     "min_version",
     "repo_exec_config_reason",
     "nested_repo_exec_driver_reason",

@@ -20,6 +20,7 @@ from typing import Callable
 from kiro_crew.atomic_write import atomic_write, atomic_write_at
 from kiro_crew.pinned_fs_dirs import create_and_open_dir_pinned
 from kiro_crew.pinned_fs_primitives import (
+    _REPLACED_OPENS,
     SKIP_IDENTITY_CHANGED,
     SKIP_NOT_REGULAR,
     SKIP_SYMLINK,
@@ -139,23 +140,12 @@ def copy_file_pinned(
     # exactly how an operator would experience it. The fstat below still rejects the FIFO;
     # this only guarantees we reach that check. On a regular file the flag has no effect.
     src_flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
-    if src_fd is not None:
-        # Caller-opened source: ownership TRANSFERS here — the descriptor is
-        # closed on every path by the ``finally`` below, exactly like one this
-        # function opened itself. This is the form for a caller that has
-        # already validated its descriptor (``fd_real_path`` witness after an
-        # ``os.open``): the by-name and ``dir_fd`` forms RE-OPEN the source,
-        # which re-introduces the check-to-open window that validation closed —
-        # and on Windows, which has no ``dir_fd`` support, this is the only
-        # pinned source form available at all. The fstat gates below still run
-        # against this descriptor, so a caller cannot use it to skip them.
-        fd = src_fd
-    else:
+
+    def _open_source() -> int | None:
         try:
             if dir_fd is not None and name is not None:
-                fd = os.open(name, src_flags, dir_fd=dir_fd)
-            else:
-                fd = os.open(by_name, src_flags)
+                return os.open(name, src_flags, dir_fd=dir_fd)
+            return os.open(by_name, src_flags)
         except OSError as exc:
             if exc.errno == errno.ELOOP:
                 # A symlink at the final component. Which reason code depends on whether
@@ -170,15 +160,50 @@ def copy_file_pinned(
                     SKIP_IDENTITY_CHANGED if expected_src_ident is not None else SKIP_SYMLINK,
                     by_name,
                 )
-                return False
+                return None
             if skip_unreadable and isinstance(exc, PermissionError):
                 # The SOURCE, and only here: this is the one open in this function
                 # that reads the operator's file. Everything below writes.
                 on_skip(SKIP_UNREADABLE_ENTRY, by_name)
-                return False
+                return None
             raise
+
+    if src_fd is not None:
+        # Caller-opened source: ownership TRANSFERS here — the descriptor is
+        # closed on every path by the ``finally`` below, exactly like one this
+        # function opened itself. This is the form for a caller that has
+        # already validated its descriptor (``fd_real_path`` witness after an
+        # ``os.open``): the by-name and ``dir_fd`` forms RE-OPEN the source,
+        # which re-introduces the check-to-open window that validation closed —
+        # and on Windows, which has no ``dir_fd`` support, this is the only
+        # pinned source form available at all. The fstat gates below still run
+        # against this descriptor, so a caller cannot use it to skip them.
+        fd = src_fd
+    else:
+        opened = _open_source()
+        if opened is None:
+            return False
+        fd = opened
     try:
         st = os.fstat(fd)
+        opens = 1
+        while (
+            src_fd is None
+            and _stat.S_ISREG(st.st_mode)
+            and st.st_nlink == 0
+            and opens < _REPLACED_OPENS
+        ):
+            # No link left is not a hardlink: a writer renamed another file onto the
+            # name between the open and the fstat (a save by temp file and rename).
+            # Open the name again; every check below runs on the file it opens.
+            os.close(fd)
+            fd = -1
+            opened = _open_source()
+            if opened is None:
+                return False
+            fd = opened
+            st = os.fstat(fd)
+            opens += 1
         if expected_src_ident is not None and (st.st_dev, st.st_ino) != expected_src_ident:
             # The descriptor is pinned, but it is not the inode the caller's
             # validation judged -- something was swapped in at the name between
@@ -186,6 +211,11 @@ def copy_file_pinned(
             # type check: a swap to a FIFO or a directory is still a swap, and asking
             # the type first reported it as `not_regular`, a screen code, so the bundle
             # that omitted a wanted file read as complete and retention pruned on it.
+            on_skip(SKIP_IDENTITY_CHANGED, by_name)
+            return False
+        if _stat.S_ISREG(st.st_mode) and st.st_nlink == 0:
+            # Still replaced after every open, or a caller's descriptor whose name was
+            # replaced: the file at the name is wanted data this copy lacks, not a screen.
             on_skip(SKIP_IDENTITY_CHANGED, by_name)
             return False
         if not _stat.S_ISREG(st.st_mode) or st.st_nlink != 1:

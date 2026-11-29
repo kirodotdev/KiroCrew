@@ -430,6 +430,24 @@ class SessionExtras:
     every other host.
     """
 
+    hoist_user_servers: bool = False
+    """Whether the hoist moves the agent's own stdio servers to the session-level array.
+
+    Set by the runtime (``runtime_session_setup._kas_custom_agents``) for a host
+    that registers its agents on the wire, when the engine the harness spawned is
+    known to read a session-level server's ``_meta.kiro.timeout``
+    (``kas_engine_features.engine_reads_session_mcp_timeout``) and the session has
+    no remote workspace, whose ``"*"`` grant becomes the array's servers. Handed to
+    ``kas_agents.hoist_servers_for_session``. ``False`` on every other host.
+    """
+
+    hoist_registry_pointers: bool = False
+    """Whether the hoist moves Crew's own registry-marked servers to that array too.
+
+    Set beside ``hoist_user_servers`` from ``kas_registry_loopback.harness_marks_pointers``:
+    true only while this gateway serves the loopback site. ``False`` on every other host.
+    """
+
     withdrawn_stub_names: frozenset[str] = frozenset()
     """Session-level stubs the caller selected that this payload does not mount.
 
@@ -841,7 +859,7 @@ class HarnessAdapter(LaunchAdapter):
         *,
         agent_capabilities: dict[str, Any],
     ) -> tuple[dict[str, Any], str | None]:
-        """The ``session/new`` / ``session/load`` params to send, and the agent to activate.
+        """The ``session/new`` / restore params to send, and the agent to activate.
 
         Asked after the runtime built the request and before it goes out. This
         default sends what the runtime built and activates the agent the caller asked

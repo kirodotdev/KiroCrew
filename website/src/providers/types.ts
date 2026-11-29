@@ -225,6 +225,15 @@ export interface ProviderAdapter {
 
   /** The configured backend's model list, or `backend`'s own when a session runs another harness. */
   fetchAvailableModels(backend?: string): Promise<ModelInfo[]>
+  /** The configured list this browser saved from its last live answer under the
+   *  harness and engine `config` (`GET /api/config/kirocrew`) names, or, before
+   *  the config is read, the ones its config last named; shown while the live
+   *  list loads; null when none is usable. Optional: a provider that saves
+   *  nothing shows `auto` until its first answer. */
+  savedAvailableModels?(config?: unknown): ModelInfo[] | null
+  /** Tell the provider the config its configured list answers for, so a list it
+   *  saves is keyed to that harness and engine. */
+  noteModelsConfig?(config: unknown): void
   /** The model's context window in tokens, or 0 when no source knows it. */
   getContextWindow(model: string): number
   getDefaultModel(): string

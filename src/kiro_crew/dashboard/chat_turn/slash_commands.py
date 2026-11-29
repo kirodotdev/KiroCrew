@@ -948,6 +948,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     turn._dispatch_lock_held = False
     _mirror_stream_ts: str = ""
     turn._mirror_stream_ts = _mirror_stream_ts
+    turn._mirror_stream_messages_noted = None
     # The task stream opens lazily on the first mirrored tool call; one attempt
     # per turn, so a stream Slack refuses is not re-requested on every tool.
     turn._mirror_stream_tried = False
@@ -963,6 +964,7 @@ async def _turn_slash_gate(turn: _ChatTurn) -> _Flow | None:
     turn._mirror_active_task = _mirror_active_task
     _mirror_active_task_title = ""
     turn._mirror_active_task_title = _mirror_active_task_title
+    turn._mirror_refinable_call = None
     _mirror_thread: str | None = ""
     turn._mirror_thread = _mirror_thread
     # Where mirrored posts go: `_mirror_thread`, or None (top-level) for a Slack

@@ -34,6 +34,7 @@ from kiro_crew.acp.types import (
     METHOD_KAS_TOOLS_CHANGED,
     JsonRpcMessage,
 )
+from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS
 
 _SID = "sess-governed"
 _REQUIRED = ("kirocrew-core", "kirocrew-cron")
@@ -348,6 +349,27 @@ class TestRegistryFilteredSnapshot:
         ready = KasMcpReadiness(_SID, ("kirocrew-core",))
         ready.record(_filtered("kirocrew-core", key="unresolvedRegistryServers"))
         assert ready.filtered == {}
+
+    def test_an_unresolved_pointer_is_decided_once_the_catalog_is_listed_without_it(self):
+        """Where Crew's own servers land once they go out as registry pointers."""
+        ready = KasMcpReadiness(_SID, _REQUIRED)
+        msg = _filtered("kirocrew-core", key="unresolvedRegistryServers")
+        msg.params["registryServers"] = [{"name": "github", "enabled": True}]
+        ready.record(msg)
+        assert ready.filtered == {"kirocrew-core": "unresolvedRegistryServers"}
+        # The catalog holds the name: the entry is there, so the server may still come.
+        msg.params["registryServers"] = [{"name": "kirocrew-core", "enabled": False}]
+        ready.record(msg)
+        assert ready.filtered == {}
+
+    @pytest.mark.asyncio
+    async def test_governed_starts_at_once_when_the_catalog_lacks_the_pointers(self, monkeypatch):
+        monkeypatch.setattr(session_handle_mcp, "GOVERNED_SETTLE_SECS", FALLBACK_TIMEOUT_SECS)
+        msg = _filtered(*_REQUIRED, key="unresolvedRegistryServers")
+        msg.params["registryServers"] = [{"name": "github", "enabled": True}]
+        handle = _handle(msg)
+        await handle.wait_mcp_ready(_REQUIRED, 30.0, governed=True)
+        assert handle._mcp_report._failed == list(_REQUIRED)
 
     def test_the_sessions_own_entry_wins_over_the_list(self):
         ready = KasMcpReadiness(_SID, ("kirocrew-core",))

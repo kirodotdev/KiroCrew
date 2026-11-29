@@ -351,6 +351,7 @@ def test_disposition_gate_reports_unreadable_comments_as_not_ok(capsys) -> None:
         raise AssertionError("unexpected command: {}".format(args))
 
     module.run = failing_run
+    module._GATE_READ_BACKOFF_SECS = (0, 0)
 
     assert module.main(_gate_argv()) == 0
 
@@ -440,7 +441,6 @@ def test_disposition_gate_flattens_newlines_out_of_each_violation(capsys) -> Non
     forge an extra blocker line. Flattening is what makes that unrepresentable."""
     module = _load_script()
     module.fetch_issue_comments = lambda *_a, **_k: []
-    module.writer_disposition_records = lambda *_a: []
     module.disposition_violations = lambda *_a: ["first\nsecond   third"]
 
     assert module.main(_gate_argv()) == 0
@@ -568,6 +568,7 @@ def test_the_gate_reports_an_indeterminate_permission_as_not_ok(capsys) -> None:
         raise AssertionError("unexpected command: {}".format(args))
 
     module.run = flaky_run
+    module._GATE_READ_BACKOFF_SECS = (0, 0)
 
     assert module.main(_gate_argv()) == 0
 

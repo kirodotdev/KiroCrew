@@ -846,6 +846,8 @@ class TestFailedMcpBrokerStartIsRetried:
 
         monkeypatch.setattr(manager, "_start_locked", start_locked)
         monkeypatch.setattr(manager, "_control_roundtrip", roundtrip)
+        monkeypatch.setattr("kiro_crew.mcp_gateway.manager.shared_crew_off", lambda: True)
+        monkeypatch.setattr("kiro_crew.mcp_gateway.manager.ceiling_bundled", lambda: False)
         monkeypatch.setattr(manager, "shutdown", AsyncMock())
         return manager, received
 
@@ -877,7 +879,17 @@ class TestFailedMcpBrokerStartIsRetried:
             )
             assert orch._mcp_gateway_manager is manager
             await finished(orch._stop_mcp_broker(), "the broker stop")
-        assert received == [({"type": "owner-port", "port": 47211}, False)]
+        assert received == [
+            (
+                {
+                    "type": "owner-port",
+                    "port": 47211,
+                    "shared_crew_off": True,
+                    "ceiling_bundled": False,
+                },
+                False,
+            )
+        ]
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -917,7 +929,17 @@ class TestFailedMcpBrokerStartIsRetried:
             ]
             await finished(asyncio.gather(*announces), "the detached announce")
             await finished(orch._stop_mcp_broker(), "the broker stop")
-        assert received == [({"type": "owner-port", "port": 47211}, True)]
+        assert received == [
+            (
+                {
+                    "type": "owner-port",
+                    "port": 47211,
+                    "shared_crew_off": True,
+                    "ceiling_bundled": False,
+                },
+                True,
+            )
+        ]
         assert manager.owner_port == 47211
 
 

@@ -106,7 +106,13 @@ _WINDOWS_DEVICE_RE = re.compile(r"^(?:con|prn|aux|nul|com[0-9]|lpt[0-9])(?:\..*)
 
 
 def _part_name(value: str, what: str) -> str:
-    if not PART_RE.fullmatch(value) or ".." in value or _WINDOWS_DEVICE_RE.fullmatch(value):
+    # Windows drops a trailing dot on write, so ``notes.`` would land as ``notes``.
+    if (
+        not PART_RE.fullmatch(value)
+        or ".." in value
+        or value.endswith(".")
+        or _WINDOWS_DEVICE_RE.fullmatch(value)
+    ):
         raise _refuse("invalid_path", f"{what} '{value[:64]}' is not an allowed name")
     return value
 

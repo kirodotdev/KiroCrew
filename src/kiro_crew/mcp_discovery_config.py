@@ -205,7 +205,8 @@ def _load_mcp_json_by_source(
         try:
             # JSONC-tolerant: Kiro itself reads these files with comments, so a
             # commented-out server must not drop every other server in the file.
-            data = loads_user_jsonc(safe_read_file(str(p)))
+            # canonical_gate: a stall off the loop cannot skip a readable file and drop its mutes.
+            data = loads_user_jsonc(safe_read_file(str(p), canonical_gate=True))
         except (UnicodeDecodeError, json.JSONDecodeError) as exc:
             # Bytes that are not UTF-8, or not JSON, are unusable: skip the file.
             # A UTF-16/UTF-32 file (a Windows redirect's default) fails one way or
@@ -220,8 +221,8 @@ def _load_mcp_json_by_source(
                 skipped.append((p, reason))
             continue
         except OSError as exc:
-            # PermissionError (subclass of OSError) is raised by
-            # safe_read_file when is_sensitive_path() blocks the read.
+            # PermissionError (subclass of OSError) is raised by safe_read_file
+            # when the sensitive-path gate refuses the read.
             logger.warning("Failed to load MCP config from %s: %s", p, exc)
             continue
         if not isinstance(data, dict):

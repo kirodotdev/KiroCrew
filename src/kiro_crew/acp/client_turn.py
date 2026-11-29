@@ -644,9 +644,11 @@ async def _prompt_loop(
                     # stdin close, so kiro-cli gets the same bounded chance to
                     # exit on it that a shutdown gives.
                     if self._is_kiro:
-                        await self._kill_process(force=True, exit_grace=_EOF_EXIT_GRACE_SECS)
+                        await self._kill_process_ending_leftovers(
+                            force=True, exit_grace=_EOF_EXIT_GRACE_SECS
+                        )
                     else:
-                        await self._kill_process(force=True)
+                        await self._kill_process_ending_leftovers(force=True)
                     raise AcpProcessDied(
                         f"tool stalled — no data for {_stall_idle:.0f}s; agent killed to recover"
                     )
@@ -1242,8 +1244,11 @@ async def _dispatch_events(
             # as on the auto-approve site -- a frame nothing classified reaches
             # the consumer as a non-shell tool, so the command-deny tier never
             # sees the command it carries.
+            # A reused toolCallId whose arguments contradict the cached call is
+            # refused before any of them: neither side is the call to judge.
             if not (
-                await self._deny_zero_tools(permission_event)
+                await self._refuse_reused_call_id(permission_event)
+                or await self._deny_zero_tools(permission_event)
                 or await self._deny_spec_disabled_tool(permission_event)
                 or await self._refuse_identity_drift(permission_event)
             ):

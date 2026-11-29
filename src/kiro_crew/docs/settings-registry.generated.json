@@ -25,7 +25,7 @@
       "label": "Update the gateway automatically",
       "tab": "about",
       "route": "/settings/about?highlight=key%3Aauto_update",
-      "description": "Updates are downloaded automatically and take effect the next time you restart Kiro Crew. Nothing restarts by itself. When off, it stays on its current version.",
+      "hint": "Updates are downloaded automatically and take effect the next time you restart Kiro Crew. Nothing restarts by itself. When off, it stays on its current version.",
       "configKey": "auto_update"
     },
     {
@@ -189,9 +189,9 @@
       "id": "channels.always-use-conductor-mode-slack",
       "label": "Always use conductor mode (Slack)",
       "tab": "channels",
-      "route": "/settings/channels/slack?highlight=key%3Aslack.code_channel_defaults.conductor_mode",
-      "hint": "Channels already running keep their agent. A conductor hands work to helper agents, so turn on “Let code channels start helper agents” too.",
-      "configKey": "slack.code_channel_defaults.conductor_mode"
+      "route": "/settings/channels/slack?highlight=key%3Aslack.conductor_mode",
+      "hint": "A thread starts as a Conductor thread only where `!conductor` works for its sender: Conductor threads must be on (slack.thread_conductor), and a public channel also needs slack.thread_conductor_public_channels. Otherwise it starts as a normal chat. A new code channel also needs “Let code channels start helper agents”, and this overrides its default agent and its folder's agent. Threads and channels already running keep what they have.",
+      "configKey": "slack.conductor_mode"
     },
     {
       "id": "channels.answer-in-group-spaces-webex",
@@ -1107,6 +1107,13 @@
       "configKey": "session.max_per_creator"
     },
     {
+      "id": "chat.show-agent-name-on-session-cards",
+      "label": "Show Agent Name on Session Cards",
+      "tab": "chat",
+      "route": "/settings/chat/sessions?highlight=chat.show-agent-name-on-session-cards",
+      "hint": "Turn off to drop the agent name; where the rest of that line fits, it moves up beside the title"
+    },
+    {
       "id": "chat.show-all-bots-in-my-sessions",
       "label": "Show all bots in my Sessions",
       "tab": "chat",
@@ -1534,6 +1541,14 @@
       "hint": "On, in KAS chats: the default agent hands quick tasks to its built-in helper or to up to 8 of your own agents inside its turn, held to the chat agent's rules and stopped with the turn; a sub-agent that spawn_run starts on another agent runs without asking only what the chat that started it runs without asking; a denyByDefault command list holds even when the agent pre-approves the shell; and an agent that excludes the sub-agent tool, or uses one of three deniedCommands forms, is read as kiro-cli reads it, which the chat says when it starts. Off: Kiro Crew starts the default agent's sub-agents as sessions of their own that you can open and stop in the Subagents panel."
     },
     {
+      "id": "developer.kiro-managed-environments",
+      "label": "Kiro Managed Environments",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.kiro-managed-environments",
+      "description": "Adds Kiro-managed remote machines to Add Crew in Settings > Remote Crew. Turning this on opens none until you launch one.",
+      "hint": "The machines use your company sign-in. While you're signed in with it, you can't chat with the agent on this computer, and the sign-in form says so first. To chat here again, sign in with another account."
+    },
+    {
       "id": "developer.let-agents-control-your-other-sessions",
       "label": "Let agents control your other sessions",
       "tab": "developer",
@@ -1629,14 +1644,6 @@
       "description": "People tab, invites and shared sessions"
     },
     {
-      "id": "developer.use-your-company-s-sign-in",
-      "label": "Use your company's sign-in",
-      "tab": "developer",
-      "route": "/settings/developer/feature-previews?highlight=developer.use-your-company-s-sign-in",
-      "description": "Uses your company's own sign-in for its portal.",
-      "hint": "Some companies install Kiro Crew with their own company sign-in. Turn this on to use it. While you're signed in with it, you can't chat with the agent on this computer, and the sign-in form says so first. Otherwise nothing changes."
-    },
-    {
       "id": "developer.visual-refresh",
       "label": "Visual refresh",
       "tab": "developer",
@@ -1664,6 +1671,14 @@
       "label": "Which judge answers",
       "tab": "developer",
       "route": "/settings/developer/feature-previews?highlight=developer.which-judge-answers"
+    },
+    {
+      "id": "developer.worker-status-under-the-reply",
+      "label": "Worker status under the reply",
+      "tab": "developer",
+      "route": "/settings/developer/feature-previews?highlight=developer.worker-status-under-the-reply",
+      "description": "A conductor's latest reply says what its workers are doing.",
+      "hint": "Under a conductor's latest finished reply, one line says how many of its workers need you, have stalled, are running or are waiting. Click it to open Workers in the side panel. Useful when the sidebar is closed, on a phone, or in split view. Older replies show nothing, and the line goes away when no worker is busy."
     },
     {
       "id": "display.command-completion",
@@ -1819,12 +1834,26 @@
       "hint": "Language for the dashboard interface."
     },
     {
+      "id": "display.latitude",
+      "label": "Latitude",
+      "tab": "display",
+      "route": "/settings/display/theme?highlight=display.latitude",
+      "hint": "Decimal degrees, north positive, from -90 to 90."
+    },
+    {
       "id": "display.light-from",
       "label": "Light from",
       "tab": "display",
       "route": "/settings/display/theme?highlight=key%3Adashboard.theme_schedule_light",
       "hint": "Scheduled mode switches to light at this time, in this device's time zone.",
       "configKey": "dashboard.theme_schedule_light"
+    },
+    {
+      "id": "display.longitude",
+      "label": "Longitude",
+      "tab": "display",
+      "route": "/settings/display/theme?highlight=display.longitude",
+      "hint": "Decimal degrees, east positive, from -180 to 180."
     },
     {
       "id": "display.minimize-to-tray",
@@ -1947,6 +1976,12 @@
       "route": "/settings/display/remote-editor?highlight=key%3Adashboard.remote_editor.host",
       "description": "The name after Host in ~/.ssh/config on the computer you’re using, like dev-box. Every computer you open this dashboard from needs that name.",
       "configKey": "dashboard.remote_editor.host"
+    },
+    {
+      "id": "display.switch-at",
+      "label": "Switch at",
+      "tab": "display",
+      "route": "/settings/display/theme?highlight=display.switch-at"
     },
     {
       "id": "display.theme",

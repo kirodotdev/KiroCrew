@@ -147,6 +147,40 @@ def test_kiro_cli_without_inheritance_still_loads_what_the_agent_declares(
     assert by_name["always.md"] == (plan.REACHES_NO, plan.REASON_INHERITANCE_OFF)
 
 
+def test_a_declared_target_matches_a_listed_file_under_a_prefixed_project(
+    home, tmp_path, monkeypatch
+):
+    """A project directory spelled ``\\\\?\\`` resolves prefixed on both the declared
+    set and the listed file; both are spelled plain, so the file still reads as one
+    the agent spec declares."""
+    from kiro_crew import context as ctx
+
+    monkeypatch.setattr(ctx.acp_driver, "inherits_default_resources", lambda _p: False)
+    project = tmp_path / "project"
+    team = _write(project / ".kiro" / "steering" / "team.md", "# Team\n")
+    real_resolve = Path.resolve
+    target = real_resolve(team)
+
+    def prefixed_team(self, strict=False):
+        out = real_resolve(self, strict=strict)
+        return Path("\\\\?\\" + str(out)) if out == target else out
+
+    listed = list_steering_blocking(project)["files"]
+    monkeypatch.setattr(Path, "resolve", prefixed_team)
+    assert plan.declared_steering_targets("kirocrew", str(project)) >= {target}
+    rows = plan.chat_steering_plan(
+        listed=listed,
+        folder_documents=(),
+        provider_type=PROVIDER_ACP,
+        native_steering=False,
+        project=str(project),
+        agent="kirocrew",
+        is_member=False,
+    )
+    by_name = {row["name"]: (row["reaches"], row["reason"]) for row in rows}
+    assert by_name["team.md"] == (plan.REACHES_HARNESS, plan.REASON_AGENT_RESOURCES)
+
+
 def test_a_file_uri_spelled_absolute_resource_is_a_declared_target(home, tmp_path):
     """``file:///C:/...``, what ``Path.as_uri()`` writes on Windows, names its own folder."""
     rule = _write(tmp_path / "abs-rules" / "abs.md", "# Abs\n")
@@ -328,7 +362,9 @@ def test_a_chat_with_no_project_reads_the_provider_working_directory(monkeypatch
     """The turn builds context in the provider's cwd; the agent keeps the slot's project."""
     import kiro_crew.agent_sdk as agent_sdk
 
-    live = SimpleNamespace(native_context_documents={"/w/guide.md": ""}, cwd="/w")
+    live = SimpleNamespace(
+        native_context_documents={"/w/guide.md": ""}, cwd="/w", loads_project_memory=False
+    )
     monkeypatch.setattr(agent_sdk, "context_provider_of", lambda value: value)
     seen: dict = {}
 
@@ -340,7 +376,7 @@ def test_a_chat_with_no_project_reads_the_provider_working_directory(monkeypatch
     chat_steering._plan_for_provider(live, _ChatSlot("main"), "main", None, (), "acp", False)
     assert seen["args"][2] == "/w"
     assert seen["args"][6] == ("/w/guide.md",)
-    assert seen["kwargs"] == {"binding_project": None}
+    assert seen["kwargs"] == {"binding_project": None, "loads_project_memory": False}
 
 
 def test_a_tree_file_the_folder_cap_cuts_says_so():
@@ -451,6 +487,41 @@ async def test_a_codex_chat_does_not_list_the_project_agents_md(home, tmp_path, 
         assert status == 200
         names = {r["name"] for r in data["files"] if r["source"] == "agent"}
         assert ("AGENTS.md" in names) is listed, backend
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("envelope", "memory", "listed"),
+    [
+        pytest.param("default", "@../AGENTS.md\n", False, id="imported"),
+        pytest.param("excluded", "@../AGENTS.md\n", True, id="excluded-path"),
+        pytest.param("none", "@../AGENTS.md\n", True, id="not-started"),
+        pytest.param(None, "@../AGENTS.md\n", True, id="no-provider"),
+        pytest.param("default", "# Notes\n", True, id="no-import"),
+        pytest.param("default", "`see @../AGENTS.md here`\n", True, id="code-span"),
+    ],
+)
+async def test_a_claude_chat_lists_the_project_agents_md_as_its_load_sends_it(
+    home, tmp_path, monkeypatch, envelope, memory, listed
+):
+    """The list follows the load: a live Claude Code session that loads the project's
+    memory files, whose ``.claude/CLAUDE.md`` imports ``AGENTS.md``, gets no Crew copy
+    and no row; without both facts the load sends it and the list names it."""
+    from test_folder_steering_provider_dedup import _claude_provider
+
+    project = tmp_path / "project"
+    _write(project / "AGENTS.md", "# Agents\n")
+    _write(project / ".claude" / "CLAUDE.md", memory)
+    _config(monkeypatch, "claude")
+    slot = _ChatSlot("main")
+    slot.project = str(project)
+    state = _state(slot)
+    if envelope is not None:
+        state.sessions.get_provider.return_value = _claude_provider(project, envelope)
+    status, data = await _get(state, "main")
+    assert status == 200
+    names = {r["name"] for r in data["files"] if r["source"] == "agent"}
+    assert ("AGENTS.md" in names) is listed
 
 
 @pytest.mark.asyncio
@@ -593,6 +664,43 @@ def test_only_crew_s_own_claude_code_load_offers_a_switch(home, monkeypatch):
         "codex": plan.SWITCH_NONE,
         PROVIDER_ACP: plan.SWITCH_UNAVAILABLE,
     }
+
+
+def test_a_prefixed_resolve_of_a_listed_file_still_matches_the_load(home, monkeypatch):
+    """A listing entry whose resolve keeps Windows' ``\\\\?\\`` prefix is the same
+    document the load admits and the same switch the chat stored: loaded, and off."""
+    from kiro_crew import context as ctx
+    from kiro_crew.context_assembly.agent_spec import steering_resource_documents
+
+    monkeypatch.setattr(ctx.acp_driver, "inherits_default_resources", lambda _p: True)
+    always = home / ".kiro" / "steering" / "always.md"
+    listed = list_steering_blocking(None)["files"]
+    loader = [(str(p), r, b is not None) for p, r, b in steering_resource_documents(None)]
+    real_resolve = Path.resolve
+    target = real_resolve(always)
+
+    def prefixed_always(self, strict=False):
+        out = real_resolve(self, strict=strict)
+        return Path("\\\\?\\" + str(out)) if out == target else out
+
+    monkeypatch.setattr(Path, "resolve", prefixed_always)
+    rows = plan.chat_steering_plan(
+        listed=listed,
+        folder_documents=(),
+        loader_documents=loader,
+        provider_type=PROVIDER_CLAUDE_CODE,
+        native_steering=False,
+        project=None,
+        agent=None,
+        is_member=False,
+        steering_off=frozenset({str(target)}),
+    )
+    row = next(r for r in rows if r["name"] == "always.md")
+    assert (row["reaches"], row["switch"], row["resolved"]) == (
+        plan.REACHES_NO,
+        plan.SWITCH_OFF,
+        str(target),
+    )
 
 
 def test_a_loader_file_the_folder_also_sends_offers_no_switch(home, tmp_path):
@@ -808,6 +916,12 @@ def test_a_tree_file_a_claude_memory_file_imports_offers_no_switch(home, tmp_pat
             id="backtick-quoted",
         ),
         pytest.param(
+            {"project/CLAUDE.md": "Run `see @.kiro/steering/style.md now` to import it.\n"},
+            "style.md",
+            plan.SWITCH_ON,
+            id="inside-a-code-span",
+        ),
+        pytest.param(
             {
                 "project/CLAUDE.md": "@a.md\n",
                 "project/a.md": "@CLAUDE.md\n@b.md\n",
@@ -823,8 +937,8 @@ def test_claude_memory_imports_follow_claude_codes_rules(
     home, tmp_path, monkeypatch, memory, name, expected
 ):
     """``~/`` reaches the home, a nested import resolves against its own file, an
-    ``@path`` in a fenced block or quoted in backticks is not an import, and a cycle
-    ends."""
+    ``@path`` in a fenced block, quoted in backticks or anywhere inside an inline code
+    span is not an import, and a cycle ends."""
     monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
     project = tmp_path / "project"
     _write(project / ".kiro" / "steering" / "style.md", "# Style\n")

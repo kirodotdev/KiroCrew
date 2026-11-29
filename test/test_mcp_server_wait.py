@@ -134,6 +134,35 @@ class TestServerState:
             "connected": ("github",),
         }
 
+    def test_a_server_held_back_for_its_secret_reference_is_not_called_switched_off(self):
+        provider = _provider(muted="disabled", secsrv="disabled")
+        provider.mcp_session_report.return_value.record_switched_off(
+            {
+                "mcpServers": {
+                    "muted": {"command": "x", "disabled": True},
+                    "secsrv": {"command": "x", "disabled": True, "x-kirocrew-withheld": True},
+                }
+            }
+        )
+
+        assert session_mcp_states(provider) == {
+            "disabled": ("muted",),
+            "secret_withheld": ("secsrv",),
+        }
+        assert mcp_server_state(provider, "secsrv") == {"mcp_server_state": "secret_withheld"}
+        report = provider.mcp_session_report.return_value
+        assert report.not_ready() == {"disabled": ("muted", "secsrv")}
+
+    def test_a_secret_withheld_record_is_dropped_by_the_next_session(self):
+        report = _provider(secsrv="disabled").mcp_session_report.return_value
+        report.record_switched_off(
+            {"mcpServers": {"secsrv": {"disabled": True, "x-kirocrew-withheld": True}}}
+        )
+
+        report.begin_session([])
+
+        assert report.secret_withheld == ()
+
     def test_a_report_that_cannot_be_read_answers_unknown(self):
         provider = MagicMock()
         provider.mcp_session_report.side_effect = RuntimeError("gone")
@@ -270,6 +299,7 @@ class TestTheWait:
             ("failed", "failed to start"),
             ("needs_sign_in", "needs a sign-in"),
             ("disabled", "switched off"),
+            ("secret_withheld", "secret:// reference"),
             ("registry_dropped", "MCP registry"),
         ],
     )

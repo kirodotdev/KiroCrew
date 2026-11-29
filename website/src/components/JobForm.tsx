@@ -21,7 +21,7 @@ import { cronZonesQuery } from '../api/cronZonesQuery'
 
 import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
-import { fmtWeekday } from '../i18n/format'
+import { fmtDuration, fmtWeekday } from '../i18n/format'
 import ErrorNotice from './ErrorNotice'
 /** The picker's value while the default zone is unknown; Radix refuses an empty value. */
 const DEFAULT_ZONE_CHOICE = '__default__'
@@ -91,6 +91,13 @@ export function runLimitMinutes(secs: number): number {
   return Math.min(MAX_RUN_LIMIT_MIN, Math.max(1, Math.round(secs / 60)))
 }
 
+/** The stored limit as written, `1s` or `16m 40s`, when the minutes field can
+ *  only show it rounded; null when it is a whole number of minutes. */
+export function unroundedRunLimit(secs: number): string | null {
+  if (secs % 60 === 0) return null
+  return fmtDuration([[Math.floor(secs / 60), 'minute'], [secs % 60, 'second']], { dropZero: true })
+}
+
 /** Parse a CronJob into initial form state */
 function parseJobDefaults(job?: CronJob) {
   if (!job) return { name: '', message: '', agent: '', model: '', channel: '', telegramTarget: '', savedTelegramTarget: '', approvalMode: '', silent: false, strictSchedule: false, hideInChat: false, minimalContext: false, chatFolderId: '', newChatPerRun: false, jobKind: 'message' as JobKind, schedMode: 'interval' as const, intVal: 1, intUnit: 'hours' as const, weekDays: [] as number[], weekTime: '09:00', cronExpr: '', onceAt: '', savedTimeoutSecs: DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(DEFAULT_RUN_LIMIT_SECS) }
@@ -148,6 +155,9 @@ function parseJobDefaults(job?: CronJob) {
   const telegramTarget = job.channel_type === TELEGRAM_CHANNEL ? job.target_id || '' : ''
   return { name: job.name, message: job.message, agent: job.agent || '', model: job.model || '', channel: job.channel || '', telegramTarget, savedTelegramTarget: telegramTarget, approvalMode: job.approval_mode || '', silent: job.silent || false, strictSchedule: job.strict_schedule || false, hideInChat: job.hide_in_chat || false, minimalContext: job.minimal_context || false, chatFolderId: job.chat_folder_id || '', newChatPerRun: job.new_chat_per_run || false, jobKind: jobKindOf(job), schedMode, intVal, intUnit, weekDays, weekTime, cronExpr: cronRaw, onceAt: '', savedTimeoutSecs: job.timeout_secs || DEFAULT_RUN_LIMIT_SECS, timeLimitMin: runLimitMinutes(job.timeout_secs || DEFAULT_RUN_LIMIT_SECS) }
 }
+
+/** True when the typed cron text has the five fields the save check asks for. */
+const hasFiveCronFields = (text: string) => text.trim().split(/\s+/).length === 5
 
 /** Build the API body from form state. Returns null if validation fails (sets error). */
 function buildBody(
@@ -230,7 +240,7 @@ function buildBody(
     if (tz !== null) body.timezone = tz
   } else {
     const expr = f.cronExpr.trim()
-    if (expr.split(/\s+/).length !== 5) { setError(i18nT('components.jobForm.enter_a_valid_5_field_cron_expression')); return null }
+    if (!hasFiveCronFields(expr)) { setError(i18nT('components.jobForm.enter_a_valid_5_field_cron_expression')); return null }
     body.cron = expr
     if (tz !== null) body.timezone = tz
   }
@@ -506,6 +516,23 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   const errorRef = useRef<HTMLDivElement | null>(null)
   const [errorTick, setErrorTick] = useState(0)
   const setError = (e: string) => { setErrorState(e); if (e) setErrorTick(t => t + 1) }
+  // A "required" refusal is stale once its field has a value, so typing clears
+  // it rather than leaving it on screen until the next submit.
+  const editRequired = (set: (v: string) => void, key: string) => (value: string) => {
+    set(value)
+    if (value && error === i18nT(key)) setError('')
+  }
+  // A schedule refusal is stale once the schedule is fixed, or once the mode it
+  // was about is no longer shown.
+  const clearScheduleError = (key: string) => {
+    if (error === i18nT(key)) setError('')
+  }
+  const clearModeErrors = () => {
+    clearScheduleError('components.jobForm.select_at_least_one_day')
+    clearScheduleError('components.jobForm.enter_a_valid_5_field_cron_expression')
+  }
+  const editName = editRequired(setName, 'components.jobForm.name_is_required')
+  const editMsg = editRequired(setMsg, 'components.jobForm.message_is_required')
   useEffect(() => {
     if (error) errorRef.current?.scrollIntoView?.({ block: 'nearest' })
   }, [error, errorTick])
@@ -590,18 +617,22 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
    *  ignores it, so suspending the setting costs nothing, and the hint says
    *  "turn off Hide in chat to use this" -- which would be a lie if unchecking
    *  came back to an empty picker. */
-  const chatFolderUnavailable = hideInChat || newChatPerRun || job?.persistent_session === false
-  /** Which of the three reasons the picker is refusing input. A stateless job
-   *  (`persistent_session=false`, chosen when a job is created -- this form never
-   *  edits it) has no job-wide tab to file, so the backend refuses the pair at
-   *  save time; saying so here is cheaper than a 400 under Save. A new chat per
-   *  run is such a job, so it files nothing either. */
-  const chatFolderHint = hideInChat
-    ? i18nT('components.jobForm.chat_folder_hidden_in_chat')
-    : newChatPerRun
-      ? i18nT('components.jobForm.chat_folder_new_chat_per_run')
-      : job?.persistent_session === false
-        ? i18nT('components.jobForm.chat_folder_needs_persistent_session')
+  /** A job has a tab to file when it keeps one session or starts each run in a
+   *  new chat (each run's newly opened tab is filed). An existing stateless job
+   *  with the switch off (`persistent_session=false`, chosen when a job is
+   *  created -- this form never edits it) opens no tab, so the backend refuses a
+   *  folder on it at save time; saying so here is cheaper than a 400 under Save. */
+  const plainStateless = job?.persistent_session === false && !newChatPerRun
+  const chatFolderUnavailable = hideInChat || plainStateless
+  /** Which reason the picker is refusing input, or what filing does for this job.
+   *  A job with no tab to file is named first: its save drops the folder, so the
+   *  Hide in chat hint's "the folder you pick is kept" would not hold for it. */
+  const chatFolderHint = plainStateless
+    ? i18nT('components.jobForm.chat_folder_needs_persistent_session')
+    : hideInChat
+      ? i18nT('components.jobForm.chat_folder_hidden_in_chat')
+      : newChatPerRun
+        ? i18nT('components.jobForm.chat_folder_new_chat_per_run')
         : i18nT('components.jobForm.chat_folder_description')
   /** `new_chat_per_run` needs a fresh session per run. The form picks that only
    *  when it creates a job (checking the switch makes the new job stateless), so
@@ -627,10 +658,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
    *  missing, and clearing on that would unfile a job for being offline. */
   const savedFolderIsGone =
     !!chatFolderId && chatFoldersLoaded && !folderOptions.values.includes(chatFolderId)
-  // A run's own tab is never filed, and the store refuses a folder on the
-  // stateless job the switch makes. The picked folder stays in state, so
-  // turning the switch back off shows it again.
-  const submittedChatFolderId = savedFolderIsGone || newChatPerRun ? '' : chatFolderId
+  // The store refuses a folder on a job left with no tab to file, and clears it
+  // when a filed job's new chat per run goes off. The picked folder stays in
+  // state, so turning the switch back on shows it again.
+  const submittedChatFolderId = savedFolderIsGone || plainStateless ? '' : chatFolderId
 
   /** Model-override rows as the two parallel arrays `SimpleSelect` takes.
    *
@@ -649,9 +680,12 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   /** The run time limit, in minutes: the whole run's budget (`timeout_secs`),
    *  after which the run is stopped and reported as timed out. One control for
    *  both layouts. The horizontal row has no field headings, so there it carries
-   *  its own label, as its checkbox neighbours do. */
+   *  its own label, as its checkbox neighbours do. A stored limit that is not a
+   *  whole number of minutes is named beside the field while the field still
+   *  holds its rounding, since saving then keeps the stored value. */
+  const unroundedLimit = timeLimitMin === runLimitMinutes(timeLimitBase) ? unroundedRunLimit(timeLimitBase) : null
   const timeLimitInput = (width: number, labelled = false) => (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="inline-flex flex-wrap items-center gap-1.5">
       {labelled && <label htmlFor="jobform-time-limit" className="text-muted text-[13px]">{i18nT('components.jobForm.time_limit')}</label>}
       <Input
         id="jobform-time-limit"
@@ -661,11 +695,17 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         style={{ flex: `0 0 ${width}px`, width }}
         aria-label={i18nT('components.jobForm.time_limit_minutes')}
         title={i18nT('components.jobForm.time_limit_description')}
+        aria-describedby={unroundedLimit ? 'jobform-time-limit-unrounded' : undefined}
         value={timeLimitText}
         onChange={e => setTimeLimitText(e.target.value)}
         onBlur={() => setTimeLimitText(String(timeLimitMin))}
       />
       <span className="text-muted text-[13px]">{i18nT('components.jobForm.minutes')}</span>
+      {unroundedLimit && (
+        <span id="jobform-time-limit-unrounded" className="text-[11px] text-muted/70">
+          {i18nT('components.jobForm.time_limit_unrounded', { limit: unroundedLimit })}
+        </span>
+      )}
     </span>
   )
 
@@ -752,7 +792,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
     }
   }
 
-  const toggleDay = (d: number) => setWeekDays(prev => prev.includes(d) ? prev.filter(x => x !== d) : [...prev, d].sort())
+  const toggleDay = (d: number) => {
+    setWeekDays(prev => prev.includes(d) ? prev.filter(x => x !== d) : [...prev, d].sort())
+    if (!weekDays.includes(d)) clearScheduleError('components.jobForm.select_at_least_one_day')
+  }
 
   // Expose submit to parent via ref
   if (submitRef) submitRef.current = submit
@@ -841,7 +884,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.name')}</span>
           <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.a_short_label_for_this_job')}</span>
-          <Input id="jobform-name" aria-label={i18nT('components.jobForm.name')} value={name} onChange={e => setName(e.target.value)} />
+          <Input id="jobform-name" aria-label={i18nT('components.jobForm.name')} value={name} onChange={e => editName(e.target.value)} />
         </div>
         <div className="flex flex-col gap-1">
           {job?.script ? (<>
@@ -854,13 +897,13 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           <div className="flex flex-col gap-1">
             <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.message')}</span>
             <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.the_prompt_or_task_sent_to_the_agent_when_this_j')}</span>
-            <textarea id="jobform-message" aria-label={i18nT('components.jobForm.message')} className="bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden resize-y min-h-[60px] focus-ring" value={msg} onChange={e => setMsg(e.target.value)} />
+            <textarea id="jobform-message" aria-label={i18nT('components.jobForm.message')} className="bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden resize-y min-h-[60px] focus-ring" value={msg} onChange={e => editMsg(e.target.value)} />
           </div>)}
         </div>
       </>) : (
         <div className="flex gap-2 items-center flex-wrap">
-          <Input aria-label={i18nT('components.jobForm.name')} placeholder={i18nT('components.jobForm.job_name')} value={name} onChange={e => setName(e.target.value)} />
-          <Input aria-label={i18nT('components.jobForm.message')} placeholder={i18nT('components.jobForm.message_task')} style={{ flex: 2 }} value={msg} onChange={e => setMsg(e.target.value)} />
+          <Input aria-label={i18nT('components.jobForm.name')} placeholder={i18nT('components.jobForm.job_name')} value={name} onChange={e => editName(e.target.value)} />
+          <Input aria-label={i18nT('components.jobForm.message')} placeholder={i18nT('components.jobForm.message_task')} style={{ flex: 2 }} value={msg} onChange={e => editMsg(e.target.value)} />
           {locked
             ? <LockedAgentValue name={locked} member={memberNoun} hint={lockedAgentHint} />
             : runsAsField ?? <AgentSelector agents={agents} defaultAgent={defaultAgent} value={agent} onChange={(name) => setAgent(name)} rosterFailure={rosterFailure} modal />}
@@ -933,7 +976,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           options={['interval', 'weekly', 'cron', ...(job ? [] : ['once'])]}
           optionLabels={[i18nT('components.jobForm.every_interval'), i18nT('components.jobForm.weekly_schedule'), i18nT('components.jobForm.cron_expression'), ...(job ? [] : [i18nT('components.jobForm.once')])]}
           value={schedMode}
-          onChange={v => setSchedMode(v as 'interval' | 'weekly' | 'cron' | 'once')}
+          onChange={v => { setSchedMode(v as 'interval' | 'weekly' | 'cron' | 'once'); clearModeErrors() }}
           aria-label={i18nT('components.jobForm.schedule')}
           {...uiLocation('schedule.edit-when')}
         />
@@ -973,7 +1016,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           {/* Plain text, not an ErrorNotice: see `onceHint`. */}
           {onceHint && <span id="jobform-once-hint" className="text-[11px] text-text">{onceHint}</span>}
         </>) : (<>
-          <Input aria-label={i18nT('components.jobForm.cron_expression')} value={cronExpr} onChange={e => setCronExpr(e.target.value)} placeholder="0 9 * * 1-5" />
+          <Input aria-label={i18nT('components.jobForm.cron_expression')} value={cronExpr} onChange={e => { setCronExpr(e.target.value); if (hasFiveCronFields(e.target.value)) clearScheduleError('components.jobForm.enter_a_valid_5_field_cron_expression') }} placeholder="0 9 * * 1-5" />
           {tzSelect}
         </>)}
         </>)}

@@ -99,7 +99,9 @@ def _not_run_notice(withheld: WithheldOut) -> str:
         if own:
             lines.append(
                 "If your Kiro profile is registry-governed, KAS runs only servers from "
-                "your admin's registry, so Crew's own servers will not run either:\n"
+                "your admin's registry, so Crew's own servers run only once that "
+                "registry lists them (the enterprise MCP governance guide has the "
+                "entries and what else that needs):\n"
                 + "\n".join(f"• {_server_label(n)}" for n in own)
             )
         lines.append(

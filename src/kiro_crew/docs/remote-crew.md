@@ -50,6 +50,9 @@ differently.
 | Needed on the remote | `sshd` | the SSM agent and an instance role for SSM |
 | Revoking access | rotate or remove the key | edit the IAM policy |
 
+On a Windows gateway the add form starts on **AWS SSM**, because the SSH tunnel is
+not supported there. A form filled in from an add link stays on SSH.
+
 Choose **SSH** for a machine you already `ssh` into — a dev host, a home server,
 anything with an `~/.ssh/config` entry. It is the shorter path: if
 `ssh <host>` works without a password prompt, so does this.
@@ -192,7 +195,9 @@ The window shows the remote's own transcript, running state and pending approval
 Send, stop, approve, continue, regenerate and rewind call the remote's own routes,
 so its prompts, tools and model all run over there, against its agents and
 workspace. Nothing is stored on this machine, and every reply is redacted before
-it renders.
+it renders. When a security rule blocks a command there and the crew offers to
+override it, the window offers only Reject; to run the command anyway, allow it on
+that machine's own dashboard.
 
 Two things follow from the split:
 

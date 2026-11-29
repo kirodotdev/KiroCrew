@@ -183,7 +183,7 @@ def _stream_progress(
                         " /var/log/kirocrew-setup.log on the instance)"
                     )
                 seen_log_lines.add(logln)
-                ui.detail(f"      [box] {logln[:180]}")
+                ui.detail(f"      [box] {logln.strip()[:180]}")
                 printed = True
         now = _now()
         if printed:
@@ -345,6 +345,9 @@ def _verify_operational(
 def _fetch_bootstrap_log(instance_id: str, profile: str, region: str) -> list[str]:
     """Best-effort read of the bootstrap's phase lines over SSM (empty on any error).
 
+    The phase lines are the template's markers and install.sh's ``  [n/m] <step>``
+    headers, so the long install phase shows which step it is on.
+
     Selected on the box from the whole log, so a phase line that scrolled past
     between two polls under build output is still returned; carriage returns
     split first, so one written after a spinner frame still starts a line.
@@ -355,7 +358,7 @@ def _fetch_bootstrap_log(instance_id: str, profile: str, region: str) -> list[st
         res = ssm.run_command(
             instance_id,
             "tr '\\r' '\\n' 2>/dev/null < /var/log/kirocrew-setup.log "
-            "| grep -aE '^(=== |--- |BOOTSTRAP FAILED)' || true",
+            "| grep -aE '^(=== |--- |BOOTSTRAP FAILED|  \\[[0-9]+/[0-9]+\\] )' || true",
             profile,
             region,
             run_as="root",

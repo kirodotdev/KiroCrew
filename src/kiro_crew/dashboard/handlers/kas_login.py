@@ -24,6 +24,7 @@ from kiro_crew.auth.service import (
 )
 from kiro_crew.auth.store import TokenStore, TokenStoreError
 from kiro_crew.config.paths import data_home
+from kiro_crew.dashboard.handlers._shared import _owner_denial_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.sel import sel
 
@@ -63,16 +64,16 @@ async def _require_owner(request: web.Request, operation: str) -> web.Response |
 
     The KAS token store is a single machine-global Kiro credential, so a device
     login or logout replaces/deletes it for the whole gateway. Only the dashboard
-    owner may drive those; a non-owner allowed user gets an audited, coded 403.
-    Returns the 403 response to short-circuit with, or None when the caller is owner.
+    owner may drive those; anyone else gets an audited, coded refusal.
+    Returns the refusal to short-circuit with, or None when the caller is owner.
     """
     if is_owner_dashboard_request(request):
         return None
     await _audit(request, operation, "denied", error="non-owner caller")
-    return web.json_response(
-        {"error": "Only the dashboard owner can manage Kiro sign-in.", "code": "owner_only"},
-        status=403,
-    )
+    # The caller is refused above. The shared tail only picks the label: 401
+    # ``stale_session_reauth`` for a session signed before the owner was
+    # configured, 403 ``owner_only`` for everyone else.
+    return _owner_denial_response(request, "Only the dashboard owner can manage Kiro sign-in.")
 
 
 def _caller(request: web.Request) -> str:
@@ -133,6 +134,33 @@ def _local_agent_off_start_urls() -> list[str]:
     return sorted(edition_idc_profiles())
 
 
+def _sign_in_policy() -> Any:
+    """The edition's sign-in policy (``lts_sign_in.LTS`` or ``OSS``)."""
+    from kiro_crew import edition, lts_sign_in
+
+    return lts_sign_in.LTS if edition.is_lts() else lts_sign_in.OSS
+
+
+def _refuse_ineligible_provider(provider: str) -> web.Response | None:
+    """A coded 400 when this edition's sign-in checks would refuse *provider*, else None.
+
+    In an LTS build a Builder ID or social sign-in stored in the vault closes the
+    gate (``lts_sign_in.provider_eligible``), so it is refused before it starts,
+    as the sign-in-only gateway refuses it.
+    """
+    from kiro_crew import lts_sign_in
+
+    if lts_sign_in.provider_eligible(provider, _sign_in_policy()):
+        return None
+    return web.json_response(
+        {
+            "error": "Sign in with your organisation's Company SSO.",
+            "code": "organisation_sign_in_required",
+        },
+        status=400,
+    )
+
+
 async def api_kas_login_status(request: web.Request) -> web.Response:
     """GET /api/kas-login — auth state + the transport this install shape supports.
 
@@ -152,6 +180,7 @@ async def api_kas_login_status(request: web.Request) -> web.Response:
         body = await service.status()
         body["company_sign_in"] = await asyncio.to_thread(_company_sign_in)
         body["local_agent_off_start_urls"] = await asyncio.to_thread(_local_agent_off_start_urls)
+        body["organisation_only"] = _sign_in_policy().require_profile
         return web.json_response(body)
     except TokenStoreError as err:
         # A refused (e.g. linked) token-store directory is a coded storage
@@ -186,6 +215,9 @@ async def api_kas_login_begin_device(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "Missing 'provider'.", "code": "invalid_provider"}, status=400
         )
+    refused = _refuse_ineligible_provider(provider)
+    if refused is not None:
+        return refused
     try:
         result = await service.begin_device(
             provider, start_url=start_url, region=region, replaces=replaces
@@ -418,6 +450,9 @@ async def api_kas_login_begin_loopback(request: web.Request) -> web.Response:
         return web.json_response(
             {"error": "Missing 'provider'.", "code": "invalid_provider"}, status=400
         )
+    refused = _refuse_ineligible_provider(provider)
+    if refused is not None:
+        return refused
     try:
         result = await service.begin_loopback(provider, replaces=replaces)
     except UnknownIdentityError:

@@ -48,8 +48,8 @@ from kiro_crew.slack.format import (
     build_options_selected_blocks,
     escape_mrkdwn,
     extract_options,
-    render_for_slack,
 )
+from kiro_crew.slack.no_stream_reply import post_reply_text
 from kiro_crew.slack.outbound import OPTIONS_FALLBACK_TEXT, PostedOptions
 
 logger = logging.getLogger(__name__)
@@ -125,19 +125,6 @@ _USER_ICON = "\U0001f9d1"
 _AGENT_ICON = "\U0001f916"
 
 
-def _format_backfill_parts(content: str, icon: str) -> list[str]:
-    """Render one transcript row into postable Slack parts, icon included.
-
-    Thin delegate to :func:`kiro_crew.slack.format.render_for_slack`, which owns
-    the redact/convert/split ordering. The icon is passed as the prefix rather
-    than prepended afterwards: decorating a maximally-sized part after the split
-    pushes it past ``SLACK_MSG_LIMIT`` by the width of the icon plus its space.
-    """
-    return render_for_slack(
-        strip_control_comments(content), prefix=f"{icon} ", redactor=redact_via_context
-    )
-
-
 async def drain_slack_backfill(
     state: DashboardState,
     slot: Any,
@@ -195,6 +182,27 @@ async def drain_slack_backfill(
             logger.debug("slack backfill: post failed", exc_info=True)
             return False
 
+    async def _post_row(content: str, icon: str) -> bool:
+        """Post one transcript row, the icon naming who spoke starting each post.
+
+        :func:`post_reply_text` owns the redact/convert/split ordering, and
+        charges the icon against each text part's limit. Best-effort, as
+        ``_post`` is.
+        """
+        try:
+            await post_reply_text(
+                client,
+                channel,
+                strip_control_comments(content),
+                thread_ts,
+                prefix=f"{icon} ",
+                redactor=redact_via_context,
+            )
+        except Exception:
+            logger.debug("slack backfill: post failed", exc_info=True)
+            return False
+        return True
+
     async def _post_options(
         choices: list[str], *, interactive: bool, row_ts: str | None = None
     ) -> str | None:
@@ -245,9 +253,8 @@ async def drain_slack_backfill(
     for row in selection.first_turn:
         icon = _USER_ICON if row.get("role") == "user" else _AGENT_ICON
         content, choices = await _backfill_row_parts(row)
-        for part in _format_backfill_parts(content, icon):
-            if not await _post(part):
-                return
+        if not await _post_row(content, icon):
+            return
         if choices:
             # The opening turn is superseded by definition — spent, never live.
             await _post_options(choices, interactive=False)
@@ -278,9 +285,8 @@ async def drain_slack_backfill(
     for idx, row in enumerate(selection.recent_rows):
         icon = _USER_ICON if row.get("role") == "user" else _AGENT_ICON
         content, choices = await _backfill_row_parts(row)
-        for part in _format_backfill_parts(content, icon):
-            if not await _post(part):
-                return
+        if not await _post_row(content, icon):
+            return
         if choices:
             posted_ts = await _post_options(
                 choices, interactive=idx == newest, row_ts=row.get("ts")
@@ -339,7 +345,7 @@ def _split_backfill_options(row: dict[str, Any]) -> tuple[str, list[str]]:
     choice through ``redact_for_display``, which canonicalises the form Slack
     actually shows (ANSI, emphasis and backtick splits, link markup) before
     scanning — strictly stronger than redacting the raw bytes here, and the body
-    is covered by ``_format_backfill_parts``. Duplicating the ordering in this
+    is covered by ``post_reply_text``. Duplicating the ordering in this
     function would let the two copies drift apart.
     """
     content = backfill_content(row)
@@ -1109,89 +1115,38 @@ async def api_chat_slot_slack_link(request: web.Request) -> web.Response:
     return web.json_response(result)
 
 
-async def api_chat_slot_slack_unlink(request: web.Request) -> web.Response:
-    """POST /api/chat/slots/{slot}/slack-unlink — stop mirroring to Slack.
+def clear_slot_slack_link(state: DashboardState, session_key: str) -> bool:
+    """Clear BOTH persisted key spellings for a slot's Slack link, unconditionally.
 
-    Symmetric counterpart to ``api_chat_slot_slack_link``. Clears the Slack
-    link so subsequent dashboard turns are no longer mirrored, while keeping
-    the session, its history, and the existing Slack thread intact. Idempotent:
-    unlinking a session with no link returns ``{ok, was_linked: false}``.
+    chat_runner copies a dashboard session's link from the bare key onto the
+    "dashboard:"-prefixed one when a turn runs, so both spellings must go or
+    the next turn re-inherits the link. A channel key has no such twin. For
+    a caller with no row in hand there is nothing to compare against, so
+    this is the plain clear; a body that names a row goes through the map's
+    compare-and-clear instead.
 
-    Auth posture is identical to slack-link, with no new auth surface: both are
-    reachable as mixed-internal via the ``/api/chat`` prefix in
-    ``mixed_internal_paths`` (server.py; token_auth.py prefix-matches sub-routes),
-    so on loopback they accept the internal secret and otherwise fall back to
-    normal dashboard-token + CSRF auth. No separate allowlist entry is needed —
-    and it must NOT be added to the strict ``internal_paths`` set, which would
-    wrongly restrict this browser action to loopback-only callers.
+    Link mutations stay ON the event loop: `_save()` is a small atomic
+    temp-file rename on a rare user action, and moving a clear into
+    `asyncio.to_thread` buys nothing. The map serialises its writers under its
+    own lock, and a compare-and-clear is atomic only when BOTH steps run under
+    it -- which is why the body-armed path of `api_chat_slot_slack_unlink` is one
+    map call (`clear_slack_link_if`) and this helper serves the bodiless path.
     """
-    state: DashboardState = request.app["state"]
-    name = request.match_info.get("name") or request.match_info.get("slot", "")
-    slot = state.get_slot(name) or state._slots.get(name)
-    # Reached from mirror-unlink after its body read, so the slot found now must
-    # be the one the per-slot checkpoint judged.
-    if not slot or checkpoint_slot_replaced(request, slot):
-        return slot_not_found()
+    done = state.sessions.clear_slack_link(session_key)
+    if session_key.startswith("dashboard:"):
+        done = state.sessions.clear_slack_link(session_key[len("dashboard:") :]) or done
+    return done
 
-    # Authoritative key = the slot's own session key. Deriving it from the slot
-    # NAME instead would build "dashboard:slack:<ts>" for a channel-born slot,
-    # leaving the real link untouched so mirroring silently resumes next turn.
-    session_key = effective_session_key(slot)
 
-    # Link mutations stay ON the event loop: `_save()` is a small atomic
-    # temp-file rename on a rare user action, and moving a clear into
-    # `asyncio.to_thread` buys nothing. The map serialises its writers under its
-    # own lock, and a compare-and-clear is atomic only when BOTH steps run under
-    # it -- which is why the body-armed path below is one map call
-    # (`clear_slack_link_if`) and this helper serves the bodiless path alone.
-    def _clear_persisted_link_sync() -> bool:
-        """Clear BOTH persisted key spellings for this slot's link, unconditionally.
+async def finish_slack_unlink(
+    state: DashboardState, slot: Any, session_key: str, prev_thread_ts: str
+) -> bool:
+    """Persist a cleared Slack link, then take the slot's own fields down; True on a relink.
 
-        chat_runner copies a dashboard session's link from the bare key onto the
-        "dashboard:"-prefixed one when a turn runs, so both spellings must go or
-        the next turn re-inherits the link. A channel key has no such twin. For
-        a caller with no row in hand there is nothing to compare against, so
-        this is the plain clear; a body that names a row goes through the map's
-        compare-and-clear instead.
-        """
-        done = state.sessions.clear_slack_link(session_key)
-        if session_key.startswith("dashboard:"):
-            done = state.sessions.clear_slack_link(session_key[len("dashboard:") :]) or done
-        return done
-
-    # A click carries the identity of the conversation that asked it, so one
-    # arriving after the link is gone is refused on its own terms instead of
-    # resolving to nothing and starting a brand-new session carrying a stale
-    # answer -- so the strike-through need not run before the teardown.
-    prev_channel = slot._slack_channel
-    prev_thread_ts = slot._slack_thread_ts
-    expected = await _expected_binding(request)
-    if expected is not None:
-        # Same guard as mirror-unlink, on the Slack fields the row is projected
-        # from: a stale Slack row must not tear down a thread this slot was
-        # re-linked to after that row was drawn. Compare and clear are ONE
-        # guarded step in the map (both key spellings), so no re-link can land
-        # between them. False is a mismatch and nothing was touched.
-        channel_type, token = expected
-        if not state.sessions.clear_slack_link_if(session_key, channel_type, token):
-            sel().log_api_access(
-                caller="dashboard",
-                operation="chat.slack_unlink",
-                outcome="denied",
-                source="dashboard",
-                resources=f"{slot.key} reason=mirror_changed",
-            )
-            logger.info("slack unlink: %s refused, the link changed under the menu", slot.key)
-            return web.json_response(
-                {
-                    "error": "the session's linked channel changed; nothing was unlinked",
-                    "code": "mirror_changed",
-                },
-                status=409,
-            )
-        cleared = True
-    else:
-        cleared = _clear_persisted_link_sync()
+    Shared by the dashboard's Unlink and Slack's ``!bot off`` (``slack/bot_chat.py``).
+    ``aflush`` re-raises a failed write, so a caller tells the user the thread is
+    gone only once this returns.
+    """
     # Persist before publishing: the map's writer is debounced, and everything
     # below -- the slot's own fields, the courtesy note in the thread, the slots
     # push, the `{ok, was_linked}` answer -- tells the user the thread is gone.
@@ -1249,6 +1204,72 @@ async def api_chat_slot_slack_unlink(request: web.Request) -> web.Response:
                 "slack unlink: could not strike the pending OPTIONS control through",
                 exc_info=True,
             )
+    return relinked
+
+
+async def api_chat_slot_slack_unlink(request: web.Request) -> web.Response:
+    """POST /api/chat/slots/{slot}/slack-unlink — stop mirroring to Slack.
+
+    Symmetric counterpart to ``api_chat_slot_slack_link``. Clears the Slack
+    link so later dashboard turns are not mirrored, while keeping
+    the session, its history, and the existing Slack thread intact. Idempotent:
+    unlinking a session with no link returns ``{ok, was_linked: false}``.
+
+    Auth posture is identical to slack-link, with no new auth surface: both are
+    reachable as mixed-internal via the ``/api/chat`` prefix in
+    ``mixed_internal_paths`` (server.py; token_auth.py prefix-matches sub-routes),
+    so on loopback they accept the internal secret and otherwise fall back to
+    normal dashboard-token + CSRF auth. No separate allowlist entry is needed —
+    and it must NOT be added to the strict ``internal_paths`` set, which would
+    wrongly restrict this browser action to loopback-only callers.
+    """
+    state: DashboardState = request.app["state"]
+    name = request.match_info.get("name") or request.match_info.get("slot", "")
+    slot = state.get_slot(name) or state._slots.get(name)
+    # Reached from mirror-unlink after its body read, so the slot found now must
+    # be the one the per-slot checkpoint judged.
+    if not slot or checkpoint_slot_replaced(request, slot):
+        return slot_not_found()
+
+    # Authoritative key = the slot's own session key. Deriving it from the slot
+    # NAME instead would build "dashboard:slack:<ts>" for a channel-born slot,
+    # leaving the real link untouched so mirroring silently resumes next turn.
+    session_key = effective_session_key(slot)
+
+    # A click carries the identity of the conversation that asked it, so one
+    # arriving after the link is gone is refused on its own terms instead of
+    # resolving to nothing and starting a brand-new session carrying a stale
+    # answer -- so the strike-through need not run before the teardown.
+    prev_channel = slot._slack_channel
+    prev_thread_ts = slot._slack_thread_ts
+    expected = await _expected_binding(request)
+    if expected is not None:
+        # Same guard as mirror-unlink, on the Slack fields the row is projected
+        # from: a stale Slack row must not tear down a thread this slot was
+        # re-linked to after that row was drawn. Compare and clear are ONE
+        # guarded step in the map (both key spellings), so no re-link can land
+        # between them. False is a mismatch and nothing was touched.
+        channel_type, token = expected
+        if not state.sessions.clear_slack_link_if(session_key, channel_type, token):
+            sel().log_api_access(
+                caller="dashboard",
+                operation="chat.slack_unlink",
+                outcome="denied",
+                source="dashboard",
+                resources=f"{slot.key} reason=mirror_changed",
+            )
+            logger.info("slack unlink: %s refused, the link changed under the menu", slot.key)
+            return web.json_response(
+                {
+                    "error": "the session's linked channel changed; nothing was unlinked",
+                    "code": "mirror_changed",
+                },
+                status=409,
+            )
+        cleared = True
+    else:
+        cleared = clear_slot_slack_link(state, session_key)
+    relinked = await finish_slack_unlink(state, slot, session_key, prev_thread_ts)
 
     # Best-effort courtesy note so a Slack watcher knows why the thread went
     # quiet. Same redaction path as the link endpoint; failure is non-fatal.
@@ -1434,5 +1455,11 @@ async def list_slack_channels(state: DashboardState) -> list[dict]:
 
 async def api_slack_channels(request: web.Request) -> web.Response:
     """GET /api/slack/channels — list channels the bot can reply in."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.channels.read")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     return web.json_response(await list_slack_channels(state))

@@ -12,7 +12,7 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_crew_log_previous_from_mapping``, ``_crew_log_previous_sid``,
 ``_crew_log_previous_undecided``, ``_detail_render_lock``, ``_eager_spawn_failures``,
 ``_eager_spawn_reported_resume``, ``_eager_spawn_retry_at``, ``_eager_spawn_task``,
-``_effort_pick_gen``, ``_engine_promoted_model``, ``_fork_lock``, ``_fork_title_spent``,
+``_effort_overlay_clear``, ``_effort_pick_gen``, ``_engine_promoted_model``, ``_fork_lock``, ``_fork_title_spent``,
 ``_hidden_scratch_notice_shown``, ``_human_seen``, ``_last_stop_reason``, ``_lineage_minted``,
 ``_mcp_banner_shown``, ``_mcp_report``,
 ``_mcp_report_session_id``, ``_mcp_sign_in_notice_shown``, ``_memory_assignment_from_history``, ``_model_pick_gen``,
@@ -27,9 +27,9 @@ Writes: ``_app``, ``_auto_tagged``, ``_binding``, ``_channel_runtime_origin``, `
 ``_summary_turn_mark``, ``_tab_id``, ``_telemetry_notice_shown``, ``_title_epoch``, ``_title_in_flight``,
 ``_title_low_signal``, ``_title_origin``, ``_title_refresh_mark``,
 ``_title_retry_pending``, ``_title_task``, ``_titled``, ``_turn_pick_gen``, ``_unconfirmed_creator``,
-``_welcome_preview``, ``_welcomed_agent``, ``agent_kind``, ``app_agent_owner``, ``backend``,
-``channel_origin``, ``created_at``, ``crew_mode_agent``, ``cron_run_read_only``, ``executor``, ``forked_from``, ``instance_id``,
-``jev_route``, ``memory_store``,
+``_welcome_preview``, ``_welcomed_agent``, ``app_agent_owner``, ``backend``,
+``channel_origin``, ``created_at``, ``cron_run_read_only``, ``executor``, ``forked_from``, ``instance_id``,
+``jev_route``,
 ``remote_slot``, ``served_model``.
 Reads only: ``model``.
 
@@ -105,20 +105,19 @@ class CrewLogPrevious(NamedTuple):
 
 def init_session_fields(self: _ChatSlot) -> None:
     """Set this module's slot fields to their defaults (``_ChatSlot.__init__``)."""
-    # Which namespace ``agent`` was chosen in: "member" (a configured crew),
-    # "template" (a shared provider template), or "" when the choice was
-    # made by name alone or restored from history. Display provenance for
-    # the picker; never an authorization input.
-    self.agent_kind = ""
+    # A private binding until ``bind_transcript`` joins it to a live alias group.
+    # Created first: the agent unit (``agent``, ``agent_kind``, ``crew_mode_agent``,
+    # ``workspace``, ``memory_store``) lives in it, with its defaults.
+    self._binding = TranscriptBinding()
     # The harness the session was created on (``session_create(backend=...)``),
     # in the stored spelling (``"kiro"``, ``"claude"``, ...); "" = no pick, so the
     # selection gate decides as before. Set at birth and restored with the slot;
     # every allocation passes it as ``backend_override``.
     self.backend = ""
-    # The agent Crew Mode turned on with ("" when the chat never turned it on):
-    # stamped by the agent switch (``crew_mode.stamp_for_switch``) and persisted,
-    # so the chat stays in Crew Mode after ``agent.crew_mode_agent`` changes.
-    self.crew_mode_agent = ""
+    # The skills a conductor chose for this worker's trigger matching
+    # (``session_create(skills=...)``, ``worker_trigger_skills``); ``None`` = no list.
+    # Set at birth, never cleared, and restored with the slot.
+    self.trigger_skills = None
     # ``"<app>/<agent>"`` when this session was opened by an app's palette
     # command to run as that app's OWN agent; "" otherwise. Every turn checks it
     # (``chat_runner``): the bare ``agent`` name must still resolve to that app's
@@ -217,17 +216,14 @@ def init_session_fields(self: _ChatSlot) -> None:
     # choice landed even when that choice returned to the level it saw.
     self._effort_pick_gen = 0
     self._reasoning_effort = ""
-    # The crew's memory silo, or "" for the global store. Held on the slot
-    # rather than re-resolved per save because it is SLOT-OWNED metadata:
-    # absence retracts it, so a save that could not name it would drop the
-    # binding and silently return that session to the global store.
-    self.memory_store = ""
+    # A Default the effort route recorded with no live clear: the slot's next
+    # spawn removes its model's level from the workspace cli.json, then this
+    # drops (``chat_turn.effort_overlay_mark``). Persisted beside the effort.
+    self._effort_overlay_clear = False
     # Transcript fields can restore display state, never a new private
     # assignment. Only a protected binding or an explicit owner pick clears
     # that admission boundary; this marker is not persisted in the transcript.
     self._memory_assignment_from_history = False
-    # A private binding until ``bind_transcript`` joins it to a live alias group.
-    self._binding = TranscriptBinding()
     # Relay-archive binding, read off disk. ``executor`` is "local" for every
     # ordinary slot; "remote" marks a chat an older build ran on the peer
     # ``instance_id`` (its slot ``remote_slot``). Such a slot is read-only:

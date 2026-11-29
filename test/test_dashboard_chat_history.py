@@ -378,7 +378,9 @@ class TestHistorySaveOnClose:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:filed1", "user", "hello")
-        log.update_metadata("dashboard:filed1", {"channel_folder_filed": True})
+        await asyncio.to_thread(
+            log.update_metadata, "dashboard:filed1", {"channel_folder_filed": True}
+        )
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post(
@@ -405,8 +407,10 @@ class TestHistorySaveOnClose:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:modeled1", "user", "hello")
-        log.update_metadata(
-            "dashboard:modeled1", {"model": "test-model-x", "reasoning_effort": "high"}
+        await asyncio.to_thread(
+            log.update_metadata,
+            "dashboard:modeled1",
+            {"model": "test-model-x", "reasoning_effort": "high"},
         )
 
         async with TestClient(TestServer(_make_app(state))) as client:
@@ -433,7 +437,7 @@ class TestHistorySaveOnClose:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:badmodel1", "user", "hello")
-        log.update_metadata("dashboard:badmodel1", {"model": {"x": 1}})
+        await asyncio.to_thread(log.update_metadata, "dashboard:badmodel1", {"model": {"x": 1}})
 
         async with TestClient(TestServer(_make_app(state))) as client:
             resp = await client.post(
@@ -1131,7 +1135,7 @@ class TestResumeDedupe:
         state = _make_state(tmp_path)
         log = state.conversation_log
         log.append("dashboard:orchhist", "user", "plan this")
-        log.update_metadata("dashboard:orchhist", {"mode": "orchestrator"})
+        await asyncio.to_thread(log.update_metadata, "dashboard:orchhist", {"mode": "orchestrator"})
 
         async with TestClient(TestServer(_make_app(state))) as client:
             r = await (
@@ -1719,8 +1723,10 @@ class TestHistoryResumeInterruptedTurnMarker:
             generation=0,
         )
         assert state.conversation_log is not None
-        state.conversation_log.update_metadata(
-            "dashboard:resume-malformed", {"turn_in_flight_generation": True}
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            "dashboard:resume-malformed",
+            {"turn_in_flight_generation": True},
         )
 
         async with TestClient(TestServer(_make_app(state))) as client:

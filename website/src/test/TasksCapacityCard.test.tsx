@@ -47,8 +47,8 @@ function summary(overrides: Partial<TasksSummary> = {}): TasksSummary {
 /**
  * The catalog glues the ceiling to the word before it with U+00A0. A wrapped
  * "lowered from your" leaving a bare "14" on the next line puts back exactly the
- * loose second number this line exists to remove, and the column is a third of
- * the card wide, so the break is reachable.
+ * loose second number this line exists to remove, and the column is half the
+ * card wide, so the break is reachable.
  */
 const NBSP = ' '
 
@@ -399,7 +399,7 @@ describe('TasksCapacityCard', () => {
     // No ceiling on the wire: nothing to relate the cap to, so no line claims one.
     expect(linesOf(system)).toEqual(['Up to 3 at once'])
     // Every line that says more than the bare cap is a SENTENCE about a number:
-    // the UI font, and free to wrap. A column is a third of the card, so an
+    // the UI font, and free to wrap. A column is half the card, so an
     // unbreakable phrase this long lands on top of the column beside it — which is
     // why the lowered lane, whose lead line carries both numbers, has no
     // unbreakable line at all.
@@ -420,6 +420,12 @@ describe('TasksCapacityCard', () => {
       expect(line.className).not.toContain('whitespace-nowrap')
       expect(line.className).toContain('font-body')
     }
+    // A lane too wide to sit beside its label drops under it and shrinks to its
+    // column, rather than printing over the Recovery column beside it.
+    const cell = subagents.parentElement!
+    expect(cell.className).toContain('min-w-0')
+    expect(cell.className).toContain('ml-auto')
+    expect(cell.parentElement!.className).toContain('flex-wrap')
   })
 
   it('prints one cause once when TWO lanes are lowered, in the row and on neither lane', async () => {

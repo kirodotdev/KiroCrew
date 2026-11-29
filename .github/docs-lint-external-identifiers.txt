@@ -63,6 +63,7 @@ beforeToolCall
 cliCommands
 definePluginEntry
 diffDeclaredSurfaceWidening
+enabledByDefault
 onCapabilities
 onCommands
 onStartup
@@ -107,7 +108,6 @@ remove_session_if_loaded
 # llama.cpp and whisper.cpp
 has_logits
 init_batch
-kv_unified
 llama_context
 llama_kv_cache
 output_all
@@ -177,7 +177,6 @@ get_spreadsheet
 label_message
 label_thread
 list_drafts
-list_events
 read_file_content
 read_slide_page
 read_slide_page_thumbnail
@@ -280,9 +279,6 @@ userSettings
 # Prometheus Alertmanager config (ops-mission-control.md)
 webhook_config
 
-# macOS dyld `@loader_path` (pptx-maker.md)
-loader_path
-
 # electron-updater (build/release.md)
 DebUpdater
 RpmUpdater
@@ -313,3 +309,12 @@ supportedModels
 
 # mimo fork permission routing (harness-onboarding.md)
 decideAskRouting
+
+# nginx proxy module directive (guides/remote-and-mobile.md)
+proxy_cookie_path
+
+# AWS CLI config file key (security.md)
+web_identity_token_file
+
+# KAS session log tombstone kind (providers.md)
+checkpoint_revert

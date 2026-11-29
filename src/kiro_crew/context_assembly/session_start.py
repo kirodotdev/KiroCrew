@@ -121,6 +121,7 @@ def build_session_context(
     conversation_reset: bool = False,
     native_documents: Mapping[str, str] | None = None,
     _keeps_stored_context: bool | None = None,
+    loads_project_memory: bool = False,
 ) -> str:
     """Build context for a new session (memory + skills + history).
 
@@ -154,6 +155,10 @@ def build_session_context(
     (:func:`kiro_crew.agent_sdk.served_model_identity.crew_states_served_model`);
     it becomes the ``[ACTIVE MODEL]`` block, in a minimal start too. Empty adds
     nothing.
+
+    *loads_project_memory* is the live provider's record that this session's harness
+    loads the project's own memory files (``LLMProvider.loads_project_memory``); it
+    only decides whether the steering load leaves ``AGENTS.md`` out on Claude Code.
 
     *context_groups* selects which switchable groups are injected (see
     ``SWITCHABLE_CONTEXT_GROUPS``). ``None`` injects all of them. An omitted
@@ -447,6 +452,7 @@ def build_session_context(
         context_groups=context_groups,
         project=project,
         steering_off=steering_off,
+        loads_project_memory=loads_project_memory,
     )
     if steering_ctx:
         append_required(
@@ -543,40 +549,27 @@ def build_session_context(
         if blocks_reads
         else _memory_provider.session_route(memory_store, session_key)
     )
-    provider_rules_index: int | None = None
-    if memory_route.replaces:
-        memory, member_vectors, activity_ranked = None, None, False
-        if not blocks_reads:
-            provider_rules_index = _memory_provider.replace_session_parts(
-                blocks,
-                memory_route,
-                memory_store=memory_store,
-                session_key=session_key,
-                execution_context=execution_context,
-                project=project,
-                query_text=query_text,
-                caps=caps,
-                include_memory=_inclusion._group_included(
-                    effective_groups, _inclusion.CONTEXT_GROUP_MEMORY
-                ),
-                include_lessons=_inclusion._group_included(
-                    effective_groups, _inclusion.CONTEXT_GROUP_LESSONS
-                ),
-            )
-    else:
-        memory, member_vectors, activity_ranked = _store_admission.session_memory_parts(
+    # Test recall's preview (``session_start_store_preview``) runs these same
+    # route helpers, so the two cannot take different branches.
+    memory, member_vectors, activity_ranked, provider_lesson_span = (
+        _store_admission.routed_memory_parts(
             self,
             blocks,
+            memory_route,
             private=private,
             blocks_reads=blocks_reads,
             effective_groups=effective_groups,
             workspace=workspace,
             memory_store=memory_store,
+            session_key=session_key,
+            execution_context=execution_context,
+            project=project,
             caps=caps,
             essentials=essentials,
             cfg=_cfg,
             query_text=query_text,
         )
+    )
     _mark("memory")
 
     # Skills. Three cases, in precedence order:
@@ -600,7 +593,11 @@ def build_session_context(
         for required_skill in required_skills:
             append_required(required_skill)
         if skills_ctx:
-            append_required(skills_ctx)
+            # The index is bounded by its own allowance (``caps.skills``, applied
+            # by the loader), not by the pool: a large skill library must not
+            # crowd the memory blocks out, and the memory blocks must not hide
+            # skill names. Pinned bodies above stay pooled, as before.
+            blocks.append_authored(skills_ctx)
     _mark("skills")
 
     # Lessons: injected for ALL agents (skipped for temporary sessions), gated
@@ -622,23 +619,20 @@ def build_session_context(
     )
     # V2 essential rules are query-free; V1 retains its query-ranked lessons.
     if memory_route.replaces:
-        lessons_part_index = provider_rules_index
-    elif (
-        memory_route.augments
-        and not blocks_reads
-        and _inclusion._group_included(effective_groups, _inclusion.CONTEXT_GROUP_MEMORY)
-    ):
-        # A read-only provider adds one background block after Crew's own blocks.
-        _memory_provider.augment_session_part(
-            blocks,
-            memory_route,
-            memory_store=memory_store,
-            session_key=session_key,
-            execution_context=execution_context,
-            project=project,
-            query_text=query_text,
-            caps=caps,
-        )
+        lessons_part_index = provider_lesson_span.rules_index
+    # A read-only provider adds one background block after Crew's own blocks.
+    _store_admission.augment_memory_part(
+        blocks,
+        memory_route,
+        blocks_reads=blocks_reads,
+        effective_groups=effective_groups,
+        memory_store=memory_store,
+        session_key=session_key,
+        execution_context=execution_context,
+        project=project,
+        caps=caps,
+        query_text=query_text,
+    )
     _mark("lessons")
 
     # Source snippets may exist only in this conversation's log, not in the
@@ -677,10 +671,12 @@ def build_session_context(
         renderer=lessons_renderer,
         part_index=lessons_part_index,
     )
-    if session_key and _cfg.memory.inject_lessons_per_turn:
+    if session_key and _cfg.memory.inject_lessons_per_turn != "off":
         # The block as sent, after any trim: per-message lessons skip what it holds.
         self._remember_startup_lessons(
-            session_key, parts[lessons_part_index] if lessons_part_index is not None else ""
+            session_key,
+            parts[lessons_part_index] if lessons_part_index is not None else "",
+            shadow=_cfg.memory.inject_lessons_per_turn == "shadow",
         )
 
     # Admit background as whole source blocks, never by slicing the joined

@@ -90,6 +90,20 @@ def test_body_no_program_can_run_is_data(cmd):
     assert _denied_by(cmd) is None
 
 
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        "python3 -u - <<'PY'\nn = a * localhost\nPY",
+        "python3 -u -B -s - <<'EOF'\nn = a * localhost\nEOF",
+        "python3 -u <<'EOF'\nn = a * localhost\nEOF",
+    ],
+)
+def test_python_options_that_run_nothing_keep_the_body_data(cmd):
+    """``-u``, ``-B`` and ``-s`` change buffering, ``.pyc`` writes and ``sys.path``,
+    not which program reads the body, so the body is data as for a bare ``python3 -``."""
+    assert _denied_by(cmd) is None
+
+
 #: Common heredoc forms: (opener, prefix of each body line, closing line). ``<<-``
 #: strips leading tabs from the body and the closing line.
 _COMMON_FORMS = [
@@ -228,14 +242,13 @@ def test_body_a_program_can_run_stays_argv(cmd):
         "python3 -c x <<EOF\nssh -p 22 localhost id\nEOF",
         "python3 -m x <<EOF\nssh -p 22 localhost id\nEOF",
         "python3 -c x - <<'EOF'\nssh -p 22 localhost id\nEOF",
-        # Python reads stdin as its program only when the line names ``-``.
+        # A body that is not Python the view can prove inert stays argv.
         "python3 <<'EOF'\nssh -p 22 localhost id\nEOF",
-        # Main's reader keeps these: it blanks a ``python`` body only for a bare
-        # ``python [-]`` that is the only command on the line, so any option, a
-        # leading ``cd``, a second command or a stored script keeps the body.
-        "python3 -u - <<'PY'\nn = a * localhost\nPY",
-        "python3 -u -B -s - <<'EOF'\nn = a * localhost\nEOF",
-        "python3 -u <<'EOF'\nn = a * localhost\nEOF",
+        # The reader blanks a ``python`` body only for a ``python [-]`` with no
+        # option but ``-u``, ``-B`` or ``-s`` that is the only command on the line,
+        # so another option, a leading ``cd``, a second command or a stored script
+        # keeps the body, and so does a body Python cannot read as inert.
+        "python3 -u -B -s - <<'EOF'\nssh -p 22 localhost id\nEOF",
         "cd /w && python3 - <<'EOF'\nn = a * localhost\nEOF",
         "cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
         "cd /w && cat > s.py <<'EOF'\nn = a * localhost\nEOF\npython3 s.py",
@@ -529,3 +542,42 @@ def test_reset_still_refuses_self_command_after_the_real_tag(cmd, rule):
     verdict = security.is_denied(cmd)
     assert verdict is not None, cmd
     assert f"rule={rule}" in verdict, verdict
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # ``cat -`` text is read off a message line, beside another command (also
+        # after text leaving a quote open), piped, written to a file, under an
+        # unquoted tag or one bash spells differently, in a body with a backslash,
+        # or closed by a line that differs from its tag only in case.
+        "x=\"$(cat - <<'E'\nssh -p 22 %s id\nE\n)\"",
+        "gh pr create --body \"$(cat - <<'E'\nx\nE\nssh -p 22 %s id)\"",
+        "gh pr create --body \"$(cat - <<'E'\nit's\nE\nssh -p 22 %s id\n)\"",
+        "gh pr create --body \"`cat - <<'E\\\\OF'\nprinted\nE\\OF\nssh -p 22 %s id\n`\"",
+        'gh pr create --body "$(cat - <<\'A""B\'\nprinted\nA""B\nssh -p 22 %s id\n)"',
+        "gh pr create --body \"$(cat -- <<'E' | sh\nssh -p 22 %s id\nE\n)\"",
+        "gh pr create --body \"$(cat -n <<'E' >s; sh s\nssh -p 22 %s id\nE\n)\"",
+        'gh pr create --body "$(cat - <<E\n$(ssh -p 22 %s id)\nE\n)"',
+        "gh pr create --body \"$(cat - <<'EOF'\nnotes\neof\n)\nEOF\nssh -p 22 %s id\n)\"",
+        "git commit -m \"$(cat -n <<'Msg'\nmsg\n)\nMsg\nssh -p 22 %s id\n)\"",
+    ],
+)
+def test_flagged_cat_text_off_the_single_message_body_is_judged(cmd):
+    assert _denied_by(cmd % ("local" + "host")) == _RULE, cmd
+
+
+@pytest.mark.parametrize(
+    "cmd",
+    [
+        # The quoted-tag heredoc text of ``cat -``, ``cat --`` or ``cat -n`` alone in a
+        # message body is data, as that of a bare ``cat`` is.
+        "gh pr create --body \"$(cat - <<'EOF'\n- ssh -p 22 %s id\nEOF\n)\"",
+        "gh issue comment 5 -b \"$(cat -- <<'EOF'\n- ssh -p 22 %s id\nEOF\n)\"",
+        "git commit -m \"$(cat -n <<'EOF'\nfix: ssh -p 22 %s id\nEOF\n)\"",
+        "gh pr create --body \"`cat - <<'EOF'\n- ssh -p 22 %s id\nEOF\n`\"",
+        'gh pr create --body "$(cat - <<\'EOF\'\nSee "a (b)": ssh -p 22 %s id\nEOF\n)"',
+    ],
+)
+def test_flagged_cat_text_in_a_single_message_body_stays_allowed(cmd):
+    assert _denied_by(cmd % ("local" + "host")) is None, cmd

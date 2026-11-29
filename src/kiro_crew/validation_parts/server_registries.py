@@ -72,6 +72,7 @@ from kiro_crew.validation_parts.core_agent_schemas import (
     TASK_RUN_SCHEMA,
 )
 from kiro_crew.validation_parts.core_turn_schemas import (
+    APP_STORE_SEARCH_SCHEMA,
     CHAT_RENAME_SCHEMA,
     CHAT_TAG_SCHEMA,
     DELETE_MESSAGE_SCHEMA,
@@ -135,6 +136,7 @@ from kiro_crew.validation_parts.messaging_session_schemas import (
     SESSION_SUMMARY_SCHEMA,
     WAIT_SCHEMA,
     WORK_DISPATCH_SCHEMA,
+    WORKER_CAPABILITIES_SCHEMA,
 )
 
 # ── Schema Registry ──
@@ -155,6 +157,7 @@ MCP_CORE_SCHEMAS: dict[str, ToolSchema] = {
     "skill_search": SKILL_SEARCH_SCHEMA,
     "skill_discover": SKILL_DISCOVER_SCHEMA,
     "skill_fetch": SKILL_FETCH_SCHEMA,
+    "app_store_search": APP_STORE_SEARCH_SCHEMA,
     "task_run": TASK_RUN_SCHEMA,
     "send_message": SEND_MESSAGE_SCHEMA,
     "send_notification": SEND_NOTIFICATION_SCHEMA,
@@ -258,6 +261,7 @@ MCP_DASHBOARD_SCHEMAS: dict[str, ToolSchema] = {
     "work_dispatch": WORK_DISPATCH_SCHEMA,
     "session_queue": SESSION_QUEUE_SCHEMA,
     "crew_list": CREW_LIST_SCHEMA,
+    "worker_capabilities": WORKER_CAPABILITIES_SCHEMA,
     "session_run_queued": SESSION_RUN_QUEUED_SCHEMA,
     "chat_folder_tree": CHAT_FOLDER_TREE_SCHEMA,
     "chat_folder_create": CHAT_FOLDER_CREATE_SCHEMA,

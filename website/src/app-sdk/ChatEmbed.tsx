@@ -51,7 +51,7 @@
  */
 import { useRef, useCallback, useEffect, useMemo, useState, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient, focusManager } from '@tanstack/react-query'
-import { Loader2, Paperclip } from 'lucide-react'
+import { Info, Loader2, Paperclip } from 'lucide-react'
 import ChatMessageList, { type VirtualTranscriptHandle } from './ChatMessageList'
 import { announcementTail, pendingApprovalsOf, useTranscriptAnnouncement } from '../hooks/useTranscriptAnnouncement'
 import { useUserRowSpeaker } from '../pages/chat/shared-crew/MessageByline'
@@ -97,6 +97,7 @@ import { drainEmbedRecovery, stashEmbedRecovery, subscribeEmbedRecovery, type Pe
 import { retireSendTail, sendTailProof, hostProofBaseline, calmLineHolds, isOwnUserRow, rowKey, type HostSendProof, type SendTail } from './embedSendTails'
 import { embedReadPath, isEmbedCursor, mergeEmbedRead, type EmbedCursor } from './embedIncrementalRead'
 import { useSlotPush } from './slotPush'
+import { useEmbedSlotRead } from './embedSlotRead'
 import type { ChatMessage } from '../types'
 import type { ChatEmbedHideKey } from './chatEmbedHide'
 import type { MessageRenderer } from './messageRenderers'
@@ -282,6 +283,9 @@ interface ChatSlotData {
   cursor?: EmbedCursor
   /** Present when this read carried only the rows after the echoed cursor. */
   delta?: { from: number; since: number }
+  /** The session waits on something only the full chat shows or answers: a
+   *  change card, a guide offer or a browser ask (the slot list's flag). */
+  needs_full_chat?: boolean
   /** Messages waiting for the running turn: sent from this embed while busy,
    *  or from another surface. Rendered read-only above the composer. */
   queue?: unknown[]
@@ -464,6 +468,7 @@ function ChatEmbed({
   // below — a deliberate smooth scroll to each NEW MESSAGE regardless of
   // position.
   const listRef = useRef<VirtualTranscriptHandle | null>(null)
+  const transcriptScrollerRef = useRef<HTMLDivElement | null>(null)
   const [isAtBottom, setIsAtBottom] = useState(true)
   const scrollToBottom = useCallback(() => { listRef.current?.scrollToBottom() }, [])
 
@@ -643,6 +648,7 @@ function ChatEmbed({
   }, [refetch])
 
   const serverMessages = shown?.messages ?? EMPTY_MESSAGES
+  useEmbedSlotRead(slotKey, serverMessages, dataUpdatedAt, hostActive, transcriptScrollerRef)
 
   const running = !stalled && (shown?.running ?? false)
   // A stale page's half-written reply must not keep its live caret: render
@@ -652,6 +658,10 @@ function ChatEmbed({
     if (!stalled || last?.role !== 'streaming') return serverMessages
     return [...serverMessages.slice(0, -1), { ...last, role: 'assistant' }]
   }, [serverMessages, stalled])
+  // A wait only Sessions can answer: the read's flag (nothing drawn here), or
+  // an MCP server's question still open, drawn read-only, while its turn runs.
+  const fullChatWait = !stalled && shown?.needs_full_chat === true
+  const questionWait = running && serverMessages.some(m => m.role === 'elicitation' && !m.meta?.resolved)
   const title = shown?.title ?? ''
   // No page yet for this slot and no failure: the title is still unknown.
   const titlePending = shown == null && !isError
@@ -1435,6 +1445,7 @@ function ChatEmbed({
           handOff={false}
           transcript={{
             sessionId: `embed:${slotKey}`,
+            scrollerRef: transcriptScrollerRef,
             announcement,
             followOutput: !!startAtBottom,
             initialPlacement: startAtBottom ? 'bottom' : 'top',
@@ -1521,6 +1532,22 @@ function ChatEmbed({
           return false
         }}
       />
+
+      {/* Text only: a link would navigate away from the unsaved draft. */}
+      {(fullChatWait || questionWait) && (
+        <div
+          role="status"
+          data-testid="chat-embed-full-chat-notice"
+          className="shrink-0 mx-3 my-2 flex items-start gap-2 rounded-md border border-warn/40 bg-warn-subtle px-3 py-2 text-[12px] text-text-strong"
+        >
+          <Info size={14} className="shrink-0 mt-px text-warn-text" aria-hidden="true" />
+          <span>
+            {fullChatWait
+              ? i18nT('appSdk.chatEmbed.waits_on_full_chat', { page: i18nT('nav.sessions') })
+              : i18nT('appSdk.chatEmbed.question_waits_on_full_chat', { page: i18nT('nav.sessions') })}
+          </span>
+        </div>
+      )}
 
       {/* fuseBelow off: the embed's input row is a flat strip, not the
           dock's glass the front card slides under, so the stack stands as

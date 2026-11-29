@@ -46,6 +46,7 @@ import type { ApprovalTarget, ChatSlot } from '../types'
 import { approvalGoneKey, coordinatorTarget, nativeTarget } from '../types/approvalTarget'
 import { agentOrDefaultLabel } from '../utils/agentLabel'
 import { reportForError, type ErrorReport } from '../utils/errorReport'
+import { mintSendId } from '../utils/sendDelivery'
 import { sessionDisplayTitle } from '../utils/sessionDisplayTitle'
 import { useAppIdentity } from './identity'
 import { AppSdkContext, apiPathAllowed, permissionDenied } from './scopedApi'
@@ -75,6 +76,10 @@ export interface HostSessionApproval {
   /** One string per request: equal for the same request across re-renders,
    *  different for a later request under the same id. */
   readonly key: string
+  /** A first-use AWS card, whose account and role only the chat's own card
+   *  shows. This form names the tool alone, so it offers reject only: `decide`
+   *  sends no approve for it. Send the person to the session to approve it. */
+  readonly rejectOnly: boolean
 }
 
 export interface HostSession {
@@ -110,11 +115,13 @@ export interface HostSessionSendResult {
 
 /** What a decide came to, with the sentence the dashboard's own approval card
  *  shows for it. `settled`: another person decided it first. `gone`: the request
- *  is no longer pending (a status, not a failure). `failed`: nothing was
- *  recorded; `report` is the dashboard's error report for it, when it has one. */
+ *  is no longer pending (a status, not a failure). `reject-only`: an approve of a
+ *  `rejectOnly` approval; nothing was sent, and the sentence says to approve it
+ *  in the chat. `failed`: nothing was recorded; `report` is the dashboard's error
+ *  report for it, when it has one. */
 export type HostSessionDecision =
   | { readonly outcome: 'decided' }
-  | { readonly outcome: 'settled' | 'gone'; readonly message: string }
+  | { readonly outcome: 'settled' | 'gone' | 'reject-only'; readonly message: string }
   | { readonly outcome: 'failed'; readonly message: string; readonly report?: ErrorReport }
 
 export interface HostSessions {
@@ -125,7 +132,8 @@ export interface HostSessions {
   /** Send `message` to the session, as the person typing it there would. With
    *  `steer` on a running session it is injected into the running turn. */
   send(sessionKey: string, message: string, opts?: { steer?: boolean }): Promise<HostSessionSendResult>
-  /** Approve or reject a pending tool approval this hook handed out. */
+  /** Approve or reject a pending tool approval this hook handed out. An approve
+   *  of a `rejectOnly` one sends nothing and resolves to `reject-only`. */
   decide(approval: HostSessionApproval, action: 'approve' | 'reject'): Promise<HostSessionDecision>
   /** Start a new session for the person, as the sidebar's New session does,
    *  without leaving the page. */
@@ -206,6 +214,7 @@ export function useHostSessions(): HostSessions {
             sessionKey: sl.key,
             tool: sl.pending_approval_info.tool,
             key: approvalGoneKey(sl.pending_approval_info.request_id, target),
+            rejectOnly: sl.pending_approval_info.aws_first_use === '1',
           })
           if (target) approvalTargets.set(pendingApproval, target)
         }
@@ -227,7 +236,9 @@ export function useHostSessions(): HostSessions {
   const send = useCallback(async (sessionKey: string, message: string, opts?: { steer?: boolean }) => {
     const refused = firstRefused(HOST_SESSIONS_PATHS.send)
     if (refused) throw refuse(refused)
-    const receipt = await sendTurn({ message, slot: sessionKey, steer: !!opts?.steer })
+    // The send id is what makes the gateway echo the row to every tab that has this
+    // session open; no composer drew the app's message, so nothing else would.
+    const receipt = await sendTurn({ message, slot: sessionKey, steer: !!opts?.steer, meta: { sendId: mintSendId() } })
     return receipt.reason !== undefined ? { status: receipt.status, reason: receipt.reason } : { status: receipt.status }
   }, [firstRefused, refuse])
 
@@ -236,6 +247,10 @@ export function useHostSessions(): HostSessions {
     // No target: the session sent no owner-bound identity for the request (or the
     // object is not one this hook handed out), so nothing can name it.
     if (!target) return decisionFor(new ApiError(404, i18nT('components.approvalCard.approval_no_longer_pending') as string))
+    // The object is one this hook froze, so its mark is the slot's own.
+    if (action === 'approve' && approval.rejectOnly) {
+      return { outcome: 'reject-only', message: i18nT('appSdk.hostSessions.approve_in_chat') as string } as const
+    }
     const path = decideApprovalPath(target, action)
     if (!builtin && !apiPathAllowed(declared, path)) throw refuse(path)
     try {

@@ -149,7 +149,9 @@ async def run(
         raise ValueError("Spec file is empty")
     if not task_id:
         task_id = f"{spec_path.stem}_{int(time.time())}"
-    self._refresh_from_config()
+    sized = await self._live_config_with_cap()
+    if sized is not None:
+        self._refresh_from_config(*sized)
     _override = _resolve_workspace_dir(workspace_dir)
     _effective_ws = _override or self._workspace_dir
     task_dir = Path(_effective_ws) if _effective_ws else self._work_dir / spec_path.stem
@@ -163,6 +165,8 @@ async def run(
         status="running",
         source=source,
         agent=existing.agent if existing else "",
+        include_memory=existing.include_memory if existing else True,
+        memory_default=existing.memory_default if existing else False,
         workflow_run_id=existing.workflow_run_id if existing else "",
         workflow_id=existing.workflow_id if existing else "",
         workflow_slug=existing.workflow_slug if existing else "",
@@ -357,6 +361,8 @@ async def start_background(
     execution_context: ExecutionContext | None = None,
     input_content: str | None = None,
     task_id: str = "",
+    include_memory: bool = True,
+    memory_default: bool = False,
 ) -> str:
     """Plan and execute *spec_path* in the background; returns the task id.
 
@@ -368,6 +374,10 @@ async def start_background(
 
     *task_id*, from :func:`mint_task_id`, is the id a caller recorded before
     the start (fair admission links it first); one already in use is refused.
+
+    *include_memory* (default on) gives every step the memory group; off, steps
+    get lessons and project context only. *memory_default* marks a run the
+    model's ``task_run`` started without naming it: agent.subagent_memory decides.
     """
     requested_id = task_id  # the pruning loops below rebind ``task_id``
     execution = await capture_admission_execution(
@@ -451,6 +461,8 @@ async def start_background(
                 source=source,
                 auto_approve=bool(auto_approve),
                 agent=agent,
+                include_memory=include_memory is True,
+                memory_default=memory_default is True,
                 execution_context=execution,
             )
             await self._bind_run_execution(

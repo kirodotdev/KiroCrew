@@ -312,6 +312,8 @@ export function useSessionChip(raw: string | null, actions: SessionActions, labe
         settle('failed')
         setNotice({ for: key, busy: false })
       } else {
+        // Opened, or `superseded`: the reader moved on to a later pick, so
+        // there is nothing to report at this chip.
         setNotice(null)
       }
     })

@@ -214,6 +214,10 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
     closing. Preserves the existing correlation between in-flight ids
     and stubs: each pending request gets its own error reply.
     """
+    from kiro_crew.mcp_gateway import (
+        backend_caller_scope as _scope_hooks,  # lazy: the facade binds no new name
+    )
+
     # Idempotent: reachable near-simultaneously from the stdout-pump
     # finally, _heartbeat_once, _fail_oversize_request and the init-fail
     # paths. Without this guard each invocation snapshots pending/init and
@@ -236,6 +240,16 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
         self._init_state = "failed"
         self._dead_reason = self._dead_reason or reason
         self._init_done_event.set()
+    # Serialized calls never written to the server get no error: each stub's
+    # connection takes them back and runs them once on the replacement. Staged
+    # before the first await below: a stub whose next frame meets this backend
+    # gone respawns at once, and finds only what is staged by then.
+    unsent = _scope_hooks.hold_unsent(self)
+    kept = {
+        fid
+        for fid, pending in list(self._pending_requests.items())
+        if fid in unsent and _scope_hooks.keep_for_resend(self, pending.stub_uuid, unsent[fid])
+    }
     async with self._inbox_lock:
         inboxes = dict(self._stub_inboxes)
     for fid, pending in list(self._pending_requests.items()):
@@ -268,6 +282,8 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
         inbox = inboxes.get(pending.stub_uuid)
         if inbox is None:
             continue
+        if fid in kept:
+            continue
         err = {
             "jsonrpc": "2.0",
             "id": pending.original_id,
@@ -293,6 +309,7 @@ async def _broadcast_backend_gone(self: Backend, reason: str) -> None:
         ):
             self._gone_replay_uris.setdefault(pending.replay_stub, set()).add(pending.resource_uri)
     self._pending_requests.clear()
+    _scope_hooks.wake_resenders(self)
     self._init_pending.clear()
     # Parked lease work is NOT in ``_pending_requests``: a rider waiting
     # on an in-flight grant, a replacement subscribe parked behind a

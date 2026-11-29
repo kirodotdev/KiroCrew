@@ -284,6 +284,49 @@ class TestNarrationFoldsIntoSteps:
         streamed = [kw["text"] for m, kw in rec.calls if m == "append_stream"]
         assert streamed == ["All done."], rec.calls
 
+    def test_a_long_narration_keeps_every_character_in_its_step(self):
+        sentences = [f"Finding {n} of the review is written down here." for n in range(80)]
+        long_text = " ".join(sentences)
+        assert len(long_text) > 3_000
+        rec, streamed, tasks = self._run(
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text=long_text),
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="a", title="save notes"),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ]
+        )
+        assert streamed == ["Done."], rec.calls
+        details = [t["details"] for t in tasks if t["title"] == "save notes" and t["details"]]
+        assert len(details) == 3, details
+        assert all(len(d) <= 1_500 + len("\nsave notes") for d in details), details
+        # Slack adds the pieces up; the second one onwards starts on its own line.
+        assert all(d.startswith("\n") for d in details[1:]), details
+        shown = "".join(details)
+        assert "…" not in shown, shown
+        assert shown.endswith("\nsave notes"), shown
+        # Each cut falls at a space, which the piece's own line break replaces.
+        assert " ".join(shown.split()) == long_text + " save notes", shown
+
+    def test_a_long_code_block_keeps_its_indentation_across_the_cut(self):
+        lines = [f"        step_{n} = compute(step_{n - 1})" for n in range(1, 90)]
+        narration = "The plan:\n```python\ndef run():\n" + "\n".join(lines) + "\n```\nSaving it."
+        assert len(narration) > 3_000
+        _, streamed, tasks = self._run(
+            [
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text=narration),
+                AcpEvent(kind=EVENT_TOOL_CALL, tool_call_id="a", title="save plan"),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done."),
+                AcpEvent(kind=EVENT_COMPLETE, stop_reason="end_turn"),
+            ]
+        )
+        assert streamed == ["Done."], streamed
+        details = [t["details"] for t in tasks if t["title"] == "save plan" and t["details"]]
+        assert len(details) > 1, details
+        # Each later piece starts on the line the cut fell before, indentation and all.
+        assert all(d.startswith("\n        step_") for d in details[1:]), details
+        assert "".join(details) == narration + "\nsave plan", details
+
 
 class TestATurnCutInsideAConstruct:
     """A tool call can land inside text that only renders whole (a background

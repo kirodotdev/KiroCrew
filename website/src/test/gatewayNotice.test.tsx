@@ -416,6 +416,12 @@ describe('the recovery, cancelled-replay, end-of-turn and admission rows', () =>
       text: 'p keeps returning server errors — running on f until p recovers.',
       tone: 'warn',
     })
+    // A prompt stream that sent nothing for its first minute, worded from its seconds.
+    expect(resolveGatewayNotice(row('notice', 'first_event_wait', { seconds: 60 }), [], 0)).toEqual({
+      card: 'notice',
+      text: 'The model sent nothing back for 60 s after the message was sent.',
+      tone: 'info',
+    })
     // The mode a harness's session moved to, by the name the session advertised.
     expect(resolveGatewayNotice(row('notice', 'harness_mode_changed', { mode: 'Plan' }), [], 0)).toEqual({
       card: 'notice',

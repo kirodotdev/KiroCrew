@@ -278,12 +278,14 @@ if TYPE_CHECKING:
     from kiro_crew.mcp_listing_relay import CODE_PARAM  # noqa: F401
     from kiro_crew.mcp_listing_relay import LISTING_PARAM  # noqa: F401
     from kiro_crew.mcp_listing_relay import PLACE_PARAM  # noqa: F401
+    from kiro_crew.mcp_shared_policy import ID_PATTERN_STARTS  # noqa: F401
     from kiro_crew.messaging.link import _in_namespace  # noqa: F401
     from kiro_crew.messaging.link import canonical_key  # noqa: F401
     from kiro_crew.platform import redact_log_via_context  # noqa: F401
     from kiro_crew.runtime_ownership import release_session_lease  # noqa: F401
     from kiro_crew.sandbox import configured_sandbox_mode  # noqa: F401
     from kiro_crew.sandbox import wrap_argv  # noqa: F401
+    from kiro_crew.search_shown_text import shown_text  # noqa: F401
     from kiro_crew.security import redact  # noqa: F401
     from kiro_crew.security import redact_credentials  # noqa: F401
     from kiro_crew.security import redact_exfiltration_urls  # noqa: F401
@@ -336,7 +338,11 @@ from kiro_crew.dashboard.kiro_readiness import (
 )
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import subprocess_executor
-from kiro_crew.kiro_prerequisite import identity_stamp_mismatch, spawn_supervised_oneshot
+from kiro_crew.kiro_prerequisite import (
+    _whoami_skip_allowed,
+    identity_stamp_mismatch,
+    spawn_supervised_oneshot,
+)
 from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW, kill_and_reap
 from kiro_crew.sandbox import (
     cgroup_scope_argv,
@@ -452,12 +458,13 @@ _usage_cache_vault_fp = ""
 #: compares it with the refresh's own so a failed refresh after a switch between
 #: two users of one Identity Center org keeps nothing of the previous user.
 _usage_cache_user_id: str | None = None
-#: The vault-path ``signin_required`` marker currently cached, paired with the
-#: vault's :meth:`~kiro_crew.auth.store.TokenStore.write_stamp` taken BEFORE the
-#: attempt that produced it. Held by reference (``is``), so a marker any other
+#: The vault-path ``signin_required`` or ``api_key`` marker currently cached, paired
+#: with the vault's :meth:`~kiro_crew.auth.store.TokenStore.write_stamp` taken BEFORE
+#: the attempt that produced it. Held by reference (``is``), so a marker any other
 #: path publishes never inherits the stamp. ``None`` when the cache is not such a
 #: marker. See :func:`_signin_marker_is_stale`.
 _vault_signin_marker: tuple[dict[str, object], str] | None = None
+_STAMPED_REASONS = frozenset({_REASON_SIGNIN_REQUIRED, _REASON_API_KEY})
 #: The sign-in identity the GET last saw (:func:`track_kiro_identity`) and the opaque tag
 #: of the account it last provably moved to. Beside the cache, never in it.
 _usage_account_fp = ""
@@ -626,9 +633,9 @@ def _cache_vault_failure(
     ``vault_fp``: it describes that account, see :func:`_names_account`).
 
     ``stamp`` is the vault's write stamp taken before the attempt. A
-    ``signin_required`` marker records it, so the poll can tell that the vault
-    has been rewritten since (a fresh sign-in) and refresh at once instead of
-    serving "sign in again" for the rest of the interval.
+    ``signin_required`` or ``api_key`` marker records it, so the poll can tell that
+    the vault has been rewritten since (a fresh sign-in) and refresh at once instead
+    of serving "sign in again", or the key, for the rest of the interval.
     """
     global _usage_cache, _usage_cache_ts, _vault_signin_marker
     if (
@@ -643,7 +650,7 @@ def _cache_vault_failure(
     if reason is not None:
         unavailable["reason"] = reason
     _publish_usage(unavailable, vault_fp=vault_fp if _names_account(unavailable) else "")
-    if reason == _REASON_SIGNIN_REQUIRED and stamp is not None:
+    if reason in _STAMPED_REASONS and stamp is not None:
         _vault_signin_marker = (unavailable, stamp)
 
 
@@ -656,21 +663,22 @@ async def _vault_write_stamp() -> str:
 
 
 async def _signin_marker_is_stale(payload: dict[str, object]) -> bool:
-    """True when ``payload`` says "sign in again" but the vault changed since.
+    """True when ``payload`` says "sign in again" (or names the key) but the vault changed since.
 
     Only consulted while the vault owns usage. The cached reading is otherwise
     replaced only by the timed refresh, and an identity change is the only other
     trigger; signing back in to the SAME account changes neither, so the pill
     kept "sign in again" for up to ``_USAGE_REFRESH_SECS`` after a good sign-in.
+    An ``api_key`` marker goes the same way: a sign-in then wins over the key.
 
     A vault-path marker carries the write stamp taken before its attempt: any
-    later write (a sign-in, a sign-out) makes it stale. A ``signin_required``
-    marker with no stamp came from the kiro-cli path, which says nothing about
+    later write (a sign-in, a sign-out) makes it stale. Such a marker with no
+    stamp came from the kiro-cli path, which says nothing about
     Crew's sign-in, so it is stale too. A sign-in that stays broken never
     rewrites the vault, so the steady state costs one ``stat`` per poll and no
     API call.
     """
-    if payload.get("reason") != _REASON_SIGNIN_REQUIRED:
+    if payload.get("reason") not in _STAMPED_REASONS:
         return False
     marker = _vault_signin_marker
     if marker is None or marker[0] is not payload:
@@ -860,7 +868,9 @@ async def _refresh_from_vault() -> None:
     stamp = await _vault_write_stamp()
     before = await _vault_fingerprint()
     if not before:
-        _cache_vault_failure("", _REASON_SIGNIN_REQUIRED, stamp=stamp)
+        # The engine signs in with KIRO_API_KEY, whose balance nothing here reads.
+        keyed, _ignored = await asyncio.to_thread(_kas_bundle.api_key_state, warn=False)
+        _cache_vault_failure("", _REASON_API_KEY if keyed else _REASON_SIGNIN_REQUIRED, stamp=stamp)
         return
 
     async def _failed(reason: str | None) -> None:
@@ -1787,6 +1797,13 @@ async def api_sessions_usage(request: web.Request) -> web.Response:
     # apply; the verdict travels into the refresh so it cannot fall back.
     vault_owned = await _vault_owns_usage()
     if not vault_owned:
+        # A claude default with no slot routed to kiro or kas runs nothing on
+        # kiro-cli's sign-in, so there is no kiro-cli reading to show. Answer "no
+        # reading" here: the gate's re-probe would run ``whoami`` and the refresh
+        # would run the ``/usage`` scrape, both on a sign-in no session uses. The
+        # pill hides ``available: false`` on a harness that is not Kiro.
+        if await asyncio.to_thread(_whoami_skip_allowed):
+            return web.json_response({"usage": {"available": False}})
         blocked = await reject_if_kiro_unverified(request, max_age_secs=_POLL_GATE_MAX_AGE_SECS)
         if blocked is not None:
             return blocked

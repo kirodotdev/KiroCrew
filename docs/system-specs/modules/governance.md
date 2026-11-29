@@ -481,7 +481,13 @@ redirect that fetch nor dress up an unapproved origin for it. `kirocrew update`
 and the dashboard update pass `None`: their fetch inherits the process
 environment and so applies the operator's own rewrite, and the pin judges that
 rewritten URL, as before (a pin written for the `ssh` spelling of an `https`→`ssh`
-rewrite still passes there). A URL the fetch will not use is never judged. **A pin blocks; an unresolvable pin does not:** if governance cannot be read
+rewrite still passes there). The owner's dashboard click that runs the update
+check is the one fetch that resolves its URL isolated but connects under the
+operator's config (cli.md, "Whose git config the check's fetch reads"), so the
+operator's rewrite applies at that fetch and no pin judges it; that holds only
+because `manual_check_operator_transport()` keeps that click isolated on every
+governed install, the only place an update source pin can be in force. A URL the
+fetch will not use is never judged. **A pin blocks; an unresolvable pin does not:** if governance cannot be read
 at all the update proceeds, because refusing one would strand a host on a build
 that may need a patch. `unattended_apply` is the exception and then reads `false`
 (`unattended_apply_allowed`): reading it as on would install unattended on a host
@@ -595,7 +601,10 @@ in an oss build). One fetch is the Kiro control plane's
   registered harness and a deny of `kas` has no effect. `app_use` (`<app>@<version>`)
   lands in `app_versions` as written and in `apps` by app name; only a deny of every
   version (`<app>@*`, or a bare name) takes the app away. `script_hook` lands in
-  `capabilities.script_hooks` (its `events` list). `skill`, `mcp` and `subagent` also
+  `capabilities.script_hooks` (its `events` list). `embedding_model_use` lands in
+  `memory.embedding_sources` over the closed list `bundled` / `custom` / `ollama`
+  with no floor; its LTS baseline is `bundled`, and a deny alone narrows that
+  baseline. `skill`, `mcp` and `subagent` also
   land in the one `capabilities.extension_install` gate, by kind (`skill:`, `mcp:`,
   `agent:`): a scope-less allow, or an `allow all` / `allow builtin` copied onto them,
   grants install of that kind (D13); an `mcp` grant installs a whole server only
@@ -613,7 +622,10 @@ in an oss build). One fetch is the Kiro control plane's
   scoped grant, trust sweep or `tool_permission` grant answers it, on the dashboard,
   Slack, messaging, channel, headless, cron and task-decomposition paths alike; a
   surface with nobody to ask refuses it. A KAS request with no tool id under such a
-  policy is treated the same way. A rule on a meta-capability
+  policy is treated the same way. KAS's consent block names no capability, so it
+  holds any KAS request: one for another tool (a skill load's `disclose_context`, a
+  power or context tool) that carries it reaches the card the same way; the
+  `unattended_web_tools` record covers the two web terms only. A rule on a meta-capability
   (`all`, `builtin`, `filesystem`) reaches the managed capabilities beneath it in
   `acp/kas_permissions.py` `META_CAPABILITY_EXPANSION`; a deny on `all` reaches
   every managed capability, the stricter reading. An
@@ -790,6 +802,9 @@ remembers the document it resolved in `_TierProcessState.last_bundled` and
 `compose_installed_ceiling` reads it from there. Without that, the bundled tier would silently drop out of the
 ladder at the first refresh, loosening a ceiling an edition tightened. The packaged
 resource is static for the process lifetime, so caching it is sound.
+`bundled_tier_loaded()` reports whether a load resolved one; the gateway sends it to
+gatewayd, which never composes that tier, as `ceiling_bundled` on the owner-port
+announce (see [mcp-shareability](mcp-shareability.md)).
 
 `apply_ceiling` then validates that **composed** result the way boot does — so the
 floor gates judge what will actually govern rather than one rung of it — and installs
@@ -1578,7 +1593,7 @@ app, which counts no `app` bind, so the projection answers for the gate only whe
 `owning_app` is the app the gate judges the session's calls under: a caller that hands its
 gate an app names the same app at allocation. A dashboard app slot passes it as `app_name`; a
 subagent spawn and an in-process app runner that hands its gate its own app (an app's
-`AgentTurnSDK.run`, which the meetings `dispatch_to_agent` is, and the auto-improvement
+`AgentTurnSDK.run`, which every app's agent turn through `ctx.turns` is, and the auto-improvement
 `MemberSessionRunner`) pass it as `owning_app`.
 Any other session on that process (a subagent on its parent's runtime, a session a pooled
 process starts after its claim) and every session of a runtime no provider built (the
@@ -2085,7 +2100,7 @@ Safety switches, whose owner-gated route audits each change before it is written
 
 **The Bot folder `~/.kiro/mates/agents` and its state files beside it** (`owners.json`, `revoked-approvals.json`, `tool-access.json`, `migrated.json`) sit on the same write-only tier, also under `KIRO_HOME`. Only gateway handlers write them, directly rather than through the tool gate, so the agent's file-edit tools are refused and reads are unchanged.
 
-**Every other harness's own permission files sit on the same write-only tier**, listed per harness in `agent_sdk.native_allow_stores.NATIVE_ALLOW_STORES`: claude `~/.claude/settings*.json`, goose `permission.yaml` and `config.yaml` (in `~/.config/goose`, and on Windows in `%APPDATA%\Block\goose\config`), opencode's global config, MiMo Code's global config (`~/.config/mimocode/`; its other relocation, `MIMOCODE_HOME`, is refused at the launch), codex `config.toml`, pi `settings.json` and `extensions/`, copilot `mcp-config.json` and `installed-plugins/` (its `config.json`, which carries its permission settings, is already refused both ways as its credential leaf), each also at its harness's own home variable (`GOOSE_PATH_ROOT`, `XDG_CONFIG_HOME`, `APPDATA`, `CLAUDE_CONFIG_DIR` / `CLAUDE_HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `COPILOT_HOME`) and through a symlinked config dir, plus a project's own harness config in any directory (`PROJECT_ALLOW_STORES`): `.claude/settings*.json`, opencode's `opencode.json` / `opencode.jsonc` and everything under `.opencode/`, MiMo Code's `mimocode.json` / `mimocode.jsonc` and everything under `.mimocode/` (the home directory's own `.mimocode/` included), and pi's `.pi/settings.json`, `.pi/mcp.json` and everything under `.pi/extensions/`. goose reads no project file of this kind, and copilot's are not listed: a Copilot session is refused outright where one exists (`acp/harness/copilot.py`). `agent.env` refuses each of those home variables, so a store cannot move for the harness child alone. Only the agent's file-edit tools are refused; a shell write to these files is not fenced yet. `test/test_native_allow_stores.py` fails when a harness has neither a row nor a stated reason.
+**Every other harness's own permission files sit on the same write-only tier**, listed per harness in `agent_sdk.native_allow_stores.NATIVE_ALLOW_STORES`: claude `~/.claude/settings*.json`, goose `permission.yaml` and `config.yaml` (in `~/.config/goose`, and on Windows in `%APPDATA%\Block\goose\config`), opencode's global config, MiMo Code's global config (`~/.config/mimocode/`; its other relocation, `MIMOCODE_HOME`, is refused at the launch), codex `config.toml`, pi `settings.json` and `extensions/`, copilot `mcp-config.json` and `installed-plugins/` (its `config.json`, which carries its permission settings, is already refused both ways as its credential leaf), each also at its harness's own home variable (`GOOSE_PATH_ROOT`, `XDG_CONFIG_HOME`, `APPDATA`, `CLAUDE_CONFIG_DIR` / `CLAUDE_HOME`, `CODEX_HOME`, `PI_CODING_AGENT_DIR`, `COPILOT_HOME`) and through a symlinked config dir, plus a project's own harness config in any directory (`PROJECT_ALLOW_STORES`): `.claude/settings*.json`, opencode's `opencode.json` / `opencode.jsonc` and everything under `.opencode/`, MiMo Code's `mimocode.json` / `mimocode.jsonc` and everything under `.mimocode/` (the home directory's own `.mimocode/` included), and pi's `.pi/settings.json`, `.pi/mcp.json` and everything under `.pi/extensions/`; on Windows every store above, home and project, also when a name in its path ends in dots or spaces. goose reads no project file of this kind, and copilot's are not listed: a Copilot session is refused outright where one exists (`acp/harness/copilot.py`). `agent.env` refuses each of those home variables, so a store cannot move for the harness child alone. Only the agent's file-edit tools are refused; a shell write to these files is not fenced yet. `test/test_native_allow_stores.py` fails when a harness has neither a row nor a stated reason.
 
 That residual matters for the same reason the whole gap did. Since
 `hooks.on_tool_call` runs **only** from the `EVENT_PERMISSION_REQUEST` branch (the
@@ -2677,7 +2692,16 @@ read-your-writes should add it deliberately, with its own tests.
   events a hook may fire on; an unnamed list permits every event; then
   `hooks:<name>` for its inner `hooks` list, where an agent spec's hook is
   `<agent>/<Event>/<n>`, the `#n` of its name, and a Hooks-page hook is its
-  name; an unnamed list permits every hook, a refused PreToolUse hook still
+  name; a spec hook document with a name of its own is also
+  `<agent>/<Event>/<name>` (`hook_stable_name`; never the normalizer's
+  `<Trigger>-<n>` default, never all digits, never holding `/`, `\`, `*`, `?`
+  or `[`, never shared by two of the spec's documents, see `with_stable_names`).
+  Each name is asked once through `vet_and_audit`, so policy and profile
+  together, with one audit row per name: an explicit deny of either, or an LTS
+  evaluation error on either, refuses, and short of that a permit of either
+  admits the hook; a policy that lists only the number beneath a profile that
+  lists only the name refuses it; an unnamed list permits every
+  hook, a refused PreToolUse hook still
   blocks the tool, and a listed hook still meets the shell deny list and the
   sandbox; `hook_event_governance.hook_refusal`); inbound
   webhook sources in `webhook_sources.source_refusal` (the `webhooks` scope,
@@ -3657,7 +3681,8 @@ bare "Telemetry", because this scope governs the outbound heartbeat and OTLP exp
 
 `dashboard.tailscale.enabled` lets the gateway ask the local Tailscale daemon for
 this machine's MagicDNS name at startup and add `https://<name>` to the CSRF origin
-allowlist and the DNS-rebinding `Host` barrier, so `tailscale serve` reaches the
+allowlist (`https://<name>:<port>` in its place when `dashboard.tailscale.https_port`
+is not 443) and the DNS-rebinding `Host` barrier, so `tailscale serve` reaches the
 dashboard without a hand-written `dashboard.url` (`dashboard/tailnet.py`; RFC
 `request-for-change/rfc-tailnet-dashboard-access.md`). Governed by the
 `capabilities.tailnet_origin` `SCOPE_CATALOG` capability row
@@ -4472,7 +4497,7 @@ and none of them gates it on `yolo_policy_permits()`:
 | Entry point | Whose prompts its `auto` skips | What it asks instead |
 |---|---|---|
 | a cron job's `approval_mode: "auto"` (`cron_service.fields`) | the job's runs | the `trust` deny, when the job is written and when it fires |
-| the `approval_mode` field of `POST /api/spawn` (the `spawn_run` tool forwards a cron job's `auto` here) | the spawned run | the `trust` deny, in the spawn admission gate |
+| the `approval_mode` field of `POST /api/spawn` (the `spawn_run` tool forwards a cron job's `auto` here; an internal-secret caller keeps `auto` only when its own session already has it: a trusted parent, a cron job set to `auto`, or a sub-agent running `auto`, else the run keeps its session's mode) | the spawned run | the `trust` deny, in the spawn admission gate |
 | a spawn's `approval_mode: "auto"` (`subagent_manager/admission/gate.py`; an app's background spawn always passes it) | the spawned run | the `trust` deny |
 | config `agent.approval_mode` (default `auto`) | the messaging transports' turns for the owner | nothing; only its subagent fallback asks the `trust` deny |
 
@@ -4620,7 +4645,8 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   `require_policy_signature` / `trust_keys` / `trust_public_keys`, and
   `read_policy_trust_root` (the side-effect-free trust-root reader).
 - `platform/update_governance.py` — the shared update seam (`resolve_remote_url`,
-  `git_command_env`, `update_blocked_reason`, `update_required`, `min_version`) called by
+  `git_command_env`, `update_blocked_reason`, `update_required`, `min_version`,
+  `manual_check_operator_transport`) called by
   the update handler owners (`dashboard/handlers/updates_verdict.py`, `updates_check.py`,
   `updates_apply.py`), `cli_server_update.py` and the gateway's update owners
   (`slack/gateway_runtime/update_schedule.py`, `slack/gateway_runtime/update_apply.py`).
@@ -4673,6 +4699,41 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   withholds both, since it names `kirocrew-core`'s `delete_message`. A pattern that
   names one tool keeps an exact grant of another (`read_private` keeps
   `@server/other_tool`).
+- `platform/operator_deny_grants.py` — `sibling_tool_grants`: when only the
+  operator's `hooks.auto_deny_tools` withholds a plain `@server` grant (the ceiling
+  and profiles permit it, `hooks.confirm_tools` does not name it), the `allowedTools`
+  writers (`mcp_sources.sync_shared_server_refs`, which grants the user's own
+  `mcp.json` servers, and `auto_approve._apply_allowed_tools_ceiling` and
+  `auto_approve.final_ceiling_pass`, which a rebuild of an existing spec meets, for the
+  spec on disk; `kas_agents._ceiling_permitted` for the KAS projection) put back one exact
+  `@server/<tool>` grant for each tool the probe cache lists
+  (`kas_hook_mcp.cached_mcp_tool_names`) that the filter's own predicate permits.
+  For one of Kiro Crew's own servers the cache holds no list for, the list is the
+  tools the server declares (`mcp_discovery_managed._managed_tools_in_process`; a
+  spawned probe may list fewer, and the server refuses a switched-off app's tool in
+  band), read only after the deny judgment has imported that module
+  (`server_pattern_reach._managed_spellings`).
+  A tool any deny pattern can name stays without a grant and is refused at the
+  gate; a tool the list does not hold, a cached name with any character outside
+  `A-Z a-z 0-9 _ . -` (a glob, brace or backslash escape kiro-cli would read, `/`,
+  whitespace), and a wildcard grant get none, so they ask. Never wider than the
+  `@server` grant it replaces. Without it, `["@playwright/browser_tabs"]` made
+  every other playwright tool ask on each call. The probe cache is in memory and the
+  spec is built at boot, before the first probe, so a server found with no list is
+  remembered and `ensure_agent_materialized` rebuilds the spec at the next start
+  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. For a
+  third-party server, or one of Kiro Crew's own servers mounted under another name,
+  a `@server` grant the spec held only in its own `allowedTools` is gone from the
+  list that rebuild reads, so its other tools still ask after a cold boot: a stated
+  limit ([#44187](https://github.com/kirodotdev/KiroCrew/issues/44187),
+  `docs/decisions/2026-11-29-a-deny-rule-keeps-a-built-in-servers-other-tools-granted-after-a-restart.md`),
+  pinned by `test_a_grant_withheld_before_the_probe_still_asks_after_it`. Granting
+  those tools one by one is the workaround: an exact grant survives every restart.
+  The shipped `@kirocrew-core` grant is not in that case. The
+  `mcp_auto_approve_withheld` record each of them emits names the exact grants put
+  back (`stand_in_note`), so the trail matches what was written. The other
+  `allowedTools` writers (`mcp_agent_sync`, app agents, doctor's auto-fix) still drop
+  the whole server.
 - `platform/governance_profiles.py` — `ProfileStore` (hot-reload),
   `resolve_active_scope`, `governance_permits`, `governance_floor_ordinal`,
   `GOVERNANCE_ERROR_REASON` (the eval-error marker consumers match on),
@@ -4684,6 +4745,11 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   both-directions audit), driven from `platform/bootstrap.py::bootstrap_context`
   at each process boot. Runtime ceiling installs deliberately leave the registry
   unchanged until the next start.
+- `embedding_source_governance.py` — the `memory.embedding_sources` scope:
+  `source_permitted` and `egress_permitted`, both `True` on `oss` before any
+  policy read. Asked by `embeddings_model.resolve_custom_model`,
+  `embeddings_ollama.resolve_ollama_settings`, the embedder factory and its cached
+  re-check in `embeddings_shared`, and the dashboard model apply and status routes.
 - `acp_backends.py` — the selectable registry the scope narrows:
   `GOVERNANCE_FLOOR_BACKEND`, `POLICY_ID_BY_BACKEND`, the baseline/effective
   split (`registered_backends` / `selectable_backends`) and

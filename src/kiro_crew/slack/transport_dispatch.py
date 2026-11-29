@@ -63,6 +63,7 @@ from kiro_crew.platform import current_context
 from kiro_crew.security import redact, redact_local_paths
 from kiro_crew.sel import sel
 from kiro_crew.session_allocation import SessionClosingError
+from kiro_crew.slack import thread_trust
 from kiro_crew.slack.agent_sessions.fence import fenced_turn
 from kiro_crew.slack.channel_crew import context_template, resolve_channel_crew
 from kiro_crew.slack.channel_policy import channel_refusal
@@ -505,7 +506,7 @@ async def handle_message_transport(
 
     # ── Linked thread intercept: route to a linked dashboard slot if any ──
     # Shared with native handle_message so a thread linked via
-    # /kirocrew link-to-dashboard routes into its dashboard slot (with the same
+    # !link-to-dashboard routes into its dashboard slot (with the same
     # auth recheck + bang fall-through) instead of spawning a fresh session.
     # A shared user (slack.shared_access) sends no harness `/` command and no
     # privacy modifier; refused before the linked-thread hand-off, as on native.
@@ -631,6 +632,25 @@ async def handle_message_transport(
         task_runner=task_runner,
         cron_service=cron_service,
         channel_agent=agent_override,
+    ):
+        return
+
+    # ── "Always use conductor mode": a new thread opens as a Conductor thread ──
+    # The same step the native path takes here, below every command above, so only
+    # a message about to start a normal chat is asked.
+    from kiro_crew.slack import conductor_thread
+
+    if await conductor_thread.start_by_default(
+        slack,
+        sessions,
+        conversation_log,
+        channel,
+        reply_ts,
+        msg_ts,
+        user_id,
+        _cmd_text,
+        session_key,
+        had_voice_input=had_voice_input,
     ):
         return
 
@@ -1002,6 +1022,12 @@ async def handle_message_transport(
                 )
             if _logged_user_turn:
                 await _refresh_dashboard_tab(session_key)
+        if _logged_user_turn or not conversation_log or _is_slack_restricted(session_key):
+            # The question is on disk, or this turn keeps no transcript: a message
+            # steered in from here on is written after it (``slack/midturn.py``).
+            from kiro_crew.slack import midturn
+
+            midturn.open_transcript(session_key if _logged_user_turn else "")
 
         # ── Build message with context ──
         if context_builder:
@@ -1106,6 +1132,12 @@ async def handle_message_transport(
             # user's turn in a trusted thread still asks.
             auto_approve_session=lambda: (
                 not is_shared_listed(user_id) and is_slack_session_trusted(session_key)
+            ),
+            # A shared user's own grant on this session: it takes the event,
+            # since it never answers a helper agent's call.
+            auto_approve_sender=lambda event: (
+                is_shared_listed(user_id)
+                and thread_trust.sender_trusted(sessions, session_key, user_id, event)
             ),
             # PreToolUse deny/auto gate (runs before the ladder in TurnDriver;
             # a DENY is un-overridable by auto/trust/YOLO).

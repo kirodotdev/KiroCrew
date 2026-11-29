@@ -17,6 +17,11 @@ differs) and restores the whole group otherwise, with no per-peer rollback contr
 been read back yet) are held the same way, so a value set through one alias is the
 value every alias saves.
 
+So is the agent binding, :data:`AGENT_UNIT`: the agent, the namespace it was picked
+in, the conductor stamp, the workspace and the memory store. It moves as one unit: a
+joining tab takes a live peer's unit when that peer holds an agent, and gives a peer
+that holds none its own when it holds one (a member DM tab always gives the unit it read).
+
 :func:`bind_transcript` is the one place a slot's binding is chosen. Call it after
 anything that can change the slot's history key.
 """
@@ -27,6 +32,10 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.state import _ChatSlot
+
+#: The agent binding a switch commits and a turn resolves together, so its fields
+#: join, leave and seed from the saved line as one unit, never field by field.
+AGENT_UNIT = ("agent", "agent_kind", "crew_mode_agent", "workspace", "memory_store")
 
 
 class TranscriptBinding:
@@ -41,6 +50,11 @@ class TranscriptBinding:
         "autocompact_set",
         "turn_timeout_secs",
         "turn_timeout_hydrated",
+        "agent",
+        "agent_kind",
+        "crew_mode_agent",
+        "workspace",
+        "memory_store",
     )
 
     def __init__(
@@ -75,6 +89,20 @@ class TranscriptBinding:
         # Whether anything read the limit from the transcript or set it, a clear
         # included. Until then every save carries the on-disk value forward.
         self.turn_timeout_hydrated = turn_timeout_hydrated
+        # The agent unit. ``agent_kind`` is the namespace ``agent`` was chosen in:
+        # "member" (a configured crew), "template" (a shared provider template), or
+        # "" when chosen by name alone or restored; display provenance for the
+        # picker, never an authorization input. ``crew_mode_agent`` is the agent
+        # Crew Mode turned on with ("" when the chat never turned it on), stamped by
+        # the switch (``crew_mode.stamp_for_switch``), so the chat stays in Crew Mode
+        # after ``agent.crew_mode_agent`` changes. ``memory_store`` is the crew's
+        # memory silo, "" for the global store: slot-owned metadata, so a save that
+        # could not name it would return the session to the global store.
+        self.agent = ""
+        self.agent_kind = ""
+        self.crew_mode_agent = ""
+        self.workspace = "default"
+        self.memory_store = ""
 
 
 def write_project(binding: TranscriptBinding, value: str) -> None:
@@ -123,7 +151,9 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
     * Another live slot on the same history key: adopt that slot's binding. The live
       peer wins, because it holds the value the shared session runs with, except
       where it holds nothing yet: the joiner's directory, threshold or turn time
-      limit then fills it.
+      limit then fills it, and a joiner that holds an agent gives a peer holding
+      none its whole agent unit. A member DM tab always gives its unit: it read the
+      member's own saved settings, which a result tab beside it may lack.
     * No live peer, but the slot's binding is still held by a slot on another key (it
       just left an alias group): give it a private copy. It keeps its value and stops
       affecting the group it left.
@@ -164,6 +194,8 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
                 # takes the joiner's.
                 shared.turn_timeout_secs = own.turn_timeout_secs
                 shared.turn_timeout_hydrated = True
+            if _member_dm(slot) or (own.agent and not shared.agent):
+                _copy_unit(own, shared)
             slot._binding = shared
             if seeded:
                 _reset_if_running(state, slot)
@@ -179,7 +211,7 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
                     slot._pending_reset_clears_cwd = other._pending_reset_clears_cwd
             return
     if any(other._binding is slot._binding for other in live):
-        slot._binding = TranscriptBinding(
+        private = TranscriptBinding(
             project=slot._binding.project,
             assigned=slot._binding.assigned,
             picked=slot._binding.picked,
@@ -188,6 +220,19 @@ def bind_transcript(state: Any, slot: _ChatSlot) -> None:
             turn_timeout_secs=slot._binding.turn_timeout_secs,
             turn_timeout_hydrated=slot._binding.turn_timeout_hydrated,
         )
+        _copy_unit(slot._binding, private)
+        slot._binding = private
+
+
+def _copy_unit(source: TranscriptBinding, target: TranscriptBinding) -> None:
+    for name in AGENT_UNIT:
+        setattr(target, name, getattr(source, name))
+
+
+def _member_dm(slot: Any) -> bool:
+    from kiro_crew.members import DM_SLOT_MODE
+
+    return getattr(slot, "mode", "") == DM_SLOT_MODE
 
 
 def _peers(state: Any, slot: Any) -> list[Any]:
@@ -216,6 +261,58 @@ def live_project_outranks_disk(state: Any, slot: Any) -> bool:
     if not isinstance(binding, TranscriptBinding):
         return False
     return binding.assigned and bool(_peers(state, slot))
+
+
+def live_agent_outranks_disk(state: Any, slot: Any) -> bool:
+    """Whether a live alias holds an agent unit that a seed from the saved line must not replace.
+
+    Asked once, before the seed writes its first field, so the line's unit applies
+    whole or not at all. A member DM tab's own read always applies: the unit it reads
+    is the one it gives the group (:func:`bind_transcript`).
+    """
+    binding = getattr(slot, "_binding", None)
+    if not isinstance(binding, TranscriptBinding) or _member_dm(slot):
+        return False
+    return bool(binding.agent) and bool(_peers(state, slot))
+
+
+def agent_holders(state: Any) -> list[TranscriptBinding]:
+    """The live bindings that hold an agent, read before a tab that may join one is built.
+
+    Read before the tab exists, so its own constructor agent does not count: a tab
+    that then joins one of them (:func:`joined_agent_holder`) holds a live unit that a
+    seed from the saved line must not replace, as it may be newer than the line.
+    """
+    slots = getattr(state, "_slots", None)
+    if not isinstance(slots, dict):
+        return []
+    return [
+        binding
+        for other in list(slots.values())
+        if isinstance(binding := getattr(other, "_binding", None), TranscriptBinding)
+        and binding.agent
+    ]
+
+
+def joined_agent_holder(slot: Any, held: list[TranscriptBinding]) -> bool:
+    """Whether *slot* holds one of the bindings :func:`agent_holders` returned."""
+    binding = getattr(slot, "_binding", None)
+    return any(binding is other for other in held)
+
+
+def seed_workspace_and_store(slot: Any, line: dict, held: list[TranscriptBinding]) -> None:
+    """Seed a surfaced channel tab's workspace and store from its *line*.
+
+    Skipped whole when the tab joined a live agent's unit (*held* is
+    :func:`agent_holders` read before the tab was built), as the line's agent the
+    tab was built with already gave way to that unit at the join.
+    """
+    if joined_agent_holder(slot, held):
+        return
+    if line.get("workspace"):
+        slot.workspace = line["workspace"]
+    if line.get("memory_store"):
+        slot.memory_store = str(line["memory_store"])
 
 
 def _reset_if_running(state: Any, slot: Any) -> None:

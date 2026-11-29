@@ -656,6 +656,13 @@ def _place_cron_tab(slot: Any, workspace: str) -> None:
         slot._dirty = True
 
 
+def _place_job_store_and_workspace(slot: Any, job: "CronJob", workspace: str | None) -> None:
+    """Give the job's tab the job's memory store, when it names one, and its workspace."""
+    if job.memory_store:
+        slot.memory_store = job.memory_store
+    _place_cron_tab(slot, cron_tab_workspace(job) if workspace is None else workspace)
+
+
 def _bind_cron_slot(
     state: DashboardState,
     job: "CronJob",
@@ -715,9 +722,8 @@ def _bind_cron_slot(
     # member. Private cron dispatch publishes its protected session binding;
     # follow-up turns must use that binding instead of minting one from agent_id.
     slot._memory_assignment_from_history = True
-    if job.memory_store:
-        slot.memory_store = job.memory_store
-    _place_cron_tab(slot, cron_tab_workspace(job) if workspace is None else workspace)
+    if not minted:
+        _place_job_store_and_workspace(slot, job, workspace)
     if not slot.linked_session_key:
         # Bind + hydrate ALWAYS, so injected results and follow-up turns route to
         # the same ``cron:{id}`` transcript (splitting the binding on a transient
@@ -764,6 +770,14 @@ def _bind_cron_slot(
             slot._dismissed_source_links = set()
             slot.invalidate_source_links()
             slot._dismissed_hydrated = False
+    if minted:
+        # After the join: a new tab beside a live tab on the job's transcript would
+        # otherwise take that tab's agent unit. The job's agent comes with the
+        # namespace and stamp a cron tab holds, as one unit.
+        job_agent = job.member_id or job.agent_id or ""
+        if job_agent:
+            slot.agent, slot.agent_kind, slot.crew_mode_agent = job_agent, "", ""
+        _place_job_store_and_workspace(slot, job, workspace)
     # Publish the (possibly just-created) tab to the dashboard-surface registry
     # BEFORE anything routes against it. Every gate that asks "does this session
     # have a tab?" — dashboard_slot_key for sub-agent event routing and

@@ -466,6 +466,13 @@ class DevProxyHandlerBase(BaseHTTPRequestHandler):
 
     def _dispatch(self) -> None:
         runtime = self.runtime
+        # Checked before anything is relayed: `_relay_http` and `_relay_ws`
+        # replace Host with the upstream's, which would otherwise carry a
+        # DNS-rebinding page past the dev server's own Host check.
+        if not runtime._is_loopback_request(self.path, self.headers.get_all("Host")):
+            self.close_connection = True
+            self.send_error(421, "preview is served on 127.0.0.1 only")
+            return
         if self.path.split("?", 1)[0] == runtime._OVERLAY_PATH:
             return self._serve_overlay()
         if "websocket" in self.headers.get("Upgrade", "").lower():

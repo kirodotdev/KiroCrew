@@ -288,6 +288,7 @@ async def start_api_server(
         local_only,
         configured_host,
         tailnet_host=_tailnet_host,
+        tailnet_https_port=_ts_cfg.https_port,
     )
     # Stashed for the same reason as in start_dashboard, and set here too even
     # though /api/tailnet/status is registered on the dashboard app: leaving one of
@@ -308,6 +309,7 @@ async def start_api_server(
         enabled=_ts_cfg.enabled,
         initial_host=_tailnet_host,
         load_enabled=_tailnet_origin_enabled,
+        https_port=_ts_cfg.https_port,
     )
 
     # Per-session internal secret for machine-to-machine (mcp-core, cron) auth.
@@ -406,6 +408,10 @@ async def start_api_server(
     _register_browser_harness_lifecycle(app, state)
     _register_connections_warm_lifecycle(app, state)
     _register_workflow_lifecycle(app, state)
+    # Slack KAS sessions reach the registry loopback site too, as on the dashboard.
+    from kiro_crew.dashboard import registry_loopback_boot as registry_loopback
+
+    registry_loopback.register_shutdown(app)
 
     # Unix-socket cleanup hook — same holder pattern as start_dashboard,
     # registered before runner.setup freezes the signal lists.
@@ -431,6 +437,7 @@ async def start_api_server(
     from kiro_crew.dashboard.handlers.cron_board import wire_app_cron_folder_creator
 
     wire_app_cron_folder_creator(state)
+    await registry_loopback.start_if_declared(_cfg)
     # Same listener guard as start_dashboard: a headless gateway loses its
     # listener to a failed accept() exactly the same way.
     _arm_listener_guard(state, runner, site)
