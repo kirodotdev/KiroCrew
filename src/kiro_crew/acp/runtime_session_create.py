@@ -602,7 +602,9 @@ async def create_session(
     withheld_notice = "\n\n".join(n for n in (withheld_notice, *remote_notices) if n)
     # Before the request: under an MCP registry the engine reaches Crew's
     # loopback site for these while it serves session/new (kas_registry_loopback).
-    await kas_registry_loopback.register_off_loop(self.pid, wire_servers, str(session_work_dir))
+    kas_registry_loopback.register(
+        self.pid, wire_servers, str(session_work_dir), started=self._start_time
+    )
     from kiro_crew.acp import kas_memory
 
     kas_memory_mode = await kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)

@@ -294,14 +294,21 @@ def _cold_registry_loopback():
     runner bound on a closed loop makes a later ``start()`` answer True without
     listening.
     """
-    loopback = sys.modules.get("kiro_crew.acp.kas_registry_loopback")
-    if loopback is not None:
-        loopback._reset_for_tests()
-    site = sys.modules.get("kiro_crew.dashboard.registry_loopback_site")
-    if site is not None:
-        site._BRIDGES.clear()
-        site._RUNNER = site._SWEEPER = site._STARTING = None
-    yield
+
+    def clear():
+        loopback = sys.modules.get("kiro_crew.acp.kas_registry_loopback")
+        if loopback is not None:
+            loopback._reset_for_tests()
+        site = sys.modules.get("kiro_crew.dashboard.registry_loopback_site")
+        if site is not None:
+            site._BRIDGES.clear()
+            site._RUNNER = site._SWEEPER = site._STARTING = None
+
+    clear()
+    try:
+        yield
+    finally:
+        clear()
 
 
 @per_test_guard

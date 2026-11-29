@@ -418,8 +418,9 @@ client's `env` and `headers` stripped. So no session token can travel with it.
 From engine **0.66.117** (the one Kiro Crew's bundle pins) Kiro Crew marks its
 own session-level elements that way, on a host under a registry only. A host
 with no registry sends them unmarked, exactly as before. Declare the registry
-with `kirocrew config set agent.mcp_registry_mode true` so the first chat after
-a gateway start is marked already; without it Kiro Crew learns of the registry
+with `kirocrew config set agent.mcp_registry_mode true` and `kirocrew restart`
+(the flag is read when the gateway starts) so the first chat after a gateway
+start is marked already; without it Kiro Crew learns of the registry
 from the first chat's status frame, so that one chat still goes out unmarked
 and fails as described at the end of this section. Under a
 registry, the administrator lists each Crew server as a `streamable-http` remote

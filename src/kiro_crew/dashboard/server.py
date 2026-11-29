@@ -1469,7 +1469,7 @@ async def start_dashboard(
     # The loopback site an MCP-registry account's catalog points Crew's servers
     # at, bound only on a host under one; a held port is logged and only costs
     # governed KAS sessions those servers.
-    await registry_loopback_site.start_when_governed()
+    await registry_loopback_site.start_when_governed(_cfg.agent.mcp_registry_mode is True)
 
     # Port bind succeeded — now safe to write the secret file. Offloaded:
     # _write_secret_file does blocking fs I/O (os.open/os.close, plus the

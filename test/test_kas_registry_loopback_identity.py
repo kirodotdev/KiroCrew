@@ -23,6 +23,7 @@ from kiro_crew.acp import kas_registry_loopback as reg
 from kiro_crew.mcp_gateway import claim as claim_mod
 from kiro_crew.mcp_gateway import gatewayd as gw
 from kiro_crew.mcp_gateway import transport
+from kiro_crew.mcp_gateway.hashing import STUB_FLAGS_FLAG, encode_target_args
 from kiro_crew.testing.wait import FALLBACK_TIMEOUT_SECS, async_wait_until
 
 _SESSION = "dashboard:chat-governed"
@@ -39,24 +40,25 @@ def _no_git_fingerprint(monkeypatch: pytest.MonkeyPatch):
 
 def _stub_element(sock: Path, work_dir: Path, home: Path, token: str) -> dict:
     """Crew's stub launch for one control-plane server, as the session array carries it."""
+    # fmt: off
+    flags = encode_target_args([
+        "--server", "fake",
+        "--agent", "probe",
+        "--target-command", sys.executable,
+        "--target-args", str(_FAKE_SERVER),
+        "--work-dir", str(work_dir),
+        "--socket", str(sock),
+        "--sandbox-mode", "off",
+        "--approval-mode", "auto",
+        "--poolable",
+    ])
+    # fmt: on
     return {
         "name": "kirocrew-core",
         "type": "stdio",
         "command": sys.executable,
-        # fmt: off
-        "args": [
-            "-m", "kiro_crew.mcp_gateway.stub",
-            "--server", "fake",
-            "--agent", "probe",
-            "--target-command", sys.executable,
-            "--target-args", str(_FAKE_SERVER),
-            "--work-dir", str(work_dir),
-            "--socket", str(sock),
-            "--sandbox-mode", "off",
-            "--approval-mode", "auto",
-            "--poolable",
-        ],
-        # fmt: on
+        # The rewriter's shape: every stub flag inside one encoded envelope.
+        "args": ["-m", "kiro_crew.mcp_gateway.stub", f"{STUB_FLAGS_FLAG}={flags}"],
         "env": [
             {"name": claim_mod.STUB_SESSION_TOKEN_ENV, "value": token},
             {"name": "KIROCREW_HOME", "value": str(home)},

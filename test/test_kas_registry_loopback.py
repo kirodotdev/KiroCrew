@@ -142,18 +142,29 @@ def test_a_pid_that_now_names_another_process_is_pruned(monkeypatch):
     from kiro_crew import platform_compat
 
     pid = os.getpid()
-    reg.register(pid, reg.mark_control_plane_pointers([_element()]), "/w")
+    marked = reg.mark_control_plane_pointers([_element()])
+    reg.register(pid, marked, "/w", started=platform_compat.get_process_start_id(pid))
     assert pid in reg.candidate_pids()
-    # The engine ended and the host handed its pid to a process started later.
+    # The runtime ended and the host handed its pid to a process started later.
     monkeypatch.setattr(platform_compat, "get_process_start_id", lambda _pid: "a-later-start")
     assert pid not in reg.candidate_pids()
     assert reg.resolve(pid, "kirocrew-core") is None
+
+
+def test_a_runtime_started_under_a_reused_pid_does_not_inherit_the_old_sessions():
+    pid = os.getpid()
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="a")]), "/w", started="1")
+    reg.name_session("a", "sess-a")
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="b")]), "/w", started="2")
+    assert reg.resolve(pid, "kirocrew-core").token == "b"
+    assert not reg.token_live(pid, "a")
 
 
 def test_servers_are_marked_only_where_the_site_would_answer(monkeypatch):
     def marks(version="0.66.117", relay=False):
         return reg.marks_pointers(version, relay=relay)
 
+    monkeypatch.setattr(reg.platform_compat, "IS_WINDOWS", False)
     assert not marks(), "a host with no MCP registry sends them unmarked"
     reg.note_access_mode("registry")
     assert not marks(), "the listener is not held: a pointer would reach whoever holds the port"
@@ -163,15 +174,6 @@ def test_servers_are_marked_only_where_the_site_would_answer(monkeypatch):
     monkeypatch.setattr(reg.platform_compat, "IS_WINDOWS", True)
     assert marks(), "the bundle engine is the recorded process on Windows too"
     assert not marks("0.66.145", relay=True), "the engine below kiro-cli is not looked for there"
-
-
-def test_a_stand_in_config_object_does_not_declare_the_host_governed(monkeypatch):
-    from unittest.mock import MagicMock
-
-    from kiro_crew.config import KiroCrewConfig
-
-    monkeypatch.setattr(KiroCrewConfig, "load", lambda: MagicMock())
-    assert reg.host_is_registry_governed() is False
 
 
 def test_governed_flag_from_status_frame():
@@ -550,13 +552,50 @@ async def test_the_site_binds_only_on_a_governed_host(monkeypatch):
 
     monkeypatch.setattr(site, "start", _start)
     # No registry declared and no status frame yet: the port is left alone.
-    await site.start_when_governed()
-    assert not bound.is_set()
+    await site.start_when_governed(False)
+    assert not bound.is_set() and not reg.host_is_registry_governed()
     # The first status frame that reports registry mode binds it.
     reg.note_access_mode("registry")
     await asyncio.wait_for(bound.wait(), 30)
 
-    # A host already known to be governed binds at once.
+    # A host whose config declares the registry binds at once.
+    reg._reset_for_tests()
     bound.clear()
-    await site.start_when_governed()
-    assert bound.is_set()
+    await site.start_when_governed(True)
+    assert bound.is_set() and reg.host_is_registry_governed()
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="live /proc lookup")
+@pytest.mark.asyncio
+async def test_a_child_nothing_reads_any_more_is_dropped_not_waited_on():
+    from aiohttp import ClientSession
+    from aiohttp.test_utils import TestServer
+
+    from kiro_crew.dashboard import registry_loopback_site as site
+
+    server = TestServer(site.build_app(), host="127.0.0.1")
+    await server.start_server()
+    url = f"http://127.0.0.1:{server.port}/mcp/kirocrew-core"
+    element = _element(token="tok-read")
+    element["args"] = ["-c", _ECHO_SERVER]
+    reg.register(os.getpid(), reg.mark_control_plane_pointers([element]), os.getcwd())
+    try:
+        async with ClientSession() as http:
+            init = {"jsonrpc": "2.0", "id": 1, "method": "initialize", "params": {}}
+            async with http.post(url, json=init) as resp:
+                assert resp.status == 200
+                sid = resp.headers[site.SESSION_HEADER]
+                await resp.text()
+            # The reader ends while the child lives on, as it does on an over-long line.
+            reader = site._BRIDGES[sid].reader
+            reader.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reader
+            call = {"jsonrpc": "2.0", "id": 2, "method": "tools/call", "params": {}}
+            async with http.post(url, json=call, headers={site.SESSION_HEADER: sid}) as resp:
+                assert resp.status == 404, "the client is told to start over"
+            assert sid not in site._BRIDGES
+    finally:
+        for key in list(site._BRIDGES):
+            await site._drop(key)
+        await server.close()

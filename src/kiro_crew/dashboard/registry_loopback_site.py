@@ -41,6 +41,7 @@ from kiro_crew.acp import kas_registry_loopback as reg
 from kiro_crew.acp.loopback_peer import peer_pid
 from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway.claim import send_claim
+from kiro_crew.mcp_gateway.hashing import expand_stub_flags
 from kiro_crew.session_token_sig import verify_session_token
 
 logger = logging.getLogger(__name__)
@@ -109,6 +110,10 @@ class _Bridge:
         elif len(self.backlog) < _BACKLOG_CAP:
             self.backlog.append(msg)
 
+    def unread(self) -> bool:
+        """Whether nothing reads the child any more, so a request would never be answered."""
+        return self.reader is None or self.reader.done()
+
     async def claim(self) -> None:
         """Tell gatewayd which session this child's connection serves.
 
@@ -120,9 +125,13 @@ class _Bridge:
         it lands only once the stub has registered, a restarted daemon forgets
         it, and a claim that changes nothing costs one socket round trip.
         """
-        args = self.launch.args
+        try:
+            # The rewriter carries the stub's flags in one encoded envelope.
+            args = expand_stub_flags(self.launch.args)
+        except ValueError:
+            return
         socket_path = args[args.index("--socket") + 1] if "--socket" in args[:-1] else ""
-        if not socket_path or self.proc is None:
+        if not isinstance(socket_path, str) or not socket_path or self.proc is None:
             return
         session_key = await asyncio.to_thread(verify_session_token, self.launch.token)
         if session_key:
@@ -203,6 +212,9 @@ async def _handle(request: web.Request) -> web.StreamResponse:
         return _forbidden()
     sid = request.headers.get(SESSION_HEADER)
     bridge = _BRIDGES.get(sid) if sid else None
+    if bridge is not None and bridge.unread():
+        await _drop(sid)
+        bridge = None
     if sid and (bridge is None or bridge.pid != pid or bridge.server != server):
         # Unknown, expired, or another engine's session: the spec's 404 makes a
         # client start over with initialize, which is attested afresh.
@@ -264,6 +276,11 @@ async def _handle(request: web.Request) -> web.StreamResponse:
     if request_ids and not started_here:
         # Not on the request that started the child: it has not registered yet.
         await bridge.claim()
+    if bridge.unread():
+        # Asked again here, with no await before the queue below is registered:
+        # the reader wakes only the queues it knew when it ended.
+        await _drop(sid)
+        return web.Response(status=404)
     queue = asyncio.Queue[dict[str, Any] | None]()
     for rid in request_ids:
         bridge.waiting[rid] = queue
@@ -304,13 +321,16 @@ def build_app() -> web.Application:
     return app
 
 
-async def start_when_governed() -> None:
-    """Bind now on a host declared governed, else once a status frame says it is.
+async def start_when_governed(declared: bool) -> None:
+    """Bind now on a host *declared* governed, else once a status frame says it is.
 
+    *declared* is ``agent.mcp_registry_mode`` as the gateway read it at start.
     A host with no MCP registry never holds the port. Sessions are marked only
     while this gateway holds it (``kas_registry_loopback.marks_pointers``), so
     the session whose status frame brings the news is the last one unmarked.
     """
+    if declared:
+        reg.note_access_mode("registry")
     if reg.host_is_registry_governed():
         await start()
         return

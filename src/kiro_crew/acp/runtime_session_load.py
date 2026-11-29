@@ -562,8 +562,12 @@ async def load_session(
             load_params["mcpServers"] = wire_servers
         withheld_notice = "\n\n".join(n for n in (withheld_notice, *remote_notices) if n)
         # Before the request, as on session/new (kas_registry_loopback).
-        await kas_registry_loopback.register_off_loop(
-            self.pid, wire_servers, str(session_work_dir), resume_sid
+        kas_registry_loopback.register(
+            self.pid,
+            wire_servers,
+            str(session_work_dir),
+            session_id=resume_sid,
+            started=self._start_time,
         )
         from kiro_crew.acp import kas_memory
 
