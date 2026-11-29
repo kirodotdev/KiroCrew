@@ -5274,13 +5274,22 @@ for the operator's own writers — and the bot token rides device registration, 
 value from a mistaken or coerced `config set` would otherwise POST the token
 wherever it named. An
 outbound proxy belongs in `HTTPS_PROXY`, which the client honours separately. The
-Discord, Webex and WeCom channel clients' own requests and WebSockets check their
+Discord, Webex and WeCom channel clients pick their one proxy with
+`kiro_crew.http_proxy.env_or_system_proxy`: the first set `HTTPS_PROXY`,
+`HTTP_PROXY` or `ALL_PROXY` (upper then lower case), else the OS proxy settings
+(Windows registry, macOS System Settings). That OS read blocks, so the gateway
+startups, the dashboard credential checks and the Discord intent probe run it in
+`asyncio.to_thread` and pass the result in, `""` for "connect directly". The
+channel clients' own requests and WebSockets check their
 destination against `NO_PROXY` through `kiro_crew.http_proxy.proxy_for_url`
 (environment only, so it is cheap on the event loop) and go direct to a host listed
 there. WeCom's media download (`wecom.media.download_media`, handed
 `WeComClient.proxy` by the attachment ingest) checks the media URL the same way and
 fetches a `NO_PROXY` host on its address-pinned session. The dashboard's Discord and
-Webex credential checks keep the single resolved proxy. The
+Webex credential checks and the Discord intent probe check their one URL the same
+way. The OS fallback reads the platform's own settings reader, never `getproxies()`,
+which returns the environment mapping as soon as a lone `NO_PROXY` makes it
+non-empty. The
 same suffix rule is applied to the catalog's own `serviceLinks.wdm` as defence in
 depth. Otherwise:
 the pin is held separately from the host in use and skips discovery entirely,
