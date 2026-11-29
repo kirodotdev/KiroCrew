@@ -13,6 +13,7 @@ The store transaction around them -- lock, reload, save -- is the service's.
 
 from __future__ import annotations
 
+import asyncio
 import re
 import time
 import uuid
@@ -959,5 +960,42 @@ def auto_job_approver(fallback: Any, holds: Any = None) -> Any:
         if still() and not call_is_held():
             return True
         return bool(await fallback(event))
+
+    return _approve
+
+
+#: How much of a call's title ``approval_wait_marker`` keeps for the timeout line.
+_AWAITING_TITLE_CAP = 200
+
+
+def cancelled_wait_raises(_request_id: str, _cause: str) -> None:
+    """A cron ``on_host_decision``: records nothing, so a cancelled wait raises."""
+
+
+def approval_wait_marker(job: CronJob, approver: Any) -> Any:
+    """*approver*, with *job* naming the call its run waits on while the prompt is open.
+
+    A deadline that ends the run during the wait reads ``job.awaiting_approval``
+    (``_execute_with_timeout``), so the run is reported as timed out while that
+    call waited for approval, not as a refused call. *approver* must raise a
+    cancelled wait rather than answer ``False`` (``_interactive_approval``'s
+    ``on_host_decision``); a cancellation leaves the mark for the handler to read.
+    """
+
+    async def _approve(event: Any) -> bool:
+        from kiro_crew.cron_history import keep_ends
+        from kiro_crew.messaging.renderer import display_safe
+
+        title = str(getattr(event, "title", "") or "") or "a tool call"
+        job.awaiting_approval = keep_ends(display_safe(title), _AWAITING_TITLE_CAP)
+        try:
+            approved = bool(await approver(event))
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            job.awaiting_approval = ""
+            raise
+        job.awaiting_approval = ""
+        return approved
 
     return _approve

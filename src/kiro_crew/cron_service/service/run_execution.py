@@ -355,6 +355,8 @@ async def _execute_with_timeout(
     )
     # Read by the timeout handler, so a failure is not counted twice.
     job.failure_recorded = False
+    # Read by the timeout handler too: set only while this run waits on an approval.
+    job.awaiting_approval = ""
     # One trace per run (tracing/surfaces.py): a ``cron <kind>`` anchor the run's
     # turns join, each retry the callback re-enters is the next attempt of the
     # same turn, and a script or command run is a step span. Opened around the
@@ -369,6 +371,10 @@ async def _execute_with_timeout(
             # dispatched run's timeout counts toward auto-pause.
             job.last_status = "error"
             job.last_error = f"Timed out after {deadline}s"
+            if job.awaiting_approval:
+                # Nobody answered the call's prompt before the deadline: the
+                # run ended on its time limit, not on a refusal.
+                job.last_error += f" while {job.awaiting_approval} was waiting for approval"
             job.last_run_ts = seams.time.time()
             job.last_failure_hash = ""
             job.last_failure_at = 0.0

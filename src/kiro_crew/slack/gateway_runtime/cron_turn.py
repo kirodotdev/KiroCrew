@@ -52,7 +52,9 @@ if TYPE_CHECKING:
         acp_error_is_session_not_found,
         acp_error_is_transient,
         agent_sequence_dispatches,
+        approval_wait_marker,
         auto_job_approver,
+        cancelled_wait_raises,
         configured_fallback_chain,
         consume_reinjection,
         context_meter_reading,
@@ -453,20 +455,27 @@ async def _cron_run_sequence(
                         else ToolApprovalPolicy.HOOK_BASED
                     ),
                     hooks=self.ctx_builder.hooks,
+                    # The job names the call it waits on, so its deadline can say so.
                     # The card's requester line ends with the user-authored job
                     # name, so it cannot forge the id or agent before it.
-                    on_tool_approval=(
+                    on_tool_approval=approval_wait_marker(
+                        job,
                         # ``auto`` is re-checked per request: a mid-turn deny asks instead.
-                        auto_job_approver(
-                            self._interactive_approval(
+                        (
+                            auto_job_approver(
+                                self._interactive_approval(
+                                    "cron",
+                                    requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
+                                    on_host_decision=cancelled_wait_raises,
+                                )
+                            )
+                            if effective_job_approval_mode(job.approval_mode) == "auto"
+                            else self._interactive_approval(
                                 "cron",
                                 requester=f"cron job {job.id}, agent {step.alias}: {job.name}",
+                                on_host_decision=cancelled_wait_raises,
                             )
-                        )
-                        if effective_job_approval_mode(job.approval_mode) == "auto"
-                        else self._interactive_approval(
-                            "cron", requester=f"cron job {job.id}, agent {step.alias}: {job.name}"
-                        )
+                        ),
                     ),
                     on_tool_gate=_gate.note,
                     on_complete=_seq_note_complete,
@@ -1107,25 +1116,31 @@ async def _cron_run_single(
                 else ToolApprovalPolicy.HOOK_BASED
             ),
             hooks=self.ctx_builder.hooks,
+            # The job names the call it waits on, so its deadline can say so.
             # The job name ends the requester line, as on the sequence site.
-            on_tool_approval=(
+            on_tool_approval=approval_wait_marker(
+                job,
                 # ``auto`` is re-checked per request: a mid-turn deny asks instead.
-                auto_job_approver(
-                    self._interactive_approval(
+                (
+                    auto_job_approver(
+                        self._interactive_approval(
+                            "cron",
+                            requester=f"cron job {job.id}"
+                            + (f", agent {cap.gate_agent}" if cap.gate_agent else "")
+                            + f": {job.name}",
+                            on_host_decision=cancelled_wait_raises,
+                        ),
+                        holds=lambda: _fire_mode() == "auto",
+                    )
+                    if _single_mode == "auto"
+                    else self._interactive_approval(
                         "cron",
                         requester=f"cron job {job.id}"
                         + (f", agent {cap.gate_agent}" if cap.gate_agent else "")
                         + f": {job.name}",
-                    ),
-                    holds=lambda: _fire_mode() == "auto",
-                )
-                if _single_mode == "auto"
-                else self._interactive_approval(
-                    "cron",
-                    requester=f"cron job {job.id}"
-                    + (f", agent {cap.gate_agent}" if cap.gate_agent else "")
-                    + f": {job.name}",
-                )
+                        on_host_decision=cancelled_wait_raises,
+                    )
+                ),
             ),
             on_tool_gate=_gate.note,
             on_complete=_note_complete,
