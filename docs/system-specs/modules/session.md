@@ -868,7 +868,7 @@ kept, unless the `agent.harness_sandbox` floor of the backend the provider facto
 for that session raises its tier (a floored harness starts sandboxed, so the cwd is judged masked);
 it is kept on native Windows, where a Kiro spawn is delegated to Kiro's own
 sandbox and no scratch-root mask is applied
-(`session_allocation_parts/get_or_create._stored_cwd_is_hidden_scratch`). A scratch
+(`session_allocation_parts/scratch_cwd._stored_cwd_is_hidden_scratch`). A scratch
 cwd that no longer exists (the scratch sweep removed or quarantined its tree) is
 dropped as above on every platform, sandbox on or off, with the same notice. The
 cwd may name a different project than the one the capabilities were saved in
