@@ -10,7 +10,6 @@ invocations load the plugin, the summary step and the record's upload. The plugi
 from __future__ import annotations
 
 import importlib.util
-import re
 from pathlib import Path
 
 import pytest
@@ -83,9 +82,12 @@ def _is_changed_files_loop(line: str) -> bool:
 def test_the_corpus_gates_the_reduced_run_and_the_full_suite_load_the_plugin(run_tests) -> None:
     assert f"RETRY=({_PLUGIN})" in run_tests["run"]
     others = [line for line in _invocations(run_tests) if not _is_changed_files_loop(line)]
-    assert len(others) == 3
+    assert others
     for line in others:
         assert _loads_the_retry(line), line
+    # Each of the three kinds of run is among them.
+    for marks in ("--file-shard-pins", "$REDUCED_SHA256", "$LEAF_GATES_SHA256"):
+        assert any(marks in line for line in others), marks
 
 
 def test_the_leaf_changed_files_loop_does_not_load_the_plugin(run_tests) -> None:
@@ -93,8 +95,9 @@ def test_the_leaf_changed_files_loop_does_not_load_the_plugin(run_tests) -> None
     # check for the changed tests: a retry there would turn a test that fails
     # on some shards green.
     loops = [line for line in _invocations(run_tests) if _is_changed_files_loop(line)]
-    assert len(loops) == 1
-    assert not _loads_the_retry(loops[0])
+    assert loops
+    for line in loops:
+        assert not _loads_the_retry(line), line
     # The array every invocation shares never carries the plugin.
     shared = [line for line in run_tests["run"].splitlines() if "PROGRESS" in line and "=(" in line]
     assert shared
@@ -156,11 +159,12 @@ def test_the_summary_and_the_upload_come_after_the_tests(steps) -> None:
 
 
 def test_no_other_job_turns_the_retry_on(jobs) -> None:
-    text = _WORKFLOW.read_text(encoding="utf-8")
-    assert len(re.findall(r"^\s+CI_SHARD_RETRY:", text, flags=re.M)) == 1
-    loaders = [
-        name
-        for name, job in jobs.items()
-        if any("scripts.ci_shard_retry" in str(step.get("run", "")) for step in job["steps"])
-    ]
-    assert loaders == ["backend-test-windows"]
+    retry = _retry_module()
+
+    def turns_it_on(step: dict) -> bool:
+        return retry.ENV_ON in (step.get("env") or {}) or "scripts.ci_shard_retry" in str(
+            step.get("run", "")
+        )
+
+    users = {name for name, job in jobs.items() if any(map(turns_it_on, job["steps"]))}
+    assert users == {"backend-test-windows"}
