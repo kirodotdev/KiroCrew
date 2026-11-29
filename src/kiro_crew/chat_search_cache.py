@@ -93,6 +93,7 @@ from kiro_crew.owner_only_files import (
     mkdirs_owner_only,
     prepare_owner_only_sqlite,
 )
+from kiro_crew.sqlite_uri import read_only_uri
 from kiro_crew.sqlite_wal import enable_wal
 
 logger = logging.getLogger(__name__)
@@ -315,7 +316,7 @@ def _read_state(conn: Any) -> _State | None:
 def _read_state_read_only(path: Path) -> _State | None:
     """:func:`_read_state` of the file at *path* through a read-only connection."""
     conn = sqlite3.connect(
-        f"{path.absolute().as_uri()}?mode=ro",
+        read_only_uri(path),
         uri=True,
         timeout=_CONNECT_TIMEOUT_SECS,
         isolation_level=None,
