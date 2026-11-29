@@ -536,6 +536,7 @@ async def load_session(
             managed_entries=kas_extras.managed_entries,
             app_launches=kas_extras.app_launches,
             user_servers=kas_extras.hoist_user_servers,
+            registry_pointers=kas_extras.hoist_registry_pointers,
         )
         # REBIND, not just re-assign the param: the hoist changes the array, and
         # wire_servers is what the stall diagnostic and the session report read.

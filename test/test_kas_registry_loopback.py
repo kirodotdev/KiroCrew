@@ -268,6 +268,65 @@ def test_servers_are_marked_only_where_the_site_would_answer(monkeypatch):
     assert not marks("0.66.145", relay=True), "the engine below kiro-cli is not looked for there"
 
 
+def test_crews_own_projection_under_a_registry_reaches_the_site(monkeypatch):
+    """Registry mode on, through Crew's own spec writer, projection, hoist and harness.
+
+    Every other test here hands ``register`` an element built by hand. The real
+    path marks Crew's servers in the agent's block, and the hoist left a marked
+    entry there, so the session-level array, the only thing the site's record
+    is built from, went out empty: the site refused the chat's own engine.
+    """
+    from kiro_crew.acp import kas_agents
+    from kiro_crew.acp.harness.kas import KasHarness
+    from kiro_crew.agent_materialization import managed_mcp
+
+    # The agent spec as Crew writes it with agent.mcp_registry_mode on.
+    servers: dict = {}
+    managed_mcp.emit_managed_servers(servers, gated_off=frozenset(), registry_mode=True)
+    assert servers and all(entry["type"] == "registry" for entry in servers.values())
+    spec = {
+        "name": "kirocrew",
+        "description": "the crew agent",
+        "prompt": "p",
+        "tools": [f"@{name}" for name in servers],
+        "mcpServers": servers,
+    }
+    monkeypatch.setattr(kas_agents, "_registry_governed", lambda: True)
+    agent = kas_agents.to_client_custom_agent("kirocrew", spec, "p", session_key="dashboard:chat-1")
+    declared = set(agent["mcpServers"])
+    assert "kirocrew-core" in declared
+    assert {e["type"] for e in agent["mcpServers"].values()} == {"registry"}, "marked in the block"
+
+    reg.set_listening(True)
+    harness = KasHarness()
+    monkeypatch.setattr(harness, "bundle_engine_version", "0.66.117", raising=False)
+    pid = os.getpid()
+
+    def sent(**hoist):
+        agents, array = kas_agents.hoist_servers_for_session(
+            [agent], "kirocrew", [], session_token="tok", **hoist
+        )
+        return agents, harness.session_mcp_servers(array, agent_capabilities={})
+
+    # What went out before: nothing at session level, so nothing to record.
+    _, wire = sent()
+    assert wire == [] and reg.register(pid, wire, "/w") == 0
+    assert reg.resolve(pid, "kirocrew-core") is None
+
+    # Where this gateway serves the site, Crew's own launches move and are recorded.
+    agents, wire = sent(registry_pointers=reg.harness_marks_pointers(harness))
+    assert {e["name"] for e in wire} == declared
+    assert all(e["_meta"]["kiro"]["type"] == "registry" for e in wire)
+    assert "mcpServers" not in agents[0], "no second pointer is left in the block"
+    assert reg.register(pid, wire, "/w") == len(declared)
+    launch = reg.resolve(pid, "kirocrew-core")
+    assert launch is not None and launch.token == "tok" and launch.command
+
+    # A gateway that does not serve the site sends what it sent before.
+    reg.set_listening(False)
+    assert not reg.harness_marks_pointers(harness)
+
+
 def test_no_proxy_gets_loopback_once_in_both_spellings():
     env = {"NO_PROXY": "corp.example", "no_proxy": "localhost"}
     reg.with_loopback_no_proxy(env)

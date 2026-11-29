@@ -1518,8 +1518,7 @@ class KasHarness(MembershipHarness):
         """
         from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
 
-        bundle = self.bundle_engine_version
-        if not loopback.marks_pointers(bundle or self.relay_engine_version, relay=not bundle):
+        if not loopback.harness_marks_pointers(self):
             return requested
         return loopback.mark_control_plane_pointers(requested)
 

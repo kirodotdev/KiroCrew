@@ -564,6 +564,7 @@ async def create_session(
         managed_entries=kas_extras.managed_entries,
         app_launches=kas_extras.app_launches,
         user_servers=kas_extras.hoist_user_servers,
+        registry_pointers=kas_extras.hoist_registry_pointers,
     )
     # The host's last word on its own tool surface. A host that reads an
     # agent spec passes the list straight back; one that has nothing else
