@@ -420,6 +420,9 @@ from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest a
 from conftest_resets_gateway import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_stub_agent_bindings,
 )
+from conftest_resets_launcher import (  # noqa: E402,F401 -- bound for pytest and importers
+    _forget_resolved_kirocrew_bin,
+)
 from conftest_resets_managed_env import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_managed_env_shared_client,
 )
