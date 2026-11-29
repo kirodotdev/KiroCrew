@@ -24,8 +24,6 @@ _WORKFLOW = _REPO_ROOT / ".github/workflows/ci.yml"
 _PLUGIN = "-p scripts.ci_shard_retry"
 _RECORD = "${{ runner.temp }}/ci-shard-retry.jsonl"
 _CHANGED = "${{ runner.temp }}/ci-shard-retry-changed.txt"
-# A scratch repository must not read the host's git settings.
-_GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 
 def _retry_module():
@@ -153,7 +151,6 @@ def _git(repo: Path, *args: str) -> None:
             *args,
         ],
         cwd=repo,
-        env=_GIT_ENV,
         check=True,
         capture_output=True,
         **UTF8_TEXT,
@@ -192,7 +189,7 @@ def test_the_listing_names_deleted_files_and_both_names_of_a_move(steps, tmp_pat
     subprocess.run(
         ["bash", "-c", step["run"]],
         cwd=repo,
-        env={**_GIT_ENV, "CHANGED_FILE": str(listed)},
+        env={**os.environ, "CHANGED_FILE": str(listed)},
         check=True,
         capture_output=True,
         **UTF8_TEXT,
