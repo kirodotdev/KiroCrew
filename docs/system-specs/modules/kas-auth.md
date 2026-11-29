@@ -1152,14 +1152,20 @@ engine instead ([aws-control.md](aws-control.md)).
   listed, with its install command while it is missing and Continue off while it
   is picked, then the rest, from the same `harnessList` and `HarnessPickerList`
   Settings > Agent Harness uses, so a harness the deployment's policy denies
-  gets no row. Back returns to the first screen. Where the built-in harness cannot
+  gets no row. The list starts on a harness saved before the first chat (the
+  saved `agent.acp_backend`, when it has a row there), else on Kiro CLI when it
+  can run, else on nothing. Back returns to the first screen. Where the built-in harness cannot
   run here (`host_unsupported`, whose text replaces that line) or KAS is denied
   (then Kiro CLI is saved as itself), the step opens on the list with no Back.
   The pick is saved with the keys
   Settings writes (`agent.acp_backend`, `agent.kas_bundle`); no chat exists yet,
   so there is no restart prompt, and each spawn reads `agent.kas_bundle` afresh.
+  As in Settings, a 503 `setup_marker_write_failed` on a harness saved as itself
+  (saved, first-run setup not recorded) shows the server's message on the list,
+  not "Couldn't save"; a two-key save it stops keeps "Couldn't save", since its
+  second key was never written. Every save re-reads `/api/acp-backends`.
   A failed save stays on its screen with its error, naming the button that
-  retries it, and neither the pick nor the screen can change while it saves; a picked harness that is not usable yet gets Check again.
+  retries it, and neither the pick nor the screen can change while it saves ("Set up later" included); a picked harness that is not usable yet gets Check again.
   "You're all set" centers the ghost under one burst of confetti
   (`FirstRunConfetti`): it plays once and ends still, throws the same pieces
   every time, uses theme colours only, and renders nothing under
@@ -1170,8 +1176,10 @@ engine instead ([aws-control.md](aws-control.md)).
   once an early read, under its own query key, says the engine is on, for at
   most 4 s, so the settings import screen never paints and vanishes under the
   step; off, unreadable or not answered yet, the app paints as on main.
-  Decision:
-  [2026-11-24](../../decisions/2026-11-24-first-run-asks-for-a-harness-when-the-built-in-engine-is-on.md).
+  Decisions:
+  [2026-11-24](../../decisions/2026-11-24-first-run-asks-for-a-harness-when-the-built-in-engine-is-on.md),
+  [2026-11-25](../../decisions/2026-11-25-first-run-offers-the-kiro-sign-in-or-bring-your-harness-when-the-built-in-engine-is-on.md),
+  [2026-11-29](../../decisions/2026-11-29-first-run-bring-your-harness-starts-on-a-harness-saved-before-the-first-chat.md).
 - **A signed-out chat names every sign-in that can fix it.** The row follows
   where the turn ran, read from the route the last KAS spawn recorded
   (`kas_route.last_spawn_route`); which sign-in the relay draws is unchanged.
