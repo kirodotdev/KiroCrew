@@ -799,7 +799,9 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
     if slot.agent not in (None, ""):
         # Slot already has an agent — only reject explicit mismatches (non-empty different agent).
         # Empty agent in request means "use existing" (e.g. follow-up messages from frontend).
-        if agent and slot.agent != agent:
+        # A tab this send minted holds an agent only by joining a live conversation, whose
+        # agent it keeps: the request's agent neither switches it nor is refused.
+        if agent and slot.agent != agent and not created_in_send:
             # Different NAMES can still be the same BINDING: slots record the
             # resolved default ALIAS at creation, while a client may send the
             # underlying kiro agent name (the E2E smoke tests do exactly this).
@@ -1533,8 +1535,8 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
         # A slot created by this send binds to its member's private store BEFORE
         # the user row is appended: a store failure then returns with nothing
         # persisted, and the assignment snapshot (agent, project, workspace,
-        # session, message count) proves no other request rebound the slot while
-        # the store was being resolved.
+        # session, message count, namespace) proves no other request rebound the
+        # slot while the store was being resolved.
         if created_in_send:
             from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 
@@ -1546,12 +1548,23 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                         slot.workspace,
                         effective_session_key(slot),
                         len(slot.messages),
+                        # The namespace of a live conversation this tab joined, which a
+                        # name-only pick would not keep; "" for a tab whose agent the send named.
+                        slot.agent_kind,
                     )
                     selection_change = None
                     try:
                         cfg = await asyncio.to_thread(KiroCrewConfig.load)
-                        assigned_store = await pin_private_agent_store(
-                            state, assignment[3], assignment[0], cfg, memory_mode=slot.memory_mode
+                        assigned_store = (
+                            ""
+                            if assignment[5] == "template"
+                            else await pin_private_agent_store(
+                                state,
+                                assignment[3],
+                                assignment[0],
+                                cfg,
+                                memory_mode=slot.memory_mode,
+                            )
                         )
                         chosen = await asyncio.to_thread(
                             resolve_agent_bindings,
@@ -1559,6 +1572,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                             assignment[0],
                             assignment[1] or None,
                             validate_memory_files=False,
+                            selection_kind=assignment[5],
                         )
                         selection_change = await _record_explicit_agent_selection(
                             assignment[3],
@@ -1582,6 +1596,7 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                             slot.workspace,
                             effective_session_key(slot),
                             len(slot.messages),
+                            slot.agent_kind,
                         )
                     ):
                         await drained_to_thread(

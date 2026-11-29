@@ -817,6 +817,9 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             _rate = _service.check_session_create(admission_gate.actor_budget(request))
             if _rate is not None:
                 return _rate.refusal_response()
+        from kiro_crew.dashboard.transcript_binding import agent_holders, joined_agent_holder
+
+        held = agent_holders(state)
         try:
             slot = state.get_or_create_slot(
                 name,
@@ -844,6 +847,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                     exc,
                 )
             return web.json_response({"error": str(exc)}, status=409)
+        joined = is_new_slot and joined_agent_holder(slot, held)
+        if joined:
+            # Minted onto a live conversation, so it holds that conversation's agent:
+            # a create naming another agent does not switch it, and what follows uses this one.
+            agent, agent_kind = slot.agent, slot.agent_kind
         # Set by the member assignment below once it records a pick, so a
         # failure after that point can undo the pick with the slot.
         assignment_key = ""
@@ -1132,6 +1140,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 assignment_agent = slot.agent
                 assignment_project = slot.project
                 await creation_stack.enter_async_context(_slot_switch_session_lock(assignment_key))
+                if joined:
+                    # Every switch holds this lock, so one through another tab has
+                    # finished: read the conversation's agent now.
+                    agent, agent_kind = slot.agent, slot.agent_kind
+                    assignment_agent = agent
                 try:
                     # An explicit template choice is the shared template even when
                     # a member carries the same name: it never pins member memory.
