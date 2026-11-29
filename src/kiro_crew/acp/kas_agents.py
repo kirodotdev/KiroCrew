@@ -236,6 +236,7 @@ from kiro_crew.platform.governance import (
     may_skip_gate_for_session,
     may_skip_gate_now,
 )
+from kiro_crew.platform.operator_deny_grants import sibling_tool_grants, stand_in_note
 from kiro_crew.platform.tool_names import (
     canonical_kiro_cli_tool_name,
     expand_kiro_cli_allowed_tools,
@@ -681,15 +682,26 @@ def _ceiling_permitted(
             permitted.append(entry)
         else:
             withheld.append(entry)
+    # A server withheld only by an operator deny keeps its other tools' grants.
+    stand_ins = [
+        exact
+        for entry in withheld
+        for exact in sibling_tool_grants(entry, permits)
+        if exact not in permitted
+    ]
+    permitted.extend(stand_ins)
     if withheld:
         names = ", ".join(sorted(withheld))
         logger.info(
             "agent %r: the governance ceiling withholds auto-approval for %s; "
-            "projecting no rule for them, so they keep prompting",
+            "projecting no rule for them, so they keep prompting%s",
             agent_id,
             names,
+            stand_in_note(stand_ins),
         )
-        _audit_permission_decision(names, "withheld", "governance ceiling", agent_id)
+        _audit_permission_decision(
+            names + stand_in_note(stand_ins), "withheld", "governance ceiling", agent_id
+        )
     return permitted
 
 

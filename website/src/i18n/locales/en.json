@@ -5033,7 +5033,10 @@
       "switch_crew_unread": "Switch crew, {{n}} unread elsewhere",
       "unreachable": "unreachable",
       "unreachable_via": "unreachable — {{via}} is down",
-      "switch_crew_new_team_crew": "Switch crew, new Shared Crew"
+      "switch_crew_new_team_crew": "Switch crew, new Shared Crew",
+      "add_remote_crew": "Add remote crew",
+      "crew_settings": "Settings",
+      "remote_crews_window": "Remote Crews"
     },
     "relayCrews": {
       "list_label": "Remote Crews you can open through the relay",
@@ -8791,7 +8794,7 @@
         "claude_code_description": "Claude Code runs on this computer. It uses your Claude sign-in, not your Kiro account.",
         "kiro_account_not_signed_in": "Not signed in",
         "kiro_account_signed_in_as": "Signed in as {{name}}",
-        "kiro_row_runs_on_kas": "Your Kiro CLI now runs Kiro Agent, and new sessions already use Kiro Agent. There is nothing to switch.",
+        "kiro_row_runs_on_kas": "Your Kiro CLI now runs Kiro Agent, so there is nothing to switch here. Kiro Agent runs through kiro-cli when Engine in the Kiro Agent row is set to Kiro CLI.",
         "kiro_runs_on_kas": "Your Kiro CLI now runs Kiro Agent, so new sessions already use Kiro Agent. Save Kiro Agent here to match?",
         "kiro_runs_on_kas_save": "Save Kiro Agent as my setting",
         "kiro_runs_on_kas_saved": "Saved: Kiro Agent.",
@@ -8824,6 +8827,7 @@
         "row_status_sentence": "<name/>: <status/>",
         "set_is_fixed_at_gateway_start": "This list is set when {{productName}} starts. A company setup can limit it by policy. A policy change shows up after the next restart.",
         "use_button_in_use": "In use",
+        "switch_saved": "Saved. New sessions use {{name}}.",
         "use_switches_new_sessions": "New sessions switch from {{current}} to {{name}}.",
         "word_not_offered": "Not offered",
         "crewmate_harness_settings": "Bots use {{harness}} too. To give one bot a different agent, change it in that bot's settings.",
@@ -11051,6 +11055,8 @@
         "full_titles_on_scroll_description": "While you scroll the session list, cut-off titles show in full",
         "session_title_lines": "Title Lines on Session Cards",
         "session_title_lines_desc": "How many lines a session title can use before it is cut off",
+        "session_card_agent_name": "Show Agent Name on Session Cards",
+        "session_card_agent_name_desc": "Turn off to drop the agent name; where the rest of that line fits, it moves up beside the title",
         "session_preview_lines": "Preview Lines on Session Cards",
         "session_preview_lines_desc": "How many lines the latest-message preview can use before it is cut off",
         "content_width": "Content Width",

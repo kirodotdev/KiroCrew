@@ -708,28 +708,28 @@ class ContinuationCoordinator(ManagerComponent):
         busy_key = self._busy_key_for_requested_run(conv_id)
         busy = self._manager._conversation_busy(busy_key)
         if busy is not None:
+            if busy._state_writer_abandoned:
+                busy_error = (
+                    f"conversation_busy: run {busy.id} is still settling a state "
+                    "write on this conversation — retry shortly"
+                )
+            elif busy.done:
+                busy_error = (
+                    f"conversation_busy: run {busy.id} is still closing its session "
+                    "on the parent's process — retry shortly"
+                )
+            else:
+                busy_error = (
+                    f"conversation_busy: run {busy.id} is in flight on this "
+                    "conversation — use spawn_steer to inject into it, or wait "
+                    "for its completion event"
+                )
             info = SubagentInfo(
                 id=self._manager._mint_agent_id(),
                 task=_redact(task),
                 done=True,
                 parent_session_key=parent_session_key,
-                error=(
-                    f"conversation_busy: run {busy.id} is still settling a state "
-                    "write on this conversation — retry shortly"
-                    if busy._state_writer_abandoned
-                    else (
-                        (
-                            f"conversation_busy: run {busy.id} is still closing its session "
-                            "on the parent's process — retry shortly"
-                        )
-                        if busy.done
-                        else (
-                            f"conversation_busy: run {busy.id} is in flight on this "
-                            "conversation — use spawn_steer to inject into it, or wait "
-                            "for its completion event"
-                        )
-                    )
-                ),
+                error=busy_error,
             )
             return info
         # Seed the session map from the run's state.json when no mapping

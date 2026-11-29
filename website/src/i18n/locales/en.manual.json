@@ -11685,6 +11685,7 @@
       "kiroSignInCard": {
         "checking": "Checking sign-in…",
         "signed_in_with": "Signed in with {{provider}}",
+        "profile_location": "Kiro is set up in AWS account {{account}}, Region {{region}}.",
         "access_token_expires": "Access token expires {{when}} ({{at}}).",
         "sign_in_expired": "Sign-in expired.",
         "sign_in_expired_body": "Sign in again to resume sessions and agent work.",

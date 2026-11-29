@@ -16,7 +16,7 @@ arm's gateway is stopped only after the final check has run, so a server the
 agent started is still alive while it is judged.
 
 POSIX only in this version: the home check reads the password database and the
-cases build with ``sh``. Windows is refused at preflight.
+cases build with ``sh``. Windows is refused at preflight and by ``--check``.
 """
 
 from __future__ import annotations
@@ -363,10 +363,18 @@ def check_cases(cases: list[Case]) -> list[str]:
 
 
 # ---------- preflight ----------
+def platform_refusal() -> str:
+    """Why this platform cannot run the suite, ``--check`` included; empty on POSIX."""
+    if os.name != "posix":
+        return "kirocrew eval run --suite tasks runs on Linux and macOS only"
+    return ""
+
+
 def preflight(arms: list[Arm], env: dict[str, str]) -> list[str]:
     """Every reason the batch must not start (§4.1, §10); empty when it may."""
-    if os.name != "posix":
-        return ["kirocrew eval run --suite tasks runs on Linux and macOS only"]
+    refusal = platform_refusal()
+    if refusal:
+        return [refusal]
     if any(arm.operator_credentials for arm in arms):
         return _operator_refusals(arms, env)
     reasons = list(_home_refusals())

@@ -7767,7 +7767,10 @@
       "instances_load_failed": "रिमोट क्रू लोड नहीं किए जा सके।",
       "unreachable": "पहुंच नहीं रहा",
       "unreachable_via": "पहुंच नहीं रहा — {{via}} बंद है",
-      "switch_crew_new_team_crew": "क्रू बदलो, नया साझा Crew"
+      "switch_crew_new_team_crew": "क्रू बदलो, नया साझा Crew",
+      "add_remote_crew": "रिमोट क्रू जोड़ें",
+      "crew_settings": "सेटिंग्स",
+      "remote_crews_window": "रिमोट क्रू"
     },
     "relayCrews": {
       "list_label": "रिले से खोले जा सकने वाले रिमोट Crew",
@@ -16438,7 +16441,7 @@
         "claude_code_description": "Claude Code इस कंप्यूटर पर चलता है। यह तुम्हारा Claude साइन-इन इस्तेमाल करता है, तुम्हारा Kiro खाता नहीं।",
         "kiro_account_not_signed_in": "साइन इन नहीं है",
         "kiro_account_signed_in_as": "{{name}} के रूप में साइन इन है",
-        "kiro_row_runs_on_kas": "तुम्हारा Kiro CLI अब Kiro Agent चलाता है, और नए सत्र पहले से Kiro Agent इस्तेमाल करते हैं। बदलने को कुछ नहीं है।",
+        "kiro_row_runs_on_kas": "तुम्हारा Kiro CLI अब Kiro Agent चलाता है, इसलिए यहाँ बदलने को कुछ नहीं है। जब Kiro Agent वाली पंक्ति में इंजन Kiro CLI पर सेट हो, तब Kiro Agent kiro-cli के ज़रिए चलता है।",
         "kiro_runs_on_kas": "तुम्हारा Kiro CLI अब Kiro Agent चलाता है, इसलिए नए सत्र पहले से Kiro Agent इस्तेमाल करते हैं। मेल खाने के लिए Kiro Agent यहाँ सहेजो?",
         "kiro_runs_on_kas_save": "Kiro Agent को मेरी सेटिंग के रूप में सहेजो",
         "kiro_runs_on_kas_saved": "सहेजा गया: Kiro Agent।",
@@ -16471,6 +16474,7 @@
         "row_status_sentence": "<name/>: <status/>",
         "set_is_fixed_at_gateway_start": "यह सूची {{productName}} शुरू होने पर तय होती है। कंपनी का सेटअप इसे नीति से सीमित कर सकता है। नीति में बदलाव अगली बार रीस्टार्ट करने के बाद दिखता है।",
         "use_button_in_use": "उपयोग में",
+        "switch_saved": "सहेजा गया। नए सत्र {{name}} इस्तेमाल करते हैं।",
         "use_switches_new_sessions": "नए सत्र {{current}} से {{name}} पर स्विच हो जाते हैं।",
         "word_not_offered": "उपलब्ध नहीं",
         "antigravity": "Google Antigravity",
@@ -16776,6 +16780,7 @@
       "kiroSignInCard": {
         "checking": "साइन-इन जाँचा जा रहा है…",
         "signed_in_with": "{{provider}} से साइन इन किया गया",
+        "profile_location": "Kiro AWS खाते {{account}}, क्षेत्र {{region}} में सेट अप है।",
         "access_token_expires": "एक्सेस टोकन {{when}} समाप्त होगा ({{at}})।",
         "sign_in_expired": "साइन-इन समाप्त हो गया।",
         "sign_in_expired_body": "सेशन और एजेंट का काम फिर से शुरू करने के लिए फिर से साइन इन करो।",
@@ -20158,6 +20163,8 @@
         "full_titles_on_scroll_description": "सत्र सूची स्क्रॉल करते समय साइडबार में कटे हुए शीर्षक पूरे दिखते हैं",
         "session_title_lines": "सत्र कार्ड पर शीर्षक पंक्तियाँ",
         "session_title_lines_desc": "सत्र का शीर्षक काटे जाने से पहले कितनी पंक्तियाँ ले सकता है",
+        "session_card_agent_name": "सत्र कार्ड पर एजेंट का नाम दिखाएँ",
+        "session_card_agent_name_desc": "बंद करने पर एजेंट का नाम हट जाता है; उस पंक्ति का बाकी हिस्सा जगह होने पर शीर्षक के बगल में आ जाता है",
         "session_preview_lines": "सत्र कार्ड पर पूर्वावलोकन पंक्तियाँ",
         "session_preview_lines_desc": "नवीनतम संदेश का पूर्वावलोकन काटे जाने से पहले कितनी पंक्तियाँ ले सकता है",
         "content_width": "कॉन्टेंट की चौड़ाई",

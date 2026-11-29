@@ -449,7 +449,7 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
     """``kirocrew eval run --suite tasks``: run or ``--check`` the task cases; the exit code.
 
     Exit: 0 every scored run passed, 1 a run FAILED (or none was scored), 2 usage,
-    3 preflight refused (rfc-builtin-eval.md §3.4).
+    3 preflight refused, or ``--check`` off POSIX (rfc-builtin-eval.md §3.4).
     """
     import os
 
@@ -469,6 +469,10 @@ def _run_eval_tasks(args: argparse.Namespace) -> int:
         print(safe_terminal_line(f"Error: no cases under {suite_dir}/cases."), file=sys.stderr)
         return 2
     if args.check:
+        refusal = tasks.platform_refusal()
+        if refusal:
+            print(f"Refused: {refusal}", file=sys.stderr)
+            return 3
         problems = tasks.check_cases(cases)
         for line in problems:
             print(safe_terminal_line(f"FAIL {line}"), file=sys.stderr)

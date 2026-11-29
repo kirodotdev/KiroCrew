@@ -7976,7 +7976,10 @@
       "instances_load_failed": "No se pudieron cargar los equipos remotos.",
       "unreachable": "sin acceso",
       "unreachable_via": "sin acceso — {{via}} está caído",
-      "switch_crew_new_team_crew": "Cambiar de crew, nueva Crew compartida"
+      "switch_crew_new_team_crew": "Cambiar de crew, nueva Crew compartida",
+      "add_remote_crew": "Añadir crew remoto",
+      "crew_settings": "Ajustes",
+      "remote_crews_window": "Crews remotos"
     },
     "relayCrews": {
       "list_label": "Crews remotas que puedes abrir a través del relay",
@@ -16880,7 +16883,7 @@
         "claude_code_description": "Claude Code se ejecuta en este equipo. Usa tu inicio de sesión de Claude, no tu cuenta de Kiro.",
         "kiro_account_not_signed_in": "No has iniciado sesión",
         "kiro_account_signed_in_as": "Sesión iniciada como {{name}}",
-        "kiro_row_runs_on_kas": "Tu Kiro CLI ahora ejecuta Kiro Agent, y las sesiones nuevas ya usan Kiro Agent. No hay nada que cambiar.",
+        "kiro_row_runs_on_kas": "Tu Kiro CLI ahora ejecuta Kiro Agent, así que aquí no hay nada que cambiar. Kiro Agent funciona a través de kiro-cli cuando Motor, en la fila de Kiro Agent, está en Kiro CLI.",
         "kiro_runs_on_kas": "Tu Kiro CLI ahora ejecuta Kiro Agent, así que las sesiones nuevas ya usan Kiro Agent. ¿Guardar Kiro Agent aquí para que coincida?",
         "kiro_runs_on_kas_save": "Guardar Kiro Agent como mi ajuste",
         "kiro_runs_on_kas_saved": "Guardado: Kiro Agent.",
@@ -16913,6 +16916,7 @@
         "row_status_sentence": "<name/>: <status/>",
         "set_is_fixed_at_gateway_start": "Esta lista se fija cuando {{productName}} se inicia. Una instalación de empresa puede limitarla con una política. Un cambio de política se ve tras el siguiente reinicio.",
         "use_button_in_use": "En uso",
+        "switch_saved": "Guardado. Las sesiones nuevas usan {{name}}.",
         "use_switches_new_sessions": "Las sesiones nuevas pasan de {{current}} a {{name}}.",
         "word_not_offered": "No ofrecido",
         "antigravity": "Google Antigravity",
@@ -17219,6 +17223,7 @@
       "kiroSignInCard": {
         "checking": "Comprobando el inicio de sesión…",
         "signed_in_with": "Sesión iniciada con {{provider}}",
+        "profile_location": "Kiro está configurado en la cuenta de AWS {{account}}, región {{region}}.",
         "access_token_expires": "El token de acceso caduca {{when}} ({{at}}).",
         "sign_in_expired": "Inicio de sesión caducado.",
         "sign_in_expired_body": "Vuelve a iniciar sesión para reanudar las sesiones y el trabajo de los agentes.",
@@ -20701,6 +20706,8 @@
         "full_titles_on_scroll_description": "Al desplazar la lista de sesiones, los títulos que recorta la barra lateral se muestran completos",
         "session_title_lines": "Líneas de título en las tarjetas de sesión",
         "session_title_lines_desc": "Cuántas líneas puede ocupar el título de una sesión antes de recortarse",
+        "session_card_agent_name": "Mostrar el nombre del agente en las tarjetas de sesión",
+        "session_card_agent_name_desc": "Desactívalo para quitar el nombre del agente; si el resto de esa fila cabe, sube junto al título",
         "session_preview_lines": "Líneas de vista previa en las tarjetas de sesión",
         "session_preview_lines_desc": "Cuántas líneas puede ocupar la vista previa del último mensaje antes de recortarse",
         "content_width": "Ancho del contenido",

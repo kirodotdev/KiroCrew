@@ -7558,7 +7558,10 @@
       "instances_load_failed": "원격 크루를 불러올 수 없습니다.",
       "unreachable": "연결 불가",
       "unreachable_via": "연결 불가 — {{via}} 중단",
-      "switch_crew_new_team_crew": "Crew 전환, 새 공유 Crew"
+      "switch_crew_new_team_crew": "Crew 전환, 새 공유 Crew",
+      "add_remote_crew": "원격 크루 추가",
+      "crew_settings": "설정",
+      "remote_crews_window": "원격 크루"
     },
     "relayCrews": {
       "list_label": "릴레이로 열 수 있는 원격 Crew",
@@ -15996,7 +15999,7 @@
         "claude_code_description": "Claude Code는 이 컴퓨터에서 실행됩니다. Kiro 계정이 아니라 Claude 로그인을 사용합니다.",
         "kiro_account_not_signed_in": "로그인되어 있지 않음",
         "kiro_account_signed_in_as": "{{name}}(으)로 로그인됨",
-        "kiro_row_runs_on_kas": "이제 Kiro CLI가 Kiro Agent를 실행하고, 새 세션은 이미 Kiro Agent를 사용합니다. 바꿀 것이 없습니다.",
+        "kiro_row_runs_on_kas": "이제 Kiro CLI가 Kiro Agent를 실행하므로 여기서 바꿀 것이 없습니다. Kiro Agent 행의 엔진이 Kiro CLI로 설정되어 있으면 Kiro Agent는 kiro-cli를 통해 실행됩니다.",
         "kiro_runs_on_kas": "이제 Kiro CLI가 Kiro Agent를 실행하므로 새 세션은 이미 Kiro Agent를 사용합니다. 맞추기 위해 Kiro Agent를 여기에 저장할까요?",
         "kiro_runs_on_kas_save": "Kiro Agent를 내 설정으로 저장",
         "kiro_runs_on_kas_saved": "저장됨: Kiro Agent.",
@@ -16029,6 +16032,7 @@
         "row_status_sentence": "<name/>: <status/>",
         "set_is_fixed_at_gateway_start": "이 목록은 {{productName}}이(가) 시작될 때 정해집니다. 회사 환경에서는 정책으로 제한할 수 있습니다. 정책 변경은 다음 재시작 후에 보입니다.",
         "use_button_in_use": "사용 중",
+        "switch_saved": "저장했습니다. 새 세션은 {{name}}을(를) 사용합니다.",
         "use_switches_new_sessions": "새 세션은 {{current}}에서 {{name}}(으)로 전환됩니다.",
         "word_not_offered": "제공 안 함",
         "antigravity": "Google Antigravity",
@@ -16333,6 +16337,7 @@
       "kiroSignInCard": {
         "checking": "로그인 상태 확인 중…",
         "signed_in_with": "{{provider}}(으)로 로그인됨",
+        "profile_location": "Kiro는 AWS 계정 {{account}}, 리전 {{region}}에 설정되어 있습니다.",
         "access_token_expires": "액세스 토큰이 {{when}} 만료됩니다 ({{at}}).",
         "sign_in_expired": "로그인이 만료됨.",
         "sign_in_expired_body": "세션과 에이전트 작업을 재개하려면 다시 로그인하세요.",
@@ -19615,6 +19620,8 @@
         "full_titles_on_scroll_description": "세션 목록을 스크롤하는 동안 사이드바에서 잘린 제목을 전체로 보여 줍니다",
         "session_title_lines": "세션 카드의 제목 줄 수",
         "session_title_lines_desc": "세션 제목이 잘리기 전까지 사용할 수 있는 줄 수",
+        "session_card_agent_name": "세션 카드에 에이전트 이름 표시",
+        "session_card_agent_name_desc": "끄면 에이전트 이름이 사라지고, 그 줄의 나머지가 들어갈 자리가 있으면 제목 옆으로 이동합니다",
         "session_preview_lines": "세션 카드의 미리보기 줄 수",
         "session_preview_lines_desc": "최신 메시지 미리보기가 잘리기 전까지 사용할 수 있는 줄 수",
         "content_width": "콘텐츠 너비",

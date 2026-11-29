@@ -1732,8 +1732,13 @@ def main() -> None:
     # every later config_dir() is a cheap lookup; a fresh install with no legacy
     # home just creates the directory.
     from kiro_crew.config.paths import ensure_data_home
+    from kiro_crew.config.validation import prime_extension_config_keys
 
     ensure_data_home()
+    # Before the first config load (telemetry reads it next): validation only
+    # reads the app and plugin key snapshot, so an unprimed one warns about
+    # every top-level section a plugin owns. Synchronous, so off the loop.
+    prime_extension_config_keys()
     _prepare_telemetry()
     # The gateway's PATH part, for the launch approval fold. Taken out of the
     # env so no backend inherits it.

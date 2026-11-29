@@ -7558,7 +7558,10 @@
       "instances_load_failed": "无法加载远程团队。",
       "unreachable": "连不上",
       "unreachable_via": "连不上 — {{via}} 挂了",
-      "switch_crew_new_team_crew": "切换 Crew，新的共享 Crew"
+      "switch_crew_new_team_crew": "切换 Crew，新的共享 Crew",
+      "add_remote_crew": "添加远程 Crew",
+      "crew_settings": "设置",
+      "remote_crews_window": "远程 Crew"
     },
     "relayCrews": {
       "list_label": "可通过中继打开的远程 Crew",
@@ -15996,7 +15999,7 @@
         "claude_code_description": "Claude Code 在这台电脑上运行。它使用你的 Claude 登录，而不是 Kiro 账户。",
         "kiro_account_not_signed_in": "未登录",
         "kiro_account_signed_in_as": "已登录为 {{name}}",
-        "kiro_row_runs_on_kas": "你的 Kiro CLI 现在运行 Kiro Agent，新会话已经在用 Kiro Agent。这里没有需要切换的。",
+        "kiro_row_runs_on_kas": "你的 Kiro CLI 现在运行 Kiro Agent，所以这里没有需要切换的。当 Kiro Agent 一行里的引擎设为 Kiro CLI 时，Kiro Agent 通过 kiro-cli 运行。",
         "kiro_runs_on_kas": "你的 Kiro CLI 现在运行 Kiro Agent，所以新会话已经在用 Kiro Agent。要在这里保存 Kiro Agent 以保持一致吗？",
         "kiro_runs_on_kas_save": "将 Kiro Agent 保存为我的设置",
         "kiro_runs_on_kas_saved": "已保存：Kiro Agent。",
@@ -16029,6 +16032,7 @@
         "row_status_sentence": "<name/>：<status/>",
         "set_is_fixed_at_gateway_start": "此列表在 {{productName}} 启动时确定。公司部署可以用策略限制它。策略修改在下次重启后生效。",
         "use_button_in_use": "正在使用",
+        "switch_saved": "已保存。新会话使用 {{name}}。",
         "use_switches_new_sessions": "新会话将从 {{current}} 切换到 {{name}}。",
         "word_not_offered": "未提供",
         "antigravity": "Google Antigravity",
@@ -16333,6 +16337,7 @@
       "kiroSignInCard": {
         "checking": "正在检查登录状态…",
         "signed_in_with": "已通过 {{provider}} 登录",
+        "profile_location": "Kiro 设置在 AWS 账户 {{account}}，区域 {{region}}。",
         "access_token_expires": "访问令牌 {{when}} 到期（{{at}}）。",
         "sign_in_expired": "登录已失效。",
         "sign_in_expired_body": "重新登录即可恢复会话和 agent 工作。",
@@ -19615,6 +19620,8 @@
         "full_titles_on_scroll_description": "滚动会话列表时，完整显示被侧边栏截断的标题",
         "session_title_lines": "会话卡片的标题行数",
         "session_title_lines_desc": "会话标题在被截断前可占用的行数",
+        "session_card_agent_name": "在会话卡片上显示代理名称",
+        "session_card_agent_name_desc": "关闭后不再显示代理名称；这一行其余内容放得下时，会移到标题旁边",
         "session_preview_lines": "会话卡片的预览行数",
         "session_preview_lines_desc": "最新消息预览在被截断前可占用的行数",
         "content_width": "内容宽度",

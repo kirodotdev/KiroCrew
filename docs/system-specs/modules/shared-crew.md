@@ -1718,7 +1718,10 @@ read it, never presence or a permission. The slot projection and the owner's
 `participants_dropped`; the roster reads the live slot only, never a transcript.
 The session row draws up to three initials chips after the
 creator byline under the byline's rule, then "+N" counting the rest and the
-dropped; the Bots roster draws the same chips after the Bot's name on a team
+dropped; where that line floats beside the title (agent name off) and is too
+narrow, whole chips drop from
+the end ("+N" first) and at least one stays, while the group's accessible name
+still gives the full count; the Bots roster draws the same chips after the Bot's name on a team
 Crew (`ParticipantChips`). A session written before this field draws none until
 someone writes in it again.
 

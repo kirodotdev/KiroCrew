@@ -7558,7 +7558,10 @@
       "instances_load_failed": "リモートクルーを読み込めませんでした。",
       "unreachable": "到達不可",
       "unreachable_via": "到達不可 — {{via}} が停止中",
-      "switch_crew_new_team_crew": "Crew を切り替え、新しい共有 Crew"
+      "switch_crew_new_team_crew": "Crew を切り替え、新しい共有 Crew",
+      "add_remote_crew": "リモート Crew を追加",
+      "crew_settings": "設定",
+      "remote_crews_window": "リモート Crew"
     },
     "relayCrews": {
       "list_label": "リレー経由で開けるリモート Crew",
@@ -15996,7 +15999,7 @@
         "claude_code_description": "Claude Code はこのコンピューターで動きます。Kiro アカウントではなく、Claude のサインインを使います。",
         "kiro_account_not_signed_in": "サインインしていません",
         "kiro_account_signed_in_as": "{{name}} としてサインイン中",
-        "kiro_row_runs_on_kas": "お使いの Kiro CLI は現在 Kiro Agent を実行し、新しいセッションはすでに Kiro Agent を使っています。切り替えるものはありません。",
+        "kiro_row_runs_on_kas": "お使いの Kiro CLI は現在 Kiro Agent を実行しているため、ここで切り替えるものはありません。Kiro Agent の行でエンジンが Kiro CLI のとき、Kiro Agent は kiro-cli 経由で動きます。",
         "kiro_runs_on_kas": "お使いの Kiro CLI は現在 Kiro Agent を実行するため、新しいセッションはすでに Kiro Agent を使っています。合わせるために Kiro Agent をここに保存しますか？",
         "kiro_runs_on_kas_save": "Kiro Agent を自分の設定として保存",
         "kiro_runs_on_kas_saved": "保存しました：Kiro Agent。",
@@ -16029,6 +16032,7 @@
         "row_status_sentence": "<name/>：<status/>",
         "set_is_fixed_at_gateway_start": "この一覧は {{productName}} の起動時に決まります。会社の環境ではポリシーで制限できます。ポリシーの変更は次回の再起動後に反映されます。",
         "use_button_in_use": "使用中",
+        "switch_saved": "保存しました。新しいセッションは {{name}} を使います。",
         "use_switches_new_sessions": "新しいセッションは {{current}} から {{name}} に切り替わります。",
         "word_not_offered": "非提供",
         "antigravity": "Google Antigravity",
@@ -16333,6 +16337,7 @@
       "kiroSignInCard": {
         "checking": "サインイン状態を確認しています…",
         "signed_in_with": "{{provider}} でサインイン済み",
+        "profile_location": "Kiro は AWS アカウント {{account}}、リージョン {{region}} で設定されています。",
         "access_token_expires": "アクセストークンは {{when}} に期限切れになります（{{at}}）。",
         "sign_in_expired": "サインインが失効しました。",
         "sign_in_expired_body": "セッションとエージェントの作業を再開するには、再度サインインしてください。",
@@ -19615,6 +19620,8 @@
         "full_titles_on_scroll_description": "セッションリストをスクロールしている間、サイドバーで切れたタイトルを全文表示します",
         "session_title_lines": "セッションカードのタイトル行数",
         "session_title_lines_desc": "セッションタイトルが切り詰められるまでに使える行数",
+        "session_card_agent_name": "セッションカードにエージェント名を表示",
+        "session_card_agent_name_desc": "オフにするとエージェント名が消え、その行の残りが収まる場合はタイトルの横に移ります",
         "session_preview_lines": "セッションカードのプレビュー行数",
         "session_preview_lines_desc": "最新メッセージのプレビューが切り詰められるまでに使える行数",
         "content_width": "コンテンツ幅",
