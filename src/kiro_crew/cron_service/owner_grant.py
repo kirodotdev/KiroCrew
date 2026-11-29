@@ -33,9 +33,10 @@ it, with the Bot's Profile mode at that moment.
 Anything missing, unreadable or different answers "no grant", which is today's
 behaviour: the call goes to the approval prompt. A held Bot limit still reaches
 the prompt (``fields.auto_job_approver``). The sandbox seals the store's directory
-read-only (``security.md``), so a sandboxed agent cannot forge a stored mode, and one
-forged outside a sandbox could only lift a job to what the Bot's live Profile already
-gives its worker.
+read-only (``security.md``), so a sandboxed agent cannot forge a stored mode. As a second
+layer a stored grant also counts only when a trusted writer vouched for it
+(``cron_service.auto_vouch``), and even then it could only lift a job to what the
+Bot's live Profile already gives its worker.
 
 shortcut: only ``trust`` carries. A ``trust_reads`` Profile stores its mode but
 the job keeps asking, because the cron turn has no read-only auto-approve rung.
@@ -170,7 +171,8 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
     """Give each job a Bot made before ``cron_add`` stamped grants its Bot's grant, once.
 
     Never raises. Runs at start, before the scheduler arms, and only while
-    :data:`MIGRATION_MARKER` is absent; the marker is written after a pass that
+    :data:`MIGRATION_MARKER` is absent both beside the store and in the masked
+    vouch leaf (``auto_vouch.VOUCH_LEAF``); the marker is written after a pass that
     read the store, so a second start is a no-op. A job is stamped only when
     :func:`_proven_owner` proves its maker is the Bot it runs as, with that
     Bot's Profile mode now; a job with a grant already, an unknown or a
@@ -180,16 +182,34 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
     """
     from kiro_crew.atomic_write import atomic_write
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.cron_service.auto_vouch import (
+        VOUCH_LEAF,
+        publish_store,
+        strip_unvouched_records,
+    )
     from kiro_crew.cron_service.store import cron_store_lock
     from kiro_crew.cron_service.store_location import writable_store_path
+    from kiro_crew.owner_only_files import mkdirs_owner_only
 
     marker = store_dir / MIGRATION_MARKER
+    # The same marker in the masked vouch leaf: deleting the visible one from a
+    # sandbox must not re-run this pass over records the sandbox wrote, because
+    # every field ``_proven_owner`` compares is in the record.
+    held = store_dir / VOUCH_LEAF / MIGRATION_MARKER
+
+    def _mark_done() -> None:
+        atomic_write(marker, "1\n")
+        mkdirs_owner_only(held.parent)
+        atomic_write(held, "1\n")
+
     try:
         path = writable_store_path(store_dir)
-        if marker.exists():
+        if marker.exists() or held.exists():
+            if not held.exists():
+                _mark_done()
             return []
         if not path.is_file():
-            atomic_write(marker, "1\n")
+            _mark_done()
             return []
         if config is None:
             config = KiroCrewConfig.load()
@@ -198,9 +218,14 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
             records = data.get("jobs") if isinstance(data, dict) else None
             if not isinstance(records, list):
                 return []
+            # Never re-publish a grant a sandboxed writer planted (``auto_vouch``),
+            # and never restamp one: a job with a grant already is left as it is.
+            stripped = set(strip_unvouched_records(store_dir, records))
             stamped: list[str] = []
             for record in records:
                 if not isinstance(record, dict) or record.get("owner_member_id"):
+                    continue
+                if str(record.get("id") or "") in stripped:
                     continue
                 owner, mode = _proven_owner(record, config)
                 if not owner:
@@ -209,8 +234,8 @@ def migrate_owner_grants(store_dir: Path, config: Any = None) -> list[str]:
                 record["owner_approval_mode"] = mode
                 stamped.append(str(record.get("id") or ""))
             if stamped:
-                atomic_write(path, json.dumps(data, indent=2))
-            atomic_write(marker, "1\n")
+                publish_store(store_dir, path, json.dumps(data, indent=2))
+            _mark_done()
         return stamped
     except Exception:
         logger.warning("Bot jobs made before owner grants were not stamped", exc_info=True)

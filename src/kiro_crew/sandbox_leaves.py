@@ -189,6 +189,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # unsandboxed gateway reads or writes it. Deliberately NOT under ``trust/``,
     # which stays read-write for the SEL log.
     "vouched-executions",
+    # The gateway's MACs of the cron jobs whose ``auto`` approval or Bot owner grant it
+    # (or the owner's own ``kirocrew cron``) wrote (``cron_service.auto_vouch``).
+    # ``crons.json`` stays read-write in-sandbox, so this record is what decides a
+    # grant counts: masked so a sandboxed writer can neither read nor forge one.
+    "cron-vouch",
     # Quarantine markers for auto-improvement clones whose provisional rollback AND
     # retirement both failed. Each marker is the only durable record that a clone still
     # carrying a REFUSED, unscanned commit must never be reused, and the process it has to

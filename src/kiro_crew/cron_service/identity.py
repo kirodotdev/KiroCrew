@@ -594,8 +594,8 @@ def migrate_legacy_member_schedules(store_dir: Path) -> list[str]:
     """
     from dataclasses import replace
 
-    from kiro_crew.atomic_write import atomic_write
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.cron_service.auto_vouch import publish_store, strip_unvouched_records
     from kiro_crew.cron_service.store import cron_store_lock
     from kiro_crew.cron_service.store_location import writable_store_path
 
@@ -609,6 +609,8 @@ def migrate_legacy_member_schedules(store_dir: Path) -> list[str]:
             records = data.get("jobs") if isinstance(data, dict) else None
             if not isinstance(records, list):
                 return []
+            # Never re-publish a grant a sandboxed writer planted (``auto_vouch``).
+            strip_unvouched_records(store_dir, records)
             migrated: list[str] = []
             for record in records:
                 # The old build wrote no execution_context key at all.
@@ -640,7 +642,7 @@ def migrate_legacy_member_schedules(store_dir: Path) -> list[str]:
                 record["member_id"] = execution.member_id or ""
                 migrated.append(job.id)
             if migrated:
-                atomic_write(path, json.dumps(data, indent=2))
+                publish_store(store_dir, path, json.dumps(data, indent=2))
         return migrated
     except Exception:
         logger.warning("pre-identity member schedules were not upgraded", exc_info=True)
@@ -860,8 +862,8 @@ def migrate_member_named_template_schedules(store_dir: Path) -> list[str]:
     stays as it is for the next start, and the others proceed. Under the store
     lock. Returns the moved ids.
     """
-    from kiro_crew.atomic_write import atomic_write
     from kiro_crew.config.loader import KiroCrewConfig
+    from kiro_crew.cron_service.auto_vouch import publish_store, strip_unvouched_records
     from kiro_crew.cron_service.store import cron_store_lock
     from kiro_crew.cron_service.store_location import writable_store_path
     from kiro_crew.execution_context import derive_execution, execution_from_record
@@ -876,6 +878,8 @@ def migrate_member_named_template_schedules(store_dir: Path) -> list[str]:
             records = data.get("jobs") if isinstance(data, dict) else None
             if not isinstance(records, list):
                 return []
+            # Never re-publish a grant a sandboxed writer planted (``auto_vouch``).
+            strip_unvouched_records(store_dir, records)
             moved: list[str] = []
             for record in records:
                 if (
@@ -916,7 +920,7 @@ def migrate_member_named_template_schedules(store_dir: Path) -> list[str]:
                 record["memory_store"] = new.store.legacy_name
                 moved.append(job.id)
             if moved:
-                atomic_write(path, json.dumps(data, indent=2))
+                publish_store(store_dir, path, json.dumps(data, indent=2))
         return moved
     except Exception:
         logger.warning("schedules naming a crew member as a template were not moved", exc_info=True)

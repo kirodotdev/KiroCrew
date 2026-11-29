@@ -790,6 +790,11 @@ def apply_job_update(
         job.target_id = kwargs["target_id"] or ""
     if "approval_mode" in kwargs:
         job.approval_mode = kwargs["approval_mode"] or ""
+        from kiro_crew.cron_service.auto_vouch import STRIPPED_NOTE
+
+        # The owner turned auto back on: the "auto was turned off" note is answered.
+        if job.approval_mode == "auto" and job.last_error == STRIPPED_NOTE:
+            job.last_error = None
     if "silent" in kwargs:
         job.silent = bool(kwargs["silent"])
     if "header" in kwargs:
