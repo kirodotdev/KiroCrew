@@ -4177,8 +4177,9 @@ change card, and the server is written to the template's additions record
 
 ### A folder's own MCP servers wait for the person (`mcp.project_server`)
 
-A server in a folder's `.kiro/settings/mcp.json` or `.mcp.json` starts only once the
-person approved that launch in that folder. A session that would start one the
+A server in a folder's `.kiro/settings/mcp.json` or `.mcp.json` (for Claude Code, also
+a parent folder's `.mcp.json`) starts only once the person approved that launch in
+that folder. A session that would start one the
 record does not hold gets a server with no tools under that name instead (kiro-cli,
 KAS) or the name in `disabledMcpjsonServers` (Claude Code), and the chat shows an
 `mcp.project_server` card per held server: the file, the launch, and what changed.
