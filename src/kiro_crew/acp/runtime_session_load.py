@@ -511,12 +511,12 @@ async def load_session(
         prereg_clients = getattr(kas_extras, "mcp_prereg_clients", None)
         # Same carriage as create_session: a resumed session re-initializes
         # its servers, and the managed ones must win the same-name contest
-        # on load exactly as they did on new. User-declared servers stay in the
-        # agent block, as on new: KAS launches block servers on a cold
-        # session/load too, and the block carries a user server's ``timeout``
-        # (finish_settings_mcp); a session-level element gets KAS's 60 s unless
-        # its ``_meta.kiro`` names one the engine reads. Probe record: the session/load
-        # hoist section of docs/system-specs/modules/acp-client.md.
+        # on load exactly as they did on new. User-declared servers go where they
+        # went on new: the session-level array on an engine that reads its
+        # ``_meta.kiro.timeout``, else the agent block, which KAS launches on a
+        # cold session/load too and where it reads a user server's ``timeout``
+        # (finish_settings_mcp). Probe record: the session/load hoist section of
+        # docs/system-specs/modules/acp-client.md.
         # Read BEFORE the hoist: it moves launcher entries out of the batch, and
         # the recorded batch then lacks the snapshots this projection wrote.
         launch_snapshots = kas_env_launch.batch_snapshot_names(kas_agents)
@@ -533,6 +533,7 @@ async def load_session(
             session_token=stub_token,
             managed_entries=kas_extras.managed_entries,
             app_launches=kas_extras.app_launches,
+            user_servers=kas_extras.hoist_user_servers,
         )
         # REBIND, not just re-assign the param: the hoist changes the array, and
         # wire_servers is what the stall diagnostic and the session report read.
