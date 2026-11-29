@@ -1828,7 +1828,13 @@ on its row, on its `steer_push` frame and on the entry a requeue drains
 so a teammate's waiting message is not drawn as the reader's own before it drains.
 Nobody stands in for the viewer (`sharedCrewUi.bylineSelfId`): the reader is
 whoever the server names, by the viewer read (`/api/auth/me`) or by the mode
-read's `viewer` (`MessageByline.useReader`). A Crew is known to attribute only
+read's `viewer` (`MessageByline.useReader`). A message stamped with any id the
+mode read lists for that same known reader (`viewer_ids`) is the reader's own,
+as the list's You is: the owner writes under each local and tailnet id, so the
+owner reading over Tailscale sees what they sent under a local id as their own.
+That includes the crew window's sends, which a connected crew stamps with its
+local owner id (only the hub's owner reaches a crew window, holding that crew's
+owner credential). A Crew is known to attribute only
 once its mode has answered, so its reader is then known too and the reader's own
 message never moves across; if neither read names the reader, every stamped
 message is named, the session creator's included. While it is not yet known whether the Crew
