@@ -825,6 +825,25 @@ async def api_spawn(request: web.Request) -> web.Response:
         if withheld:
             lean_note = f"lean context: withheld {', '.join(withheld)}"
             light_note = "; ".join(part for part in (light_note, lean_note) if part)
+    # ``memory_default`` is sent only by the model's spawn tools, for a call that
+    # left include_memory unset; ``agent.subagent_memory`` then decides. A person's
+    # spawn and a crew delegation never carry it, so they keep memory as before.
+    memory_shadow = False
+    if (
+        body.get("memory_default") is True
+        and not crew
+        and cleaned.get("include_memory", True) is not False
+    ):
+        from kiro_crew.context_assembly.inclusion import (
+            CHILD_MEMORY_SHADOW,
+            CHILD_MEMORY_WITHHOLD,
+            child_memory_mode,
+        )
+
+        memory_mode = child_memory_mode()
+        if memory_mode == CHILD_MEMORY_WITHHOLD:
+            cleaned["include_memory"] = False
+        memory_shadow = memory_mode == CHILD_MEMORY_SHADOW
     can_work = parent_work_supported(state, parent_session)
     # Batch/wave identity (transport-layer params from spawn_run MCP, like
     # approval_mode/silent above): validated inline, bounded, never LLM-schema.
@@ -919,6 +938,8 @@ async def api_spawn(request: web.Request) -> web.Response:
             include_memory=cleaned.get("include_memory", True) is not False,
             include_lessons=cleaned.get("include_lessons", True) is not False,
             include_project=cleaned.get("include_project", True) is not False,
+            # Only when set, so every other spawn passes exactly what it did before.
+            **({"memory_shadow": True} if memory_shadow else {}),
             memory_store=child_memory_store,
             crew=crew,
             # An app token's run is the app's: the gate then holds a named agent to

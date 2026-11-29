@@ -142,6 +142,7 @@
         "windows_background_qos": false,
         "subagent_light_tier": false,
         "subagent_light_lean_context": false,
+        "subagent_memory": "full",
         "subagent_max_turns": 1000,
         "subagent_timeout_secs": 10800,
         "subagent_stall_idle_secs": 120,
@@ -2279,6 +2280,24 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "agent.subagent_memory",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Sub-agent Memory",
+      "help": "Whether a child the model starts gets the user's memory (preferences, stored facts, history, episodes, memory index): a spawn_run or spawn_sub_agents child, a workflow ctx.agent() node, or a task_run step. 'full' (default) loads it, as always. 'shadow' still loads it and logs, per child, the size of each memory block that 'withhold' would leave out. 'withhold' leaves it out; the child is told to ask memory_recall. A call that asks for memory (include_memory=true, ctx.agent(memory=True)) always gets it. A spawn or task a person starts, a crew delegation and lessons are not changed.",
+      "hasChildren": false,
+      "enumValues": [
+        "full",
+        "shadow",
+        "withhold"
+      ],
+      "defaultValue": "full"
     },
     {
       "path": "agent.subagent_max_turns",
