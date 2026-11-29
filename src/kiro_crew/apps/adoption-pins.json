@@ -312,14 +312,38 @@
     {
       "name": "agent-worlds",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-agent-worlds",
-      "commit": "433c1e48900b816aa7ff87f400adc6d5dec2eff4",
-      "version": "1.0.2",
-      "treeSha256": "a8302b3b1464d9e9d15390b49b5e559d891f3081766289df11dd7a8273ceef6f",
-      "archiveSha256": "3cbed22f55671500fabc09c07ca8327131992390b3a23dbe506c0fd6ae894150",
+      "commit": "9ba160acbb485894f9a8e7dfbe4cc8da5cd36951",
+      "version": "1.0.3",
+      "treeSha256": "185cf086cb1c53baec7b2675199da95654a3f489f99e0b5bf8a8c7da0f74b7f7",
+      "archiveSha256": "788f0d744fecda3cdbeeb10a4c0e605f31144616c3791d134d9d912152afdc48",
       "minAppSdkLevel": 8,
       "legacyNav": {
         "route": "/worlds",
         "icon": "Gamepad2"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "=/api/chat",
+            "/api/chat/slots",
+            "/api/approvals",
+            "=/api/crons",
+            "=/api/spawn",
+            "=/api/config/default-agent",
+            "=/api/dashboard/config"
+          ]
+        },
+        "grants": {
+          "api": [
+            "=/api/chat",
+            "/api/chat/slots",
+            "/api/approvals",
+            "=/api/crons",
+            "=/api/spawn",
+            "=/api/config/default-agent",
+            "=/api/dashboard/config"
+          ]
+        }
       }
     },
     {

@@ -498,20 +498,6 @@
       "refused_page_title": "{{route}} konnte nicht geladen werden",
       "retry": "Wiederholen"
     },
-    "agentWorlds": {
-      "manifest": {
-        "description": "Verwandelt deine laufenden Agenten in Figuren einer animierten Pixel-Art-Szene, sodass ein Blick genügt, um zu sehen, wie ausgelastet Kiro Crew ist. Jeder aktive Agent erscheint als Sprite, das reagiert, wenn Arbeit beginnt und endet, über Themenszenen hinweg, vom klassischen Büro bis zum Zauberturm oder Unterwasserlabor. Kopple es in ein eigenes Fenster aus, um es beim Arbeiten auf einem zweiten Bildschirm zu behalten.",
-        "display_name": "Agent Worlds",
-        "highlight_1": "Live-Ansicht der laufenden Agenten, als Figuren statt als Liste",
-        "highlight_2": "Themenszenen wie Büro, Panda-Höhle, Neuronales Netz, Zauberturm und Tiefseelabor",
-        "highlight_3": "In ein separates Fenster für einen zweiten Monitor auskoppeln; die Szenenauswahl bleibt synchron",
-        "highlight_4": "Merkt sich deine gewählte Szene zwischen den Besuchen",
-        "highlight_5": "Rein eine Visualisierung — sie verändert nie, was deine Agenten tun",
-        "page_label": "Welten",
-        "use_case_1": "Behalte aktive Agenten, Cronjobs und Subagenten während der Crew-Arbeit auf einem zweiten Bildschirm jederzeit im Blick.",
-        "configuration_1": "Aktiviere die App, öffne Agent Worlds, wähle eine Szene und kopple sie optional in ein eigenes Fenster aus; Anmeldedaten oder externe Dienste sind nicht erforderlich."
-      }
-    },
     "autoImprovement": {
       "findingDetail": {
         "build": "Build",
@@ -11750,38 +11736,6 @@
       "workflows": "Workflows",
       "crewlog": "Sitzungsprotokoll"
     },
-    "useSceneInteraction": {
-      "all_slots_are_occupied": "Alle Slots sind belegt",
-      "approve": "Genehmigen",
-      "click_for_thread": "für Thread klicken",
-      "close_thread_view": "Thread-Ansicht schließen",
-      "couldn_t_load_messages": "Nachrichten konnten nicht geladen werden",
-      "create_a_new_chat_session_a_new_agent_joins_this": "Neue Chat-Sitzung erstellen — ein neuer Agent betritt diese Welt",
-      "cron": "Cron{{detail}}",
-      "cron_running": "Cron · läuft",
-      "deny": "Ablehnen",
-      "idle": "Inaktiv",
-      "kiro_is_working": "Kiro arbeitet…",
-      "loading_thread": "Thread wird geladen…",
-      "message": "Nachricht {{name}}",
-      "message_sent": "Nachricht gesendet",
-      "message_this_agent": "Diesem Agenten schreiben…",
-      "needs_approval": "benötigt Genehmigung:",
-      "new_session": "+ Neue Sitzung",
-      "no_messages_yet": "Noch keine Nachrichten",
-      "open_chat": "Chat öffnen",
-      "recent_messages_for": "Neueste Nachrichten für {{name}}",
-      "retry": "Erneut versuchen",
-      "retry_sending_message": "Senden erneut versuchen",
-      "send": "Senden",
-      "send_message": "Nachricht senden",
-      "sending_message": "Nachricht wird gesendet",
-      "steer_this_agent": "Diesen Agenten steuern…",
-      "subagent": "Subagent{{detail}}",
-      "summoning": "wird herbeigerufen…",
-      "waiting_on_approval": "Warten auf Genehmigung:",
-      "working": "Arbeitet"
-    },
     "useSessionActions": {
       "close_confirm": {
         "title": "Diese Sitzung schließen?",
@@ -18814,81 +18768,6 @@
       "show_comments": "Kommentare anzeigen",
       "v": "v"
     },
-    "scenes": {
-      "config": {
-        "office_label": "Büro",
-        "office_desc": "Klassisches Pixel-Büro",
-        "panda_label": "Panda-Höhle",
-        "panda_desc": "Arbeitsplatz im Bambuswald, nur Pandas",
-        "neural_label": "Neuronales Netz",
-        "neural_desc": "Sternbildkarte",
-        "wizard_label": "Zauberturm",
-        "wizard_desc": "Alchemielabor",
-        "underwater_label": "Tiefseelabor",
-        "underwater_desc": "Unterwasserstation",
-        "mission_label": "Mission Control",
-        "mission_desc": "NASA-Kontrollzentrum",
-        "serengeti_label": "Wasserloch",
-        "serengeti_desc": "Serengeti-Savanne mit Giraffen, Warzenschweinen und Elefanten",
-        "ghost_label": "Kiro-Spuk",
-        "ghost_desc": "Kiro-Geister mit Hüten, Brillen und Umhängen"
-      },
-      "ghostScene": {
-        "friendly_hauntings_only": "nur freundliches Spuken",
-        "kiro_ghost_haunt_animation": "Animation des Kiro-Geisterspuks",
-        "kiro_ghost_haunt_text_overlay": "Text-Overlay des Kiro-Geisterspuks",
-        "kiro_haunt": "Kiro-Spuk"
-      },
-      "missionControl": {
-        "missionControlScene": {
-          "lv_level_title": "Lv.{{level}} {{title}}",
-          "mission_control_scene": "Kontrollzentrum-Szene"
-        }
-      },
-      "neuralConstellationScene": {
-        "active": "aktiv",
-        "idle": "inaktiv",
-        "neural_constellation_animation": "Animation der neuronalen Konstellation",
-        "neural_constellation_text_overlay": "Text-Overlay der neuronalen Konstellation",
-        "neural_network": "Neuronales Netz"
-      },
-      "officeScene": {
-        "active": "Aktiv",
-        "agent_office": "Agentenbüro",
-        "done": "Fertig",
-        "headquarters": "Hauptquartier",
-        "no_tasks": "Keine Aufgaben",
-        "office_scene": "Büroszene",
-        "office_scene_labels": "Beschriftungen der Büroszene",
-        "to_do": "Zu erledigen"
-      },
-      "pandaOfficeScene": {
-        "panda_den": "🐼 Panda-Höhle",
-        "panda_office_scene": "Panda-Büroszene",
-        "panda_office_scene_labels": "Beschriftungen der Panda-Büroszene"
-      },
-      "underwaterLabScene": {
-        "deep_sea_lab": "Tiefseelabor",
-        "research_station": "Forschungsstation",
-        "underwater_lab_scene": "Unterwasserlabor-Szene",
-        "underwater_lab_scene_labels": "Beschriftungen der Unterwasserlabor-Szene"
-      },
-      "wateringHoleScene": {
-        "on_the_savanna": "{{n}}/{{total}} in der Savanne",
-        "watering_hole": "Wasserloch",
-        "watering_hole_scene": "Wasserloch-Szene",
-        "watering_hole_scene_labels": "Beschriftungen der Wasserloch-Szene"
-      },
-      "wizardTowerScene": {
-        "arcane_academy": "Arkane Akademie",
-        "casting": "zaubert",
-        "empty": "leer",
-        "i_see": "Aha!",
-        "resting": "ruht",
-        "wizard_tower_scene": "Zauberturm-Szene",
-        "wizard_tower_spell_text": "Zauberspruchtext des Zauberturms"
-      }
-    },
     "schedulePage": {
       "actions": "Aktionen",
       "owning_session_help": "Ein Job ohne besitzende Sitzung ist für cron_list im Chat unsichtbar und wird über diese Seite oder die CLI verwaltet.",
@@ -22999,28 +22878,6 @@
       "webhook_settings_are_unavailable": "Webhook-Einstellungen sind nicht verfügbar",
       "webhooks": "Webhooks",
       "unassigned": "Nicht zugewiesen"
-    },
-    "worldsPage": {
-      "agent_worlds": "Agent Worlds",
-      "focus_popout": "Ausgekoppeltes Fenster fokussieren",
-      "hide_controls": "Steuerung ausblenden",
-      "playing_in_popout_window": "Wird im ausgekoppelten Fenster abgespielt",
-      "pop_out_to_separate_window": "In ein separates Fenster auskoppeln",
-      "show_controls": "Steuerung anzeigen",
-      "agents_present_one": "{{n}} Agent vorhanden",
-      "agents_present_other": "{{n}} Agenten vorhanden",
-      "agents_active_one": "{{n}} aktiv",
-      "agents_active_other": "{{n}} aktiv",
-      "slots_open_one": "{{n}} Slot frei",
-      "slots_open_other": "{{n}} Slots frei",
-      "summary": "{{present}} · {{active}} · {{open}}",
-      "scene_label": "Szene",
-      "scene_button": "Szene {{label}}: {{desc}}"
-    },
-    "worldsPopout": {
-      "hide_controls": "Steuerung ausblenden",
-      "show_controls": "Steuerung anzeigen",
-      "scene_label": "Szene"
     },
     "membersPage": {
       "drawer_delegated_working": "Delegierte Aufgaben laufen",

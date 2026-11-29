@@ -145,7 +145,7 @@ answered from any run page without opening the YAML.
 - `feature` is a slug from the closed registry `scenarios.FEATURES`, one per product
   area, in report order: `chat`, `side-panel`, `terminal`, `sidebar`, `navigation`,
   `topbar`, `search`, `members`, `capabilities`, `connections`, `memory`, `knowledge`,
-  `artifacts`, `files`, `browser-panel`, `apps`, `task-runner`, `worlds`, `dev-fleet`,
+  `artifacts`, `files`, `browser-panel`, `apps`, `task-runner`, `dev-fleet`,
   `schedule`, `api`, `webhooks`, `channels`, `voice`, `notifications`, `computer-use`,
   `instances`, `remote-instances`, `popout`, `auth`, `onboarding`, `settings`, `themes`,
   `security`, `developer`. A closed list, not a free-form slug, so a typo cannot split

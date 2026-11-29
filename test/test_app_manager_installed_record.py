@@ -278,10 +278,13 @@ class TestInstalledApp:
 
     def test_uninstall_locked_rejected(self, tmp_path, app_home):
         """lifecycle=locked apps cannot be uninstalled."""
+        from kiro_crew.apps.discovery import discover_builtin_apps
         from kiro_crew.apps.manager import register_builtin_apps
 
         register_builtin_apps()
-        result = uninstall_app("agent-worlds")
+        # Any built-in the wheel still ships is registered locked.
+        name = sorted(app["name"] for app in discover_builtin_apps())[0]
+        result = uninstall_app(name)
         assert not result.ok
         assert "locked" in result.error
 

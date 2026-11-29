@@ -27,8 +27,8 @@ export function withMemorySource(label: string, source: MemorySource | null): st
  * the first word is the agent's identity and the second is its inherited state.
  * Degrades to the literal `default` until the default loads or when none is
  * configured. The inherited-default tooltip also explains the dynamic binding
- * on interactive surfaces. Textual (not a styled badge) because the Worlds scene
- * layers render it as a plain string.
+ * on interactive surfaces. Textual (not a styled badge) so a surface that can
+ * only render a plain string shows the same words.
  *
  * The one shared spelling for every surface that renders this state; do not
  * inline copies.

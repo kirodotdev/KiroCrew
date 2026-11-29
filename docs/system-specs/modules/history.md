@@ -803,7 +803,7 @@ with no key: the could-not-open notice (`pages/chat/page/ChatPaneNotices.tsx`) a
 the Memory tab's failed-consolidation line (`pages/overview/MemoryTab.tsx`).
 Other on-screen names read "Untitled session" too: a pane's fork-of tag
 (`components/ChatPane.tsx`) and an embedded tab (`components/EmbedTabStrip.tsx`),
-whose hover titles keep the key; the scene agent list (`hooks/useAgentSync.ts`);
+whose hover titles keep the key;
 the Prompts tab's "Send to…" rows after the agent name, with the key on a muted second
 line (`pages/overview/PromptsTab.tsx`);
 the computer-use view's session name (`hooks/useComputerUseFrame.ts`); and a

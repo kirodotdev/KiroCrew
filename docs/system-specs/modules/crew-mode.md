@@ -452,8 +452,8 @@ namespace answers `400 default_agent_not_alias` and is never rerouted to the
 template write. `GET` returns both: `default_agent`, the Bot alias (the
 Kiro Crew config tab's select), and `default_template`, the default custom agent
 (`default_template(config)`), which the shared `['default-agent']` query reads
-so the Schedule page's agent column and the Worlds agent rail label an
-agent-less job or slot with the template it runs, never the alias. The
+so the Schedule page's agent column labels an agent-less job with the
+template it runs, never the alias. The
 chat picker's **Default for new sessions** row reads and writes the template
 default: the execution catalog's `default_agent` IS `default_template(config)`,
 the badge marks the template row of that name, the ✓ row names that agent

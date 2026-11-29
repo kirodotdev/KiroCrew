@@ -5508,27 +5508,6 @@
       "new_notifications_one": "{{count}} new notification",
       "new_notifications_other": "{{count}} new notifications"
     },
-    "useSceneInteraction": {
-      "all_slots_are_occupied": "All slots are occupied",
-      "create_a_new_chat_session_a_new_agent_joins_this": "Create a new chat session — a new agent joins this world",
-      "cron": "Cron{{detail}}",
-      "cron_running": "Cron · running",
-      "idle": "Idle",
-      "message": "Message {{name}}",
-      "message_sent": "Message sent",
-      "message_this_agent": "Message this agent…",
-      "new_session": "+ New session",
-      "recent_messages_for": "Recent messages for {{name}}",
-      "retry": "Retry",
-      "retry_sending_message": "Retry sending message",
-      "send": "Send",
-      "send_message": "Send message",
-      "sending_message": "Sending message",
-      "steer_this_agent": "Steer this agent…",
-      "subagent": "Subagent{{detail}}",
-      "summoning": "summoning…",
-      "working": "Working"
-    },
     "useSessionActions": {
       "close_confirm": {
         "title": "Close this session?",
@@ -9221,81 +9200,6 @@
       "remote_artifact_3": "Remote artifact: {{name}}",
       "show_comments": "Show comments"
     },
-    "scenes": {
-      "config": {
-        "office_label": "Office",
-        "office_desc": "Classic pixel office",
-        "panda_label": "Panda Den",
-        "panda_desc": "Bamboo forest workspace, all pandas",
-        "neural_label": "Neural Net",
-        "neural_desc": "Constellation map",
-        "wizard_label": "Wizard Tower",
-        "wizard_desc": "Alchemy lab",
-        "underwater_label": "Deep Lab",
-        "underwater_desc": "Underwater station",
-        "mission_label": "Mission Control",
-        "mission_desc": "NASA ops center",
-        "serengeti_label": "Watering Hole",
-        "serengeti_desc": "Serengeti savanna with giraffes, warthogs, and elephants",
-        "ghost_label": "Kiro Haunt",
-        "ghost_desc": "Kiro ghosts in hats, glasses, and capes"
-      },
-      "ghostScene": {
-        "kiro_ghost_haunt_animation": "Kiro ghost haunt animation",
-        "kiro_ghost_haunt_text_overlay": "Kiro ghost haunt text overlay",
-        "friendly_hauntings_only": "friendly hauntings only",
-        "kiro_haunt": "Kiro Haunt"
-      },
-      "missionControl": {
-        "missionControlScene": {
-          "mission_control_scene": "Mission control scene",
-          "lv_level_title": "Lv.{{level}} {{title}}"
-        }
-      },
-      "neuralConstellationScene": {
-        "active": "active",
-        "idle": "idle",
-        "neural_constellation_animation": "Neural constellation animation",
-        "neural_constellation_text_overlay": "Neural constellation text overlay",
-        "neural_network": "Neural Network"
-      },
-      "officeScene": {
-        "active": "Active",
-        "agent_office": "Agent Office",
-        "done": "Done",
-        "headquarters": "headquarters",
-        "no_tasks": "No tasks",
-        "office_scene": "Office scene",
-        "office_scene_labels": "Office scene labels",
-        "to_do": "To Do"
-      },
-      "pandaOfficeScene": {
-        "panda_office_scene": "Panda office scene",
-        "panda_office_scene_labels": "Panda office scene labels",
-        "panda_den": "🐼 Panda Den"
-      },
-      "underwaterLabScene": {
-        "deep_sea_lab": "Deep Sea Lab",
-        "research_station": "research station",
-        "underwater_lab_scene": "Underwater lab scene",
-        "underwater_lab_scene_labels": "Underwater lab scene labels"
-      },
-      "wateringHoleScene": {
-        "on_the_savanna": "{{n}}/{{total}} on the savanna",
-        "watering_hole": "Watering Hole",
-        "watering_hole_scene": "Watering hole scene",
-        "watering_hole_scene_labels": "Watering hole scene labels"
-      },
-      "wizardTowerScene": {
-        "arcane_academy": "Arcane Academy",
-        "casting": "casting",
-        "empty": "empty",
-        "i_see": "I see!",
-        "resting": "resting",
-        "wizard_tower_scene": "Wizard tower scene",
-        "wizard_tower_spell_text": "Wizard tower spell text"
-      }
-    },
     "schedulePage": {
       "batch_delete_failed": "Batch delete failed",
       "changes_only_how_the_calendar_grid_is_displayed": "Changes only how the calendar grid is displayed — does not change when any job actually fires.",
@@ -11421,16 +11325,6 @@
         "read_all_notes": "Read all notes",
         "lts_note": "This install is on the LTS line. LTS has its own version numbers and updates only from the LTS channel, so open-source releases with higher numbers are a separate line, not updates for it. This build carries no release notes for LTS versions."
       }
-    },
-    "worldsPage": {
-      "hide_controls": "Hide controls",
-      "show_controls": "Show controls",
-      "scene_label": "Scene"
-    },
-    "worldsPopout": {
-      "hide_controls": "Hide controls",
-      "show_controls": "Show controls",
-      "scene_label": "Scene"
     },
     "developer": {
       "featurePreviewsTab": {

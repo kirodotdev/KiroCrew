@@ -477,20 +477,6 @@
       "refused_page_title": "{{route}} を読み込めませんでした",
       "retry": "再試行"
     },
-    "agentWorlds": {
-      "manifest": {
-        "use_case_1": "クルーの作業中、実行中のエージェント、cron、サブエージェントをセカンドスクリーンで一覧できます。",
-        "configuration_1": "アプリを有効にして Agent Worlds を開き、シーンを選択します。必要なら別ウィンドウにポップアウトできます。認証情報や外部サービスは不要です。",
-        "description": "実行中のエージェントをアニメーション化されたピクセルアートシーンの文字に変えます。そのため、ひと目で Kiro Crew がどのくらい忙しいかがわかります。各アクティブなエージェントはスプライトとして表示され、仕事が開始および完了するときに反応します。クラシックなオフィスからウィザードタワーまたは水中ラボへのテーマシーンをまたいでいます。別のウィンドウにポップアウトして、作業中に2番目の画面に保つことができます。",
-        "display_name": "Agent Worlds",
-        "highlight_1": "実行中のエージェントをリストではなく文字として表示するライブビュー",
-        "highlight_2": "オフィス、パンダの巣穴、ニューラルネット、ウィザードタワー、ディープラボを含むテーマシーン",
-        "highlight_3": "別のウィンドウにポップアウトします。シーンの選択は同期したまま",
-        "highlight_4": "訪問のたびに選択したシーンを記憶します",
-        "highlight_5": "これは単なるビジュアライゼーション — エージェントの動作は変わりません",
-        "page_label": "ワールド"
-      }
-    },
     "autoImprovement": {
       "findingDetail": {
         "build": "ビルド",
@@ -11481,38 +11467,6 @@
       "workflows": "ワークフロー",
       "crewlog": "セッション記録"
     },
-    "useSceneInteraction": {
-      "all_slots_are_occupied": "すべてのスロットが使用中です",
-      "approve": "承認",
-      "click_for_thread": "スレッドをクリック",
-      "close_thread_view": "スレッドビューを閉じる",
-      "couldn_t_load_messages": "メッセージを読み込めませんでした",
-      "create_a_new_chat_session_a_new_agent_joins_this": "新しいチャットセッションを作成 — 新しいエージェントがこの世界に参加します",
-      "cron": "定期実行{{detail}}",
-      "cron_running": "Cron · 実行中",
-      "deny": "却下",
-      "idle": "アイドル",
-      "kiro_is_working": "kiro が作業中…",
-      "loading_thread": "スレッドを読み込み中…",
-      "message": "{{name}} にメッセージ",
-      "message_sent": "メッセージが送信されました",
-      "message_this_agent": "このエージェントにメッセージを送信…",
-      "needs_approval": "承認が必要です：",
-      "new_session": "+ 新しいセッション",
-      "no_messages_yet": "まだメッセージがありません",
-      "open_chat": "チャットを開く",
-      "recent_messages_for": "{{name}} の最近のメッセージ",
-      "retry": "再試行",
-      "retry_sending_message": "メッセージ送信を再試行",
-      "send": "送信",
-      "send_message": "メッセージを送信",
-      "sending_message": "メッセージを送信中",
-      "steer_this_agent": "このエージェントを操作…",
-      "subagent": "サブエージェント{{detail}}",
-      "summoning": "召喚中…",
-      "waiting_on_approval": "承認待ち中：",
-      "working": "作業中"
-    },
     "useSessionActions": {
       "close_confirm": {
         "title": "このセッションを閉じますか？",
@@ -18305,81 +18259,6 @@
       "show_comments": "コメントを表示",
       "v": "v"
     },
-    "scenes": {
-      "config": {
-        "office_label": "オフィス",
-        "office_desc": "クラシックなピクセルオフィス",
-        "panda_label": "パンダのすみか",
-        "panda_desc": "竹林のワークスペース、全員パンダ",
-        "neural_label": "ニューラルネットワーク",
-        "neural_desc": "星座マップ",
-        "wizard_label": "魔法使いの塔",
-        "wizard_desc": "錬金術の実験室",
-        "underwater_label": "深海ラボ",
-        "underwater_desc": "海中ステーション",
-        "mission_label": "Mission Control",
-        "mission_desc": "NASA の運用センター",
-        "serengeti_label": "水飲み場",
-        "serengeti_desc": "キリン、イボイノシシ、ゾウがいるセレンゲティのサバンナ",
-        "ghost_label": "Kiro ゴースト",
-        "ghost_desc": "帽子、メガネ、マントを身につけた Kiro のゴーストたち"
-      },
-      "ghostScene": {
-        "friendly_hauntings_only": "友好的な幽霊だけ",
-        "kiro_ghost_haunt_animation": "Kiro ゴーストの出没アニメーション",
-        "kiro_ghost_haunt_text_overlay": "Kiro ゴーストの出没テキストオーバーレイ",
-        "kiro_haunt": "Kiro ゴースト"
-      },
-      "missionControl": {
-        "missionControlScene": {
-          "lv_level_title": "Lv.{{level}} {{title}}",
-          "mission_control_scene": "ミッションコントロールのシーン"
-        }
-      },
-      "neuralConstellationScene": {
-        "active": "アクティブ",
-        "idle": "アイドル",
-        "neural_constellation_animation": "ニューラル星座のアニメーション",
-        "neural_constellation_text_overlay": "ニューラル星座のテキストオーバーレイ",
-        "neural_network": "ニューラルネットワーク"
-      },
-      "officeScene": {
-        "active": "アクティブ",
-        "agent_office": "エージェントオフィス",
-        "done": "完了",
-        "headquarters": "本部",
-        "no_tasks": "タスクなし",
-        "office_scene": "オフィスのシーン",
-        "office_scene_labels": "オフィスシーンのラベル",
-        "to_do": "未着手"
-      },
-      "pandaOfficeScene": {
-        "panda_den": "🐼 パンダのすみか",
-        "panda_office_scene": "パンダオフィスのシーン",
-        "panda_office_scene_labels": "パンダオフィスシーンのラベル"
-      },
-      "underwaterLabScene": {
-        "deep_sea_lab": "深海ラボ",
-        "research_station": "研究ステーション",
-        "underwater_lab_scene": "海中ラボのシーン",
-        "underwater_lab_scene_labels": "海中ラボシーンのラベル"
-      },
-      "wateringHoleScene": {
-        "on_the_savanna": "サバンナに {{n}}/{{total}}",
-        "watering_hole": "水飲み場",
-        "watering_hole_scene": "水飲み場のシーン",
-        "watering_hole_scene_labels": "水飲み場シーンのラベル"
-      },
-      "wizardTowerScene": {
-        "arcane_academy": "魔法学院",
-        "casting": "詠唱中",
-        "empty": "空き",
-        "i_see": "なるほど！",
-        "resting": "休憩中",
-        "wizard_tower_scene": "魔法使いの塔のシーン",
-        "wizard_tower_spell_text": "魔法使いの塔の呪文テキスト"
-      }
-    },
     "schedulePage": {
       "actions": "アクション",
       "owning_session_help": "所有セッションのないジョブはチャットの cron_list に表示されず、このページまたは CLI から管理します。",
@@ -22424,25 +22303,6 @@
       "webhook_settings_are_unavailable": "webhook 設定を利用できません",
       "webhooks": "Webhooks",
       "unassigned": "未割当"
-    },
-    "worldsPage": {
-      "agent_worlds": "Agent Worlds",
-      "focus_popout": "ポップアウトをフォーカス",
-      "hide_controls": "コントロールを隠す",
-      "playing_in_popout_window": "ポップアウトウィンドウで再生中",
-      "pop_out_to_separate_window": "別ウィンドウにポップアウト",
-      "show_controls": "コントロールを表示",
-      "agents_present_other": "{{n}} エージェント在席",
-      "agents_active_other": "{{n}} 件アクティブ",
-      "slots_open_other": "空きスロット {{n}} 個",
-      "summary": "{{present}}、{{active}}、{{open}}",
-      "scene_label": "シーン",
-      "scene_button": "{{label}} シーン：{{desc}}"
-    },
-    "worldsPopout": {
-      "hide_controls": "コントロールを隠す",
-      "show_controls": "コントロールを表示",
-      "scene_label": "シーン"
     },
     "membersPage": {
       "drawer_delegated_working": "委任したタスクを実行中",

@@ -5689,10 +5689,10 @@ for a run (`spawn_sub_agents`, a blocking `kirocrew spawn run`) uses this read
 instead of an interval of its own, and keeps its interval only for a read that
 came back early.
 
-The view-only Agent Worlds hook polls the global `GET /api/spawn` list and reads
-its `{"agents": [...]}` envelope; it does not call the parent-scoped
+A caller of the global `GET /api/spawn` list reads its `{"agents": [...]}`
+envelope; the list does not go through the parent-scoped
 `running_agents_for(parent_key)`, so both dedicated and shared-process children
-are eligible for sprites.
+are listed.
 
 Crew binding resolution and inherited memory lookup for persisted parent runs
 execute off the gateway event loop. Unavailable member memory remains a typed
