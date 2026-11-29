@@ -176,8 +176,9 @@ def ensure_migrated() -> bool:
         logger.debug("could not resolve the data home for the member records move", exc_info=True)
         return False
     root = home / MEMBER_RECORDS_LEAF
+    # ``os.stat``, not ``Path.is_file()``: from Python 3.14 that returns False on EACCES.
     try:
-        if (root / MIGRATION_MARKER).is_file():
+        if stat.S_ISREG(os.stat(root / MIGRATION_MARKER).st_mode):
             return True
     except PermissionError as exc:
         # ``mcp_entry`` and ``cli.main`` drop the marker, so a sandboxed child reaches
@@ -185,6 +186,8 @@ def ensure_migrated() -> bool:
         last_failure = f"{root} is not readable ({exc.strerror})"
         logger.debug("the member records directory %s is not readable here", root)
         return False
+    except OSError:
+        pass  # no marker yet: the move below runs and seals
     if not home.is_dir():
         return False
     try:

@@ -10,6 +10,7 @@ once, never lost, never promoted again after the move is sealed.
 from __future__ import annotations
 
 import os
+import stat
 import sys
 from pathlib import Path
 
@@ -461,3 +462,32 @@ def test_a_masked_records_directory_reads_unsealed_and_stays_unreadable(home, mo
     assert sorted(os.listdir(root)) == before, "nothing was written under the mask"
     for kind in contents:
         assert (home / "trust" / kind / f"{_SLUG}.json").exists(), kind
+
+
+def _is_file_as_python_314(self, *, follow_symlinks=True):
+    """``Path.is_file()`` as Python 3.14 answers it: ``False`` for any ``stat`` error."""
+    try:
+        return stat.S_ISREG(os.stat(self, follow_symlinks=follow_symlinks).st_mode)
+    except (OSError, ValueError):
+        return False
+
+
+@pytest.mark.skipif(
+    os.name == "nt" or os.geteuid() == 0, reason="a mode-0 directory is readable here"
+)
+def test_a_masked_records_directory_reads_unsealed_on_python_314(home, monkeypatch) -> None:
+    """3.14's ``Path.is_file()`` swallows the ``EACCES``; the mask must still be named."""
+    root = home / member_records.MEMBER_RECORDS_LEAF
+    root.mkdir(parents=True, exist_ok=True)
+    (root / member_records.MIGRATION_MARKER).write_text("1\n")
+    monkeypatch.setattr(Path, "is_file", _is_file_as_python_314)
+    monkeypatch.setattr(member_records, "last_failure", "")
+    moves: list[Path] = []
+    monkeypatch.setattr(member_records, "migrate_from_trust", lambda r, _t: moves.append(r))
+    root.chmod(0)
+    try:
+        assert member_records.ensure_migrated() is False
+    finally:
+        root.chmod(0o700)
+    assert "is not readable" in member_records.last_failure
+    assert moves == [], "no move is attempted under the mask"
