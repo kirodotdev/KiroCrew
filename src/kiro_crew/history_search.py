@@ -159,6 +159,7 @@ from kiro_crew.history_search_rank import (  # noqa: F401 - facade re-exports
     saturated_frequency,
 )
 from kiro_crew.jsonl_util import bounded_records
+from kiro_crew.search_fold import fold_clusters, fold_text  # noqa: F401 - facade re-exports
 from kiro_crew.search_shown_text import on_shown_title, shown_text, shown_title_folded
 
 if TYPE_CHECKING:
@@ -707,8 +708,8 @@ class SessionCatalogProjection:
 
         Each needle is matched case-insensitively as a SUBSTRING (so ``"cont"``
         hits ``"contention"``, which keeps search-as-you-type responsive) using
-        full Unicode case folding via :meth:`str.casefold` (so e.g. German ``ß``
-        folds to ``ss``).  Matching only on parsed ``content`` avoids false
+        :func:`fold_text` (NFKC, then full Unicode case folding via :meth:`str.casefold`,
+        so e.g. German ``ß`` folds to ``ss`` and ``e`` plus U+0301 matches ``é``).  Matching only on parsed ``content`` avoids false
         positives from JSON structural elements (e.g. the word ``"user"``
         matching every ``"role": "user"`` line).
 
@@ -1641,11 +1642,12 @@ class SessionCatalogProjection:
         :data:`~kiro_crew.history_index.FOLD_SEPARATOR` join stops a match from
         bridging messages in the first place.
 
-        Display-only and best effort: ``casefold`` is used for the search so it
+        Display-only and best effort: :func:`fold_text` is used for the search so it
         agrees with the hit detection in :meth:`search_sessions` (``.lower()``
         misses matches ``casefold`` finds, e.g. ``ß`` / ``İ``, which would yield
         an empty snippet despite a nonzero hit count), but folding can change a
-        string's length, so the window may be off by a character or two.
+        string's length (the window start is mapped back to its source character, its
+        end may be off by a character or two).
 
         For a multi-word query the exact phrase is tried first and each needle
         is tried as a fallback (via :func:`snippet_needle_tiers`, highest-signal

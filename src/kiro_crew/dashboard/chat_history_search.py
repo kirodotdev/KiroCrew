@@ -470,7 +470,7 @@ def _row_matches(row: _Row, query: Any) -> bool:
     if query is not None:
         # The query matches what the message says, redacted, URLs whole.
         return history_search.needles_match_text(
-            query.needles, row.match.casefold(), query.adjacency_floor
+            query.needles, history_search.fold_text(row.match), query.adjacency_floor
         )
     return bool(row.match.strip()) or len(row.kinds) > 1
 
