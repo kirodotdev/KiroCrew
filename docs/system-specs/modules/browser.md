@@ -2060,6 +2060,23 @@ to the console every time, and to `gateway-launch.log` at most once a minute per
 trigger per panel (`website/electron/runtime/window/browser-panels.js`), so a
 hidden page that keeps taking focus cannot flood the file.
 
+Two more records tell that failure apart from a composer lock that never
+cleared. Each focus and blur of a dashboard window writes one `window focus:`
+or `window blur:` line to `gateway-launch.log`
+(`website/electron/window-focus-log.js`): the window (`main` or `connection`),
+whether the dashboard view holds keyboard focus, and which view does
+(`dashboard`, `embedded` for a browser panel or crew pane, or `none`), never a
+URL or title. The chat composer writes one `[pane] composer editable=<bool>
+reason=<word> id=<id> seq=<n>` line each time whether it takes keystrokes, or
+the reason, changes (`website/src/components/chat-input/editableLog.ts`), which
+the main window's frame-load forwarder copies into the same log. `disabled`,
+`optimizing`, `typing_locked` and `streaming_dictation` make the box read-only;
+`voice_recording` and `voice_transcribing` hold sending but leave it typeable,
+and `none` means no lock. `id` names one mounted composer in one page load. A
+composer writes at most 20 of these lines a minute and still writes the state
+it settled in once the minute frees up; `seq` counts every change, so a gap
+shows how many the cap skipped. No line carries typed text, a key or a slot id.
+
 ### Doctor
 
 `kirocrew doctor` prints one informational row (`_doctor_browser_leftover` in
