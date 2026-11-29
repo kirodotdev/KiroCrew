@@ -525,6 +525,7 @@ def stream_read(
     armour_from: int = 0,
     as_written: bool = False,
     kept: str = "",
+    after_kept: bool = False,
 ) -> StreamRead | None:
     """The detectors' hold on ``buf`` read after ``context``.
 
@@ -542,7 +543,9 @@ def stream_read(
     them removed is read too (:func:`_joined_stream_read`) and the smaller cut wins;
     so is that text after ``kept``, the stream's look-behind as the whole text is read
     (:func:`stream_left`), when it differs from ``context``. ``as_written`` reads only
-    the text as written, after ``context``.
+    the text as written, after ``context``; ``after_kept`` says that ``context`` is that
+    look-behind, so a unit that began in it does not hold the blanks and line breaks
+    the buffer starts with (:func:`.stream.open_after_runs`).
 
     With ``boundary`` (a display boundary: a tool call, a prompt, the turn's end)
     the fixed :data:`~.stream.TAIL` hold is skipped; every unit still undecided and
@@ -562,7 +565,11 @@ def stream_read(
     try:
         _load()
         from kiro_crew.security.redaction_structured.model import IDENTIFIER, SECRET, TAIL_LINE
-        from kiro_crew.security.redaction_structured.stream import TAIL, span_tail
+        from kiro_crew.security.redaction_structured.stream import (
+            TAIL,
+            open_after_runs,
+            span_tail,
+        )
 
         with look_behind(context, buf, armour_from):
             read = _read(buf, final=False)
@@ -571,6 +578,8 @@ def stream_read(
             return None
         return StreamRead(0, undecided=True)
     base, open_from = read.base, read.replace_open_from
+    if after_kept:
+        open_from = open_after_runs(read.window, base, open_from)
     blocks = tuple((begin - base, end - base) for begin, end in read.armour_blocks)
     # An Identifier-value hit (a structure reading that is not structural).
     resolved = [
@@ -635,7 +644,12 @@ def _joined_stream_read(
         if read is None:
             return None
         view = stream_read(
-            behind, view_buf, boundary=boundary, armour_from=view_armour_from, as_written=True
+            behind,
+            view_buf,
+            boundary=boundary,
+            armour_from=view_armour_from,
+            as_written=True,
+            after_kept=behind is not view_context,
         )
         if view is None:
             return None

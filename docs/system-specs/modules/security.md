@@ -1892,7 +1892,10 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   cut to 64 (`stream.left`, `stream.RUN_KEEP`). Each window is read after it as
   well (`stream.read_again`, `compat.look_behind(kept=...)`,
   `compat._joined_stream_read`), and that read only adds masks and holds: no
-  span another read masks is dropped. It is empty again once 1,024 characters
+  span another read masks is dropped. A scheme only that look-behind still holds
+  waits for its value without holding the blanks and line breaks before it: the
+  stream sends them as they come (`stream.open_after_runs`), so no run is held
+  or read again, and the cut runs keep the scheme in reach. It is empty again once 1,024 characters
   have been added since the last line drop, when nothing of a dropped line is
   left in it. Past a run cut to 64 the stream can pair text the whole text reads
   as too far apart, so it masks more there, never less. In

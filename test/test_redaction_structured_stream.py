@@ -543,6 +543,26 @@ def test_what_a_line_drop_keeps_is_bounded_and_forgotten(entry: str) -> None:
     assert session_token(64) in s.feed(session_token(64) + "\n" + "plain words " * 9) + s.flush()
 
 
+@pytest.mark.parametrize("entry", _ENTRIES)
+def test_a_run_after_a_kept_scheme_is_sent_not_held(entry: str) -> None:
+    # The kept scheme waits for its value. The line breaks and blanks before that
+    # value are sent as they come, and the value is still masked after them.
+    basic = session_token(64)
+    chunks = ["X-Api-Key: " + "aB5nQ7" * 900, " Authorization: Basic" + " " * 1500, "\n"]
+    runs = ["\n" * 5000] * 10 + [" " * 5000] * 10 + ["\t" * 5000] * 10
+    if entry == "production":  # the one that reads through default-ignorable characters
+        runs += ["\u200b" * 5000] * 10
+    last = basic + "\n" + "plain words " * 9
+    assert _entry_masks(entry, "".join([*chunks, *runs, last]), basic)
+    s = _new_stream(entry)
+    out = "".join(s.feed(chunk) for chunk in chunks)
+    for run in runs:
+        out += s.feed(run)
+        assert _held_back(s) <= 64
+    out += s.feed(last) + s.flush()
+    assert basic not in out and out.count(" ") >= 50_000
+
+
 def _fill(rng: random.Random, kinds: str) -> str:
     """A run the whole text reads through: blanks (``b``), default-ignorable characters
     (``i``), the two mixed (``m``), or none, on both sides of the look-behind's length."""
@@ -778,6 +798,13 @@ def _adversarial() -> list[tuple[str, Callable[[int], str]]]:
             fill("X-Api-Key: " + "aB5nQ7" * 900 + " Authorization: Basic" + " " * 1500 + "\nAb1\n"),
         ),
         (
+            "kept_scheme_then_runs",
+            fill(
+                " " * 1024 + "\n" * 1024,
+                lead="X-Api-Key: " + "aB5nQ7" * 900 + " Authorization: Basic" + " " * 1500 + "\n",
+            ),
+        ),
+        (
             "dropped_line_long_runs",
             fill("id " + "\u200b" * 70 + " " * 70 + "\n" * 70, lead="X-Api-Key: " + "aB5nQ7" * 900),
         ),
@@ -799,6 +826,16 @@ def test_adversarial_input_costs_linear_work_whole(build: Callable[[int], str]) 
 @pytest.mark.parametrize("build", [pytest.param(b, id=n) for n, b in _adversarial()])
 def test_adversarial_input_costs_linear_work_streamed(build: Callable[[int], str]) -> None:
     assert_linear_work(build, _streamed)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [pytest.param(b, id=n) for n, b in _adversarial() if n.startswith(("dropped_", "kept_"))],
+)
+def test_what_a_line_drop_keeps_costs_linear_work_in_the_production_stream(
+    build: Callable[[int], str],
+) -> None:
+    assert_linear_work(build, lambda text: _fed("production", _pieces(text, 1024)))
 
 
 @pytest.mark.parametrize("window", [' password="Zq8v', ' password="Zq8v Lm', ' password="Zq8v密'])

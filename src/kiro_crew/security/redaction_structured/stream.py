@@ -34,7 +34,9 @@ to a run longer than ``CONTEXT``. From a line drop on, a stream therefore keeps 
 look-behind, the text read that way (:func:`left`), until nothing of the dropped line
 is left in it, and reads each window after both (:func:`read_again`). The second read
 only adds Secret hits and holds, so past a run it cut short the stream can mask more
-than the whole text does, never less.
+than the whole text does, never less. A scheme only the second look-behind holds does
+not hold the blanks and line breaks before its value (:func:`open_after_runs`): they
+are sent as they come, so every hold stays bounded by its unit.
 """
 
 from __future__ import annotations
@@ -71,6 +73,8 @@ RUN_KEEP = 64
 #: Each blank as a space and CR as LF, so a run of either kind is one repeated character.
 _RUN_MASK = {**{ord(c): " " for c in _BLANKS}, ord("\r"): "\n"}
 _LONG_RUNS = (" " * (RUN_KEEP + 1), "\n" * (RUN_KEEP + 1))
+#: What a header reads through between its scheme and a value on a later line.
+_SEPARATORS = _BLANKS + "\r\n"
 
 
 def discard(tail: str, pad: int, chunk: str) -> tuple[int, int, bool]:
@@ -173,15 +177,30 @@ def left(context: str, kept: str, room: int, text: str, tail: str = "") -> tuple
     return (context + text)[-CONTEXT:], kept, room
 
 
+def open_after_runs(window: str, base: int, open_from: int | None) -> int | None:
+    """*open_from* of a read after *kept* (:func:`left`), where the read's text starts
+    at *base* in *window*: a unit that began before *base* holds the text only from its
+    first character that is neither a blank nor a line break, and not at all while
+    there is none. Such a unit is a scheme waiting for its value, and the stream sends
+    the run between them: *kept* carries the scheme through a run of any length, so
+    holding the run would hold, and read again on every feed, text without bound.
+    """
+    if open_from is None or open_from > base:
+        return open_from
+    at = run_end(window, base, _SEPARATORS)
+    return None if at == len(window) else at
+
+
 def read_again(
     kept: str, text: str, final: bool, armour_from: int, base: int
 ) -> tuple[list[Hit], int | None]:
     """``(hits, open_from)`` of *text* read after *kept* (:func:`left`), in the offsets
     of a window where *text* starts at *base*: the hits that start in *text*, and the
-    earliest undecided unit. ``armour_from`` is an offset in *text*, negative before it.
+    earliest undecided unit (:func:`open_after_runs`). ``armour_from`` is an offset in
+    *text*, negative before it.
     """
-    origin = len(kept)
-    result = scan(kept + text, final=final, origin=origin, armour_from=max(0, origin + armour_from))
+    origin, window = len(kept), kept + text
+    result = scan(window, final=final, origin=origin, armour_from=max(0, origin + armour_from))
     shift = base - origin
     hits = [
         replace(
@@ -193,7 +212,8 @@ def read_again(
         for h in result.hits
         if h.start >= origin
     ]
-    return hits, None if result.open_from is None else result.open_from + shift
+    opened = open_after_runs(window, origin, result.open_from)
+    return hits, None if opened is None else opened + shift
 
 
 def with_again(resolved: list[Hit], again: list[Hit]) -> list[Hit]:
