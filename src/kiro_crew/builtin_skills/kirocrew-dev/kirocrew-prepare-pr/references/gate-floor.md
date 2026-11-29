@@ -157,7 +157,7 @@ compare against a base when `I18N_BASE_REF` is set.
 
 Worse still, an *unresolvable* base fails **open** if the substitution is inlined.
 The profile resolves it first and short-circuits — `BASE="$(git merge-base HEAD
-origin/main)" && BRAND_BASE_REF="$BASE" …` — which returns nonzero when the base
+refs/remotes/origin/main)" && BRAND_BASE_REF="$BASE" …` — which returns nonzero when the base
 cannot be resolved instead of silently reporting nothing.
 
 When adding any gate: supply its base ref, make an unresolvable base fail closed,
@@ -233,7 +233,12 @@ Its `--tree-scans` flag adds a pre-push tier: when the diff touches `src/`, ever
 backend test that scans the whole source tree (a ratchet or import-boundary guard,
 found by `run_scoped_tests.tree_scan_targets` from how the test reads the tree) runs
 too, because such a guard fails on files it never names. It costs a few minutes,
-so run it before a push rather than on every inner-loop pass.
+so run it before a push rather than on every inner-loop pass. The floor's backend
+gate passes the same flag (`run_scoped_tests.py --surface backend --tree-scans`;
+both read the tier from `run_scoped_tests.tree_scan_tier`), because the floor is
+the run before a push: a guard it skips fails the branch in CI after every gate
+passed, as `test_channel_turn_structure.py`'s pinned interface does on a new
+import into the gateway facade.
 `scripts/leaf_test_scope.py` is unchanged in contract: CI consumes its verdict to
 skip the matrix, so it must stay SOUND and its escalations still mean "CI runs
 the full suite" — which is exactly where the full suite belongs.
@@ -329,12 +334,26 @@ cross-surface path runs only vitest, so **jscpd and the Electron specs are
 explicit floor entries**. Without them they would disappear from the floor as a
 side effect of a speed change.
 
+## A partial check beside a scan no workstation can run
+
+CI's `Internal Content Scan` judges a change's added lines against a ruleset kept
+outside this repository and fetched with credentials only CI holds
+(`docs/system-specs/oss-fork-boundaries.md`), so no floor entry reproduces it. The
+floor carries `scripts/check_home_folder_names.py` beside it, which refuses one shape
+on the lines a change adds: a home folder named after a person, under `/home`,
+`/Users` or a drive's `\Users`, its name two or more capitalised words. It is
+**partial**, and every verdict it prints says so: its pass is not a prediction of the
+scan's verdict, which stays CI's. A one-word home folder name, this repository's usual
+placeholder in tests, passes: refusing it would stop many ordinary test changes over a
+path no reader mistakes for a person's.
+
 ## Checks with no local entry point
 
 Deliberately absent from the floor, because nothing local reproduces them: the
-`Automated Rule Check` greps, the inclusive-language scan, and the
-conventional-commit **PR-title** check. They are named here so their absence is a
-decision on the record rather than an omission.
+`Automated Rule Check` greps, the inclusive-language scan, the conventional-commit
+**PR-title** check, and the `Internal Content Scan`, which the home-folder check above
+sits beside without copying. They are named here so their absence is a decision on
+the record rather than an omission.
 
 `check_per_file_coverage.py` is a partial member of this class. Its **self-test**
 is a floor gate, because the gate's own decision logic is exactly what a local

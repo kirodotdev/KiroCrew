@@ -59,6 +59,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Strict internal path: the ``app_store_search`` tool's read leg, called with the
     # internal secret; a loopback cookie also reaches it (apps/routes_registry.py).
     ("GET", "/api/app-store/search"): RouteAccess("app_store.search", UNSTABLE),
+    # Strict internal path: the ``aws_access`` tool's gateway leg, called with the
+    # internal secret for an attested session (handlers/aws_access.py). It confirms an
+    # AWS identity only against an approval the permission gate recorded.
+    ("POST", "/api/aws-access"): RouteAccess("aws.access.confirm", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
@@ -76,6 +80,11 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     # Owner gate (handlers_instances_gate._guard); writes nothing.
     ("GET", "/api/instances/bots"): RouteAccess("instances.bots.read", UNSTABLE),
+    # Internal secret plus session_status's caller gates (handlers/worker_capabilities.py);
+    # reads the server names of the worker that caller would dispatch, writes nothing.
+    ("GET", "/api/session-control/worker-capabilities"): RouteAccess(
+        "session_control.worker_capabilities.read", UNSTABLE
+    ),
     # Owner dashboard only (handlers/mcp_project_file.py); adds one server to a chat
     # folder's project MCP file, the Apply of an mcp.server card with target project.
     ("POST", "/api/mcp/project-file"): RouteAccess("mcp.project_file.change", UNSTABLE),
@@ -183,6 +192,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/conversations/{conversation_id}/items"): RouteAccess(
         "crew_api.conversations.items.resolve", PREVIEW
     ),
+    # One conversation's event stream (crew_api_events), behind the same two checks.
+    # Contract test: test_crew_api_events.py.
+    ("GET", "/v1/crew/events"): RouteAccess("crew_api.events.resolve", PREVIEW),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.

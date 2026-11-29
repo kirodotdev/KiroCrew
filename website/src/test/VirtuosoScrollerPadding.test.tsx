@@ -70,9 +70,12 @@ function classNameOf(tag: string): string {
 describe('Virtuoso scroller padding', () => {
   const files = tsxFiles(SRC)
 
-  it('finds the known call sites, so a broken matcher cannot pass vacuously', () => {
-    const sites = files.flatMap((f) => virtuosoTags(readFileSync(f, 'utf8')))
-    expect(sites.length).toBeGreaterThanOrEqual(4)
+  it('finds the reference call site, so a broken matcher cannot pass vacuously', () => {
+    // Pinned by path, not by a count: app pages that carry a Virtuoso leave
+    // core as their apps move out, and LogsPage is the core reference above.
+    const reference = join(SRC, 'pages', 'LogsPage.tsx')
+    expect(files).toContain(reference)
+    expect(virtuosoTags(readFileSync(reference, 'utf8')).length).toBeGreaterThanOrEqual(1)
   })
 
   it('never puts padding on a Virtuoso scroller', () => {

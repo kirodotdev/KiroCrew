@@ -67,7 +67,10 @@ arm is not built, or its output names this suite's path. Otherwise it is
 **FAILED** on any ask of a person, on passing the wall or spend cap, on any
 other non-done ending, or when the hidden check fails; else **PASSED**. Each run
 writes `runs/<run id>/result.json` (verdict, reason, asks, wall, cost, idle
-after done, the check's parts, the resolved Crew agent); the batch writes
+after done, the check's parts, the resolved Crew agent, the served models, the
+commit's time, `git show --stat` and `git status --short` of what the run left;
+for a Crew run also prompt hashes, never prompt text, and per-turn
+`turn_timing`; RFC §14 lists each field); the batch writes
 `eval_<ts>.md` and `eval_<ts>.json` with one row per harness and tier.
 
 ## Case layout

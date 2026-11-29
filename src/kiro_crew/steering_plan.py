@@ -18,8 +18,10 @@ verdict is read from the writer itself; where a harness loads it, the plan says 
    same list the loader joins: ``yes`` for each it keeps, ``no`` for one it reads
    and withholds, ``no`` for a listed file it does not pick up, and a row of its own
    for a document it loads from outside the two trees (``AGENTS.md`` on Claude
-   Code; Codex, OpenCode and Pi read the project's ``AGENTS.md`` themselves, so the
-   load and the list leave it out).
+   Code). Codex, OpenCode and Pi read the project's ``AGENTS.md`` themselves, and so
+   does a Claude Code session that loads the project's memory files when its
+   ``CLAUDE.md`` imports or links to it (:func:`claude_memory_imports_agents_md`), so
+   there the load and the list leave it out.
 5. Every other harness has no path for them: ``no``.
 
 Folder steering (``steering_dirs``) is rendered by Crew on every harness; the caller
@@ -37,6 +39,7 @@ from pathlib import Path
 from typing import Any, Final
 
 from kiro_crew.hooks import safe_read_prefix, validate_file_path
+from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
 #: Values of ``reaches``. ``harness`` and ``briefing`` mean another loader decides
 #: by its own rules, so the list does not claim either way.
@@ -81,6 +84,9 @@ _CLAUDE_IMPORT_TARGETS: Final = 500
 #: An ``@path`` token at a line start or after whitespace; ``\ `` escapes a space.
 #: A backtick-quoted `` `@path` `` is not one: a backtick precedes its ``@``.
 _CLAUDE_IMPORT: Final = re.compile(r"(?:^|(?<=\s))@((?:\\ |\S)+)")
+#: A run of backticks: an inline code span opens with one and closes at the next run
+#: of the same length.
+_BACKTICK_RUN: Final = re.compile(r"`+")
 #: Bytes of each memory or imported file scanned, the steering listing's per-file cap.
 _CLAUDE_MEMORY_READ_BYTES: Final = 262_144
 
@@ -120,7 +126,13 @@ def declared_steering_targets(agent: str | None, project: str | None) -> frozens
             continue
         try:
             anchor, pattern = _steering_glob_anchor(file_uri_path_text(res), project_root)
-            targets.update(p.resolve() for p in anchor.glob(pattern) if p.suffix == ".md")
+            # Spelled plain, as `_resolved_target` is, so the two match under a
+            # ``\\?\`` project directory too.
+            targets.update(
+                strip_extended_length_prefix(p.resolve())
+                for p in anchor.glob(pattern)
+                if p.suffix == ".md"
+            )
         except (OSError, ValueError, RuntimeError):
             continue
     return frozenset(targets)
@@ -219,13 +231,19 @@ def _tree_root(entry: dict[str, Any], project: str | None) -> Path | None:
 
 
 def _resolved_target(entry: dict[str, Any], project: str | None) -> Path | None:
-    """The resolved path of one listed entry, or ``None`` when it has none."""
+    r"""The resolved path of one listed entry, or ``None`` when it has none.
+
+    Spelled without Windows' ``\\?\`` prefix, as every steering identity the plan
+    compares is (the load's documents, the switched-off set, the memory targets):
+    a ``\\?\`` project directory or a racing resolve keeps the prefix, and one
+    spelling in a set of plain ones would read a loaded document as not loaded.
+    """
     root = _tree_root(entry, project)
     rel = entry.get("rel")
     if root is None or not isinstance(rel, str) or not rel:
         return None
     try:
-        return (root / rel).resolve()
+        return strip_extended_length_prefix((root / rel).resolve())
     except (OSError, RuntimeError):
         return None
 
@@ -245,7 +263,8 @@ def _inside_tree(target: Path, entry: dict[str, Any], project: str | None) -> bo
     else:
         return False
     try:
-        return target.is_relative_to(anchor.resolve() / ".kiro" / "steering")
+        tree = strip_extended_length_prefix(anchor.resolve()) / ".kiro" / "steering"
+        return strip_extended_length_prefix(target).is_relative_to(tree)
     except (OSError, RuntimeError):
         return False
 
@@ -278,7 +297,7 @@ def _claude_memory_targets(project: str | None) -> frozenset[Path]:
     for name in names:
         try:
             if name.is_file():
-                found.add(name.resolve())
+                found.add(strip_extended_length_prefix(name.resolve()))
                 held.append(name)
         except (OSError, RuntimeError):
             continue
@@ -293,16 +312,85 @@ def _claude_memory_targets(project: str | None) -> frozenset[Path]:
             # a stat of a UNC path it names is an SMB lookup of that host. Judged
             # inline (off the loop here), not one resolver round trip per token.
             canonical = validate_file_path(str(target), canonical_gate=True)
-            if canonical is None or not os.path.isfile(canonical) or Path(canonical) in found:
+            if canonical is None or not os.path.isfile(canonical):
                 continue
-            found.add(Path(canonical))
+            plain = Path(strip_extended_length_prefix(canonical))
+            if plain in found:
+                continue
+            found.add(plain)
             reached.append(target)
         held = reached
     return frozenset(found)
 
 
+def claude_memory_imports_agents_md(project: str | None) -> bool:
+    """Whether the project's own Claude Code memory file brings ``<project>/AGENTS.md``.
+
+    ``<project>/CLAUDE.md`` or ``<project>/.claude/CLAUDE.md`` either resolves to that
+    file (a link) or carries a direct ``@`` import of it, resolved relative to its own
+    folder. Read from disk on every call, never cached. A chain of imports, a memory
+    file in a folder above, ``CLAUDE.local.md`` and the user's own ``CLAUDE.md`` are not
+    counted: a miss only leaves Crew's copy in.
+    """
+    if not project:
+        return False
+    try:
+        root = Path(project).expanduser()
+        agents_md = (root / "AGENTS.md").resolve()
+    except (OSError, RuntimeError):
+        return False
+    holders: list[Path] = []
+    for name in (root / "CLAUDE.md", root / ".claude" / "CLAUDE.md"):
+        try:
+            if not name.is_file():
+                continue
+            if name.resolve() == agents_md:
+                return True
+        except (OSError, RuntimeError):
+            continue
+        holders.append(name)
+    for target in _claude_imports(holders):
+        # The path gate before any stat, as in :func:`_claude_memory_targets`.
+        canonical = validate_file_path(str(target), canonical_gate=True)
+        if canonical is not None and os.path.isfile(canonical) and Path(canonical) == agents_md:
+            return True
+    return False
+
+
+def _without_code_spans(line: str) -> str:
+    """*line* with each inline code span cut out: Claude Code expands no import in one.
+
+    A span opens at a run of backticks and closes at the next run of the same length;
+    a run with no partner is literal text. One pass over the runs, so a line of
+    backticks costs time in proportion to its length.
+    """
+    runs = list(_BACKTICK_RUN.finditer(line))
+    if len(runs) < 2:
+        return line
+    partner: list[int | None] = [None] * len(runs)
+    later: dict[int, int] = {}
+    for i in range(len(runs) - 1, -1, -1):
+        size = len(runs[i].group())
+        partner[i] = later.get(size)
+        later[size] = i
+    kept: list[str] = []
+    start = i = 0
+    while i < len(runs):
+        close = partner[i]
+        if close is None:
+            i += 1
+            continue
+        # One backtick in its place, so an ``@`` glued to the closing run stays no import.
+        kept += [line[start : runs[i].start()], "`"]
+        start = runs[close].end()
+        i = close + 1
+    kept.append(line[start:])
+    return "".join(kept)
+
+
 def _claude_imports(holders: Iterable[Path]) -> Iterator[Path]:
-    """The ``@path`` imports in *holders*, outside fenced code blocks, read lazily."""
+    """The ``@path`` imports in *holders*, outside fenced code blocks and inline code
+    spans, read lazily."""
     for holder in holders:
         # Through the sensitive-path gate: an import can name a credential file.
         head = safe_read_prefix(str(holder), _CLAUDE_MEMORY_READ_BYTES)
@@ -318,7 +406,7 @@ def _claude_imports(holders: Iterable[Path]) -> Iterator[Path]:
             if marker in ("```", "~~~"):
                 fence = marker
                 continue
-            for match in _CLAUDE_IMPORT.finditer(line):
+            for match in _CLAUDE_IMPORT.finditer(_without_code_spans(line)):
                 path = match.group(1).replace("\\ ", " ")
                 if path.startswith("~/"):
                     yield Path.home() / path[2:]

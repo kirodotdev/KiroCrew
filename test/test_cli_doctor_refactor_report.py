@@ -17,6 +17,7 @@ each section takes are the section tests' subject.
 
 from __future__ import annotations
 
+import shlex
 import subprocess
 import sys
 import urllib.error
@@ -27,6 +28,7 @@ from types import SimpleNamespace
 import pytest
 
 from kiro_crew import _llama_lib_path, cli_doctor, loopback_http
+from kiro_crew.agent_sdk import kiro_cli_release
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS, ACP_BACKEND_KIRO
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.doctor_checks import access, agents, install, mcp, services
@@ -121,6 +123,11 @@ _FAMILY_ONLY = {
 
 _GATED_OFF = frozenset({"kirocrew-computer"})
 _KIRO = "/opt/kiro/bin/kiro-cli"
+#: What follows a kiro-cli version inside the tested range, and the engine row the
+#: KAS relay route adds under it.
+_TESTED = " (tested range 2.27.0 to 3.x)"
+_ENGINE_ROW = "               KAS engine: 0.66.40 (unpacked by this kiro-cli for its relay)\n"
+_KIRO_ROWS = f"  kiro-cli:    ✅ kiro-cli 3.1.0{_TESTED}\n{_ENGINE_ROW}"
 
 
 #: Where a section's signature puts the shared ``issues`` list, for the ones that do
@@ -199,6 +206,8 @@ class _Host:
             cli_doctor, "derive_capability", lambda: SimpleNamespace(managed_by=self.managed_by)
         )
         mp.setattr(cli_doctor.subprocess, "run", self._run)
+        # The relay's engine is read from kiro-cli's own data directory on this host.
+        mp.setattr(kiro_cli_release, "kas_relay_engine_version", self._relay_engine_version)
         mp.setattr(cli_doctor.urllib.request, "urlopen", self._urlopen)
         mp.setattr(loopback_http, "loopback_urlopen", self._urlopen)
         mp.setattr(cli_doctor, "current_context", lambda: self.ctx)
@@ -282,6 +291,7 @@ class _Host:
             mp.setattr(cli_doctor, name, self._marker(name))
 
         self.kiro: str | None = _KIRO
+        self.relay_engine: tuple[int, int, int] | None = (0, 66, 40)
         self.gateway_pid: int | str | None = None
         self.managed_by = "wheel"
         self.ctx = SimpleNamespace(
@@ -333,6 +343,10 @@ class _Host:
         self.calls.append(("_agent_spec_model_problems", (), {"project_dir": project_dir}))
         return self.pins
 
+    def _relay_engine_version(self, cli):
+        self.calls.append(("kas_relay_engine_version", (cli,), {}))
+        return self.relay_engine
+
     def _run(self, argv, *args, **kwargs):
         key = tuple(str(part) for part in argv)
         if key not in self.runs:
@@ -361,6 +375,10 @@ class _Host:
         except SystemExit as exc:
             code = exc.code
         out = capsys.readouterr().out
+        # The project_dir remedy lines shell-quote the file they name, which adds quotes
+        # once the run root holds a character the shell reads, such as "(".
+        project_dir_file = str(self.home / "project_dir")
+        out = out.replace(shlex.quote(project_dir_file), project_dir_file)
         out = out.replace(str(self.tmp), "<TMP>")
         out = out.replace(sys.executable, "<PYTHON>").replace(sys.version.split()[0], "<PYVER>")
         return out, code
@@ -503,7 +521,8 @@ Loop-stall Crash Dumps
   <<_doctor_session_tree_checkpoint>>
 
 Connectivity
-  kiro-cli:    ✅ kiro-cli 1.2.3
+  kiro-cli:    ✅ kiro-cli 3.1.0 (tested range 2.27.0 to 3.x)
+               KAS engine: 0.66.40 (unpacked by this kiro-cli for its relay)
   <<_doctor_kiro_chat_delegate>>
   gateway:     ⏹  not running
 
@@ -519,7 +538,7 @@ def _ready(host: _Host) -> None:
     (host.agents / "kirocrew.json").write_text("{}", encoding="utf-8")
     host.which.update(git="/usr/bin/git", node="/usr/bin/node")
     host.runs[("/usr/bin/node", "-v")] = _done("v22.3.0\n")
-    host.runs[(_KIRO, "--version")] = _done("kiro-cli 1.2.3\n")
+    host.runs[(_KIRO, "--version")] = _done("kiro-cli 3.1.0\n")
     (host.tmp / "dumps").mkdir()
     host.readiness = [
         SimpleNamespace(
@@ -594,7 +613,7 @@ def test_a_kiro_cli_no_selected_route_runs_is_a_warning_row_and_doctor_passes(
     out, code = _run_with_launch_failure(host, capsys, failure)
 
     row = f"  kiro-cli:    ⚠  {reason} (optional backend)\n"
-    assert out == _READY.replace("  kiro-cli:    ✅ kiro-cli 1.2.3\n", row)
+    assert out == _READY.replace(_KIRO_ROWS, row)
     assert code is None
 
 
@@ -640,6 +659,67 @@ def test_relay_kas_through_a_vault_named_sibling_keeps_the_launcher_optional(
 
     assert f"  kiro-cli:    ⚠  {reason} (optional backend)\n" in out
     assert code is None
+
+
+@pytest.mark.parametrize("version", ["4.0.0", "2.26.9"], ids=["newer", "older"])
+def test_a_kiro_cli_outside_the_tested_range_is_a_warning_row_and_doctor_passes(
+    host, capsys, version: str
+) -> None:
+    _ready(host)
+    host.runs[(_KIRO, "--version")] = _done(f"kiro-cli {version}\n")
+
+    out, code = host.run(capsys)
+
+    # The row carries the notice a new chat shows, in the chat's own words.
+    notice = kiro_cli_release.kiro_cli_untested_version_notice(version)
+    assert notice.startswith(f"kiro-cli {version} is outside the tested range 2.27.0 to 3.x")
+    rows = (
+        f"  kiro-cli:    ✅ kiro-cli {version}{_TESTED}\n{_ENGINE_ROW}               ⚠  {notice}\n"
+    )
+    assert out == _READY.replace(_KIRO_ROWS, rows)
+    assert code is None
+
+
+def test_a_kiro_cli_inside_the_tested_range_shows_the_range_and_no_warning(host, capsys) -> None:
+    _ready(host)
+    host.runs[(_KIRO, "--version")] = _done("kiro-cli 3.6.0\n")
+
+    out, code = host.run(capsys)
+
+    assert out == _READY.replace("kiro-cli 3.1.0", "kiro-cli 3.6.0")
+    assert host.called("kas_relay_engine_version")[0] == ((3, 6, 0),)
+    assert code is None
+
+
+def test_a_kiro_cli_version_that_does_not_parse_keeps_the_bare_row(host, capsys) -> None:
+    _ready(host)
+    host.runs[(_KIRO, "--version")] = _done("kiro-cli (dev build)\n")
+
+    out, code = host.run(capsys)
+
+    assert out == _READY.replace(_KIRO_ROWS, "  kiro-cli:    ✅ kiro-cli (dev build)\n")
+    assert code is None
+
+
+def test_a_relay_engine_that_cannot_be_read_says_so_and_doctor_passes(host, capsys) -> None:
+    _ready(host)
+    host.relay_engine = None
+
+    out, code = host.run(capsys)
+
+    assert out == _READY.replace("KAS engine: 0.66.40", "KAS engine: version not read")
+    assert code is None
+
+
+def test_a_host_whose_roles_run_no_kas_relay_gets_no_engine_row(host, capsys) -> None:
+    _ready(host)
+    host.cfg.agent.acp_backend = ACP_BACKEND_KIRO
+    host.cfg.agent.member_acp_backend = ACP_BACKEND_KIRO
+
+    out, _code = host.run(capsys)
+
+    assert f"  kiro-cli:    ✅ kiro-cli 3.1.0{_TESTED}\n  <<_doctor_kiro_chat_delegate>>\n" in out
+    assert "KAS engine" not in out
 
 
 @pytest.mark.parametrize(
@@ -832,7 +912,14 @@ Connectivity
 """
 
 
-def test_a_broken_host_reports_every_issue_in_order_and_exits_one(host, capsys) -> None:
+@pytest.mark.parametrize("root_name", ["plain", "tmp.d+x(y"])
+def test_a_broken_host_reports_every_issue_in_order_and_exits_one(
+    root_name, tmp_path, monkeypatch, capsys
+) -> None:
+    """The second root holds a ``(``, as a ``$TMPDIR`` can, so a remedy line shell-quotes it."""
+    root = tmp_path / root_name
+    root.mkdir()
+    host = _Host(root, monkeypatch)
     host.kiro = None
     # A git checkout without git, and a running gateway without its agent spec:
     # both are real faults, so both rows stay red.

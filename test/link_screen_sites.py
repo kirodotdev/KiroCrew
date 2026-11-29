@@ -59,6 +59,7 @@ DECLARED_SITES = frozenset(
         ("appearance_packs/store.py", "AppearanceStore._read_manifest"),
         ("appearance_packs/store.py", "AppearanceStore._read_pack_file"),
         ("appearance_packs/store.py", "AppearanceStore.delete_pack"),
+        ("apple_speech/__init__.py", "_active_developer_dir"),
         ("apps/backend_runtime/provisioning.py", "_PinnedDir.__init__"),
         ("apps/backend_runtime/provisioning.py", "_PinnedDir.verify"),
         ("apps/backend_runtime/provisioning.py", "_deps_tree_stamp_current._read_marker"),
@@ -111,7 +112,6 @@ DECLARED_SITES = frozenset(
         ("apps/builtins/dev_fleet/sync_runner.py", "gone"),
         ("apps/builtins/issue_radar/backend/crew_store_unit_order.py", "_write_unit_order"),
         ("apps/builtins/md_notebook/server.py", "api_note_save"),
-        ("apps/builtins/meetings/backend/routes/audio_import.py", "_snapshot_recording"),
         ("apps/manager_adopt.py", "_sweep_dead_leftovers"),
         ("apps/manager_adopt.py", "recover_interrupted_adoption"),
         ("apps/manager_builtins.py", "migrated_builtin_cleanup_applies"),
@@ -139,6 +139,7 @@ DECLARED_SITES = frozenset(
         ("apps/registry_pipeline/install_rollback.py", "_layout_cleanup_escaped"),
         ("apps/registry_pipeline/install_rollback.py", "_set_aside_new_layout_files"),
         ("apps/registry_pipeline/store_art.py", "_open_pinned_asset_stat"),
+        ("aws_vend/helper.py", "ensure_helper"),
         ("browser_harness/decide.py", "_read_png"),
         (
             "builtin_skills/kirocrew-dev/kirocrew-prepare-pr/scripts/push_guard_commit.py",
@@ -186,7 +187,7 @@ DECLARED_SITES = frozenset(
         ("dashboard/handlers/themes.py", "_list_themes_sync"),
         ("dashboard/handlers/themes.py", "_resolve_local_source"),
         ("dashboard/side_readonly_spec.py", "_is_published_readonly_spec"),
-        ("dashboard/theme_validate.py", "_validate_theme_dir"),
+        ("dashboard/theme_validate.py", "_check_theme_dir"),
         ("deploy/__init__.py", "_register_core_skills"),
         ("diagnostics.py", "_usable_dir"),
         ("embeddings_model.py", "_model_file_stamp_unaliased"),
@@ -310,6 +311,7 @@ DECLARED_SITES = frozenset(
         ("staging.py", "staging_dir"),
         ("ui_prefs.py", "_read_raw"),
         ("work_root.py", "sweep_work_root"),
+        ("workspace_cli_settings.py", "_exclude_from_git"),
         ("workspace_cli_settings.py", "workspace_cli_settings_lock"),
     }
 )

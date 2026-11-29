@@ -460,6 +460,10 @@ async def _cron_capture(self: GatewayOrchestrator, job: CronJob) -> _CronCapture
     # helper picks stable vs ephemeral session key; a persistent job's previous
     # result is carried separately, framed as data, ahead of the request.
     session_key, msg = build_cron_session_context(job)
+    # A single-agent retry runs on the key of the run it retries (``_cron_run_single``).
+    retry_key = getattr(job, "_cron_retry_session_key", None)
+    if isinstance(retry_key, str) and retry_key:
+        session_key = retry_key
     from kiro_crew.cron_service.identity import cron_prior_result_context
 
     prior_result = cron_prior_result_context(job)

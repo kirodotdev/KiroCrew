@@ -48,6 +48,18 @@ _VALIDATION_REPORT_MAX_FINDINGS = 16
 _VALIDATION_REPORT_MAX_STRING_CHARS = 1024
 _VALIDATION_REPORT_TRUNCATION_KEY = "<truncated>"
 
+#: Candidate files already logged as unreadable: the pinned read runs on every
+#: detail, approve and dismiss request, and one line per file per process traces it.
+_UNREADABLE_PENDING_LOGGED: set[Path] = set()
+
+
+def _log_unreadable_pending(path: Path, step: str, exc: Exception) -> None:
+    """Warn once per process that a candidate's *path* was unreadable; never the path itself."""
+    if path in _UNREADABLE_PENDING_LOGGED:
+        return
+    _UNREADABLE_PENDING_LOGGED.add(path)
+    logger.warning("pending skill unreadable; step=%s error=%s", step, type(exc).__name__)
+
 
 class PendingApprovalRefused(Exception):
     """A pending-candidate approval was refused, with a machine-readable reason.
@@ -289,7 +301,8 @@ def _read_candidate_pinned(self, pdir: Path) -> tuple[str, dict, list[dict]] | N
     """
     try:
         pinned = pinned_directory(pdir)
-    except OSError:
+    except OSError as exc:
+        _log_unreadable_pending(pdir, "open", exc)
         return None
     with pinned:
         # Screen the whole top level BEFORE a byte is read, so the refusal this
@@ -317,24 +330,27 @@ def _read_candidate_pinned(self, pdir: Path) -> tuple[str, dict, list[dict]] | N
             # to AUTO_SKILL_MAX_PROCEDURE_CHARS characters, several times what a
             # bundled script may hold, and a valid candidate must open for review.
             body = pinned.read_text("SKILL.md", max_bytes=_PENDING_DOCUMENT_MAX_BYTES)
-        except (OSError, UnicodeDecodeError):
+        except (OSError, UnicodeDecodeError) as exc:
+            _log_unreadable_pending(pdir / "SKILL.md", "skill_md", exc)
             return None
         meta: dict = {}
         if ".meta.json" in names:
             try:
                 raw = pinned.read_text(".meta.json", max_bytes=_PENDING_DOCUMENT_MAX_BYTES)
-            except (OSError, UnicodeDecodeError):
+            except (OSError, UnicodeDecodeError) as exc:
                 # Unreadable THROUGH THE PIN is a fence signal, not bad content:
                 # the name is not the plain file it screened as, which is the same
                 # class as SKILL.md failing above, and over the document cap is
                 # refused the same way. Refuse the candidate rather than serve it
                 # with empty metadata.
+                _log_unreadable_pending(pdir / ".meta.json", "meta", exc)
                 return None
             try:
                 parsed = json.loads(raw)
-            except ValueError:
+            except ValueError as exc:
                 # Malformed JSON is the agent writing nonsense, not a swap. The
                 # reviewer still sees SKILL.md and the scripts.
+                _log_unreadable_pending(pdir / ".meta.json", "meta_json", exc)
                 parsed = None
             if isinstance(parsed, dict):
                 # Recursively redact secrets from LLM-produced metadata before it

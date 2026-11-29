@@ -56,8 +56,9 @@ def _fallback_slot_at_cap(state: DashboardState, run_id: str) -> bool:
 
 # Matches absolute POSIX paths to a file with an extension (artifacts a workflow
 # may have written, e.g. "/home/u/report.md"). Conservative: absolute only, must
-# have a dotted file extension, so prose rarely false-matches.
-_PATH_RE = re.compile(r"(?<![\w./])(/[\w.\-]+(?:/[\w.\-]+)+\.[A-Za-z0-9]{1,8})\b")
+# have a dotted file extension, so prose rarely false-matches. `+` reads like `-`:
+# a temp dir or a `C++` folder holds it.
+_PATH_RE = re.compile(r"(?<![\w./])(/[\w.+\-]+(?:/[\w.+\-]+)+\.[A-Za-z0-9]{1,8})\b")
 
 
 def _collect_artifact_paths(value: object, out: list[str]) -> None:

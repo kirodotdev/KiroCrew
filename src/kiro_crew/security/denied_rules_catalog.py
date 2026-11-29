@@ -532,6 +532,18 @@ BUILTIN_DENIED_RULES: list[DeniedCommandRule] = [
             "commands are allowed."
         ),
     ),
+    # A speed bump like the three above. The file is named by its leaf and its
+    # name (``aws_vend.helper``), which a relocated data home keeps.
+    DeniedCommandRule(
+        id="credential-exfil-aws-handout-helper",
+        pattern=r"python\S*\s.*aws-handout/credential_helper\.py",
+        category="credential-exfil",
+        description=(
+            "Blocks running Kiro Crew's AWS hand-out helper by hand, which prints the "
+            "credential an `aws` command is handed. An `aws` command that uses the "
+            "hand-out, and a command that only names the file, are allowed."
+        ),
+    ),
     DeniedCommandRule(
         id="credential-exfil-curl-imds",
         pattern=".*curl.*169\\.254\\.169\\.254.*",

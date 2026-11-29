@@ -233,16 +233,18 @@ installed app was already granted stay on it until the app is reinstalled.
 
 | Field | Value |
 |-------|-------|
-| Command | `/kirocrew` |
+| Command | `/kirocrew-<alias>` (for example `/kirocrew-jdoe`) |
 | Short Description | Dashboard access, agent, session, and channel controls |
 | Usage Hint | `dashboard [duration] \| agent [name] \| sessions \| #channel` |
+
+Use your own alias in the name. In an Enterprise Grid org, many people's apps can register the same plain `/kirocrew`. There, Slack answers it with `invalid_service` and never delivers it, even though DMs to the bot work. Path A and the setup wizard already name the command `/kirocrew-<alias>` for this reason.
 
 The gateway answers `/kirocrew` and any `/kirocrew-<alias>` without a restart. Save the name you register as `slack.command` (manifest updates are rendered from it); for any other name, set it as `slack.command` in `~/.kiro/crew/config.json` (default: `kirocrew`); it applies without a restart and is also the name help text shows:
 
 ```json
 {
   "slack": {
-    "command": "kirocrew"
+    "command": "kirocrew-jdoe"
   }
 }
 ```
@@ -303,13 +305,14 @@ EOF
 chmod 600 ~/.kiro/crew/.env
 ```
 
-### Owner-Only Access
+### Who Can Use It
 
-Only the owner (`KIROCREW_OWNER_ID`) can interact with Kiro Crew via Slack.
-Multi-user access is disabled at the authorization predicate itself, not by
-configuration: `is_allowed_user` resolves to an owner check, `is_open_channel`
-always returns false, and the channel-join allowlist prompt is a no-op. A
-`/<command> @user` invocation replies that multi-user access is disabled.
+By default only the owner (`KIROCREW_OWNER_ID`) can use Kiro Crew in Slack. To let
+another person in, add them in the dashboard: Settings → Messaging Channels → Slack →
+**Share Slack access**. `/<command> users` says the same in one line. Anyone else who
+writes to the bot is told, in a message only they see, who the owner is and where
+the owner adds people. `slack.allowed_users` and `slack.open_channels` admit nobody,
+and nobody is asked to approve a person who joins a channel.
 
 > **Setting or changing `KIROCREW_OWNER_ID` invalidates existing dashboard
 > sessions.** The value is not just the Slack DM routing target — it is also the
@@ -323,6 +326,18 @@ always returns false, and the channel-join allowlist prompt is a no-op. A
 > value is denied with the generic response and likewise needs a fresh sign-in.
 > Either way, run `kirocrew token` and open the fresh link to re-authenticate
 > under the new owner.
+
+### Opening a Thread Without an Answer
+
+End a top-level message with the thread icon (`:thread:`, 🧵) and Kiro Crew leaves it
+alone: no reply, no reaction. Use it to name a topic, then write the real request as a
+reply in that thread, or start a Bot there with `!bot <name>` or a Conductor with
+`!conductor`. The first reply starts the conversation, and the agent sees the opener as
+the thread's first message. In a channel that needs a mention, mention the bot in the
+opener; the replies in its thread then need none.
+
+A `!` command still runs when it ends with the icon. A file attached to the opener is
+not read, so attach it to a reply.
 
 ### Reaction Emojis
 
@@ -479,14 +494,29 @@ again, the channel instead gets a **Resume** button that only you can press.
 A new code channel starts on the default agent: the **Agent** set here, else the default
 folder's own default agent, else your default agent (`agent.default_agent`, or `kirocrew`).
 
-**Always use conductor mode** (`slack.code_channel_defaults.conductor_mode`, under the default
-folder, off by default) runs every new code channel in conductor mode on the conductor mode agent
+**Always use conductor mode** (`slack.conductor_mode`, under **Behavior** on the Slack settings
+page, off by default) runs every new code channel in conductor mode on the conductor mode agent
 (`agent.crew_mode_agent`, `kirocrew-conductor` unless you set another). While it is on it
 overrides the **Agent** set here and the folder's agent, and the **Agent** menu is disabled; the
 agent you picked there is kept for when you turn it off. Channels already running keep their
 agent. A conductor hands work to helper agents, so it also needs **Let code channels start
 helper agents**; the card warns while that is off. The LTS edition has no conductor mode, so
 there the switch is hidden and a saved on has no effect.
+
+The same switch makes every new Slack thread start as a Conductor thread, with its first
+message as the goal, as `!conductor` sent there does. That happens only where `!conductor`
+works for the sender: Conductor threads are on (`slack.thread_conductor`), and a public
+channel also has `slack.thread_conductor_public_channels`. Anywhere else, and in a thread
+that already has a chat, the thread starts or stays a normal chat.
+
+If you turned on the earlier switch in the code-channel defaults
+(`slack.code_channel_defaults.conductor_mode`), new code channels keep conductor mode until
+you choose here, and no thread becomes a Conductor thread before you choose it. The switch is
+drawn on and says only new code channels follow it so far: **Cover new Slack threads too**
+covers both, and turning the switch off stops it for code channels.
+
+A first message that carries a file other than a picture starts a normal chat, where the file
+is read.
 
 To run a channel on a different
 agent, use either of these in the channel:
@@ -720,9 +750,12 @@ quiet.
 
 ### `sessions` Command
 
-Type `sessions` in any Slack DM to list recent sessions. Each entry shows a
+Type `sessions` in a DM with the bot to list recent sessions. Each entry shows a
 status dot, the session title, the agent name, a bulleted preview of recent
-messages, and a **Resume** button. The same content backs the
+messages, and a **Resume** button. Anywhere else (a channel, a thread in one, a
+group DM) the bot answers "Type `sessions` in a DM with me." and posts no list:
+the previews quote your other chats, and everyone there could read them. The
+same content backs the
 `/<command> sessions` slash command and the App Home tab. The keyword also
 works in a DM linked to a dashboard session: it falls through link routing
 (after the unauthorized-user deny), so the picker renders instead of the
@@ -745,8 +778,8 @@ The gateway answers `/kirocrew`, any `/kirocrew-<alias>` (what `kirocrew manifes
 | `/<command> agent <name>` | Switch to a named agent (in a code channel: switch that channel's agent) |
 | `/<command> approval normal\|reads\|trust` | Code channels only: set that channel's approval mode (Normal / Reads / Trust) |
 | `/<command> voice` | Configure TTS voice settings |
-| `/<command> config` | Manage tracked channels (owner-only; multi-user access is disabled) |
-| `/<command> users` | Report that multi-user access is disabled |
+| `/<command> config` | Manage tracked channels (owner-only) |
+| `/<command> users` | Say where people are added: the dashboard's **Share Slack access** |
 | `/<command> channels` | Open channel management modal |
 | `/<command> sessions` | List recent sessions with resume buttons |
 | `/<command> status` | Show runtime stats |
@@ -788,7 +821,7 @@ to use instead.
 
 ### Keyword Commands
 
-Available in DMs or @mentions.
+Available in DMs or @mentions, except `sessions`, which lists only in a DM.
 
 | Command | Purpose |
 |---------|---------|
@@ -800,8 +833,8 @@ Available in DMs or @mentions.
 | `cron remove <id>` | Remove a cron job |
 | `cron remove all` | Remove every cron job |
 | `cron pause <id>` / `cron resume <id>` | Pause or resume a cron job |
-| `run <spec-path>` | Start the task runner on a spec file |
-| `sessions` | List recent sessions with resume buttons |
+| `task run <spec-path>` | Start the task runner on a spec file |
+| `sessions` | List recent sessions with resume buttons, in a DM with the bot only |
 
 ---
 
@@ -846,6 +879,8 @@ to end just one browser's session, sign out in that browser
 | Home tab is blank | Add `app_home_opened` event, enable Home Tab, reinstall app |
 | `missing_scope` error | Add the scope in OAuth & Permissions, reinstall app, re-run `kirocrew setup --slack` |
 | Bot doesn't respond | Check `kirocrew doctor` output. Ensure gateway is running (`kirocrew gateway`) |
+| Slash command fails with `invalid_service` while DMs to the bot work | Another app in your org likely registers the same command name. Rename the command to `/kirocrew-<alias>` under **Features → Slash Commands**, reinstall the app, then run `kirocrew config set slack.command kirocrew-<alias>` |
+| Slash command fails with `invalid_service` and DMs get no reply either | No gateway holds the Socket Mode connection. Start exactly one `kirocrew gateway` and check `kirocrew doctor` |
 | Install needs approval | Your workspace restricts app installs, so a workspace admin must approve, or use a workspace you own |
 | Dashboard shows 403 | Token expired, IP changed, or the link was opened more than 5 minutes after it was issued. Run `!dashboard` for a new link |
 

@@ -528,11 +528,14 @@ class TestHandleConfig:
 
 class TestHandleAllowlistCmd:
     @pytest.mark.asyncio
-    async def test_multi_user_is_refused(self):
+    async def test_users_names_the_sharing_page_and_adds_nobody(self):
         respond = AsyncMock()
         orch = _make_orch()
         await ev._handle_allowlist_cmd(orch, "U_OWNER", "add U2", respond)
-        assert "Multi-user access is disabled" in respond.call_args[0][0]
+        assert respond.call_args[0][0] == (
+            "Add or remove people in the dashboard: Settings → Messaging Channels → Slack → "
+            "Share Slack access."
+        )
         assert orch._allowed_users == {"U_OWNER"}
 
 
@@ -1451,7 +1454,7 @@ class TestHandleSlash:
         assert sorted(opened) == ["TRIG-A", "TRIG-B"]
 
     @pytest.mark.asyncio
-    async def test_user_mention_fallback_refuses_multi_user(self):
+    async def test_a_user_mention_is_no_command_and_gets_the_help_list(self):
         orch = _make_orch()
         posted: list[dict] = []
         payload = {"command": "/kirocrew", "user_id": "U_OWNER", "text": "<@U123|bob>"}
@@ -1459,7 +1462,7 @@ class TestHandleSlash:
             with _capture_respond(posted):
                 await ev._handle_slash(orch, payload)
                 await _drain(orch)
-        assert posted and "Multi-user access is disabled" in posted[0]["text"]
+        assert posted and "`/kirocrew users` — where to add people" in posted[0]["text"]
 
     @pytest.mark.asyncio
     async def test_channel_mention_fallback_sends_track_request(self):

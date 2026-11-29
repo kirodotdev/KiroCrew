@@ -822,6 +822,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         ),
         acp_failover=_sections.normalize_acp_failover(section.get("acp_failover")),
         kas_bundle=_resolved_kas_bundle(agent_data),
+        kas_api_key_sign_in=section.read("kas_api_key_sign_in", _safe_bool),
         kas_persist_mcp_sign_in=section.read("kas_persist_mcp_sign_in", _safe_bool),
         kas_repair_kiro_cli_extract=section.read("kas_repair_kiro_cli_extract", _safe_bool),
         kas_refuse_plain_http_mcp_headers=section.read(
@@ -988,6 +989,7 @@ def _agent_section_fields(agent_data: dict) -> AgentConfig:
         windows_background_qos=section.read("windows_background_qos", _safe_bool),
         subagent_light_tier=section.read("subagent_light_tier", _safe_bool),
         subagent_light_lean_context=section.read("subagent_light_lean_context", _safe_bool),
+        subagent_memory=section.get("subagent_memory"),
         spawn_min_memory_gb=section.read("spawn_min_memory_gb", _safe_float),
         resource_pressure_gb=section.read("resource_pressure_gb", _safe_float),
         resource_critical_gb=section.read("resource_critical_gb", _safe_float),
@@ -1543,6 +1545,7 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
         recent_tint_count=section.read(
             "recent_tint_count", _safe_int, RECENT_TINT_COUNT_MIN, RECENT_TINT_COUNT_MAX
         ),
+        warm_task_brief_away_minutes=_sections.read_warm_task_brief_away_minutes(section),
         show_unread_dot=section.read("show_unread_dot", _safe_bool),
         expand_linked_items=section.read("expand_linked_items", _safe_bool),
         command_bar_enabled=section.read("command_bar_enabled", _safe_bool),
@@ -1568,10 +1571,9 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
             dashboard_data.get("import_onboarded"),
             section.read("onboarded", _safe_bool),
         ),
-        # Falls back to `onboarded`: a user who finished first run before
-        # this chapter existed has already reached the product, and
-        # re-gating their heartbeat on a screen they will never be shown
-        # would suppress it forever.
+        # Falls back to `onboarded`: a user who finished first run before this chapter existed has
+        # already reached the product, and re-gating their heartbeat on a screen they will never be
+        # shown would suppress it forever.
         privacy_acked=_safe_bool(
             dashboard_data.get("privacy_acked"),
             section.read("onboarded", _safe_bool),
@@ -1634,11 +1636,41 @@ def _build_dashboard_config(_degraded: set[str], dashboard_data: dict) -> Dashbo
 def _jira_auth_entry(raw: dict) -> JiraAuthEntry:
     """One ``dashboard.jira_auth`` row, read against :class:`JiraAuthEntry`'s defaults."""
     entry = _sections.SectionReader(JiraAuthEntry, raw)
+    custom_fields = raw.get("custom_fields")
     return JiraAuthEntry(
         host=str(entry.get("host")),
         # ``user`` is accepted as an alias; ``email`` wins when both are set.
         email=str(raw.get("email") or raw.get("user") or entry.default("email")),
+        # A list is kept even when empty: ``[]`` asks for no custom field,
+        # while an absent or non-list value loads the default set.
+        custom_fields=(
+            _jira_custom_field_list(custom_fields)
+            if isinstance(custom_fields, list)
+            else entry.default("custom_fields")
+        ),
     )
+
+
+def _jira_custom_field_list(raw: list) -> list[str]:
+    """The custom field ids of one ``jira_auth`` row's ``custom_fields``, de-duplicated.
+
+    Only ``customfield_`` and ASCII digits is kept: the ids go into the issue
+    request's field list as they are, so nothing else can change what it asks
+    for. Any other entry (a display name, say) is dropped with a warning.
+    """
+    ids: list[str] = []
+    for item in raw:
+        text = item.strip() if isinstance(item, str) else ""
+        digits = text[len("customfield_") :]
+        if not (text.startswith("customfield_") and digits.isascii() and digits.isdigit()):
+            logger.warning(
+                "dashboard.jira_auth custom_fields entry %r is not a Jira custom field id "
+                "(customfield_ and digits); it is ignored",
+                item,
+            )
+        elif text not in ids:
+            ids.append(text)
+    return ids
 
 
 def _registry_entry(raw: dict) -> ExternalRegistryConfig:

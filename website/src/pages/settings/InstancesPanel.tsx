@@ -32,11 +32,14 @@ import { WARM_SET_CAP_AUTO_CEILING, usesSsmTransport } from '../../utils/remoteC
 import { Card, Btn } from '../../components/ui'
 import { useAppDispatch, useAppSelector, useAppStore } from '../../store'
 import { useGatewayPlatform } from '../../hooks/useGatewayPlatform'
+import { useConnected } from '../../hooks/useConnected'
+import { offlineProps } from '../../utils/offline'
 import { removeWarm, setCrewAddForm } from '../../store/instancesSlice'
 
 import { i18nT } from '../../i18n/t'
 import { fmtDuration, fmtUnit } from '../../i18n/format'
 import ErrorNotice from '../../components/ErrorNotice'
+import { clearConnectBackoff } from '../../lib/connectBackoff'
 import { Trans } from 'react-i18next'
 
 import { SettingRef } from '../../components/settingRef/SettingRef'
@@ -150,6 +153,8 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
     dispatch(setCrewAddForm(isBlankInstanceForm(form.values, blank) ? null : { ...form.values }))
   }, [form.values, blank, dispatch])
 
+  // Adding writes to the gateway, so it is refused while the dashboard is offline.
+  const online = useConnected()
   const addMutation = useMutation({
     mutationFn: () => api.addInstance(form.body()),
     onSuccess: () => {
@@ -192,7 +197,8 @@ export function AddInstanceForm({ onAdded }: { onAdded: () => void }) {
         askAgent
       />
       <div className="mt-3">
-        <Btn primary onClick={() => addMutation.mutate()} disabled={addMutation.isPending || !form.valid}>
+        <Btn primary onClick={() => addMutation.mutate()} disabled={addMutation.isPending || !form.valid || !online}
+          {...offlineProps(online, i18nT('utils.offline.manage_crews'), i18nT('pages.settings.instancesPanel.add_remote_crew'))}>
           {addMutation.isPending ? i18nT('pages.settings.instancesPanel.adding') : i18nT('pages.settings.instancesPanel.add_remote_crew')}
         </Btn>
       </div>
@@ -308,7 +314,11 @@ export function InstancesPanel() {
 
   const connectMutation = useMutation({
     mutationFn: (id: string) => api.connectInstance(id),
-    onMutate: clearNotices,
+    onMutate: (id: string) => {
+      clearNotices()
+      // A person asked for this crew, so auto-connect's backoff starts over.
+      clearConnectBackoff(id)
+    },
     onSuccess: (st, id) => {
       if (st.state === 'connected') {
         const name = instances.find(i => i.id === id)?.name || id

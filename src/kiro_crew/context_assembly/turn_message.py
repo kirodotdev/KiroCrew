@@ -25,12 +25,14 @@ import logging
 from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import aws_access as _aws_access
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
 from kiro_crew.context_assembly import turn as _turn
+from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -236,8 +238,12 @@ def build_message(
     # the configured member backend's capability.
     member_dispatch_mounted: bool | None = None
     context_provider = context_provider_of(context_provider)
+    # Whether this session's harness loads the project's memory files: the steering
+    # load then leaves out an AGENTS.md they import. No provider, no evidence.
+    loads_project_memory = False
     if context_provider is not None:
         member_dispatch_mounted = context_provider.member_dispatch_mounted
+        loads_project_memory = bool(context_provider.loads_project_memory)
         candidate_delivery = context_provider.essential_delivery
         if isinstance(candidate_delivery, EssentialDelivery):
             delivery = candidate_delivery
@@ -498,6 +504,7 @@ def build_message(
                 member_dispatch_mounted=member_dispatch_mounted,
                 served_model=served_model,
                 native_documents=native_documents,
+                loads_project_memory=loads_project_memory,
             )
         if session_ctx:
             # Scrub forgeable boundary markers from the UNTRUSTED content in
@@ -895,6 +902,22 @@ def build_message(
         )
     ):
         parts.append(_mcp_block)
+    # What works for AWS in this chat, once per context window, so the model does
+    # not reach for a profile flag after a failed lookup.
+    if not minimal_context and (
+        _aws_block := _aws_access.turn_block(
+            self, session_key, agent, rebuilt=is_new_session or needs_reinjection
+        )
+    ):
+        parts.append(_aws_block)
+    # A conductor's worker's MCP servers, so it dispatches instead of saying it
+    # lacks one. Once per window and again when the names change.
+    if not minimal_context and (
+        _worker_block := _worker_mcp.turn_block(
+            self, session_key, agent, member, rebuilt=is_new_session or needs_reinjection
+        )
+    ):
+        parts.append(_worker_block)
 
     # Reset the per-session skill-body record on any turn that owns the one-shot
     # window-rebuild flag (fresh session or first turn after a compaction), match

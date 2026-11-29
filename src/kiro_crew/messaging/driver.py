@@ -955,6 +955,23 @@ class TurnDriver:
                 return False
             return stamp > turn_started
 
+        async def end_pre_steer_text() -> None:
+            """End the text before a steer boundary, ahead of its STEER_CONSUMED.
+
+            Flushing an unterminated credential tail directly would emit its
+            pre-steer half; join-based renderers could then concatenate the
+            post-steer half back into the full secret. Feeding and emitting a
+            newline first terminates that run (and keeps a separator where an
+            inline marker was removed), while the explicit flush keeps every
+            pre-steer byte ahead of the structured renderer boundary. With no
+            text yet there is nothing to end, and the turn's first text keeps
+            its placeholder hold.
+            """
+            await settle_echo_hold()
+            if fed_raw:
+                await emit_text("\n")
+                await flush_redactor()
+
         async def dispatch_frames(frames: list[tuple[str, str]]) -> None:
             nonlocal pending_steer_events, unmatched_marker_events
             nonlocal steered_this_turn, text_after_terminal, echo_held
@@ -984,22 +1001,15 @@ class TurnDriver:
                         payload = held[cut:].lstrip() if cut else held
                     await emit_text(payload)
                     continue
-                await settle_echo_hold()
                 # An inline steer marker is a consumption echo: a steer is in
                 # this turn, so the text that follows it is kept.
                 steered_this_turn = True
-                # Preserve a lexical separator where the inline marker was removed.
-                # Flushing an unterminated credential tail directly would emit its
-                # pre-steer half; join-based renderers could then concatenate the
-                # post-steer half back into the full secret. Feeding and emitting a
-                # newline first terminates that run, while the explicit flush keeps
-                # every pre-steer byte ahead of the structured renderer boundary.
-                await emit_text("\n")
-                await flush_redactor()
+                await end_pre_steer_text()
                 if pending_steer_events:
+                    # The typed event came first and already sent the boundary.
                     pending_steer_events -= 1
-                else:
-                    unmatched_marker_events += 1
+                    continue
+                unmatched_marker_events += 1
                 await self.renderer.dispatch(
                     OutputEvent(kind=STEER_CONSUMED, text=_redact(payload))
                 )
@@ -1065,13 +1075,22 @@ class TurnDriver:
             elif kind == EVENT_STEER_CONSUMED:
                 steered_this_turn = True
                 # kiro-cli emits both a typed lifecycle event and an inline
-                # marker, in either order. Pair them so renderers receive one
-                # structured boundary, never two rotations. If an older backend
-                # omits the marker, dispatch the unmatched event at turn end.
+                # marker, in either order; KAS sends the typed event where the
+                # steer enters the turn and the model's marker (if any) only
+                # after the text that answers it. Whichever comes first sends
+                # the one structured boundary, there, so renderers can mark
+                # where the new message landed and never get two rotations.
                 if unmatched_marker_events:
                     unmatched_marker_events -= 1
                 else:
                     pending_steer_events += 1
+                    # The steer ends the line the quoted-marker filter holds, as
+                    # a tool call does, so that text stays ahead of the boundary.
+                    held_line = quoted_marker_filter.flush()
+                    if held_line:
+                        await dispatch_frames(steering_filter.feed(held_line))
+                    await end_pre_steer_text()
+                    await self.renderer.dispatch(OutputEvent(kind=STEER_CONSUMED))
             elif kind == EVENT_TOOL_CALL:
                 productive = True
                 if undelivered_watch is not None:
@@ -1324,16 +1343,16 @@ class TurnDriver:
                     await self.provider.reject_tool(event.request_id)
                     continue
                 from kiro_crew.mate_held_rules import held_for
-                from kiro_crew.web_ask_rule import held_phrases
+                from kiro_crew.person_ask import held_phrases
 
-                # A held Bot limit (``mate_held_rules``), or an organisation's
-                # ``ask`` on a KAS web call (``web_ask_rule``): only a person
+                # A held Bot limit (``mate_held_rules``), or a call only a person
+                # may approve (``person_ask``): only a person
                 # approves it; with no decider ``_approve`` refuses it.
                 _held = list(
                     await asyncio.to_thread(
                         held_for, event, session_key=self.audit_session_key, agent=self.audit_agent
                     )
-                ) + held_phrases(event)
+                ) + await held_phrases(event)
                 if _gate == "auto_approve" and not _held:
                     # The gate's hook granted this by NAME (the
                     # `auto_approve_tools` globs, or the read-only
@@ -1525,9 +1544,6 @@ class TurnDriver:
                 await dispatch_frames(steering_filter.flush())
                 await settle_echo_hold()
                 await flush_redactor()
-                for _ in range(pending_steer_events):
-                    await self.renderer.dispatch(OutputEvent(kind=STEER_CONSUMED))
-                pending_steer_events = 0
                 # After the flushes: ``accumulated`` is final only now, and the
                 # verdict must read the same text the renderer was handed. A
                 # turn that ended on a terminal directive AND closed cleanly
@@ -1580,10 +1596,9 @@ class TurnDriver:
             # in the same order here, or the verdict below reads a buffer and tells
             # the user the turn ended without a reply while the reply sits unflushed --
             # and the dispatcher, which reads ``accumulated`` for the transcript,
-            # files the same wrong story. The unmatched steer boundaries are
-            # dispatched as the terminal branch dispatches them. No DONE is
-            # dispatched: the dispatcher's ``finally`` (or its own synthetic DONE)
-            # closes the renderer; the verdict is still owed to the transcript.
+            # files the same wrong story. No DONE is dispatched: the dispatcher's
+            # ``finally`` (or its own synthetic DONE) closes the renderer; the
+            # verdict is still owed to the transcript.
             pending = quoted_marker_filter.feed(compaction_filter.flush())
             pending += quoted_marker_filter.flush()
             if pending:
@@ -1591,9 +1606,6 @@ class TurnDriver:
             await dispatch_frames(steering_filter.flush())
             await settle_echo_hold()
             await flush_redactor()
-            for _ in range(pending_steer_events):
-                await self.renderer.dispatch(OutputEvent(kind=STEER_CONSUMED))
-            pending_steer_events = 0
             self.empty_turn_notice = empty_turn_notice(
                 accumulated, completed=False, stop_reason="", productive=productive
             )

@@ -72,6 +72,10 @@ files under ``test/`` that is millions of offers per xdist worker, minutes befor
 the first test runs. The plugin ignores every path pytest asks about, which is
 only ever a sibling no argument names, so the collected node IDs are unchanged.
 
+``--tree-scans`` adds the backend tests that guard the whole source tree when the
+diff touches ``src/``: they name no changed file, so the related set never reaches
+them (:func:`tree_scan_tier`).
+
 Frontend is the same shape over vitest specs, re-rooted to ``cwd=website``.
 
 The set is never silently swapped for the full suite because it came out large:
@@ -91,7 +95,7 @@ taking every core starves every other session on it. See
 Usage
 -----
     SCOPED_TESTS_BASE_REF="$(git merge-base HEAD origin/main)" \
-        python3 scripts/run_scoped_tests.py --surface backend
+        python3 scripts/run_scoped_tests.py --surface backend [--tree-scans]
 
     python3 scripts/run_scoped_tests.py --surface frontend --dry-run
     python3 scripts/run_scoped_tests.py --test
@@ -115,9 +119,9 @@ from types import ModuleType
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 
-# The facade scan's parser is the sibling run_scoped_tests_facades.py. scripts/
-# joins sys.path for it here, because `-P` and PYTHONSAFEPATH keep a script's own
-# directory off the path.
+# The facade scan's parser (run_scoped_tests_facades.py) and the whole-tree guard
+# judge (run_scoped_tests_tree_scans.py) are siblings. scripts/ joins sys.path for
+# them here, because `-P` and PYTHONSAFEPATH keep a script's own directory off the path.
 _SCRIPTS_DIR = str(REPO_ROOT / "scripts")
 if _SCRIPTS_DIR not in sys.path:
     sys.path.insert(0, _SCRIPTS_DIR)
@@ -126,6 +130,7 @@ from run_scoped_tests_facades import (  # noqa: E402  (path set immediately abov
     ChangedModules,
     module_of,
 )
+from run_scoped_tests_tree_scans import needs_tree_scans, scans_the_whole_tree  # noqa: E402
 
 # The collector's own platform ignore list, through the collector's own reader.
 # `test/conftest.py` re-exports that helper's `pytest_ignore_collect` hook, and the
@@ -204,6 +209,7 @@ BROAD_IMPACT_PATH_PREFIXES = (
     ".github/workflows/",
     "scripts/run_scoped_tests.py",
     "scripts/run_scoped_tests_facades.py",
+    "scripts/run_scoped_tests_tree_scans.py",
 )
 
 _SAFE_TARGET = re.compile(r"^[A-Za-z0-9_][A-Za-z0-9._/-]*$")
@@ -310,15 +316,35 @@ def _rel_posix(path: Path, root: Path) -> str:
     return path.relative_to(root).as_posix()
 
 
-@functools.lru_cache(maxsize=None)
 def _tree_files(root: Path, rel_roots: tuple[str, ...], name_re: re.Pattern[str]) -> tuple[str, ...]:
     """Every collectable test file under ``rel_roots``, relative to ``root``.
 
-    Cached because one ``related_targets`` call asks the same question for
-    several token sets and the self-test asks it dozens of times; neither the set
-    of files nor their contents change inside one process, so the walk is paid
-    once rather than approximated.
+    Only the checkout's walk is kept (:func:`_checkout_tree_files`); any other root
+    is walked on every call. Such a root is a fixture tree under a test's
+    ``tmp_path``, and that path does not name one tree: pytest removes a passing
+    test's ``tmp_path`` (``tmp_path_retention_policy = failed``) and hands the same
+    path to a later test whose name shares its first 30 characters, so a walk kept
+    by path would give that test the files of the one before it.
     """
+    if root == REPO_ROOT:
+        return _checkout_tree_files(rel_roots, name_re)
+    return _walk_tree_files(root, rel_roots, name_re)
+
+
+@functools.lru_cache(maxsize=None)
+def _checkout_tree_files(rel_roots: tuple[str, ...], name_re: re.Pattern[str]) -> tuple[str, ...]:
+    """The checkout's :func:`_walk_tree_files`, paid once per process.
+
+    A gate run asks for it from ``related_targets`` and ``tree_scan_targets``, and
+    the self-test dozens of times. The checkout's files do not change while one
+    process selects from them, so the kept walk is exact rather than approximated.
+    """
+    return _walk_tree_files(REPO_ROOT, rel_roots, name_re)
+
+
+def _walk_tree_files(
+    root: Path, rel_roots: tuple[str, ...], name_re: re.Pattern[str]
+) -> tuple[str, ...]:
     out: list[str] = []
     for base in rel_roots:
         start = root / base
@@ -335,7 +361,7 @@ def _tree_files(root: Path, rel_roots: tuple[str, ...], name_re: re.Pattern[str]
 def _read_text(root: Path, rel: str) -> str:
     """One test file's text, read for the scan that asked and then dropped.
 
-    Deliberately NOT memoised, unlike `_tree_files` above. `_referencing_tests`
+    Deliberately NOT memoised, unlike the checkout walk above. `_referencing_tests`
     reads each file exactly once per `related_targets` call, so a cache buys the
     gate nothing; what it cost was the whole test tree resident for the life of
     the process -- ~3,200 files, ~100 MB of `str` -- for a 0.4 s re-read. In the
@@ -988,21 +1014,6 @@ def related_targets(
     return targets, verdict
 
 
-# A whole-tree guard reads `src/` through one of source_corpus's tree readers,
-# walks a root that names `src` or a package module's `__file__`, or declares itself one with the
-# `tree_scan_*` xdist group the suite gives every tree-scanning module (a guard
-# that hands its walk to a helper module is found only that way).
-_TREE_READER = re.compile(
-    r"\b(iter_source_texts|source_texts|iter_candidate_sources|candidate_sources|"
-    r"parsed_candidates|repo_files|repo_files_named|src_root)\b"
-)
-_TREE_WALK = re.compile(r"\.rglob\(|\bos\.walk\(|\.glob\(\s*[\"']\*\*")
-_SRC_ROOT_NAME = re.compile(
-    r"[\"']src[\"']|\b_?SRC(?:_ROOT|_DIR)?\b|\bsrc_dir\b|[\"']kiro_crew[\"']|\w\.__file__\b"
-)
-_TREE_SCAN_GROUP = re.compile(r"xdist_group\(\s*name\s*=\s*[\"']tree_scan")
-
-
 def tree_scan_targets(root: Path = REPO_ROOT) -> list[str]:
     """Backend test files that scan the whole source tree, read from their text.
 
@@ -1015,33 +1026,44 @@ def tree_scan_targets(root: Path = REPO_ROOT) -> list[str]:
     where a guard the rule missed would cost a CI round trip. Platform-uncollected
     suites are dropped for the same reason :func:`related_targets` drops them.
     """
-    out: list[str] = []
-    for rel in _tree_files(root, _BACKEND_TEST_ROOTS, _BACKEND_TEST_NAME):
-        text = _read_text(root, rel)
-        if (
-            _TREE_SCAN_GROUP.search(text)
-            or ("source_corpus" in text and _TREE_READER.search(text))
-            or (_TREE_WALK.search(text) and _SRC_ROOT_NAME.search(text))
-        ):
-            out.append(rel)
     uncollected = platform_uncollected_targets()
-    return [rel for rel in out if rel not in uncollected]
+    return [
+        rel
+        for rel in _tree_files(root, _BACKEND_TEST_ROOTS, _BACKEND_TEST_NAME)
+        if scans_the_whole_tree(_read_text(root, rel)) and rel not in uncollected
+    ]
 
 
-def plan(surface: str, base: str) -> tuple[list[str], str]:
+def tree_scan_tier(paths: list[str], related: list[str]) -> tuple[list[str], str]:
+    """The whole-tree guards a diff of *paths* needs beyond *related*, and a note saying so.
+
+    The ``--tree-scans`` tier, shared by this runner's backend gate and ``local-gate.py``.
+    """
+    if not needs_tree_scans(paths):
+        return [], "tree scans: no src/ change, none needed"
+    already = set(related)
+    tier = [target for target in tree_scan_targets() if target not in already]
+    return tier, f"tree scans: {len(tier)} whole-tree guard file(s) not already related"
+
+
+def plan(surface: str, base: str, *, tree_scans: bool = False) -> tuple[list[str], str]:
     """Return (targets, verdict). Raises rather than ever answering "everything".
 
     ``ValueError`` (no usable base ref) and ``SelectionUntrustworthy`` (the diff
     or CI's selector could not be read) both mean the same thing: the gate cannot
     see what it is reducing. That fails closed at exit 2 -- run nothing, say why --
     because the old fallback of "then run everything" is the behaviour this script
-    exists to remove.
+    exists to remove. *tree_scans* adds :func:`tree_scan_tier` to the related set.
     """
     base_sha = resolve_base(base)
     paths = changed_files(base_sha)
     if not paths:
         return [], RELATED_VERDICT.format(count=0) + ": the diff is empty against the base"
-    return related_targets(surface, paths)
+    targets, verdict = related_targets(surface, paths)
+    if not tree_scans:
+        return targets, verdict
+    tier, note = tree_scan_tier(paths, targets)
+    return [*targets, *tier], f"{verdict}; {note}"
 
 
 def main(argv: list[str]) -> int:
@@ -1049,17 +1071,26 @@ def main(argv: list[str]) -> int:
     parser.add_argument("--surface", choices=("backend", "frontend"))
     parser.add_argument("--dry-run", action="store_true", help="print the plan only")
     parser.add_argument("--test", action="store_true", help="run this script's self-test")
+    parser.add_argument(
+        "--tree-scans",
+        action="store_true",
+        help="with --surface backend, also run every test that scans the whole src/ tree "
+        "when the diff touches src/ (the pre-push tier)",
+    )
     args = parser.parse_args(argv)
 
     if args.test:
         return _self_test()
     if not args.surface:
         parser.error("--surface is required (or pass --test)")
+    if args.tree_scans and args.surface != "backend":
+        parser.error("--tree-scans selects backend tests; pass it with --surface backend")
 
     build = backend_argv if args.surface == "backend" else frontend_argv
 
     try:
-        targets, reason = plan(args.surface, os.environ.get("SCOPED_TESTS_BASE_REF", ""))
+        base = os.environ.get("SCOPED_TESTS_BASE_REF", "")
+        targets, reason = plan(args.surface, base, tree_scans=args.tree_scans)
     except ValueError as exc:
         print(f"run_scoped_tests: {exc}", file=sys.stderr)
         return 2

@@ -117,8 +117,8 @@ def spec_denies_refusal(call: ToolCall, names: tuple[str, ...]) -> str | None:
 
     A chain is judged one command at a time (``allowed_commands.chain_commands``)
     and refused when a deny names any of them. A command that does not split there
-    (a quote, ``#`` or ``[[`` in a chain, a redirect, ``$(...)``, a backtick)
-    is not refused here."""
+    (a quote, a backslash, a non-ASCII character, PowerShell's ``--%``, ``#`` or
+    ``[[`` in a chain, a redirect, ``$(...)``, a backtick) is not refused here."""
     grant = call.spec_denied_grant
     if grant is None or call.mcp_server:
         return None

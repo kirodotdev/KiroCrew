@@ -302,7 +302,9 @@
       "server_refused_with_status": "The server rejected it (HTTP {{status}}) — try again in a moment.",
       "message": "Message...",
       "stop_restarts_session": "Stop will restart this session: the chat history stays, but work in progress and queued messages are dropped.",
-      "stop_did_not_go_through": "That Stop didn't go through."
+      "stop_did_not_go_through": "That Stop didn't go through.",
+      "waits_on_full_chat": "This session is waiting on something this view can't show or answer. Open it in {{page}} to respond.",
+      "question_waits_on_full_chat": "This question can't be answered here. Answer it in {{page}}."
     },
     "chatMessageList": {
       "copied": "Copied!",
@@ -321,30 +323,6 @@
       "console": {
         "library_remove_confirm_slug": "This empties the cloud folder <folder>{{folder}}</folder>.",
         "setup_searched_region": "No drive found in {{region}}. Only this region was searched, so a drive in another region of this account will not show here."
-      }
-    },
-    "meetings": {
-      "transcript": {
-        "empty": "No transcript yet",
-        "emptyHintLive": "Final speech will appear here as the meeting continues.",
-        "emptyHintPaused": "Paused — speech will appear here after you resume.",
-        "emptyHintRecorded": "No transcript was recorded for this meeting.",
-        "full": "Transcript is full. New speech and broadcasts are no longer being recorded or sent to agents.",
-        "jumpToLatest": "Jump to latest",
-        "live": "Live",
-        "regionLabel": "Meeting transcript",
-        "title": "Transcript",
-        "typed": "Typed"
-      },
-      "meeting": {
-        "endingReview": "Ending — preparing review…",
-        "pausing": "Pausing…",
-        "resuming": "Resuming…"
-      },
-      "broadcastBar": {
-        "pausedPlaceholder": "Agents paused — resume to send",
-        "pausingPlaceholder": "Pausing — sending is unavailable",
-        "resumingPlaceholder": "Resuming — sending will be available shortly"
       }
     },
     "autoResearch": {
@@ -2000,7 +1978,10 @@
       "switch_in_settings": "Switch account in Settings",
       "bots_sign_in_in_settings": "Kiro sign-in for bots in Settings",
       "kiro_account_in_settings": "Kiro account in Settings",
-      "credit_usage_not_ready": "Your balance isn’t ready yet."
+      "credit_usage_not_ready": "Your balance isn’t ready yet.",
+      "crew_runs_on_account": "This Crew runs on this Kiro account for everyone who uses it.",
+      "owner_check_failed": "Couldn't confirm this is your Crew, so this Kiro account may not be your own.",
+      "teammate_name_failed": "Couldn't load your name on this Crew, so your account icon shows no initials."
     },
     "agentImportFlow": {
       "choose_sources": "Choose sources",
@@ -2877,6 +2858,7 @@
       "could_not_load_this_issue": "Could not load this issue",
       "description": "Description",
       "due": "Due {{time}}",
+      "fields": "Fields",
       "issue_sections": "Issue sections",
       "issues": "Issues",
       "kiro_crew_uses_your_local_provider_cli_to_load_i": "{{productName}} uses your local provider CLI to load issues.",
@@ -3208,7 +3190,9 @@
       "held_elsewhere": "{{label}} is in use by another session.",
       "unavailable": "This destination is unavailable.",
       "unknown_error": "unknown error",
-      "targets_load_failed": "Couldn’t load the channels this session can connect to."
+      "targets_load_failed": "Couldn’t load the channels this session can connect to.",
+      "discord_add_user_id": "Add your Discord user ID",
+      "discord_add_user_id_why": "Until then, messages you send in Discord, in DMs or threads, are ignored."
     },
     "linkPreview": {
       "copied": "Copied",
@@ -4062,7 +4046,11 @@
       "configured_default_marker": "Default effort",
       "slider_locked_hint": "Locked to the default. Turn the switch off to pick a level.",
       "default_with_level": "Default · {{level}}",
-      "effort_help": "Reasoning effort sets how long the model thinks before answering. Higher means more time reasoning through hard problems (slower, better answers); lower is faster. Turning off the per-session override falls back to the default in Settings → Chat, or to the model's own choice when no default is set. Only models that support reasoning effort offer this setting."
+      "effort_help": "Reasoning effort sets how long the model thinks before answering. Higher means more time reasoning through hard problems (slower, better answers); lower is faster. Turning off the per-session override falls back to the default in Settings → Chat, or to the model's own choice when no default is set. Only models that support reasoning effort offer this setting.",
+      "not_offered_runs": "{{running}} ({{level}} is not offered by this model)",
+      "not_offered_model_own": "The model decides the level ({{level}} is not offered by this model)",
+      "not_offered_short": "{{level}} not offered",
+      "model_own_short": "Model decides"
     },
     "readingWidthToggle": {
       "title_full": "Full width",
@@ -4372,7 +4360,6 @@
       "show_the_exact_markdown_source": "Show the exact markdown source"
     },
     "fileMenuContributions": {
-      "app_actions": "App actions",
       "contributed_by": "App: {{app}}"
     },
     "featurePreviewIntro": {
@@ -4452,7 +4439,17 @@
       "clear_monitor": "Clear stopped monitor",
       "confirm_clear": "Clear monitor for good",
       "terminal_exits": "Restart watches the same pull request again. Clear stopped monitor removes this monitor for good and lets this session watch something else.",
-      "clear_monitor_question": "Remove this monitor for good?"
+      "restart_skips_also_wake": "Restart does not watch the other pull requests listed above.",
+      "clear_monitor_question": "Remove this monitor for good?",
+      "also_wakes_on": "Also wakes on",
+      "also_wake_states": {
+        "open": "Waiting",
+        "merged": "Merged",
+        "closed": "Closed",
+        "unreadable": "Can't be read",
+        "stopped": "Stopped with the watch"
+      },
+      "also_wake_not_delivered": "Not delivered"
     },
     "agentTemplateDetail": {
       "changes_count_one": "{{count}} change",
@@ -4480,6 +4477,10 @@
       "edition_tooltip": "This edition does not offer this setting, and an admin cannot turn it on. A change made here has no effect.",
       "edition_set_label": "Set by this edition",
       "edition_set_tooltip": "This edition sets this value, and an admin cannot change it."
+    },
+    "pierre": {
+      "code_view_load_failed": "The code view couldn't load. Check the connection to the gateway, then try again.",
+      "editor_load_failed": "The editor couldn't load. Check the connection to the gateway, then try again."
     },
     "pierreEditorImpl": {
       "highlighting_unavailable_with_reason": "Syntax highlighting is unavailable until you reload. Content remains readable. Last failure: {{classification}} (generation {{generation}}, attempt {{attempt}}): {{reason}}"
@@ -5301,6 +5302,10 @@
       "restored_last": "Stashed draft restored.",
       "restored_one": "Stashed draft restored. {{count}} draft is still stashed.",
       "restored_other": "Stashed draft restored. {{count}} drafts are still stashed.",
+      "restored_dropped_one": "Stashed draft restored without {{files}}, which can no longer be found.",
+      "restored_dropped_other": "Stashed draft restored without {{files}}, which can no longer be found.",
+      "restored_nothing_dropped_one": "{{files}} can no longer be found, so this stashed draft was removed.",
+      "restored_nothing_dropped_other": "{{files}} can no longer be found, so this stashed draft was removed.",
       "save_failed": "Couldn’t stash the draft: browser storage is full or unavailable. Your draft is still in the message input.",
       "shortcut_label": "Stash the draft, or restore it into an empty message input",
       "stashed_one": "Draft stashed. {{count}} draft is stashed; press {{chord}} in an empty message input to restore it.",
@@ -7074,6 +7079,7 @@
         "feed_lost": "Lost live updates from {{name}}.",
         "feed_lost_hint": "Updates stopped. Retry to catch up.",
         "approval_hint": "Approve runs this one command. Reject skips it; the agent continues without it.",
+        "override_hint": "A security rule blocked this command. Reject it here, or allow it on {{name}}'s own dashboard.",
         "file_on_crew": "The agent on {{name}} sent {{file}}. The file stays on {{name}}.",
         "retry": "Retry",
         "running_on_header": "On {{name}}",
@@ -7208,6 +7214,8 @@
       "mcp_session_restart_to_load": "{{name}} is missing a credential, or its credential was rejected. Once the credential works, start a new session to load {{name}}.",
       "mcp_session_started": "Started in this session",
       "mcp_sign_in_needed_single": "<name/> (an MCP server you added) needs you to sign in before its tools work in this chat. Send a message that names <name/>, such as \"Sign in to <name/>\".",
+      "mcp_sign_in_needed_menu": "Sign in",
+      "mcp_sign_in_needed_send": "Sign in to {{name}}",
       "mcp_sign_in_needed_several": "These MCP servers you added need you to sign in before their tools work in this chat: <names/>. Each one needs its own sign-in. Send a message that names it, such as \"Sign in to <first/>\".",
       "mcp_sign_in_needed_more_one": "{{count}} more",
       "mcp_sign_in_needed_more_other": "{{count}} more",
@@ -8891,8 +8899,9 @@
         "network_error_during_preview": "Network error during preview",
         "mode": "Mode",
         "export_apps_not_included": "This export doesn't include these apps or their data: {{names}}. On the other machine, install them again or turn them back on; their data stays on this one.",
-        "export_templates_not_included": "This export doesn't include the agent templates your crews use: {{names}}. Copy them from ~/.kiro/agents to the same folder on the other machine.",
-        "import_templates_missing": "Some crews use an agent template this machine doesn't have (crew → template): {{crews}}. Copy the missing templates into ~/.kiro/agents before you use these crews.",
+        "export_templates_not_included": "This export doesn't include the agent templates your crews use: {{names}}. Copy them from {{folder}} to the agents folder on the other machine.",
+        "export_templates_not_asked_for": "This export doesn't include the agent templates your crews use: {{names}}. To bring them, turn on “Include agent templates” and export again, or copy them from {{folder}} to the agents folder on the other machine.",
+        "import_templates_missing": "Some crews use an agent template this machine doesn't have (crew → template): {{crews}}. Copy the missing templates into {{folder}} before you use these crews.",
         "import_apps_missing": "These apps from the other machine aren't set up here: {{names}}. Install them again or turn them on; the archive doesn't include any app data.",
         "import_apps_unlisted": "Apps from the other machine that the archive doesn't list, so they weren't checked here: {{number}}.",
         "import_items_refused": "Some items could not be imported and were left unchanged: {{names}}.",
@@ -8978,7 +8987,7 @@
         "model_auto_title": "Model: auto (backend default)",
         "title": "Custom agents",
         "new_template": "New custom agent",
-        "new_template_intro": "Saved to ~/.kiro/agents/<name>.json and offered in the chat picker right away. Nothing is enrolled as a bot.",
+        "new_template_intro": "Saved to {{folder}}/<name>.json and offered in the chat picker right away. Nothing is enrolled as a bot.",
         "read_only_lead_package": "From a package",
         "read_only_lead_runtime": "Built in",
         "read_only_lead_markdown": "Markdown file",
@@ -9025,7 +9034,7 @@
         "duplicate_to_edit": "Duplicate to edit",
         "duplicate_title": "Duplicate {{name}}",
         "delete": "Delete",
-        "delete_confirm": "Delete the custom agent “{{name}}”? Nothing points at it any more, so only its file is removed from ~/.kiro/agents; chats that used it keep their history.",
+        "delete_confirm": "Delete the custom agent “{{name}}”? Nothing points at it any more, so only its file is removed from “{{folder}}”; chats that used it keep their history.",
         "cannot_delete_title": "Can’t delete {{name}} yet",
         "cannot_delete_body_one": "{{count}} thing still points at this custom agent. Rebind or remove it first — deleting underneath it would leave sessions that cannot start.",
         "cannot_delete_body_other": "{{count}} things still point at this custom agent. Rebind or remove them first — deleting underneath them would leave sessions that cannot start.",
@@ -9123,14 +9132,14 @@
         "default_template_overridden_file": "File: {{path}}",
         "default_template_saved": "Saved",
         "unlisted_title": "Files not shown",
-        "unlisted_hint": "These files in ~/.kiro/agents are not in the list, yet each one still takes its file name (without .json or .md), so no new custom agent can use that name. Fix, rename or delete a file to free its name.",
+        "unlisted_hint": "These files in {{folder}} are not in the list, yet each one still takes its file name (without .json or .md), so no new custom agent can use that name. Fix, rename or delete a file to free its name.",
         "unlisted_reason_unreadable": "Cannot be read as an agent spec: it does not parse, has a field of the wrong type, is too large, or is a link that is not followed.",
         "unlisted_reason_duplicate": "Declares the name “{{name}}”, which “{{file}}” already uses, so only that file is listed.",
-        "unlisted_by_hand": "Rename or delete this file in ~/.kiro/agents to free its name.",
+        "unlisted_by_hand": "Rename or delete this file in {{folder}} to free its name.",
         "unlisted_delete_aria": "Delete “{{file}}”",
         "unlisted_delete_confirm": "Delete the file “{{file}}”?",
-        "unlisted_delete_confirm_body": "It is removed from ~/.kiro/agents and a backup ending in .bak stays beside it, so its name becomes free for a new custom agent.",
-        "unlisted_delete_confirm_body_duplicate": "It is removed from ~/.kiro/agents and a backup ending in .bak stays beside it. “{{file}}” and the “{{name}}” agent stay as they are, and the name “{{stem}}” becomes free for a new custom agent.",
+        "unlisted_delete_confirm_body": "It is removed from “{{folder}}” and a backup ending in .bak stays beside it, so its name becomes free for a new custom agent.",
+        "unlisted_delete_confirm_body_duplicate": "It is removed from “{{folder}}” and a backup ending in .bak stays beside it. “{{file}}” and the “{{name}}” agent stay as they are, and the name “{{stem}}” becomes free for a new custom agent.",
         "unlisted_delete_button": "Delete file",
         "err_name_taken_unlisted": "That name is taken by the file “{{file}}”, which the list does not show. Free it under Files not shown on this tab.",
         "err_name_taken_listed": "That name is taken by the file “{{file}}”, which the list shows as “{{name}}” because that is the name it declares. Change the name inside the file, or choose another name."
@@ -9776,8 +9785,10 @@
           "agent_hint": "Pick Inherited to use the folder's agent, else Slack's.",
           "agent_none": "Inherited",
           "conductor_mode": "Always use conductor mode",
-          "conductor_mode_desc": "Every new code channel starts on {{agent}}, which plans the work and hands it to helper agents. This overrides the default agent and the folder's agent.",
-          "conductor_mode_hint": "Channels already running keep their agent. A conductor hands work to helper agents, so turn on “Let code channels start helper agents” too.",
+          "conductor_mode_desc": "Every new Slack thread starts as a Conductor thread, and every new code channel starts on {{agent}}, which plans the work and hands it to helper agents.",
+          "conductor_mode_hint": "A thread starts as a Conductor thread only where `!conductor` works for its sender: Conductor threads must be on (slack.thread_conductor), and a public channel also needs slack.thread_conductor_public_channels. Otherwise it starts as a normal chat. A new code channel also needs “Let code channels start helper agents”, and this overrides its default agent and its folder's agent. Threads and channels already running keep what they have.",
+          "conductor_mode_code_only": "Only new code channels follow this so far. It was turned on before it also covered Slack threads.",
+          "conductor_mode_cover_threads": "Cover new Slack threads too",
           "conductor_mode_helpers_off": "Helper agents are off, so the conductor can't hand out work. Turn on <toggle>Let code channels start helper agents</toggle> under Code channels on this page.",
           "conductor_mode_overlay_unreadable": "Off: {{path}} can't be read, so this switch is off and can't be changed here. Fix that file, then restart {{productName}}.",
           "agent_conductor_note": "Always use conductor mode picks the agent while it is on. Your choice here is kept for when you turn it off.",
@@ -10579,6 +10590,7 @@
         "posture_pinned": "{{members}} · posture pinned",
         "profile_2": "profile",
         "security_deep_dive": "Security Deep Dive",
+        "security_model": "Security Model",
         "security_module_spec": "Security Module Spec",
         "show_pattern": "Show pattern",
         "standard": "Standard",
@@ -11668,6 +11680,7 @@
       "kiroSignInCard": {
         "checking": "Checking sign-in…",
         "signed_in_with": "Signed in with {{provider}}",
+        "profile_location": "Kiro is set up in AWS account {{account}}, Region {{region}}.",
         "access_token_expires": "Access token expires {{when}} ({{at}}).",
         "sign_in_expired": "Sign-in expired.",
         "sign_in_expired_body": "Sign in again to resume sessions and agent work.",
@@ -11679,6 +11692,10 @@
         "signed_in_body_no_refresh": "Agents run as this Kiro account. This sign-in has no refresh token, so it cannot renew itself — sign in again before it expires.",
         "search_label": "Sign out or switch Kiro account",
         "search_description": "Log out of the Kiro sign-in your agents use, or sign in with another account.",
+        "api_key_ignored": "KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set <settingRef/> to true and restart {{productName}}.",
+        "api_key_sign_in_wins": "Your Kiro sign-in is used instead of KIRO_API_KEY.",
+        "api_key_in_use_title": "Running on KIRO_API_KEY",
+        "api_key_in_use_body": "Kiro Agent signs in with the KIRO_API_KEY set on this machine. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead.",
         "using_kiro_cli_title": "Using your Kiro CLI sign-in",
         "using_kiro_cli_body": "Kiro Agent runs as the account Kiro CLI is signed in to: {{account}}. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead.",
         "using_kiro_cli_body_moves": "Kiro Agent runs as the account Kiro CLI is signed in to: {{account}}. You don't need to sign in here. If you sign in below, Kiro Agent uses that account instead, and new chats move to the built-in engine.",

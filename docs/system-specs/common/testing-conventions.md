@@ -623,7 +623,11 @@ of the runner's temporary directory.
 one file.** `open(path, "a")` is race-free on POSIX because `O_APPEND` makes the
 seek-to-end and the write one kernel step; the Windows CRT emulates append with a
 separate seek and write, so two processes that reach the end offset together write
-over each other and one line is simply GONE. A harness that counts lines to observe
+over each other and one line is simply GONE. (A product writer that needs an atomic
+append on Windows opens the file with
+`platform_compat.win_open_no_reparse(..., append=True)`, whose `FILE_APPEND_DATA`-only
+access makes the filesystem position the write; a test harness does not get that
+option, so the rule here stands.) A harness that counts lines to observe
 "how many backends launched" or "how many handshakes completed" then reports a number
 short of the truth, and the test reads it as the behaviour being broken —
 `test_mcp_gateway_pool_integ` counted 11 of 12 windows on Windows while all 12 stubs
@@ -1440,7 +1444,7 @@ teardown on an over-budget read at a product site not listed in
 `test/conftest_floor_read_budget.py`, unless its module resets the budget in its own
 fixture.
 
-Ten members are there for a different reason — a **process-global** that any testpath
+Eleven members are there for a different reason, a **process-global** that any testpath
 can poison for every test after it, which is the same failure shape as host mutation
 one scope down:
 
@@ -1511,6 +1515,27 @@ one scope down:
   of a loader the test dropped before teardown. A dropped loader keeps its SQLite descriptors until the cyclic collector runs,
   and on a macOS host with the default `ulimit -n 256` that runs a worker out of
   descriptors (§ Close the SQLite handles and skills loaders a test opens).
+* `_clear_adoption_pin_caches` re-fills the two caches that hold what the adoption pin
+  table says, `builtin_adoption_pins.load_adoption_pins` and
+  `app_agent_tools.shipped_tools`, after a test that changed them. The pin table is
+  read once per process. A test that repoints the table (`install_pins`, a
+  `HARNESS_PINS_ENV` table) gets its path back from its `monkeypatch` undo but leaves
+  the fixture table cached, so a later test on the worker reads it in place of the
+  shipped one and loses what a deleted wheel copy's row froze:
+  `test_sandbox_protected_name_holds.py` then misses protected names, depending on the
+  xdist schedule. A cache that holds another object after the test than before it is
+  cleared and filled again at once from the shipped table; one the test never touched
+  costs two cache hits and no read. It re-fills rather than only clearing, because an
+  empty cache makes the next test read the table itself, and a test that patches
+  `Path.read_text` for the whole process (`test_file_change_snapshots.py`) then reads
+  its own patch. The change is told by the object the cache holds, not by
+  `cache_info()`, which `cache_clear()` zeroes. `_frozen_document` parses only the text
+  it is handed, and `credential_masks._pin_table_names` is keyed on the table's path,
+  the shipped file or a test's own `tmp_path`, so neither is touched. It is a rootdir
+  floor and not a `test/conftest_resets*.py` guard because those tear down before the
+  test's own `monkeypatch` is undone (`_a_shared_monkeypatch_first`), while the
+  fixture path still holds, and a read in that window would cache the fixture table
+  again.
 * `_restore_autonudge_singleton` puts `autonudge._INSTANCE` back to whatever the test
   inherited. It lives in `test/conftest_resets.py`, bound by `test/conftest.py`, rather
   than the rootdir floor, because only the `test/` suites drive the service; it is
@@ -1567,7 +1592,14 @@ its job, and a new fixture or hook is also added to its conftest's import block,
 pytest never sees it. A per-test reset or pin for the `test/` suites is not a fixture of
 its own: it is a function marked `@per_test_guard` (`test/conftest_guards.py`), written
 like a fixture (setup, one `yield`, teardown) and taking only `request` and
-`_floor_monkeypatch`. Five autouse fixtures there (`_b_guards` to `_o_guards`) run every
+`_floor_monkeypatch`. Its teardown never imports: the shared `monkeypatch` is undone
+after every guard's teardown, so a test's `sys.modules` patches still hold there. An
+import then returns the test's stand-in or, when the test set a package above the
+module to None, fails unless an earlier test in the worker already imported the module.
+A teardown reads the module it resets through `sys.modules.get`
+(one never imported has nothing to reset) or binds it before the `yield`, and
+`test/test_conftest_teardown_imports.py` refuses an import written in the teardown of
+any function-scoped fixture or guard in a conftest. Five autouse fixtures there (`_b_guards` to `_o_guards`) run every
 guard around every test, in name order, so the suite pays pytest's per-fixture work for
 five names and not for one per guard. `seal_guards` at the end of `test/conftest.py`
 raises at collection for a guard the import block does not bind.
@@ -2609,8 +2641,11 @@ Two things the survey CANNOT tell you, both of which misled the first pass:
 - **Ratchets that re-parse the tree per test.** Fourteen files `rglob`+`ast.parse`d all
   ~1,300 modules under `src/` once per TEST (15–30 s each, ~10 CPU-minutes per run).
   Cache the derived facts once per module: `test/source_corpus.py` for scans its filters
-  fit, or an `lru_cache` keyed on the tree root (so a test that points the scan at a fake
-  tree under `tmp_path` gets its own entry). Bound the retention — the corpus helper
+  fit, or an `lru_cache` keyed on the tree root. A fake tree a test points such a scan at
+  goes under a `tmp_path_factory.mktemp` directory, never under `tmp_path`: pytest removes
+  a passing test's `tmp_path` and hands that path to a later test whose name shares its
+  first 30 characters, which then reads the earlier tree's entry
+  (`test/test_tmp_path_memo_guard.py` fails on such a memo). Bound the retention — the corpus helper
   streams file text and caches only the tree's path list, and exposes `_clear_caches()`
   for a module-scoped teardown; it used to memoise ~160 MB of source text for the life of
   the worker, paid by every later test on it (see the [tenth pass](testing-sweep-findings.md#what-a-tenth-five-run-pass-found-linux-16-workers-126905-tests-per-run)). And mark the module
@@ -2704,8 +2739,8 @@ found these further classes. Each one passed on the host that wrote it.
   them. Assert the code's own open/close pairing: spy (wrap, never stub) the primitive the
   code uses (`os.open`, `tempfile.mkstemp`, `open_write_nofollow`, `os.close`) and assert
   every descriptor it opened was closed — or, for ordering, that the pinned fd's FIRST
-  `os.close` happened before `rmtree` was entered. `test/test_bench_download_fd.py`,
-  `test/test_session_image_repair.py` and `test/test_meetings_audio_import.py` are the shapes.
+  `os.close` happened before `rmtree` was entered. `test/test_bench_download_fd.py` and
+  `test/test_session_image_repair.py` are the shapes.
 - **A module-global task set gathered across loops, second half.** Round one pruned tasks
   whose loop was CLOSED; a task from another still-live loop slipped through and
   `asyncio.gather` raised `attached to a different loop` once in five runs. Drain only what
@@ -3067,8 +3102,12 @@ about the code. Each is a hermeticity gap, and each has one fix:
   stays ignored across `exec` (a handler does not), a POSIX shell cannot trap a signal it
   started with ignored, and `push_guard.py` keeps an inherited ignore on purpose, as
   `nohup` expects. So a test that hangs up its child waited out its timeout on a host where
-  the suite ran under `nohup`, and passed on CI. Spawn a child the test will interrupt
+  the suite ran under `nohup`, and passed on CI. A run started as a shell background job
+  (`cmd &`) ignores SIGINT the same way. Spawn a child the test will interrupt
   inside `spawn_test_helpers.unblocked_signals()`, which covers SIGINT, SIGTERM and SIGHUP.
+  `test/test_interrupted_children_spawn_unblocked.py` fails on a module that spawns a child
+  and sends it one of them without the helper, unless the module is listed with the reason
+  no verdict depends on the signal.
 - **A system tool can be a script.** coreutils-single (Amazon Linux 2023, Fedora minimal
   images) installs `sleep` as `#!/usr/bin/coreutils --coreutils-prog-shebang=sleep`, and
   for a script the kernel reports the interpreter's argv, so `/proc/<pid>/cmdline` read

@@ -38,6 +38,7 @@ from typing import Any, Callable, Optional
 
 from kiro_crew.acp.worker_pool import WorkerPool
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 from kiro_crew.messaging.identity import publish_turn_identity
@@ -134,6 +135,7 @@ async def _run_step(
         max_turns=_MAX_TURNS_PER_STEP,
         on_complete=watch.on_complete,
         on_event=step_on_event(key, refusals, opts, provider),
+        spec_hooks=SessionSpecGate(provider, key),
     )
     text = await (asyncio.wait_for(coro, timeout) if timeout is not None else coro)
     if stop is None:
@@ -249,6 +251,9 @@ class _WorkflowSessionWorker:
                 resumed=self._resumed,
                 agent=self._agent,
                 cwd=self._cwd,
+                # A memory=True step never reaches a warm worker (``agent_fn``),
+                # so a warm turn follows agent.subagent_memory.
+                include_memory=False,
             )
         # Wall clock for THIS turn only (acp leaves TurnUsage.duration_ms at 0),
         # started right before the turn so session reuse is not charged to it.
@@ -429,8 +434,9 @@ def build_pooled_agent_fn(
     distinct ``(agent, model, cwd, effort)`` identity gets its OWN warm sub-pool (so a
     multi-specialist fan-out still gets warm reuse per specialist, and a worker
     built for one identity never serves a call that asked for another). Calls
-    with no override share the default sub-pool. A ``backend=`` call skips the pool
-    and runs on a one-shot session of its own. ``pool.shutdown()`` tears down every
+    with no override share the default sub-pool. A ``backend=`` or ``memory=True``
+    call skips the pool and runs on a one-shot session of its own.
+    ``pool.shutdown()`` tears down every
     sub-pool.
     """
     worker_ids = itertools.count()
@@ -536,6 +542,7 @@ def build_pooled_agent_fn(
                     resumed=_resumed,
                     agent=opts.get("agent") or default_agent,
                     cwd=opts.get("cwd") or cwd,
+                    include_memory=opts.get("memory") is True,
                 )
             # Wall clock for this turn only (acp leaves TurnUsage.duration_ms at 0).
             _turn_t0 = time.monotonic()
@@ -595,8 +602,9 @@ def build_pooled_agent_fn(
             opts = {**opts, "cwd": step_cwd}
         opts_token = _STEP_OPTS.set(opts)
         try:
-            # Warm workers run the default harness.
-            if opts.get("session") is not None or backend_kwargs:
+            # Warm workers run the default harness, and their sessions follow
+            # agent.subagent_memory, so a ``memory=True`` step gets a session of its own.
+            if opts.get("session") is not None or backend_kwargs or opts.get("memory") is True:
                 return await _run_unpooled(prompt, opts, backend_kwargs)
             target = _pool_for(
                 opts.get("agent"), opts.get("model"), opts.get("cwd"), opts.get("effort")

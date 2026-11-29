@@ -281,6 +281,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         request_progress_token,
     )
     from kiro_crew.mcp_shared_dispatch import (  # noqa: F401
+        _EOF_JOIN_SECS,
         _POLL_SECS,
         _WORKER_WAIT_SECS,
         JSONRPC_METHOD_NOT_FOUND,
@@ -315,6 +316,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RETIRED_POLICY_CACHE_MAX,
         _STARTUP_RACE_CACHE_TTL,
         _UNRESOLVED_REFUSES_CALL,
+        ID_PATTERN_STARTS,
         REGISTRY_LOCAL_CONTROL_PLANE_FIELD,
         ToolPolicy,
         _ambient_audit_session,

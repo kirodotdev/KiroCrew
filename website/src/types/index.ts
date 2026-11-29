@@ -126,6 +126,7 @@ export type {
   IssueComment,
   SourceProviderId,
   IssueLinkedChange,
+  IssueCustomField,
   IssueReactions,
   IssueSource,
   IssueSearchProvider,

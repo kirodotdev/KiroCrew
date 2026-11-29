@@ -148,7 +148,7 @@ async def _tripwire_goose_mode(self: GooseAcpClient, msg: JsonRpcMessage) -> Non
         )
     except Exception:  # pragma: no cover - audit is best-effort
         logger.debug("goose routing: audit of the mode tripwire failed", exc_info=True)
-    await self._kill_process(force=True)
+    await self._kill_process_ending_leftovers(force=True)
     goose_harness.refuse_routing(issue)
 
 

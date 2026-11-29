@@ -621,8 +621,9 @@ def _audit_card_turn_decline(
         )
         reason = "bot_limit_held"
     elif web_term:
-        error = "the organization's policy asks before this web tool, so a person must approve it"
-        reason = "web_ask_rule"
+        from kiro_crew.person_ask import decline_audit
+
+        error, reason = decline_audit(web_term)
     else:
         error = "the turn was started by a Dashboard card, which never inherits an auto-approval"
         reason = "card_origin_turn"
@@ -773,11 +774,11 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     _held = await asyncio.to_thread(
         mate_held_rules.held_for, event, session_key=session_key, agent=slot.agent or ""
     )
-    # An LTS organisation's ``ask`` rule on the web term this KAS request is for
-    # (``web_ask_rule``): KAS asks so a person answers, so it takes the same path.
-    from kiro_crew import web_ask_rule
+    # A call only a person may approve (``person_ask``): an LTS organisation's ``ask``
+    # rule on a KAS web term, or the AWS access tool. It takes the same path.
+    from kiro_crew import person_ask
 
-    _web_ask = web_ask_rule.needs_person(event)
+    _web_ask = await person_ask.needs_person(event)
     turn._web_ask = _web_ask
     _card_turn = _card_turn or bool(_held) or bool(_web_ask)
     # Read by _on_permission_prompt's timeout note: no auto-approve, YOLO included,
@@ -824,7 +825,7 @@ async def _decide_permission_request(turn: _ChatTurn, event) -> Literal[_Flow.CO
     _declined_grant_notices: dict[str, str] = {}
     turn._declined_grant_notices = _declined_grant_notices
     if _web_ask:
-        _declined_grant_notices["web_ask_rule"] = web_ask_rule.card_notice(_web_ask)
+        _declined_grant_notices["web_ask_rule"] = person_ask.card_notice(_web_ask)
     if _held:
         # Redact complete texts before card_notice can truncate a credential.
         _declined_grant_notices["bot_limit_held"] = _redact_display_text(

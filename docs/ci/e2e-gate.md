@@ -24,7 +24,10 @@ The real private-workflow MCP test runs separately in the
 `e2e-private-namespace` job on a hosted Linux runner (`kirocrew-linux-4-core` in
 this repository, `ubuntu-latest` in a fork). That job enables unprivileged user
 namespaces, requires `unshare --mount --map-root-user true` to succeed, and fails
-if either the precondition or the test fails.
+if either the precondition or the test fails. Before the test it compiles
+`src/kiro_crew` into the bytecode cache the suite's conftest points every
+interpreter at, so its first gateway boot reads the product's bytecode instead of
+compiling it inside the 60 s readiness window.
 
 `setup.py::E2eTestCommand` is the entry point (registered under `cmdclass` as
 `test_e2e`). It runs exactly two pytest files:

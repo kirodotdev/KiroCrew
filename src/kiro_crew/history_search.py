@@ -30,7 +30,7 @@ from kiro_crew import _facade_mirror, history_listing_memo
 from kiro_crew._sqlite_compat import is_cjk_char, script_runs  # noqa: F401 - facade re-exports
 from kiro_crew.config.sections_defaults import DEFAULT_SEARCH_SCAN_WINDOW
 from kiro_crew.cron_service.identity import is_stateless_cron_run_key
-from kiro_crew.history_archive_text import iter_rotated_texts
+from kiro_crew.history_archive_text import iter_rotated_texts, row_identity
 from kiro_crew.history_cache import _GroupRecencyMemo
 from kiro_crew.history_derivation import is_incognito_transcript
 from kiro_crew.history_index import (
@@ -159,6 +159,7 @@ from kiro_crew.history_search_rank import (  # noqa: F401 - facade re-exports
     saturated_frequency,
 )
 from kiro_crew.jsonl_util import bounded_records
+from kiro_crew.search_fold import fold_clusters, fold_text  # noqa: F401 - facade re-exports
 from kiro_crew.search_shown_text import on_shown_title, shown_text, shown_title_folded
 
 if TYPE_CHECKING:
@@ -707,8 +708,8 @@ class SessionCatalogProjection:
 
         Each needle is matched case-insensitively as a SUBSTRING (so ``"cont"``
         hits ``"contention"``, which keeps search-as-you-type responsive) using
-        full Unicode case folding via :meth:`str.casefold` (so e.g. German ``ß``
-        folds to ``ss``).  Matching only on parsed ``content`` avoids false
+        :func:`fold_text` (NFKC, then full Unicode case folding via :meth:`str.casefold`,
+        so e.g. German ``ß`` folds to ``ss`` and ``e`` plus U+0301 matches ``é``).  Matching only on parsed ``content`` avoids false
         positives from JSON structural elements (e.g. the word ``"user"``
         matching every ``"role": "user"`` line).
 
@@ -1509,8 +1510,9 @@ class SessionCatalogProjection:
         as the on-disk format evolves. Yields the ``rotate`` archive segments'
         texts (:func:`~kiro_crew.history_archive_text.iter_rotated_texts`), then
         the live file's, in file order; skips blank lines,
-        unparseable lines, non-object lines, the metadata header and a host-sandbox
-        refusal row.
+        unparseable lines, non-object lines, the metadata header, a host-sandbox
+        refusal row and a live row whose ``row_identity`` the archive yielded, so
+        a row an interrupted rotation left in both is counted once.
 
         A generator rather than a list so a caller can stop early — closing it
         closes the file — which is what lets :meth:`_content_snippet` read only as
@@ -1524,7 +1526,9 @@ class SessionCatalogProjection:
 
         # The size-rotated head first: it is older than every row the live file
         # still holds, and the chat's own paging corpus serves it too.
-        for text in iter_rotated_texts(self._log._dir, key):
+        archived: set[str | bytes] = set()
+        for identity, text in iter_rotated_texts(self._log._dir, key):
+            archived.add(identity)
             yield shown_text(text)
         path = self._log._path(key)
         with open(path, "rb") as handle:
@@ -1542,6 +1546,10 @@ class SessionCatalogProjection:
                     continue
                 content = data.get("content")
                 if isinstance(content, str) and content:
+                    if archived and row_identity(data, line) in archived:
+                        # A rotation that stopped before its live rewrite left
+                        # this row in the archive too, which already yielded it.
+                        continue
                     # Search folds, indexes, ranks and excerpts the redacted
                     # text the results show, never the text before it.
                     yield shown_text(content)
@@ -1634,11 +1642,12 @@ class SessionCatalogProjection:
         :data:`~kiro_crew.history_index.FOLD_SEPARATOR` join stops a match from
         bridging messages in the first place.
 
-        Display-only and best effort: ``casefold`` is used for the search so it
+        Display-only and best effort: :func:`fold_text` is used for the search so it
         agrees with the hit detection in :meth:`search_sessions` (``.lower()``
         misses matches ``casefold`` finds, e.g. ``ß`` / ``İ``, which would yield
         an empty snippet despite a nonzero hit count), but folding can change a
-        string's length, so the window may be off by a character or two.
+        string's length (the window start is mapped back to its source character, its
+        end may be off by a character or two).
 
         For a multi-word query the exact phrase is tried first and each needle
         is tried as a fallback (via :func:`snippet_needle_tiers`, highest-signal

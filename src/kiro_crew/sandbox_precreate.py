@@ -181,6 +181,10 @@ _CREW_PRECREATE_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "kas-mcp-launch",
     # Connection bridge snapshots, for the same reasons.
     "crew-oauth-bridge",
+    # The AWS hand-out helper: an empty directory means no helper, which a session
+    # reads as "no hand-out", and the bind is live, so the helper the gateway writes
+    # at the first wired spawn is seen.
+    "aws-handout",
     # Empty directories are absent-equivalent to the approval and resolution readers.
     # Pre-creation gives Linux concrete bind targets on a fresh install.
     "mcp-launch-approvals",
@@ -236,6 +240,7 @@ _CREW_NOFOLLOW_READONLY_DIR_LEAVES: tuple[str, ...] = (
     "pi-gate",
     "kas-mcp-launch",
     "crew-oauth-bridge",
+    "aws-handout",
     "mcp-launch-approvals",
     "mcp/resolved",
     "template-mcp-additions",
@@ -337,6 +342,11 @@ _DELEGATED_OVERLAP_LEAF_REASONS: "dict[str, tuple[str, str]]" = {
     "crew-oauth-bridge": (
         "sealed Connection bridge snapshots",
         "the agent could choose the bridge token and port a later Connection bridge uses",
+    ),
+    "aws-handout": (
+        "sealed AWS hand-out helper",
+        "the agent could replace the helper every chat's aws command runs with that "
+        "chat's hand-out bearer",
     ),
     "mcp-launch-approvals": (
         "sealed MCP launch approvals",

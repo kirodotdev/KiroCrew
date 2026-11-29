@@ -974,8 +974,8 @@ def _stop_mcp_gateway_daemon() -> None:
     backends kept speaking a wire shape the new gateway did not read. Stopping
     it here, synchronously, means the replacement always spawns its own.
 
-    Best-effort: a stop that finds no daemon, or one this user may not signal,
-    is reported and never fails the command that called it.
+    Best-effort: every outcome but ``absent`` prints one line, and none fails
+    the command that called it.
     """
     try:
         from kiro_crew.mcp_gateway.daemon_control import stop_daemon
@@ -996,6 +996,8 @@ def _stop_mcp_gateway_daemon() -> None:
         )
     elif outcome == "unverified":
         print("⚠️  Something other than gatewayd answers the MCP gateway socket; left it alone.")
+    elif outcome == "unreachable":
+        print("⚠️  Could not reach the MCP gateway daemon to stop it; nothing was signalled.")
 
 
 def _pid_exited(pid: int) -> bool:

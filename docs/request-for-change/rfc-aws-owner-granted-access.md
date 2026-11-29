@@ -1,12 +1,12 @@
 ---
 title: Agent AWS access from an owner's grant -- no forced named profile, credentials vended by Kiro Crew after the owner confirms
-status: accepted
+status: partial
 author: iamwhatever
 created: 2026-11-27
 last-audited: 2026-11-27
-audited-at: 0baf480a06
+audited-at: c48cd2bdcb
 doc-pr: 43318
-implementation-prs: []
+implementation-prs: [43560, 44032]
 tracking-issues: [43263]
 supersedes: []
 superseded-by: []
@@ -14,13 +14,21 @@ superseded-by: []
 
 # RFC: Agent AWS access from an owner's grant
 
-**Status:** accepted. Maintainer bolichen97 accepted this document as a whole
+**Status:** partial. Maintainer bolichen97 accepted this document as a whole
 on 2026-11-27, in
-[the sign-off on this PR](https://github.com/kirodotdev/KiroCrew/pull/43318#pullrequestreview-6086476618),
-and ruled that all three PRs may be built (§16). Nothing here is built, and no
-implementation PR is open. The maintainer who asked for this design asked that
-building wait for their word; that hold is theirs to lift. Every
-code reference below was read at `origin/main` `0baf480a06`. A citation names
+[the sign-off on #43318](https://github.com/kirodotdev/KiroCrew/pull/43318#pullrequestreview-6086476618),
+and ruled that all three PRs may be built (§16). The maintainer who asked for
+this design had asked that building wait for their word; they gave it on
+2026-11-27 and ruled that the build stay lean. PR 1 is built by
+[#43560](https://github.com/kirodotdev/KiroCrew/pull/43560), with M3 cut down
+on that ruling: §6.1 and §11.2 say what was built and what was left out. PR 2
+is built by [#44032](https://github.com/kirodotdev/KiroCrew/pull/44032), lean on the same ruling: the confirm answers "once" and "no" only, and
+§6.2's "As built" list says what was built and what was left out. Its two
+probes were run on 2026-11-27 as far as a chat can run them, and §11.3 holds
+the verdicts; nothing was run against a real account. PR 3 is
+recorded here when its own pull request lands. The design sections below were read at
+`origin/main` `0baf480a06` and describe main before PR 1; the PR 1 parts marked
+"as built" were read at `c48cd2bdcb`. A citation names
 the file and the symbol or heading, not a line number, as the docs rules ask.
 Paths that start with `src/`, `docs/` or `test/` are from the repository root;
 every other path is under `src/kiro_crew/`.
@@ -230,7 +238,7 @@ tell the agent to call an outside tool.
 |---|---|---|---|---|
 | M1 | **Refusal advice without the profile push.** The text is chosen by what this spawn's own mask hid; the default chain first, `--profile` only to choose between profiles the owner has. Where `aws` finds no credentials or no profile, the advice says that something outside Kiro Crew may be hiding the owner's AWS files from this chat, that `--profile` and `ada` inside the chat will not help, and to say so once. The fifteen profile sentences on main are fixed, kept on purpose, or left for PR 2 (list below). One test fails when the AWS advice a session gets holds `--profile`, `list-profiles` or `credential_process` outside the lines that are true for that session's mask. | G1, G4, G5 | Half exists: `REMEDIATION[DENY_CLASS_AWS_CREDENTIAL]` in `deny_guidance.py`. A spawn's tier is on `AcpRuntime.sandbox_mode` and its extra masks on `AcpRuntime.sandbox_hidden_dirs` (`acp/runtime_class.py`); the hidden set is the tier's list plus those extras, and deriving it is work this PR does. | Which of its own folders this tier hides, by name. Nothing else. |
 | M2 | **The profile setting stays as it is in code.** `aws.project_profiles` always sets both selectors. Its help text and doc say it sets a name, not a credential. | G4, G1 | Text only: the "Project AWS Profiles" help in `config/integration_sections.py`; "An AWS profile per project" in `src/kiro_crew/docs/configuration.md`. | Nothing. |
-| M3 | **`kirocrew doctor` and one doc section.** `doctor` reports the tier and what it hides, and key variables that are set and not passed. Its `refresh` line stops presenting a `credential_process` profile as the setup to have. The doc section holds the route tables of §7, the list of §10, and the four gateway-side features as unchanged. No line names a route or a switch before its PR ships. | G2, G1, G5 | Half exists: the `refresh:` lines of `_doctor_credentials` in `doctor_checks/access.py`. | Nothing. |
+| M3 | **`kirocrew doctor`'s `refresh` lines only.** As built, on the maintainer's ruling of 2026-11-27 that the build stay lean: the two `refresh:` lines of `_doctor_credentials` say whether the profile in use has a `credential_process` as a plain fact, with no mark that presents one as the setup to have or its absence as a fault. Left out: `doctor` lines for the tier, for what it hides and for key variables that are set and not passed, and the doc section with the route tables of §7 and the list of §10. What takes their place: M5's log line names the key variables, and "The most common false alarm" in `src/kiro_crew/docs/blocked-commands.md` has a short table of what each tier shows. | G1 | Half exists: the `refresh:` lines of `_doctor_credentials` in `doctor_checks/access.py`. | Nothing. |
 | M4 | **An `[AWS ACCESS]` note on the turn's context**, once per context window. "Told" is recorded only when the note was sent. It carries M1's line for this session's mask, the sentence about an outside sandbox, and the bound-folder sentence of M2. A Bot's service agent: "my worker does AWS work". Not built for the guest agent or on a minimal-context turn. A sub-agent gets one line as its own prefix. PR 2 changes its text to name the vending route. | G1, G2 | The rail exists: `turn_block` in `context_assembly/mcp_servers.py`, called from `build_message` in `context_assembly/turn_message.py`; the sub-agent prefix goes where the spawn notice is put, the `_spawn_mcp_notice` call in `subagent_manager/run_turn.py`. | One fact about its own tier. |
 | M5 | **Agent children lose the whole key set**: id, secret, session token and the old token alias. One gateway log line names the variables, not their values. The same list scrubs the gateway's own `aws` runs (`run_aws` in `cloud/aws.py`), so they lose the key id too; they already could not use credentials that exist only as environment variables, so nothing that works today stops. | G1, G6 | New. `_SENSITIVE_ENV_PREFIXES` in `sandbox_tiers.py`; `_SPAWN_SCRUB_ENV_PREFIXES` in `sandbox_spawn.py`. | Less than today. |
 
@@ -254,6 +262,30 @@ Build notes for PR 1:
 - If no reader links a session to its hidden set, M1's text names all three
   tiers.
 - PR 1 adds one small helper the later PRs use: "what this spawn's mask hid".
+
+As built:
+
+- **M1 and M4 name every tier.** No reader links a session to its hidden set
+  where a refusal or a prompt is built, so the fallback above applies. The text
+  says what `standard`, `strict` and `cc` show, that some agent harnesses are
+  masked on every tier, and that a chat reads its own tier from
+  `KIROCREW_SANDBOX_LEVEL` (`_IN_SANDBOX_LEVEL_VAR` in `sandbox_tiers.py`). The
+  lines are `AWS_PROFILE_LINE`, `AWS_TIER_LINE` and `AWS_HIDDEN_LINE` in
+  `deny_guidance.py`, and every surface quotes them.
+- **The helper "what this spawn's mask hid" was not built**, for the same
+  reason. PR 2 adds it if it needs it.
+- **The `cc` line** (§7.3): a chat reaches `cc` only through a governance floor.
+  Both renderers hide `~/.aws` on `cc` and show only its `config`
+  (`RendererCapabilities.cc_unmaskable_dirs` in `sandbox_plan.py` is empty for
+  both), so the line holds on macOS as on Linux.
+- **M4's "told"** is recorded when a turn's settle says the turn landed
+  (`settle` in `context_assembly/aws_access.py`, called from
+  `rollback_skill_bodies` and `commit_skill_bodies`). Until then every build
+  for that session carries the note, so a caller that never settles its turns
+  sends it on each of them. A turn with no session key gets no note. The bound-folder sentence rides when `aws.project_profiles`
+  binds any folder, and does not say that this chat's folder is bound.
+- **The outside-tool sentence of `REMEDIATION[DENY_CLASS_AWS_CREDENTIAL]`**
+  lost its words "instead of a named profile" and is otherwise as it was.
 
 ### 6.2 PR 2: owner-confirmed credential vending
 
@@ -301,6 +333,94 @@ before something else works. A maintainer may instead want them gone in PR 1
 
 **A Bot.** A Bot's worker is an ordinary session, so M6 covers it with no card
 and no flag. A Bot's own chat is unchanged: it hands AWS work to its worker.
+
+As built (PR 2, lean, on the ruling that the build stay lean). The code is the
+`aws_vend/` package, `person_ask.py`, the tool in `mcp_tools/aws_access.py` and
+its gateway leg in `dashboard/handlers/aws_access.py`.
+`docs/system-specs/modules/security.md`, "AWS hand-out after a person's
+confirm", is the current description; this list says where the build differs
+from the design above and in §8 and §9.
+
+- **PR 2 carries the neighbour's AWS half** (§16, question 2): the listener, the
+  helper, the config, the bearer and the record of each hand-out are built here,
+  and the neighbour's document says so.
+- **Confirm answers are "once" and "no".** "Always", the record of confirmed
+  identities on disk, the dashboard page that lists, adds and removes them, and
+  new `kirocrew doctor` lines are not built. "Always" is future work together
+  with a list and remove, and not before: with no list there is no undo, and
+  its prompt would name a page that does not exist. So no identity is ever
+  "on the record": every clause of §8 and §11.2 that speaks of the record does
+  not apply to this build.
+- **Every call of the access tool asks.** With no record, the hold
+  (`aws_vend.hold.first_use`) holds each call by the tool's trusted identity,
+  also for an identity already confirmed in that chat. The agent is told to
+  call it once per profile. What a confirmed identity is answered at once with
+  is the hand-out, not the tool call.
+- **The tool is `aws_access` on `kirocrew-core`, not a new server.** A whole-server
+  grant reaches it, so its safety does not rest on a spec: four mechanisms,
+  each needed (the hold at every caller, the person-only mark on all three card
+  stores, an exact `ask` on KAS, and the gateway's refusal without a recorded
+  approval). §8's "rung on every caller" is one helper, `person_ask`, asked where
+  the web-ask rule was asked, at the seven callers of the held check and at the
+  heartbeat's approver.
+- **An engine with no such `ask`, or a harness that approves inside itself, gets
+  no AWS access.** The call runs unasked, finds no recorded approval, and the
+  tool answers that in one line. There is no other way to say yes. §11.3's
+  fallback for a failed card ("the owner then approves on the dashboard page")
+  does not exist in this build.
+- **The identity is read when the hold first sees the call**, so the card shows
+  the gateway's reading. A request that does not resolve is still held ("an
+  error asks", §8); its card says so and a yes records nothing. The tool then
+  answers with the owner's step.
+- **The dashboard card offers no Trust.** The server's proof fields for a standing
+  grant are taken off a first-use card (`person_ask.strip_standing_grants`).
+  The owner's messaging prompt and a channel card keep their Trust answer: a
+  press there answers this one call and turns Trust on for other calls, and
+  never answers a later first use.
+- **A new listener, as the neighbour says**, not a route of the dashboard API: a
+  `credential_process` holds no gateway secret, and every existing internal
+  route asks for one. **The config sits in the session's scratch folder**, not in
+  a new granted leaf: it is written once at spawn, before the child exists, and
+  the gateway never writes there again. A profile named after the spawn travels
+  in a variable the helper reads (`KIROCREW_AWS_HANDOUT_PROFILE`).
+- **Every local spawn is wired, and no AWS variable is set.** This differs from
+  M6 above, which wires a session whose AWS files are hidden. Kiro Crew does not
+  try to tell which sessions those are. Its test (its own mask, or a launcher
+  shim) could be wrong, and a wrong "no" left a chat with no route, which is
+  the blockage this document is about. With no test there is no wrong "no".
+  Wiring is one variable (the bearer) and one small file in the session's
+  scratch folder. Plain `aws` reads what it read before, so a chat that works
+  today is unchanged. The hand-out is used only through the prefix the tool's
+  reply gives (§9's fallback), which carries both pointer variables. The config
+  has one section, and the shim signal (§16, question 3) is not read at all.
+- **Not served**: a governed host, a host whose sandbox floor raises the tier
+  (§16, question 8), Windows, and a credential with no end time (the
+  neighbour's Decision 2: refused, with the owner's step).
+- **One chat per process.** Sub-agents and workflow steps on a chat's own
+  process share that chat's confirm; another chat never does. Two rules keep
+  it so, with no record of which sessions a process served: a process that
+  several chats share gets no hand-out, and a process handed from one chat to
+  another loses its bearer. A hand-out also goes only to a process inside the
+  engine's process tree. This is stricter than §8's sentence on `codex`: where
+  one process serves several chats, no chat gets a hand-out on it.
+- **A scheduled run is refused at once**, and nothing can add its identity ahead
+  of time, so a scheduled run cannot use this route in this build.
+- **The text names the route once, after a failed lookup.** `AWS_HANDOUT_LINE`
+  in `deny_guidance.py` follows `AWS_HIDDEN_LINE` in the refusal advice, the
+  skill and the `[AWS ACCESS]` note; the prompt and the user doc name the tool
+  too. The note is the same for every chat and is not "run `aws` plainly after
+  asking" (step 1 above): a chat that can read the owner's files needs no
+  hand-out, so the note says to run `aws` first and to call the tool when that
+  finds nothing.
+- **The sentences about an outside tool are gone** (§3.2): the last sentence of
+  the AWS refusal advice, the clause of the secret-file advice, and the skill's
+  two sections. `credential_tool_hint` is still sent on the same condition (an
+  edition with a capability manager that lists a credential server), and now
+  says only that a plain `aws` may find nothing there and that `aws_access` is
+  the route: it names, counts and recommends no server. PR 1's two test
+  exemptions ended, and a test fails when a surface points at a credential
+  tool outside Kiro Crew. What `kirocrew doctor` reports about such a server
+  is unchanged.
 
 ### 6.3 PR 3: guards
 
@@ -399,6 +519,11 @@ traced. PR 1 settles the wording of the `cc` line against the code.
 **The core of PR 2.** Without it, vending to a session is the neighbour's
 "default-on" question with no answer: a credential would reach the agent with
 nobody asked. With it, G6 (a) is met by Kiro Crew itself.
+
+**As built, this section is the design, not the build.** PR 2 shipped lean:
+"once" and "no" only, no record, no page, and every call of the access tool
+asks. §6.2's "As built" list says what differs; the rest of this section stands
+as the design for "always".
 
 **What it is.** An identity the owner approved before is vended unasked,
 everywhere. A new identity asks the owner. No approval mode answers a first use.
@@ -547,6 +672,16 @@ Crew's own mask is the one hiding the files, and a host with an outside sandbox
 gets only PR 1's true line. This document does not decide what happens then.
 The remaining routes each give something up (§15), and a maintainer rules.
 
+As built: the pointer-variable link is treated as not holding (§6.2), so the
+agent is always given the prefix. The other two links were shown on one host by
+the probes (§11.3) and are not shown end to end: no hand-out was run through an
+outside sandbox, and the listener's socket is one made after a session can have
+started. One more link appeared in the build: the listener accepts only a
+process inside the engine's own process tree, so a launcher that hands the
+engine to another tree would leave every command of the chat refused. On one
+host with a launcher and an outside sandbox, the parent chain of a chat's shell
+was read and the gateway's own child is in it. No hand-out was run there.
+
 ## 10. Which checks stay, narrow or go
 
 | Check | Verdict |
@@ -613,9 +748,24 @@ only for M1 and M9.
 
 | PR | Done when |
 |---|---|
-| 1 | A test fails when the AWS advice a session gets holds `--profile`, `list-profiles` or `credential_process` outside the lines that are true for that session's mask. The text of `credential_tool_hint`, which holds `--profile` and stays until PR 2, is exempt until then. No text added by this PR tells an agent to call a tool that Kiro Crew does not own. Each of sentences 1 to 5, 11 to 13 and 15, and the three named skill sentences, is changed as the table in §6.1 says. `doctor` prints M3's lines with a fake tier, and the doc section names no route that is not built. The note is sent once per context window, is not sent to the guest agent or on a minimal-context turn, and "told" is not recorded when it was not sent; a sub-agent's first message carries the one line. With all four key variables in the gateway's environment, an agent child has none of them, and the log line names the variables without their values. |
+| 1 | A test fails when the AWS advice a session gets holds `--profile`, `list-profiles` or `credential_process` outside the lines that say when each applies (as built, those lines name every tier, §6.1). The text of `credential_tool_hint`, which holds `--profile` and stays until PR 2, is exempt until then, and so is the skill's section on a host that vends credentials through an MCP tool. No text added by this PR tells an agent to call a tool that Kiro Crew does not own. Each of sentences 1 to 5, 11 to 13 and 15, and the three named skill sentences, is changed as the table in §6.1 says. The two `refresh:` lines of `doctor` no longer mark a `credential_process` as the setup to have; M3's new `doctor` lines and its doc section were left out on the maintainer's ruling of 2026-11-27 (§6.1). The note is sent once per context window, is not sent to the guest agent or on a minimal-context turn, and "told" is not recorded when it was not sent; a sub-agent's first message carries the one line. With all four key variables in the gateway's environment, an agent child has none of them, and the log line names the variables without their values. |
 | 2 | Probes S0-6 and S0-1 are recorded in this document. A session whose `~/.aws` is hidden by Kiro Crew's mask, and a session spawned through a launcher shim, each get the grant; a default-tier session with no shim does not, and neither does a delegated spawn. A direct shell run of the vend helper is refused. The listener refuses an identity that is not confirmed, and the refusal names the access tool. No approval mode answers a new identity on any caller of the held check; an identity on the record is answered yes under any mode; an error never ends in a yes; a scheduled run is refused at once. A bound profile name resolves. The existing sentences about an outside tool (§3.2) are gone. Every vend leaves a record with no credential in it (the neighbour's criterion). |
 | 3 | The 22 must-stay cases are still refused and the known false refusals are allowed, as tests. Each command M10 lists is refused. |
+
+PR 2's row, as built (§6.2). The grant table of row 2 does not apply: there is
+no grant rule, and every local spawn is wired. Met, as tests with fakes: a
+spawn, masked or not, gets one variable and one file and no AWS variable; a
+host that is not served gets nothing; the listener
+refuses an identity that is not confirmed and the refusal names the tool; no
+approval mode answers a call at any caller of the held check, and a Trust or
+YOLO sweep leaves its waiting card open in all three card stores; an error never
+ends in a yes; a scheduled run is refused at once; a named profile resolves
+through the prefix; a direct shell run of the helper is refused, and the exact
+prefix the tool gives passes the command rules; every hand-out leaves a record
+with no credential in it. Not
+applicable to the lean build: "an identity on the record is answered yes under
+any mode", because there is no record. Nothing here was run against a real
+account, a real card or a real engine.
 
 ### 11.3 Probes
 
@@ -626,6 +776,36 @@ writes its verdict into this document before the PR that waits on it opens.
 |---|---|---|---|
 | S0-6 | PR 2 (M6) | On a host with an outside sandbox, start one session through the gateway with four made-up things in place: a harmless value in `AWS_CONFIG_FILE`; a small file in a per-session folder under the data home, opened by Kiro Crew's launcher, where the helper's config would sit; a small runnable file in a pre-created read-only directory, where the neighbour puts the helper; and a test socket under `<data home>/mcp-gateway` that answers one fixed word. Inside the session: read the variable, read the first file, run the second, connect to the socket. | Per link, as the table in §9 says. If the variable is reset: the agent is given the config path to put in front of its command. If the file or the socket cannot be reached: vending does not reach such a host, PR 2 ships for the other hosts, and a maintainer rules what such a host gets. |
 | S0-1 | PR 2 (M7) | A session started through the gateway with the access tool held. One call with made-up arguments. Pass: a permission request reaches the owner's surface, with a trusted tool identity, and carries the call's arguments. | The listener still refuses every unconfirmed identity (§8), so nothing is vended unasked. The owner then approves on the dashboard page, which is the record's other writer, and the tool's refusal says so. |
+
+**Verdicts, 2026-11-27.** Both probes were run as far as a chat can run them,
+on one host with one version of each layer: a gateway, an outside sandbox, and
+`kiro-cli` on its v3 engine. A worker's shell on that host is inside the outside
+sandbox, so the parts that need a process outside it were not run. No credential
+was used and no AWS call was made.
+
+| Probe part | Verdict | What was seen |
+|---|---|---|
+| S0-6, file link | pass | A made-up config file was read, and a made-up script was run, directly and from a child process with no shell, in a per-session folder under the data home that Kiro Crew's launcher opened. Kiro Crew's read-only folder that holds the gate artifacts, beside which the neighbour puts the helper, is visible inside and mounted read-only. The two files were written from inside; a helper written by the gateway was not made. |
+| S0-6, socket link, weak form | pass | Kiro Crew's own tool processes inside a session each hold a live connection to the gateway's socket under `<data home>/mcp-gateway`, and its listener runs outside. This also answers §9's "which one carried them was not checked": the socket in the data home. The socket existed before the session started. |
+| S0-6, socket link, strict form | not run | A new socket made after the session started, with its listener outside, was not tried. It needs a person to start the listener in a terminal. |
+| S0-6, pointer variable link | not tested | On the probed host the outside sandbox sets both pointer variables itself, so a value Kiro Crew set would likely be replaced. §9's fallback (the agent is given the config path to put in front of its command) is expected to be the working path there. |
+| S0-1, Kiro Crew's half | pass, with fakes | A made-up held tool was sent through every caller of the held check. At each one the trusted tool identity and the arguments reach the ask, and no approval mode answers it. An identity that is only in the request payload is not trusted, and such a call is still held. |
+| S0-1, live half | not run | A real card on the owner's surface was not raised. It needs the owner. |
+
+Two notes for PR 2, from the S0-1 run:
+
+- The background card and the channel card name the tool by its title string
+  only. The trusted server and tool pair is in the caller's hands at the held
+  check and is not passed on to those two cards, so the card text for a first
+  use has to take its identity from the event's trusted fields on those paths.
+- A tool on a pre-approved server raises no permission request at all, so the
+  held check never runs for it. The default agent's spec pre-approves every
+  tool on Kiro Crew's core server today. The access tool must be kept out of
+  that pre-approval.
+
+None of the parts that were not run can stop the build of PR 2: each decides
+which written fallback applies. Nothing here covers another host kind, another
+version of the outside sandbox, macOS, Windows or a delegated spawn.
 
 Not in this plan, named so they are not lost:
 
@@ -648,6 +828,11 @@ own item.
 | 1 | No setting and no migration. Text changes take effect on upgrade. M5 takes the key id away from agent children on upgrade; an install that relied on the half key was already broken by it (cause 4). | Revert the PR (PR 2 first, if it has landed). |
 | 2 | Sessions whose AWS files are hidden start getting the vend wiring on upgrade. Nothing is vended until the owner confirms an identity, so the first AWS command after the upgrade asks once. A scheduled run that needs AWS is refused until its identity is approved with "always" or added on the dashboard page. A default-tier session with no launcher shim sees no change. | Remove an identity on the dashboard page; or revert the PR, which returns such a session to no credentials and PR 1's line. |
 | 3 | The refusal rules change on upgrade. | Revert the PR. |
+
+PR 2's row, as built: there is no "always" and no dashboard page. A scheduled
+run that needs AWS through this route stays refused. A confirm is undone by
+ending the chat or restarting the gateway, which forgets every confirm; the PR
+is undone by reverting it.
 
 ## 12. Relation to other documents
 
@@ -759,6 +944,18 @@ changed by the three PRs. The future-work switch of §6.4 would change it.
 - **Not tested at all.** Any host with no outside sandbox; the `cc` and `strict`
   tiers; a masked harness; a Bot's own chat from inside; other partitions;
   macOS. PR 2 rests on two probes nobody has run.
+- **Limits of PR 2 as built.** The list is kept current in
+  `docs/system-specs/modules/security.md`, "AWS hand-out after a person's
+  confirm". In short: the bearer is readable by any process of the same user
+  and counts only inside the engine's process tree, where every process counts
+  as the chat (an MCP server the engine starts included); a process allowed to
+  trace one inside the tree can act as it; a command started detached gets no
+  hand-out; an engine process that serves or served a second chat hands out
+  nothing; an ask is keyed by the engine's call id, not by session; the card is
+  answered by whoever may answer any approval card, an app the owner gave the
+  session-approval permission included; a sub-agent in its own process gets no
+  hand-out; a scheduled run cannot use the route; no real card, account or
+  engine was part of any test.
 
 ## 14. Security considerations
 
@@ -841,9 +1038,19 @@ Questions for a maintainer:
 
 Questions the probes answer: S0-6 and S0-1 (§11.3).
 
+How PR 2 settled the questions it met, as built (§6.2):
+
+| Question | Settled as |
+|---|---|
+| 2 | PR 2 carries the neighbour's AWS half. Its Decision 1 has a decision record under `docs/decisions/`; Decision 2 is "refuse a credential with no end time"; Decision 4 is "not served on a governed host until ruled". Its SSH half is untouched. |
+| 3 | The shim signal is not read. Every local spawn is wired, so there is nothing to grant on (§6.2). |
+| 4 | The sentences about an outside tool are replaced in PR 2. |
+| 5 | One line that names the owner's step. Kiro Crew runs no sign-in command for the owner. |
+| 6 | The pointer variable is treated as not surviving: the agent is given the prefix. The file and socket links were not shown end to end (§9). |
+| 8 | Such a host is not served. |
+
 **Decision:** accepted as a whole on 2026-11-27 by maintainer bolichen97, in
 [the sign-off on this PR](https://github.com/kirodotdev/KiroCrew/pull/43318#pullrequestreview-6086476618).
 All three PRs may be built: PR 1, PR 2 and PR 3. The sign-off does not rule on
 questions 2 to 8 above; each is settled in the PR that meets it, and PR 2 still
-waits on what §11.1 lists. No implementation PR is open yet (see the status line
-at the top).
+waits on what §11.1 lists. PR 1 is built (see the status line at the top).

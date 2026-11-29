@@ -232,6 +232,20 @@ sandbox hides `~/.ssh`. When a spawn starts without the socket for lack of this
 consent, the gateway log carries one warning per harness that names the file and
 this remedy, and `kirocrew doctor` lists those harnesses under Sandbox.
 
+The forward hands over a path, so the socket must also be reachable inside the
+child's sandbox. A harness whose mask hides `~/.ssh` (Pi, for example) also sees
+the data home's `run/` as empty (`_CREW_CHILD_WITHHELD_LEAVES` keeps it masked
+for the gateway secret), and `strict` masks `~/.ssh` for every agent it wraps.
+`run/` is hidden only from the harnesses with that credential mask, while
+`strict` on its own hides `~/.ssh`. On Linux a socket or symlink placed under a
+directory the agent's sandbox hides is absent there, so ssh finds no agent and
+fails with `Permission denied (publickey)`. The answer is a socket outside the
+hidden directories, never exposing `run/`. The socket `ssh-agent` creates by
+default depends on the OpenSSH version: before 10.1 it is `/tmp/ssh-*/agent.*`,
+which works; from 10.1 it is under `~/.ssh/agent/`, which these masks hide, so
+start the agent on an explicit path outside them (`ssh-agent -a <path>`, for
+example under `/run/user/<uid>/`) or with `ssh-agent -T`.
+
 A Kerberos `KEYRING:persistent:` or `KEYRING:user:` ticket cache does not
 cross into the sandbox: the Linux launcher enters a new user namespace, and the
 kernel keeps those keyrings per user namespace, so the child resolves an empty

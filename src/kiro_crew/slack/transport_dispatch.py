@@ -506,7 +506,7 @@ async def handle_message_transport(
 
     # ── Linked thread intercept: route to a linked dashboard slot if any ──
     # Shared with native handle_message so a thread linked via
-    # /kirocrew link-to-dashboard routes into its dashboard slot (with the same
+    # !link-to-dashboard routes into its dashboard slot (with the same
     # auth recheck + bang fall-through) instead of spawning a fresh session.
     # A shared user (slack.shared_access) sends no harness `/` command and no
     # privacy modifier; refused before the linked-thread hand-off, as on native.
@@ -632,6 +632,25 @@ async def handle_message_transport(
         task_runner=task_runner,
         cron_service=cron_service,
         channel_agent=agent_override,
+    ):
+        return
+
+    # ── "Always use conductor mode": a new thread opens as a Conductor thread ──
+    # The same step the native path takes here, below every command above, so only
+    # a message about to start a normal chat is asked.
+    from kiro_crew.slack import conductor_thread
+
+    if await conductor_thread.start_by_default(
+        slack,
+        sessions,
+        conversation_log,
+        channel,
+        reply_ts,
+        msg_ts,
+        user_id,
+        _cmd_text,
+        session_key,
+        had_voice_input=had_voice_input,
     ):
         return
 

@@ -88,6 +88,7 @@ __all__ = [
     "bounded_for_delivery",
     "iter_fence_spans",
     "close_open_fence",
+    "rewrite_outside_fences",
     "iter_fence_lines",
     "rebalance_fenced_cuts",
     "fence_line_safe_offset",
@@ -1109,6 +1110,32 @@ def iter_fence_spans(text: str) -> Iterator[tuple[int, int]]:
         fence = after
     if fence is not None:
         yield open_at, len(text)
+
+
+def rewrite_outside_fences(text: str, rewrite: Callable[[str], str]) -> str:
+    """*text* with *rewrite* applied to each stretch that lies outside a fenced block.
+
+    A fence's content is returned byte for byte, delimiter lines included, so a
+    whitespace rewrite (a cap on blank lines, say) never reaches code, where a
+    blank line separates two functions. The stretches are cut where
+    :func:`iter_fence_spans` puts the fences.
+
+    A fence's span ends after its closer's own line terminator, but that
+    terminator also begins whatever blank run follows the block. The span is
+    therefore shortened by that one newline, so *rewrite* reads the run as one
+    piece, the way it reads a run anywhere else in the text. A run that touches a
+    fence from outside is rewritten exactly as it is in text with no fence.
+    """
+    parts: list[str] = []
+    pos = 0
+    for start, end in iter_fence_spans(text):
+        if text.endswith("\n", start, end):
+            end -= 1
+        parts.append(rewrite(text[pos:start]))
+        parts.append(text[start:end])
+        pos = end
+    parts.append(rewrite(text[pos:]))
+    return "".join(parts)
 
 
 def close_open_fence(text: str) -> str:

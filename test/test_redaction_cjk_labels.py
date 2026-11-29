@@ -11,12 +11,13 @@ import random
 import unicodedata
 
 import pytest
+from named_cases_helpers import named_cases
 from redaction_structured_cases import assert_linear_work
 
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.security.redaction_structured import charsets, known_key
-from kiro_crew.security.redaction_structured.compat import ends_word
+from kiro_crew.security.redaction_structured.compat import closer_end, ends_word
 from kiro_crew.security.redaction_structured.engine import redact_hits
 from kiro_crew.security.redaction_structured.table import TABLE
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
@@ -35,7 +36,8 @@ def test_an_upper_case_env_key_glued_after_cjk_is_read() -> None:
     assert redact(f"密码DB_PASSWORD={PW}") == f"密码DB_PASSWORD={TAG}"
 
 
-@pytest.mark.parametrize(
+_FULL_WIDTH_SEPARATOR = named_cases(
+    "test_a_full_width_separator_is_read",
     ("text", "want"),
     [
         (f"password：{PW}，下一个", f"password：{TAG}，下一个"),
@@ -57,11 +59,9 @@ def test_an_upper_case_env_key_glued_after_cjk_is_read() -> None:
         ("password：\u2605Ab3dEf9h，好", f"password：{TAG}，好"),
     ],
 )
-def test_a_full_width_separator_is_read(text: str, want: str) -> None:
-    assert redact(text) == want
 
-
-@pytest.mark.parametrize(
+_FULL_WIDTH_LABEL = named_cases(
+    "test_a_full_width_label_is_read",
     ("text", "want"),
     [
         (f"ｐａｓｓｗｏｒｄ={PW}，好", f"ｐａｓｓｗｏｒｄ={TAG}，好"),
@@ -69,8 +69,6 @@ def test_a_full_width_separator_is_read(text: str, want: str) -> None:
         (f"ＡＷＳ_SECRET_ACCESS_KEY={SAMPLE_AWS_SECRET}", f"ＡＷＳ_SECRET_ACCESS_KEY={TAG}"),
     ],
 )
-def test_a_full_width_label_is_read(text: str, want: str) -> None:
-    assert redact(text) == want
 
 
 @pytest.mark.parametrize(
@@ -97,7 +95,8 @@ def test_cjk_prose_naming_a_key_stays(text: str) -> None:
     assert redact(text) == text
 
 
-@pytest.mark.parametrize(
+_ASCII_LABEL = named_cases(
+    "test_an_ascii_label_reads_its_value_as_without_the_fold",
     ("text", "want"),
     [
         # Other punctuation inside a value on an ASCII label stays in the value.
@@ -131,7 +130,14 @@ def test_cjk_prose_naming_a_key_stays(text: str) -> None:
         (f"\uff0d--password={PW}\uff0cabc", f"\uff0d--password={TAG}"),
     ],
 )
-def test_an_ascii_label_reads_its_value_as_without_the_fold(text: str, want: str) -> None:
+
+
+# A full-width separator or label reads as its ASCII form, and a value on an ASCII
+# label reads as written.
+@pytest.mark.parametrize(
+    ("text", "want"), [*_FULL_WIDTH_SEPARATOR, *_FULL_WIDTH_LABEL, *_ASCII_LABEL]
+)
+def test_a_labelled_value_is_read(text: str, want: str) -> None:
     assert redact(text) == want
 
 
@@ -146,6 +152,21 @@ def test_an_ascii_label_reads_its_value_as_without_the_fold(text: str, want: str
 def test_a_full_width_quoted_value_is_masked_past_a_separator(text: str) -> None:
     out = redact(text)
     assert "Zq8vLm2" not in out and "Kd9pRt4" not in out
+    assert out.count(TAG) == 1
+    r = StreamRedactor()
+    assert "".join(r.feed(ch) for ch in text) + r.flush() == out
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "password=\uff02Zq8vLm2x token=Kd9pRt4abc\uff02",
+        "说明：password=\uff02Zq8vLm2x token=Kd9pRt4abc\uff02",
+    ],
+)
+def test_a_full_width_quoted_value_holding_another_label_is_masked_whole(text: str) -> None:
+    out = redact(text)
+    assert "Zq8vLm2x" not in out and "token=" not in out and "Kd9pRt4abc" not in out
     assert out.count(TAG) == 1
     r = StreamRedactor()
     assert "".join(r.feed(ch) for ch in text) + r.flush() == out
@@ -311,18 +332,23 @@ _WIDE_SLASH_CLOSER = f"<password>{PW}<\uff0fpassword>"
 
 
 @pytest.mark.parametrize("size", [1, 2, 3])
-def test_the_stream_matches_batch_for_a_full_width_slash_closing_tag(size: int) -> None:
+def test_a_full_width_slash_closing_tag_value_is_masked_alike_in_stream_and_batch(
+    size: int,
+) -> None:
     text = _WIDE_SLASH_CLOSER
+    out = redact(text)
+    assert out == f"<password>{TAG}<\uff0fpassword>"
     r = StreamRedactor()
-    out = "".join(r.feed(text[i : i + size]) for i in range(0, len(text), size)) + r.flush()
-    assert out == redact(text)
+    assert "".join(r.feed(text[i : i + size]) for i in range(0, len(text), size)) + r.flush() == out
 
 
-def test_the_stream_matches_batch_for_a_full_width_slash_closing_tag_cut_after_the_value() -> None:
+def test_a_full_width_slash_closing_tag_value_is_masked_in_a_stream_cut_after_the_value() -> None:
     text = _WIDE_SLASH_CLOSER
     cut = text.index(PW) + len(PW)
+    # A stream cut inside that closer is held, so the closer goes out with the value.
+    assert closer_end(text, cut) == len(text)
     r = StreamRedactor()
-    assert r.feed(text[:cut]) + r.feed(text[cut:]) + r.flush() == redact(text)
+    assert r.feed(text[:cut]) + r.feed(text[cut:]) + r.flush() == f"<password>{TAG}<\uff0fpassword>"
 
 
 def test_merging_the_cjk_pass_costs_linear_work() -> None:

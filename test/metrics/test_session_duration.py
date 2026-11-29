@@ -17,6 +17,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from pid_lifecycle_helpers import reaped_pid
 
 from kiro_crew.metrics import sessions as sess
 
@@ -880,11 +881,17 @@ class TestCrossProcessOwnership:
 
     def test_a_crumb_whose_owner_is_gone_is_still_claimed(self, home, rec):
         started = time.time() - 7200
-        _write_crumb(home, "dashboard:chat-1", started, owner_pid=424242)
+        gone = reaped_pid()
+        _write_crumb(home, "dashboard:chat-1", started, owner_pid=gone)
         TestCrashedBackfill()._transcript(home, "dashboard:chat-1", started + 3600)
-        with patch(
-            "kiro_crew.platform_compat.get_process_start_id",
-            side_effect=lambda pid: None if pid == 424242 else "self",
+        # Windows can hand a freed PID to a new process at once, so the probe is pinned
+        # for the reaped PID rather than trusted to still read it as gone.
+        with (
+            patch("kiro_crew.platform_compat.pid_exists", side_effect=lambda pid: pid != gone),
+            patch(
+                "kiro_crew.platform_compat.get_process_start_id",
+                side_effect=lambda pid: None if pid == gone else "self",
+            ),
         ):
             assert sess.backfill_crashed_sessions() == 1
         assert _duration_calls(rec)[0]["attrs"]["end_reason"] == "crashed"

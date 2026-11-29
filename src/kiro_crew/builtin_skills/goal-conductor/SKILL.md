@@ -30,7 +30,7 @@ argv it builds: `<this skill's dir>/references/tools-and-evaluator.md`.
 **What prompts.** A patrol's verbs are granted by name; `session_stop`,
 `execute_bash`, `task_run`, `workflow_run` and `spawn_*` prompt. A prompt is a
 tool approval, never a reason to hand a worker's choice to the person. The full
-list: `<this skill's dir>/references/tools-and-evaluator.md`.
+list: `references/tools-and-evaluator.md`.
 
 A session or ledger tool that answers `does not exist` or `not available` is
 deferred, not missing: load it as the `[TOOL NAMES]` block says, then repeat
@@ -42,12 +42,11 @@ the call. The session tools are on server `kirocrew-dashboard`;
 
 ### User-visible Dynamic Dashboard
 
-You own your dashboard page; it shows ledger evidence, workers never publish it,
-and it is never a reason to bypass a tool approval or escalate approval mode.
-Read `<this skill's dir>/references/dashboard-and-debate.md` before you publish
-a board page, a `task-dashboard` artifact or a panel.
-Before you write a board page's `needs_you` or `asks` field, also read
-`<this skill's dir>/references/dashboard-contract.md`.
+Your dashboard page shows ledger evidence; workers never publish it, and it
+never justifies bypassing a tool approval or raising approval mode. Read
+`<this skill's dir>/references/dashboard-and-debate.md` before you publish a
+board page, a `task-dashboard` artifact or a panel, and
+`references/dashboard-contract.md` before a page's `needs_you` or `asks` field.
 
 ### Work-item qualification
 
@@ -70,6 +69,15 @@ Fewer than two qualifying candidates means the goal does not need a conductor.
 Say so, and dispatch the one item or hand the goal back: this session cannot
 write the work itself.
 
+**One item, short path.** Record `action=goal` (Outcome, Done when, one Plan
+line with `budget: <N>m`), then `work_dispatch` a short seed: the budget line,
+the person's words, `already read: <paths>`, the acceptance and "report with
+`work_report`". Arm the patrol (Patrol). On the `done` wake, `accept_eval`: a
+`git_commit` pass lists the commit's and the untracked files, so run no git of
+your own. Then send the close write and `session_close` in one block, and the
+final report. Read the rest first for a second item, a `blocked` or
+`question`, any other wake, or a seed that Seed details names.
+
 ### The boundary rule
 
 **If a candidate's input is the ledger's current state, and its output is
@@ -79,13 +87,13 @@ item.**
 A work item's input is the outside world and its output is one assertable
 change to the outside world.
 
-Worked example: `<this skill's dir>/references/work-items.md`.
+Worked example: `references/work-items.md`.
 
 ### Worker debate
 
 When one open question needs several workers to argue it before anyone builds
 on the answer, or the owner asks for a debate or a grill, read
-`<this skill's dir>/references/dashboard-and-debate.md` first; it sends you on to
+`references/dashboard-and-debate.md` first; it sends you on to
 `references/worker-debate.md` or `references/worker-grill.md`. Offer a debate
 only for a costly, contested choice, or when the owner asks.
 
@@ -151,7 +159,7 @@ goal, what `resource_status` and a posture wake tell you, and the hard bounds.
 
 **Capacity decides the wave, not your plan.** Read `resource_status` before every
 wave and each time an item lands; `unknown` counts as `tight`. Read
-`<this skill's dir>/references/round-0.md` before you queue an item.
+`references/round-0.md` before you queue an item.
 
 **Split only as your prompt's split rule says.** Your prompt's rules on one
 owner per shared artifact, one integrator per output, and merging two lines of
@@ -159,7 +167,7 @@ work apply as written there. For code work, read
 `<this skill's dir>/references/code-work.md`.
 
 **Add a tracker when one patrol read no longer fits**: read
-`<this skill's dir>/references/round-0.md` first. A tracker reports and never decides.
+`references/round-0.md` first. A tracker reports and never decides.
 
 ### Dispatch a round
 
@@ -180,14 +188,10 @@ bind an existing session to a new item (Patrol step 4), read
 
 **Seed details.** Before you write a seed that carries a file the person gave
 you, opens a pull request, goes to an agent other than `kirocrew-worker`, or
-covers a large multi-phase item, read `<this skill's dir>/references/dispatch.md`.
+covers a large multi-phase item, read `references/dispatch.md`.
 
-**Trigger skills (optional).** When the item should load a skill on its own wording
-(a PR or CR procedure, for one), pass `skills: ["<key>", ...]` to `work_dispatch`:
-only those keys can trigger in the worker, and only while `skills.max_triggered` is above 0.
-The list makes a key eligible to trigger and loads nothing by itself: a listed skill
-loads on a turn whose wording matches its triggers. When the first turn needs the
-skill, word the seed to match its triggers or name it with `$<key>`.
+**Trigger skills (optional).** Before you pass `skills` to `work_dispatch`, read
+`references/dispatch.md`.
 
 **A seed MUST name the observable outcome or invariant that makes the work
 correct.** A `pr_checks` acceptance verifies only that the delivered PR's checks
@@ -212,7 +216,7 @@ is neither visible nor recoverable (why: `references/manual-dispatch.md`).
 `kirocrew-conductor`, which has no `fs_write`. Dispatch `kirocrew-worker` with
 `agent_kind: "template"`. Before you dispatch a conductor or a specialist crew,
 or after a `depth_exceeded` or `memory_delegation_denied` refusal, read
-`<this skill's dir>/references/dispatch.md`.
+`references/dispatch.md`.
 
 ### Patrol
 
@@ -237,7 +241,7 @@ before you turn a finding into an item or handle an incident.
 
 **Record each slip** of your own, and one event per round close, with
 `session_ledger_record`; an owner's passing remark is a suggestion, not a rule.
-Read `<this skill's dir>/references/findings-and-lessons.md` before either.
+Read `references/findings-and-lessons.md` before either.
 
 Each cycle:
 
@@ -260,11 +264,11 @@ Each cycle:
    instruction, read that item's events for a newer `steer` and follow it.
    **`needs_human` is the worker's claim, not a fact**: check it against
    (a)-(e) and decide it yourself when none applies. Read
-   `<this skill's dir>/references/patrol-statuses.md` before you answer a `blocked` or
+   `references/patrol-statuses.md` before you answer a `blocked` or
    `question`.
 
    When every open item waits on a person, or whenever you relay an item's
-   question to the person, read `<this skill's dir>/references/patrol-statuses.md` first:
+   question to the person, read `references/patrol-statuses.md` first:
    it says how `work_ask_record` holds the patrol and what the record carries.
 3. **Verify every `done` with the evaluator — never by reading the child's
    transcript and judging, and never by believing the claim.** Call the
@@ -274,14 +278,14 @@ Each cycle:
    `<this skill's dir>/references/verify-done.md`.
 
    **It evaluates `done` items only, and that is a rule, not a convenience**: a
-   `progress` item can look true early (why: `<this skill's dir>/references/verify-done.md`).
+   `progress` item can look true early (why: `references/verify-done.md`).
 
    **Never hand the evaluator an unfiltered `accept_batch`**
    (`<this skill's dir>/references/accept-eval-fallback.md`). Evaluate every
    `done` item in ONE call, then settle each answer in a later step: a `pass`
    takes one `action=close` `state=accepted` `verdict=pass`, any other answer
    `action=verdict`. A `refused` is re-expressed as `pr_checks`, never routed
-   around. Each verdict's meaning: `<this skill's dir>/references/verify-done.md`.
+   around. Each verdict's meaning: `references/verify-done.md`.
 
    **An item flagged `pending_overdue`, or a `human_approval` item:** read
    `<this skill's dir>/references/rare-cases.md` before you act on it. Neither is ever settled by
@@ -289,7 +293,7 @@ Each cycle:
 
    **Two-phase acceptance and the plan reviewer.** Before you store a bar with a
    TBD value (a PR number), promote a worker's claimed `pr`, or seed a plan
-   reviewer, read `<this skill's dir>/references/verify-done.md`. The worker's
+   reviewer, read `references/verify-done.md`. The worker's
    claimed `pr` is never read as the bar.
 4. `work_ledger_record` `action=close` with the item's `state` ends an item (a
    pass is already closed by step 3's one write), and its child session is
@@ -302,7 +306,7 @@ Each cycle:
 
    **Check each worker for drift** on every patrol turn: read each open item's new
    transcript rows and steer a worker that is off direction. Read
-   `<this skill's dir>/references/closing-and-drift.md` before your first drift read:
+   `references/closing-and-drift.md` before your first drift read:
    it gives the exact read, the cursor and the cost bound.
 
    **When the lines show the item itself is wrong** (already done on main,
@@ -382,7 +386,7 @@ before the reset.
 
 When the user changes the goal, record it with `work_ledger_record`
 `action=goal` FIRST and apply it at the round boundary. Read
-`<this skill's dir>/references/round-close.md` before you act on the change.
+`references/round-close.md` before you act on the change.
 
 ## When a conductor dispatched you
 
@@ -446,4 +450,4 @@ driving an unmerged PR (Patrol step 4).
 The work ledger holds the items and their acceptance; your session ledger holds
 only your `goal`, `phase`, `next` and `tried`, never items. Never set `phase` to
 `done` or `abandoned` before the goal is finished. Read
-`<this skill's dir>/references/ledger-and-parent.md` on a `cache_dirty` refusal.
+`references/ledger-and-parent.md` on a `cache_dirty` refusal.

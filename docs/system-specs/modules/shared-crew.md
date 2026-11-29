@@ -708,7 +708,20 @@ is hidden or replaced by an "Only the Crew's owner can …" notice
 Turn off, remote crew management, Channels' connection forms and `/terminal` show
 the notice; Connect your phone is not offered; Voice drops the host install command;
 Privacy says the data stays on the Crew's computer; People reads "Shared with your
-team" and names an owner known only by machine name "Crew owner".
+team" and names an owner known only by machine name "Crew owner". The Kiro account
+the Crew runs on is the same for every viewer, so wherever Settings > Kiro account or
+the account popup names it (the sign-in header and `AccountIdentity`), a teammate
+reads that the Crew runs on this account for everyone who uses it
+(`CrewAccountNote`); it does not say whose, since a teammate may sign the Crew in too.
+Once `/api/auth/me` says the tab is not the owner's, the nav's account circle
+(`AccountAvatar`) draws the teammate's own initials from its principal, or an empty
+person circle while it names no one. When that owner check fails, those places say
+so with Try again, and the account circle draws the empty person circle. The
+principal is read only for a tab the owner check says is not the owner's
+(`useTeammatePrincipal`), so the owner's view never reads it. When that read fails
+with no answer yet, the account circle stays empty, never falling back to the Crew
+account's initials, and those places keep the note and add a notice that the
+teammate's name could not be loaded, with Try again, which reads the principal again.
 
 The managed-environment lane never removes Remote Crew rows; a gone environment's row
 is removed with Remove.
@@ -1203,8 +1216,8 @@ around that write.
 
 Writer. `writer_principal` derives who the write is attributed to, never from the
 request body: the verified actor of a person's own dashboard request; for an agent
-write (`learn_add` posts through the internal caller), the author of the latest
-user turn in the calling session (`decisions.turn_initiator`); else Unknown. A
+write (`learn_add` posts through the internal caller), whoever started the turn
+running in the calling session (`decisions.running_turn_initiator`); else Unknown. A
 known writer is stored on the row as `written_by` `{id, kind, name}` in both lesson
 stores. A row without one (every lesson written before this) loads unchanged.
 
@@ -1661,9 +1674,13 @@ already shows (`approval:<len>:<slot>:<request id>`, `approval-state:<id>`,
 `question:<ask id>`), so every tab computes it without a lookup. A decision opens
 the moment its card shows: a slot permission prompt in `chat_runner` (unless it was
 declined at its append), a background approval in `ApprovalCoordinator.request`, and
-a blocking or agent question in `QuestionCoordinator`. The initiator is the
-author of the turn that asked (the latest user message's `author` stamp) or, for a
-background approval, the `Principal.system` of its source; the responder is the
+a blocking or agent question in `QuestionCoordinator`. The initiator is whoever
+started the asking turn (`decisions.running_turn_initiator`): for a turn opened by a
+person's own `user` row, that row's `author` stamp (the slot's `_turn_row`, frozen
+when the turn started; a message queued behind the turn writes its row on arrival, so
+the newest user row can be a person still waiting); for any other turn (a recovery
+replay, a nudge, a sub-agent completion) the newest user row's stamp. For a
+background approval it is the `Principal.system` of its source; the responder is the
 request's verified actor. Every existing gate on the approve and answer routes runs
 before the registry sees a response. A client that sends `response_id` gets 409
 `already_resolved` with the decision on a lost race; a client that sends none keeps
@@ -1718,7 +1735,10 @@ read it, never presence or a permission. The slot projection and the owner's
 `participants_dropped`; the roster reads the live slot only, never a transcript.
 The session row draws up to three initials chips after the
 creator byline under the byline's rule, then "+N" counting the rest and the
-dropped; the Bots roster draws the same chips after the Bot's name on a team
+dropped; where that line floats beside the title (agent name off) and is too
+narrow, whole chips drop from
+the end ("+N" first) and at least one stays, while the group's accessible name
+still gives the full count; the Bots roster draws the same chips after the Bot's name on a team
 Crew (`ParticipantChips`). A session written before this field draws none until
 someone writes in it again.
 
@@ -1738,16 +1758,32 @@ SDK `ChatMessageList` that split panes, embeds and the crew window draw
 through). The sides are logical, so a right-to-left locale mirrors them. The name
 is shown once per run of one person's consecutive messages
 (`sharedCrewUi.continuesAuthorRun`): a different author, a steer, or any drawn row
-between them, such as an agent reply, starts a new run. A queued send reaches open
-tabs only as the drain's `queue_pop` frame, which the client rebuilds the row
-from, so that frame carries the entry's server-stamped author too
+between them, such as an agent reply, starts a new run. A queued send's row
+reaches open tabs as the drain's `queue_pop` frame, which the client rebuilds the
+row from, so that frame carries the entry's server-stamped author too
 (`chat_turn.queue_drain`); without it a teammate's queued message showed no name
 until a reload. A send steered into a running turn carries the author the same way:
 on its row, on its `steer_push` frame and on the entry a requeue drains
-(`chat_delivery.steer_into_running_turn`'s `author`, set by `chat_send` for a
-person's send). Until the viewer read lands, the session's recorded creator stands in
-for the viewer (`sharedCrewUi.bylineSelfId`); with neither known nothing is
-labelled. A single-operator transcript is unchanged, and a personal Crew, one with
+(`chat_delivery.steer_into_running_turn`'s `author`, set for a person's send by
+`chat_send` and by a crewmate chat's steer-first send, `responsive_chat._steer_first`). A send still waiting in the queue carries it as well: the
+`queue_push` frame and the queue listing name the entry's server-stamped author,
+so a teammate's waiting message is not drawn as the reader's own before it drains.
+Nobody stands in for the viewer (`sharedCrewUi.bylineSelfId`): the reader is
+whoever the server names, by the viewer read (`/api/auth/me`) or by the mode
+read's `viewer` (`MessageByline.useReader`). A Crew is known to attribute only
+once its mode has answered, so its reader is then known too and the reader's own
+message never moves across; if neither read names the reader, every stamped
+message is named, the session creator's included. While it is not yet known whether the Crew
+attributes (capabilities, mode or People has no answer), a stamped message is
+drawn apart, unnamed, once the reader is known not to be its sender
+(`MessageByline.otherSender`). With the reader not known either, a stamped
+message is held: outlined rather than filled, left on the end side every user
+row starts on, unnamed, and spoken by its stamp's name, never "You". It is then
+neither claimed as the reader's own nor moved across as a teammate's, until the
+reader is named or the Crew is known to attribute or not. The bubble, the
+pinned card, the byline, the offscreen heading, the live-region speaker and the
+find panel's sender label all read that one rule. A message with no stamp is
+unchanged, and a personal Crew, one with
 the preview off or one nobody else has joined shows no bylines at all. An Unknown author reads as Unknown.
 A message an app sent is the exception: in every mode, and on a steered row too,
 it reads "Sent by the <app> app" (`MessageByline.AppSenderByline`, the

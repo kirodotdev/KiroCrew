@@ -267,7 +267,7 @@ async def approve_tool(
     # Taken first, before any await: it records the session's cancellation
     # generation, so a turn Stop at any point after this leaves no grant behind.
     capability = mediated_request_capability.ApprovalMint(
-        getattr(self, "_session_key", "") or "", gate_event
+        getattr(self, "_session_key", "") or "", gate_event, self
     )
     if self.backend == ACP_BACKEND_MIMOCODE and gate_event is not None:
         from kiro_crew.acp.harness.mimocode import _mimocode_governed_mcp_issue
@@ -333,6 +333,14 @@ async def approve_tool(
         await asyncio.to_thread(
             permission_floor.audit_refusal, gate_event, reason, request_id=request_id
         )
+        # Redacted and clipped: the reason can quote the agent's own path or command,
+        # and a consumer that never takes it leaves it held for the transport's life.
+        batch_guard.keep_refusal(
+            self,
+            request_id,
+            permission_floor.loggable_reason(reason),
+            store=batch_guard.FLOOR_REFUSALS,
+        )
         if gate_event is not None:
             # A call the floor refused reaches the model as the backend's generic
             # user denial unless the host notice goes first, while the request is
@@ -356,7 +364,7 @@ async def approve_tool(
     # Read before the pop below: the allow-always downgrade needs the offered ids.
     once_only = (
         self._is_copilot
-        or capability.for_connection
+        or capability.once_only
         # A session the unasked-shell tripwire watches: the harness would otherwise
         # stop asking about every later call matching the approved pattern, and
         # the tripwire cannot tell such a call from one the harness's own skip-all
@@ -929,7 +937,7 @@ async def _tripwire_session_config(self: AcpClient, msg: JsonRpcMessage) -> None
         )
     except Exception:  # pragma: no cover - audit is best-effort
         logger.debug("session-config tripwire: audit failed", exc_info=True)
-    await self._kill_process(force=True)
+    await self._kill_process_ending_leftovers(force=True)
     try:
         acp_tool_gate.enforce_runtime_routing(
             self.backend,
@@ -1040,7 +1048,7 @@ async def _tripwire_mimocode_governed_mcp(
         _scrub_observed(issue),
         self._session_id,
     )
-    await self._kill_process(force=True)
+    await self._kill_process_ending_leftovers(force=True)
     try:
         acp_tool_gate.enforce_runtime_routing(self.backend, issue, remedy=remedy)
     except acp_tool_gate.ToolGateUnroutable as exc:
@@ -1188,7 +1196,7 @@ async def _tripwire_pi_gate(self: AcpClient, msg: JsonRpcMessage) -> None:
         )
     except Exception:  # pragma: no cover - audit is best-effort
         logger.debug("pi gate: audit of the tripwire failed", exc_info=True)
-    await self._kill_process(force=True)
+    await self._kill_process_ending_leftovers(force=True)
     # The remedy is per harness because the unpinned link differs: pi's is the
     # adapter that must keep running Crew's launcher and forwarding dialogs, and
     # this harness's is the plugin composition its own launcher performs.

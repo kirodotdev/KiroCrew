@@ -90,6 +90,12 @@
     "description": "Blocks `ada credentials print`, which prints AWS credentials. Other `ada` commands are allowed."
   },
   {
+    "id": "credential-exfil-aws-handout-helper",
+    "pattern": "python\\S*\\s.*aws-handout/credential_helper\\.py",
+    "category": "credential-exfil",
+    "description": "Blocks running Kiro Crew's AWS hand-out helper by hand, which prints the credential an `aws` command is handed. An `aws` command that uses the hand-out, and a command that only names the file, are allowed."
+  },
+  {
     "id": "credential-exfil-curl-imds",
     "pattern": ".*curl.*169\\.254\\.169\\.254.*",
     "category": "credential-exfil",

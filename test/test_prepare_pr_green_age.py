@@ -25,6 +25,7 @@ from types import ModuleType, SimpleNamespace
 
 import git_repo_templates
 import pytest
+import source_corpus
 from skill_script_helpers import load_skill_script, skill_text
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -178,6 +179,23 @@ def test_same_file_edited_on_both_sides_is_stale(mod, monkeypatch, pair, capsys)
     ]
 
 
+def test_a_local_branch_named_like_the_remote_base_does_not_hide_its_move(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """The base is read as ``refs/remotes/origin/main``. A short ``origin/main``
+    resolves a local branch of that name first, and one left at the old base would
+    read the base as unmoved and call this stale head fresh."""
+    pair.branch_changes({"src/kiro_crew/ledger/store.py": "VALUE = 2\n"})
+    _git(pair.work, "branch", "origin/main", "main")
+    pair.base_gains({"src/kiro_crew/ledger/store.py": "VALUE = 3\n"})
+
+    code = _run_main(mod, monkeypatch, pair)
+    payload = _summary(mod)
+
+    assert code == mod.EXIT_STALE
+    assert payload["commits"] == 1
+
+
 def test_a_non_ascii_sibling_is_stale_and_named_by_its_real_name(
     mod, monkeypatch, pair, capsys
 ) -> None:
@@ -234,6 +252,7 @@ def test_a_moved_test_named_for_a_changed_directory_is_stale(
     nothing a path or import check can see, yet the new test hand-writes the very
     payloads the changed module now validates.
     """
+    _seed(pair, {"src/kiro_crew/__init__.py": "", "src/kiro_crew/ledger/__init__.py": ""})
     pair.branch_changes({"src/kiro_crew/ledger/store.py": "VALUE = 2\n"})
     pair.base_gains({"test/test_ledger_retention.py": "def test_x():\n    assert True\n"})
 
@@ -244,7 +263,8 @@ def test_a_moved_test_named_for_a_changed_directory_is_stale(
     assert [(o["moved"], o["class"]) for o in payload["overlap"]] == [
         ("test/test_ledger_retention.py", "test-stem")
     ]
-    assert payload["overlap"][0]["mine"] == "ledger"
+    # The stem names the package by its full path, which is what a reader acts on.
+    assert payload["overlap"][0]["mine"] == "src/kiro_crew/ledger"
 
 
 # --- the negative and the environment error ----------------------------------
@@ -415,6 +435,727 @@ def test_a_flat_directory_is_not_a_module(mod, monkeypatch, pair, capsys) -> Non
     assert mod._module_dir("README.md") == ""
 
 
+# A body long enough that git's rename detection pairs it with its renamed copy.
+_CALLEE_BODY = "on: workflow_call\n" + "".join(f"# step {n}\n" for n in range(12))
+
+# A tree's packages in the shapes main has: a top-level package, packages right
+# under it, apps nested two levels down, two packages that end in `backend` and
+# two that end in `workflows`.
+_PACKAGES = [
+    "src/kiro_crew/__init__.py",
+    "src/kiro_crew/ledger/__init__.py",
+    "src/kiro_crew/workflows/__init__.py",
+    "src/kiro_crew/eval/__init__.py",
+    "src/kiro_crew/eval/bench/__init__.py",
+    "src/kiro_crew/apps/__init__.py",
+    "src/kiro_crew/apps/builtins/__init__.py",
+    "src/kiro_crew/apps/builtins/workflows/__init__.py",
+    "src/kiro_crew/apps/builtins/aws_control/__init__.py",
+    "src/kiro_crew/apps/builtins/aws_control/backend/__init__.py",
+    "src/kiro_crew/apps/builtins/aws_control/crew/__init__.py",
+    "src/kiro_crew/apps/builtins/meetings/__init__.py",
+    "src/kiro_crew/apps/builtins/meetings/backend/__init__.py",
+    "src/kiro_crew/dashboard/__init__.py",
+    "src/kiro_crew/dashboard/state_parts/__init__.py",
+]
+
+
+def _seed(pair: Pair, files: dict[str, str]) -> None:
+    """Commit ``files`` on main and fast-forward the work clone to them, so the
+    feature branch starts from them."""
+    pair.base_gains(files, "seed")
+    _git(pair.work, "pull", "-q", "--ff-only")
+
+
+@pytest.mark.parametrize(
+    ("moved", "text"),
+    [
+        (".github/workflows/nightly.yml", "name: nightly\n"),
+        ("test/test_workflows_inject.py", "def test_x():\n    assert True\n"),
+        ("src/kiro_crew/workflows/runner.py", "def run():\n    return 1\n"),
+        ("src/kiro_crew/ledger/store.py", "VALUE = 2\n"),
+    ],
+    ids=["another-workflow", "workflow-engine-test", "workflow-engine", "unrelated-module"],
+)
+def test_a_workflow_edit_stays_fresh_when_main_moves_a_file_it_does_not_use(
+    mod, monkeypatch, pair, capsys, moved, text
+) -> None:
+    """`.github/workflows/` holds independent workflows, and its name is the engine's.
+
+    A PR editing one workflow read STALE whenever main changed any other workflow
+    file (same-dir), or any `test/test_workflows_*.py` test of the workflow engine
+    in `src/kiro_crew/workflows/` (test-stem).
+    """
+    pair.branch_changes({".github/workflows/ci.yml": "name: ci\n"})
+    pair.base_gains({moved: text})
+
+    code = _run_main(mod, monkeypatch, pair)
+    payload = _summary(mod)
+
+    assert code == mod.EXIT_FRESH
+    assert payload["overlap"] == []
+
+
+@pytest.mark.parametrize(
+    "caller",
+    [".github/workflows/macos-on-demand.yml", ".github/workflows/new-caller.yml"],
+    ids=["call-added-to-a-caller", "caller-added"],
+)
+def test_a_call_this_pr_writes_to_a_workflow_main_changed_is_stale(
+    mod, monkeypatch, pair, capsys, caller
+) -> None:
+    """GitHub runs a `./` reusable workflow from its caller's own commit, so the caller
+    this PR edits or adds runs main's new callee, which its green never ran. The call
+    is only in this PR's copy of the caller."""
+    callee = ".github/workflows/platform-tests.yml"
+    _seed(
+        pair,
+        {callee: "on: workflow_call\n", ".github/workflows/macos-on-demand.yml": "name: macos\n"},
+    )
+    pair.branch_changes({caller: f"jobs:\n  tests:\n    uses: ./{callee}\n"})
+    pair.base_gains({callee: "on: workflow_call\njobs: {}\n"})
+
+    code = _run_main(mod, monkeypatch, pair)
+    payload = _summary(mod)
+
+    assert code == mod.EXIT_STALE
+    assert [(o["moved"], o["mine"], o["class"]) for o in payload["overlap"]] == [
+        (callee, caller, "same-dir")
+    ]
+
+
+def test_a_workflow_main_renames_and_this_pr_edits_is_stale(mod, monkeypatch, pair, capsys) -> None:
+    """git reports a rename under its new path alone, which this PR's edit to the
+    old path never meets; both sides of a rename are listed."""
+    _seed(pair, {".github/workflows/ci.yml": _CALLEE_BODY})
+    pair.branch_changes({".github/workflows/ci.yml": _CALLEE_BODY + "# this PR\n"})
+    _git(pair.upstream, "mv", ".github/workflows/ci.yml", ".github/workflows/checks.yml")
+    _commit(pair.upstream, "main renames ci.yml")
+
+    code = _run_main(mod, monkeypatch, pair)
+    payload = _summary(mod)
+
+    assert code == mod.EXIT_STALE
+    assert [(o["moved"], o["class"]) for o in payload["overlap"]] == [
+        (".github/workflows/ci.yml", "same-file")
+    ]
+
+
+def test_a_workflow_main_renames_under_a_call_this_pr_adds_is_stale(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """The call this PR adds names the old path, which main's rename removed."""
+    callee = ".github/workflows/platform-tests.yml"
+    caller = ".github/workflows/new-caller.yml"
+    _seed(pair, {callee: _CALLEE_BODY})
+    pair.branch_changes({caller: f"jobs:\n  tests:\n    uses: ./{callee}\n"})
+    _git(pair.upstream, "mv", callee, ".github/workflows/platform.yml")
+    _commit(pair.upstream, "main renames the called workflow")
+
+    code = _run_main(mod, monkeypatch, pair)
+    payload = _summary(mod)
+
+    assert code == mod.EXIT_STALE
+    assert [(o["moved"], o["mine"], o["class"]) for o in payload["overlap"]] == [
+        (callee, caller, "same-dir")
+    ]
+
+
+def test_a_workflow_this_pr_renames_under_a_call_main_adds_is_stale(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """Main's new caller names the old path, which this PR's rename removed."""
+    callee = ".github/workflows/platform-tests.yml"
+    _seed(pair, {callee: _CALLEE_BODY})
+    _git(pair.work, "switch", "-q", "-c", "feature")
+    _git(pair.work, "mv", callee, ".github/workflows/platform.yml")
+    _commit(pair.work, "this PR renames the called workflow")
+    pair.base_gains({".github/workflows/nightly.yml": f"jobs:\n  t:\n    uses: ./{callee}\n"})
+
+    code = _run_main(mod, monkeypatch, pair)
+    payload = _summary(mod)
+
+    assert code == mod.EXIT_STALE
+    assert [(o["moved"], o["mine"], o["class"]) for o in payload["overlap"]] == [
+        (".github/workflows/nightly.yml", callee, "same-dir")
+    ]
+
+
+def test_each_workflow_is_read_at_most_once_per_reader(mod) -> None:
+    """The base copy of every workflow involved, and this PR's copy of its own
+    changed workflows only."""
+    base_reads: list[str] = []
+    head_reads: list[str] = []
+
+    def read_base(path):
+        base_reads.append(path)
+        return ""
+
+    def read_head(path):
+        head_reads.append(path)
+        return ""
+
+    moved = [".github/workflows/a.yml", ".github/workflows/b.yml"]
+    mine = [".github/workflows/c.yml", ".github/workflows/d.yml"]
+    assert mod.classify_overlap(moved, mine, read_base, read_head) == []
+
+    assert sorted(base_reads) == sorted(moved + mine)
+    assert sorted(head_reads) == sorted(mine)
+
+
+def test_the_workflow_engine_keeps_its_module_and_test_stem_overlaps(mod) -> None:
+    """Only `.github/workflows/` is exempt: `src/kiro_crew/workflows/` is still a module.
+
+    Another package ends in `workflows` too, but `workflows` is the engine's full
+    spelling, which outranks the other package's short one."""
+    moved = ["src/kiro_crew/workflows/runner.py", "test/test_workflows_inject.py"]
+    mine = ["src/kiro_crew/workflows/engine.py"]
+    facts = mod.tree_facts([*_PACKAGES, *moved, *mine])
+
+    overlap = mod.classify_overlap(moved, mine, lambda path: "", facts=facts)
+
+    assert [(o["moved"], o["mine"], o["class"]) for o in overlap] == [
+        ("src/kiro_crew/workflows/runner.py", "src/kiro_crew/workflows/engine.py", "same-dir"),
+        ("test/test_workflows_inject.py", "src/kiro_crew/workflows", "test-stem"),
+    ]
+
+
+def test_a_workflow_and_the_workflow_it_calls_still_overlap(mod) -> None:
+    """A caller names the reusable workflow it runs, so the two change together,
+    whichever side moved."""
+    blobs = {
+        ".github/workflows/macos-on-demand.yml": (
+            "jobs:\n  tests:\n    uses: ./.github/workflows/platform-tests.yml\n"
+        ),
+        ".github/workflows/nightly.yml": "name: nightly\n",
+        ".github/workflows/ci.yml": "jobs:\n  lint:\n    uses: ./.github/workflows/lint.yml\n",
+    }
+
+    def read(path):
+        return blobs.get(path, "")
+
+    callers = mod.classify_overlap(
+        [".github/workflows/macos-on-demand.yml", ".github/workflows/nightly.yml"],
+        [".github/workflows/platform-tests.yml"],
+        read,
+    )
+    callees = mod.classify_overlap(
+        [".github/workflows/lint.yml"], [".github/workflows/ci.yml"], read
+    )
+
+    assert [(o["moved"], o["mine"], o["class"]) for o in callers] == [
+        (
+            ".github/workflows/macos-on-demand.yml",
+            ".github/workflows/platform-tests.yml",
+            "same-dir",
+        )
+    ]
+    assert [(o["moved"], o["mine"], o["class"]) for o in callees] == [
+        (".github/workflows/lint.yml", ".github/workflows/ci.yml", "same-dir")
+    ]
+
+
+def test_a_package_or_an_action_under_github_is_still_one_module(mod) -> None:
+    """Only `.github/workflows/` is flat: a package's lockfile, or an action's data
+    file, changes together with the files beside it."""
+    overlap = mod.classify_overlap(
+        [".github/review-cli/package-lock.json", ".github/actions/seed/python-versions.txt"],
+        [".github/review-cli/package.json", ".github/actions/seed/action.yml"],
+        lambda path: "",
+    )
+
+    assert [(o["moved"], o["class"]) for o in overlap] == [
+        (".github/actions/seed/python-versions.txt", "same-dir"),
+        (".github/review-cli/package-lock.json", "same-dir"),
+    ]
+
+
+# --- one row each of the name-collision classes -------------------------------
+
+
+def test_a_docs_edit_stays_fresh_when_main_moves_a_sibling_doc_or_a_ci_test(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """`docs/ci/` is a set of separate documents, and `ci` names no package: a PR
+    editing one of them read STALE for a sibling document it never links (same-dir)
+    and for every `test/test_ci_*.py` test (test-stem)."""
+    _seed(pair, {"docs/ci/i18n-gates.md": "# i18n\n"})
+    pair.branch_changes({"docs/ci/harness-parity-gate.md": "# Harness parity\n"})
+    pair.base_gains(
+        {
+            "docs/ci/i18n-gates.md": "# i18n gates\n",
+            "test/test_ci_file_shards.py": "def test_x():\n    assert True\n",
+        }
+    )
+
+    code = _run_main(mod, monkeypatch, pair)
+    payload = _summary(mod)
+
+    assert code == mod.EXIT_FRESH
+    assert payload["overlap"] == []
+
+
+@pytest.mark.parametrize(
+    ("moved", "changed"),
+    [
+        ("test/test_ci_file_shards.py", "scripts/ci/coverage_core.py"),
+        ("test/test_workflows_inject.py", "website/src/pages/workflows/WorkflowsPage.tsx"),
+        ("test/test_chat_history.py", "website/src/components/chat/Composer.tsx"),
+    ],
+    ids=["scripts-folder", "frontend-folder-a-package-shares", "frontend-folder"],
+)
+def test_a_stem_alone_reaches_no_folder_that_is_not_a_package(mod, moved, changed) -> None:
+    """`ci`, `workflows` and `chat` also name folders of scripts and frontend code;
+    without the test naming one, a stem reaches a Python package under `src/` only."""
+    facts = mod.tree_facts([*_PACKAGES, moved, changed])
+
+    assert mod.classify_overlap([moved], [changed], lambda path: "", facts=facts) == []
+
+
+def test_a_shared_short_spelling_reaches_only_the_package_the_test_names(mod) -> None:
+    """Two packages end in `backend`, so `test_backend_*` reaches one of them only
+    from a test that names it."""
+    changed = "src/kiro_crew/apps/builtins/meetings/backend/routes.py"
+    facts = mod.tree_facts([*_PACKAGES, changed])
+    blobs = {
+        "test/test_backend_routes.py": "def test_x():\n    assert True\n",
+        "test/test_backend_meetings.py": 'APP = "kiro_crew.apps.builtins.meetings.backend"\n',
+    }
+
+    overlap = mod.classify_overlap(list(blobs), [changed], blobs.get, facts=facts)
+
+    assert [(o["moved"], o["mine"], o["class"]) for o in overlap] == [
+        (
+            "test/test_backend_meetings.py",
+            "src/kiro_crew/apps/builtins/meetings/backend",
+            "test-stem",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("moved", "text", "changed", "folder"),
+    [
+        (
+            "test/test_ci_runner_watchdog.py",
+            '"""``scripts/ci/runner_watchdog.py`` cancels a stuck run."""\n',
+            "scripts/ci/runner_watchdog.py",
+            "scripts/ci",
+        ),
+        (
+            "test/test_ci_runner_watchdog.py",
+            '"""``scripts/ci/runner_watchdog.py`` cancels a stuck run."""\n',
+            "docs/ci/ci-and-reviews.md",
+            "",
+        ),
+        (
+            "test/test_claude_member_tool_limits.py",
+            '"""``test/fixtures/acp_frames/claude/limits-live.jsonl`` is the evidence."""\n',
+            "test/fixtures/acp_frames/claude/limits-live.jsonl",
+            "test/fixtures/acp_frames/claude",
+        ),
+        (
+            "test/test_dashboard_page_checks.py",
+            'SKILL = "src/kiro_crew/builtin_skills/dashboard/SKILL.md"\n',
+            "src/kiro_crew/builtin_skills/dashboard/SKILL.md",
+            "src/kiro_crew/builtin_skills/dashboard",
+        ),
+        (
+            "test/test_seccomp_profile_contract.py",
+            'SECCOMP = Path(__file__).resolve().parent.parent / "docker" / "seccomp"\n',
+            "docker/seccomp/kirocrew-seccomp.json",
+            "docker/seccomp",
+        ),
+        (
+            "test/test_signing_split.py",
+            'SIGNING = ROOT / "packaging/signing"\n',
+            "packaging/signing/entitlements.plist",
+            "packaging/signing",
+        ),
+        (
+            "test/test_seccomp_profile_contract.py",
+            'PROFILE = ROOT / "docker" / "seccomp.json"\n',
+            "docker/seccomp/kirocrew-seccomp.json",
+            "",
+        ),
+    ],
+    ids=[
+        "a-script-the-test-names",
+        "a-folder-the-test-does-not-name",
+        "fixtures",
+        "a-skill",
+        "path-parts-joined-by-slash",
+        "a-folder-path-at-a-quote",
+        "a-file-beside-the-folder",
+    ],
+)
+def test_a_stem_reaches_a_folder_that_is_no_package_only_from_a_test_naming_it(
+    mod, moved, text, changed, folder
+) -> None:
+    """A test that names a path in a folder reads or runs it, whatever the folder's
+    name; `docs/ci/` stays apart from a `test_ci_*` test that names `scripts/ci/`.
+    Quoted parts joined by pathlib's `/` spell one path, and a file beside the
+    folder (`docker/seccomp.json`) is not the folder."""
+    facts = mod.tree_facts([*_PACKAGES, moved, changed])
+
+    overlap = mod.classify_overlap([moved], [changed], lambda path: text, facts=facts)
+
+    assert [(o["mine"], o["class"]) for o in overlap] == ([(folder, "test-stem")] if folder else [])
+
+
+@pytest.mark.parametrize("other_folder", [False, True], ids=["unique", "shared"])
+def test_a_folder_named_by_its_last_name_counts_only_while_no_other_folder_has_it(
+    mod, other_folder
+) -> None:
+    """`state_parts/dashboard_state.py` names `src/kiro_crew/dashboard/state_parts/`
+    only while no other folder is called `state_parts`."""
+    moved = "test/test_state_parts_dashboard_state.py"
+    changed = "src/kiro_crew/dashboard/state_parts/chat_slot.py"
+    extra = ["test/fixtures/state_parts/seed.json"] if other_folder else []
+    facts = mod.tree_facts([*_PACKAGES, moved, changed, *extra])
+    text = '"""``state_parts/dashboard_state.py`` binds its methods."""\n'
+
+    overlap = mod.classify_overlap([moved], [changed], lambda path: text, facts=facts)
+
+    expected = [] if other_folder else [("src/kiro_crew/dashboard/state_parts", "test-stem")]
+    assert [(o["mine"], o["class"]) for o in overlap] == expected
+
+
+def test_a_short_spelling_counts_only_when_the_test_names_the_package(mod) -> None:
+    """`test_crew_*` is about Kiro Crew's crews, so it names
+    `apps/builtins/aws_control/crew/` only when the test itself names that package."""
+    changed = "src/kiro_crew/apps/builtins/aws_control/crew/manifest.py"
+    facts = mod.tree_facts([*_PACKAGES, changed])
+    blobs = {
+        "test/test_crew_page.py": "def test_x():\n    assert True\n",
+        "test/test_crew_manifest.py": (
+            'MANIFEST = "src/kiro_crew/apps/builtins/aws_control/crew/manifest.json"\n'
+        ),
+    }
+
+    overlap = mod.classify_overlap(list(blobs), [changed], blobs.get, facts=facts)
+
+    assert [(o["moved"], o["mine"], o["class"]) for o in overlap] == [
+        (
+            "test/test_crew_manifest.py",
+            "src/kiro_crew/apps/builtins/aws_control/crew",
+            "test-stem",
+        )
+    ]
+
+
+@pytest.mark.parametrize(
+    ("moved", "changed", "text", "gone"),
+    [
+        ("docs/ci/harness-parity-gate.md", "docs/ci/i18n-gates.md", "# Gates\n", []),
+        (
+            "temp-screenshots/chat/after.png",
+            "temp-screenshots/chat/before.png",
+            "",
+            ["temp-screenshots/chat/after.png"],
+        ),
+        (
+            "docs/ci/gate.md",
+            "docs/ci/README.md",
+            "[The e2e gate](e2e-gate.md#runs) runs nightly.\n",
+            ["docs/ci/gate.md"],
+        ),
+        ("docs/setup.md", "docs/faq.md", "# Docs\n", ["docs/setup.md"]),
+        ("docs/ci/e2e-gate.md", "docs/ci/README.md", "- [The e2e gate](e2e-gate.md)\n", []),
+        (
+            "README.md",
+            "CONTRIBUTING.md",
+            "See [the docs rule](docs/README.md#the-rule-for-changing-docs).\n",
+            ["README.md"],
+        ),
+        ("docs/ci/gate.md", "docs/ci/README.md", "- [The gate](../gate.md)\n", ["docs/ci/gate.md"]),
+    ],
+    ids=[
+        "documents",
+        "screenshots",
+        "a-longer-name-holding-it",
+        "a-layout-folder",
+        "a-link-both-sides-only-edit",
+        "a-file-of-that-name-in-another-folder",
+        "a-file-of-that-name-in-the-parent-folder",
+    ],
+)
+def test_two_files_of_prose_or_media_share_no_module_without_a_link_the_merge_can_break(
+    mod, moved, changed, text, gone
+) -> None:
+    """`docs/ci/` is a set of separate documents: two of them overlap only through a
+    link the merge can break. A link to `e2e-gate.md` is none to `gate.md`, and a
+    link to a file neither side renamed or deleted still resolves."""
+    facts = mod.tree_facts([*_PACKAGES, moved, changed])
+
+    def read(path):
+        return text
+
+    overlap = mod.classify_overlap(
+        [moved], [changed], read, read, facts=facts, gone=frozenset(gone)
+    )
+
+    assert overlap == []
+
+
+@pytest.mark.parametrize(
+    ("moved", "changed", "base", "head", "gone", "partner"),
+    [
+        (
+            ["docs/ci/e2e-gate.md"],
+            ["docs/ci/ci-and-reviews.md"],
+            {"docs/ci/e2e-gate.md": "Lanes: [CI and reviews](ci-and-reviews.md#lanes).\n"},
+            {},
+            [],
+            "docs/ci/ci-and-reviews.md",
+        ),
+        (
+            ["docs/ci/e2e-gate.md"],
+            ["docs/ci/README.md"],
+            {},
+            {"docs/ci/README.md": "- [The e2e gate](./e2e-gate.md)\n"},
+            ["docs/ci/e2e-gate.md"],
+            "docs/ci/README.md",
+        ),
+        (
+            ["docs/guide/flow.png"],
+            ["docs/guide/guide.md"],
+            {},
+            {"docs/guide/guide.md": "![The flow](flow.png)\n"},
+            ["docs/guide/flow.png"],
+            "docs/guide/guide.md",
+        ),
+        (
+            ["docs/ci/README.md"],
+            ["docs/ci/old-gate.md", "docs/ci/new-gate.md"],
+            {"docs/ci/README.md": "- [The gate](old-gate.md)\n"},
+            {},
+            ["docs/ci/old-gate.md"],
+            "docs/ci/old-gate.md",
+        ),
+        (
+            ["src/kiro_crew/docs/voice.md"],
+            ["src/kiro_crew/docs/README.md"],
+            {},
+            {"src/kiro_crew/docs/README.md": "- [Voice](voice.md)\n"},
+            ["src/kiro_crew/docs/voice.md"],
+            "src/kiro_crew/docs/README.md",
+        ),
+        (
+            ["README.md"],
+            ["CONTRIBUTING.md"],
+            {"README.md": "Read [CONTRIBUTING.md](CONTRIBUTING.md) first.\n"},
+            {},
+            ["CONTRIBUTING.md"],
+            "CONTRIBUTING.md",
+        ),
+        (
+            ["docs/ci/e2e-gate.md"],
+            ["docs/ci/ci-and-reviews.md"],
+            {"docs/ci/e2e-gate.md": "Lanes: [the source](ci-and-reviews.md?plain=1#lanes).\n"},
+            {},
+            [],
+            "docs/ci/ci-and-reviews.md",
+        ),
+        (
+            ["docs/ci/README.md"],
+            ["docs/ci/old-gate.md"],
+            {"docs/ci/README.md": "- [The gate](/docs/ci/old-gate.md)\n"},
+            {},
+            ["docs/ci/old-gate.md"],
+            "docs/ci/old-gate.md",
+        ),
+    ],
+    ids=[
+        "a-heading-the-moved-document-links",
+        "a-link-this-pr-adds-to-a-file-main-renames",
+        "an-image-main-renames-under-a-page",
+        "a-link-main-adds-to-a-file-this-pr-renames",
+        "a-layout-folder",
+        "the-repository-root",
+        "a-query-before-the-heading",
+        "a-path-to-its-own-folder",
+    ],
+)
+def test_a_link_the_merge_can_break_ties_two_documents_in_one_folder(
+    mod, moved, changed, base, head, gone, partner
+) -> None:
+    """The merge breaks a link when one side renames or deletes the file it names, or
+    edits the heading it names, in any folder: a layout folder and the repository root
+    too. A media file is never read."""
+    facts = mod.tree_facts([*_PACKAGES, *moved, *changed])
+    reads: list[str] = []
+
+    def reader(blobs):
+        def read(path):
+            reads.append(path)
+            return blobs.get(path, "")
+
+        return read
+
+    overlap = mod.classify_overlap(
+        moved, changed, reader(base), reader(head), facts=facts, gone=frozenset(gone)
+    )
+
+    assert [(o["moved"], o["mine"], o["class"]) for o in overlap] == [
+        (moved[0], partner, "same-dir")
+    ]
+    assert [path for path in reads if path.endswith(".png")] == []
+
+
+def test_a_link_this_pr_adds_to_a_document_main_renames_is_stale(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """The link this PR adds names the old path, which main's rename removed, so the
+    docs lint fails it once both are merged."""
+    _seed(pair, {"docs/ci/README.md": "# CI\n", "docs/ci/e2e-gate.md": "# The e2e gate\n"})
+    pair.branch_changes({"docs/ci/README.md": "# CI\n\n- [The e2e gate](e2e-gate.md)\n"})
+    _git(pair.upstream, "mv", "docs/ci/e2e-gate.md", "docs/ci/e2e-gates.md")
+    _commit(pair.upstream, "main renames the e2e gate document")
+
+    code = _run_main(mod, monkeypatch, pair)
+    payload = _summary(mod)
+
+    assert code == mod.EXIT_STALE
+    assert [(o["moved"], o["mine"], o["class"]) for o in payload["overlap"]] == [
+        ("docs/ci/e2e-gate.md", "docs/ci/README.md", "same-dir")
+    ]
+
+
+def test_a_link_main_adds_to_a_document_this_pr_renames_is_stale(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """The link main adds names the path this PR's rename removed."""
+    _seed(pair, {"docs/ci/README.md": "# CI\n", "docs/ci/e2e-gate.md": "# The e2e gate\n"})
+    _git(pair.work, "switch", "-q", "-c", "feature")
+    _git(pair.work, "mv", "docs/ci/e2e-gate.md", "docs/ci/e2e-gates.md")
+    _commit(pair.work, "this PR renames the e2e gate document")
+    pair.base_gains({"docs/ci/README.md": "# CI\n\n- [The e2e gate](e2e-gate.md)\n"})
+
+    code = _run_main(mod, monkeypatch, pair)
+    payload = _summary(mod)
+
+    assert code == mod.EXIT_STALE
+    assert [(o["moved"], o["mine"], o["class"]) for o in payload["overlap"]] == [
+        ("docs/ci/README.md", "docs/ci/e2e-gate.md", "same-dir")
+    ]
+
+
+def test_an_index_edit_stays_fresh_when_main_edits_a_document_it_links(
+    mod, monkeypatch, pair, capsys
+) -> None:
+    """Both sides only edit: the index's link still resolves after the merge."""
+    index = "# CI\n\n- [The e2e gate](e2e-gate.md)\n"
+    _seed(pair, {"docs/ci/README.md": index, "docs/ci/e2e-gate.md": "# The e2e gate\n"})
+    pair.branch_changes({"docs/ci/README.md": index + "- [Lanes](ci-and-reviews.md)\n"})
+    pair.base_gains({"docs/ci/e2e-gate.md": "# The e2e gate\n\nIt runs nightly.\n"})
+
+    code = _run_main(mod, monkeypatch, pair)
+    payload = _summary(mod)
+
+    assert code == mod.EXIT_FRESH
+    assert payload["overlap"] == []
+
+
+def test_a_moved_document_with_nothing_of_this_pr_in_its_folder_is_never_read(mod) -> None:
+    """A document is read only to look for a link to a file of this PR beside it."""
+    reads: list[str] = []
+
+    def read(path):
+        reads.append(path)
+        return ""
+
+    moved = ["docs/ci/e2e-gate.md", "docs/guide/flow.png"]
+
+    assert mod.classify_overlap(moved, ["website/src/App.tsx"], read, read) == []
+    assert reads == []
+
+
+@pytest.mark.parametrize(
+    ("moved", "changed"),
+    [
+        (
+            "src/kiro_crew/apps/builtins/meetings/backend/crew_brief.md",
+            "src/kiro_crew/apps/builtins/meetings/backend/crew_runtime_prompt.py",
+        ),
+        (
+            "website/src/apps/radar/components/CrewGhost.tsx",
+            "website/src/apps/radar/components/ghost.png",
+        ),
+    ],
+    ids=["a-prompt-its-code-reads", "an-image-its-component-imports"],
+)
+def test_code_beside_the_prose_or_media_it_reads_still_shares_its_module(
+    mod, moved, changed
+) -> None:
+    facts = mod.tree_facts([*_PACKAGES, moved, changed])
+
+    overlap = mod.classify_overlap([moved], [changed], lambda path: "", facts=facts)
+
+    assert [(o["moved"], o["class"]) for o in overlap] == [(moved, "same-dir")]
+
+
+def test_a_tree_git_cannot_list_is_an_environment_error_not_a_green(mod, monkeypatch, pair) -> None:
+    pair.branch_changes({"src/kiro_crew/ledger/store.py": "VALUE = 2\n"})
+    pair.base_gains({"src/kiro_crew/ledger/kinds.py": "KINDS = ('a',)\n"})
+    real_run = mod.run
+
+    def fake_run(args):
+        if args[:2] == ["git", "ls-tree"]:
+            return 1, "", "fatal: not a tree object"
+        return real_run(args)
+
+    monkeypatch.setattr(mod, "run", fake_run)
+    _git_runs_in(mod, monkeypatch, pair.work)
+    payload = mod.summarize()
+
+    assert payload["ok"] is False
+    assert payload["reason"].startswith("cannot list the files of ")
+
+
+@pytest.mark.xdist_group(name="tree_scan_green_age_name_collisions")
+def test_no_folder_on_this_tree_overlaps_by_its_name_alone(mod) -> None:
+    """Every test file's stem, against a file in every folder on this tree named
+    like one of its prefixes, reads as a test-stem overlap only through a package
+    that holds that file; and no two prose or media files in one folder overlap.
+
+    Each file reads as empty here, so no test names a folder: what is left is the
+    one rule that needs no such evidence, a package's full spelling. Folder names
+    repeat across trees (`ci` is `docs/ci/` and `scripts/ci/`, `workflows` five
+    trees), so a rule that matched a stem to a folder's name would tie `test_ci_*`
+    to every one of them; a new folder or test with such a name fails here if the
+    rules ever read the name alone again."""
+    root = source_corpus.repo_root()
+    paths = [path.relative_to(root).as_posix() for path in source_corpus.repo_files()]
+    facts = mod.tree_facts(paths)
+    files_in: dict[str, list[str]] = {}
+    for path in paths:
+        files_in.setdefault(path.rsplit("/", 1)[0] if "/" in path else "", []).append(path)
+    folders_named: dict[str, list[str]] = {}
+    for folder in files_in:
+        folders_named.setdefault(folder.rsplit("/", 1)[-1], []).append(folder)
+    tests = [p for p in paths if p.rsplit("/", 1)[-1].startswith("test_") and p.endswith(".py")]
+    assert len(tests) > 1000 and len(facts.packages) > 100, "the scan read too little"
+
+    offenders = []
+    for test in tests:
+        for prefix in mod.test_stem_prefixes(test):
+            for folder in folders_named.get(prefix, ()):
+                changed = files_in[folder][0]
+                for o in mod.classify_overlap([test], [changed], lambda path: "", facts=facts):
+                    if o["class"] != "test-stem":
+                        continue
+                    if o["mine"] not in facts.packages or not changed.startswith(o["mine"] + "/"):
+                        offenders.append(f"{test} -> {changed} via {o['mine']}")
+    for folder, files in files_in.items():
+        prose = [f for f in files if f.lower().endswith(mod._PROSE_OR_MEDIA_SUFFIXES)]
+        if len(prose) > 1:
+            overlap = mod.classify_overlap(prose[:1], prose[1:2], lambda path: "", facts=facts)
+            offenders += [f"{o['moved']} -> {o['mine']} ({o['class']})" for o in overlap]
+
+    assert not offenders, "overlaps through a folder name alone:\n" + "\n".join(offenders[:20])
+
+
 def test_a_base_that_moved_somewhere_else_stays_fresh(mod, monkeypatch, pair, capsys) -> None:
     """Movement alone is not staleness, or every PR on a busy repo would rebase."""
     pair.branch_changes({"src/kiro_crew/ledger/store.py": "VALUE = 2\n"})
@@ -531,7 +1272,7 @@ def test_pr_mode_takes_the_changed_files_from_the_host(mod, monkeypatch, pair, c
     seen: list[list[str]] = []
 
     def fake_run(args):
-        if args[:3] == ["gh", "pr", "view"]:
+        if args[:2] == ["gh", "api"]:
             seen.append(list(args))
             return 0, "src/kiro_crew/ledger/store.py\n", ""
         return real_run(args)
@@ -543,7 +1284,40 @@ def test_pr_mode_takes_the_changed_files_from_the_host(mod, monkeypatch, pair, c
     assert code == mod.EXIT_STALE
     assert payload["pr_files"] == 1
     assert payload["overlap"][0]["class"] == "same-dir"
-    assert seen and all(args[5] == "files" for args in seen)
+    assert seen and all(
+        args[:4] == ["gh", "api", "--paginate", "repos/{owner}/{repo}/pulls/42/files"]
+        for args in seen
+    )
+
+
+def test_pr_mode_reads_the_old_path_of_a_file_this_pr_renamed(mod, monkeypatch, pair) -> None:
+    """GitHub's REST list names a rename's old path, which main's new caller still
+    names; `gh pr view --json files` would list the new path only."""
+    callee = ".github/workflows/platform-tests.yml"
+    _seed(pair, {callee: _CALLEE_BODY})
+    _git(pair.work, "switch", "-q", "-c", "feature")
+    _git(pair.work, "mv", callee, ".github/workflows/platform.yml")
+    _commit(pair.work, "this PR renames the called workflow")
+    pair.base_gains({".github/workflows/nightly.yml": f"jobs:\n  t:\n    uses: ./{callee}\n"})
+
+    real_run = mod.run
+    jq_programs: list[str] = []
+
+    def fake_run(args):
+        if args[:2] == ["gh", "api"]:
+            jq_programs.append(args[args.index("--jq") + 1])
+            # What that jq prints for the PR: each filename, then each previous_filename.
+            return 0, ".github/workflows/platform.yml\n{}\n".format(callee), ""
+        return real_run(args)
+
+    monkeypatch.setattr(mod, "run", fake_run)
+    _git_runs_in(mod, monkeypatch, pair.work)
+    payload = mod.summarize(pr="42")
+
+    assert jq_programs and all("previous_filename" in jq for jq in jq_programs)
+    assert [(o["moved"], o["mine"], o["class"]) for o in payload["overlap"]] == [
+        (".github/workflows/nightly.yml", callee, "same-dir")
+    ]
 
 
 def test_pr_must_be_a_number(mod) -> None:
@@ -778,15 +1552,41 @@ def test_test_stem_prefixes_are_cumulative_and_only_for_test_files(mod) -> None:
     assert mod.test_stem_prefixes("test/helpers_test.py") == []
 
 
-def test_changed_dir_names_ignores_the_names_that_describe_layout(mod) -> None:
-    names = mod.changed_dir_names(["src/kiro_crew/ledger/store.py", "test/test_x.py"])
+def test_each_package_is_spelled_by_its_path_below_the_top_level_package(mod) -> None:
+    facts = mod.tree_facts([*_PACKAGES, "docs/ci/e2e-gate.md", "scripts/ci/coverage_core.py"])
 
-    assert "ledger" in names
-    assert "kiro_crew" in names
-    # "src" and "test" name a layout, so a test stem matching one says nothing
-    # about which code the test covers.
-    assert "src" not in names
-    assert "test" not in names
+    assert facts.stem_names["ledger"] == ("src/kiro_crew/ledger", True)
+    assert facts.stem_names["eval_bench"] == ("src/kiro_crew/eval/bench", True)
+    assert facts.stem_names["bench"] == ("src/kiro_crew/eval/bench", False)
+    assert facts.stem_names["meetings_backend"] == (
+        "src/kiro_crew/apps/builtins/meetings/backend",
+        False,
+    )
+    # The engine's full spelling outranks the app's short one.
+    assert facts.stem_names["workflows"] == ("src/kiro_crew/workflows", True)
+    # Two packages end in `backend`; the top-level package has no spelling, and a
+    # folder that is not a package has none either.
+    assert "backend" not in facts.stem_names
+    assert "kiro_crew" not in facts.stem_names
+    assert "ci" not in facts.stem_names
+    # Two full spellings that collide name neither, and a package outside `src/`
+    # has no spelling.
+    collide = mod.tree_facts(
+        [
+            "src/kiro_crew/__init__.py",
+            "src/kiro_crew/a_b/__init__.py",
+            "src/kiro_crew/a/__init__.py",
+            "src/kiro_crew/a/b/__init__.py",
+            "test/e2e/__init__.py",
+        ]
+    )
+    assert "a_b" not in collide.stem_names
+    assert "e2e" not in collide.stem_names
+    assert mod.changed_packages(["src/kiro_crew/eval/bench/run.py", "docs/ci/x.md"], facts) == {
+        "src/kiro_crew",
+        "src/kiro_crew/eval",
+        "src/kiro_crew/eval/bench",
+    }
 
 
 def test_the_human_line_caps_the_overlap_list(mod) -> None:

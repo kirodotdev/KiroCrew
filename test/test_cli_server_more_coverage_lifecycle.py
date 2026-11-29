@@ -1122,6 +1122,9 @@ class _Result:
         self.name = "demo"
         self.task_id = "t-1"
         self.tasks = [1, 2, 3]
+        # Project's memory flags at their defaults (a full-memory run).
+        self.include_memory = True
+        self.memory_default = False
 
 
 @pytest.fixture
@@ -1184,7 +1187,7 @@ def _spec(tmp_path: Path) -> Path:
 
 
 class TestRunTask:
-    """Spec validation, embedding degradation, and the three terminal statuses."""
+    """Spec validation, embedding degradation, and the four end statuses."""
 
     def test_missing_spec_exits_before_building_anything(self, tmp_path, capsys) -> None:
         args = argparse.Namespace(spec=str(tmp_path / "nope.md"))
@@ -1417,6 +1420,19 @@ class TestRunTask:
             asyncio.run(cli_server._run_task(args))
         assert exc.value.code == 1
         assert "cancelled" in capsys.readouterr().out
+
+    def test_a_paused_task_exits_one_with_its_question(
+        self, taskrunner_env, tmp_path, capsys
+    ) -> None:
+        error = "Task 1 is waiting on input — paused: Access is missing. [Retry | Skip]"
+        taskrunner_env["install_runner"](_Result("paused", error=error))
+        args = argparse.Namespace(
+            spec=str(_spec(tmp_path)), no_test=False, fresh=False, timeout=0, name=""
+        )
+        with pytest.raises(SystemExit) as exc:
+            asyncio.run(cli_server._run_task(args))
+        assert exc.value.code == 1
+        assert f"Task paused (demo): {error}" in capsys.readouterr().err
 
     def test_embed_fn_is_bound_when_the_model_is_present(self, taskrunner_env, tmp_path) -> None:
         taskrunner_env["install_runner"](_Result("completed"))

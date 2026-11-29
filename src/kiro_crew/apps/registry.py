@@ -154,7 +154,9 @@ async def _run_app_build(
         if npm:
             build_cmds.append([npm, "install"])
             try:
-                pkg = json.loads((build_dir / "package.json").read_text("utf-8"))
+                pkg = json.loads(
+                    await asyncio.to_thread((build_dir / "package.json").read_text, "utf-8")
+                )
                 if (pkg.get("scripts") or {}).get("build"):
                     build_cmds.append([npm, "run", "build"])
             except (json.JSONDecodeError, OSError, UnicodeDecodeError):
@@ -952,6 +954,7 @@ if _typing.TYPE_CHECKING:
         Iterable,
         PlatformCompositionError,
         _configured_registry_hosts,
+        _configured_rows,
         _context_clone_sandbox_mode,
         _edition_registry_rows,
         _effective_registries,
@@ -973,6 +976,7 @@ if _typing.TYPE_CHECKING:
         _sel_credential_decision,
         _sel_credential_grant,
         _sel_fn,
+        copy,
         current_context,
         is_clone_host_trusted,
     )

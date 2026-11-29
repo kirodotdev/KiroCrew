@@ -1953,6 +1953,14 @@ An item whose `method` is not one of those five, whose `path` is not a string of
 most 512 characters, or whose `handler` is not callable is skipped with a warning.
 The built-ins' `AppRoute` class is still accepted.
 
+The gateway serves its own routes under some first segments of your namespace, for
+example `config`, `enable`, `update`, `token`, `frames` and, from level 12, `kiro`. Its
+route answers first, so a route of yours that one of them also matches is not reached at
+`/api/apps/<app>/...` for that method. When it wires your app up, the gateway logs one
+warning per such route, naming the gateway route that answers it. Keep your routes out
+of those segments. An app that served its own `/kiro/...` routes moves those calls to
+`permissions.kiroOperations` ([Kiro calls](api-reference.md#kiro-calls)).
+
 `hooks.routes` handlers are wired up when the app is enabled **through the
 Gateway** -- the dashboard's enable action (`on_app_enable`), also re-run at
 gateway startup (`on_gateway_startup`) -- so on that path they go live without

@@ -316,6 +316,8 @@ def steering_parts(
         context_groups=context_groups,
         project=project,
         steering_off=steering_off,
+        loads_project_memory=context_provider is not None
+        and bool(context_provider.loads_project_memory),
     )
     if _steering_ctx:
         parts.append(

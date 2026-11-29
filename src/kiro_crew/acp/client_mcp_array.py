@@ -22,7 +22,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_channel_id``, ``_child_en
 ``_mcp_gateway_overlay``, ``_mcp_gateway_socket``, ``_mcp_json_names``,
 ``_mcp_notifications``, ``_mcp_ref_spec``, ``_mcp_report``, ``_mcp_spec_dropped``,
 ``_native_skill_projection``,
-``_pi_gate_nonce``, ``_pi_mcp_server_names``, ``_session_id``, ``_session_key``,
+``_pi_gate_nonce``, ``_pi_mcp_server_names``, ``_process``, ``_session_id``, ``_session_key``,
 ``_spawn_work_dir``, ``_stub_session_token``, ``_work_dir``,
 ``member_context``.
 """
@@ -45,7 +45,6 @@ from kiro_crew.acp.mcp_ref_guard import (
     warn_unresolved_server_refs,
     warn_unset_env_placeholders,
 )
-from kiro_crew.acp.mcp_session_report import BUCKET_CAP as MCP_REPORT_BUCKET_CAP
 from kiro_crew.acp.mcp_session_report import McpSessionReport
 from kiro_crew.acp.mcp_sign_in_probe import schedule_sign_in_probe
 from kiro_crew.acp.member_goal_mount import append_member_goal_server
@@ -79,6 +78,7 @@ from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_CREW_ENFORCES_SPEC_TOOLS_SETTINGS,
     ACP_BACKENDS_CREW_OAUTH_BRIDGE,
 )
+from kiro_crew.mcp_gateway.claim import send_claim
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT
 from kiro_crew.mcp_gateway.session_servers import (
     attach_stub_session_token,
@@ -87,6 +87,7 @@ from kiro_crew.mcp_gateway.session_servers import (
 )
 from kiro_crew.providers.mirrors import MIRRORS, ProjectionKind, mirror_for, projection_for
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
+from kiro_crew.session_token_sig import publish_session_token
 
 if TYPE_CHECKING:
     from kiro_crew.acp.client import AcpClient
@@ -1413,6 +1414,30 @@ async def _republish_pi_mcp_handoff(self: AcpClient) -> None:
         await asyncio.to_thread(publish_pi_mcp_handoff, self._pi_gate_nonce, payload)
 
 
+async def _claim_stubs_before_session(self: AcpClient) -> None:
+    """Bind this session's stub token before a request that starts its stubs.
+
+    ``session/new`` and ``session/load`` start the session's broker stubs, and a
+    harness lists their tools while it serves that request. A pooled backend can
+    read the session's tool policy only after a claim binds the stubs' token and
+    the token's signed mapping names the session, so both are done here and
+    awaited, as the shared runtime does before ``session/new``. Left to the first
+    turn, they land after the listing, which then goes out unfiltered.
+
+    A warm-pool worker has no session key yet, so its first claim is ``rekey()``'s,
+    as on the shared runtime.
+    """
+    if self._mcp_gateway_socket and self._session_key and self._process is not None:
+        await asyncio.to_thread(publish_session_token, self._stub_session_token, self._session_key)
+        await send_claim(
+            self._mcp_gateway_socket,
+            self._process.pid,
+            self._session_key,
+            self._channel_id,
+            self._stub_session_token,
+        )
+
+
 async def _discard_pi_mcp_handoff(self: AcpClient) -> None:
     """Remove the MCP handoff file and forget it. Off-loop: an unlink."""
     from kiro_crew.acp.harness.pi import discard_pi_mcp_handoff
@@ -1584,9 +1609,6 @@ def _begin_session_report(self: AcpClient, servers: Any) -> None:
     # The spec writer's drops are left out of every attempt alike, so they are read,
     # not consumed. The array never carries one, so none repeats a pruned name.
     pruned = (*pruned, *getattr(self, "_mcp_spec_dropped", ()))
-    # One cap over both, with the overflow counted, as the prune counts its own.
-    omitted += max(0, len(pruned) - MCP_REPORT_BUCKET_CAP)
-    pruned = pruned[:MCP_REPORT_BUCKET_CAP]
     # Only a server the report admitted counts as configured for the ref guard:
     # a name the failed bucket refused must get no row anywhere.
     self._mcp_pruned_names = record_pruned(self._mcp_report, pruned, omitted)

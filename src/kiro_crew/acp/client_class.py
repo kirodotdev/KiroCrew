@@ -892,6 +892,7 @@ class AcpClient:
     _antigravity_session_mcp_servers = _client_mcp_array._antigravity_session_mcp_servers
     _pi_session_mcp_servers = _client_mcp_array._pi_session_mcp_servers
     _republish_pi_mcp_handoff = _client_mcp_array._republish_pi_mcp_handoff
+    _claim_stubs_before_session = _client_mcp_array._claim_stubs_before_session
     _discard_pi_mcp_handoff = _client_mcp_array._discard_pi_mcp_handoff
     _discard_copilot_mcp_config = _client_mcp_array._discard_copilot_mcp_config
     _invalidate_session_mcp_projection = _client_mcp_array._invalidate_session_mcp_projection
@@ -1011,6 +1012,12 @@ class AcpClient:
         on a backend outside ``ACP_BACKENDS_MEMBER_DISPATCH``.
         """
         return getattr(self, "_member_dispatch_mounted", None)
+
+    @property
+    def loads_project_memory(self) -> bool:
+        """Whether this session's harness loads the project's own memory files: not
+        known here, so False (the claude client overrides it)."""
+        return False
 
     # What a backend whose session contract lives in a client class of its own
     # (``client_claude``, ``client_goose``, ``client_opencode``) adds to a session. Each
@@ -1276,6 +1283,7 @@ class AcpClient:
     _snapshot_process_tree = _client_lifecycle._snapshot_process_tree
     refresh_process_tree = _client_lifecycle.refresh_process_tree
     _kill_process = _client_lifecycle._kill_process
+    _kill_process_ending_leftovers = _client_lifecycle._kill_process_ending_leftovers
     _reset_state = _client_lifecycle._reset_state
     _classify_failed_start = _client_lifecycle._classify_failed_start
     _settle_stderr = _client_lifecycle._settle_stderr
@@ -1380,6 +1388,10 @@ class AcpClient:
     def take_batch_refusal(self, request_id: str | int) -> str | None:
         """The batch write guard's reason for refusing *request_id*, taken once."""
         return batch_guard.take_refusal(self, request_id)
+
+    def take_floor_refusal(self, request_id: str | int) -> str | None:
+        """The security floor's reason for refusing *request_id*, taken once."""
+        return batch_guard.take_refusal(self, request_id, store=batch_guard.FLOOR_REFUSALS)
 
     _note_pi_gate_denied = _client_permissions._note_pi_gate_denied
     reject_tool = _client_permissions.reject_tool

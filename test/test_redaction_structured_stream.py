@@ -449,6 +449,183 @@ def test_a_stream_sends_no_secret_the_whole_text_masks_after_a_held_value(
                 assert value not in out, (seed, text[:200], [len(c) for c in chunks[:4]])
 
 
+_BLANK_FILL = [" ", "\t", "\u00a0", "\u3000"]
+_IGNORABLE_FILL = ["\u200b", "\u2060", "\ufeff", "\u00ad", "\u200d"]
+
+
+def _entry_masks(entry: str, text: str, secret: str) -> bool:
+    """Whether *entry*'s own whole-text redaction masks *secret*."""
+    import kiro_crew.security as production
+
+    whole = redact(text)[0] if entry == "structured" else production.redact(text)
+    return secret not in whole
+
+
+def _paired_next_line() -> list[tuple[str, str, str]]:
+    """``(id, text, secret)``: text a dropped line ends in, a run longer than the
+    look-behind that the whole text reads through, and its credential on the next line."""
+    basic = session_token(64)
+    blanks, ignorable, mixed, tabs = " " * 1500, "\u200b" * 1100, "\u200b " * 750, "\t" * 6000
+    breaks = "\n" * 1500
+    out = []
+    for lead in ("X-Api-Key: ", "Cookie: session=", "curl -u admin:"):
+        for scheme in (
+            "Authorization: Basic",
+            "Authorization: Bearer",
+            "Proxy-Authorization: Basic",
+        ):
+            name = f"{lead.split(':')[0].split()[0]}|{scheme}"
+            out.append((name, f"{lead}{'aB5nQ7' * 900} {scheme}{blanks}\n{basic}\n", basic))
+    held = "X-Api-Key: " + "Zq8vLm5P" * 700
+    out += [
+        ("key_id", f"{held} id {aws_key_id()}{ignorable}\nkey {aws_secret()}\n", aws_secret()),
+        ("name_blanks", f"{held} Authorization{blanks}:{blanks}Basic{blanks}\n{basic}\n", basic),
+        ("tabs", f"{held} Authorization: Basic{tabs}\r\n\r\n   {basic}\n", basic),
+        ("mixed", f"{held} Authorization: Basic{mixed}\n{basic}\n", basic),
+        ("scheme_ignorable", f"{held} Authorization: Basic{ignorable}\n{basic}\n", basic),
+        (
+            "netrc",
+            f"{held} machine example.com login bob{ignorable}\npassword {basic[:32]}\n",
+            basic[:32],
+        ),
+        # The run sits after the line break, which the open header holds.
+        ("blanks_after_break", f"{held} Authorization: Basic\n{blanks}{basic}\n", basic),
+        ("line_breaks", f"{held} Authorization: Basic{breaks}{basic}\n", basic),
+        ("all_runs", f"{held} Authorization: Basic{blanks}{breaks}{blanks}{basic}\n", basic),
+        # The paired value itself runs past the bound: it is dropped in its turn.
+        (
+            "long_value",
+            f"{held} Authorization: Basic{blanks}\n{_held_value(9000)}\n",
+            _held_value(9000)[100:164],
+        ),
+    ]
+    return out
+
+
+@pytest.mark.parametrize("entry", _ENTRIES)
+@pytest.mark.parametrize(
+    "text,secret", [pytest.param(t, s, id=n) for n, t, s in _paired_next_line()]
+)
+def test_a_line_drop_keeps_what_the_next_line_is_paired_with(
+    entry: str, text: str, secret: str
+) -> None:
+    text += "plain words " * 100 + "\n"
+    assert _whole_masks(text, secret)
+    for chunks in [[text[:4500], text[4500:]]] + [_pieces(text, size) for size in (_CHUNK_MAX, 64)]:
+        out, longest = _stream_run(entry, chunks)
+        assert secret not in out, [len(c) for c in chunks[:3]]
+        assert longest <= 4096 + 2 * _CHUNK_MAX + CONTEXT
+
+
+def test_a_line_drop_keeps_a_key_id_through_a_run_on_the_next_line() -> None:
+    # Only the production stream reads its window without default-ignorable characters.
+    held = "X-Api-Key: " + "Zq8vLm5P" * 700
+    text = f"{held} id {aws_key_id()}\n" + "\u200b" * 1100 + f"key {aws_secret()}\n"
+    text += "plain words " * 100 + "\n"
+    assert _entry_masks("production", text, aws_secret())
+    for chunks in [[text[:4500], text[4500:]]] + [_pieces(text, size) for size in (_CHUNK_MAX, 64)]:
+        assert aws_secret() not in _fed("production", chunks), [len(c) for c in chunks[:3]]
+
+
+@pytest.mark.parametrize("entry", _ENTRIES)
+def test_what_a_line_drop_keeps_is_bounded_and_forgotten(entry: str) -> None:
+    # The second look-behind never passes the first one's length, stays while only runs
+    # the whole text reads through follow, and is gone once that much other text has.
+    s = _new_stream(entry)
+    s.feed("X-Api-Key: " + _held_value(5000))
+    s.feed(" Authorization: Basic" + " " * 9000)
+    assert 0 < len(s._kept) <= CONTEXT and "Authorization: Basic" in s._kept
+    for run in ("\n", "\u200b" * 3000, "\n" * 3000, "\t" * 3000):
+        s.feed(run)
+        assert 0 < len(s._kept) <= CONTEXT and "Authorization: Basic" in s._kept
+    s.feed("\n" + "plain words " * 200)
+    assert s._kept == ""
+    assert session_token(64) in s.feed(session_token(64) + "\n" + "plain words " * 9) + s.flush()
+
+
+@pytest.mark.parametrize("entry", _ENTRIES)
+def test_a_run_after_a_kept_scheme_is_sent_not_held(entry: str) -> None:
+    # The kept scheme waits for its value. The line breaks and blanks before that
+    # value are sent as they come, and the value is still masked after them.
+    basic = session_token(64)
+    chunks = ["X-Api-Key: " + "aB5nQ7" * 900, " Authorization: Basic" + " " * 1500, "\n"]
+    runs = ["\n" * 5000] * 10 + [" " * 5000] * 10 + ["\t" * 5000] * 10
+    if entry == "production":  # the one that reads through default-ignorable characters
+        runs += ["\u200b" * 5000] * 10
+    last = basic + "\n" + "plain words " * 9
+    assert _entry_masks(entry, "".join([*chunks, *runs, last]), basic)
+    s = _new_stream(entry)
+    out = "".join(s.feed(chunk) for chunk in chunks)
+    for run in runs:
+        out += s.feed(run)
+        assert _held_back(s) <= 64
+    out += s.feed(last) + s.flush()
+    assert basic not in out and out.count(" ") >= 50_000
+
+
+def _fill(rng: random.Random, kinds: str) -> str:
+    """A run the whole text reads through: blanks (``b``), default-ignorable characters
+    (``i``), the two mixed (``m``), or none, on both sides of the look-behind's length."""
+    n = rng.choice([0, 0, 1, 10, 64, 65, 300, 900, CONTEXT, 1100, 1500, 6000])
+    kind = rng.choice(kinds)
+    if kind == "b":
+        return rng.choice(_BLANK_FILL) * n
+    if kind == "i":
+        return rng.choice(_IGNORABLE_FILL) * n
+    return ((rng.choice(_IGNORABLE_FILL) + rng.choice(_BLANK_FILL)) * n)[:n] if kind == "m" else ""
+
+
+def _fuzz_paired(rng: random.Random) -> tuple[str, str, str]:
+    """``(text, secret, held)``: a value past the bound, then on its line text a later
+    value is read with, a line break, and that value, with runs between them."""
+    held = _held_value(rng.choice([5000, 5100, 7000, 17_000]), rng)
+    kind = rng.choice(["scheme", "scheme", "pair", "netrc"])
+    if kind == "scheme":
+        name = rng.choice(
+            ["Authorization", "Proxy-Authorization", "authorization", "X-Authorization"]
+        )
+        secret = session_token(rng.choice([40, 64, 200]), seed=rng.randrange(99))
+        pairing = name + _fill(rng, "-bm") + rng.choice([":", ":", "=", '":']) + _fill(rng, "-bim")
+        pairing += rng.choice(["Basic", "Bearer", "basic"]) + _fill(rng, "-bim")
+        after = _fill(rng, "-bi") + secret
+    elif kind == "pair":
+        secret = aws_secret(seed=rng.randrange(99))
+        pairing = f"id {aws_key_id()}" + _fill(rng, "-bim")
+        after = _fill(rng, "-i") + rng.choice(["key ", "", "secret: "]) + secret
+    else:
+        secret = "s3cr" + session_token(28, seed=rng.randrange(99))
+        pairing = "machine example.com" + _fill(rng, "-i") + " login bob" + _fill(rng, "-bim")
+        after = _fill(rng, "-i") + "password " + secret
+    lead = rng.choice([lead for lead in _HELD_LEADS if not lead.startswith("Authorization")])
+    line = f"{lead}{held} {rng.choice(['', '', 'note ', 'x' * 700 + ' '])}{pairing}"
+    text = line + rng.choice(["\n", "\n", "\r\n", "\n\n", "\r", "\n\r\n"]) + after + "\n"
+    return text + "plain words " * rng.randrange(1, 40) + "\n", secret, held
+
+
+@pytest.mark.parametrize("entry", _ENTRIES)
+@pytest.mark.parametrize("seed", range(40))
+def test_a_stream_sends_no_secret_the_whole_text_pairs_with_a_dropped_line(
+    entry: str, seed: int
+) -> None:
+    # Differential, 10 texts a seed, each fed four ways.
+    rng = random.Random(seed)
+    for _ in range(10):
+        text, secret, held = _fuzz_paired(rng)
+        at = text.index(held) + rng.randrange(4096 + 1, len(held))
+        ways = [
+            [text[:at], text[at:]],
+            _pieces(text, _CHUNK_MAX),
+            _pieces(text, 64),
+            [text[:at], *_random_chunks(rng, text, at, len(text))],
+        ]
+        if not _entry_masks(entry, text, secret):
+            continue
+        for way, chunks in enumerate(ways):
+            out, longest = _stream_run(entry, chunks)
+            assert secret not in out, (seed, way, text[len(held) :][:120])
+            assert longest <= 4096 + 2 * _CHUNK_MAX + CONTEXT, (seed, way)
+
+
 def _fuzz_block(rng: random.Random) -> tuple[str, int, int]:
     """``(text, line start, cut)``: a private-key block with no END around one header
     or command line. *cut* is a point inside the line's value where the block is past
@@ -615,6 +792,22 @@ def _adversarial() -> list[tuple[str, Callable[[int], str]]]:
         ("cookie_pairs", fill("cookie=AAAAAAAA; ")),
         ("cookie_header_pairs", fill("a=AAAAAAAA; cookie=B; ", lead="Cookie: ")),
         ("cookie_colon", fill("cookie: ")),
+        # Every line dropped at the bound, each ending in text the next one is read with.
+        (
+            "dropped_lines_paired",
+            fill("X-Api-Key: " + "aB5nQ7" * 900 + " Authorization: Basic" + " " * 1500 + "\nAb1\n"),
+        ),
+        (
+            "kept_scheme_then_runs",
+            fill(
+                " " * 1024 + "\n" * 1024,
+                lead="X-Api-Key: " + "aB5nQ7" * 900 + " Authorization: Basic" + " " * 1500 + "\n",
+            ),
+        ),
+        (
+            "dropped_line_long_runs",
+            fill("id " + "\u200b" * 70 + " " * 70 + "\n" * 70, lead="X-Api-Key: " + "aB5nQ7" * 900),
+        ),
     ]
 
 
@@ -633,6 +826,16 @@ def test_adversarial_input_costs_linear_work_whole(build: Callable[[int], str]) 
 @pytest.mark.parametrize("build", [pytest.param(b, id=n) for n, b in _adversarial()])
 def test_adversarial_input_costs_linear_work_streamed(build: Callable[[int], str]) -> None:
     assert_linear_work(build, _streamed)
+
+
+@pytest.mark.parametrize(
+    "build",
+    [pytest.param(b, id=n) for n, b in _adversarial() if n.startswith(("dropped_", "kept_"))],
+)
+def test_what_a_line_drop_keeps_costs_linear_work_in_the_production_stream(
+    build: Callable[[int], str],
+) -> None:
+    assert_linear_work(build, lambda text: _fed("production", _pieces(text, 1024)))
 
 
 @pytest.mark.parametrize("window", [' password="Zq8v', ' password="Zq8v Lm', ' password="Zq8v密'])

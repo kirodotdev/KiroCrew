@@ -1788,6 +1788,8 @@ log "Packaging desktop app (electron-builder, version: $KC_VERSION)…"
   # and transient network/TLS failures in electron-builder's own mid-build
   # fetches are all retried.
   if [ "$OS" = "darwin" ]; then
+    # Creates node_modules/electron/dist for mac.extraResources; npm ci does not.
+    node node_modules/electron/install.js
     EB_ARGS+=( --mac )
     if [ "$UNIVERSAL" = "1" ]; then
       EB_ARGS+=( --universal )

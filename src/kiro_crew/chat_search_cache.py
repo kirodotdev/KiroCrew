@@ -113,7 +113,9 @@ TOUCH_EVERY_SECS = 60.0
 #: Chat files kept open at once.
 OPEN_MAX = 8
 #: Bump when the stored shape changes; a file of another version is rebuilt.
-FORMAT_VERSION = 2
+#: 3: a row's body is folded with NFKC before the case fold (``fold_text``), and a
+#: query is folded the same way, so rows written under 2 are rebuilt.
+FORMAT_VERSION = 3
 #: The steer states a row can still leave for ``superseded`` (``chat_delivery``).
 _OPEN_STEER_STATES = frozenset({"written", "requeued"})
 #: Watched rows at most this far apart are read in one page.
@@ -163,6 +165,8 @@ class Snapshot(NamedTuple):
     gen: int
     #: Rows of the transcript the cache covers, ``[0, total)``.
     total: int
+    #: The chain revision those rows were read at.
+    revision: Any
 
 
 def row_digest(msg: Any) -> str:
@@ -508,7 +512,7 @@ class ChatSearchCache:
             held = self._current.get(key)
         if held is None or held[:3] != (probe.revision, gen, loaded_rules_marker()):
             return None, gen
-        return Snapshot(key, gen, probe.total), gen
+        return Snapshot(key, gen, probe.total, probe.revision), gen
 
     def update(
         self, log: Any, key: str, entry_of: EntryOf, pause: Callable[[], None] | None = None
@@ -567,7 +571,7 @@ class ChatSearchCache:
                 self._remove(stem)
                 raise CacheDropped(key)
         self.evict(keep=self.path(key))
-        return Snapshot(key, gen, total)
+        return Snapshot(key, gen, total, revision)
 
     def _update_once(
         self,

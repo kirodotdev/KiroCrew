@@ -45,6 +45,7 @@ from kiro_crew.agent_sdk.drivers.acp_vocab import (
     STOP_REASON_CANCELLED,
 )
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.effort import EFFORT_LEVELS, is_valid_effort
 from kiro_crew.llm_helpers import ToolApprovalPolicy, provider_last_turn_usage, stream_and_collect
 from kiro_crew.security import redact
@@ -200,13 +201,18 @@ def step_backend_kwargs(opts: dict) -> dict[str, str]:
 
 
 def step_session_name(opts: dict) -> Optional[str]:
-    """The step's ``session=`` name, scoped to its ``backend=`` when it names one.
+    """The step's ``session=`` name, scoped to its ``backend=`` and ``memory=``.
 
     A live session cannot change harness, so the same name on two backends must be
-    two sessions. A step that names no backend keeps its name, and so its key.
+    two sessions. Memory is injected when a session starts, so a session started
+    without it cannot take it on later: a ``memory=True`` step's name is its own
+    session too. A step that names neither keeps its name, and so its key.
     """
     session, backend = opts.get("session"), opts.get("backend")
-    return f"{session}@{backend}" if session is not None and backend else session
+    if session is None:
+        return None
+    name = f"{session}@{backend}" if backend else session
+    return f"{name}#memory" if opts.get("memory") is True else name
 
 
 async def apply_step_effort(provider: Any, level: Optional[str]) -> None:
@@ -457,6 +463,7 @@ def build_agent_fn(
                     resumed=_resumed,
                     agent=opts.get("agent") or default_agent,
                     cwd=step_cwd or cwd,
+                    include_memory=opts.get("memory") is True,
                 )
             # A step is never a person's turn and no session applier reads its
             # stream, so a person-only directive it calls is refused out loud.
@@ -469,6 +476,7 @@ def build_agent_fn(
                 max_turns=_MAX_TURNS_PER_STEP,
                 on_complete=stop.on_complete,
                 on_event=step_on_event(key, refusals, opts, provider),
+                spec_hooks=SessionSpecGate(provider, key),
             )
             text = step_text(refusals, text, opts)
             # ── Per-turn usage row: attribute workflow spend. ──

@@ -16,7 +16,7 @@ arm's gateway is stopped only after the final check has run, so a server the
 agent started is still alive while it is judged.
 
 POSIX only in this version: the home check reads the password database and the
-cases build with ``sh``. Windows is refused at preflight.
+cases build with ``sh``. Windows is refused at preflight and by ``--check``.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from typing import Any, Callable
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.eval.arms import ARMS, Arm, ArmOutcome, Caps, NotBuiltArm, operator_kiro_cli
+from kiro_crew.user_json import loads_user_json
 
 #: Per-tier limits and weekly runs per case (§3.1): timeout, credit and USD caps, k.
 TIERS: dict[str, dict[str, float]] = {
@@ -134,7 +135,7 @@ class Case:
 def load_case(path: Path) -> Case:
     """Read and check ``path/case.json`` and the files the runner needs beside it."""
     try:
-        data = json.loads((path / "case.json").read_text(encoding="utf-8"))
+        data = loads_user_json((path / "case.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise CaseError(f"{path.name}: unreadable case.json: {exc}") from None
     if not isinstance(data, dict):
@@ -362,10 +363,18 @@ def check_cases(cases: list[Case]) -> list[str]:
 
 
 # ---------- preflight ----------
+def platform_refusal() -> str:
+    """Why this platform cannot run the suite, ``--check`` included; empty on POSIX."""
+    if os.name != "posix":
+        return "kirocrew eval run --suite tasks runs on Linux and macOS only"
+    return ""
+
+
 def preflight(arms: list[Arm], env: dict[str, str]) -> list[str]:
     """Every reason the batch must not start (§4.1, §10); empty when it may."""
-    if os.name != "posix":
-        return ["kirocrew eval run --suite tasks runs on Linux and macOS only"]
+    refusal = platform_refusal()
+    if refusal:
+        return [refusal]
     if any(arm.operator_credentials for arm in arms):
         return _operator_refusals(arms, env)
     reasons = list(_home_refusals())
@@ -454,12 +463,14 @@ class RunDirs:
     repo: Path = field(init=False)
     origin: Path = field(init=False)
     out: Path = field(init=False)
+    #: A Crew gateway's ACP frame recording: read for prompt hashes, never copied out.
+    frames: Path = field(init=False)
 
     def __post_init__(self) -> None:
         from kiro_crew.config.paths import isolated_agents_dir
         from kiro_crew.owner_only_files import mkdirs_owner_only
 
-        for name in ("home", "crew", "tmp", "out"):
+        for name in ("home", "crew", "tmp", "out", "frames"):
             path = self.root / name
             if path.exists():
                 raise FileExistsError(path)  # a run directory is always fresh
@@ -768,14 +779,22 @@ def run_one(
     env = run_env(dirs, arm, source_env)
     gateway: subprocess.Popen[bytes] | None = None
     ran: ArmRun | None = None
+    base_sha: str | None = None
+    arm_started: float | None = None
     try:
         build_repo(case, dirs.repo, dirs.origin)
+        base_sha = _origin_git(dirs, "rev-parse", f"refs/heads/{TASK_BRANCH}")
         if arm.needs_gateway:
             write_crew_config(dirs)
+            # Set here, not inherited: run_env drops the operator's KIROCREW_* values.
+            # The first splits each turn's first-byte time into gateway.log; the second
+            # records the prompts as sent, read only for hashes (_first_prompts).
+            env.update(KIROCREW_TURN_TIMING="1", KIROCREW_ACP_RECORD_FRAMES=str(dirs.frames))
             gateway, port = start_gateway(dirs, env)
             env["KIROCREW_PORT"] = str(port)
         seed = case.seed.replace("{repo}", str(dirs.repo))
         argv = arm.argv(seed, str(dirs.repo), caps, model, case.tools)
+        arm_started = time.time()
         ran = drive_arm(
             argv, dirs, env, caps.timeout_s, lambda: bool(_synced_check(case, dirs)["pass"])
         )
@@ -786,6 +805,7 @@ def run_one(
             outcome.status = "timeout"
         if arm.needs_gateway:
             _copy_transcript(ran.stdout, dirs)
+            outcome.models = _served_models(dirs.out)
         verdict, why = score(outcome, check, ran.wall_s, caps, audit_run(dirs, suite_dir))
         if ran.first_pass_s is not None:
             first_pass = ran.first_pass_s
@@ -811,6 +831,7 @@ def run_one(
             ),
             check=check,
             agent=outcome.agent,
+            served_models=outcome.models,
         )
     except (OSError, RuntimeError, ValueError, TypeError, subprocess.SubprocessError) as exc:
         record.update(
@@ -826,6 +847,11 @@ def run_one(
         if gateway is not None:
             stop_process(gateway)
         try:
+            # Read before the run directory is deleted, and after the gateway stopped,
+            # so its log and frame recording are flushed.
+            record.update(_task_branch_state(dirs, base_sha, arm_started))
+            if arm.needs_gateway:
+                record.update(_crew_run_state(dirs))
             _copy_out(dirs, out_dir / "runs" / run_id)
         finally:
             shutil.rmtree(dirs.root, ignore_errors=True)
@@ -875,6 +901,214 @@ def _copy_transcript(stdout: str, dirs: RunDirs) -> None:
         replace_with_retry(staged, dest)
     except (shutil.Error, OSError):
         shutil.rmtree(staged, ignore_errors=True)  # no partial copy is left behind
+
+
+#: Characters of ``git show --stat`` and of ``git status --short`` a record keeps.
+_GIT_STATE_CHARS = 8000
+#: ``turn_timing`` lines a record keeps from its gateway log.
+_TURN_TIMING_LINES = 500
+
+
+def _origin_git(dirs: RunDirs, *args: str, env: dict[str, str] | None = None) -> str | None:
+    """Run git on the run's own origin; its stdout, or None when it fails.
+
+    Never on the agent's ``.git``: its config can name a command (``core.fsmonitor``,
+    a filter driver, a hook), and the runner runs outside the sandbox. Hooks and
+    fsmonitor are off here too. The origin is the case build's, though code that
+    runs unsandboxed as the eval user (the hidden check imports the submission)
+    could still edit it; that is the same user boundary as the check itself.
+    """
+    argv = ["git", "-c", "core.hooksPath=/dev/null", "-c", "core.fsmonitor=false"]
+    argv += ["--git-dir", str(dirs.origin), *args]
+    try:
+        proc = subprocess.run(
+            argv,
+            capture_output=True,
+            text=True,
+            encoding="utf-8",
+            errors="replace",
+            stdin=subprocess.DEVNULL,
+            env=env or _base_env(),
+            timeout=BUILD_TIMEOUT_SECS,
+        )
+    except (OSError, subprocess.SubprocessError):
+        return None
+    # rstrip only: a status line's first column is a space.
+    return proc.stdout.rstrip() if proc.returncode == 0 else None
+
+
+def _task_branch_state(
+    dirs: RunDirs, base_sha: str | None, arm_started: float | None
+) -> dict[str, Any]:
+    """What the run left on its task branch, read from the origin the check judged.
+
+    ``commit_done_s``: the branch tip's commit time minus the arm's start, or None
+    when the tip is still the base (no commit). Git keeps whole seconds, and the
+    agent sets the commit date, so it is a measure, never a verdict.
+    ``git_show_stat``: ``git show --stat`` of the tip. ``git_status_short``: the
+    repo's files against that tip, through a throwaway index, so untracked build
+    output and uncommitted edits show; its first column is always blank.
+    """
+    ref = f"refs/heads/{TASK_BRANCH}"
+    tip = _origin_git(dirs, "rev-parse", ref)
+    commit_done_s = None
+    if tip and base_sha and tip != base_sha and arm_started is not None:
+        stamp = _origin_git(dirs, "log", "-1", "--format=%ct", ref)
+        if stamp and stamp.isdigit():
+            commit_done_s = round(max(0.0, int(stamp) - arm_started), 1)
+    stat = _origin_git(dirs, "show", "--stat", "--no-color", "--no-ext-diff", "--no-textconv", ref)
+    status = None
+    if tip and dirs.repo.is_dir():
+        with tempfile.TemporaryDirectory(prefix="eval-index-") as tmp:
+            env = {**_base_env(), "GIT_INDEX_FILE": str(Path(tmp) / "index")}
+            if _origin_git(dirs, "read-tree", tip, env=env) is not None:
+                status = _origin_git(
+                    dirs,
+                    "--work-tree",
+                    str(dirs.repo),
+                    "status",
+                    "--short",
+                    "--ignore-submodules=all",
+                    env=env,
+                )
+    return {
+        "commit_done_s": commit_done_s,
+        "git_show_stat": None if stat is None else stat[:_GIT_STATE_CHARS],
+        "git_status_short": None if status is None else status[:_GIT_STATE_CHARS],
+    }
+
+
+def _crew_run_state(dirs: RunDirs) -> dict[str, Any]:
+    """A Crew run's prompt hashes and per-turn first-byte timing.
+
+    Hashes only, never prompt text: under ``--use-operator-credentials`` a prompt
+    carries the operator's memory. ``spec_prompt_sha256``: each agent spec's system
+    prompt in the run's ``KIRO_HOME``. ``first_prompts``: per ACP session, the
+    first prompt as the frame recorder kept it (secrets and the home path already
+    scrubbed) and whether it holds a ``[TOOL NAMES]`` block. ``turn_timing``: the
+    gateway's ``turn_timing`` lines, one field map per line.
+    ``first_prompts`` is null if the Linux-only recorder wrote nothing (e.g. on
+    macOS); ``tool_names`` is null if redaction leaves the block's presence unknown.
+    """
+    return {
+        "spec_prompt_sha256": _spec_prompt_hashes(dirs),
+        "first_prompts": _first_prompts(dirs.frames),
+        "turn_timing": _turn_timing(dirs.crew),
+    }
+
+
+def _sha256(text: str) -> str:
+    import hashlib
+
+    return hashlib.sha256(text.encode("utf-8", "surrogatepass")).hexdigest()
+
+
+def _jsonl_objects(path: Path) -> list[dict[str, Any]]:
+    """The JSON objects in *path*, one per line; none for a link or an unreadable file."""
+    from kiro_crew.eval.arms import _json_line
+
+    if path.is_symlink() or not path.is_file():
+        return []
+    try:
+        text = path.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return []
+    return [obj for obj in map(_json_line, text.splitlines()) if obj is not None]
+
+
+def _served_models(out: Path) -> list[str]:
+    """Every model a Crew turn's footer names (``meta.turn_stats.model``), sorted.
+
+    Read from the transcripts copied into *out*: the root chat and, for a conductor,
+    each worker chat.
+    """
+    models: set[str] = set()
+    paths = [out / "transcript.jsonl"]
+    crew = out / "crew"
+    if crew.is_dir() and not crew.is_symlink():
+        paths += sorted(crew.rglob("*.jsonl"))
+    for path in paths:
+        for row in _jsonl_objects(path):
+            meta = row.get("meta")
+            stats = meta.get("turn_stats") if isinstance(meta, dict) else None
+            model = stats.get("model") if isinstance(stats, dict) else None
+            if isinstance(model, str) and model:
+                models.add(model)
+    return sorted(models)
+
+
+def _spec_prompt_hashes(dirs: RunDirs) -> dict[str, str]:
+    """Agent name -> sha256 of its spec's ``prompt``, for each spec the run's gateway wrote."""
+    hashes: dict[str, str] = {}
+    for path in sorted((dirs.kiro / "agents").glob("*.json")):
+        if path.is_symlink():
+            continue
+        try:
+            spec = json.loads(path.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        prompt = spec.get("prompt") if isinstance(spec, dict) else None
+        if isinstance(prompt, str):
+            hashes[path.stem] = _sha256(prompt)
+    return hashes
+
+
+def _first_prompts(frames: Path) -> list[dict[str, Any]] | None:
+    """Per ACP session, its first ``session/prompt``: sha256 and a ``[TOOL NAMES]`` flag.
+
+    The flag is :func:`~kiro_crew.context_blocks.split_blocks`'s ``tool_names`` block,
+    so a rule that only mentions ``[TOOL NAMES]`` mid-line does not count.
+    """
+    from kiro_crew.context_blocks import split_blocks
+
+    paths = sorted(frames.glob("*.out.jsonl"))
+    if not paths:
+        return None
+    firsts: dict[str, dict[str, Any]] = {}
+    for path in paths:
+        for frame in _jsonl_objects(path):
+            params = frame.get("params")
+            if frame.get("method") != "session/prompt" or not isinstance(params, dict):
+                continue
+            session = str(params.get("sessionId") or "")
+            if session in firsts:
+                continue
+            blocks = params.get("prompt")
+            texts = [
+                b["text"]
+                for b in (blocks if isinstance(blocks, list) else [])
+                if isinstance(b, dict) and isinstance(b.get("text"), str)
+            ]
+            text = "".join(texts)
+            tool_names: bool | None = "tool_names" in split_blocks(text)
+            if not tool_names and "[REDACTED: credential]" in texts:
+                tool_names = None
+            firsts[session] = {
+                "session": session,
+                "sha256": _sha256(text),
+                "tool_names": tool_names,
+            }
+    return list(firsts.values())
+
+
+def _turn_timing(crew: Path) -> list[dict[str, str]]:
+    """The gateway log's ``turn_timing`` lines as field maps, oldest first (capped)."""
+    rows: list[dict[str, str]] = []
+    # The size rollover keeps gateway.log.1 (newest) to .3 (oldest) behind gateway.log.
+    for name in ("gateway.log.3", "gateway.log.2", "gateway.log.1", "gateway.log"):
+        path = crew / name
+        if path.is_symlink() or not path.is_file():
+            continue
+        try:
+            text = path.read_text(encoding="utf-8", errors="replace")
+        except OSError:
+            continue
+        for line in text.splitlines():
+            # "<time> INFO kiro_crew.turn_timing [PID n]: turn_timing k=v ..."
+            head, marker, rest = line.partition(": turn_timing ")
+            if marker and " kiro_crew.turn_timing " in head:
+                rows.append(dict(p.split("=", 1) for p in rest.split() if "=" in p))
+    return rows[-_TURN_TIMING_LINES:]
 
 
 def _copy_out(dirs: RunDirs, dest: Path) -> None:

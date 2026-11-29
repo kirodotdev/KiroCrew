@@ -21,7 +21,7 @@ import { cronZonesQuery } from '../api/cronZonesQuery'
 
 import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
-import { fmtWeekday } from '../i18n/format'
+import { fmtDuration, fmtWeekday } from '../i18n/format'
 import ErrorNotice from './ErrorNotice'
 /** The picker's value while the default zone is unknown; Radix refuses an empty value. */
 const DEFAULT_ZONE_CHOICE = '__default__'
@@ -89,6 +89,13 @@ export const MAX_RUN_LIMIT_MIN = 1440
 /** A run limit in whole minutes, as the form shows it. */
 export function runLimitMinutes(secs: number): number {
   return Math.min(MAX_RUN_LIMIT_MIN, Math.max(1, Math.round(secs / 60)))
+}
+
+/** The stored limit as written, `1s` or `16m 40s`, when the minutes field can
+ *  only show it rounded; null when it is a whole number of minutes. */
+export function unroundedRunLimit(secs: number): string | null {
+  if (secs % 60 === 0) return null
+  return fmtDuration([[Math.floor(secs / 60), 'minute'], [secs % 60, 'second']], { dropZero: true })
 }
 
 /** Parse a CronJob into initial form state */
@@ -506,6 +513,14 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   const errorRef = useRef<HTMLDivElement | null>(null)
   const [errorTick, setErrorTick] = useState(0)
   const setError = (e: string) => { setErrorState(e); if (e) setErrorTick(t => t + 1) }
+  // A "required" refusal is stale once its field has a value, so typing clears
+  // it rather than leaving it on screen until the next submit.
+  const editRequired = (set: (v: string) => void, key: string) => (value: string) => {
+    set(value)
+    if (value && error === i18nT(key)) setError('')
+  }
+  const editName = editRequired(setName, 'components.jobForm.name_is_required')
+  const editMsg = editRequired(setMsg, 'components.jobForm.message_is_required')
   useEffect(() => {
     if (error) errorRef.current?.scrollIntoView?.({ block: 'nearest' })
   }, [error, errorTick])
@@ -649,9 +664,12 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
   /** The run time limit, in minutes: the whole run's budget (`timeout_secs`),
    *  after which the run is stopped and reported as timed out. One control for
    *  both layouts. The horizontal row has no field headings, so there it carries
-   *  its own label, as its checkbox neighbours do. */
+   *  its own label, as its checkbox neighbours do. A stored limit that is not a
+   *  whole number of minutes is named beside the field while the field still
+   *  holds its rounding, since saving then keeps the stored value. */
+  const unroundedLimit = timeLimitMin === runLimitMinutes(timeLimitBase) ? unroundedRunLimit(timeLimitBase) : null
   const timeLimitInput = (width: number, labelled = false) => (
-    <span className="inline-flex items-center gap-1.5">
+    <span className="inline-flex flex-wrap items-center gap-1.5">
       {labelled && <label htmlFor="jobform-time-limit" className="text-muted text-[13px]">{i18nT('components.jobForm.time_limit')}</label>}
       <Input
         id="jobform-time-limit"
@@ -661,11 +679,17 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         style={{ flex: `0 0 ${width}px`, width }}
         aria-label={i18nT('components.jobForm.time_limit_minutes')}
         title={i18nT('components.jobForm.time_limit_description')}
+        aria-describedby={unroundedLimit ? 'jobform-time-limit-unrounded' : undefined}
         value={timeLimitText}
         onChange={e => setTimeLimitText(e.target.value)}
         onBlur={() => setTimeLimitText(String(timeLimitMin))}
       />
       <span className="text-muted text-[13px]">{i18nT('components.jobForm.minutes')}</span>
+      {unroundedLimit && (
+        <span id="jobform-time-limit-unrounded" className="text-[11px] text-muted/70">
+          {i18nT('components.jobForm.time_limit_unrounded', { limit: unroundedLimit })}
+        </span>
+      )}
     </span>
   )
 
@@ -841,7 +865,7 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
         <div className="flex flex-col gap-1">
           <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.name')}</span>
           <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.a_short_label_for_this_job')}</span>
-          <Input id="jobform-name" aria-label={i18nT('components.jobForm.name')} value={name} onChange={e => setName(e.target.value)} />
+          <Input id="jobform-name" aria-label={i18nT('components.jobForm.name')} value={name} onChange={e => editName(e.target.value)} />
         </div>
         <div className="flex flex-col gap-1">
           {job?.script ? (<>
@@ -854,13 +878,13 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
           <div className="flex flex-col gap-1">
             <span className="text-[12px] text-muted font-medium">{i18nT('components.jobForm.message')}</span>
             <span className="text-[11px] text-muted/70">{i18nT('components.jobForm.the_prompt_or_task_sent_to_the_agent_when_this_j')}</span>
-            <textarea id="jobform-message" aria-label={i18nT('components.jobForm.message')} className="bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden resize-y min-h-[60px] focus-ring" value={msg} onChange={e => setMsg(e.target.value)} />
+            <textarea id="jobform-message" aria-label={i18nT('components.jobForm.message')} className="bg-bg-elevated border border-border rounded-md px-3 py-2 text-text text-sm font-body outline-hidden resize-y min-h-[60px] focus-ring" value={msg} onChange={e => editMsg(e.target.value)} />
           </div>)}
         </div>
       </>) : (
         <div className="flex gap-2 items-center flex-wrap">
-          <Input aria-label={i18nT('components.jobForm.name')} placeholder={i18nT('components.jobForm.job_name')} value={name} onChange={e => setName(e.target.value)} />
-          <Input aria-label={i18nT('components.jobForm.message')} placeholder={i18nT('components.jobForm.message_task')} style={{ flex: 2 }} value={msg} onChange={e => setMsg(e.target.value)} />
+          <Input aria-label={i18nT('components.jobForm.name')} placeholder={i18nT('components.jobForm.job_name')} value={name} onChange={e => editName(e.target.value)} />
+          <Input aria-label={i18nT('components.jobForm.message')} placeholder={i18nT('components.jobForm.message_task')} style={{ flex: 2 }} value={msg} onChange={e => editMsg(e.target.value)} />
           {locked
             ? <LockedAgentValue name={locked} member={memberNoun} hint={lockedAgentHint} />
             : runsAsField ?? <AgentSelector agents={agents} defaultAgent={defaultAgent} value={agent} onChange={(name) => setAgent(name)} rosterFailure={rosterFailure} modal />}

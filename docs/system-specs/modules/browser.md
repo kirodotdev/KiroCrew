@@ -298,7 +298,7 @@ equal by a test):
 | `frame_owner_count`, `closed_secret_count` | -- | the worker's own count over `DOM.getDocument` with `pierce`: every `iframe`/`frame`/`object`/`embed`, and the secret-looking fields inside closed shadow roots |
 | `page_clock` | `state` (`hold`, `run`, `release`) | the worker's own event breakpoints on the page's timer and animation-frame callbacks (`reflex` `virtual_time`) |
 | `cdp` | `method, params=None` | the worker's own call of Harness `cdp(method, **params)` on the daemon's current tab, for the `cdp` op; a param named `session_id` or `_response_timeout` (the helper's own arguments) is refused |
-| `http_get` | `url, headers=None, timeout` | `_local_http_get` (Harness `http_get`'s plain `urllib` GET from the worker, redirects not followed, body read at most 512 KiB, no browser; `BROWSER_USE_API_KEY` is scrubbed, so never Browser Use's fetch proxy), for the `http_get` op |
+| `http_get` | `url, headers=None, timeout, addresses=None` | `_local_http_get` (Harness `http_get`'s plain `urllib` GET from the worker, a direct connection dialing only `addresses` when given, redirects not followed, body read at most 512 KiB, no browser; `BROWSER_USE_API_KEY` is scrubbed, so never Browser Use's fetch proxy), for the `http_get` op |
 | `set_files` | `expression, files` | the worker's own `DOM.setFileInputFiles`: `expression` (the walker's `fileInput(ref, true)`) is evaluated in the walker's isolated world and must give a node, and `files` is 1 to 100 paths, the gateway's staged copies (the `upload` op). For a `webkitdirectory` node (read on the node in that world) it first sends `Page.bringToFront`, since the full Chrome build lists a staged folder into a folder field only for the active tab and Harness opens its tabs in the background, and, before the set, through `Runtime.callFunctionOn` on the node in that world, sets a flag on the node's wrapper there to false and adds a capture-phase `input` listener to the node's root (its document or shadow root, ahead of the page's own listeners on the field) that sets it true on the browser's own event whose target is the node (`isTrusted`; one the page dispatches is ignored) and then removes itself (the page cannot read or write the flag itself, and the reset keeps a flag an earlier upload left in the reused world from counting); it then reads that flag for up to 3 s, not the node's `files`, which the page's own `change` handler may already have cleared: a flag still false is `folder_field_unsupported`, nothing reported set; a flag read that fails because a new document replaced the page after the set (the top frame's `loaderId`, read just before the set, changed: the page navigated, as one that submits on its own `change` does) counts as filled |
 | `chooser_files` | `x, y, files, folder=False` | the worker's own `upload via: chooser`: `Page.setInterceptFileChooserDialog` on for this call only, a click at `x, y`, then the first `Page.fileChooserOpened` within 3 s gets `DOM.setFileInputFiles` by its `backendNodeId`; `no_chooser`, `not_multiple` (2+ paths on `selectSingle`) and `not_folder_input` (`folder` on an input without `webkitdirectory`, read by `DOM.describeNode`) set nothing (the `upload` op itself never sends a folder this way: `_fits` refuses it first); a chooser opened in a frame that is not the tab's top frame or of its origin (`Page.getFrameTree`) is `frame_refused`; interception off in `finally` |
 | `drop_files` | `x, y, files` | the worker's own `upload via: drop`: no press; `Input.dispatchDragEvent` `dragEnter`, `dragOver`, `drop` at `x, y` carrying the staged paths; the browser's own hit test (`DOM.getNodeForLocation`, through every shadow root, closed ones too, honouring `pointer-events: none` as the drop does) must find a node in the tab's top frame that is not itself a frame element (`IFRAME`, `FRAME`, `OBJECT`, `EMBED`, `PORTAL`, `FENCEDFRAME`), checked again before each of the three events (the page's own drag handlers run in between; a failed check after `dragEnter` sends `dragCancel`), else `frame_refused` |
@@ -931,7 +931,15 @@ gateway-wide lock and is preceded by a tab bind: the session keeps the agent tab
 it was bound to while the browser still has it (`switch_tab` back to it if the
 daemon moved), adopts the daemon's current tab when no other session owns it,
 and otherwise opens a tab of its own; a daemon whose current tab was closed (an
-ended chat's, or one the person closed) counts as having none. Chat B therefore
+ended chat's, or one the person closed) counts as having none. The ledger alone
+does not prove the browser still has the bound tab: when the `switch_tab` back
+to it fails, the bind asks the browser (`Target.getTargets` through the relay,
+`browser_ops._browser_has_target`), and a tab the browser no longer lists -- a
+close whose `targetDestroyed` never reached the relay -- leaves the ledger
+(`CdpRelay.forget_target`) and the bind takes the opener / adopt / new-tab path,
+so one missed event does not fail every op of the chat until a restart rebuilds
+the ledger; a switch that fails while the browser still lists the tab, or when
+the browser cannot be asked, fails the op and keeps the binding. Chat B therefore
 never clicks on chat A's page, `tabs` lists and switches only the caller's own
 tabs, and a takeover in chat A fences A's tab while B keeps browsing. A popup
 belongs to the chat that owns its nearest owned ancestor by opener links, which
@@ -1812,9 +1820,25 @@ governed by this row.
 
 `navigate` auto-drives only public HTTP(S) targets. Literal loopback, private,
 link-local, reserved, alternate- or percent-encoded IP or host name, non-ASCII
-host, parser-differential and non-HTTP forms are refused; DNS names are not
-resolved, so public-name-to-private-address rebinding remains an accepted
-residual. The one exception is `dashboard.browser_local_origins`, an
+host, parser-differential and non-HTTP forms are refused. A host NAME the gate
+admits is then resolved in the gateway (`browser_harness/host_vet.py`: one lookup,
+5 s timeout, answers reused for 30 s) and refused when any address it answers with
+is not public (`link_unfurl.address_is_not_public`), before the request
+(`url_blocked`) and on every landing, frame read, `tabs list` and named `js` target
+(`ops.url_passes`). A split-horizon intranet name that resolves to a private address
+is refused too, as for link previews. A name that does not resolve there (or not
+within the timeout) is admitted, as before the lookup existed, and its page is
+judged once it loads: the relay enables `Network` on its own session of each agent
+tab and keeps, per host, the remote address of the tab's last document response
+(`CdpRelay.document_remote`, any frame); a landing on such a name whose document,
+read for the tab the daemon is on, came from a non-public address on the URL's own
+port is blanked (`host_vet.landing_inward`). A failed lookup is reused for 30 s like
+an answer (a host longer than 253 characters is never looked up or kept), and `tabs list` and frame reads look their hosts up at once. No proxy
+setting of this computer is consulted for the browser, since Chrome routes by its
+own. **Accepted residual:** a name whose answer changes between that lookup and
+Chrome's own (DNS rebinding) is not seen for a name that resolved here; the
+remote-address check runs only for an unresolved name, because behind a proxy a
+connection's remote address is the proxy's. The one exception is `dashboard.browser_local_origins`, an
 operator-written list of exact loopback origins (`localhost`, `127.0.0.1` or
 `[::1]` plus a required port, e.g. `localhost:5173`). The config coercer drops
 every other shape; the tool admits a `navigate` whose own `host:port` equals an
@@ -2052,6 +2076,23 @@ to the console every time, and to `gateway-launch.log` at most once a minute per
 trigger per panel (`website/electron/runtime/window/browser-panels.js`), so a
 hidden page that keeps taking focus cannot flood the file.
 
+Two more records tell that failure apart from a composer lock that never
+cleared. Each focus and blur of a dashboard window writes one `window focus:`
+or `window blur:` line to `gateway-launch.log`
+(`website/electron/window-focus-log.js`): the window (`main` or `connection`),
+whether the dashboard view holds keyboard focus, and which view does
+(`dashboard`, `embedded` for a browser panel or crew pane, or `none`), never a
+URL or title. The chat composer writes one `[pane] composer editable=<bool>
+reason=<word> id=<id> seq=<n>` line each time whether it takes keystrokes, or
+the reason, changes (`website/src/components/chat-input/editableLog.ts`), which
+the main window's frame-load forwarder copies into the same log. `disabled`,
+`optimizing`, `typing_locked` and `streaming_dictation` make the box read-only;
+`voice_recording` and `voice_transcribing` hold sending but leave it typeable,
+and `none` means no lock. `id` names one mounted composer in one page load. A
+composer writes at most 20 of these lines a minute and still writes the state
+it settled in once the minute frees up; `seq` counts every change, so a gap
+shows how many the cap skipped. No line carries typed text, a key or a slot id.
+
 ### Doctor
 
 `kirocrew doctor` prints one informational row (`_doctor_browser_leftover` in
@@ -2066,7 +2107,7 @@ modifies it, and the row is silent when the directory is absent.
 |---|---|
 | The relay can reach the user's whole Chrome | the agent gets only the listed ops, on tabs it created; the relay never attaches the user's tabs. **Accepted residual:** CDP is browser-wide, so a bug in the tab filter would let the agent act on a tab the user opened; tests pin the filter and the card always shows which tab is live |
 | Agent runs its own script or CDP command | `js`, `cdp` and `http_get` (the owner's decision, 2026-11-19: "改成这三个每次都弹卡") ask a person on a card every call, except `js` (the owner's decision, 2026-11-25: "YOLO和trust情况下 browser 用JS不需要approval", `docs/decisions/2026-11-25-browser-js-runs-with-no-card-under-yolo-trust-or-site-trust.md`) on a person's chat that trusts all tools or that YOLO reaches, or in the current tab of a site that chat holds an `act` grant for, and the card does not come from the host: the default spec auto-approves the whole `@kirocrew-core` server (`allowedTools`), so no permission request is raised for a `browser` call. Every call of the three reaches `run_browser_op`, whatever surface or approval let the tool call through, and the route opens its own Allow / Deny card there and runs the call only on an Allow for that session and call digest, once (`browser_card_ask`): for `cdp` and `http_get` no site grant, "Trust all tools", trust-reads, YOLO, trusted pattern, hook auto-approve or app `browserSites` grant answers it, and for `js` only the exceptions above do, and a session with no dashboard slot or window to answer (the heartbeat, a channel, an unattended task, a Crew Mode worker) is refused. The card shows the whole call, redacted as every question card is, and refuses one too long to show (`too_long_for_card`), and says what the op can do (`cdp`: every site's cookies, every tab); `capabilities.browse` holds them at the route and every helper; a named tab must be the caller's (`js` `target_id`, `cdp` `params.targetId`), a `js` target's own URL passes the navigate gate, and `cdp` takes no session id, so neither attaches the user's tabs by name; the committed-URL check runs before and after; SEL records the op and the `cdp` method, never the script, params or result; the result is redacted and capped. **Accepted residual:** CDP is browser-wide. A `cdp` command that names no tab still reaches the whole browser: `Storage.getCookies` reads every site's cookies in the user's own Chrome, `Target.getTargets` lists the user's tabs, `Browser.close` closes it, `Target.setAutoAttach` can pause new tabs; a `js` expression reads what its page holds, a filled password field included. Redaction masks credential-shaped text, not every secret. **Accepted residual** (owner's decision): under "Trust all tools", YOLO or a site's `act` grant, a page that injects instructions can make the agent run any script in its own tab without asking |
-| Agent fetches a URL outside the browser | `http_get` is plain HTTP from the helper worker with none of the browser's cookies; the navigate gate reads its URL in the shim, at the route and in the op, so loopback, private, link-local and non-http(s) URLs are refused, and an app slot's sites hold it; SEL records the URL without its query, never headers or body. A redirect is not followed (`helper_worker._local_http_get`): the answer is its `status` and `location`, so the next hop is another `http_get`, gated and asked again. At most 512 KiB of the body is read. **Accepted residual:** the gate judges a host name without resolving it, so a public name that resolves to a private address is fetched, as for `navigate` (`url_gate.py`); no browser login rides along |
+| Agent fetches a URL outside the browser | `http_get` is plain HTTP from the helper worker with none of the browser's cookies; the navigate gate reads its URL in the shim, at the route and in the op, so loopback, private, link-local and non-http(s) URLs are refused, and an app slot's sites hold it; SEL records the URL without its query, never headers or body. A host name is resolved and vetted in the gateway (`host_vet`), and the worker's direct connection dials only the approved addresses (`helper_worker._PinnedOpen`), so the name cannot be re-pointed between the check and the socket. A name that did not resolve is fetched unpinned, as before the check. The worker itself drops the pin for a request its urllib sends to a proxy (its own proxy settings and bypass list), so the gateway never guesses the route. A redirect is not followed (`helper_worker._local_http_get`): the answer is its `status` and `location`, so the next hop is another `http_get`, gated and asked again. At most 512 KiB of the body is read |
 | Harness sends data out | five environment fences, a pinned version, a test on the fence; no CLI, MCP server or update check runs |
 | Agent claims input | `/api/browser/input/*` and `/api/browser/live/*` refuse the internal secret |
 | Agent types a password | `type`, `paste` and printable `press_key` refuse password fields, resolved through open shadow roots; the frame masks them (boxes clipped to the frame, shadow roots walked) |

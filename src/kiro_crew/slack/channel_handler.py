@@ -10,7 +10,7 @@ thread it answers:
   ``!bot``: the Bots page is the one route that opens a closed one.
 * **Channel Conductor**: a Conductor-thread binding marked ``channel_wide``
   (:mod:`kiro_crew.slack.conductor_thread` opens it), so every Conductor-thread rule
-  holds for it as it is: only the owner's messages reach it, it needs
+  holds for it as it is, but one: only the owner's messages reach it. It needs
   ``slack.thread_conductor``, and a public channel needs
   ``slack.thread_conductor_public_channels``, both at the start and at each dispatch.
   ``!channel conductor off`` removes the binding, so no thread of the channel keeps it.

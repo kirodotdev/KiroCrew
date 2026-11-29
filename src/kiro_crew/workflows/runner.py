@@ -608,6 +608,7 @@ class _RunContext:
         session: Optional[str] = None,
         nudge: Optional[dict] = None,
         backend: Optional[str] = None,
+        memory: bool = False,
     ) -> Any:
         # B6 cap + A4 ceiling are checked BEFORE the call so a script cannot run
         # past either limit. would_exceed lets us stop at the boundary cleanly.
@@ -665,6 +666,9 @@ class _RunContext:
         # Only when named, so a call that names no backend keeps its fingerprint.
         if backend:
             opts["backend"] = backend
+        # Same rule for memory: only an asking call names it.
+        if memory is True:
+            opts["memory"] = True
         fingerprint = _call_fingerprint(prompt, opts, position)
         replay_index = self._replay_indices.pop(fingerprint, None) if fingerprint else None
         # The executor reports each tool call the step starts through
@@ -895,7 +899,10 @@ class _RunContext:
             tool = shown
             if timer is not None:
                 return  # the pending send carries this call
-            wait = 0.0 if sent_at is None else sent_at + PROGRESS_EVERY_SECS - time.monotonic()
+            wait = 0.0
+            if sent_at is not None:
+                # Capped: on a clock that did not tick since the send, the sum rounds past it.
+                wait = min(sent_at + PROGRESS_EVERY_SECS - time.monotonic(), PROGRESS_EVERY_SECS)
             if wait <= 0:
                 send()
             else:

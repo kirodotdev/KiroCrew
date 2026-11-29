@@ -14,6 +14,9 @@ vi.mock('../hooks/useIsMobile', async (importOriginal) => ({
   ...(await importOriginal<typeof import('../hooks/useIsMobile')>()),
   useIsMobile: () => viewport.phone,
 }))
+// A touch screen (coarse pointer or no hover), switched per test.
+const pointer = vi.hoisted(() => ({ touch: false }))
+vi.mock('../hooks/useIsTouchDevice', () => ({ useIsTouchDevice: () => pointer.touch }))
 // The recorder module the microphone check loads lazily; `fail` makes that
 // load reject, as a chunk that cannot be fetched does.
 const voice = vi.hoisted(() => ({ fail: false }))
@@ -41,7 +44,7 @@ const tipRow = ({ tip = null, loadError = null, onShown = () => {}, onDismiss = 
   <ThinkingTipRow statusRow={statusRow} tip={tip} loadError={loadError} onShown={onShown} onDismiss={onDismiss} dismissError={null} />
 )
 
-afterEach(() => { vi.restoreAllMocks(); viewport.phone = false; lang.resolved = 'en'; voice.fail = false })
+afterEach(() => { vi.restoreAllMocks(); viewport.phone = false; pointer.touch = false; lang.resolved = 'en'; voice.fail = false })
 
 describe('tipRuns', () => {
   it('splits bold and code runs and keeps the words', () => {
@@ -421,6 +424,23 @@ describe('useThinkingTipEnv', () => {
     ).result.current
     expect(run(true).has('local_session')).toBe(true)
     expect(run(false).has('local_session')).toBe(false)
+  })
+
+  it('offers the Focus mode tip only where the shell offers focus mode', () => {
+    const run = () => renderHook(
+      () => useThinkingTipEnv({ projectDir: null, localSession: true, splitSend: true }), { wrapper: wrapper() },
+    ).result.current
+    expect(run().has('focus_mode')).toBe(true)
+    // A touch screen at desktop width: still the desktop form, but no focus mode.
+    pointer.touch = true
+    const touch = run()
+    expect(touch.has('desktop')).toBe(true)
+    expect(touch.has('focus_mode')).toBe(false)
+    const focusTip: ExploratoryTip = { id: 'e14-focus-mode', body: 'x', requires: ['focus_mode'] }
+    expect(pickExploratoryTip([focusTip, SIDE], touch, new Set(), () => 0)).toBe(SIDE)
+    pointer.touch = false
+    viewport.phone = true
+    expect(run().has('focus_mode')).toBe(false)
   })
 })
 

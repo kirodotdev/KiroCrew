@@ -13,6 +13,7 @@ text (:func:`remove_expired_segments`).
 
 from __future__ import annotations
 
+import hashlib
 import json
 import logging
 from collections.abc import Iterator, Mapping, Sequence
@@ -63,8 +64,21 @@ def rotated_segment_paths(base_dir: Path, key: str) -> list[Path]:
         raise OSError(f"rotated archive for {key} could not be enumerated") from exc
 
 
-def iter_rotated_texts(base_dir: Path, key: str) -> Iterator[str]:
-    """Yield the string ``content`` of *key*'s ``rotate`` segments, oldest first.
+def row_identity(row: dict, line: str) -> str | bytes:
+    """What two copies of one transcript *row* share: its ``meta.mid``, else a digest of its *line*.
+
+    Rotation archives a row's line verbatim, so a copy a crash left behind is the
+    same line, and a ``mid`` also matches a copy a later rewrite re-serialized.
+    """
+    meta = row.get("meta")
+    mid = meta.get("mid") if isinstance(meta, dict) else None
+    if isinstance(mid, str) and mid:
+        return mid
+    return hashlib.blake2b(line.strip().encode("utf-8"), digest_size=16).digest()
+
+
+def iter_rotated_texts(base_dir: Path, key: str) -> Iterator[tuple[str | bytes, str]]:
+    """Yield ``(row_identity, content)`` for *key*'s ``rotate`` segments' rows, oldest first.
 
     The same rows ``read_rotated_messages`` serves: other archive reasons hold
     text the product discarded (a rewind, a regenerate), so they stay out.
@@ -73,10 +87,18 @@ def iter_rotated_texts(base_dir: Path, key: str) -> Iterator[str]:
     pins no parsed transcript and a record past the cap is skipped. A damaged
     header or row is skipped, as the live file's are; a segment that cannot be opened raises
     ``OSError``, which search reads as "could not read" and does not cache.
+
+    A row whose :func:`row_identity` an earlier segment held is skipped: a crash
+    between a rotation's archive write and its live rewrite leaves those rows in
+    the live file, and the next rotation archives them again. Rows within one
+    segment are never matched against each other; ``read_rotated_messages``
+    keeps those too.
     """
     from kiro_crew.dashboard.host_sandbox_refusal import is_refusal_row
 
+    earlier: set[str | bytes] = set()
     for path in rotated_segment_paths(base_dir, key):
+        this_segment: set[str | bytes] = set()
         with open(path, "rb") as handle:
             # Bounded like the live file: a record past the cap is skipped, so
             # one oversized line cannot make search hold it in memory.
@@ -101,7 +123,11 @@ def iter_rotated_texts(base_dir: Path, key: str) -> Iterator[str]:
                     continue
                 content = row.get("content")
                 if isinstance(content, str) and content:
-                    yield content
+                    identity = row_identity(row, line)
+                    this_segment.add(identity)
+                    if identity not in earlier:
+                        yield identity, content
+        earlier |= this_segment
 
 
 def remove_expired_segments(

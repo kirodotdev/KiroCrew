@@ -134,6 +134,42 @@ def test_only_a_retryable_answer_invites_a_retry() -> None:
     assert "try again" not in err
 
 
+# What a route that starts no probe answers until a session records the
+# account's list (``models_kas_bundle._cold_response(marked=True)``).
+_COLD = [
+    {
+        "model_name": "auto",
+        "display_name": "Auto",
+        "description": "Backend default",
+        "context_window": 200000,
+        "cold": True,
+    }
+]
+_NOT_RECORDED = "model list not recorded yet for this account; start a chat, then try again"
+
+
+@pytest.mark.parametrize("argv", [["claude-sonnet-4.5"], []])
+def test_a_cold_list_is_reported_as_not_recorded_yet(argv: list[str]) -> None:
+    """The lone cold ``auto`` row is not the account's list: no verdict is read off it."""
+    code, out, err, _sent = _run(argv, _COLD, default="claude-sonnet-4.5")
+    assert (code, out) == (1, "")
+    assert err.strip() == f"Error: {_NOT_RECORDED}"
+
+
+@pytest.mark.parametrize("argv", [["claude-sonnet-4.5", "--json"], ["--json"]])
+def test_a_cold_list_gives_json_an_error_and_no_verdict(argv: list[str]) -> None:
+    code, out, _err, _sent = _run(argv, _COLD, default="claude-sonnet-4.5")
+    assert (code, json.loads(out)) == (1, {"error": _NOT_RECORDED})
+
+
+def test_an_unmarked_auto_only_list_keeps_its_verdicts() -> None:
+    warm = [{k: v for k, v in _COLD[0].items() if k != "cold"}]
+    code, out, _err, _sent = _run(["claude-sonnet-4.5"], warm)
+    assert code == 1 and "claude-sonnet-4.5 is not a model this backend offers" in out
+    code, out, _err, _sent = _run([], warm, default="claude-sonnet-4.5")
+    assert code == 0 and "Configured default claude-sonnet-4.5 is not in this list." in out
+
+
 def test_an_unproven_gateway_is_refused() -> None:
     code, _out, err, _sent = _run([], _GatewayPeerRefused("not the recorded gateway"))
     assert code == 1 and "gateway ownership not verified" in err

@@ -27,6 +27,7 @@ from kiro_crew.acp_backends import (
     Routing,
     routing_for,
 )
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 
 def test_the_shared_construction_tail_carries_nothing_from_this_adapter(
@@ -179,10 +180,10 @@ def test_stale_dsh_gate_artifacts_are_swept_from_the_leaf(monkeypatch, tmp_path)
     artifact_dir = tmp_path / "pi-gate"
     artifact_dir.mkdir()
     stale = [
-        artifact_dir / "kirocrew_dsh_gate_999999.mjs",
-        artifact_dir / "kirocrew_dsh_gate_999999.patch.yml",
-        artifact_dir / "kirocrew_dsh_gate_999999_abc123.tmp",
-        artifact_dir / "kirocrew_dsh_patch_999999_abc123.tmp",
+        artifact_dir / f"kirocrew_dsh_gate_{UNALLOCATABLE_PID}.mjs",
+        artifact_dir / f"kirocrew_dsh_gate_{UNALLOCATABLE_PID}.patch.yml",
+        artifact_dir / f"kirocrew_dsh_gate_{UNALLOCATABLE_PID}_abc123.tmp",
+        artifact_dir / f"kirocrew_dsh_patch_{UNALLOCATABLE_PID}_abc123.tmp",
     ]
     for path in stale:
         path.write_text("gate", encoding="utf-8")
@@ -206,8 +207,8 @@ def test_a_live_gateways_dsh_gate_artifacts_survive_the_sweep(monkeypatch, tmp_p
     artifact_dir = tmp_path / "pi-gate"
     artifact_dir.mkdir()
     live = [
-        artifact_dir / "kirocrew_dsh_gate_424242.mjs",
-        artifact_dir / "kirocrew_dsh_gate_424242.patch.yml",
+        artifact_dir / f"kirocrew_dsh_gate_{UNALLOCATABLE_PID}.mjs",
+        artifact_dir / f"kirocrew_dsh_gate_{UNALLOCATABLE_PID}.patch.yml",
     ]
     for path in live:
         path.write_text("gate", encoding="utf-8")

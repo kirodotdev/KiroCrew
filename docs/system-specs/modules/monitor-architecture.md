@@ -154,7 +154,12 @@ default-patrol grant, not a self-arm: the fire-time guard admits its wakes only
 while the stored row still carries the fixed patrol
 (`conductor_patrol.is_fixed_patrol_payload`). The default patrol tells the conductor
 to send next steps and answers to `question` or `blocked` workers with
-`session_send` and `steer: true`. `SHIPPED_PATROL_MESSAGES` retains each shipped
+`session_send` and `steer: true`, except an item that waits on a person: one whose
+`reason` is `approval`, or `needs_human` unless the conductor's own rules let it
+decide. The conductor does not answer that item itself: it records the ask with
+`work_ask_record`, which the person-wait hold below requires, and puts the
+question in its reply rather than in a blocking `ask_question` card.
+`SHIPPED_PATROL_MESSAGES` retains each shipped
 text verbatim so persisted loops still pass the fixed-payload check. The grant
 vouches for no conversation reset (rfc-conductor-default-patrol.md section 10). An
 active record is left alone, so a bind never stacks a second loop. An inactive
@@ -214,7 +219,9 @@ errored (`consecutive_start_failures`, `consecutive_failed_cycles`), or when the
 revision is unknown (empty, or unreadable on load). A `gh-pr` watch waits
 `_REVIEW_WAIT_QUIET_FLOOR` (40) ticks while its whole reading only waits on a reviewer: open, not a
 draft, `MERGEABLE`, every check finished with none failed, and
-`REVIEW_REQUIRED` (`gate._pr_waits_only_on_review`). An unchanged reading then
+`REVIEW_REQUIRED` (`gate._pr_waits_only_on_review`). A mergeability GitHub is still
+computing (`UNKNOWN`) reads as its last settled value there, as in the reading
+digest, so a recompute does not cut the wait short. An unchanged reading then
 still skips the judge, because `_unchanged_reading_skips_judge` compares the
 judge's knob with the shipped floor, not with this loop's. Other cases keep
 the shipped floor.
@@ -965,8 +972,12 @@ own extra and end state, and it bumps `config_generation` so a probe that raced 
 is declined. A retarget onto a listed extra removes that entry. A dashboard restart
 of a stopped watch re-arms no extras: the restart route's copy clears the list,
 the records and the claim together, and the shared arming path forwards the field
-only when set. The dashboard monitor row does not draw extras yet; they are listed
-by `monitor_inspect` and `/api/monitors`.
+only when set. The chat composer's monitor popover lists each extra under the
+target with its state: waiting, merged, closed or can't be read, an ended one with
+the time it ended. On a stopped watch an open extra reads as stopped with the watch
+and an end state never delivered reads as not delivered, and one sentence after the
+exits text says Restart does not watch the extras. `monitor_inspect` and
+`/api/monitors` list them too.
 
 ### A pull request that waits on people
 
@@ -1690,7 +1701,7 @@ lifecycle stages, in different shapes:
 
 | Site | Lifecycle stage | Shape | Reachable from code |
 |---|---|---|---|
-| `mcp_shared_policy._resolve_tool_policy` | per call, cached per session | `ToolPolicy(excluded, unresolved, detail, included)` from `managedToolPolicy.exclude` and the gateway's `include` (per-server tool sets, present only for a spec that opts in with `managedToolPolicy.honourToolRefs`, or empty for a server the spec names in `managedToolPolicy.excludeServers`) | yes |
+| `mcp_shared_policy._resolve_tool_policy` | per call, cached per session | `ToolPolicy(excluded, unresolved, detail, included)` from `managedToolPolicy.exclude` (plus the spec's `excludedTools` entries that start with `@`, `*` or `?`; any `excluded` entry so starting, from either source, is matched against `@<server>/<tool>`) and the gateway's `include` (per-server tool sets, present only for a spec that opts in with `managedToolPolicy.honourToolRefs`, or empty for a server the spec names in `managedToolPolicy.excludeServers`) | yes |
 | the same function's unresolved returns | before the exclude list is parsed | empty set plus the reason it could not be read; `tools/call` refuses, `tools/list` still lists | nothing to migrate; the refusal is audited per call |
 | `acp/kas_agents.to_client_custom_agent` | startup projection, before the session exists | `excludedTools` list relayed to the agent host | yes |
 | `acp/session_mcp.session_mcp_disabled_tools` | session projection: Claude `permissions.deny`, codex `rawInput.server`/`tool` | `(server, tool)` pairs, unioned from the agent spec AND the dashboard-written global `mcp.json` | yes |

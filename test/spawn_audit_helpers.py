@@ -37,6 +37,12 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # the repo decides where the branch goes; the agent's commits are only read
         # as data, the same objects the hidden check (`_run_check`) then imports.
         "eval/tasks.py::sync_task_branch",
+        # Read-only git on the runner's own bare origin after a run (`rev-parse`,
+        # `log -1 --format=%ct`, `show --stat`, `read-tree` into a throwaway index,
+        # `status --short` with the repo only as `--work-tree`): fixed verbs, refs and
+        # paths the runner created, hooks and fsmonitor off, stdin DEVNULL, a time
+        # limit. The agent's `.git` config is never read, so no command it names runs.
+        "eval/tasks.py::_origin_git",
         # This package's own gateway (`python -P -m kiro_crew gateway --port auto
         # --no-open --no-tunnel`) in the run's fresh data home; it sandboxes the
         # agents it spawns itself.
@@ -809,7 +815,11 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # fixed argv (the binary name is a module constant and the subcommand is a
         # literal), 10s-capped, no shell, no agent-influenced argument. It reads only
         # the EXIT CODE -- stdout is captured so it cannot reach a terminal and is
-        # never parsed, so no identity or token value enters the process.
+        # never parsed, so nothing the child prints enters the process. The child's
+        # environment is this shell's plus the ``KIRO_API_KEY`` the data home's
+        # ``.env`` holds, the same one a session spawn is handed
+        # (``inject_kiro_cli_api_key``): the key goes into the child's copy only,
+        # never into ``os.environ``.
         #
         # This is the one harness whose credential state the doctor probes at all, and
         # deliberately so: kiro-cli signs in to the HOST identity store, so its state

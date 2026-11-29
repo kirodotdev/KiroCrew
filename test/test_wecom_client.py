@@ -44,6 +44,7 @@ async def _wecom_ws_wire(
     """
     for var in _PROXY_VARS:
         monkeypatch.delenv(var, raising=False)
+    monkeypatch.setattr("kiro_crew.http_proxy._system_proxies", dict)
     real_getaddrinfo = socket.getaddrinfo
 
     def _loopback_only(host: Any, *args: Any, **kwargs: Any) -> Any:

@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 _join_segments = "".join
 
 if TYPE_CHECKING:
-    from asyncio import Task
+    from asyncio import Task, TimerHandle
     from asyncio.locks import Lock
     from collections.abc import Awaitable, Callable
     from typing import Any
@@ -34,6 +34,7 @@ if TYPE_CHECKING:
     from kiro_crew.agent_sdk.spec_hooks import PostToolIdentity
     from kiro_crew.dashboard.chat_runner import (
         DashboardState,
+        LLMEvent,
         MonitorCompletionHook,
         RefusalInfo,
         ReplayFamily,
@@ -205,6 +206,9 @@ class _ChatTurn:
     _message_without_merge_cards: "str"
     _mirror_active_task: "str"
     _mirror_active_task_title: "str"
+    # The ``tool_call`` the open step was titled from, so its refinement can rename the
+    # step; None when a purpose line titles it.
+    _mirror_refinable_call: "LLMEvent | None"
     _mirror_chan: "str | None"
     _mirror_post_ts: "str | None"
     _mirror_stream_ts: "str"
@@ -312,6 +316,11 @@ class _ChatTurn:
     _ttft_quiet_text: "bool"
     _ttft_t0: "float | None"
     _ttft_visible: "_FirstVisibleClock"
+    # Stream open -> the stream's first event of any kind; never started on a turn
+    # that opens no timed prompt stream.
+    _first_event: "_FirstVisibleClock"
+    # The pending first-event notice (``session_events._arm_first_event_notice``).
+    _first_event_wait: "TimerHandle | None"
     _turn_billed: "bool"
     _turn_cache_rewrite: "bool"
     _turn_cache_likely: "bool"
@@ -482,6 +491,8 @@ class _ChatTurn:
         self._drained_subagent_notices = []
         self._held_harness_notices = []
         self._held_harness_notices_dropped = 0
+        self._first_event = _FirstVisibleClock(None)
+        self._first_event_wait = None
         # Text chunks held while the open segment could still be the backend's
         # alternation placeholder, with each one's ``released`` flag: dropped or
         # replayed by ``stream_chunks._settle_echo_hold`` at the segment's end.

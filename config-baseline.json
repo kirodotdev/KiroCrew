@@ -31,6 +31,7 @@
         "member_acp_backend": "kas",
         "acp_failover": {},
         "kas_bundle": false,
+        "kas_api_key_sign_in": false,
         "kas_persist_mcp_sign_in": true,
         "kas_repair_kiro_cli_extract": true,
         "kas_refuse_plain_http_mcp_headers": false,
@@ -141,6 +142,7 @@
         "windows_background_qos": false,
         "subagent_light_tier": false,
         "subagent_light_lean_context": false,
+        "subagent_memory": "full",
         "subagent_max_turns": 1000,
         "subagent_timeout_secs": 10800,
         "subagent_stall_idle_secs": 120,
@@ -461,7 +463,22 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: run Kiro Crew's own engine bundle",
-      "help": "When true, the 'kas' backend spawns the @kiro/agent build that 'kirocrew kas install' laid down under the data home (engines/kas/) with its own Node runtime, instead of reaching the engine through kiro-cli's ACP relay. kiro-cli is not needed on this route, and the engine always takes its credential from Kiro Crew's own sign-in (the dashboard's Sign in), never from kiro-cli's store. With nothing installed the gateway installs the pinned engine at the first spawn. With false, KAS still takes this route when kiro-cli's relay cannot run on the host (no kiro-cli, or one that is not signed in). When unset, a packaged build (desktop app, wheel or image, not a source checkout) prefers the built-in engine: KAS runs on it once Kiro Crew's own sign-in is usable, and a host signed in only to kiro-cli keeps kiro-cli until then (acp.kas_build_default). If that first move to the engine fails, the chat runs on kiro-cli. A saved value always wins, and save() leaves the key off disk until it is set. This dataclass default stays false so the committed config-schema snapshot is the same for every build.",
+      "help": "When true, the 'kas' backend spawns the @kiro/agent build that 'kirocrew kas install' laid down under the data home (engines/kas/) with its own Node runtime, instead of reaching the engine through kiro-cli's ACP relay. kiro-cli is not needed on this route, and the engine takes its credential from Kiro Crew's own sign-in (the dashboard's Sign in), never from kiro-cli's store, unless agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing installed the gateway installs the pinned engine at the first spawn. With false, KAS still takes this route when kiro-cli's relay cannot run on the host (no kiro-cli, or one that is not signed in). When unset, a packaged build (desktop app, wheel or image, not a source checkout) prefers the built-in engine: KAS runs on it once Kiro Crew's own sign-in is usable, and a host signed in only to kiro-cli keeps kiro-cli until then (acp.kas_build_default). If that first move to the engine fails, the chat runs on kiro-cli. A saved value always wins, and save() leaves the key off disk until it is set. This dataclass default stays false so the committed config-schema snapshot is the same for every build.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "agent.kas_api_key_sign_in",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
+      "help": "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout'), and with false a key in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor and the dashboard's sign-in card name the key as the sign-in in use; 'kirocrew kas whoami', the model picker and credit usage still report no sign-in.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -2265,6 +2282,24 @@
       "defaultValue": false
     },
     {
+      "path": "agent.subagent_memory",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Sub-agent Memory",
+      "help": "Whether a child the model starts gets the user's memory (preferences, stored facts, history, episodes, memory index): a spawn_run or spawn_sub_agents child, a workflow ctx.agent() node, or a task_run step. 'full' (default) loads it, as always. 'shadow' still loads it and logs, per child, the size of each memory block that 'withhold' would leave out. 'withhold' leaves it out; the child is told to ask memory_recall. A call that asks for memory (include_memory=true, ctx.agent(memory=True)) always gets it. A spawn or task a person starts, a crew delegation and lessons are not changed.",
+      "hasChildren": false,
+      "enumValues": [
+        "full",
+        "shadow",
+        "withhold"
+      ],
+      "defaultValue": "full"
+    },
+    {
       "path": "agent.subagent_max_turns",
       "kind": "core",
       "type": "integer",
@@ -3813,7 +3848,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Lesson Origin Gate",
-      "help": "Whether a lesson learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run) may become a standing rule. 'off' (default) keeps today's prompt and writes. 'shadow' writes every lesson as before and only counts, within fixed size caps, what the gate would demote. 'enforce' stores such a lesson as an on_topic finding instead, and gives an agent-triggered learn_add its own source. A span with a message from you keeps its tiers; judging each lesson by your own words is memory.lesson_tier_policy. Stored lessons are never changed.",
+      "help": "Whether a lesson learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run) may become a standing rule. 'off' (default) keeps today's prompt and writes. 'shadow' writes every lesson as before and only counts, within fixed size caps, what the gate would demote. 'enforce' stores such a lesson as an on_topic finding instead, and gives an agent-triggered learn_add its own source. A span with a message from you keeps its tiers; judging each lesson by your own words is memory.lesson_tier_policy. Stored lessons are never changed. Whether a kirocrew learn add run counts as an agent's is decided by a best-effort check, not a boundary; on Windows it reads only the environment Kiro Crew gives an agent's processes.",
       "hasChildren": false,
       "enumValues": [
         "off",
@@ -5862,7 +5897,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Project AWS Profiles",
-      "help": "Binds an AWS named profile to a project directory, so the agent in a session working there starts with AWS_PROFILE and AWS_DEFAULT_PROFILE set to it and an AWS command reaches the intended account without --profile. Keys are absolute directory paths, values are profile names from your own AWS config (IAM or SSO), e.g. {\"/home/me/src/billing\": \"billing-prod\", \"/home/me/src/sandbox\": \"dev\"}. A session whose working directory is a key or lies under one gets that profile; when several keys contain it the deepest wins, and a sibling whose name merely starts the same (/a/proj and /a/project2) does not match. A directory under no key keeps the default credential chain. A profile a caller sets itself (a scheduled job's env, a workflow) wins over this map. A profile name must be 1 to 128 letters, digits, '_', '.', '+' or '-', not starting with '-'; an entry that breaks that rule or has a relative key is refused when saved and ignored with a warning if a hand edit puts it in config.json. Only the profile NAME is stored and passed on: no credential is read or copied, and the binding is never taken from a file inside the project. This picks the account a command goes to by default; it is not isolation, and the agent can still name another profile. Takes effect for sessions started after the change; a running session keeps the environment it started with.",
+      "help": "Binds an AWS named profile to a project directory, so the agent in a session working there starts with AWS_PROFILE and AWS_DEFAULT_PROFILE set to it. This sets a profile NAME, not a credential: an AWS command reaches that account only where the session can read the AWS files that define the profile, and where they are hidden from it the command fails with a profile that could not be found. Keys are absolute directory paths, values are profile names from your own AWS config (IAM or SSO), e.g. {\"/home/me/src/billing\": \"billing-prod\", \"/home/me/src/sandbox\": \"dev\"}. A session whose working directory is a key or lies under one gets that profile; when several keys contain it the deepest wins, and a sibling whose name merely starts the same (/a/proj and /a/project2) does not match. A directory under no key keeps the default credential chain. A profile a caller sets itself (a scheduled job's env, a workflow) wins over this map. A profile name must be 1 to 128 letters, digits, '_', '.', '+' or '-', not starting with '-'; an entry that breaks that rule or has a relative key is refused when saved and ignored with a warning if a hand edit puts it in config.json. Only the profile NAME is stored and passed on: no credential is read or copied, and the binding is never taken from a file inside the project. This picks the account a command goes to by default; it is not isolation, and the agent can still name another profile. Takes effect for sessions started after the change; a running session keeps the environment it started with.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {}
@@ -8192,6 +8227,7 @@
         "code_channel_dispatch": false,
         "thread_conductor": false,
         "thread_conductor_public_channels": false,
+        "conductor_mode": null,
         "code_channels": false,
         "slack_mcp": false,
         "code_channel_defaults": {
@@ -8651,7 +8687,7 @@
         "slack"
       ],
       "label": "Conductor Threads",
-      "help": "Let the owner turn one Slack thread into a Conductor thread: the thread's own session may hand work to worker sessions, as a code channel's does, without the code-channel scopes. Only turns the owner drove, only workers it created itself, one level deep, filed beside it, never above its approval mode. By default only the owner's DM with the app and private channels; see thread_conductor_public_channels. Off by default. Turning it on also shows the thread's worker approval cards, its Stop button (`!stop`) and its restart resume in Slack, all owner-only. A missing, unreadable or malformed value reads as off. Takes effect on the next call; no restart.",
+      "help": "Let the owner turn one Slack thread into a Conductor thread: the thread's own session may hand work to worker sessions, as a code channel's does, without the code-channel scopes. Only turns the owner drove, only workers it created itself, one level deep, filed beside it, never above its approval mode. By default only the owner's DM with the app and private channels; see thread_conductor_public_channels. Off by default. Turning it on also shows the thread's worker approval cards, its Stop button (`!stop`) and its restart resume in Slack. The cards and the resume are owner-only; the shared user who started the thread may also stop it. A missing, unreadable or malformed value reads as off. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -8671,6 +8707,23 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
+    },
+    {
+      "path": "slack.conductor_mode",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "slack"
+      ],
+      "label": "Always use conductor mode",
+      "help": "Start every new Slack thread as a Conductor thread, as `!conductor` sent there does, and run every new code channel in conductor mode, on the conductor mode agent (agent.crew_mode_agent). A thread opens as one only where `!conductor` works for its sender: slack.thread_conductor must be on, and a public channel also needs slack.thread_conductor_public_channels. Anywhere else, and for a thread that already has a chat, the thread starts or stays a normal chat. For new code channels it overrides the code-channel default agent and the folder's agent, and a conductor hands work to helper agents, so slack.code_channel_dispatch should be on too. A thread or channel already running keeps what it has. Applies only where conductor mode is offered (every build but LTS). While unset, new threads start as normal chats and new code channels follow the earlier slack.code_channel_defaults.conductor_mode; a malformed value reads as unset. Takes effect on the next new thread or code channel; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null,
+      "nullable": true
     },
     {
       "path": "slack.code_channels",
@@ -8821,13 +8874,13 @@
       "kind": "core",
       "type": "boolean",
       "required": false,
-      "deprecated": false,
+      "deprecated": true,
       "sensitive": false,
       "tags": [
         "slack"
       ],
-      "label": "Always use conductor mode",
-      "help": "Run every new code channel in conductor mode, on the conductor mode agent (agent.crew_mode_agent). It overrides the code-channel default agent and the folder's agent for new code channels; a session already running keeps its agent. Applies only where conductor mode is offered (every build but LTS). A conductor hands work to helper agents, so slack.code_channel_dispatch should be on too. Off when unset; a missing or malformed value reads as off.",
+      "label": "Conductor Mode For New Code Channels (Earlier Key)",
+      "help": "The earlier key of Always use conductor mode, which covered new code channels only. Read only while slack.conductor_mode is unset, so an install that turned it on keeps conductor mode for new code channels; it never opens a Slack thread as a Conductor thread. Set slack.conductor_mode instead. Off when unset; a missing or malformed value reads as off.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": null,
@@ -11079,6 +11132,7 @@
         "instance_label": "",
         "language": "",
         "recent_tint_count": 0,
+        "warm_task_brief_away_minutes": 30,
         "show_unread_dot": true,
         "expand_linked_items": false,
         "command_bar_enabled": true,
@@ -12869,6 +12923,20 @@
       "defaultValue": 0
     },
     {
+      "path": "dashboard.warm_task_brief_away_minutes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Since You Left Away Time (minutes)",
+      "help": "Minutes a crewmate thread or Crew Mode chat must be off screen before coming back to it posts a \"Since you left\" brief (30-1440). Takes effect on the next return; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 30
+    },
+    {
       "path": "dashboard.show_unread_dot",
       "kind": "core",
       "type": "boolean",
@@ -13514,6 +13582,35 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
+    },
+    {
+      "path": "dashboard.jira_auth.*.custom_fields",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Custom fields",
+      "help": "Jira custom field ids (e.g. 'customfield_10010') the Issues panel loads for this host, shown in this order on the issue's Fields tab; an entry that is not 'customfield_' and digits is ignored with a warning. Unset loads every custom field of a standard Jira field type (or story points or Epic Link) that has a value; an empty list loads none, so Jira is asked only for the fields the panel showed before. The tab shows each field's id.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": null,
+      "nullable": true
+    },
+    {
+      "path": "dashboard.jira_auth.*.custom_fields.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
     },
     {
       "path": "dashboard.link_patterns",

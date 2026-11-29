@@ -329,7 +329,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _isolate_advertised_model_cache,
     _isolate_context_store_caches,
     _isolate_display_verdicts,
-    _isolate_kas_approve_for_me,
     _isolate_kiro_window_cache,
     _isolate_member_identity_cache,
     _ledger_create_ignores_live_memory,
@@ -358,7 +357,6 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _reset_degraded_config_observations,
     _reset_env_boot_record_and_ownership,
     _reset_kas_machine_fence_config,
-    _reset_kas_parent_notes,
     _reset_live_execution_records,
     _reset_materialized_agents_snapshot,
     _reset_persisted_truncation_reports,
@@ -369,6 +367,7 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
     _reset_subagent_memory_price_holders,
     _reset_subagent_not_due_memo,
     _reset_waiting_sends,
+    _reset_ws_close_log_budget,
     _restore_autonudge_singleton,
     _restore_default_child_watcher,
     _session_memory_scope_sample_unshared,
@@ -379,16 +378,24 @@ from conftest_resets import (  # noqa: E402,F401 -- bound for pytest and importe
 
 # Per-test resets of process-global kiro_crew.acp state.
 from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and importers
+    _isolate_kas_approve_for_me,
     _isolate_kas_model_catalog_recording,
     _reset_kas_agent_config_error_reports,
+    _reset_kas_parent_notes,
     _reset_kas_secret_storage_unknown_kind_warnings,
     _reset_kas_skill_facts,
 )
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_host_ssh_agent_in_registry_git_env,
 )
+from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_aws_vend_state,
+)
 from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_bot_chat_app_tools_state,
+)
+from conftest_resets_browser_host_vet import (  # noqa: E402,F401 -- bound for pytest and importers
+    _no_browser_host_lookups,
 )
 from conftest_resets_computer_use import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_computer_use_warning,
@@ -397,9 +404,11 @@ from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound fo
     _reset_connected_computers_state,
 )
 from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_capability_reads,
     _fresh_crew_mode_conductor,
 )
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
+    _reset_bound_harness_bell,
     _reset_crewmate_worker_slots,
 )
 from conftest_resets_decisions import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -417,11 +426,16 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _fresh_backend_tmp_socket_room_warnings,
     _fresh_kas_env_left_out_marks,
     _reset_managed_server_tool_spellings,
+    _reset_mcp_folder_scope_folders,
     _reset_mcp_probe_same_process_locks,
     _reset_mcp_sources_read_snapshot,
+    _reset_operator_deny_unlisted_servers,
 )
 from conftest_resets_memory_edit import (  # noqa: E402,F401 -- bound for pytest and importers
     _isolate_memory_edit_caches,
+)
+from conftest_resets_path_resolver import (  # noqa: E402,F401 -- bound for pytest and importers
+    _path_resolver_pool_keeps_its_import_size,
 )
 from conftest_resets_relay_client import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_unsaved_relay_instance_ids,
@@ -431,6 +445,9 @@ from conftest_resets_remote_dispatch import (  # noqa: E402,F401 -- bound for py
 )
 from conftest_resets_sandbox import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_sandbox_exec_failure,
+)
+from conftest_resets_sandbox_spawn import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_aws_key_drop_log,
 )
 from conftest_resets_search import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_chat_search_cache_stores,
@@ -442,11 +459,17 @@ from conftest_resets_session_control import (  # noqa: E402,F401 -- bound for py
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_ssm_invite_store,
 )
+from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_text_as_written,
+)
 from conftest_resets_source_providers import (  # noqa: E402,F401 -- bound for pytest and importers
     _forget_not_a_pull_request_answers,
 )
 from conftest_resets_token_auth import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_would_refuse_session_key_log,
+)
+from conftest_resets_unreadable_files import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_unreadable_file_warnings,
 )
 from conftest_resets_workflows import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_workflow_shared_node_places,
@@ -467,6 +490,7 @@ from conftest_slack import (  # noqa: E402,F401 -- bound for pytest and importer
     _reset_options_control_state,
     _reset_thread_board,
     _reset_thread_messages,
+    _reset_thread_openers,
 )
 
 # ``make_dir_link`` lives in kiro_crew.testing.links so the app-embedded test
@@ -1347,12 +1371,14 @@ def _reset_overlay_refresher():
     """Clear the MCP broker's overlay-refresh hook after each test.
 
     A test that starts a broker registers its orchestrator's refresh in a module
-    global; left set, a later test's app registration would call into it.
+    global; left set, a later test's app registration would call into it. The module
+    is read through ``sys.modules``: one never imported holds no hook, and an import
+    here would run while the test's own ``sys.modules`` patches still hold.
     """
     yield
-    from kiro_crew.mcp_gateway import overlay_refresh
-
-    overlay_refresh.set_overlay_refresher(None)
+    overlay_refresh = sys.modules.get("kiro_crew.mcp_gateway.overlay_refresh")
+    if overlay_refresh is not None:
+        overlay_refresh.set_overlay_refresher(None)
 
 
 @per_test_guard
@@ -1903,14 +1929,15 @@ def _drain_dashboard_verify_slot() -> None:
 
     The import is deferred so the ~34 k tests that never touch the dashboard
     browser runner pay no import cost: ``sys.modules`` lookup at teardown is
-    effectively free.
+    effectively free. ``wait_until`` is bound before the ``yield``, since an import
+    at teardown would run while the test's own ``sys.modules`` patches still hold.
     """
+    from kiro_crew.testing.wait import wait_until
+
     yield
     dv = sys.modules.get("kiro_crew.dashboard_verify")
     if dv is None or not dv._SLOT.locked():
         return
-    from kiro_crew.testing.wait import wait_until
-
     wait_until(
         lambda: not dv._SLOT.locked(),
         timeout=dv.RUN_TIMEOUT_SECONDS + 5.0,

@@ -451,14 +451,14 @@ async def settle(ask: Ask, policy: Policy) -> Settled:
     # no grant answers a call it covers; only a person can.
     # An LTS organisation's ``ask`` on a KAS web call (``web_ask_rule``) is held the
     # same way: KAS asks so a person answers.
-    from kiro_crew import mate_held_rules, web_ask_rule
+    from kiro_crew import mate_held_rules, person_ask
 
     bot_held = (
         mate_held_rules.current_held()
         or await asyncio.to_thread(
             mate_held_rules.held_for, ask.event, session_key=ask.session_key, agent=ask.agent
         )
-    ) + web_ask_rule.held_phrases(ask.event)
+    ) + await person_ask.held_phrases(ask.event)
     for grant in () if bot_held else (policy.child.grants if low else policy.grants):
         hit = verdict if grant is GATE_GRANT else await grant.offer(ask)
         if hit is not None and await _admitted(ask, policy, hit, low):

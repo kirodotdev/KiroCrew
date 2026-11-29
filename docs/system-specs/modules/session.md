@@ -181,11 +181,15 @@ builds as local time. With no on-screen record (after a restart) only the
 durable times count. The frame a socket sends on connect carries `announce:
 true`; an announce for a thread with no on-screen record marks it seen now and
 never qualifies, so the reconnect wave after a restart cannot fire a burst. A
-return qualifies after at least 30 minutes away; a thread with no time at all
-never does. Null frames, socket cleanup and elapsed time alone never start
-work. The open-task check reads the small session and work ledgers before the
-history, and a too-recent result is cached in memory until it can expire, so
-repeated focus frames stay cheap. A return while the thread runs a turn
+return qualifies after at least `dashboard.warm_task_brief_away_minutes` away
+(default 30, bounds 30-1440; the floor is the RFC's accepted 30-minute
+minimum), read on each return from the live config watcher's in-memory
+snapshot (no snapshot reads as 30), so a change applies from the next return;
+a thread with no time at all never does. Null frames, socket cleanup and
+elapsed time alone never start work. The open-task check reads the small
+session and work ledgers before the history, and a too-recent result's away
+anchor is cached in memory, compared against the away time in force on each
+frame, so repeated focus frames stay cheap. A return while the thread runs a turn
 waits for the turn to end, up to 30 minutes, while the owner keeps the thread
 on screen. Each skip logs one debug line with the thread key and a fixed reason.
 `dashboard.warm_task_brief` (default on) turns the brief off: off, a return that
@@ -864,7 +868,7 @@ kept, unless the `agent.harness_sandbox` floor of the backend the provider facto
 for that session raises its tier (a floored harness starts sandboxed, so the cwd is judged masked);
 it is kept on native Windows, where a Kiro spawn is delegated to Kiro's own
 sandbox and no scratch-root mask is applied
-(`session_allocation_parts/get_or_create._stored_cwd_is_hidden_scratch`). A scratch
+(`session_allocation_parts/scratch_cwd._stored_cwd_is_hidden_scratch`). A scratch
 cwd that no longer exists (the scratch sweep removed or quarantined its tree) is
 dropped as above on every platform, sandbox on or off, with the same notice. The
 cwd may name a different project than the one the capabilities were saved in
@@ -1406,7 +1410,7 @@ except under a sign-out a complete sweep already covered (below). A `cron:` key 
 (`bypass_stateless`), so the child that can still hold the previous account is
 the cron's own session: a fire whose sub-agents are still running skips the
 reset in its `finally`, and the next fire of a `persistent_session` job, or of
-the same `agent_sequence` step, reuses that live session. A host where only
+the same step of a persistent `agent_sequence` job, reuses that live session. A host where only
 crons run has no dashboard turn to retire it. Every caller but the dashboard chat
 turn is unattended (`unattended=True`). An empty live fingerprint is never
 reconciled and its sweep spares nothing. After a sign-out that is wanted, but a
@@ -2750,7 +2754,10 @@ against sweep completeness, and are torn down at `close_all`.
   leftovers before they signal and end them the same way once the root is gone
   (`runtime_tree_kill.kill_ending_session_leftovers`), so a job a closed chat's
   shell already left does not outlive it, and a recycle through either leaves
-  `end_after_recycle` nothing to end. A job whose shell is still running at that
+  `end_after_recycle` nothing to end. So does every other `AcpClient` stop of a
+  live agent (a gate tripwire, a stalled tool or stdin, a steer loop that ignored
+  its cancel, a failed start or fresh conversation; `_kill_process_ending_leftovers`),
+  which no shutdown follows for the process it stopped. A job whose shell is still running at that
   read is in the live tree, so this step does not read or end it. Ending is
   Linux only, as the pinned terminator is; macOS reports and its teardown leaves
   them running.
@@ -3130,7 +3137,7 @@ idle sweep expires it. `test_sandbox_tier_recycle.py` pins each case.
 
 ## Stop Orchestration
 
-`stop_turn()` is the shared orchestration layer for every stop surface (dashboard Stop button, Slack `/kirocrew stop`, transport stop verbs). Sequence:
+`stop_turn()` is the shared orchestration layer for every stop surface (dashboard Stop button, Slack `!stop`, transport stop verbs). Sequence:
 
 0. Decline a cooperative stop while the session's own automatic `/compact` turn
    holds it (`key in _compacting`, `force=False`): return `"compacting"` before
@@ -4907,7 +4914,9 @@ that lands in a thread session is written to the turn's transcript as its own
 `user` row, under the key the turn registered once its question row was on disk
 (`open_transcript`, from `handle_message_transport`); a turn with no such entry
 (the native handler writes question and reply together at its end) takes no
-steer. A message with files, from a shared user or a trusted bot, or
+steer. It is also counted for the turn's task (`count_landed_steer`), so the
+reply notes where it landed and the driver's own steered notices get no note
+(`slack/renderer_steer_note.py`, see [slack-gateway](slack-gateway.md)). A message with files, from a shared user or a trusted bot, or
 replayed from the queue is always queued; so is one the turn's start
 answers itself (a `!` command, a privacy modifier, a keyword command, a hook
 reply), one sent while a `!stop` settles, one in a `review` channel, one behind
@@ -5632,7 +5641,16 @@ only when a `mirror` `ChannelLink` exists on the dashboard-side key:
   "Resume or unlink X." as its `title`; for the live chip the `Pause replies to
   X` and `Unlink from X` rows, with "Pause or unlink X." as its `title`; no
   other channel's rows and no offers (a chip that reads "Driven from Discord DM"
-  must not open a menu offering Slack or Telegram). The paused chip is the one
+  must not open a menu offering Slack or Telegram). The whole-session menu also ends
+  with an **"Add your Discord user ID"** row when Discord's targets are threads
+  alone (no Discord `user:` target): Discord ignores every message until it has
+  an allowed user ID and lists a DM only for one. Its sub-line reads **"Until
+  then, messages you send in Discord, in DMs or threads, are ignored."**, and
+  it opens Settings → Messaging Channels → Discord with the allowed user IDs
+  field highlighted, through the page's leave guard, whatever the session is
+  bound to. It is read off the same `channel-targets` list, which gains no
+  placeholder because that list also decides who the channel's owner is
+  (`sole_direct_target`). The paused chip is the one
   that invites repair — a chip that
   names a problem and answers a click with nothing is a dead click at the moment
   of need; a hover-only hint did not cure that (delayed, absent on touch,
@@ -5742,6 +5760,13 @@ governance error — matching the Slack path). Egress text is redacted through t
 canonical `redact_via_context` shim so a loaded companion's extra
 credential/token regexes apply.
 
+**No steer ack on the mirror.** Both reply legs (this one and the Slack reply
+mirror in `turn_spec_hooks._turn_stop_hook`) send the reply without kiro-cli's
+complete `[STEERING steer-…]` acks (`messaging.driver.strip_steering_markers`).
+The reply row keeps the line, which the dashboard draws as its "Steered" chip. A
+reply that is only the ack sends nothing, or the quiet end's outcome line when the
+turn ended on `nothing_to_do`.
+
 **Local images and attachments on the mirror.** The mirror never prints a path on
 this host. The reply leg (`_deliver_cross_surface_reply`, and the Slack reply
 mirror in `turn_spec_hooks`) runs the channel renderers' extraction
@@ -5751,7 +5776,12 @@ THIS conversation (`MessagingTransport.outbound_image_limits(conversation_id,
 thread_id)`, its renderer's own, or `None` where its renderer would send no
 picture there), the shared `upload_gate.uploads_restricted` ceiling, and roots that
 are the live provider's `cwd` and `work_scratch_dir`, peeked with
-`sessions.get_provider`. Each extracted image goes out through the channel's own
+`sessions.get_provider`. The reply is read from its saved rows, where each picture
+names the session's stored copy
+([history](history.md#inline-image-attachments-chat_attachmentspy)), so the read
+(`_turn_reply_segments`) takes each row's text as the agent wrote it
+(`message_entries.text_as_written`) and the gates judge those paths: the
+attachments directory is not a root. Each extracted image goes out through the channel's own
 picture send (`send_outbound_image(conversation_id, file, *, thread_id) -> bool`),
 the call its renderer uses. Every reference that is not sent, because a gate did
 not admit it, extraction refused it, or the upload failed, becomes `Image: <name>` in
@@ -5768,8 +5798,9 @@ target, or a room Webex reports as `direct`), as its renderer does. **Telegram**
 screen), **Teams** (an inline PNG/JPEG attachment on a learned personal-chat
 route) and **Slack** (`slack.files.upload_outbound_files`, under
 `slack.files.UPLOAD_LIMITS`) upload wherever their renderer would.
-**iMessage** and **Weixin** have no picture send (`files_outbound=False`), so
-their mirror names every picture.
+**iMessage** has no picture send (`files_outbound=False`), and **Weixin**'s
+transport answers no `outbound_image_limits` (its pictures go out from the
+renderer only), so their mirror names every picture.
 
 Both user-message echoes (Slack's `> *Sent from Kiro Crew:*` quote and the plain
 channel-neutral `Sent from Kiro Crew:` line, one `MIRROR_ECHO_LABEL`) send

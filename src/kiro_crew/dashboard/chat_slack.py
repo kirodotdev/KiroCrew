@@ -1449,5 +1449,11 @@ async def list_slack_channels(state: DashboardState) -> list[dict]:
 
 async def api_slack_channels(request: web.Request) -> web.Response:
     """GET /api/slack/channels — list channels the bot can reply in."""
+    # A channel's settings are the owner's: only the owner or a teammate reads them.
+    from kiro_crew.dashboard.handlers._shared import require_owner_for_dashboard_caller
+
+    owner_denied = await require_owner_for_dashboard_caller(request, "slack.channels.read")
+    if owner_denied is not None:
+        return owner_denied
     state: DashboardState = request.app["state"]
     return web.json_response(await list_slack_channels(state))

@@ -83,7 +83,14 @@ def task_run(name: str, args: dict[str, Any]) -> str:
     spec = args["spec"]
     task_name = args.get("name", "")
     _src = "cron" if mcp_core._resolve_session_key().startswith("cron:") else "mcp"
-    d = mcp_core._post("/api/taskrunner", {"spec": spec, "name": task_name, "source": _src})
+    body: dict[str, Any] = {"spec": spec, "name": task_name, "source": _src}
+    if isinstance(args.get("include_memory"), bool):
+        body["include_memory"] = args["include_memory"]
+    else:
+        # Left unset: agent.subagent_memory decides. A run a person starts never
+        # sends this, so it keeps memory as before.
+        body["memory_default"] = True
+    d = mcp_core._post("/api/taskrunner", body)
     if d.get("error"):
         return f"Error: {d['error']}"
 

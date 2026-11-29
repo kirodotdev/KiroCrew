@@ -71,7 +71,8 @@ Conductor mode is on in the dashboard, with nothing to turn on. A new chat's
 composer offers the conductor mode switch, and an ongoing plain chat offers it
 right of the permission button (that chat then stays in conductor mode). A
 conductor mode chat shows its welcome, its side panel's **Board** tab lists its
-crew members, and the Sessions list draws it as a crew card with a **Conductor
+crew members and is its one task board (the panel shows no **Dashboard** tab there),
+and the Sessions list draws it as a crew card with a **Conductor
 mode** filter. Its crew members are listed there, not as rows of your list. To
 start every new chat in conductor mode, turn on **Settings → Chat → Sessions →
 Start New Chats in conductor mode** (off by default). The first time you open a

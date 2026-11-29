@@ -366,6 +366,9 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
       void queryClient.invalidateQueries({ queryKey: MEMBERS_ROSTER_QUERY_KEY })
       void queryClient.invalidateQueries({ queryKey: ['agent-resolved-model', member.name] })
       void queryClient.invalidateQueries({ queryKey: ['kirocrew-agents'] })
+      // The member's level is what its other sessions inherit, so every
+      // session's effort answer is asked again, not only this thread's.
+      if (key === 'model' || key === 'reasoning_effort') void queryClient.invalidateQueries({ queryKey: ['slot-selection-capabilities'] })
     }
   }
 
@@ -567,7 +570,8 @@ export default function CrewProfileSettings({ member, slotKey, waiting = false }
           : t('pages.membersPage.profile_worker_effort_default_hint', { name, effort: ownEffort ? ` (${effortLabel(ownEffort)})` : '' }),
     }] : []),
     {
-      // The owner's limit on how many workers the Bot keeps open at once.
+      // The owner's limit on how many workers, and sessions opened under them,
+      // the Bot keeps open at once.
       // Only this card writes it: no Bot tool does, so the Bot cannot raise it.
       key: 'max_workers',
       label: t('pages.membersPage.profile_worker_cap'),

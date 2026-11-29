@@ -621,6 +621,7 @@ class TestShippedScenarios:
         for key in (
             "documentation",
             "section_group_reference",
+            "security_model",
             "security_deep_dive",
             "security_module_spec",
         ):

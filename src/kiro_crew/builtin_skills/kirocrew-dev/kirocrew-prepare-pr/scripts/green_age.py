@@ -12,30 +12,52 @@ unrelated PR two hours later.
 This script answers the one question that decides whether the wait invalidated
 the verdict: **did the base move in files this PR also touches?**
 
-* ``moved``  - ``git diff --name-only <merge-base> origin/<base>``, the files the
-  base gained or changed since the commit this head was tested on top of.
+* ``moved``  - ``git diff --name-only --no-renames <merge-base> origin/<base>``, the
+  files the base gained or changed since the commit this head was tested on top of.
   kirocrew-prepare-pr rebases before every push, and keeps a clean re-check's
   rebase local, so the merge base of HEAD and ``origin/<base>`` IS the base tip
   the latest green (CI or local re-check) was measured on.
-* ``mine``   - the PR's own changed files, from ``gh pr view --json files`` with
-  ``--pr``, otherwise ``git diff --name-only origin/<base>...HEAD``.
+* ``mine``   - the PR's own changed files, from GitHub's REST list
+  (``gh api --paginate repos/{owner}/{repo}/pulls/<N>/files``) with ``--pr``,
+  otherwise ``git diff --name-only --no-renames origin/<base>...HEAD``. Either way
+  what a file of the PR says, and whether it still exists, are read from the head
+  commit in this checkout (``HEAD`` for the CLI), which with ``--pr`` must be the
+  PR's head.
+
+Both lists name a renamed file under its old and its new path (``--no-renames``,
+and the REST list's ``previous_filename``): a file that still names the old path,
+or edits it, overlaps the rename. ``gh pr view --json files`` names a rename by its
+new path only, and lists at most 100 files.
 
 An overlap between the two is reported in one of four classes, most direct
 first. Each class exists because it has been observed to break a green head:
 
 1. ``same-file``  - both sides edited one file. Textual conflict or silent
    semantic collision.
-2. ``same-dir``   - the two files share a parent directory that names a MODULE.
-   A parent that only describes layout (``test/``, ``scripts/``, ``.github/``) does
-   not count: those are flat directories holding thousands of unrelated files, so
-   treating one as a module would make every moved test file collide with every PR
-   that touches any test.
+2. ``same-dir``   - the two files share a parent directory, named by its full path,
+   that is a MODULE. A parent that only describes layout (``test/``, ``scripts/``,
+   ``.github/``) does not count: those are flat directories holding thousands of
+   unrelated files, so treating one as a module would make every moved test file
+   collide with every PR that touches any test. ``.github/workflows/`` is flat
+   too: two workflows count only when one names the other's path (a caller and
+   the reusable workflow it uses). Two files of prose or media (``docs/ci/*.md``,
+   screenshots), in any folder, a layout folder or the repository root included,
+   count only when one links the other in a way the merge can break: a link to a
+   file the other side renamed or deleted, or to one of its headings. A link
+   between two files both sides only edited still resolves. A file of prose or
+   media beside code in a module counts.
 3. ``import``     - a moved ``.py`` imports a module this PR changed, absolute or
    relative. The moved file is a caller whose behaviour this PR redefines.
-4. ``test-stem``  - a moved ``test_<stem>.py`` whose stem prefix names a
-   directory this PR changed. This is the incident's own shape: new tests in
-   ``test/test_ledger_*.py`` against a changed ``src/kiro_crew/ledger/``, which
-   share no path component at all.
+4. ``test-stem``  - a moved ``test_<stem>.py`` whose stem prefix names a folder
+   this PR changed. This is the incident's own shape: new tests in
+   ``test/test_ledger_*.py`` against a changed ``src/kiro_crew/ledger/``, which share
+   no path component at all. A prefix that spells a Python package under ``src/``
+   by its path below the top-level package (``ledger``) counts on its own; any
+   other folder it names counts only when the test also names that folder: by its
+   path (whole, or as quoted parts joined by ``/``), by a trailing part of it that
+   no other folder ends with, or by its dotted name. So
+   ``test_ci_*`` reaches ``docs/ci/`` or ``scripts/ci/`` only from a test that names
+   it, and ``test_backend_*`` only the ``backend`` package the test names.
 
 **This is information for the merger, never a merge gate.** It runs client-side,
 during the review wait, and costs anything only on a PR whose files actually
@@ -52,6 +74,7 @@ Exit:   0 FRESH (no overlap) | 30 STALE (rebase and re-run)
 
 import argparse
 import ast
+import collections
 import functools
 import importlib.util
 import os
@@ -60,20 +83,25 @@ import subprocess
 import sys
 import warnings
 
-# argv[0] resolution and the batch-launcher guard ``run`` applies, from
-# _tool_argv.py beside this script, by path and without writing bytecode.
-_SPEC = importlib.util.spec_from_file_location(
-    "_prepare_pr_green_age_tool_argv",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tool_argv.py"),
-)
-if _SPEC is None or _SPEC.loader is None:  # pragma: no cover - defensive
-    raise ImportError("cannot import kirocrew-prepare-pr sibling _tool_argv.py")
-_tool_argv = importlib.util.module_from_spec(_SPEC)
-_WRITES_BYTECODE, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-try:
-    _SPEC.loader.exec_module(_tool_argv)
-finally:
-    sys.dont_write_bytecode = _WRITES_BYTECODE
+
+def _sibling(filename, name):
+    """``filename`` beside this script, loaded by path and without writing bytecode."""
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    )
+    if spec is None or spec.loader is None:  # pragma: no cover - defensive
+        raise ImportError("cannot import kirocrew-prepare-pr sibling " + filename)
+    module = importlib.util.module_from_spec(spec)
+    writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = writes_bytecode
+    return module
+
+
+# argv[0] resolution and the batch-launcher guard ``run`` applies.
+_tool_argv = _sibling("_tool_argv.py", "_prepare_pr_green_age_tool_argv")
 
 # Exit codes, named so the callers in SKILL.md and pr_status.py cannot drift
 # from the values here.
@@ -85,8 +113,7 @@ EXIT_ENV = 2
 # component is one of these is not evidence that two files belong together --
 # `test/` is one flat directory holding thousands of unrelated files, so treating
 # it as a module directory makes every moved test file collide with every PR that
-# touches any test. The same names also disqualify a test stem: a stem matching
-# `src` says nothing about which code the test covers.
+# touches any test.
 GENERIC_DIR_NAMES = frozenset(
     {
         "src",
@@ -122,6 +149,37 @@ _IMPORT_RE = re.compile(
 # rewrite a repository path into a host path on Windows. Named so that is legible
 # at each call site, the way diff_signals.py already does it.
 GIT_SEP = "/"
+GITHUB_WORKFLOWS_DIR = ".github/workflows"
+
+# Prose and media: read by people, not built or imported, so two files of these kinds
+# in one folder are coupled only through a link or an embedded image one shows of the
+# other (`docs/ci/` is a set of separate documents that link each other).
+_PROSE_SUFFIXES = (".md", ".mdx", ".rst")
+# Media is never read: the docs lint checks no link inside it, and most of it is binary.
+_MEDIA_SUFFIXES = (
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".svg",
+    ".ico",
+    ".mp4",
+    ".mov",
+    ".webm",
+    ".pdf",
+)
+_PROSE_OR_MEDIA_SUFFIXES = _PROSE_SUFFIXES + _MEDIA_SUFFIXES
+
+# Quoted path parts joined by pathlib's `/` operator: `ROOT / "docker" / "seccomp"`.
+_SLASH_JOINED_PARTS = re.compile(r"""["']\s*/\s*["']""")
+
+# What links a heading right after a file's name: `#part`, or a query first
+# (`e2e-gate.md?plain=1#part`).
+_HEADING_AFTER_NAME = re.compile(r"(?:\?[^#\s)]*)?#")
+
+#: What a tree's file list says about its folders; built by ``tree_facts``.
+TreeFacts = collections.namedtuple("TreeFacts", ["packages", "stem_names", "unique_tails"])
 
 # How many overlap entries the human line prints before it summarises the rest.
 # The list is one line in a poll cycle's output, not a report.
@@ -402,66 +460,340 @@ def test_stem_prefixes(path):
     return ["_".join(parts[: i + 1]) for i in range(len(parts))]
 
 
-def changed_dir_names(paths):
-    """Non-generic directory components of ``paths``, as a set of names."""
-    names = set()
-    for path in paths:
-        for component in path.split(GIT_SEP)[:-1]:
-            if component and component not in GENERIC_DIR_NAMES:
-                names.add(component)
-    return names
+def _is_github_workflow(path):
+    """True for a GitHub workflow file, ``.github/workflows/<name>``.
+
+    That directory is flat: each workflow is its own file, so two of them are coupled
+    only when one names the other, as a caller names a reusable workflow in
+    ``uses: ./.github/workflows/<name>``. Its name says nothing about code either:
+    ``workflows`` is also ``src/kiro_crew/workflows/``, the engine every
+    ``test/test_workflows_*.py`` covers.
+    """
+    return path.startswith(GITHUB_WORKFLOWS_DIR + GIT_SEP)
+
+
+def _names_path(text, path):
+    """True when ``text`` holds ``path`` whole, as a caller names the reusable workflow
+    it uses: ``uses: ./.github/workflows/<name>``."""
+    return path in text
+
+
+def _link_can_break(text, path, gone):
+    """True when ``text`` names the file at ``path`` the way a link or an image in a
+    sibling document does, and merging both sides can break that link: it names one
+    of the file's headings (``e2e-gate.md#gate``), which an edit can rename, or the
+    file is in ``gone``, renamed or deleted by the side that changed it.
+
+    A name counts bare (``e2e-gate.md``) or after a path to the file's own folder
+    (``./``, ``docs/ci/``, ``/`` at the root); after any other path it names another
+    folder's file. A link to a file both sides only edited still resolves after the
+    merge.
+
+    shortcut: a link through another folder (``../ci/gate.md``) to a file one side
+    moves out of this folder is not matched; resolve each link to its target path
+    if such a move ever goes unnoticed.
+    """
+    folder = _parent(path)
+    name = re.escape(path.rsplit(GIT_SEP, 1)[-1])
+    for match in re.finditer(r"(?<![\w.-])" + name + r"(?![\w-])", text):
+        before = text[: match.start()]
+        if before.endswith(GIT_SEP) and not _names_own_folder(before, folder):
+            continue
+        if _HEADING_AFTER_NAME.match(text, match.end()) or path in gone:
+            return True
+    return False
+
+
+def _names_own_folder(before, folder):
+    """True when ``before``, the text ahead of a file name that ends in ``/``, ends
+    with a path to ``folder``: ``./``, the folder's own path, or ``/`` at the root."""
+    if before.endswith("./") and not before.endswith("../"):
+        return True
+    own = folder + GIT_SEP if folder else GIT_SEP
+    return bool(re.search(r"(?<![\w.-])" + re.escape(own) + r"\Z", before))
+
+
+def _partner_by_reference(moved, changed, read_base, read_head, names):
+    """The first of ``changed`` that the moved file names or that names it, as
+    ``names(text, path)`` judges, else "".
+
+    The moved file is read as the base has it now. A changed file is read both as
+    the base has it and as this PR has it, so a reference this PR adds counts, and
+    one this PR removes still counts, which only over-reports.
+    """
+    if not changed:
+        return ""
+    moved_text = read_base(moved)
+    for path in changed:
+        if (
+            names(moved_text, path)
+            or names(read_base(path), moved)
+            or names(read_head(path), moved)
+        ):
+            return path
+    return ""
 
 
 def _parent(path):
     return path.rsplit(GIT_SEP, 1)[0] if GIT_SEP in path else ""
 
 
+def tree_facts(paths):
+    """What ``paths``, a tree's files, say about its folders.
+
+    ``packages`` holds every folder with an ``__init__.py``; ``stem_names`` maps each
+    test-stem spelling to the one package under ``src/`` it names (see
+    ``_stem_names``); ``unique_tails`` maps a trailing part of a folder's path, such
+    as ``state_parts`` or ``dashboard/state_parts``, to the one folder that ends so.
+    """
+    packages = frozenset(
+        _parent(path) for path in paths if path.rsplit(GIT_SEP, 1)[-1] == "__init__.py"
+    ) - {""}
+    folders = set()
+    for path in paths:
+        parent = _parent(path)
+        while parent and parent not in folders:
+            folders.add(parent)
+            parent = _parent(parent)
+    by_tail = collections.defaultdict(set)
+    for folder in folders:
+        parts = folder.split(GIT_SEP)
+        for start in range(1, len(parts)):
+            by_tail[GIT_SEP.join(parts[start:])].add(folder)
+    unique = {tail: next(iter(found)) for tail, found in by_tail.items() if len(found) == 1}
+    return TreeFacts(packages, _stem_names(packages), unique)
+
+
+def _stem_names(packages):
+    """``{spelling: (package, full)}`` for each test-stem spelling of one package.
+
+    A package under ``src/`` is spelled in full by its path below its top-level
+    package, joined with ``_`` (``src/kiro_crew/eval/bench`` is ``eval_bench``), and
+    in short by any shorter trailing part of that path (``bench``). A short spelling
+    another package also has, such as ``backend``, names neither of them; a full
+    spelling outranks another package's short one. ``full`` says which kind it is.
+    """
+    full = collections.defaultdict(set)
+    short = collections.defaultdict(set)
+    for package in packages:
+        parts = package.split(GIT_SEP)
+        # src/<top-level package>/...: the top-level package itself has no spelling.
+        if parts[0] != "src" or len(parts) < 3:
+            continue
+        below = parts[2:]
+        full["_".join(below)].add(package)
+        for start in range(1, len(below)):
+            short["_".join(below[start:])].add(package)
+    names = {
+        name: (next(iter(found)), False)
+        for name, found in short.items()
+        if len(found) == 1 and name not in full
+    }
+    names.update(
+        {name: (next(iter(found)), True) for name, found in full.items() if len(found) == 1}
+    )
+    return names
+
+
+def _stem_target(path, facts, packages, folders, read):
+    """The changed package or folder a moved test's stem ties it to, else ``""``.
+
+    A stem prefix that spells a changed package in full is the repository's own
+    naming rule for its tests (``test/test_ledger_*.py`` covers
+    ``src/kiro_crew/ledger/``), so it counts on its own. Anything else a prefix
+    names, a package by a short spelling or a changed folder by its last name,
+    counts only when the test names that folder (``_names_folder``): folder names
+    repeat across trees (``ci`` is ``docs/ci/`` and ``scripts/ci/``), and short ones
+    are often common words (``test_crew_*`` is about Kiro Crew's crews, not
+    ``src/kiro_crew/apps/builtins/aws_control/crew/``).
+    """
+    text = None
+    for prefix in test_stem_prefixes(path):
+        package, full = facts.stem_names.get(prefix, ("", False))
+        if full and package in packages:
+            return package
+        candidates = sorted(folders.get(prefix, ()))
+        if package in packages and package not in candidates:
+            candidates.insert(0, package)
+        for folder in candidates:
+            if text is None:
+                text = _joined_path_parts(read(path))
+            if _names_folder(text, folder, facts):
+                return folder
+    return ""
+
+
+def _joined_path_parts(text):
+    """``text`` with quoted path parts joined by ``/`` written as one path, so
+    ``ROOT / "docker" / "seccomp"`` reads as ``"docker/seccomp"``.
+
+    shortcut: parts passed as separate arguments (``os.path.join(root, "docker",
+    "seccomp")``) stay apart, since a comma also separates list and dict items; join
+    them when a test names its folder only that way.
+    """
+    return _SLASH_JOINED_PARTS.sub(GIT_SEP, text)
+
+
+def _names_folder(text, folder, facts):
+    """True when ``text`` names ``folder``: its path, or a trailing part of it that
+    no other folder ends with, followed by ``/``; or its dotted name under ``src/``.
+    A part that holds a ``/`` itself is a path already, so any character that
+    cannot continue a name may end it (a quote, a space).
+
+    A path counts only where it starts, so the ``ci/`` inside ``scripts/ci/`` does
+    not name ``docs/ci/``; ``./`` and ``../`` may come before it.
+    """
+    parts = folder.split(GIT_SEP)
+    for start in range(len(parts)):
+        tail = GIT_SEP.join(parts[start:])
+        if start and facts.unique_tails.get(tail) != folder:
+            continue
+        end = r"(?![\w.-])" if GIT_SEP in tail else re.escape(GIT_SEP)
+        if re.search(r"(?<![\w.-])(?<![\w-]/)" + re.escape(tail) + end, text):
+            return True
+    if folder.startswith("src" + GIT_SEP):
+        dotted = folder[len("src" + GIT_SEP) :].replace(GIT_SEP, ".")
+        return bool(re.search(r"(?<![\w.])" + re.escape(dotted) + r"(?!\w)", text))
+    return False
+
+
+def _changed_folders(paths):
+    """Each folder holding one of ``paths``, at any depth, keyed by its last name.
+
+    A layout folder (``GENERIC_DIR_NAMES``) is left out: a test that names ``test/``
+    or ``scripts/`` says nothing about which file in it the test reads.
+    """
+    found = collections.defaultdict(set)
+    for path in paths:
+        parent = _parent(path)
+        while parent:
+            name = parent.rsplit(GIT_SEP, 1)[-1]
+            if name not in GENERIC_DIR_NAMES:
+                found[name].add(parent)
+            parent = _parent(parent)
+    return found
+
+
+def _is_prose_or_media(path):
+    return path.lower().endswith(_PROSE_OR_MEDIA_SUFFIXES)
+
+
+def _is_media(path):
+    return path.lower().endswith(_MEDIA_SUFFIXES)
+
+
+def changed_packages(paths, facts):
+    """Every package in ``facts`` that holds one of ``paths``, at any depth."""
+    found = set()
+    for path in paths:
+        parent = _parent(path)
+        while parent:
+            if parent in facts.packages:
+                found.add(parent)
+            parent = _parent(parent)
+    return found
+
+
 def _module_dir(path):
-    """The parent directory of ``path`` when it names a module, else ``""``.
+    """The parent directory of ``path`` when it is a module, else ``""``.
 
     A parent whose last component only describes layout (``test/``, ``scripts/``,
     ``.github/``) is not a module: those directories are flat and hold thousands of
-    unrelated files, so two files sharing one says nothing about either.
+    unrelated files, so two files sharing one says nothing about either. Neither is
+    ``.github/workflows/`` (see ``_is_github_workflow``).
     """
     parent = _parent(path)
     if not parent or parent.rsplit(GIT_SEP, 1)[-1] in GENERIC_DIR_NAMES:
         return ""
+    if _is_github_workflow(path):
+        return ""
     return parent
 
 
-def classify_overlap(moved, mine, read_moved):
+def classify_overlap(moved, mine, read_moved, read_mine=None, facts=None, gone=frozenset()):
     """Classify every moved file that overlaps ``mine``.
 
-    ``read_moved(path)`` returns the moved file's text on the base branch, or
-    ``""`` when it cannot be read (the base deleted it, or it is not text). It
-    is called once per moved ``.py`` file that reaches the ``import`` check, and
-    once per package ``__init__.py`` that check follows; each path is read at most
-    once per run. A PR that changed no ``.py`` file pays for no blob reads at all.
+    ``read_moved(path)`` returns a file's text on the base branch, and
+    ``read_mine(path)`` its text at this PR's head; each returns ``""`` when the
+    file cannot be read there (absent, or not text). A file is read only when a
+    class needs its text. ``read_moved`` reads a moved ``.py`` file that reaches
+    the ``import`` check and each package ``__init__.py`` that check follows; both
+    files of a moved workflow and a workflow of this PR, or of a moved file of
+    prose or media and one of this PR in its folder, when no code of this PR in a
+    module pairs them; and a moved test whose stem names a changed folder other
+    than by a package's full spelling. ``read_mine`` reads this PR's side of those
+    workflows and prose. A media file is never read. Each reader is asked about
+    each path at most once per run. Without ``read_mine``, a changed file is read
+    only as the base has it.
+
+    ``facts`` is ``tree_facts`` of the base tree plus both file lists; without it,
+    of the two file lists alone. ``gone`` holds the files the side that changed them
+    renamed or deleted: a moved file missing from the base tip, and a file of this
+    PR missing from its head.
 
     Returns a list of ``{"moved", "mine", "class"}`` dicts, ordered by moved
     path so two runs on the same pair of commits print the same line.
     """
+    if facts is None:
+        facts = tree_facts([*moved, *mine])
     mine_set = set(mine)
+    # A file of prose or media beside code in a module pairs with it, since code
+    # reads it (a prompt, an image). Two of them pair only through a link the merge
+    # can break, in any folder: a broken link fails a reader wherever it sits.
     mine_by_dir: dict[str, str] = {}
+    code_by_dir: dict[str, str] = {}
+    prose_by_folder: dict[str, list[str]] = {}
     for path in mine:
+        if _is_prose_or_media(path):
+            prose_by_folder.setdefault(_parent(path), []).append(path)
         module_dir = _module_dir(path)
-        if module_dir:
-            mine_by_dir.setdefault(module_dir, path)
+        if not module_dir:
+            continue
+        mine_by_dir.setdefault(module_dir, path)
+        if not _is_prose_or_media(path):
+            code_by_dir.setdefault(module_dir, path)
+    mine_workflows = [path for path in mine if _is_github_workflow(path)]
     changed_dotted = dotted_module_paths(mine)
-    dir_names = changed_dir_names(mine)
+    packages = changed_packages(mine, facts)
+    folders = _changed_folders(mine)
     blobs: dict[str, str] = {}
 
     def read_once(path):
         if path not in blobs:
-            blobs[path] = read_moved(path)
+            blobs[path] = "" if _is_media(path) else read_moved(path)
         return blobs[path]
+
+    head_blobs: dict[str, str] = {}
+
+    def read_head_once(path):
+        if read_mine is None:
+            return ""
+        if path not in head_blobs:
+            head_blobs[path] = "" if _is_media(path) else read_mine(path)
+        return head_blobs[path]
 
     overlaps = []
     for path in sorted(set(moved)):
         if path in mine_set:
             overlaps.append({"moved": path, "mine": path, "class": "same-file"})
             continue
-        sibling = mine_by_dir.get(_module_dir(path)) if _module_dir(path) else ""
+        module_dir = _module_dir(path)
+        if not _is_prose_or_media(path):
+            sibling = mine_by_dir.get(module_dir, "") if module_dir else ""
+        elif module_dir in code_by_dir:
+            sibling = code_by_dir[module_dir]
+        else:
+            sibling = _partner_by_reference(
+                path,
+                prose_by_folder.get(_parent(path), []),
+                read_once,
+                read_head_once,
+                functools.partial(_link_can_break, gone=gone),
+            )
+        if not sibling and mine_workflows and _is_github_workflow(path):
+            sibling = _partner_by_reference(
+                path, mine_workflows, read_once, read_head_once, _names_path
+            )
         if sibling:
             overlaps.append({"moved": path, "mine": sibling, "class": "same-dir"})
             continue
@@ -471,7 +803,7 @@ def classify_overlap(moved, mine, read_moved):
             if hit:
                 overlaps.append({"moved": path, "mine": hit, "class": "import"})
                 continue
-        stem_hit = next((p for p in test_stem_prefixes(path) if p in dir_names), "")
+        stem_hit = _stem_target(path, facts, packages, folders, read_once)
         if stem_hit:
             overlaps.append({"moved": path, "mine": stem_hit, "class": "test-stem"})
     return overlaps
@@ -508,12 +840,13 @@ def _fetch_base(base, runner=None):
 def _pr_files(pr, runner=None):
     if not re.match(r"^[0-9]+$", str(pr)):
         raise EnvError("--pr takes a PR number, got: {!r}".format(pr))
-    rc, out, _ = (runner or run)(
-        ["gh", "pr", "view", str(pr), "--json", "files", "-q", ".files[].path"]
-    )
+    endpoint = "repos/{owner}/{repo}/pulls/" + str(pr) + "/files"
+    # The jq holds no cmd.exe metacharacter (no `|`), so a gh.cmd launcher runs it.
+    jq = ".[].filename, .[].previous_filename // empty"
+    rc, out, _ = (runner or run)(["gh", "api", "--paginate", endpoint, "--jq", jq])
     if rc != 0:
-        raise EnvError("gh pr view {} --json files failed (is gh authenticated?)".format(pr))
-    return _lines(out)
+        raise EnvError("gh api {} failed (is gh authenticated?)".format(endpoint))
+    return list(dict.fromkeys(_lines(out)))
 
 
 def summarize(base="main", pr="", head="HEAD", runner=None):
@@ -539,7 +872,9 @@ def summarize(base="main", pr="", head="HEAD", runner=None):
         if _run(["git", "rev-parse", "--is-inside-work-tree"])[0] != 0:
             raise EnvError("not inside a git repository")
         _fetch_base(base, _run)
-        base_ref = "origin/{}".format(base)
+        # The ref the fetch wrote, in full: the short ``origin/<base>`` resolves a
+        # local branch, tag or other ref of that name first.
+        base_ref = "refs/remotes/origin/{}".format(base)
         base_head = _rev_parse(base_ref, _run)
         head_sha = _rev_parse(head, _run)
         # The base this head was tested on top of. kirocrew-prepare-pr rebases before
@@ -555,7 +890,9 @@ def summarize(base="main", pr="", head="HEAD", runner=None):
             raise EnvError("cannot count commits between the tested base and " + base_ref)
         commits = int(out or "0")
 
-        rc, out, _ = _run(["git", "diff", "--name-only", "-z", tested_base, base_head])
+        rc, out, _ = _run(
+            ["git", "diff", "--name-only", "--no-renames", "-z", tested_base, base_head]
+        )
         if rc != 0:
             raise EnvError("cannot list the files {} gained since the tested base".format(base_ref))
         moved = _nul_paths(out)
@@ -564,17 +901,39 @@ def summarize(base="main", pr="", head="HEAD", runner=None):
             mine = _pr_files(pr, _run)
         else:
             rc, out, _ = _run(
-                ["git", "diff", "--name-only", "-z", "{}...{}".format(base_ref, head_sha)]
+                [
+                    "git",
+                    "diff",
+                    "--name-only",
+                    "--no-renames",
+                    "-z",
+                    "{}...{}".format(base_ref, head_sha),
+                ]
             )
             if rc != 0:
                 raise EnvError("cannot list this branch's own changed files")
             mine = _nul_paths(out)
 
+        rc, out, _ = _run(["git", "ls-tree", "-r", "-z", "--name-only", base_head])
+        if rc != 0:
+            raise EnvError("cannot list the files of " + base_ref)
+        base_files = _nul_paths(out)
+        facts = tree_facts([*base_files, *moved, *mine])
+        rc, out, _ = _run(["git", "ls-tree", "-r", "-z", "--name-only", head_sha])
+        if rc != 0:
+            raise EnvError("cannot list the files of " + head)
+        on_base, on_head = set(base_files), set(_nul_paths(out))
+        gone = {p for p in moved if p not in on_base} | {p for p in mine if p not in on_head}
+
         def read_moved(path):
             rc, text, _ = _run(["git", "show", "{}:{}".format(base_head, path)])
             return text if rc == 0 else ""
 
-        overlap = classify_overlap(moved, mine, read_moved)
+        def read_mine(path):
+            rc, text, _ = _run(["git", "show", "{}:{}".format(head_sha, path)])
+            return text if rc == 0 else ""
+
+        overlap = classify_overlap(moved, mine, read_moved, read_mine, facts, gone)
         result.update(
             {
                 "ok": True,
@@ -635,12 +994,10 @@ def main(argv=None):
         help="Take the changed files from this PR instead of the local branch.",
     )
     args = parser.parse_args(list(argv) if argv is not None else None)
-    # The skill passes --base origin/<base> to its scripts, so accept that form
-    # rather than fetching refs/heads/origin/<base>, which never exists.
-    for remote_prefix in ("refs/remotes/origin/", "origin/"):
-        if args.base.startswith(remote_prefix):
-            args.base = args.base[len(remote_prefix) :]
-            break
+    # Loaded here, not at import: the readiness sweep imports this module through
+    # pr_status.py from a checkout of only the files that import needs.
+    base_ref = _sibling("_base_ref.py", "_prepare_pr_green_age_base_ref")
+    args.base = base_ref.base_branch(args.base)
 
     summary = summarize(base=args.base, pr=args.pr)
     line = format_line(summary)

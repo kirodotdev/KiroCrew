@@ -134,6 +134,10 @@ export interface MessageRenderContext {
    *  transcript. A host capability: absent, a sent quote card is a plain
    *  card, not a control. */
   onJumpToQuote?: (quote: MessageQuote) => void
+  /** The jump from a `>` quote in a sent message back to the reply it was
+   *  selected from (the message sent at `fromTs`), or null when no reply holds
+   *  its words. A host capability: absent, a sent `>` quote draws no jump. */
+  onJumpToQuotedText?: (quoted: string, fromTs: string) => (() => void) | null
   /** Drop mcp_oauth banners a Connections card already owns. */
   hideCardOwnedOAuth: boolean
   /** Whether a row's error notice may offer the "Ask the agent" hand-off.
@@ -596,6 +600,10 @@ export interface AssistantBubbleOptions {
   /** Who the reply's offscreen speaker heading names (a crewmate's chat: the
    *  crewmate). Absent: the product name, as on the main chat. */
   speakerName?: string
+  /** The selection toolbar's Quote hint, for a host whose `ctx.onQuote` fills
+   *  a composer other than the main chat's (the Side Chat). Absent: the
+   *  main-chat hint. */
+  quoteHint?: string
 }
 
 /**
@@ -665,6 +673,7 @@ export function renderAssistantBubble(
       onArtifactOpen={ctx.onArtifactOpen}
       onQuote={ctx.onQuote}
       onAsk={ctx.onAsk}
+      quoteHint={opts.quoteHint}
       // Session routing, from the host or absent. `MarkdownRenderer` gates on
       // (`onSessionOpen` AND `sessions`), so a host that wires neither keeps the
       // plain navigating link it has today.
@@ -775,9 +784,12 @@ export const defaultMessageRenderers: readonly MessageRenderer[] = [
           timestampTitle={fmtMessageTimeFull(m.ts)}
           renderContent={(c, mt) => renderUserContent({ content: c, meta: mt, onFileOpen: ctx.onFileOpen, onFolderOpen: ctx.onFolderOpen, onArtifactOpen: ctx.onArtifactOpen })}
           continuesRun={continuesAuthorRun(ctx.messages, ctx.index)}
+          messageIndex={ctx.index}
+          messageTs={m.ts}
           onReplyInThread={replyInThreadFor(m, ctx)}
           onQuoteMessage={quoteMessageFor(m, ctx, 'user')}
           onJumpToQuote={ctx.onJumpToQuote}
+          onJumpToQuotedText={ctx.onJumpToQuotedText}
         />
       )
       // The bubble alone on every surface without a thread footer to draw, so

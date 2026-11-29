@@ -154,6 +154,12 @@ def rekey(
     provider.client.rekey uniformly): this client's dispatch loop carries no
     per-agent watchdog snapshot, so both are accepted and deliberately not
     stored."""
+    from kiro_crew.aws_vend import state as aws_state
+
+    # A process handed from one chat to another loses its AWS hand-out bearer:
+    # what the earlier chat left running under it would ask as the later chat.
+    if self._session_key and self._session_key != session_key:
+        aws_state.forget_host(self)
     self._session_key = session_key
     self._channel_id = channel_id
     self._last_activity = time.monotonic()
@@ -178,6 +184,7 @@ def rekey(
         session_key,
         channel_id,
         self._stub_session_token,
+        self._spawn_work_dir,
     )
     # The token deliberately SURVIVES a rekey (see __init__: a fresh one would
     # leave the live MCP children carrying a name no claim will ever mention
@@ -212,6 +219,7 @@ def reclaim(self: AcpClient) -> None:
         self._session_key or "",
         self._channel_id,
         self._stub_session_token,
+        self._spawn_work_dir,
     )
 
 
@@ -276,7 +284,7 @@ async def _session_work_dir(self: AcpClient) -> str:
 async def _cleanup_failed_live_spawn(self: AcpClient) -> None:
     """Kill a failed live child and always release its workspace binding."""
     try:
-        await self._kill_process(force=True)
+        await self._kill_process_ending_leftovers(force=True)
     finally:
         await self._discard_bound_workspace()
         # A failed startup that already wrote the seed owns one too, and the
@@ -990,6 +998,26 @@ async def _registration_throttle_line(self: AcpClient) -> str | None:
     return line
 
 
+async def _kill_process_ending_leftovers(self: AcpClient, **kill_kwargs: Any) -> None:
+    """Run ``_kill_process(**kill_kwargs)`` and end the jobs the root left in its session.
+
+    Every stop of a live agent goes through here: ``shutdown``, a failed start or fresh
+    conversation, and the stops that end one mid-session (a gate tripwire, a stalled tool
+    or stdin, a steer loop that ignored its cancel). A job the agent's shell left running
+    sits in the root's session but outside its tree: no walk from the root finds it and
+    no group signal reaches it, so the kill alone leaves it running after the session.
+    ``kill_ending_session_leftovers`` ends it once the root is gone. The keywords pass
+    through unchanged, because the claude idle reader wraps ``_kill_process`` in a
+    function that takes only ``force``.
+    """
+    process = getattr(self, "_process", None)
+    await kill_ending_session_leftovers(
+        process.pid if process is not None and process.returncode is None else None,
+        getattr(self, "_start_time", None),
+        functools.partial(self._kill_process, **kill_kwargs),
+    )
+
+
 async def shutdown(self: AcpClient) -> None:
     """Gracefully stop the ACP process."""
     # This session is ending for good (a rekey reuses the runtime and never
@@ -1044,20 +1072,12 @@ async def shutdown(self: AcpClient) -> None:
     # wait per session could leave the later ones unclosed.
     #
     # What the root left in its session outside its tree is ended once the kill
-    # has returned or raised (`kill_ending_session_leftovers`).
+    # has returned or raised (`_kill_process_ending_leftovers`).
     try:
-        process = self._process
         if self._is_kiro:
-            kill = functools.partial(
-                self._kill_process, force=True, exit_grace=_EOF_EXIT_GRACE_SECS
-            )
+            await self._kill_process_ending_leftovers(force=True, exit_grace=_EOF_EXIT_GRACE_SECS)
         else:
-            kill = functools.partial(self._kill_process, force=True)
-        await kill_ending_session_leftovers(
-            process.pid if process is not None and process.returncode is None else None,
-            getattr(self, "_start_time", None),
-            kill,
-        )
+            await self._kill_process_ending_leftovers(force=True)
     finally:
         await self._discard_bound_workspace()
         # `finally` for the same reason the kill above has one: `_reset_state`

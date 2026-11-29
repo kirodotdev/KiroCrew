@@ -85,6 +85,7 @@ from kiro_crew.mcp_caller import CallerContext  # noqa: F401 - not a seam
 from kiro_crew.mcp_caller import new_tenant_nonce  # noqa: F401 - not a seam
 from kiro_crew.mcp_caller import _parent_pid as _ppid_fn  # noqa: F401
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS  # noqa: F401 - not a seam
+from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import socketsec  # noqa: F401
 from kiro_crew.mcp_gateway import tool_surface  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway import backend_record, credwatch, hazards, launch_approval, transport
@@ -167,9 +168,13 @@ from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
     REGISTERED_CAPABILITIES,
     _await_declaring_agent,
     _declaring_agent,
+    _frame_lines,
     _handle_connection,
+    _holds_answer_off_the_table,
     _is_era_probe,
     _method_not_found,
+    _read_line_or_gone,
+    _should_leave_unshareable,
     _teardown_connection,
     _warn_no_declared_env,
 )
@@ -332,6 +337,7 @@ from kiro_crew.mcp_gateway.daemon.wire import (  # noqa: F401
     _WRITE_REPLY_TIMEOUT_SECS,
     STUB_KEEPALIVE_TYPE,
     _drain_inbox_to_stub,
+    _finish_write,
     _is_ping_frame,
     _jsonrpc_error,
     _jsonrpc_parse_error,
@@ -1544,6 +1550,11 @@ async def _acquire_backend(
             raise _TargetUnknown(
                 f"ssh-agent socket decision changed for server {pool_key.server_name!r}"
             )
+        # Resolved before the child exists: an await after the spawn could be
+        # cancelled and leave a process nothing registered or reaps.
+        configured_folders = await asyncio.to_thread(
+            _scope_hooks.launch_folders, list(args), fresh_target[3]
+        )
         backend = await spawn_backend(
             pool_key=pool_key,
             command=command,
@@ -1571,6 +1582,9 @@ async def _acquire_backend(
             spawn_env.pop(_sk, None)
         backend.control_plane = control_plane
         backend.control_plane_denial = denial[0] if not control_plane and denial else ""
+        # The folders the server was configured with stay in its roots once the
+        # gateway answers them (``backend_caller_scope``).
+        _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
@@ -1730,8 +1744,13 @@ def main() -> None:
     # every later config_dir() is a cheap lookup; a fresh install with no legacy
     # home just creates the directory.
     from kiro_crew.config.paths import ensure_data_home
+    from kiro_crew.config.validation import prime_extension_config_keys
 
     ensure_data_home()
+    # Before the first config load (telemetry reads it next): validation only
+    # reads the app and plugin key snapshot, so an unprimed one warns about
+    # every top-level section a plugin owns. Synchronous, so off the loop.
+    prime_extension_config_keys()
     _prepare_telemetry()
     # The gateway's PATH part, for the launch approval fold. Taken out of the
     # env so no backend inherits it.

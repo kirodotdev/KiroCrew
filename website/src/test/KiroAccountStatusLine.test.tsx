@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { cleanup, screen, waitFor } from '@testing-library/react'
+import { act, cleanup, screen, waitFor } from '@testing-library/react'
 import { renderWithProviders } from './helpers'
 import { KiroAccountStatusLine } from '../pages/developer/KiroAccountStatusLine'
 import { KIRO_SIGN_IN_PATH } from '../pages/developer/kiroSignInLink'
@@ -39,6 +39,37 @@ describe('KiroAccountStatusLine', () => {
     renderWithProviders(<KiroAccountStatusLine />)
     await waitFor(() => expect(screen.getByTestId('kiro-account-status')).toHaveTextContent('Using your Kiro CLI sign-in'))
     expect(screen.queryByText('Not signed in')).toBeNull()
+  })
+
+  it.each([
+    [{ api_key_in_use: true, api_key_ignored: false }, 'Running on KIRO_API_KEY', false],
+    [{ api_key_in_use: false, api_key_ignored: true }, 'Not signed in', true],
+  ])('says what a KIRO_API_KEY does for the built-in engine (%o)', async (engine, expected, hint) => {
+    kasLoginStatus.mockResolvedValue({ ...SIGNED_IN, authenticated: false, provider: '', identity: '' })
+    const { queryClient } = renderWithProviders(<KiroAccountStatusLine />)
+    await waitFor(() => expect(screen.getByTestId('kiro-account-status')).toHaveTextContent('Not signed in'))
+    // With no key set, nothing about a key.
+    expect(screen.queryByTestId('kiro-account-api-key-ignored')).toBeNull()
+    act(() => { queryClient.setQueryData(['kas-bundle'], engine) })
+    // Not while another harness is the main one: an entry left from before a switch says nothing.
+    expect(screen.getByTestId('kiro-account-status')).toHaveTextContent('Not signed in')
+    expect(screen.queryByTestId('kiro-account-api-key-ignored')).toBeNull()
+    act(() => { queryClient.setQueryData(['kirocrewConfig'], { agent: { acp_backend: 'kas' } }) })
+    await waitFor(() => expect(screen.getByTestId('kiro-account-status')).toHaveTextContent(expected))
+    if (hint) expect(screen.getByTestId('kiro-account-api-key-ignored')).toHaveTextContent('To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.')
+    else expect(screen.queryByTestId('kiro-account-api-key-ignored')).toBeNull()
+  })
+
+  it('signed in with a KIRO_API_KEY set: says the sign-in is used instead, and names no setting', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_IN)
+    const { queryClient } = renderWithProviders(<KiroAccountStatusLine />)
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], { agent: { acp_backend: 'kas' } })
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false, api_key_ignored: true })
+    })
+    const line = await screen.findByTestId('kiro-account-api-key-ignored')
+    expect(line).toHaveTextContent('Your Kiro sign-in is used instead of KIRO_API_KEY.')
+    expect(line).not.toHaveTextContent('agent.kas_api_key_sign_in')
   })
 
   it.each([

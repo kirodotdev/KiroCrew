@@ -242,6 +242,17 @@ export interface KasBundleStatus {
    * and from an older gateway that sends no such key.
    */
   chat_needs_sign_in?: boolean
+  /**
+   * Owner only: the built-in engine's next spawn signs in with the `KIRO_API_KEY`
+   * set on this host (`agent.kas_api_key_sign_in`), so a chat starts with no sign-in
+   * stored here. A flag only: the key itself never leaves the gateway.
+   */
+  api_key_in_use?: boolean
+  /**
+   * Owner only: a `KIRO_API_KEY` is set on this host, but new chats run on the
+   * built-in engine, which is started without it.
+   */
+  api_key_ignored?: boolean
 }
 
 export interface KasLoginStatus {
@@ -278,6 +289,13 @@ export interface KasLoginStatus {
    */
   usable: boolean
   /**
+   * The AWS Region and 12-digit AWS account of the Kiro profile a company
+   * sign-in (IAM Identity Center or External IdP) runs in, from its profile
+   * ARN. null for any other sign-in, whose profile is Kiro's own, and when
+   * signed out; absent on an older gateway.
+   */
+  profile?: { region: string; account: string } | null
+  /**
    * What the Company SSO form starts filled in with when this browser has
    * submitted none: the saved `agent.kas_sso_start_url` / `agent.kas_sso_region`,
    * else the edition's default. Both '' when nothing supplies one; absent on an
@@ -290,6 +308,11 @@ export interface KasLoginStatus {
    * older gateway.
    */
   local_agent_off_start_urls?: string[]
+  /**
+   * True in an LTS build: only Company SSO can start, since a Builder ID or
+   * social sign-in would close its gate. Absent on an older gateway.
+   */
+  organisation_only?: boolean
 }
 
 /** One stored sign-in as `/api/kas-login/sources` names it. No token, no ARN. */

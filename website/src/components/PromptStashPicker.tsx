@@ -1,13 +1,17 @@
 import { useEffect, useId, useRef, useState } from 'react'
 import type React from 'react'
 import { Trash2 } from 'lucide-react'
+import { fmtList } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import type { PromptStashState } from '../hooks/usePromptStash'
-import { isStashChord } from '../utils/promptStash'
+import { pathBasename } from '../utils/pathBasename'
+import { isStashChord, stashEntryFiles, type PromptStashEntry } from '../utils/promptStash'
 
-/** The first line with something on it, the row's whole label. */
-function firstLine(text: string): string {
-  return text.split('\n').find(line => line.trim() !== '')?.trim() ?? ''
+/** The row's whole label: the first line with something on it, or for a
+ *  draft of files alone, the files' names. */
+function rowLabel(entry: PromptStashEntry): string {
+  const line = entry.text.split('\n').find(l => l.trim() !== '')?.trim() ?? ''
+  return line || fmtList(stashEntryFiles(entry).map(p => pathBasename(p) || p))
 }
 
 /**
@@ -95,7 +99,7 @@ export default function PromptStashPicker({ stash, touch, onFocusInput }: {
             onMouseMove={() => { if (i !== index) setActive(i) }}
             className={`flex min-w-0 cursor-pointer items-center gap-2 rounded-lg px-2 py-1 ${i === index ? 'bg-bg-hover' : ''}`}
           >
-            <span className="min-w-0 flex-1 truncate text-[12px] text-text">{firstLine(entry.text)}</span>
+            <span className="min-w-0 flex-1 truncate text-[12px] text-text">{rowLabel(entry)}</span>
             {/* Hidden from assistive tech, whose path is the Delete key the hint names: an option's children are presentational. */}
             <button
               type="button"

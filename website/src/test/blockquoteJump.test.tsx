@@ -3,6 +3,10 @@ import { fireEvent, render, screen } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import { QuoteJumpCtx } from '../components/markdown/contexts'
 import UserMessage from '../pages/chat/UserMessage'
+import ChatMessageList from '../app-sdk/ChatMessageList'
+import JumpRevealContext, { NO_JUMP_REVEAL } from '../hooks/JumpRevealContext'
+import type { ChatMessage } from '../types'
+import { installHighlightApiStub, registeredRanges } from './highlightApiStub'
 
 const JUMP = 'Jump to the quoted message'
 
@@ -57,6 +61,27 @@ describe('blockquote jump button', () => {
     fireEvent.doubleClick(button)
     expect(jump).toHaveBeenCalledTimes(1)
     expect(screen.queryByRole('textbox')).toBeNull()
+  })
+
+  it('is offered on a ChatMessageList host, and the row the host lands on marks the quoted words', () => {
+    installHighlightApiStub()
+    const jump = vi.fn()
+    const onJumpToQuotedText = vi.fn(() => jump)
+    const messages: ChatMessage[] = [
+      { role: 'assistant', content: 'Install Kiro Crew first', cls: '', ts: 't1', meta: { mid: 'm1' } },
+      { role: 'user', content: '> Kiro Crew\n\nwhy?', cls: '', ts: 't2', meta: { mid: 'm2' } },
+    ]
+    render(
+      <JumpRevealContext.Provider value={{ ...NO_JUMP_REVEAL, ts: 't1', mid: 'm1', quoted: '> Kiro Crew' }}>
+        <ChatMessageList messages={messages} running={false} onJumpToQuotedText={onJumpToQuotedText} />
+      </JumpRevealContext.Provider>,
+    )
+    expect(onJumpToQuotedText).toHaveBeenCalledWith('> Kiro Crew', 't2')
+    fireEvent.click(screen.getByRole('button', { name: JUMP }))
+    expect(jump).toHaveBeenCalledTimes(1)
+    const marked = registeredRanges('mc-quote-mark')
+    expect(marked.map(r => r.toString())).toEqual(['Kiro Crew'])
+    expect(marked[0].startContainer.textContent).toBe('Install Kiro Crew first')
   })
 
   it('looks again when earlier rows load, so a reply paged in after the row drew gets its jump', () => {

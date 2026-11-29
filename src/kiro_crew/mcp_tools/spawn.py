@@ -214,7 +214,15 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
     # true, so only the raw call can say which block the caller named.
     raw = mcp_core.current_call_raw_args()
     named_true = [g for g in ("memory", "lessons") if raw.get(f"include_{g}") is True]
+    # A call that names no include_memory leaves it to agent.subagent_memory, which
+    # the gateway reads (``memory_default``). A crew delegation runs on that
+    # member's own store, which the parent cannot brief from, so it keeps memory.
+    # A call reached with no tools/call in flight has no raw args: its own count.
+    memory_default = not isinstance(
+        (raw or (args if isinstance(args, dict) else {})).get("include_memory"), bool
+    )
     args = validate_tool_args(args, SPAWN_RUN_SCHEMA)
+    memory_default = memory_default and not (args.get("crew") or args.get("target_member"))
 
     tasks = args.get("tasks")
     task = args.get("task")
@@ -418,6 +426,8 @@ def spawn_run(name: str, args: dict[str, Any]) -> str | DeferredTool:
             body["silent"] = True
         if not inc_memory:
             body["include_memory"] = False
+        elif memory_default:
+            body["memory_default"] = True
         if not inc_lessons:
             body["include_lessons"] = False
         if not inc_project:

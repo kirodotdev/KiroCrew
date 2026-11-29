@@ -484,6 +484,16 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # dashboard/handlers/aws_consent.py; both read text this module already
         # scrubbed.
         "apps/builtins/aws_control/backend/accounts.py",
+        # The AWS hand-out's text builders (``aws_vend``). They return text and
+        # emit nothing: `identity.card_text` redacts the agent's task and a failed
+        # reading's detail as a first-use card's text is BUILT, `access.answer`
+        # redacts that detail as the access tool's refusal is built, and
+        # `resolve` redacts the host setup's error line it hands to both. The card
+        # reaches a person through the permission prompt and the refusal reaches
+        # the agent as the tool's result.
+        "aws_vend/access.py",
+        "aws_vend/identity.py",
+        "aws_vend/resolve.py",
         # Same shape, one layer earlier: scrubs runner-supplied job payload as the
         # run record is BUILT and persisted. `_redact` covers `step`, `error` and
         # each progress line, and `_json_safe` recurses through nested structures
@@ -1433,22 +1443,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "apps/builtins/issue_radar/backend/http_routes/ai.py",
         "apps/builtins/issue_radar/backend/http_routes/recommendations.py",
         "apps/builtins/issue_radar/backend/http_routes/tagging.py",
-        "apps/builtins/meetings/backend/domain/session.py",
-        # Live translation redacts the MODEL's answer before writing it to the
-        # meeting's translations.json. The source line was already redacted at
-        # dispatch, so this covers only what a model reintroduced, and the
-        # user-visible surface is the app's own translations route.
-        "apps/builtins/meetings/backend/domain/translate.py",
-        "apps/builtins/meetings/backend/providers/calendar.py",
-        "apps/builtins/meetings/backend/providers/tasks.py",
-        # `_common.dispatch_line` is the transcript-ingress boundary every producer
-        # (speech, the broadcast bar, an audio import) redacts through — inbound
-        # scrubbing before the line reaches disk and the agents, same
-        # classification as its siblings below.
-        "apps/builtins/meetings/backend/routes/_common.py",
-        "apps/builtins/meetings/backend/routes/agents.py",
-        "apps/builtins/meetings/backend/routes/meeting_lifecycle.py",
-        "apps/builtins/meetings/backend/routes/tasks.py",
         "apps/builtins/papyrus/backend/routes.py",
         "apps/builtins/pptx_maker/backend/decks.py",
         "apps/builtins/pptx_maker/backend/routes.py",

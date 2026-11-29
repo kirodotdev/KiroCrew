@@ -120,7 +120,7 @@ BASELINE: dict[str, tuple[int, str]] = {
     ),
     "slack/gateway_runtime/subagent_wiring.py": (1, "owner DM with a subagent notice"),
     "slack/handler_runtime/commands.py": (
-        94,
+        93,
         "slash and text command replies: fixed status and help text, the"
         " channel-agent link refusal, the !channel and !voice global"
         " config-save refusals, the !voice global usage reply, the !bot"
@@ -136,8 +136,9 @@ BASELINE: dict[str, tuple[int, str]] = {
         "turn answer, its parts, and redaction and failure notices",
     ),
     "slack/handler_runtime/dispatch.py": (
-        10,
-        "command and hook replies, status and permission notices, the shared-user refusal",
+        11,
+        "command and hook replies, status and permission notices, the shared-user refusal,"
+        " the fixed `sessions` pointer to the DM",
     ),
     "slack/handler_runtime/inbound.py": (
         4,

@@ -1409,7 +1409,7 @@ class TestEveryOutputSiteIsListed:
         ("rel", "function", "seam"),
         [
             ("slack/code_channels/surface.py", "display_text", redaction_seams.CHANNELS),
-            ("dashboard/chat_turn/tool_rows.py", "_on_tool_call", redaction_seams.CHANNELS),
+            ("dashboard/chat_turn/tool_rows.py", "_mirror_step_title", redaction_seams.CHANNELS),
             ("mcp_core_parts/history.py", "_redact_history_output", redaction_seams.CHAT),
         ],
     )

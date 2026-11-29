@@ -863,7 +863,9 @@ def test_scoped_runner_runs_every_batch_after_a_failure(monkeypatch, capsys) -> 
     """``run_scoped_tests.py --surface`` is the profile's per-surface gate; it must
     not stop at the first red batch either."""
     scoped = importlib.import_module("run_scoped_tests")
-    monkeypatch.setattr(scoped, "plan", lambda _surface, _base: (["t1", "t2", "t3"], "related"))
+    monkeypatch.setattr(
+        scoped, "plan", lambda _surface, _base, **_tiers: (["t1", "t2", "t3"], "related")
+    )
     monkeypatch.setattr(scoped, "argv_batches", lambda _build, targets: [["pytest", t] for t in targets])
     ran: list[str] = []
 
@@ -1002,6 +1004,35 @@ def test_an_empty_platform_list_drops_nothing(
     targets, verdict = selector.related_targets("backend", [f"test/{_LISTED}"], root=root)
     assert f"test/{_LISTED}" in targets
     assert "not collected" not in verdict
+
+
+# ---------------------------------------------------------------------------
+# selection: a fixture tree is read from disk, never from a walk kept by its path
+# ---------------------------------------------------------------------------
+
+
+def test_a_second_tree_at_the_same_path_is_walked_afresh(
+    tmp_path, monkeypatch, collect_ignore_helpers
+) -> None:
+    """pytest hands a passing test's removed ``tmp_path`` to a later test whose name
+    shares its first 30 characters, so one path holds two trees in one worker. Both
+    readers of the test-tree walk must answer the second tree from its own files."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
+    root = tmp_path / "repo"
+    (root / "src" / "kiro_crew").mkdir(parents=True)
+    (root / "src" / "kiro_crew" / "widget.py").write_text("X = 1\n", encoding="utf-8")
+    (root / "test").mkdir()
+    guard_text = "from source_corpus import iter_source_texts\n"
+    diff = ["src/kiro_crew/widget.py"]
+    (root / "test" / "test_widget.py").write_text(guard_text, encoding="utf-8")
+    assert selector.related_targets("backend", diff, root=root)[0] == ["test/test_widget.py"]
+    assert selector.tree_scan_targets(root) == ["test/test_widget.py"]
+
+    (root / "test" / "test_widget_extra.py").write_text(guard_text, encoding="utf-8")
+    both = ["test/test_widget.py", "test/test_widget_extra.py"]
+    assert selector.related_targets("backend", diff, root=root)[0] == both
+    assert selector.tree_scan_targets(root) == both
 
 
 _BARE_INTERPRETER_GROUP = "local_gate_bare_interpreter"
@@ -1194,6 +1225,45 @@ def test_the_tree_scan_tier_adds_nothing_without_a_src_change(gate, monkeypatch)
     assert "tree scans: no src/ change, none needed" in plan.notes
 
 
+def test_the_backend_gate_adds_the_tree_scan_tier_it_is_asked_for(
+    monkeypatch, collect_ignore_helpers
+) -> None:
+    """``run_scoped_tests.py --surface backend --tree-scans`` is the prepare-pr floor's
+    backend gate. A change to ``cron_turn.py`` alone never selects the guard that pins
+    the names code outside the messaging pipeline imports from it, so only the tier
+    runs it, after the related set."""
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(collect_ignore_helpers, "PLATFORM_IGNORED", frozenset())
+    monkeypatch.setattr(selector, "resolve_base", lambda base: base)
+    changed = ["src/kiro_crew/slack/gateway_runtime/cron_turn.py"]
+    monkeypatch.setattr(selector, "changed_files", lambda base: changed)
+    guard = "test/test_channel_turn_structure.py"
+    related, _verdict = selector.plan("backend", "origin/main")
+    targets, verdict = selector.plan("backend", "origin/main", tree_scans=True)
+    assert guard not in related
+    assert guard in targets
+    assert targets[: len(related)] == related
+    assert "whole-tree guard file(s) not already related" in verdict
+
+
+def test_the_backend_gate_tree_scan_tier_needs_a_src_change(monkeypatch) -> None:
+    selector = importlib.import_module("run_scoped_tests")
+    monkeypatch.setattr(selector, "resolve_base", lambda base: base)
+    monkeypatch.setattr(selector, "changed_files", lambda base: ["docs/README.md"])
+    related, _verdict = selector.plan("backend", "origin/main")
+    targets, verdict = selector.plan("backend", "origin/main", tree_scans=True)
+    assert targets == related
+    assert verdict.endswith("; tree scans: no src/ change, none needed")
+
+
+def test_the_tree_scan_tier_is_refused_for_the_frontend_surface(capsys) -> None:
+    selector = importlib.import_module("run_scoped_tests")
+    with pytest.raises(SystemExit) as raised:
+        selector.main(["--surface", "frontend", "--tree-scans"])
+    assert raised.value.code == 2
+    assert "pass it with --surface backend" in capsys.readouterr().err
+
+
 # ---------------------------------------------------------------------------
 # selection: a test that reaches a changed module through a facade
 # (the re-export parser these reach is scripts/run_scoped_tests_facades.py)
@@ -1370,15 +1440,12 @@ _COMPOSING_PACKAGE = {
     ],
 )
 def test_each_way_a_module_offers_a_changed_module_name_is_read(
-    tmp_path, request, facade, source, changed, extra, offered
+    tmp_path, facade, source, changed, extra, offered
 ) -> None:
     """Every spelling of an offer this tree uses is read, an import the module only
     uses is not an offer, and a mirror or compose facade serves what its owner
     defines (not what the owner imports)."""
     selector = importlib.import_module("run_scoped_tests")
-    # The selector caches a tree's file list by its root, and a passed case's
-    # tmp_path is deleted and handed to the next case, so each case gets its own root.
-    root = tmp_path / request.node.callspec.id
     files = {
         "src/kiro_crew/__init__.py": "",
         _PACKAGE: "HEADER_RE = 1\n",
@@ -1397,10 +1464,10 @@ def test_each_way_a_module_offers_a_changed_module_name_is_read(
         facade: source,
     }
     for rel, text in files.items():
-        target = root / rel
+        target = tmp_path / rel
         target.parent.mkdir(parents=True, exist_ok=True)
         target.write_text(text, encoding="utf-8")
-    assert selector.facade_reexports([changed], root).get(facade, set()) == offered
+    assert selector.facade_reexports([changed], tmp_path).get(facade, set()) == offered
 
 
 def test_a_test_importing_from_a_package_facade_is_selected(

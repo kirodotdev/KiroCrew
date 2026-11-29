@@ -257,7 +257,10 @@ holding their Kiro token. Name each operation in the manifest:
 ```
 
 Installing approves none of them: the trust prompt lists the names, and the owner
-approves them on the app's detail page. An update that adds a name holds it there too;
+approves them on the app's detail page (`/apps/detail/<name>`) while the app is enabled:
+its notice lists the waiting names, and its button reads **Approve these Kiro
+operations**, or **Approve new permissions** when other permissions wait too or some
+names were approved before. An update that adds a name holds it there too;
 the names already approved keep working. The gateway forwards only a name that is declared and approved, by exact match.
 
 From your backend, with your app token (no `permissions.api` entry is needed):
@@ -306,6 +309,15 @@ null}`; `upstream` is `{status, type, message}` when the BFF answered an error:
 Show the sign-in codes to the person as they are: the message already says to sign in
 to Kiro in Settings. None of them is a 401, so your client's app-token renewal does not
 fire on them.
+
+**Moving from your own `/kiro/` routes.** Before level 12 an app could serve `/kiro/...`
+from its own `backend.hooks.routes`. From level 12 the gateway answers every
+`POST /api/apps/<name>/kiro/<operation>` itself, so an app's own POST routes there are
+no longer reached at that path, and the gateway logs a warning naming each one when it
+wires the app up.
+Declare the operations in `permissions.kiroOperations` and have the owner approve them,
+then read the gateway's error body: `error` is the message text and `code` sits beside
+it, not inside an `error` object.
 
 ## Embedded Chat
 
@@ -499,6 +511,18 @@ answer like `/clear` is sent as the literal words. When no turn is running the
 steer replies `unavailable` and the typed answer is put back in the message box,
 unsent, rather than dropped.
 
+The embed cannot show or answer a change card, a guide offer or a browser `ask`
+(sign-in, a code, taking over), and draws an MCP server's question read-only.
+While the session waits on one, it shows one text notice above the composer.
+While the transcript read's `needs_full_chat` is true (a change card the person
+can still act on, a live guide offer or a browser `ask`), it reads "This session
+is waiting on something this view can't show or answer. Open it in Sessions to
+respond." When only an MCP server's question in the read has no answer while a
+turn runs, it reads "This question can't be answered here. Answer it in
+Sessions." The notice is text only, with no button or link; the person answers in
+Sessions. The slot read (`GET /api/chat/slots/<key>`) carries `needs_full_chat`
+as the slot list does.
+
 What the embed does not do, one line each:
 
 - No frame stream of its own. Every row comes from the transcript read, which
@@ -514,6 +538,9 @@ What the embed does not do, one line each:
   approval card approves the call and sets the session's approval policy to
   auto-approve, so later tool calls in that session run without asking until
   the policy is changed.
+- No way to answer those waits in a hidden chat. A chat your app keeps out of
+  the session lists (`permissions.hiddenSessions`) is not listed in Sessions, so
+  an app whose hidden chats can hold these waits shows them with `ChatPanel`.
 
 ### Composer
 
@@ -2916,7 +2943,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `supports_pinned_walk()` | Level 14. `True` when this platform can open a path relative to a directory descriptor without following a link. `False` on Windows: refuse a path the person named rather than open it by name. |
 | `is_reparse_point(path)` | Level 14. `True` when `path` itself is a symlink or, on Windows, any reparse point (wider than `is_link_or_junction` there). A cheap first refusal at the name, not the guard. |
 | `pin_parent(resolved_parent, *, what)` | Level 14. An open descriptor for an already-resolved directory, walked one component at a time without following a link. Raises `PinnedPathRefusal` for a component that is a link or not a directory. Close the descriptor yourself. Only when `supports_pinned_walk()` is `True`. |
-| `copy_file_pinned(src, dst, *, dir_fd=None, name=None, force_mode=None, max_bytes=None, expected_src_ident=None, on_skip=None, on_created=None)` | Level 14. Copies one file from a descriptor judged before a byte is read, opened through `dir_fd` + `name` when given. `True` when copied; `False` when refused, with `on_skip(reason, src)` told `"symlink"`, `"not_regular"` (a hardlinked or non-regular file), `"identity_changed"` (not the inode `expected_src_ident` names) or `"too_large"` (over `max_bytes`, checked before and while copying). `dst` is created exclusively and never overwritten (`FileExistsError`), so put it in a directory you just created. `on_created` gets the copy's `fstat`. Other `OSError`s propagate. It does not check sensitive paths: call `is_sensitive_path` first. |
+| `copy_file_pinned(src, dst, *, dir_fd=None, name=None, force_mode=None, max_bytes=None, expected_src_ident=None, on_skip=None, on_created=None)` | Level 14. Copies one file from a descriptor judged before a byte is read, opened through `dir_fd` + `name` when given. `True` when copied; `False` when refused, with `on_skip(reason, src)` told `"symlink"`, `"not_regular"` (a hardlinked or non-regular file), `"identity_changed"` (not the inode `expected_src_ident` names, or a file renamed over on every open) or `"too_large"` (over `max_bytes`, checked before and while copying). `dst` is created exclusively and never overwritten (`FileExistsError`), so put it in a directory you just created. `on_created` gets the copy's `fstat`. Other `OSError`s propagate. It does not check sensitive paths: call `is_sensitive_path` first. |
 | `fd_real_path(fd)` | Level 14. Where an open descriptor really is, from the kernel, or `None` when that cannot be read. Treat `None` as a refusal. |
 | `PinnedPathRefusal` | Level 14. Raised by `pin_parent`. It subclasses `Exception`, not `OSError`. |
 | `scrub_outbound(text)` | The same pass as [`ctx.scrub.outbound`](#content-scrubbing-ctxscrub), with the same rules: send only `.text`, and do not send when it raises. |

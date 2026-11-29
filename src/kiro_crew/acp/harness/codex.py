@@ -61,8 +61,9 @@ Codex is confined by Crew's sandbox and by nothing else
 ------------------------------------------------------
 ``ACP_BACKENDS_INTERNAL_SANDBOX`` does not name codex, so :attr:`internal_sandbox`
 is False and Crew's own seatbelt/bubblewrap wrapper is the only OS confinement a
-codex session gets. The Codex sandbox modes the adapter can apply are in-process
-policy, not an OS sandbox Crew's could nest inside.
+codex session gets. Codex's own sandbox modes build an OS sandbox (bubblewrap on
+Linux, Seatbelt on macOS) that cannot start inside Crew's; ``external-sandbox`` is
+the mode that leaves confinement to Crew.
 
 Crew's tool gate ENFORCES codex, so the spawn carries a credential mask on its
 ``SpawnPlan``. For an enforced host that mask is the only thing between a
@@ -176,6 +177,8 @@ from kiro_crew.acp.types import (
     METHOD_SESSION_UPDATE,
 )
 from kiro_crew.agent_sdk.codex_transcripts import delete_codex_session_files
+from kiro_crew.atomic_write import read_bytes_with_retry
+from kiro_crew.mate_worker import MATE_WORKER_AGENT
 from kiro_crew.providers.mirrors.codex import drop_unadvertised_transports
 from kiro_crew.sandbox import detect_backend, wrap_argv, wrap_argv_async
 
@@ -208,6 +211,20 @@ _CODEX_HOME_ENV = "CODEX_HOME"
 _DISABLED_STDIO_COMMAND = "true"
 _DISABLED_HTTP_URL = "http://127.0.0.1/"
 
+#: The ``config.toml`` files already logged as skipped: the read runs on every
+#: helper spawn, and one line per file per process is enough to trace it.
+_SKIPPED_CONFIG_LOGGED: set[Path] = set()
+
+
+def _log_skipped_config(config_file: Path, reason: str, exc: Exception) -> None:
+    """Warn once per process that *config_file* was skipped; never its path or content."""
+    if config_file in _SKIPPED_CONFIG_LOGGED:
+        return
+    _SKIPPED_CONFIG_LOGGED.add(config_file)
+    logger.warning(
+        "codex helper: config.toml skipped; reason=%s error=%s", reason, type(exc).__name__
+    )
+
 
 def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, Any]]:
     """Return one ``enabled = false`` entry per ``mcp_servers`` server, or ``{}``.
@@ -217,18 +234,30 @@ def _read_codex_mcp_disable_overrides(config_file: Path) -> dict[str, dict[str, 
     from ``config.toml`` by the time codex reads it. A server with neither key
     is left out: codex already rejects it without this override. Parsed with
     stdlib ``tomllib``, in config.toml order. A missing, unreadable or
-    malformed file yields ``{}``, so the caller injects no override. Blocking
-    file I/O: call it through ``asyncio.to_thread``.
+    malformed file yields ``{}``, so the caller injects no override; an
+    unreadable or malformed one is also logged once (:func:`_log_skipped_config`).
+    Decoded as ``utf-8-sig``, since codex accepts a file saved with a UTF-8
+    BOM (PowerShell 5.1's ``Out-File -Encoding utf8`` writes one) and a kept
+    U+FEFF would fail the parse; read through :func:`read_bytes_with_retry`,
+    so a Windows sharing violation while another process holds the file is
+    retried within that function's bounded budget (``_REPLACE_MAX_ATTEMPTS``
+    attempts, ``_REPLACE_BACKOFF_SECONDS`` apart) before the file counts as
+    unreadable. Blocking file I/O: call it through ``asyncio.to_thread``.
     """
     try:
         if not config_file.is_file():
             return {}
-        text = config_file.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError):
+        text = read_bytes_with_retry(config_file).decode("utf-8-sig")
+    except UnicodeDecodeError as exc:
+        _log_skipped_config(config_file, "undecodable", exc)
+        return {}
+    except OSError as exc:
+        _log_skipped_config(config_file, "unreadable", exc)
         return {}
     try:
         data = tomllib.loads(text)
-    except tomllib.TOMLDecodeError:
+    except tomllib.TOMLDecodeError as exc:
+        _log_skipped_config(config_file, "toml_invalid", exc)
         return {}
     servers = data.get("mcp_servers", {})
     if not isinstance(servers, dict):
@@ -398,11 +427,13 @@ def _parse_codex_version(text: str) -> tuple[int, int, int] | None:
 
     Upstream prints ``codex-cli 0.147.0`` and a vendor build ``0.165.0.810
     (stable)``; both carry the triple this compares. A whitespace token counts
-    when its first three dot-separated parts are all ASCII digits.
+    when its first three dot-separated parts are all ASCII digits and at most
+    nine characters long, so a longer run is skipped as unreadable rather than
+    raising out of ``int``.
     """
     for token in (text or "").split():
         parts = token.split(".")
-        if len(parts) >= 3 and all(p.isascii() and p.isdigit() for p in parts[:3]):
+        if len(parts) >= 3 and all(p.isascii() and p.isdigit() and len(p) <= 9 for p in parts[:3]):
             return int(parts[0]), int(parts[1]), int(parts[2])
     return None
 
@@ -674,8 +705,9 @@ class CodexHarness(MembershipHarness):
     #: spawn, or empty string when no override was computed.  Consumed by
     #: :meth:`apply_spawn_env` which runs on the spawn worker after the full env
     #: (including ``agent.env``) is assembled.
-    #: ``(home, work_dir)`` of a helper spawn (background agent or tool-less spec),
-    #: whose MCP servers :meth:`apply_spawn_env` disables; ``None`` otherwise.
+    #: ``(home, work_dir)`` of a helper spawn (background agent, tool-less spec or
+    #: Bot worker), whose MCP servers :meth:`apply_spawn_env` disables; ``None``
+    #: otherwise.
     _helper_spawn: tuple[Path, str | Path | None] | None = None
 
     backend = ACP_BACKEND_CODEX
@@ -779,10 +811,13 @@ class CodexHarness(MembershipHarness):
         is_background = ctx.agent == _bg_agent
         # A tool-less helper (a spec that mounts nothing) gets the same override:
         # it can call no MCP tool, so the operator's servers would start for
-        # nothing. codex keys agent and spec_generation per process,
-        # so no chat shares it.
-        is_helper = is_background or await asyncio.to_thread(
-            _spawn_spec_is_toolless, ctx.agent, ctx.work_dir
+        # nothing. So does a Bot's worker, so from codex-acp 2.8.0 it starts none
+        # of the config.toml servers beside its grant. codex keys agent and
+        # spec_generation per process, so no chat shares it.
+        is_helper = (
+            is_background
+            or ctx.agent == MATE_WORKER_AGENT
+            or await asyncio.to_thread(_spawn_spec_is_toolless, ctx.agent, ctx.work_dir)
         )
 
         # For helper sessions apply_spawn_env reads the user config.toml and the
@@ -801,17 +836,15 @@ class CodexHarness(MembershipHarness):
         # Known residuals: a server renamed after spawn starts its fleet again
         # under the new name until the runtime recycles, and one that switches
         # between command and url under the same name conflicts with the
-        # placeholder until then. This override is lost in a session/new or
-        # a restore that carries mcpServers. codex-acp's createSessionConfig
-        # sets the mcp_servers key of the config overrides that it sends to
-        # codex to those servers alone, and codex loads the config.toml
-        # servers beneath the overrides, so that session starts the
-        # config.toml servers too. A session whose spec mounts anything, a
-        # Bot's worker included, gets no override at all, so codex starts the
-        # config.toml servers beside the servers Crew mounts. A mounted server
-        # takes the place of a config.toml server with the same name
-        # (DISABLE_MCP_CONFIG_FILTERING below). codex-acp 2.3.0 has no
-        # per-session channel that would narrow them.
+        # placeholder until then. A session/new or a restore that carries
+        # mcpServers (a worker's grant) keeps this override from codex-acp
+        # 2.8.0: createSessionConfig writes those servers over the CODEX_CONFIG
+        # mcp_servers table, so a mounted server with a config.toml server's
+        # name still starts (DISABLE_MCP_CONFIG_FILTERING below). Up to 2.7.x
+        # it set that key to the session's servers alone, and codex loads the
+        # config.toml servers beneath the overrides, so such a session starts
+        # them too. Any other spec that mounts anything gets no override, so
+        # codex starts the config.toml servers beside the servers Crew mounts.
         self._helper_spawn = (ctx.home, ctx.work_dir) if is_helper else None
 
         return SpawnPlan(

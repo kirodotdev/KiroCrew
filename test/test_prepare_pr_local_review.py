@@ -1307,8 +1307,8 @@ def test_default_diff_base_honours_the_profiles_base_branch(parity_repo, tmp_pat
         str(parity_repo), None, str(tmp_path / "out"), str(tmp_path / "stage")
     )
 
-    assert summary["base_ref"] == "origin/release"
-    assert summary["base_sha"] == _git(parity_repo, "merge-base", "HEAD", "origin/release")
+    assert summary["base_ref"] == "refs/remotes/origin/release"
+    assert summary["base_sha"] == _git(parity_repo, "merge-base", "HEAD", summary["base_ref"])
 
 
 def test_default_diff_base_falls_back_to_the_remote_default_branch(parity_repo, tmp_path):
@@ -1332,7 +1332,7 @@ def test_default_diff_base_falls_back_to_the_remote_default_branch(parity_repo, 
         str(parity_repo), None, str(tmp_path / "out"), str(tmp_path / "stage")
     )
 
-    assert summary["base_ref"] == "origin/trunk"
+    assert summary["base_ref"] == "refs/remotes/origin/trunk"
 
 
 def test_contract_absent_at_base_exits_40_through_the_cli(parity_repo, tmp_path):
@@ -1853,17 +1853,17 @@ def _check_older_install_hint(parity_repo, tmp_path, old, base_sha, short):
     assert str(checkout_copy) not in proc.stderr
     commands = [line[4:] for line in proc.stderr.splitlines() if line.startswith("    ")]
     if os.name == "nt":
-        # PowerShell's three lines always come first; their words are the ones run. The
+        # PowerShell's four lines always come first; their words are the ones run. The
         # cmd.exe lines must carry the same words, and are left out only when a path
         # holds % or !, which cmd.exe expands even inside quotes.
-        words = [_powershell_words(c) for c in commands[:3]]
-        cmd = [[token.strip('"') for token in shlex.split(c, posix=False)] for c in commands[3:]]
+        words = [_powershell_words(c) for c in commands[:4]]
+        cmd = [[token.strip('"') for token in shlex.split(c, posix=False)] for c in commands[4:]]
         unsafe = any(ch in path for path in (str(parity_repo), short, sys.executable) for ch in "%!")
         assert cmd == ([] if unsafe else words), proc.stderr
     else:
         words = [shlex.split(c) for c in commands]
-    assert len(words) == 3, proc.stderr
-    add, rerun, remove = words
+    assert len(words) == 4, proc.stderr
+    add, rerun, unlock, remove = words
     detached = add[-2]
     # The hint made the directory itself: new, empty, and private to this user.
     assert os.path.dirname(detached) == short
@@ -1872,6 +1872,9 @@ def _check_older_install_hint(parity_repo, tmp_path, old, base_sha, short):
     if os.name != "nt":
         assert os.stat(detached).st_mode & 0o077 == 0
     subprocess.run(add, check=True, capture_output=True, env=_fixture_git_env())
+    os.rename(detached, detached + "-aside")  # a prune elsewhere that cannot see the directory
+    _git(parity_repo, "worktree", "prune")  # must keep the entry, or the unlock below fails
+    os.rename(detached + "-aside", detached)
     out2 = tmp_path / "out2"
     fixed = subprocess.run(
         rerun
@@ -1884,6 +1887,7 @@ def _check_older_install_hint(parity_repo, tmp_path, old, base_sha, short):
     assert sorted(p.name for p in out2.glob("local-review-*.md")) == [
         "local-review-gpt.md", "local-review-opus.md",
     ]
+    subprocess.run(unlock, check=True, capture_output=True, env=_fixture_git_env())
     subprocess.run(remove, check=True, capture_output=True, env=_fixture_git_env())
     assert not os.path.exists(detached)
 
@@ -1938,14 +1942,15 @@ def test_the_hint_never_runs_branch_controlled_siblings(parity_repo, tmp_path, m
     hint = local_review.stale_copy_hint(str(parity_repo), base_sha, "main")
     assert hint is not None
     text = "\n".join(hint)
-    # Compare words, not text: on Windows the first three commands are PowerShell's,
+    # Compare words, not text: on Windows the first four commands are PowerShell's,
     # each word single-quoted after the "& " call operator, which shlex splits as it
     # splits the POSIX hint.
     commands = [line[4:].removeprefix("& ") for line in hint if line.startswith("    ")]
-    add, _, remove = (shlex.split(command) for command in commands[:3])
-    assert add[3:6] == ["worktree", "add", "--detach"]
+    add, _, unlock, remove = (shlex.split(command) for command in commands[:4])
+    assert add[3:7] == ["worktree", "add", "--lock", "--detach"]
     assert add[-1] == base_sha
-    assert remove[3:5] == ["worktree", "remove"]
+    assert unlock[3:] == ["worktree", "unlock", add[-2]]
+    assert remove[3:] == ["worktree", "remove", add[-2]]
     assert str(checkout_copy) not in text
 
 

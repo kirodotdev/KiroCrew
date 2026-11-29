@@ -84,7 +84,7 @@ def retire_finished_session_key(self: CronService, job_id: str, session_key: str
     """Retire ``session_key`` unless the job's live run registered it and still needs it.
 
     For a cleanup that runs after a finished run, outside any run's claim: the last
-    sub-agent's idle cleanup. A stable key (a persistent job's, a sequence step's)
+    sub-agent's idle cleanup. A stable key (a persistent job's, or its sequence step's)
     is re-attributed to each run that registers it, so a newer run of the job may
     own it now, waiting for the permit or already holding it. That run's reap and
     cancel targeting needs the key, and its own finalizer retires it

@@ -33,6 +33,7 @@ from typing import Any, Iterator, Optional
 
 from kiro_crew import platform_compat
 from kiro_crew.git_config_hooks import ConfigHookScanError, config_hook_disable_args
+from kiro_crew.git_tmp_packs import reap_stale_tmp_packs
 from kiro_crew.git_worktree_scope import worktree_probe_failure_is_empty_scope
 
 logger = logging.getLogger(__name__)
@@ -1348,12 +1349,23 @@ async def sync(
         }
 
     # 2. Fetch the remote tip.
-    await run_git(
-        ["fetch", "origin", target],
-        dir_,
-        pat=pat,
-        timeout=GIT_NETWORK_TIMEOUT_SEC,
-    )
+    try:
+        await run_git(
+            ["fetch", "origin", target],
+            dir_,
+            pat=pat,
+            timeout=GIT_NETWORK_TIMEOUT_SEC,
+        )
+    finally:
+        # A fetch killed by its timeout leaves its partial pack in the vault's
+        # object store and git never goes back for it. The auto-sync loop runs
+        # this on a timer, so without the reap each kill adds one orphan for
+        # good. The reaper takes only packs older than its age threshold, so a
+        # pack this fetch just orphaned (and any live fetch's) is left for a
+        # later sync; `finally` keeps the sweep running on the cycles that
+        # time out, which are the ones that orphan. Off the loop because it
+        # walks a directory a network vault can stall on.
+        await asyncio.to_thread(reap_stale_tmp_packs, dir_)
     _, remote_oid_out, _ = await run_git(["rev-parse", "FETCH_HEAD"], dir_)
     remote_oid = remote_oid_out.strip()
     _, local_oid_out, _ = await run_git(["rev-parse", "HEAD"], dir_)

@@ -46,6 +46,7 @@ from kiro_crew.agent_sdk.spec_hooks import (
 )
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
+from kiro_crew.context_assembly import inclusion
 from kiro_crew.context_assembly.budget import window_for_provider_client
 from kiro_crew.executors import run_in_embed_pool
 from kiro_crew.hooks import (
@@ -68,6 +69,7 @@ from kiro_crew.messaging.dispatch import (
 )
 from kiro_crew.messaging.driver import strip_steering_markers
 from kiro_crew.messaging.link import telemetry_channel_of
+from kiro_crew.messaging.renderer import split_options_trailer
 from kiro_crew.parent_turns import note_turn_landed
 from kiro_crew.providers.base import (
     EVENT_AGENT_SWITCHED,
@@ -343,6 +345,36 @@ async def _check_error_loop(
     return False
 
 
+_ANSWER_HINT = "Edit this step with your answer, then Resume."
+
+
+async def _pause_on_options(run: Project, task: Task, on_notify: Callable) -> bool:
+    """Pause *run* when *task*'s reply ends with an ``[OPTIONS: ...]`` ask.
+
+    No one reads a step's turn live, so a step that ends by asking the user to
+    choose has not finished. Like a denied approval, it goes back to PENDING and
+    the run pauses, so the steps after it never start; the question is the
+    step's error, which the Task Runner page shows on the step. Read before
+    verification, so a test command never runs for a step that only asked.
+    """
+    body, choices = split_options_trailer(task.result or "")
+    if not choices:
+        return False
+    tail = body.rsplit("\n\n", 1)[-1].strip()[:240]
+    question = f"{tail} [{' | '.join(choices)}]".strip()
+    task.status = TaskStatus.PENDING
+    task.error = f"Waiting on input: {question}\n{_ANSWER_HINT}"
+    if run.status == "running":
+        run.status = "paused"
+        run.error = f"Task {task.index} is waiting on input — paused: {question}"
+    await on_notify(
+        f"Task {task.index} needs input",
+        f"{task.title}\n{question}\n{_ANSWER_HINT}",
+        run=run,
+    )
+    return True
+
+
 async def execute_single_task(
     run: Project,
     task: Task,
@@ -546,7 +578,8 @@ async def execute_single_task(
                 f"{task.title}\n\n{result_preview}" if result_preview else task.title,
                 run=run,
             )
-    else:
+    elif task.status != TaskStatus.PENDING:
+        # PENDING: an [OPTIONS:] ask paused the run (_pause_on_options); nothing failed.
         await on_notify(
             f"Error: Task {task.index}/{len(run.tasks)} failed",
             f"{task.title}\n{task.error}",
@@ -554,7 +587,8 @@ async def execute_single_task(
         )
         await extract_lesson_fn(task, run)
 
-    task.finished_at = _time.time()
+    if task.status != TaskStatus.PENDING:
+        task.finished_at = _time.time()
     return success
 
 
@@ -886,14 +920,20 @@ async def execute_task(
                 # re-injects that context exactly once; the finally re-arms it
                 # if the turn never lands.
                 _needs_reinjection = consume_reinjection(sessions, session_key)
+                # A run the model's task_run started without asking for memory
+                # follows agent.subagent_memory; any other run keeps it.
+                _groups, _shadow = inclusion.run_scope(run.include_memory, run.memory_default)
+                _span: list[int] = []
                 # Off-loop: build_message embeds the episodic query (blocking urllib).
                 full_prompt, _ = await run_in_embed_pool(
                     ctx.build_message,
                     task_prompt,
                     is_new,
                     session_key,
-                    # No user reads this turn live, so the [OPTIONS:] and
-                    # reply-format guidance a chat turn gets does not apply.
+                    # No user reads this turn live, so the per-turn [OPTIONS:]
+                    # reminder and dashboard-tool nudges a chat turn gets are left
+                    # out; a reply that still ends with an [OPTIONS:] ask pauses
+                    # the run (_pause_on_options).
                     interactive=False,
                     agent=agent or None,
                     project=str(work_dir) if work_dir else None,
@@ -909,7 +949,11 @@ async def execute_task(
                     # text, the plan's other steps, the spec or the instructions
                     # build_task_prompt wraps it in.
                     skill_trigger_text=task_trigger_text(task),
+                    context_groups=_groups,
+                    **inclusion.shadow_span_kwargs(task_prompt, _span, _shadow),
                 )
+                if _shadow and is_new:
+                    inclusion.log_memory_shadow("task step", session_key, full_prompt, _span)
             else:
                 full_prompt = task_prompt
 
@@ -1486,6 +1530,8 @@ async def execute_task(
 
         # The step's own report decides first: a failure it declared ends the run.
         if task.status_file and await fail_on_declared_failure(run, task, work_dir):
+            return False
+        if await _pause_on_options(run, task, on_notify):
             return False
 
         # Only an exit-0 run of the configured command is PASSED (verified).

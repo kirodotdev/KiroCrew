@@ -15,6 +15,8 @@ directory), and an entry without a ``subdirectory`` produces byte-identical URLs
 
 from __future__ import annotations
 
+from urllib.parse import urlencode
+
 import pytest
 
 from kiro_crew.apps import registry
@@ -31,7 +33,7 @@ def _merge(manifest: dict, subdirectory: str | None = SUBDIR) -> dict:
 
 
 def _blob(path: str) -> str:
-    return f"/api/apps/blob?repo={REPO}&path={path}"
+    return "/api/apps/blob?" + urlencode({"repo": REPO, "path": path}, safe="/:")
 
 
 def test_icon_url_joins_the_entry_subdirectory() -> None:

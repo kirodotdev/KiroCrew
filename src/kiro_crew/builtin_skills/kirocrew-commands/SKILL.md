@@ -225,6 +225,7 @@ A session subscribes with the `resource_subscribe` MCP tool once `mcp_gateway.re
 | `kirocrew memory carve --store <name>` | Filter or count a crew store's memory by carve facets (`--scope`, `--surface`, `--crew`, `--session-key`) |
 | `kirocrew memory retired [--restore ID]` | List episodes a semantic write superseded, and restore one |
 | `kirocrew memory forget KEY` | Delete one semantic memory key after you confirm it (owner only; needs a terminal and the running gateway; not on native Windows). `--superseded-by KEY` records the live key that replaces it |
+| `kirocrew memory forget --file PATH` | Delete every key the file lists (one per line, `pref.*` and `lesson.*` alike) after one confirmation: it shows each key with a short preview and you type how many there are. A key whose value changed after it was shown is kept. Same owner-only limits as the single-key form |
 | `kirocrew memory show [preferences\|projects\|history]` | Show the markdown memory layer (default: all three; `--format md\|json`, `--since YYYY-MM-DD` for history) |
 | `kirocrew memory dream list` | Print the Dreaming approval list of what a run proposed, read-only (`--store`, `--json`) |
 | `kirocrew memory dream run` | Ask the gateway for a Dreaming run now; it still waits for idle |

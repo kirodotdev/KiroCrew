@@ -9,9 +9,9 @@ actually COMMITTED on, after every redirect: a public page that answers 302 to
 through a browser that may be the person's logged-in Chrome, one hop past the
 gate. The gateway also judges the URL an op asks to open, with one input only it
 has: the origins it trusts as itself (a tunnel, a tailnet name, ``dashboard.url``),
-so this dashboard is refused under those names as under its loopback port. DNS
-rebinding (a public name resolving to a private address) is the one residual
-neither check can see without resolving names, and stays documented.
+so this dashboard is refused under those names as under its loopback port. This
+module judges a host by how it is written; the gateway resolves a public NAME the
+gate admitted (:func:`public_dns_name`) in ``browser_harness.host_vet``.
 
 Imports nothing from the dashboard or ``mcp_core``, so the shim can import it
 without pulling the gateway in; the gateway's own port and origins are parameters.
@@ -51,7 +51,7 @@ def _percent_decoded_host(host: str) -> str | None:
 
 
 def target_is_public(url: str) -> bool:
-    """True iff ``url`` is an ordinary public http(s) page.
+    """True iff ``url`` is an ordinary public http(s) page, judged by how its host is written.
 
     The browser accepts ANY http(s) URL, so without this a ``navigate`` op could
     drive a loopback control plane (this dashboard included) or the
@@ -64,13 +64,30 @@ def target_is_public(url: str) -> bool:
     an alternate IPv4 encoding the browser would still normalize -- decimal
     (``2852039166``), hex (``0x...``), octal, short/mixed, IPv6-mapped -- is
     resolved to dotted-quad and caught rather than mistaken for a DNS name. DNS
-    names are NOT resolved (a blocking call + rebinding TOCTOU on the hot path);
-    the residual public-name->private-IP risk is accepted and documented in the
-    prompt.
+    names are NOT resolved here (the shim calls this on its hot path); the gateway
+    resolves the name this admits (:func:`public_dns_name`) before the browser
+    opens it and on every landing (``browser_harness.host_vet``).
 
     A percent-encoded host (``%31%32%37.0.0.1``, ``loc%61lhost``) is decoded
     first, as the browser does, so every check below sees the browser's host.
     """
+    return _judge(url)[0]
+
+
+def public_dns_name(url: str) -> str | None:
+    """The host name :func:`target_is_public` admitted *url* on, or ``None``.
+
+    ``None`` for an IP literal in any encoding (already judged by address), for a
+    URL the gate refuses, and so for every loopback origin an operator lists
+    (``localhost``, ``127.0.0.1``, ``[::1]``): only a name that still has to be
+    resolved is returned, folded as the browser reads it.
+    """
+    public, name = _judge(url)
+    return name if public else None
+
+
+def _judge(url: str) -> tuple[bool, str | None]:
+    """``(public, dns_name)`` for :func:`target_is_public` and :func:`public_dns_name`."""
     raw = url.strip()
     # Parser-differential SSRF: reject backslash (Chromium treats it as '/'),
     # and any control/whitespace char (tab/CR/LF and the rest), which browsers
@@ -79,34 +96,34 @@ def target_is_public(url: str) -> bool:
     # here yet Chromium navigates to the metadata endpoint. A legitimate URL
     # needs none of these (percent-encode instead), so refuse rather than parse.
     if "\\" in raw or " " in raw or any(ord(ch) < 0x20 or ord(ch) == 0x7F for ch in raw):
-        return False
+        return False, None
     parts = urlsplit(raw)
     if parts.scheme.lower() not in ("http", "https"):
-        return False
+        return False, None
     host = parts.hostname or ""
     if "%" in host and ":" not in host:  # bracketed IPv6 keeps its own path
         decoded = _percent_decoded_host(host)
         if decoded is None:
-            return False
+            return False, None
         host = decoded
     host = host.lower().rstrip(".")
     if not host or host in _LOOPBACK_HOST_NAMES or host.endswith(".localhost"):
-        return False
+        return False, None
     # Reject non-ASCII hosts: a fullwidth-digit / IDN form the browser may
     # normalize toward a private IP would otherwise slip through the DNS branch
     # below. Legitimate IDN sites are reached by their ASCII punycode (xn--...).
     if any(ord(ch) > 0x7F for ch in host):
-        return False
+        return False, None
     try:
         addr: Any = ipaddress.ip_address(canonicalize_ip(host))
     except ValueError:
-        return True  # a DNS name (not an IP in any encoding); public browsing unaffected
+        return True, host  # a DNS name (not an IP in any encoding): the gateway resolves it
     candidates = [addr]
     for embedding in ("ipv4_mapped", "sixtofour"):
         embedded = getattr(addr, embedding, None)
         if embedded is not None:
             candidates.append(embedded)
-    return all(c.is_global for c in candidates)
+    return all(c.is_global for c in candidates), None
 
 
 def target_is_allowed_local(url: str, allowed: frozenset[str], gateway_port: int | None) -> bool:
@@ -201,4 +218,4 @@ def url_allowed(
     return all(_browser_origin(own) != origin for own in own_origins)
 
 
-__all__ = ["target_is_allowed_local", "target_is_public", "url_allowed"]
+__all__ = ["public_dns_name", "target_is_allowed_local", "target_is_public", "url_allowed"]

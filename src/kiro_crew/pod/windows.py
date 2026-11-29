@@ -84,6 +84,7 @@ from __future__ import annotations
 import contextlib
 import html
 import locale
+import logging
 import os
 import subprocess
 import sys
@@ -117,6 +118,8 @@ from kiro_crew.pod.config import (
 )
 from kiro_crew.pod.unit import _kirocrew_argv as _shared_kirocrew_argv
 from kiro_crew.sandbox import apply_windows_resource_ceiling
+
+logger = logging.getLogger(__name__)
 
 # Task Scheduler folder every pod task lives in. One folder per pod plane, so a
 # hermetic test plane (KIROCREW_POD_UNIT_PREFIX) cannot collide with a
@@ -273,7 +276,15 @@ def require_backend() -> None:
             "Pods are per-user scheduled tasks and never elevate; a policy that "
             "forbids user task creation has no non-admin workaround."
         )
-    _schtasks_raw(exe, "/Delete", "/TN", probe, "/F")
+    deleted = _schtasks_raw(exe, "/Delete", "/TN", probe, "/F")
+    if deleted.returncode != 0:
+        # The create already proved the gate; only the throwaway task stays behind.
+        logger.warning(
+            "Task Scheduler refused to delete the probe task %s (schtasks /Delete rc=%s): %s",
+            probe,
+            deleted.returncode,
+            (deleted.stderr or deleted.stdout or "").strip(),
+        )
     _PROBE_OK = True
 
 
