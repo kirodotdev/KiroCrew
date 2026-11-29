@@ -38,9 +38,12 @@ way kiro-cli does: a relative glob such as the shipped
 bound), `~/` at `$HOME`, and an absolute path at its own glob-free prefix. They
 add what kiro-cli inherits by default: the global root `~/.kiro/steering`
 always (the host tree, which is the one folder steering skips as delivered),
-and the project's steering root and `AGENTS.md` when a project is bound. Codex
-reads the project's `AGENTS.md` itself from its working directory, so on Codex
-the gateway leaves that file out. A hit is
+and the project's steering root and `AGENTS.md` when a project is bound. Codex,
+OpenCode and Pi read the project's `AGENTS.md` themselves from their working
+directory, so there the gateway leaves that file out. On Claude Code it leaves it
+out only when the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
+directly imports it (`@AGENTS.md`), and the session loads the project's memory files,
+which a project that owns its `.claude/settings.local.json` turns off. A hit is
 admitted only when its resolved target stays under its entry's anchor, so a
 project steering link to a file outside the project is not read. An entry that
 cannot be globbed skips only itself.

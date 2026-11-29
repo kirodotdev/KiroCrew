@@ -28,8 +28,9 @@ dependency:
   and connected tools, the owner's other conversations and saved memory, and what
   Kiro remembers. The settings page says so before the switch can be turned on,
   keeps saying it while it is on, and turning it on needs an explicit confirm.
-- `slack.allowed_users`, `!allowlist` and `/kirocrew @user` stay inert. Turning the
-  switch on never admits a stale allowlist entry.
+- `slack.allowed_users` stays inert. Turning the switch on never admits a stale
+  allowlist entry. (`!allowlist` and `/kirocrew @user`, which only refused, were
+  removed later: issue #44121.)
 
 ## Why not Shared Crew
 
@@ -245,6 +246,6 @@ the existing denial rows otherwise). Switch and list writes are
 
 ## Not a goal
 
-- Removing the inert `slack.allowed_users`, `!allowlist` and `/kirocrew @user`
-  surface, so that only one list of Slack users remains. That is a separate
-  take-away change, with its own reader sweep.
+- Removing the inert `slack.allowed_users` surface, so that only one list of Slack
+  users remains. That is a separate take-away change, with its own reader sweep.
+  (Issue #44121 removed `!allowlist` and `/kirocrew @user`, which only refused.)

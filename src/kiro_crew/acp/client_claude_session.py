@@ -11,7 +11,8 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_claude_held_asks``, ``_claude_held_mcp``,
 ``_claude_held_project_servers``, ``_claude_inline_settings``, ``_claude_project_mcp_unreadable``,
-``_claude_local_settings_excluded``, ``_claude_side_read_denies``, ``_claude_tools_withheld_reason``,
+``_claude_project_memory_loaded``, ``_claude_local_settings_excluded``, ``_claude_side_read_denies``,
+``_claude_tools_withheld_reason``,
 ``_claude_worker_builtin_tools``, ``_last_substitution_model``, ``_model``,
 ``_resolved_model_id``, ``_session_mcp_cache``, ``claude_mode_pinned_notice``.
 
@@ -713,7 +714,13 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     Beside ``options``, a backend in ``ACP_BACKENDS_RAW_SDK_TASKS`` asks for the raw SDK
     messages of its background tasks and API retries, ``emitRawSDKMessages``
     (``acp.raw_sdk_tasks.RAW_SDK_MESSAGE_FILTER``).
+
+    Whether the envelope carries ``settingSources`` is recorded as it is built
+    (``_claude_project_memory_loaded``, read through ``loads_project_memory``): with
+    none, Claude Code loads the project's memory files itself.
     """
+    # Cleared first: an envelope that raises below is never sent.
+    self._claude_project_memory_loaded = False
     options: dict[str, Any] = {}
     excluded = getattr(self, "_claude_local_settings_excluded", False) or getattr(
         self, "_session_mcp_excludes_local", False
@@ -874,6 +881,7 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
         if isinstance(rules, list):
             shipped.update((kind, rule) for rule in rules if isinstance(rule, str))
     self._claude_shipped_restrictions = frozenset(shipped)
+    self._claude_project_memory_loaded = "settingSources" not in options
     claude_code: dict[str, Any] = {"options": options}
     raw_filter = session_meta_filter(self.backend)
     if raw_filter is not None:

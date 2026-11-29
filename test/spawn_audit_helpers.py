@@ -809,7 +809,11 @@ BENIGN_PACKAGE_SPAWNS: frozenset[str] = frozenset(
         # fixed argv (the binary name is a module constant and the subcommand is a
         # literal), 10s-capped, no shell, no agent-influenced argument. It reads only
         # the EXIT CODE -- stdout is captured so it cannot reach a terminal and is
-        # never parsed, so no identity or token value enters the process.
+        # never parsed, so nothing the child prints enters the process. The child's
+        # environment is this shell's plus the ``KIRO_API_KEY`` the data home's
+        # ``.env`` holds, the same one a session spawn is handed
+        # (``inject_kiro_cli_api_key``): the key goes into the child's copy only,
+        # never into ``os.environ``.
         #
         # This is the one harness whose credential state the doctor probes at all, and
         # deliberately so: kiro-cli signs in to the HOST identity store, so its state

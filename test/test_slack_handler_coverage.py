@@ -558,9 +558,9 @@ class TestMiscSlashCommands:
         assert "Imported 3 messages" in body and "slot-3" in body
 
     @pytest.mark.asyncio
-    async def test_allowlist_is_disabled(self, slack, sessions, owner):
+    async def test_the_removed_allowlist_word_is_an_unknown_command(self, slack, sessions, owner):
         assert await _slash("!allowlist", slack, sessions) == ""
-        assert "Multi-user access is disabled" in _texts(slack)
+        assert "Unknown command `!allowlist`. In a thread: `!stop`" in _texts(slack)
 
     @pytest.mark.asyncio
     async def test_title_sets_thread_title(self, slack, sessions, owner):

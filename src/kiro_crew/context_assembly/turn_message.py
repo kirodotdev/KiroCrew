@@ -237,8 +237,12 @@ def build_message(
     # the configured member backend's capability.
     member_dispatch_mounted: bool | None = None
     context_provider = context_provider_of(context_provider)
+    # Whether this session's harness loads the project's memory files: the steering
+    # load then leaves out an AGENTS.md they import. No provider, no evidence.
+    loads_project_memory = False
     if context_provider is not None:
         member_dispatch_mounted = context_provider.member_dispatch_mounted
+        loads_project_memory = bool(context_provider.loads_project_memory)
         candidate_delivery = context_provider.essential_delivery
         if isinstance(candidate_delivery, EssentialDelivery):
             delivery = candidate_delivery
@@ -499,6 +503,7 @@ def build_message(
                 member_dispatch_mounted=member_dispatch_mounted,
                 served_model=served_model,
                 native_documents=native_documents,
+                loads_project_memory=loads_project_memory,
             )
         if session_ctx:
             # Scrub forgeable boundary markers from the UNTRUSTED content in

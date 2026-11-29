@@ -18,8 +18,10 @@ verdict is read from the writer itself; where a harness loads it, the plan says 
    same list the loader joins: ``yes`` for each it keeps, ``no`` for one it reads
    and withholds, ``no`` for a listed file it does not pick up, and a row of its own
    for a document it loads from outside the two trees (``AGENTS.md`` on Claude
-   Code; Codex, OpenCode and Pi read the project's ``AGENTS.md`` themselves, so the
-   load and the list leave it out).
+   Code). Codex, OpenCode and Pi read the project's ``AGENTS.md`` themselves, and so
+   does a Claude Code session that loads the project's memory files when its
+   ``CLAUDE.md`` imports or links to it (:func:`claude_memory_imports_agents_md`), so
+   there the load and the list leave it out.
 5. Every other harness has no path for them: ``no``.
 
 Folder steering (``steering_dirs``) is rendered by Crew on every harness; the caller
@@ -81,6 +83,9 @@ _CLAUDE_IMPORT_TARGETS: Final = 500
 #: An ``@path`` token at a line start or after whitespace; ``\ `` escapes a space.
 #: A backtick-quoted `` `@path` `` is not one: a backtick precedes its ``@``.
 _CLAUDE_IMPORT: Final = re.compile(r"(?:^|(?<=\s))@((?:\\ |\S)+)")
+#: A run of backticks: an inline code span opens with one and closes at the next run
+#: of the same length.
+_BACKTICK_RUN: Final = re.compile(r"`+")
 #: Bytes of each memory or imported file scanned, the steering listing's per-file cap.
 _CLAUDE_MEMORY_READ_BYTES: Final = 262_144
 
@@ -301,8 +306,74 @@ def _claude_memory_targets(project: str | None) -> frozenset[Path]:
     return frozenset(found)
 
 
+def claude_memory_imports_agents_md(project: str | None) -> bool:
+    """Whether the project's own Claude Code memory file brings ``<project>/AGENTS.md``.
+
+    ``<project>/CLAUDE.md`` or ``<project>/.claude/CLAUDE.md`` either resolves to that
+    file (a link) or carries a direct ``@`` import of it, resolved relative to its own
+    folder. Read from disk on every call, never cached. A chain of imports, a memory
+    file in a folder above, ``CLAUDE.local.md`` and the user's own ``CLAUDE.md`` are not
+    counted: a miss only leaves Crew's copy in.
+    """
+    if not project:
+        return False
+    try:
+        root = Path(project).expanduser()
+        agents_md = (root / "AGENTS.md").resolve()
+    except (OSError, RuntimeError):
+        return False
+    holders: list[Path] = []
+    for name in (root / "CLAUDE.md", root / ".claude" / "CLAUDE.md"):
+        try:
+            if not name.is_file():
+                continue
+            if name.resolve() == agents_md:
+                return True
+        except (OSError, RuntimeError):
+            continue
+        holders.append(name)
+    for target in _claude_imports(holders):
+        # The path gate before any stat, as in :func:`_claude_memory_targets`.
+        canonical = validate_file_path(str(target), canonical_gate=True)
+        if canonical is not None and os.path.isfile(canonical) and Path(canonical) == agents_md:
+            return True
+    return False
+
+
+def _without_code_spans(line: str) -> str:
+    """*line* with each inline code span cut out: Claude Code expands no import in one.
+
+    A span opens at a run of backticks and closes at the next run of the same length;
+    a run with no partner is literal text. One pass over the runs, so a line of
+    backticks costs time in proportion to its length.
+    """
+    runs = list(_BACKTICK_RUN.finditer(line))
+    if len(runs) < 2:
+        return line
+    partner: list[int | None] = [None] * len(runs)
+    later: dict[int, int] = {}
+    for i in range(len(runs) - 1, -1, -1):
+        size = len(runs[i].group())
+        partner[i] = later.get(size)
+        later[size] = i
+    kept: list[str] = []
+    start = i = 0
+    while i < len(runs):
+        close = partner[i]
+        if close is None:
+            i += 1
+            continue
+        # One backtick in its place, so an ``@`` glued to the closing run stays no import.
+        kept += [line[start : runs[i].start()], "`"]
+        start = runs[close].end()
+        i = close + 1
+    kept.append(line[start:])
+    return "".join(kept)
+
+
 def _claude_imports(holders: Iterable[Path]) -> Iterator[Path]:
-    """The ``@path`` imports in *holders*, outside fenced code blocks, read lazily."""
+    """The ``@path`` imports in *holders*, outside fenced code blocks and inline code
+    spans, read lazily."""
     for holder in holders:
         # Through the sensitive-path gate: an import can name a credential file.
         head = safe_read_prefix(str(holder), _CLAUDE_MEMORY_READ_BYTES)
@@ -318,7 +389,7 @@ def _claude_imports(holders: Iterable[Path]) -> Iterator[Path]:
             if marker in ("```", "~~~"):
                 fence = marker
                 continue
-            for match in _CLAUDE_IMPORT.finditer(line):
+            for match in _CLAUDE_IMPORT.finditer(_without_code_spans(line)):
                 path = match.group(1).replace("\\ ", " ")
                 if path.startswith("~/"):
                     yield Path.home() / path[2:]

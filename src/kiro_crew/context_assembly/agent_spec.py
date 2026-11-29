@@ -82,7 +82,9 @@ def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool
 #: the project's steering and ``AGENTS.md``, when a project is bound. The global
 #: half is ``_GLOBAL_DEFAULT_RESOURCE``. A harness this load serves reads none of
 #: them from the spec. Codex, OpenCode and Pi read ``AGENTS.md`` from their working
-#: directory, so the load leaves that file out there (``harness_reads_agents_md``).
+#: directory, and Claude Code reads it through a project ``CLAUDE.md`` that imports it
+#: when its session loads the project's memory files, so the load leaves that file out
+#: there (:func:`harness_reads_agents_md`).
 _PROJECT_DEFAULT_RESOURCES = ("file://.kiro/steering/**/*.md", "file://AGENTS.md")
 
 
@@ -112,6 +114,28 @@ def _steering_glob_anchor(pattern: str, project: Path | None) -> tuple[Path, str
         (i for i, part in enumerate(parts) if any(c in part for c in "*?[")), len(parts) - 1
     )
     return Path(*parts[:split]), str(Path(*parts[split:]))
+
+
+def harness_reads_agents_md(
+    provider_type: str | None, project: str | None, *, loads_project_memory: bool = False
+) -> bool:
+    """Whether the session's harness reads ``<project>/AGENTS.md`` itself.
+
+    Codex, OpenCode and Pi do, by label. Claude Code does only when both hold:
+    *loads_project_memory*, the live provider's own record that this session loads
+    the project's memory files (``LLMProvider.loads_project_memory``), and the
+    project's ``CLAUDE.md`` or ``.claude/CLAUDE.md`` bringing that file, read from
+    disk on every call (:func:`kiro_crew.steering_plan.claude_memory_imports_agents_md`).
+    """
+    from kiro_crew import context as ctx  # circular import: the facade imports this owner
+
+    if ctx.acp_driver.reads_project_agents_md(provider_type):
+        return True
+    if not (loads_project_memory and ctx.is_claude_code(provider_type)):
+        return False
+    from kiro_crew.steering_plan import claude_memory_imports_agents_md
+
+    return claude_memory_imports_agents_md(project)
 
 
 def _load_steering_resources(
@@ -149,7 +173,7 @@ def steering_resource_documents(
     admitted document :func:`kiro_crew.folder_steering.every_session_body` withholds.
 
     *harness_reads_agents_md* says the harness reads ``<project>/AGENTS.md`` itself
-    from its working directory. The load then leaves that file out, whether the
+    (:func:`harness_reads_agents_md`). The load then leaves that file out, whether the
     default or the spec's own entry names it, because the harness reads it
     whatever the spec lists, and a second copy only doubles its tokens.
 
