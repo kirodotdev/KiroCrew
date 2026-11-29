@@ -605,18 +605,22 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
    *  ignores it, so suspending the setting costs nothing, and the hint says
    *  "turn off Hide in chat to use this" -- which would be a lie if unchecking
    *  came back to an empty picker. */
-  const chatFolderUnavailable = hideInChat || newChatPerRun || job?.persistent_session === false
-  /** Which of the three reasons the picker is refusing input. A stateless job
-   *  (`persistent_session=false`, chosen when a job is created -- this form never
-   *  edits it) has no job-wide tab to file, so the backend refuses the pair at
-   *  save time; saying so here is cheaper than a 400 under Save. A new chat per
-   *  run is such a job, so it files nothing either. */
-  const chatFolderHint = hideInChat
-    ? i18nT('components.jobForm.chat_folder_hidden_in_chat')
-    : newChatPerRun
-      ? i18nT('components.jobForm.chat_folder_new_chat_per_run')
-      : job?.persistent_session === false
-        ? i18nT('components.jobForm.chat_folder_needs_persistent_session')
+  /** A job has a tab to file when it keeps one session or starts each run in a
+   *  new chat (each run's newly opened tab is filed). An existing stateless job
+   *  with the switch off (`persistent_session=false`, chosen when a job is
+   *  created -- this form never edits it) opens no tab, so the backend refuses a
+   *  folder on it at save time; saying so here is cheaper than a 400 under Save. */
+  const plainStateless = job?.persistent_session === false && !newChatPerRun
+  const chatFolderUnavailable = hideInChat || plainStateless
+  /** Which reason the picker is refusing input, or what filing does for this job.
+   *  A job with no tab to file is named first: its save drops the folder, so the
+   *  Hide in chat hint's "the folder you pick is kept" would not hold for it. */
+  const chatFolderHint = plainStateless
+    ? i18nT('components.jobForm.chat_folder_needs_persistent_session')
+    : hideInChat
+      ? i18nT('components.jobForm.chat_folder_hidden_in_chat')
+      : newChatPerRun
+        ? i18nT('components.jobForm.chat_folder_new_chat_per_run')
         : i18nT('components.jobForm.chat_folder_description')
   /** `new_chat_per_run` needs a fresh session per run. The form picks that only
    *  when it creates a job (checking the switch makes the new job stateless), so
@@ -642,10 +646,10 @@ export default function JobForm({ job, prefill, agents, defaultAgent, rosterFail
    *  missing, and clearing on that would unfile a job for being offline. */
   const savedFolderIsGone =
     !!chatFolderId && chatFoldersLoaded && !folderOptions.values.includes(chatFolderId)
-  // A run's own tab is never filed, and the store refuses a folder on the
-  // stateless job the switch makes. The picked folder stays in state, so
-  // turning the switch back off shows it again.
-  const submittedChatFolderId = savedFolderIsGone || newChatPerRun ? '' : chatFolderId
+  // The store refuses a folder on a job left with no tab to file, and clears it
+  // when a filed job's new chat per run goes off. The picked folder stays in
+  // state, so turning the switch back on shows it again.
+  const submittedChatFolderId = savedFolderIsGone || plainStateless ? '' : chatFolderId
 
   /** Model-override rows as the two parallel arrays `SimpleSelect` takes.
    *

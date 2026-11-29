@@ -816,20 +816,25 @@ Turning selection off on them is safe.
   `ledger.jsonl`, `notes.jsonl`, `unread.jsonl`, `rates.json` and `summary.md`
   as the artifact `test-selection-ledger`, kept 90 days. The summary goes to
   the job summary.
-- **A failure is not counted against the diff for one of five reasons.** Its
-  shard went green on a rerun (`rerun_green`); the watcher's main-red issue was
-  open and named its file when the row was recorded (`main_red`); the file
-  failed on another branch within three days (`shared`); another branch failed
-  the file and passed it on a rerun within 14 days (`flake`); or a main-red
-  issue the watcher wrote named the file while the run was created, open or
-  closed since (`from_main`). The last two are decided at report time by
-  `scripts/ci_test_selection_ledger_causes.py`, from the ledger and from
-  `notes.jsonl`, where each pass writes the spans of the main-red issues it
-  listed in its one issues request. A rerun on the failure's own branch is no
-  flake, and notes that do not read as notes label nothing. A Windows miss
-  that stays counted, was never rerun and is its file's only failure in 14
-  days carries the note `one_off` in the Windows miss table: it changes no
-  count, and a person reads those rows.
+- **A failure is not counted against the diff for one of six reasons.** Its
+  shard went green on a rerun (`rerun_green`); one setup error poisoned its
+  shard (`poisoned_shard`: the shard job failed 50 test files or more, 90% or
+  more of its messages are one text once numbers and addresses are masked, and
+  another shard of its OS in the same attempt does not show that text); the
+  watcher's main-red issue was open and named its file when the row was
+  recorded (`main_red`); the file failed on another branch within three days
+  (`shared`); another branch failed the file and passed it on a rerun within 14
+  days (`flake`); or a main-red issue the watcher wrote named the file while the
+  run was created, open or closed since (`from_main`). The last two are decided
+  at report time by `scripts/ci_test_selection_ledger_causes.py`, from the
+  ledger and from `notes.jsonl`, where each pass writes the spans of the
+  main-red issues it listed in its one issues request. A rerun on the failure's
+  own branch is no flake, and notes that do not read as notes label nothing. A
+  poisoned shard's rows stay in the ledger and are no evidence that their files
+  fail elsewhere, and the summary's miss tables and Windows-only failure count
+  show the shard as one event. A Windows miss that stays counted, was never
+  rerun and is its file's only failure in 14 days carries the note `one_off` in
+  the Windows miss table: it changes no count, and a person reads those rows.
 - **The Windows auto-off line says whether the pass settled.** A pass reads the
   newest runs first and stops at its budget, so what clears a failure may sit
   in a run it has not reached. A pass that left a listed run unread is not

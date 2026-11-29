@@ -706,9 +706,10 @@ take the hold in `cli.main` after argument parsing.
   reports), and its attachment does not cover the promoted tree's launcher
   (`apparmor.attachment_covers`), promotion would move that launcher out of the
   attachment and the next fresh service start would run unconfined
-  (`wheel_apply.userns_reattach_needed`). The `crew-venv-*/bin/kirocrew`
-  attachment `service install` renders for a managed install covers every
-  version's tree, so only a profile naming one tree's exact path waits
+  (`wheel_apply.userns_reattach_needed`). The `crew-venv-*/bin/kirocrew` (or,
+  with the installer's venv, `crew-venv{,-*}/bin/kirocrew`) attachment
+  `service install` renders for a managed install covers every version's tree,
+  so only a profile naming one tree's exact path waits
   ([security](security.md), "The service attachment follows updates").
   The unattended apply stops before it builds and sends one notice per version
   naming the two commands (`kirocrew update`, then `kirocrew service install`).
@@ -2336,7 +2337,7 @@ Background task approvals (subagent, cron, task runner, and AutoNudge) post appr
 4. Slack button click resolves dashboard future
 5. `handle_interaction()` guards against None provider and double-set on futures
 6. A caller that passes `requester=` (the cron turn: `cron job <id>, agent <agent>: <name>`, where the agent is the job's alias or selected member, or the sequence step's alias, and the user-authored name comes last so it cannot forge the fields before it) gets a `From …` context line on the card, in its plain-text fallback, and on the answered card (`🔐 *<title>* — ✅ Approved`). A job name is user-authored, so the text is folded to one visible line (no line break can draw a forged line on the card), then redacted and mrkdwn-escaped once, because Slack parses entity markup.
-7. A caller that passes `on_host_decision=` (the spawn gate in `subagent_wiring.py`) is told `(request_id, cause)` for every answer given with nobody asked: an auto-approve source, the `--approval` mode, the YOLO override, slot trust, no UI at all, or a Slack prompt whose window closed (`cause` is `approval_timeout` there, `""` otherwise). The spawn callback turns that into a `HostSpawnDecision`, so its crew-log decision says `by: host`. A dashboard-only prompt is covered too: `DashboardState.request_approval(..., on_host_decision=...)` reports its expiry as `approval_timeout`, and a cancel while it is open is raised to the caller instead of answering `False`.
+7. A caller that passes `on_host_decision=` (the spawn gate and the running child's tool-prompt callback, both in `subagent_wiring.py`) is told `(request_id, cause)` for every answer given with nobody asked: an auto-approve source, the `--approval` mode, the YOLO override, slot trust, no UI at all, or a Slack prompt whose window closed (`cause` is `approval_timeout` there, `""` otherwise). Each callback turns that into a `HostSpawnDecision`, so its crew-log decision says `by: host`. The tool-prompt callback builds its `_interactive_approval` per request, because a tool request's id is counted per connection and two children can ask with the same one. A dashboard-only prompt is covered too: `DashboardState.request_approval(..., on_host_decision=...)` reports its expiry as `approval_timeout`, and a cancel while it is open is raised to the caller instead of answering `False`.
 
 ### Background Deny-Fast (Unattended Sources)
 

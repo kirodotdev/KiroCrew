@@ -2321,7 +2321,11 @@ ladder decides it in strict priority order and answers it on the wire:
    trust a stored `"auto"` was read from reaches a run already going: see
    *Revoked parent trust* below.
 4. **Interactive callback** — the per-subagent `on_tool_approval_factory` when
-   one is set, else `on_tool_approval` (races dashboard + Slack, 2h timeout)
+   one is set, else `on_tool_approval` (races dashboard + Slack, 2h timeout).
+   The gateway's `on_tool_approval` returns a `HostSpawnDecision` for an answer
+   it gave with nobody asked ([slack-gateway](slack-gateway.md), background
+   approvals item 7), and `CallbackResponder` records that prompt's crew-log
+   decision as `by: host` with its `cause`
 5. **Deny by default** — none of the above matched → reject
 
 `parent_policy` is resolved once when `_run_inner` starts, using this chain:

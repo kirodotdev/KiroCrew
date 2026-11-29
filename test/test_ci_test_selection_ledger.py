@@ -790,7 +790,7 @@ def test_a_windows_only_failure_outside_windows_run_is_a_windows_miss_and_inside
     text = summary(tmp_path)
     assert "Windows misses caused by the diff: 1; on fork runs, not counted: 0." in text
     assert "| #7 | aaaaaaaaaaaa | 1 | test/test_win.py | os | shadow |  |  |" in text
-    assert "Windows-only failures: 2; os: 1; timing: 1; unclear: 0." in text
+    assert "Windows-only failures: 2; os: 1; timing: 1; unclear: 0; poisoned_shard: 0." in text
     # The Linux numbers hold the Linux failure alone.
     assert "Misses caused by the diff: 0." in text and "| A | 1 | 1 | 0 |" in text
 
