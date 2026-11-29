@@ -132,6 +132,7 @@ jobs:
       pr: ${{ steps.pr.outputs.pr }}
       head_sha: ${{ steps.pr.outputs.head_sha }}
       base_sha: ${{ steps.pr.outputs.base_sha }}
+      base_ref: ${{ steps.pr.outputs.base_ref }}
       in_scope: ${{ steps.scope.outputs.in_scope }}
       verdict: ${{ steps.verdict.outputs.verdict }}
       override: ${{ steps.human_override.outputs.active }}
@@ -413,11 +414,14 @@ jobs:
             exit 1
           fi
 
-          # Authoritative base SHA straight from the PR (NOT from the artifact).
-          if ! base_sha="$(gh_read gh api "repos/$REPO/pulls/$pr" --jq '.base.sha')"; then
+          # Authoritative base SHA straight from the PR (NOT from the artifact), and
+          # the base branch `adjudicate` finds the head's fork point on. A branch
+          # name holds no space, so one read carries both.
+          if ! base="$(gh_read gh api "repos/$REPO/pulls/$pr" --jq '"\(.base.sha) \(.base.ref)"')"; then
             echo "::error::could not read base.sha for PR #$pr - the query itself failed on all 6 attempts; see the errors above"
             exit 1
           fi
+          read -r base_sha base_ref <<< "$base"
           if [ -z "$base_sha" ] || [ "$base_sha" = "null" ]; then
             echo "::error::PR #$pr reported an empty base.sha; failing closed"
             exit 1
@@ -426,6 +430,7 @@ jobs:
           echo "pr=$pr" >> "$GITHUB_OUTPUT"
           echo "head_sha=$head_sha" >> "$GITHUB_OUTPUT"
           echo "base_sha=$base_sha" >> "$GITHUB_OUTPUT"
+          echo "base_ref=$base_ref" >> "$GITHUB_OUTPUT"
           echo "Resolved PR #$pr  base=$base_sha  head=$head_sha"
 
       # The writer's accepted `/ai-review override` record for THIS lane at THIS
@@ -1515,12 +1520,15 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ needs.generate.outputs.base_sha }}
+          BASE_REF: ${{ needs.generate.outputs.base_ref }}
           HEAD_SHA: ${{ needs.generate.outputs.head_sha }}
         run: |
           set -uo pipefail
+          # The head's fork point, not base.sha (docs/ci/denial-differential.md#how-it-answers).
+          fork_point="$(git merge-base "refs/remotes/origin/$BASE_REF" "$HEAD_SHA" 2>/dev/null)" || fork_point="$BASE_SHA"
           rc=0
           python scripts/deny_diff.py \
-            --base "$BASE_SHA" \
+            --base "$fork_point" \
             --head "$HEAD_SHA" \
             --corpus scope-corpus/normalized.json \
             --platform auto \

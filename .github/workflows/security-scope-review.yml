@@ -1467,6 +1467,7 @@ jobs:
         shell: bash
         env:
           BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          BASE_REF: ${{ github.event.pull_request.base.ref }}
           HEAD_SHA: ${{ github.event.pull_request.head.sha }}
           LEG: ${{ matrix.os }}
         run: |
@@ -1525,9 +1526,11 @@ jobs:
               echo "head commit's copy. Every later run takes it from the base ref."
             } >> "${GITHUB_STEP_SUMMARY:-/dev/null}"
           fi
+          # The head's fork point, not base.sha (docs/ci/denial-differential.md#how-it-answers).
+          fork_point="$(git merge-base "refs/remotes/origin/$BASE_REF" "$HEAD_SHA" 2>/dev/null)" || fork_point="$BASE_SHA"
           rc=0
           python "$DENY_DIFF" \
-            --base "$BASE_SHA" \
+            --base "$fork_point" \
             --head "$HEAD_SHA" \
             --corpus normalized.json \
             --platform auto \
