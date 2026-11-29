@@ -59,6 +59,8 @@ Examples:
   git diff | kirocrew chat -m -      # Single message read from stdin
   kirocrew chat --model claude-opus  # Use specific model
   kirocrew chat --continue           # Reopen your last chat in this directory
+  kirocrew chat --resume ID          # Reopen the chat --list shows with this id
+  kirocrew chat --continue --or-new  # Continue, or start a new chat when there is none
   kirocrew chat --list               # Recent terminal chats, newest first
 
 Tool permission prompt (same keys as kiro-cli chat):
@@ -94,7 +96,22 @@ Tool permission prompt (same keys as kiro-cli chat):
         dest="continue_chat",
         action="store_true",
         help="Reopen the newest terminal chat started in this directory with the same --agent, "
-        "on KAS or Kiro CLI. Exits 1, starting no new chat, when it cannot be restored",
+        "on KAS or Kiro CLI. Exits 1, starting no new chat, when it cannot be restored "
+        "(unless --or-new)",
+    )
+    earlier.add_argument(
+        "--resume",
+        metavar="ID",
+        help="Reopen the terminal chat --list shows with this id, from any directory, as "
+        "--continue does (same --agent, KAS or Kiro CLI, exits 1 when it cannot be restored "
+        "unless --or-new)",
+    )
+    chat_parser.add_argument(
+        "--or-new",
+        dest="or_new",
+        action="store_true",
+        help="With --continue or --resume: when the chat cannot be reopened, say why and "
+        "start a new chat instead of exiting 1",
     )
     # --headless (rfc-builtin-eval.md §12): one unattended run on the local gateway.
     headless = chat_parser.add_argument_group("headless run (kirocrew chat --headless)")
