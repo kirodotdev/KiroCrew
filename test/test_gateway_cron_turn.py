@@ -575,8 +575,84 @@ async def test_a_cancellation_in_the_backoff_does_not_release_twice(
         "sleep",
         "rearm",
         "rollback",
+        # No re-run claims the released session: this run ends it and its key.
+        "pending?",
+        "reset",
+        "clear",
     ]
     assert fire.rearms()[-1] == {"consumed": False, "landed": False, "compacted": False}
+
+
+def _claims(fire: _Fire, *fresh: bool) -> None:
+    """Answer each claim with the next ``is_new`` of *fresh*, as a live session does."""
+    answers = list(fresh)
+
+    async def _get_or_create(key: str, **_kw: Any) -> tuple[Any, bool, bool]:
+        fire.calls.append("acquire")
+        if fire.acquire_errors:
+            raise fire.acquire_errors.pop(0)
+        return fire.client, answers.pop(0), False
+
+    fire.gw.sessions.get_or_create = AsyncMock(side_effect=_get_or_create)
+
+
+@pytest.mark.asyncio
+async def test_a_re_run_on_the_released_session_sends_its_first_turn(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _claims(fire, True, False)
+    build = AsyncMock(side_effect=[_Transient("throttled"), ("full prompt", None)])
+    monkeypatch.setattr(gw_mod, "run_in_embed_pool", build)
+    job = _make_llm_job()
+
+    assert await fire.fire(job) == "Agent response here"
+
+    # The re-run's claim reads the released session as started; its prompt is
+    # still built as the session's first, with the session-start context.
+    assert [c.args[2] for c in build.await_args_list] == [True, True]
+    assert job._cron_released_session is None
+
+
+@pytest.mark.asyncio
+async def test_a_re_run_on_a_started_session_stays_a_later_turn(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _claims(fire, False, False)
+    build = AsyncMock(side_effect=[_Transient("throttled"), ("full prompt", None)])
+    monkeypatch.setattr(gw_mod, "run_in_embed_pool", build)
+
+    assert await fire.fire(_make_llm_job()) == "Agent response here"
+
+    assert [c.args[2] for c in build.await_args_list] == [False, False]
+
+
+@pytest.mark.asyncio
+async def test_a_failed_re_claim_ends_the_released_session_and_its_key(
+    fire: _Fire, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    seen = _record_keys(fire)
+    monkeypatch.setattr(gw_mod, "run_in_embed_pool", AsyncMock(side_effect=_Transient("throttled")))
+
+    async def _fail_second(key: str, **kw: Any) -> tuple[Any, bool, bool]:
+        if seen["acquire"]:
+            seen["acquire"].append(key)
+            raise RuntimeError("agent process did not start")
+        seen["acquire"].append(key)
+        live.add(key)
+        return fire.client, True, False
+
+    live: set[str] = set()
+    fire.gw.sessions.get_or_create = AsyncMock(side_effect=_fail_second)
+    fire.gw.sessions.has_session = MagicMock(side_effect=lambda key: key in live)
+    job = _make_llm_job()
+
+    with pytest.raises(RuntimeError, match="did not start"):
+        await fire.fire(job)
+
+    assert seen["acquire"] == ["cron:lj1", "cron:lj1"]
+    assert [c.args for c in fire.gw.sessions.reset.await_args_list] == [("cron:lj1",)]
+    assert "cron:lj1" in seen["clear"]
+    assert job._cron_released_session is None
 
 
 # ── whose fault a runtime death was ──────────────────────────────────────────
