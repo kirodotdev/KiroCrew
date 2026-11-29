@@ -82,10 +82,29 @@ def test_service_disable_and_enable_parse(action) -> None:
 def test_service_disable_and_enable_dispatch_and_audit(monkeypatch, sel_rec, action, fn) -> None:
     result = (1, False) if action == "disable" else 1
     monkeypatch.setattr(cli_server.service_controller, fn, lambda _on_stop=None: result)
-    monkeypatch.setattr(cli_server.service_controller, "is_service_active", lambda: False)
+    monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: False)
     assert cli_server._service_cmd(argparse.Namespace(service_action=action)) == 1
     assert sel_rec.operations == [f"service_{action}"]
     assert sel_rec.calls[0]["outcome"] == "error"
+
+
+@pytest.mark.parametrize(
+    "plat,target",
+    [
+        (Platform.SYSTEMD, "kiro_crew.service.linux.is_up"),
+        (Platform.LAUNCHD, "kiro_crew.service.macos.is_up"),
+    ],
+)
+@pytest.mark.parametrize("up", [False, True])
+def test_is_service_up_reads_the_health_predicate_not_the_loaded_one(plat, target, up) -> None:
+    # A crash-looping unit counts as active but not up: it has no gateway to prove.
+    with (
+        patch("kiro_crew.service.controller.current_platform", return_value=plat),
+        patch(target, return_value=up),
+    ):
+        assert controller.is_service_up() is up
+    with patch("kiro_crew.service.controller.current_platform", return_value=Platform.UNSUPPORTED):
+        assert controller.is_service_up() is False
 
 
 class TestLinuxDisableEnable:

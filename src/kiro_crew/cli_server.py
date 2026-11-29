@@ -639,8 +639,10 @@ def _service_cmd(args: argparse.Namespace) -> int:
             # That is proven live, by this user's gateway on the port this home
             # records (``port_in_this_home``), never from the environment: sudo,
             # another KIROCREW_HOME and a home set in the unit's overrides file all
-            # fail the proof. A missed mark would let its grants come back.
-            if service_controller.is_service_active() and not kept_grants.port_in_this_home(
+            # fail the proof. A missed mark would let its grants come back. Asked
+            # only while the gateway is up: a crash-looping unit has no listener
+            # to prove, and no live gateway for a missed mark to leave running.
+            if service_controller.is_service_up() and not kept_grants.port_in_this_home(
                 resolve_client_port(None)
             ):
                 print(

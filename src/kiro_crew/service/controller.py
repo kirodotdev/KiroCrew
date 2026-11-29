@@ -668,6 +668,16 @@ def is_service_active() -> bool:
     return False
 
 
+def is_service_up() -> bool:
+    """Return True if the service's gateway is UP: running, not crash-looping."""
+    plat = current_platform()
+    if plat == Platform.SYSTEMD:
+        return linux.is_up()
+    if plat == Platform.LAUNCHD:
+        return macos.is_up()
+    return False
+
+
 def service_alias_holder() -> "linux.AliasHolder | None":
     """Return the scope whose ``kirocrew.service`` name is an alias of another
     unit, or ``None`` when none is.

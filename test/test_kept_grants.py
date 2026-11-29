@@ -228,7 +228,7 @@ class TestTheUserStopMark:
         monkeypatch.setattr(cli_server.service_controller, "disable_service", disable)
         monkeypatch.setattr(cli_server, "sel", MagicMock())
         monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)  # this home's
-        monkeypatch.setattr(cli_server.service_controller, "is_service_active", lambda: True)
+        monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: True)
         assert cli_server._service_cmd(SimpleNamespace(service_action="disable")) == rc
         disable.assert_called_once()
         assert mark.exists() == (earlier or kept)
@@ -254,7 +254,7 @@ class TestTheUserStopMark:
         monkeypatch.setattr(cli_server.service_controller, "disable_service", _disable)
         monkeypatch.setattr(cli_server, "sel", MagicMock())
         monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)  # this home's
-        monkeypatch.setattr(cli_server.service_controller, "is_service_active", lambda: True)
+        monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: True)
         with pytest.raises(KeyboardInterrupt):
             cli_server._service_cmd(SimpleNamespace(service_action="disable"))
         assert mark.exists() == (earlier or stop_sent)
@@ -266,7 +266,7 @@ class TestTheUserStopMark:
             # home), another KIROCREW_HOME, or a home set in the unit's overrides.
             (True, False, True),
             (True, True, False),  # this home's own gateway
-            (False, False, False),  # nothing running: no grants to end, nothing kept
+            (False, False, False),  # not up (stopped or crash-looping): no listener to prove
         ],
     )
     def test_service_disable_refuses_a_running_gateway_of_another_data_home(
@@ -286,7 +286,7 @@ class TestTheUserStopMark:
             asked.append(port)
             return proven
 
-        monkeypatch.setattr(cli_server.service_controller, "is_service_active", lambda: active)
+        monkeypatch.setattr(cli_server.service_controller, "is_service_up", lambda: active)
         monkeypatch.setattr(cli_server, "resolve_client_port", lambda port: 5476)
         monkeypatch.setattr(kept_grants, "port_in_this_home", _proof)
         disable = MagicMock(return_value=(0, active))
