@@ -355,7 +355,10 @@ signed in as the owner the way `kirocrew chat --headless` is
 (`cli_chat_headless.GatewayClient`):
 
 - `kirocrew resume` resumes exactly the chats the last stop cut through `POST
-  /api/chat/slots/resume-all` (`slots` plus `crew_mode`). With no record it
+  /api/chat/slots/resume-all` (`slots` plus `crew_mode`). A Bot thread (slot
+  `mode` `member`) the stop cut resumes with them: a press that names its chats
+  in `slots` takes the Bot threads it names, and one without `slots` (`--all`)
+  takes only the chat page's sessions. With no record it
   says so and exits 0. It never removes the record: the route resumes only a chat that is still interrupted and idle
   (`require_interrupted`, `collect_interrupted_idle`), so a second run starts
   nothing the first one started and cannot re-run a chat that finished since.
