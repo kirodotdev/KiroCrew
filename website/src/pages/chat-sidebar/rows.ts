@@ -208,6 +208,8 @@ export interface RowShell {
   /** A phone-width viewport or any touch screen: the single ⋯ menu instead of the
    *  hover-revealed action cluster. */
   isMobile: boolean
+  /** Show only each session title, hiding card metadata and activity details. */
+  compactSessionCards: boolean
   colorMode: string
   defaultAgent: string
   installedAgents: AgentInfo[]
@@ -236,9 +238,9 @@ export interface RowShell {
   activeDraggedDrawnIndex: number
   /** The sort is Manual: unpinned local rows show their drag handle. */
   manualSort: boolean
-  /** A guide step points at the open row's action group (`sessions.row-*`):
-   *  the open row keeps that group shown with no pointer on it. */
-  guideOnRowControl: boolean
+  /** The open row's action (`sessions.row-*`) a guide step points at: the
+   *  open row keeps its action group shown with no pointer on it. */
+  guideOnRowControl: string | undefined
 }
 
 /** The values one render shows rows with. */
@@ -1106,14 +1108,16 @@ export function sameRowView(a: SessionRowView, b: SessionRowView): boolean {
   return true
 }
 
-/** Whether a guide step points at a session row's action group: the row menu
- *  itself, a `ui.find` whose opener is it (a menu item under it), or a `ui.find`
- *  located on a row control (fork, ✕). */
-export function guideStepOnRowControl(step: GuideStepPlan | null | undefined): boolean {
+/** The session-row action a guide step points at (`sessions.row-*`), if any:
+ *  the row menu, also for a `ui.find` whose opener it is (a menu item under
+ *  it), or the row control a `ui.find` is located on (fork, ✕), and on a
+ *  title-only card (`compact`) at that find's open step too. */
+export function guideStepOnRowControl(step: GuideStepPlan | null | undefined, compact: boolean): string | undefined {
   const t = step?.target
+  const sought = compact && step?.complete.kind === 'reach' ? step.complete.targets[0] : undefined
   const id = t?.kind === 'location' ? t.id
-    : t?.kind === 'find-container' ? t.opener
+    : t?.kind === 'find-container' ? t.opener ?? (sought?.kind === 'find' ? sought.query.location : undefined)
       : t?.kind === 'find' ? t.query.location
         : undefined
-  return !!id?.startsWith('sessions.row-')
+  return id?.startsWith('sessions.row-') ? id : undefined
 }
