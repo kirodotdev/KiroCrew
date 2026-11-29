@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import contextlib
 import os
+import shlex
 import stat
 import textwrap
 from collections.abc import Callable, Iterator
@@ -41,6 +42,8 @@ def _print_wrapped(text: str, keep: tuple[str, ...] = ()) -> None:
     Each non-empty string in ``keep`` is printed on one line even when it has
     spaces, such as a sign-in command whose quoted path is ``/Applications/Kiro
     Crew.app/...``: a break inside it would leave two halves that run as nothing.
+    Its ``shlex.quote`` spelling is kept too, because the ``find`` remedies quote each path
+    they name, and the quoted form of a path holding an apostrophe does not contain the path.
 
     ``textwrap``'s two splitting defaults are both off for every caller, because at width
     80 they break a long data-home path across lines and insert a break after an embedded
@@ -50,8 +53,11 @@ def _print_wrapped(text: str, keep: tuple[str, ...] = ()) -> None:
     holds for every detail this function prints, so it is not a per-caller choice -- a flag
     here would leave the remedies that did not pass it broken for the same reason.
     """
-    for span in keep:
-        if span and " " in span:
+    spellings = dict.fromkeys(form for span in keep if span for form in (span, shlex.quote(span)))
+    # Longest first: a kept span inside a longer one (a directory inside a path under it)
+    # would otherwise rewrite the longer one's spaces before it is matched.
+    for span in sorted(spellings, key=len, reverse=True):
+        if " " in span:
             text = text.replace(span, span.replace(" ", _KEPT_SPACE))
     for line in textwrap.wrap(
         text,

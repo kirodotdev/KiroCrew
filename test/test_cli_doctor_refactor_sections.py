@@ -9,6 +9,8 @@ report as it printed before the rows moved into ``kiro_crew.doctor_checks``.
 
 from __future__ import annotations
 
+import os
+import shlex
 import sys
 from pathlib import Path
 
@@ -472,6 +474,36 @@ def test_the_masked_leaf_rows(monkeypatch, capsys, key, rows, confined, issue) -
 
     _check(f"aliases:{key}", capsys.readouterr().out)
     assert issues == (["masked credential leaf alias"] if issue else [])
+
+
+@pytest.mark.parametrize(
+    "folder",
+    ["My Projects (Team) + Shared", "O'Brien's Projects (Team) + Shared"],
+    ids=["space", "space-and-apostrophe"],
+)
+@pytest.mark.parametrize("accounted", [True, False], ids=["search-hint", "refusal"])
+def test_a_spaced_data_home_prints_the_remedys_paths_whole(
+    monkeypatch, capsys, tmp_path, accounted, folder
+) -> None:
+    """Both paths are longer than a wrapped line, so a wrap free to break at their spaces
+    has to. Read through the real sentences, which shell-quote each path: an apostrophe
+    makes that quoted spelling differ from the path itself."""
+    sb = cli_doctor.sandbox
+    search_hint, refusal = sb._masked_leaf_alias_search_hint, sb._masked_leaf_multilink_detail
+    home = str(tmp_path / folder / ".kiro" / "crew")
+    leaf = os.path.join(home, ".env")
+    _aliases(monkeypatch, rows=[(leaf, 2, home, accounted)], home=home)
+    monkeypatch.setattr(sb, "_masked_leaf_alias_search_hint", search_hint)
+    monkeypatch.setattr(sb, "_masked_leaf_multilink_detail", refusal)
+
+    cli_doctor._doctor_masked_credential_aliases([])
+
+    out = capsys.readouterr().out
+    assert shlex.quote(home) in out
+    assert shlex.quote(leaf) in out
+    if not accounted:
+        # The refusal also opens with the leaf unquoted: "cannot mask <leaf>: ...".
+        assert f"{leaf}:" in out
 
 
 def test_a_failed_alias_probe_is_reported_not_raised(monkeypatch, capsys) -> None:
