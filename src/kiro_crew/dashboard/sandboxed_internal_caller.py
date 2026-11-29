@@ -50,7 +50,7 @@ OWN_SESSION_KEY = "sandboxed_internal_caller.own_session"
 
 
 class SessionRebound(Exception):
-    """Raised by a synchronous re-check when the admitted session is no longer the target."""
+    """Raised by a synchronous re-check when the target is not the admitted session."""
 
 
 async def is_sandboxed_internal_caller(request: web.Request) -> bool:
