@@ -7390,11 +7390,28 @@ runs before the conversion; it is a belt, and it also carries the ANSI
 normalisation the conversion depends on, since every dialect rule is line-shaped
 and an escape in front of a `#` hides the heading from it. `display_safe_text` is
 the same screen without the conversion, for the sinks that do not pass through
-`render_chunks` at all: the whole-reply fallback, a file-rejection note, an image
-caption, and the approval prompt (whose tool title is model-authored and is
-interpolated verbatim by `build_approval_prompt`, which also adds the trusted MCP
-server line from `mcp_identity_line` after `Tool:` when the request names a server). A screen on the chunk path alone
-would leave all four as the bypass. The streaming and final paths are two more, and
+`render_chunks` at all: the whole-reply fallback, a file-rejection note and an image
+caption. A screen on the chunk path alone would leave all three as the bypass. The
+approval prompt is screened by `display_safe_text` too, then reaches `render_chunks`
+through the transport's `send_message` like a reply. `build_approval_prompt`
+interpolates its model-authored tool title verbatim, adds the trusted MCP server
+line from `mcp_identity_line` after `Tool:` when the request names a server, and
+shows the request's own `tool_input` when it carries any: screened, cut to 900
+characters and put in a code block as written, line breaks and runs of spaces
+kept, with a zero-width space
+after every `<` and after each backtick that meets another, so the conversion's
+`<thinking>` strip finds no tag in it, its markup does not render and it cannot
+close the block (`messaging.approval.approval_input_lines`). A code block shows text
+as written, so an input the screen rewrites (markup hid a key, and the rendered form
+drops link targets the tool still gets) is replaced by the `INPUT_HIDDEN` line. So is
+an input holding a control or format character other than a line break or tab, since
+a bidi override reorders what a code block shows (`messaging.approval_scan._has_hidden_chars`,
+the predicate the Slack card shares), and so is a block the send
+would not deliver as built: the whole prompt is screened
+again, where a key can show that the input alone did not, so the renderer runs
+`render_chunks` on the prompt first and keeps the block only when the one chunk
+carries it unchanged and holds no other triple backtick, which WhatsApp pairs with a
+fence even mid-line (`turn_renderer._approval_prompt`). The streaming and final paths are two more, and
 both reach `render_chunks` through `_rendered_chunks`, which is why one screen
 covers them. The link rewrite (`[label](url)` to `label (url)`) reads a link with
 the screen's grammar, the shared `constants.md_link_destination` url pattern (one

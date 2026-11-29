@@ -13,6 +13,7 @@ from typing import Any, Callable, NamedTuple, Sequence
 
 from kiro_crew import redaction_seams
 from kiro_crew.constants import OPTIONS_RE_LINE, relocate_glued_tail_marker
+from kiro_crew.messaging.approval_scan import _has_hidden_chars
 from kiro_crew.messaging.display_safety import (
     DISPLAY_SETTLING_PASSES,
     SLACK_MARKDOWN_LINK,
@@ -661,12 +662,6 @@ def escape_mrkdwn(text: str) -> str:
 #: What a code channel's approval card shows for a literal ```, which would
 #: otherwise close the card's code block (U+02CB MODIFIER LETTER GRAVE ACCENT).
 CODE_FENCE_STAND_IN = "\u02cb\u02cb\u02cb"
-
-
-def _has_hidden_chars(text: str) -> bool:
-    """Control (other than newline/tab) or format characters: bidi overrides,
-    zero-width joiners and the like, which can reorder or hide text on screen."""
-    return any(unicodedata.category(ch) in ("Cc", "Cf") and ch not in "\n\t" for ch in text)
 
 
 def command_and_rest(tool_input: str) -> tuple[str | None, str | None]:
