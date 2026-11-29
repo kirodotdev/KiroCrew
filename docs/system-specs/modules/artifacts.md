@@ -577,6 +577,10 @@ kirocrew artifact delete <slug>
 `show --xlsx FILE` writes the pipe tables of a markdown or text artifact to a new workbook, one sheet per table, named after the heading above it (cut to 31 characters, the characters a sheet name cannot hold replaced by a space, `Table N` when there is none or the heading is `History`, a number added when the name is taken in any case). Every cell is stored as text, so a cell that starts with `=`, `+`, `-` or `@` is never a formula and `007` keeps its zeros; the rest of the artifact is not written. It shares the path, kind and create rules of `--docx`. An artifact with no table, over 50 tables, 65,536 cells or 1,000,000 characters, or with a cell over 32,767 characters, writes nothing.
 
 The CLI proxies through the gateway HTTP API (matches `kirocrew learn`).
+With neither `--content` nor `--content-file`, `save` and `update` read piped
+stdin as UTF-8 whatever the console code page, like `--content-file`: bytes that
+are not UTF-8 print one error line and exit 1 with nothing sent, and an empty
+pipe leaves an updated artifact's content untouched.
 `show --version N` takes N of 1 or more; a lower value or a non-number exits 2
 with a message before any request, and a given N always reads that version.
 

@@ -983,6 +983,17 @@ describe("browser panel focus hand-back diagnostics", () => {
   });
 });
 
+describe("dashboard window focus diagnostics", () => {
+  it("logs the window's focus and blur to the launch log, after the browser panels' hand-back", () => {
+    const setupStart = SOURCE.indexOf("function setupWindowContents");
+    const setup = SOURCE.slice(setupStart, SOURCE.indexOf("function applyDashboardChrome", setupStart));
+    const handBack = setup.indexOf("entry.manager.reclaimFocus()");
+    const focusLog = setup.search(/attachWindowFocusLog\(win, view, \{[^}]*\blog: glog\b/);
+    assert.notEqual(handBack, -1);
+    assert.ok(focusLog > handBack, "a focus line must show where the browser panels' hand-back left focus");
+  });
+});
+
 // ── Characterization of the window runtime owners ─────────────────────────
 //
 // The facade composes session security, window chrome, Linux captions, modal
@@ -1071,6 +1082,8 @@ describe("dashboard window wiring order", () => {
       "view.on:did-finish-load",
       "win.on:focus",
       "win.on:focus",
+      "win.on:focus",
+      "win.on:blur",
       "view.setWindowOpenHandler",
       "view.on:will-navigate",
       "view.on:will-redirect",

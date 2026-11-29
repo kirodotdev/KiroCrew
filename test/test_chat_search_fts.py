@@ -555,6 +555,58 @@ async def test_a_cache_that_cannot_answer_falls_back_to_the_scan(log, monkeypatc
     assert counts["counts"][""] == 3
 
 
+@pytest.mark.asyncio
+async def test_a_cached_answer_carries_the_scans_row_layout_and_none_when_a_write_lands(
+    log, monkeypatch
+):
+    monkeypatch.setattr(chc, "BUILD_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+    _plums(log, 5)
+    _update(log)
+    search = {
+        "query": message_query("plum"),
+        "kind": "",
+        "since": None,
+        "until": None,
+        "before": None,
+        "limit": 3,
+    }
+    scan = shs.search_history(log, KEY, **search)
+    cached = await chc.cached_search(log, KEY, **search)
+    real = chc.search_cached
+
+    def then_written(*args, **kwargs):
+        reply = real(*args, **kwargs)
+        log.append(KEY, "user", "plum written while the cache answered")
+        return reply
+
+    monkeypatch.setattr(chc, "search_cached", then_written)
+    moved = await chc.cached_search(log, KEY, **search)
+
+    assert cached is not None and cached["complete"] is True
+    assert scan.get("row_layout") and cached.get("row_layout") == scan["row_layout"]
+    assert moved is None
+
+
+@pytest.mark.asyncio
+async def test_a_cached_count_read_still_answers_when_a_write_lands(log, monkeypatch):
+    monkeypatch.setattr(chc, "BUILD_WAIT_SECS", FALLBACK_TIMEOUT_SECS)
+    _plums(log, 5)
+    _update(log)
+    real = chc.search_cached
+
+    def then_written(*args, **kwargs):
+        reply = real(*args, **kwargs)
+        log.append(KEY, "user", "plum written while the cache answered")
+        return reply
+
+    monkeypatch.setattr(chc, "search_cached", then_written)
+    counted = await chc.cached_search(
+        log, KEY, query=message_query("plum"), kind="", since=None, until=None, before=None, limit=0
+    )
+
+    assert counted is not None and counted["counts"][""] == 5
+
+
 def test_deleting_a_tab_predecessor_drops_the_caches_that_read_it(log):
     first, later = "dashboard:chat-1-100", "dashboard:chat-2-200"
     log.append(first, "user", "the quincefruit note", tab_id="tabchain0001")

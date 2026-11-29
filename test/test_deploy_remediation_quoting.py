@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import json
 import shlex
+from pathlib import Path
 
 import pytest
 
@@ -85,11 +86,18 @@ def test_template_and_script_paths_are_quoted_words(monkeypatch, tmp_path):
     )
 
 
-def test_safe_values_render_without_quotes(_skills):
-    """The common case reads exactly as before: no quotes around plain words."""
+def test_safe_values_render_without_quotes(monkeypatch):
+    """The common case reads exactly as before: no quotes around plain words.
+
+    The skills root is a fixed plain path: a temp root holding a space or ``(`` is
+    rightly quoted, which is not the case this pins.
+    """
+    monkeypatch.setattr(skills_mod, "skills_dir", lambda: Path("/opt/kc/skills"))
     cmd = guards._reaper_remediation("my-sso+dev", "us-gov-west-1")
-    assert cmd.endswith("install-reaper.sh --profile my-sso+dev --region us-gov-west-1")
-    assert "'" not in cmd
+    assert cmd == (
+        "/opt/kc/skills/artifact-deploy/scripts/install-reaper.sh"
+        " --profile my-sso+dev --region us-gov-west-1"
+    )
 
 
 def _seed_registry(tmp_path, monkeypatch, entries):

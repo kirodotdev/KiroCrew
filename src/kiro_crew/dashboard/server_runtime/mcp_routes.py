@@ -227,6 +227,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     _connection_proxy = _deferred("connection_proxy", "api_connection_proxy")
     app.router.add_post("/api/connection-proxy", _connection_proxy)
     app.router.add_delete("/api/connection-proxy", _connection_proxy)
+    # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
+    # session only. It answers only against an approval the permission gate recorded.
+    app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface
@@ -666,6 +669,12 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_get(
         "/api/session-control/crews",
         _deferred("remote_crew_list", "api_session_control_crews"),
+    )
+    # worker_capabilities: the before-dispatch worker lookup
+    # (handlers/worker_capabilities.py).
+    app.router.add_get(
+        "/api/session-control/worker-capabilities",
+        _deferred("worker_capabilities", "api_session_control_worker_capabilities"),
     )
     app.router.add_post(
         "/api/session-control/run-queued",

@@ -681,8 +681,8 @@ send without `meta.sendId`, because its sender may have drawn the row. The
 `slots` frame that follows still restates the slot's row. `useSlotListSync`
 (`hooks/websocket/slotList.ts`) hands each list it applies, a full `slots` frame
 or the partial rows of a `slot_patch`, to `noteAppSlotRows`. For a watched slot
-it compares `messages`, `running`, `stopping`, `queue_depth` and
-`pending_approval` (`SLOT_ROW_FIELDS`) with the values it last saw, and a change
+it compares `messages`, `running`, `stopping`, `queue_depth`,
+`pending_approval` and `needs_full_chat` (`SLOT_ROW_FIELDS`) with the values it last saw, and a change
 signals the owning app as a frame does. A field a `slot_patch` row omits keeps
 its last value. The first values are the row this tab lists when the watch
 starts, because the embed reads at mount. A slot not listed then signals on its
@@ -730,6 +730,33 @@ Writers: `website/src/app-sdk/slotPush.ts`, `website/src/app-sdk/ChatEmbed.tsx`,
 Tests: `website/src/test/ChatEmbed.pushRead.test.tsx`,
 `website/src/test/appSlotPush.test.ts`,
 `website/src/test/useWebSocket.appSlotRows.test.ts`, `test/test_app_slot_push_frames.py`.
+
+## ChatEmbed full-chat notice
+
+`ChatEmbed` cannot draw a change card or a guide offer (the `card` row is
+undrawn), has no browser card, and draws an MCP server's question read-only. So
+it shows one text notice above its composer, naming Sessions, while either holds:
+
+- the newest read, not stalled, carries `needs_full_chat: true`. The slot-detail
+  handler reads it on the event loop, before its off-loop render, from the same
+  `slot._full_chat_waits` the slot list reads (`full_chat_waits.py`: a change
+  card the person can still act on, a live guide offer, or a parked browser
+  `ask`), so it comes from the stores that own these waits, never from rows;
+- the session's turn is running and a read row has role `elicitation` with no
+  `meta.resolved`.
+
+When the first holds, the notice says the session waits on something this view
+can't show or answer. When only the second holds, the question is on screen, so
+it says the question can't be answered here.
+
+The notice has no button or link: navigating away would drop the unsent draft
+and staged files. Rows draw as before and applying a change stays owner-only.
+Sessions does not list a chat an app keeps out of the session lists
+(`permissions.hiddenSessions`), so such an app shows those chats with `ChatPanel`.
+Writers: `src/kiro_crew/dashboard/chat_api/slot_detail.py`,
+`website/src/app-sdk/ChatEmbed.tsx`.
+Tests: `test/test_slot_detail_needs_full_chat.py`,
+`website/src/test/ChatEmbed.fullChatNotice.test.tsx`.
 
 ## ChatEmbed read relay
 
@@ -2179,6 +2206,41 @@ maintenance, exactly as the stale-reap treats one. Adopted records (`proc is
 None`) have no spawned root and are never tree-drained. Out of scope, settled by
 the design that landed the drain: a descendant that `setsid`s out of the POSIX
 group, and a kill-on-close Job Object.
+
+**A stop's SIGKILL is audited as what the kill call did.** When a live root
+outlasts the 5-second SIGTERM wait, `stop_app_backend` calls
+`platform_compat.kill_process_tree(root, SIGKILL)` and writes its
+`app_backend_stop` row as soon as that call returns or raises, before any later
+wait: `sigkill_escalation` when it returned, `sigkill_root_gone` on
+`ProcessLookupError` (the root exited between the wait and the kill), and
+`sigkill_failed` with the error text on any other `OSError`, such as an
+access-denied refusal or a timed-out `taskkill`. After either of the first two
+the stop goes on as one whose root ended. A failed kill is then judged by
+whether the root exits within one second, because `taskkill /T` can end the
+root and still fail on one descendant, and a timed-out call may already have
+landed:
+
+- **The root is still running.** A WARNING says the kill was refused and the
+  backend may still be running, no `Stopped app` line is logged, and the stop
+  returns False.
+- **The root exited.** A WARNING says it exited after a SIGKILL that reported an
+  error, and `_drain_exited_root_tree` drains what it left. An ordinary stop logs
+  a positive survivor and reports the stop as done either way. The ceiling stop
+  (next paragraph) refuses on a positive survivor (`rejected_descendant_serving`)
+  and otherwise, as after any live-root stop it makes, refuses while the port
+  still answers its health path.
+
+After a failed kill only the ceiling stop gets its tracking record back: the
+stop the health watch makes when the app's trust ceiling is closed
+(`apps/backend_runtime/supervision.py`, the one caller passing
+`_retry_if_serving`), while its backend may still be running and the next sweep
+retries it. Every other stop (disable, trust withdrawal, uninstall, update and
+gateway shutdown among them) still drops the record, because that pop ends the
+health watch (§17): a kept record would let the watch re-register the app's MCP
+servers, and the next start would hand the surviving process back as the app's
+backend. For those stops the `sigkill_failed` row and the warning are what show
+a backend survived, with the port re-check that disable, trust withdrawal and
+uninstall run. Both points were settled by the maintainer decision on #42377.
 
 Writers: `apps/backend_runtime/termination.py` (`_drain_exited_root_tree`,
 `_signal_backend_tree`, `stop_app_backend`, `_terminate_retired_spawn`),
@@ -6701,7 +6763,7 @@ records which module owns which part, so a change lands in its owner.
 | `orchestration/duplicate.py` | The duplicate's staged publication transaction |
 | `runtime.py` | The worker session binding: slot scoping, turn relay, turn and slot stop, and the transcript projection |
 | `decisions.py` | The protected decision ledger and its outbox rows |
-| `repository.py`, `parsers.py` | The index, settings, deletion tombstones and slot identity, the safe filesystem, and the document reads |
+| `repository.py`, `parsers.py` | The index, settings (the hand-edited `settings.json` is read through `user_json`: one leading UTF-8 byte-order mark is dropped before the parse, and a UTF-16/UTF-32 file reads as no settings with a warning on each read naming the file and the re-save repair), deletion tombstones and slot identity, the safe filesystem, and the document reads |
 | `repository_duplicate.py` | The duplicate's staged copy, its publication without replacement, and recovery of an abandoned one |
 | `repository_sentinel.py` | The STOP sentinel and the handoff gate that arms it |
 | `repository_discovery.py` | Spec discovery, each spec's phase and documents, and new spec directories |
@@ -8032,7 +8094,9 @@ entries unpacked (the entry cap through `zip_vet.vet_zip_inventory`, before
 written, not the header), 16 segments and 240 bytes per path; no absolute name,
 drive letter, colon anywhere (a later `D:` segment re-roots a Windows join,
 `x:y` is an alternate data stream), backslash, control character, `.` or `..`
-segment, or two names
+segment, segment ending in a dot or a space or whose stem is a DOS device
+(`NUL`, `com1.txt`; refused on every platform, since Windows would drop the
+trailing character or open the device instead), or two names
 equal after NFC and case folding; regular files and directories only (a link,
 device, FIFO or socket refuses), no setuid, setgid or sticky bit, no encrypted
 or spanned archive. Files are created with `O_EXCL | O_NOFOLLOW` and modes
@@ -10795,7 +10859,9 @@ destination, and each guarantee below follows from it.
 - *Only its own files removed.* Every filesystem step of the transfer goes through
   `_OwnFiles`, an `asset_downloader.PinnedTargetDir` that records the identity (device,
   inode) of each file it creates exclusively and removes a name only while the name
-  still has one of those identities; anything else at the name is logged and left. That
+  still has one of those identities; anything else at the name is logged and left. An
+  identity is forgotten once its file is removed, because the filesystem can give the
+  freed inode number to the next file anyone makes in the folder. That
   covers the engine's own refusal cleanup (a stale staging name, an overflow, a digest
   or size mismatch, the post-rename identity check of `install_verified`), and a final
   `discard_own` of the staging name runs on every exit while the lock is held. A

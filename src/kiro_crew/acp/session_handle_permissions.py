@@ -144,7 +144,7 @@ async def approve_tool(
     self.note_ask_answered(getattr(gate_event, "tool_call_id", "") or "")
     # Taken first, before any await: it records the session's cancellation
     # generation, so a turn Stop at any point after this leaves no grant behind.
-    capability = mediated_request_capability.ApprovalMint(self._session_key or "", gate_event)
+    capability = mediated_request_capability.ApprovalMint(self._session_key or "", gate_event, self)
     # No recorded event means no request this transport built, so there is
     # nothing the floor could judge: refuse rather than approve unjudged.
     if gate_event is None:
@@ -212,14 +212,14 @@ async def approve_tool(
             ) or resolved_id
     if resolved_id is None:
         resolved_id = OPTION_ALLOW_ONCE
-    if capability.for_connection:
+    if capability.once_only:
         # An allow-always would stop the harness asking about this Connection
         # tool, and the gateway proxy refuses every call no approval was minted
         # for. Crew keeps its own approval memory; the harness is answered once.
         resolved_id = once_for_always(resolved_id, recorded or {})
     # A canonical literal no recorded id replaced is answered with the offered id of its kind.
     offered_id = offered_allow_id(
-        resolved_id, gate_event, always=wants_always and not capability.for_connection
+        resolved_id, gate_event, always=wants_always and not capability.once_only
     )
     if offered_id is None:
         logger.warning(

@@ -1188,14 +1188,16 @@ def _isolate_display_verdicts():
     Any test that boots the dashboard's startup hooks turns it on for the whole
     process, and nothing turns it off. A later test in the same worker then gets
     the persistent MAC key instead of the per-process salt, and the cache-key
-    tests in ``test_chat_utils`` fail depending on test order.
+    tests in ``test_chat_utils`` fail depending on test order. The module is read
+    through ``sys.modules``: one never imported never turned persistence on, and an
+    import here would run while the test's own ``sys.modules`` patches still hold.
     """
     try:
         yield
     finally:
-        from kiro_crew.dashboard import display_verdicts as _dv
-
-        _dv.disable_for_tests()
+        display_verdicts = sys.modules.get("kiro_crew.dashboard.display_verdicts")
+        if display_verdicts is not None:
+            display_verdicts.disable_for_tests()
 
 
 @per_test_guard

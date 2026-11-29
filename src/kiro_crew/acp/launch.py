@@ -1459,6 +1459,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
         # mounted: the prompt-visible name still points there.
         env["KIROCREW_SCRATCH"] = str(host._shared_scratch)
     request.env_after_scratch(env)
+    # AWS hand-out wiring (``aws_vend.wiring``): a bearer, and the session's AWS
+    # config in its scratch folder. No AWS variable is set. Off-loop (writes two
+    # small files); guarded: the sandbox temp file is live. It never fails a spawn.
+    from kiro_crew.aws_vend import wiring as aws_wiring
+
+    await host._to_thread_guarding_sandbox(functools.partial(aws_wiring.apply, host, env))
     # Memory-aware cap for pytest-xdist's ``-n auto``: xdist sizes auto to the CPU
     # count, ignoring memory, so a full-suite run in an agent turn can spawn
     # cpu_count workers x ~1 GB each and exhaust the host. xdist honors

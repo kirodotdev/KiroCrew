@@ -73,6 +73,9 @@ export interface ChatHistorySearchResponse {
   /** Per `kind` (`''` for all): the rows this step scanned that match the
    *  query and day with that kind. Absent on a reply that scanned nothing. */
   counts?: Partial<Record<ChatHistoryKind, number>>
+  /** Opaque name of the row layout `index` and `next_before` address; another value means the rows moved.
+   *  Absent on the early empty reply, which reads no rows. */
+  row_layout?: string
 }
 
 /** `history/counts`: every tab's count over the chat's whole history. */
@@ -93,6 +96,8 @@ export interface ChatHistoryAroundResponse {
   total: number
   /** False at the first row or at the chat's display floor. */
   has_earlier: boolean
+  /** Opaque name of the row layout `start` and `end` address; another value means the rows moved. */
+  row_layout: string
 }
 
 /** Shared Crew first-submit-wins fields of one send (see `api/sendRace.ts`). */

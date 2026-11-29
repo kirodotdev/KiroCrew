@@ -781,13 +781,19 @@ def _daemon_block() -> dict[str, Any]:
 
     mine = code_fingerprint()
     try:
-        from kiro_crew.mcp_gateway.daemon_control import describe_daemon
+        from kiro_crew.mcp_gateway.daemon_control import (
+            PROBE_ABSENT,
+            describe_daemon_detailed,
+        )
 
-        info = describe_daemon()
+        probe = describe_daemon_detailed()
     except Exception:
         return {"running": None, "matches_this_install": None}
+    info = probe.info
     if info is None:
-        return {"running": False, "matches_this_install": None}
+        # Only a measured absence is "not running"; any other failed probe is unmeasured.
+        running = False if probe.outcome == PROBE_ABSENT else None
+        return {"running": running, "matches_this_install": None}
     theirs = getattr(info, "fingerprint", "") or ""
     return {
         "running": True,
@@ -807,9 +813,9 @@ async def api_debug_gateway(request: web.Request) -> web.Response:
     ``_daemon_block`` probes a unix socket, and ``code_fingerprint`` walks the
     package tree on its first call. Assembling that on the loop would stall the
     gateway for the length of a git invocation on every call — a debug tool that
-    causes the symptom it exists to measure. ``describe_daemon`` additionally
+    causes the symptom it exists to measure. ``describe_daemon_detailed`` additionally
     REFUSES to run inside a running loop (it would need the async probe), so on the
-    loop it returns nothing and the answer would silently claim no daemon.
+    loop the daemon could never be described.
     """
     denied = await _authorize_debug_read(request, "gateway", "debug.gateway")
     if denied is not None:

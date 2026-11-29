@@ -754,6 +754,33 @@ describe('isModelDowngrade / normalizeModelId (GPT review on #3582)', () => {
       isModelDowngrade('us.anthropic.claude-opus-4-8-v1:0', 'anthropic.claude-opus-4-8-v1:0'),
     ).toBe(false)
   })
+
+  it('does not flag a pin served as a bare family alias its own registry row lists', () => {
+    // The claude backend sends a pin as the version-less alias its adapter
+    // advertises when the pin's registry row lists that alias, so
+    // `claude-opus-5-5` goes out as `opus`. The alias index files `opus` and
+    // `sonnet` under the first row that lists them (Opus 4.8, Sonnet 4.6), so
+    // the canonical keys differ, yet the run got the model it asked for.
+    expect(isModelDowngrade('claude-opus-5-5', 'opus')).toBe(false)
+    expect(isModelDowngrade('global.anthropic.claude-opus-5-5[1m]', 'opus')).toBe(false)
+    expect(isModelDowngrade('claude-sonnet-5-5', 'sonnet')).toBe(false)
+    expect(isModelDowngrade('global.anthropic.claude-sonnet-5-5[1m]', 'Sonnet')).toBe(false)
+    // The rule is symmetric: a bare pin served the versioned id of a row that
+    // lists the alias is honored too.
+    expect(isModelDowngrade('opus', 'global.anthropic.claude-opus-5-5[1m]')).toBe(false)
+    expect(isModelDowngrade('sonnet', 'claude-sonnet-5.5')).toBe(false)
+  })
+
+  it('still flags a pin served another version or another family', () => {
+    // Only a version-less alias counts, and only on a row that lists it: a
+    // served versioned id of an older row is a real downgrade, and a bare alias
+    // the pin's row does not list names another model.
+    expect(isModelDowngrade('claude-opus-5-5', 'claude-opus-4.8')).toBe(true)
+    expect(isModelDowngrade('claude-opus-5-5', 'global.anthropic.claude-opus-4-8[1m]')).toBe(true)
+    expect(isModelDowngrade('claude-opus-5-5', 'sonnet')).toBe(true)
+    expect(isModelDowngrade('claude-opus-4.7', 'opus')).toBe(true)
+    expect(isModelDowngrade('opus', 'claude-sonnet-5-5')).toBe(true)
+  })
 })
 
 describe('downgrade is visible, not hover-only (UX review on #3582)', () => {
@@ -785,6 +812,17 @@ describe('downgrade is visible, not hover-only (UX review on #3582)', () => {
     )
     expect(container.querySelector('[data-testid="subagent-completion-downgrade"]')).toBeNull()
     // The chip still shows the served model, without the warn styling.
+    expect(screen.getByTestId('subagent-completion-model').className).not.toContain('text-warn')
+  })
+
+  it('shows NO downgrade banner when a pin is served as its bare family alias', () => {
+    // `claude-opus-5-5` goes out as the advertised `opus`, which its own
+    // registry row lists, so the run got the model it asked for.
+    const { container } = renderWithProviders(
+      <SubagentCompletionCard message={msg(SINGLE, { meta: meta('claude-opus-5-5', 'opus') })} />,
+      { store: store() },
+    )
+    expect(container.querySelector('[data-testid="subagent-completion-downgrade"]')).toBeNull()
     expect(screen.getByTestId('subagent-completion-model').className).not.toContain('text-warn')
   })
 })

@@ -387,6 +387,9 @@ from conftest_resets_acp import (  # noqa: E402,F401 -- bound for pytest and imp
 from conftest_resets_app_registry import (  # noqa: E402,F401 -- bound for pytest and importers
     _no_host_ssh_agent_in_registry_git_env,
 )
+from conftest_resets_aws_vend import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_aws_vend_state,
+)
 from conftest_resets_bot_chat import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_bot_chat_app_tools_state,
 )
@@ -397,6 +400,7 @@ from conftest_resets_connected_computers import (  # noqa: E402,F401 -- bound fo
     _reset_connected_computers_state,
 )
 from conftest_resets_crew_mode import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_capability_reads,
     _fresh_crew_mode_conductor,
 )
 from conftest_resets_crewmate import (  # noqa: E402,F401 -- bound for pytest and importers
@@ -418,6 +422,7 @@ from conftest_resets_mcp import (  # noqa: E402,F401 -- bound for pytest and imp
     _fresh_backend_tmp_socket_room_warnings,
     _fresh_kas_env_left_out_marks,
     _reset_managed_server_tool_spellings,
+    _reset_mcp_folder_scope_folders,
     _reset_mcp_probe_same_process_locks,
     _reset_mcp_sources_read_snapshot,
     _reset_operator_deny_unlisted_servers,
@@ -1359,12 +1364,14 @@ def _reset_overlay_refresher():
     """Clear the MCP broker's overlay-refresh hook after each test.
 
     A test that starts a broker registers its orchestrator's refresh in a module
-    global; left set, a later test's app registration would call into it.
+    global; left set, a later test's app registration would call into it. The module
+    is read through ``sys.modules``: one never imported holds no hook, and an import
+    here would run while the test's own ``sys.modules`` patches still hold.
     """
     yield
-    from kiro_crew.mcp_gateway import overlay_refresh
-
-    overlay_refresh.set_overlay_refresher(None)
+    overlay_refresh = sys.modules.get("kiro_crew.mcp_gateway.overlay_refresh")
+    if overlay_refresh is not None:
+        overlay_refresh.set_overlay_refresher(None)
 
 
 @per_test_guard
@@ -1915,14 +1922,15 @@ def _drain_dashboard_verify_slot() -> None:
 
     The import is deferred so the ~34 k tests that never touch the dashboard
     browser runner pay no import cost: ``sys.modules`` lookup at teardown is
-    effectively free.
+    effectively free. ``wait_until`` is bound before the ``yield``, since an import
+    at teardown would run while the test's own ``sys.modules`` patches still hold.
     """
+    from kiro_crew.testing.wait import wait_until
+
     yield
     dv = sys.modules.get("kiro_crew.dashboard_verify")
     if dv is None or not dv._SLOT.locked():
         return
-    from kiro_crew.testing.wait import wait_until
-
     wait_until(
         lambda: not dv._SLOT.locked(),
         timeout=dv.RUN_TIMEOUT_SECONDS + 5.0,

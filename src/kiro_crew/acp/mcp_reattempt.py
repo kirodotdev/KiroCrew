@@ -31,6 +31,10 @@ same turn-start re-attempt, from the same per-server budget.
 :func:`is_sse_fallback_failure` reads the one failure KAS reports for a remote OAuth
 server it holds no grant for, the error its legacy SSE fallback gets back; the
 KAS sign-in probe (``session_handle_mcp._probe_mcp_sign_in``) runs only on it.
+
+:func:`sandbox_refusal_hint` reads one failure no re-attempt can cure: the engine
+refusing, under an organization's sandbox rule, every server it would start
+itself. The readiness barrier's start error carries its wording.
 """
 
 from __future__ import annotations
@@ -145,3 +149,26 @@ def is_sse_fallback_failure(error_message: object) -> bool:
     (``SSE error: Non-200 status code (405)``), with any status code.
     """
     return isinstance(error_message, str) and _SSE_NON_200 in error_message
+
+
+#: The engine's ``errorMessage`` for a server it refused to start itself under an
+#: organization's sandbox rule. Matched whole, so any other wording gets no hint.
+_SANDBOX_REFUSAL = "Your organization requires the sandbox for MCP servers, and it is not running."
+
+
+def sandbox_refusal_hint(state: object, error_message: object) -> str:
+    """What the engine's sandbox refusal means, for a start error; ``""`` otherwise.
+
+    The engine refuses every server it would start itself, and a start error
+    names only the first required one, so it reads as that one server's own
+    fault. The hint never advises a step that would drop the organization's rule.
+    """
+    if state != "failed" or error_message != _SANDBOX_REFUSAL:
+        return ""
+    return (
+        " This is Kiro's organization sandbox rule, not a fault in the named server:"
+        " from Kiro CLI 3.7, Kiro refuses to start every Kiro Crew tool server when"
+        " your organization requires Kiro's sandbox, or when Kiro could not read your"
+        " organization's rules, and that sandbox is not running. Turning the named"
+        " server off will not help; check with your organization's admin."
+    )

@@ -1,4 +1,4 @@
-"""Per-test resets of process-global ``kiro_crew.crew_mode`` state.
+"""Per-test resets of process-global ``kiro_crew.crew_mode`` and Bot abilities read state.
 
 Part of ``test/conftest.py``, which imports and re-binds these names so pytest registers
 each fixture as the suite conftest's own; see the import block there. Plain module,
@@ -26,3 +26,17 @@ def _fresh_crew_mode_conductor(_floor_monkeypatch):
     if module is not None:
         _floor_monkeypatch.setattr(module, "_configured", module.DEFAULT_CREW_MODE_AGENT)
         _floor_monkeypatch.setattr(module, "_unusable", {})
+
+
+@per_test_guard
+def _fresh_capability_reads(_floor_monkeypatch):
+    """Every test starts with no Bot's capability read counted as in flight.
+
+    ``_bounded_read`` answers a Bot with too many reads not yet done without
+    reading again, so held reads a test releases at its end would refuse the next
+    test's read of the same Bot until their threads have returned.
+    """
+    module = sys.modules.get("kiro_crew.dashboard.handlers._bounded_read")
+    if module is not None:
+        # ``raising=False``: prove.py runs these tests against the base's module too.
+        _floor_monkeypatch.setattr(module, "_in_flight", {}, raising=False)

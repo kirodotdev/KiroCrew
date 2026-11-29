@@ -1176,7 +1176,7 @@ is stdio.
       load"), and the probe is the one surface that catches it. Short-circuiting on
       the server *name* would report `ok` for a managed server that cannot run,
       silently changing what `ok` means in the shared `_cache_probe` store.
-    - **Why the import is acceptable only here.** Reading the declaration imports
+    - **Why the import is acceptable here.** Reading the declaration imports
       package code **into the gateway process**, which the gateway does not
       otherwise do (these modules are absent from `sys.modules` at boot). The
       package directory is writable by the same uid the agent runs as and is not on
@@ -1184,7 +1184,11 @@ is stdio.
       would beat the isolation the spawn provides, which is why this is never the
       primary path. Reaching the fallback means the
       sandbox could not confine anything anyway, so the import concedes nothing the
-      refused spawn had not already conceded.
+      refused spawn had not already conceded. Two other readers import it in the
+      gateway too: the `hooks.auto_deny_tools` judgment of a managed server
+      (`server_pattern_reach._managed_spellings`, for any pattern), and after it the
+      per-tool stand-ins for a server that judgment withheld while the probe cache
+      holds no list (`operator_deny_grants.sibling_tool_grants`, governance.md).
     - The substitution is logged at **WARNING**, once per server: `ok` here means
       "this package declares these tools", not "the server answered", and the
       default log level is WARNING, so at info it would be invisible on exactly the
@@ -1233,7 +1237,10 @@ imported from checks for that before each `tools/call`, because anything it
 imports later would fail. It refuses the call with JSON-RPC error `-32000` and a
 SEL `rejected_install_pruned` record. When the gateway pool can respawn it
 (`KIROCREW_MCP_POOLED_BACKEND` is set and `KIROCREW_MCP_POOLED_RESPAWN_COMMAND`
-still resolves), the refusal asks for a retry, every queued call gets the same
+still resolves to a file outside the pruned install: neither its folder nor, for
+a `bin`/`Scripts` folder, that folder's parent contains the removed package; a
+running `python.exe` that Windows would not delete stays behind in it),
+the refusal asks for a retry, every queued call gets the same
 answer, and the process exits with status `75` so the pool relaunches it from the
 current install. Otherwise nothing would bring it back, so it keeps its transport
 and refuses each call with a message to restart Kiro Crew.
@@ -2849,7 +2856,7 @@ Containment for app agents has three layers:
 |-------|-----------|----------------|
 | Agent config | `managedToolPolicy` renders as `disabledTools`; a `neutralize` entry re-declares a server with every tool disabled and does not add it to `tools` | Written at registration, no network |
 | kiro-cli | Reads `disabledTools` and filters before the model sees the list | In-process, no network |
-| MCP server | `GET /api/session-tool-policy` returns the calling session's `managedToolPolicy.exclude`, and the server filters `tools/list` and `tools/call`. A spec that sets `managedToolPolicy.honourToolRefs: true` also gets an `include` entry for each Kiro Crew managed server it grants only through `@<server>/<tool>` refs (`include: {"kirocrew-dashboard": [...]}`): that server lists only those tools and refuses any other call (`rejected_not_included`). Each server named in `managedToolPolicy.excludeServers` is answered as an empty include entry (`include: {"<server>": []}`), overriding any per-tool entry: that server lists nothing and refuses every call; a present `excludeServers` that is not a list of server names makes the policy unreadable. A malformed `include` is `unresolved` like a malformed `exclude`. When that read fails the policy is `unresolved`: `tools/call` refuses with an audited error, `tools/list` still lists everything. A server that names itself in the read's `listing` parameter is answered its `initialize` result and filtered tool list beside the policy, or the reason it must build them itself ("The gateway builds, the server relays") | Gateway round-trip |
+| MCP server | `GET /api/session-tool-policy` returns the calling session's `managedToolPolicy.exclude`, plus each `excludedTools` entry that starts with `@`, `*` or `?` (an entry starting so is matched against `@<server>/<tool>` with `*` and `?`, as KAS matches it; any other is a bare tool name), and the server filters `tools/list` and `tools/call`. A spec that sets `managedToolPolicy.honourToolRefs: true` also gets an `include` entry for each Kiro Crew managed server it grants only through `@<server>/<tool>` refs (`include: {"kirocrew-dashboard": [...]}`): that server lists only those tools and refuses any other call (`rejected_not_included`). Each server named in `managedToolPolicy.excludeServers` is answered as an empty include entry (`include: {"<server>": []}`), overriding any per-tool entry: that server lists nothing and refuses every call; a present `excludeServers` that is not a list of server names makes the policy unreadable. A malformed `include` is `unresolved` like a malformed `exclude`. When that read fails the policy is `unresolved`: `tools/call` refuses with an audited error, `tools/list` still lists everything. A server that names itself in the read's `listing` parameter is answered its `initialize` result and filtered tool list beside the policy, or the reason it must build them itself ("The gateway builds, the server relays") | Gateway round-trip |
 
 Which session that third layer asks for is resolved by `mcp_shared._policy_session_key`
 in the same order the strict resolver uses — the gateway's per-call caller, then the
@@ -3862,6 +3869,12 @@ answers `tools/list` from):
   Behind `mcp_gateway.resource_subscriptions.enabled`, refusing as `disabled`
   when it is off. Contract:
   [rfc-mcp-resource-subscriptions](../request-for-change/rfc-mcp-resource-subscriptions.md) §4.9.3)
+- **AWS access:** `aws_access` (strict session identity only, and the gateway
+  requires the transport to attest the declared key. A call always waits for a
+  person: no approval mode answers it, and the gateway confirms nothing unless
+  its own permission gate recorded a person's approval for that very call, so
+  a pre-approved call is refused. Local sessions only. Contract:
+  [rfc-aws-owner-granted-access](../request-for-change/rfc-aws-owner-granted-access.md) §8)
 - **Sessions and history:** `list_sessions`, `get_chat_session`,
   `search_chat_history`
 - **App Store:** `app_store_search` searches the store's listing for keywords
@@ -6403,11 +6416,13 @@ would hand a subagent its parent's session. What repairs a deferred identity is
 the owning session's own claim — pushed before `session/new` where the owner is
 known, at `rekey()` on a pooled claim, and after `new_conversation` re-launches a
 worker's stubs. Before `session/new` means the shared runtime
-(`runtime_session_setup._own_stub_session`) and a pi session
-(`client_mcp_array._republish_pi_mcp_handoff`), whose harness starts the stubs and
-lists their tools while it serves that request; both publish the token's signed
-mapping first, or the pooled backend's policy read is refused as unattested and the
-listing goes out unfiltered.
+(`runtime_session_setup._own_stub_session`) and every session on the per-session
+client (`client_mcp_array._claim_stubs_before_session`, before `session/new` and the
+restore request), whose harness starts the stubs and lists their tools while it
+serves that request; both publish the token's signed mapping first, or the pooled
+backend's policy read is refused as unattested and the listing goes out unfiltered.
+A warm-pool worker has no key at that point on either path, so its first claim is
+`rekey()`'s, and a list its harness took before that claim is unfiltered.
 
 **And re-pushed at the start of every turn**, which is what re-binds a token whose
 daemon restarted under it and bounds that outage to the turn it happened in. Two

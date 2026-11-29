@@ -610,13 +610,14 @@ def _unknown_verdict_reason(*, start: bool = False) -> str:
     *start* is whether the help probe answered and the v3 start after it did not.
     """
     from kiro_crew.agent_sdk.drivers.acp import kiro_cli_spawn_binary
+    from kiro_crew.shell_quoting import shell_quoted
 
     binary = kiro_cli_spawn_binary()
     if binary is None:
         return "no trusted kiro-cli was found"
     if start:
-        return f"`{binary} acp --agent-engine v3` did not finish"
-    return f"`{binary} acp --help` did not run"
+        return f"`{shell_quoted(binary)} acp --agent-engine v3` did not finish"
+    return f"`{shell_quoted(binary)} acp --help` did not run"
 
 
 def _gap_reason(reason: str) -> str:
@@ -625,11 +626,12 @@ def _gap_reason(reason: str) -> str:
     Stats only; never raises.
     """
     from kiro_crew.agent_sdk.drivers.acp import kiro_cli_spawn_binary
+    from kiro_crew.shell_quoting import shell_quoted
 
     binary = kiro_cli_spawn_binary()
     if binary is None:
         return reason
-    return f"{reason} (read from the help `{binary} acp --help` printed)"
+    return f"{reason} (read from the help `{shell_quoted(binary)} acp --help` printed)"
 
 
 def apply_kas_cli_floor(

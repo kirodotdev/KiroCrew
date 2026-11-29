@@ -281,6 +281,7 @@ LOCAL_ONLY_CORE_TOOLS: frozenset[str] = frozenset(
         # Each ctx.agent() step is a fresh session here, not the caller's environment.
         "workflow_run",
         "workflow_rerun_subtree",
+        "aws_access",  # hands out this machine's AWS setup to a session running here
     }
 )
 #: Whole servers that act on the gateway machine: computer use drives its desktop,

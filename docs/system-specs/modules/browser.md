@@ -931,7 +931,15 @@ gateway-wide lock and is preceded by a tab bind: the session keeps the agent tab
 it was bound to while the browser still has it (`switch_tab` back to it if the
 daemon moved), adopts the daemon's current tab when no other session owns it,
 and otherwise opens a tab of its own; a daemon whose current tab was closed (an
-ended chat's, or one the person closed) counts as having none. Chat B therefore
+ended chat's, or one the person closed) counts as having none. The ledger alone
+does not prove the browser still has the bound tab: when the `switch_tab` back
+to it fails, the bind asks the browser (`Target.getTargets` through the relay,
+`browser_ops._browser_has_target`), and a tab the browser no longer lists -- a
+close whose `targetDestroyed` never reached the relay -- leaves the ledger
+(`CdpRelay.forget_target`) and the bind takes the opener / adopt / new-tab path,
+so one missed event does not fail every op of the chat until a restart rebuilds
+the ledger; a switch that fails while the browser still lists the tab, or when
+the browser cannot be asked, fails the op and keeps the binding. Chat B therefore
 never clicks on chat A's page, `tabs` lists and switches only the caller's own
 tabs, and a takeover in chat A fences A's tab while B keeps browsing. A popup
 belongs to the chat that owns its nearest owned ancestor by opener links, which
@@ -2051,6 +2059,23 @@ writes one `[browser-panel]` line naming its trigger, and nothing about the page
 to the console every time, and to `gateway-launch.log` at most once a minute per
 trigger per panel (`website/electron/runtime/window/browser-panels.js`), so a
 hidden page that keeps taking focus cannot flood the file.
+
+Two more records tell that failure apart from a composer lock that never
+cleared. Each focus and blur of a dashboard window writes one `window focus:`
+or `window blur:` line to `gateway-launch.log`
+(`website/electron/window-focus-log.js`): the window (`main` or `connection`),
+whether the dashboard view holds keyboard focus, and which view does
+(`dashboard`, `embedded` for a browser panel or crew pane, or `none`), never a
+URL or title. The chat composer writes one `[pane] composer editable=<bool>
+reason=<word> id=<id> seq=<n>` line each time whether it takes keystrokes, or
+the reason, changes (`website/src/components/chat-input/editableLog.ts`), which
+the main window's frame-load forwarder copies into the same log. `disabled`,
+`optimizing`, `typing_locked` and `streaming_dictation` make the box read-only;
+`voice_recording` and `voice_transcribing` hold sending but leave it typeable,
+and `none` means no lock. `id` names one mounted composer in one page load. A
+composer writes at most 20 of these lines a minute and still writes the state
+it settled in once the minute frees up; `seq` counts every change, so a gap
+shows how many the cap skipped. No line carries typed text, a key or a slot id.
 
 ### Doctor
 

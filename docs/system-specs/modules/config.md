@@ -1764,7 +1764,9 @@ MCP Servers page, which this export does not carry. A restore installs that file
 owner-only and names it when a merge keeps this install's copy.
 
 Every archive settings document is vetted before either mode applies one
-(`portability._vet_archive_settings`): a document that is not its reader's shape
+(`portability._vet_archive_settings`; `config.json`, `config.local.json` and
+`notification_settings.json` are read past one leading byte-order mark, as their
+live readers read them): a document that is not its reader's shape
 (a config that is not a JSON object, a `ui-prefs.json` that is not
 `{"prefs": {...}}`, a `channel_settings` that is not an object) is refused,
 removed from the extraction so neither mode can install it, reported
@@ -3559,8 +3561,9 @@ takes a restart, and a dashboard re-reads the catalog when its socket reconnects
 `agent.model`, `agent.role_models.background`, `agent.log_level`
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
-`dashboard.command_bar_enabled` and `dashboard.channels_enabled` (→ a `config` refresh frame,
-since the shell reads each from the shared config query, which never goes stale on its own),
+`dashboard.command_bar_enabled`, `dashboard.channels_enabled` and `auto_update` (→ a `config`
+refresh frame, since the shell and Settings → About read each from the shared config query,
+which never goes stale on its own),
 `voice_reply` (→ `slack/handler_runtime/voice.py::apply_voice_reply_change`, which reads
 config.json once, strictly, off the loop and applies it with config.local.json merged over it
 through `_adopt_voice_reply`, the step `load_voice_reply_config` also ends in;
@@ -4652,6 +4655,10 @@ mode switches at (themes.md, *Mode preference*), surfaced as `schedule_light` /
 24-hour `HH:MM` and refuses anything else (400); the frontend saves both together
 and adopts them at boot only when the workspace has saved one, so a browser's own
 copy holds on a workspace that never did.
+The sunrise and sunset method and its latitude and longitude are browser-local by
+design (`mc-theme-schedule` only, never in the config or either payload),
+because the boot read needs no sign-in and must not serve a location; unlike
+`translucent_panels` below, they are per origin on purpose.
 
 `translucent_panels` is the "Translucent panels" switch (Settings -> Display ->
 View; the Liquid Glass primitive). It is a string like `theme_mode`, not a bool,

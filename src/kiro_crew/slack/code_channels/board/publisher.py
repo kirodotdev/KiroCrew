@@ -21,10 +21,12 @@ reports costs one ``chat.update``.
   moved. A message Slack does not have any more (``message_not_found``,
   ``cant_update_message``) is reposted and pinned again.
 * **A Conductor thread's board stays at the bottom.** It is not pinned, so when
-  it changes and the thread has a newer reply under it, it is posted again at
+  it is edited and the thread has a newer reply under it, it is posted again at
   the bottom, the new ts stored, and the old message deleted (one Slack will not
   delete is edited to a one-line pointer, and that thread's board is edited in
-  place from then on). A stamp-only refresh never moves it.
+  place from then on). The stamp refresh of a working or waiting board is such
+  an edit, so a reply that changes no row buries the board for about a minute
+  at most; a board with no such row moves only when it changes.
 * **Waiting on you.** A worker that newly waits on a person (a report with
   ``reason`` ``needs_human`` / ``approval``, or a tool approval pending on its
   session) gets ONE threaded reply under the board that mentions the owner. Sent
@@ -208,10 +210,11 @@ async def publish(
         changed = stale = False
         done = "deferred"
     moved_from = ""
-    if thread and ts and changed and room not in _move_refused:
+    if thread and ts and (changed or stale) and room not in _move_refused:
         # A thread's board is not pinned, so replies bury it: a board that has
         # newer replies under it is posted again at the bottom, the old one deleted.
-        # Only a change moves it; a stamp-only refresh edits in place.
+        # Any edit moves it, a live board's stamp refresh included, so a reply that
+        # changes no row leaves it buried for at most STALE_SECS.
         if await _buried(slack, channel, anchor, ts):
             moved_from, ts = ts, ""
     if changed or stale:
@@ -697,7 +700,7 @@ async def _buried(slack: Any, channel: str, anchor: str, board_ts: str) -> bool:
     """Whether the thread has a reply newer than the board (a failed read: no).
 
     One ``conversations.replies`` read, bounded to after the board, made only when
-    the board is about to change (at most once per :data:`MIN_EDIT_GAP_SECS`).
+    the board is about to be edited (at most once per :data:`MIN_EDIT_GAP_SECS`).
     """
     from kiro_crew.slack.code_channels.comments import _ts_key
 

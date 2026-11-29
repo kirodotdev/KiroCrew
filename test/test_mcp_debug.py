@@ -41,6 +41,20 @@ def _call(name: str, **args: Any) -> dict[str, Any]:
     return json.loads(server._call_tool(name, args))
 
 
+def _patch_daemon_probe(monkeypatch, outcome: str, info: Any = None) -> None:
+    """Make the daemon probe answer *outcome* without opening a socket."""
+    from kiro_crew.mcp_gateway import daemon_control as dc
+
+    probe = dc.DaemonProbe(
+        outcome=outcome,
+        elapsed_secs=0.0,
+        transport="unix_socket",
+        pong_decoded=info is not None,
+        info=info,
+    )
+    monkeypatch.setattr(dc, "describe_daemon_detailed", lambda: probe)
+
+
 class TestTheToolSetIsRatcheted(mcp_tool_set_checks.TheDeclaredSetMatchesWhatIsAdvertised):
     """The whole point of the server: five reads, and no way to add a write."""
 
@@ -709,11 +723,7 @@ class TestTheRouteAuthorizationMatrix:
         info = type(
             "Info", (), {"pid": 4242, "fingerprint": "old-sha", "owner_pid": 1, "owner_alive": True}
         )()
-        monkeypatch.setitem(
-            __import__("sys").modules,
-            "kiro_crew.mcp_gateway.daemon_control",
-            type("M", (), {"describe_daemon": staticmethod(lambda: info)}),
-        )
+        _patch_daemon_probe(monkeypatch, "ok", info)
         got = mod._daemon_block()
         assert got["running"] is True
         assert got["pid"] == 4242
@@ -725,11 +735,7 @@ class TestTheRouteAuthorizationMatrix:
         info = type(
             "Info", (), {"pid": 7, "fingerprint": "", "owner_pid": 1, "owner_alive": True}
         )()
-        monkeypatch.setitem(
-            __import__("sys").modules,
-            "kiro_crew.mcp_gateway.daemon_control",
-            type("M", (), {"describe_daemon": staticmethod(lambda: info)}),
-        )
+        _patch_daemon_probe(monkeypatch, "ok", info)
         got = mod._daemon_block()
         assert "pre-fingerprint" in got["fingerprint"]
         assert got["matches_this_install"] is False
@@ -737,12 +743,15 @@ class TestTheRouteAuthorizationMatrix:
     def test_a_stopped_daemon_is_reported_as_stopped(self, monkeypatch) -> None:
         from kiro_crew.dashboard.handlers import debug as mod
 
-        monkeypatch.setitem(
-            __import__("sys").modules,
-            "kiro_crew.mcp_gateway.daemon_control",
-            type("M", (), {"describe_daemon": staticmethod(lambda: None)}),
-        )
+        _patch_daemon_probe(monkeypatch, "absent")
         assert mod._daemon_block()["running"] is False
+
+    def test_a_failed_daemon_probe_is_unmeasured_not_stopped(self, monkeypatch) -> None:
+        """A probe that timed out has not shown the daemon is gone."""
+        from kiro_crew.dashboard.handlers import debug as mod
+
+        _patch_daemon_probe(monkeypatch, "connect_timeout")
+        assert mod._daemon_block() == {"running": None, "matches_this_install": None}
 
     def test_the_recorder_absence_is_a_fact_not_an_error(self, monkeypatch) -> None:
         """A missing diag package is reported by ``debug_gateway``, not raised.

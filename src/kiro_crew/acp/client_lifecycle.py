@@ -154,6 +154,12 @@ def rekey(
     provider.client.rekey uniformly): this client's dispatch loop carries no
     per-agent watchdog snapshot, so both are accepted and deliberately not
     stored."""
+    from kiro_crew.aws_vend import state as aws_state
+
+    # A process handed from one chat to another loses its AWS hand-out bearer:
+    # what the earlier chat left running under it would ask as the later chat.
+    if self._session_key and self._session_key != session_key:
+        aws_state.forget_host(self)
     self._session_key = session_key
     self._channel_id = channel_id
     self._last_activity = time.monotonic()
@@ -178,6 +184,7 @@ def rekey(
         session_key,
         channel_id,
         self._stub_session_token,
+        self._spawn_work_dir,
     )
     # The token deliberately SURVIVES a rekey (see __init__: a fresh one would
     # leave the live MCP children carrying a name no claim will ever mention
@@ -212,6 +219,7 @@ def reclaim(self: AcpClient) -> None:
         self._session_key or "",
         self._channel_id,
         self._stub_session_token,
+        self._spawn_work_dir,
     )
 
 

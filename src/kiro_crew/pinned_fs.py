@@ -1379,4 +1379,5 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _CREATE_ATTEMPTS,
         _NEVER_ARCHIVED,
         _OMITS_WANTED_DATA,
+        _REPLACED_OPENS,
     )

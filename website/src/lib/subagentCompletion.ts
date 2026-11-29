@@ -24,7 +24,7 @@
  */
 import type { ChatMessage } from '../types'
 import { normalizeModelKey } from './model'
-import { canonicalKey } from '../providers/modelRegistry'
+import { canonicalKey, isFamilyAliasOf } from '../providers/modelRegistry'
 
 const SINGLE_PREFIX = '[Subagent completion event]'
 const BATCH_PREFIX = '[Subagent batch completion event]'
@@ -121,8 +121,11 @@ function headerOutcome(rest: string): { outcome: SubagentOutcome; note: string }
  * the canonical registry (#5339): a canonical key, an alias, or a
  * provider-prefixed id all fold to one key, so a config pin `claude-opus-4.8`
  * and a served `global.anthropic.claude-opus-4-8[1m]` are equal, while distinct
- * 1M/200K entries stay distinct. When both ids are in the registry, `reqKey ===
- * resKey` is the whole answer.
+ * 1M/200K entries stay distinct. When both ids are in the registry, they name
+ * the same model when their keys are equal, or when one side is a version-less
+ * family alias (`opus`) that the other side's registry row lists: the claude
+ * backend serves a `claude-opus-5-5` pin as `opus`, which the alias index files
+ * under the older Opus 4.8 row.
  *
  * UNREGISTERED IDS (GPT/DeepSeek/Qwen, future models) are absent from the
  * Anthropic-only registry, so `normalizeModelKey` leaves them at the lossless
@@ -148,7 +151,8 @@ export function isModelDowngrade(requestedModel: string, resolvedModel: string):
   if (reqKey === resKey) return false
   // The registry fold is authoritative when it recognizes BOTH sides: two
   // different canonical keys name genuinely different models (a real 1M/200K or
-  // kiro-distinct downgrade). When only ONE side resolves, comparing the
+  // kiro-distinct downgrade), bar the bare family alias handled below. When only
+  // ONE side resolves, comparing the
   // registry canonical key against the other side's raw string fold would mix
   // normal forms and can never match (e.g. pin `opus-4.8-1m` vs served
   // `us-anthropic-claude-opus-4-8-v1:0`), turning an honored version-suffixed pin
@@ -158,7 +162,14 @@ export function isModelDowngrade(requestedModel: string, resolvedModel: string):
   // form) — a missed downgrade is safer than a false one (#5394).
   const reqCanon = canonicalKey(req)
   const resCanon = canonicalKey(res)
-  if (reqCanon !== null && resCanon !== null) return reqCanon !== resCanon
+  if (reqCanon !== null && resCanon !== null) {
+    // A bare family alias (`opus`) resolves to the first row that lists it, so
+    // a pin whose own row lists the served alias, or a bare pin served a row
+    // that lists it, names the same model under two keys. The backend folds a
+    // pin onto that alias on the wire (`resolve_wire_model_id`).
+    if (isFamilyAliasOf(res, reqCanon) || isFamilyAliasOf(req, resCanon)) return false
+    return reqCanon !== resCanon
+  }
   // Raw string fold (lowercase, `.`->`-`), NOT the registry-canonical key, so
   // both sides share one normal form for the prefix/version-tail comparison.
   const rawFold = (s: string): string => s.toLowerCase().replace(/\./g, '-')

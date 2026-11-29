@@ -302,6 +302,13 @@ def _register_config_watch(
         if change.touched("dashboard.channels_enabled"):
             state.push_refresh("config")
 
+    def _push_auto_update(change: ConfigChange) -> None:
+        # Settings -> About's auto-update switch reads the saved value off the shared
+        # config query, so a switch set from the CLI or $EDITOR reaches every open
+        # dashboard only through a refresh frame (the toggle route pushes its own).
+        if change.touched("auto_update"):
+            state.push_refresh("config")
+
     async def _sync_stale_wake(change: ConfigChange) -> None:
         # The `dashboard_stale_wake` preview's one cron job exists only while the
         # preview is on, from whichever writer flipped it (dashboard, CLI, $EDITOR).
@@ -497,6 +504,7 @@ def _register_config_watch(
             callback=_push_channels_switch,
             name="dashboard.channels_enabled",
         ),
+        live.subscribe("auto_update", callback=_push_auto_update, name="auto_update"),
         # Slack's live voice state follows the file, so a CLI or hand edit of
         # voice_reply (enabled above all) reaches a running gateway.
         live.subscribe("voice_reply", callback=_apply_voice_reply, name="voice_reply"),

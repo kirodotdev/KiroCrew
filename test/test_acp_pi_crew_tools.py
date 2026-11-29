@@ -194,7 +194,13 @@ class TestTheClientLifecycle:
         client._session_key = "dashboard:chat-1"
         client._channel_id = None
         client._process = type("_Proc", (), {"pid": 4242})()
-        asyncio.run(client._republish_pi_mcp_handoff())
+
+        async def _before_session_new():
+            # The order the session start runs them in, right before the request.
+            await client._republish_pi_mcp_handoff()
+            await client._claim_stubs_before_session()
+
+        asyncio.run(_before_session_new())
         assert calls == [
             ("publish", NONCE, b"{}"),
             ("mapping", client._stub_session_token, "dashboard:chat-1"),

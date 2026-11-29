@@ -792,6 +792,9 @@ _CREW_SECRET_LEAVES: list[str] = [
     # Connection bridge snapshots (per-bridge tokens): the same split, and readable by
     # an enforced harness's child too (``sandbox_leaves._CREW_CHILD_READABLE_LEAVES``).
     "crew-oauth-bridge",
+    # The AWS hand-out helper (``aws_vend.helper``): the same split. A session's AWS
+    # SDK runs it; the agent's own file tools have no reason to open or change it.
+    "aws-handout",
     # Encrypted secret vault directory — denylists the entire subdirectory so
     # the key file, ciphertext store, lock, and atomic-write temp files are all
     # unreadable to the agent through any Kiro Crew-mediated channel.

@@ -52,6 +52,7 @@ import json
 import os
 import re
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
@@ -578,12 +579,118 @@ def resolve_base(repo: Path, base: str) -> str:
     return _base_ref.base_revision(base, lambda args: _git(args, repo).returncode)
 
 
+# `worktree add --lock --reason` first shipped in this git. An older one writes only
+# git's own reason, "added with --lock", so a run it leaves behind is never cleared.
+_LOCK_REASON_GIT = (2, 33)
+# The lock's reason names the run, so a later run can tell the worktree of a run that
+# was killed from one that is still going. A PID names one process only on its own
+# host and platform and in its own PID namespace, so the reason carries all three.
+_LOCK_OWNER = "kirocrew-prepare-pr prove.py"
+_LOCK_REASON_RE = re.compile(re.escape(_LOCK_OWNER) + r" pid=([1-9][0-9]*) at (\S+)")
+
+
+def _pid_scope() -> Optional[str]:
+    """Where this process's PID names one process, or None when that cannot be told.
+
+    The host, the platform and, on Linux, the PID namespace. A Linux process that cannot
+    read its own namespace cannot tell a PID in it from one in another, so it names no
+    run and judges none.
+    """
+    namespace = "-"
+    if sys.platform == "linux":
+        try:
+            namespace = os.readlink("/proc/self/ns/pid")
+        except OSError:
+            return None
+    return f"{socket.gethostname()}/{sys.platform}/{namespace}"
+
+
+def _lock_reason() -> Optional[str]:
+    scope = _pid_scope()
+    return None if scope is None else f"{_LOCK_OWNER} pid={os.getpid()} at {scope}"
+
+
+def _git_version(repo: Path) -> tuple[int, int]:
+    match = re.search(r"(\d+)\.(\d+)", _git(["version"], repo).stdout)
+    return (int(match.group(1)), int(match.group(2))) if match else (0, 0)
+
+
+def _add_locked_worktree(repo: Path, worktree: Path, commit: str) -> subprocess.CompletedProcess:
+    """Check *commit* out at *worktree*, locked until the run removes it.
+
+    `git worktree prune` from another checkout of this repository drops every unlocked
+    entry whose directory it cannot see, and a process in another sandbox or on another
+    mount cannot see this private temp directory. Without the entry every later git call
+    in the worktree fails.
+    """
+    lock = ["--lock"]
+    reason = _lock_reason()
+    if reason is not None and _git_version(repo) >= _LOCK_REASON_GIT:
+        lock += ["--reason", reason]
+    return _git(["worktree", "add", "-q", *lock, "--detach", str(worktree), commit], repo)
+
+
+def _pid_is_gone(pid: int) -> bool:
+    """True only when ``platform_compat.pid_liveness`` finds no process with *pid*.
+
+    A PID it cannot signal (another user's, or one too wide for the OS's PID type) reads as
+    alive and is never cleared. The helper asks ``OpenProcess`` on Windows, where
+    ``os.kill(pid, 0)`` ends the process it names. Run as a bare file with no ``kiro_crew``
+    importable, no PID can be proven gone, so nothing is cleared.
+    """
+    try:
+        # Imported here, not at the top: a standalone run has no kiro_crew.
+        from kiro_crew import platform_compat
+    except ImportError:
+        return False
+    return platform_compat.pid_liveness(pid) == platform_compat.PID_DEAD
+
+
+def _clear_killed_runs(repo: Path) -> None:
+    """Unlock and remove each proof worktree that a run on this host left when it was killed.
+
+    A run killed before its cleanup leaves its worktree locked, and nothing else ever
+    clears a locked entry. Only an entry whose reason this script wrote, in this PID
+    scope, naming a PID no process has, is removed: a running proof, a lock someone else
+    took and an entry from another host, platform or PID namespace are all left alone.
+    """
+    scope = _pid_scope()
+    if scope is None:
+        return
+    listing = _git(["worktree", "list", "--porcelain"], repo)
+    if listing.returncode != 0:
+        return
+    # Split on "\n" only: git ends its lines there and prints a path unquoted, so a path
+    # can hold any other character splitlines() would break on.
+    for record in listing.stdout.split("\n\n"):
+        lines = record.split("\n")
+        path = next((ln[len("worktree ") :] for ln in lines if ln.startswith("worktree ")), "")
+        reason = next((ln[len("locked ") :] for ln in lines if ln.startswith("locked ")), "")
+        owner = _LOCK_REASON_RE.fullmatch(reason)
+        if not path or owner is None or owner.group(2) != scope:
+            continue
+        if not _pid_is_gone(int(owner.group(1))):
+            continue
+        result = _git(["worktree", "unlock", path], repo)
+        if result.returncode == 0:
+            result = _git(["worktree", "remove", "--force", path], repo)
+        if result.returncode:
+            detail = result.stderr.strip()
+            print(
+                f"prove: could not clear the worktree a killed run left at {path}: {detail}",
+                file=sys.stderr,
+            )
+        else:
+            print(f"prove: cleared the worktree a killed run left at {path}", file=sys.stderr)
+
+
 def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
     """Run the proof on *commit* and return a result record; see module docstring for exits.
 
     *commit* is diffed against the merge base and checked out in the throwaway
     worktree, so a HEAD that moves during the run changes nothing here.
     """
+    _clear_killed_runs(repo)
     base = resolve_base(repo, base)
     # "--" is required: without it a base like "--octopus" is parsed as a git
     # option, merge-base returns HEAD, and the empty diff that follows reports
@@ -646,7 +753,7 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
     tmp = Path(tempfile.mkdtemp(prefix="kc-prove-"))
     worktree = tmp / "wt"
     try:
-        r = _git(["worktree", "add", "-q", "--detach", str(worktree), commit], repo)
+        r = _add_locked_worktree(repo, worktree, commit)
         if r.returncode != 0:
             raise EnvironmentError(f"worktree add failed: {r.stderr.strip()}")
 
@@ -740,6 +847,8 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
             "results": results,
         }
     finally:
+        # Unlocked first: `worktree remove` refuses a locked worktree.
+        _git(["worktree", "unlock", str(worktree)], repo)
         _git(["worktree", "remove", "--force", str(worktree)], repo)
         shutil.rmtree(tmp, ignore_errors=True)
 

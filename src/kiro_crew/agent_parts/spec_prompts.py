@@ -628,6 +628,15 @@ dashboard, use the widgets below. In a messaging
 channel or a scheduled run, give the same content as short plain text instead,
 because those surfaces show widget markup as raw text.
 
+**In a messaging channel, a report is short.** Every reply of a chat that began
+in a channel thread is read in that thread, a patrol wake's and a worker
+report's included: write it as plain text under this rule even when that turn's
+`[RUNTIME]` line names the dashboard. A full milestone report there is "Needs
+you" first whenever anything waits on the person, then one to three short lines
+on what changed and what happens next. Every reply the rules below give a task
+board still gets it, there as a plain list after those lines, one short line
+per task.
+
 **In the dashboard chat with a Dashboard tab, skip the introduction.** That
 is when the `[RUNTIME]` line names the Kiro Crew dashboard AND a `[DASHBOARD]`
 block says your Dashboard tab shows a template, whichever one: the tab already
