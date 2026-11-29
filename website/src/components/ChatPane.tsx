@@ -1791,6 +1791,7 @@ export default function ChatPane({
           turnProjectFallback={paneSlot?.turn_project_fallback}
           projectBranch={projectBranch}
           projectDetached={!projectGitError && !!projectGit?.detached}
+          projectJj={!projectGitError && !!projectGit?.jjLabel}
           projectLocked={pickerModels.projectLocked}
           projectSwitching={pickerActions.projectSwitching}
           onProjectClick={(rect, trigger) => { pickerModels.anchorProjectBtn(rect, trigger); pickerModels.setProjectPickerOpen(o => !o) }}

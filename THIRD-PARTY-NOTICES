@@ -22153,6 +22153,23 @@ IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR IN
 CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE SOFTWARE.
 ```
 
+### Jujutsu (jj) — `jj-mark.svg`
+
+Shown before the change ID on the composer's project chip when the project is
+a jj workspace, as a static SVG asset under `website/src/assets/` (rendered
+one-colour by `JjIcon` in `website/src/components/BrandIcon.tsx`).
+
+- Owner: the Jujutsu project, https://github.com/jj-vcs/jj
+- Source: `docs/images/jj-logo.svg` (version 0.1.3) in
+  https://github.com/jj-vcs/jj, last changed at commit
+  4e229022490f445b489edfc7baa016d8dac57446
+- Copyright: © 2025 J. Jennings, adapted to SVG by Lucas Garron, as the
+  source's `docs/images/LICENSE` states
+- License: CC BY 4.0, https://creativecommons.org/licenses/by/4.0/
+  (the logo's own licence, not the repository's Apache-2.0)
+- Modified: drawn in one colour, the rounded background removed, and the
+  throat patches cut out so the two birds still read at 13px.
+
 ---
 
 ## Bundled Programs

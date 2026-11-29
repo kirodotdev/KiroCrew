@@ -3,7 +3,9 @@ import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import { act, screen, fireEvent, waitFor } from '@testing-library/react'
 import userEvent from '@testing-library/user-event'
 import { renderWithProviders } from './helpers'
+import { renderToStaticMarkup } from 'react-dom/server'
 import ChatInput from '../components/ChatInput'
+import { JjIcon } from '../components/BrandIcon'
 import { SlotProvider } from '../providers/SlotContext'
 
 // Pins the project-chip branch contract: the active project button
@@ -61,6 +63,40 @@ describe('ChatInput project chip branch label', () => {
     // The copy affordance calls it a commit, not a branch.
     expect(screen.getByRole('button', { name: 'Copy Git commit a1b2c3d' })).toBeInTheDocument()
     expect(screen.getByTestId('composer-branch-icon')).toHaveClass('lucide-git-commit-horizontal')
+  })
+
+  it('shows a jj label without calling it a git branch or a detached HEAD', () => {
+    // A colocated jj workspace is a detached HEAD to git, so both flags arrive together.
+    renderWithProviders(<ChatInput {...defaultProps} projectBranch="kmxnxoxp main" projectDetached projectJj />)
+    const title = chip().getAttribute('title')
+    expect(title).toBe('Project: /home/u/work/KiroCrew\nkmxnxoxp main')
+    expect(title).not.toContain('Branch:')
+    expect(title).not.toContain('Detached HEAD')
+  })
+
+  it('draws the jj logo on a jj chip and keeps the git icons on git chips', () => {
+    const { unmount } = renderWithProviders(<ChatInput {...defaultProps} projectBranch="kmxnxoxp main" projectDetached projectJj />)
+    // The jj logo is a one-colour mask over currentColor, not a lucide svg.
+    const jj = screen.getByTestId('composer-branch-icon')
+    expect(branchBtn().firstElementChild).toBe(jj)
+    expect(jj.tagName).toBe('SPAN')
+    expect(jj.getAttribute('class')).not.toMatch(/lucide/)
+    expect(jj).toHaveClass('shrink-0')
+    expect(jj).toHaveAttribute('aria-hidden', 'true')
+    expect(jj.style.backgroundColor).toBe('currentcolor')
+    expect(jj.style.width).toBe('13px')
+    expect(jj.style.height).toBe('13px')
+    unmount()
+    for (const [detached, cls] of [[false, 'lucide-git-branch'], [true, 'lucide-git-commit-horizontal']] as const) {
+      const git = renderWithProviders(<ChatInput {...defaultProps} projectBranch="main" projectDetached={detached} />)
+      expect(screen.getByTestId('composer-branch-icon')).toHaveClass(cls)
+      git.unmount()
+    }
+  })
+
+  it('masks the jj icon with the jj logo asset', () => {
+    // jsdom drops the mask longhands, so read React's own serialization.
+    expect(renderToStaticMarkup(<JjIcon size={13} />)).toMatch(/mask-image:url\(&quot;[^&]*jj-mark\.svg/)
   })
 
   it('names the same project and branch while a response is running, plus when a pick lands', () => {
@@ -123,6 +159,27 @@ describe('ChatInput project chip branch copy', () => {
     renderWithProviders(<ChatInput {...defaultProps} projectBranch={long} />)
     fireEvent.click(branchBtn())
     await waitFor(() => expect(writeText).toHaveBeenCalledWith(long))
+  })
+
+  it.each([
+    ['one bookmark', 'srmyypoy main', 'srmyypoy'],
+    ['many bookmarks, truncated', 'qxktrltk feature/release-train-01-aaaa feature/release-train-02-aa...', 'qxktrltk'],
+    ['no bookmarks', 'kmxnxoxp', 'kmxnxoxp'],
+  ])('copies only the jj change id with %s', async (_case, label, changeId) => {
+    const writeText = stubClipboard()
+    renderWithProviders(<ChatInput {...defaultProps} projectBranch={label} projectDetached projectJj />)
+    expect(branchBtn()).toHaveTextContent(label)
+    fireEvent.click(branchBtn())
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(changeId))
+    expect(writeText).toHaveBeenCalledTimes(1)
+  })
+
+  it('copies only the git branch name', async () => {
+    const writeText = stubClipboard()
+    renderWithProviders(<ChatInput {...defaultProps} projectBranch="main" />)
+    fireEvent.click(branchBtn())
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith('main'))
+    expect(writeText).toHaveBeenCalledTimes(1)
   })
 
   it('withholds confirmation when both clipboard paths fail', async () => {

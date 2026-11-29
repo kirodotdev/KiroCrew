@@ -6,6 +6,7 @@ import { ArrowUp, Loader2, RotateCw, Sparkles, CheckCircle, Lock, FolderOpen, Gi
 import SketchDialog from './SketchDialog'
 import QuoteCard from '../pages/chat/QuoteCard'
 import CopyBranchButton from './CopyBranchButton'
+import { JjIcon } from './BrandIcon'
 import ProjectAwsProfileStatus from './ProjectAwsProfile'
 import { useSlotRemoteEnvironment } from './sessionEnvironmentHooks'
 import { OverlayPortal } from './overlayRoot'
@@ -234,6 +235,7 @@ function ChatInput({
   sessionOnPeer = false,
   projectBranch,
   projectDetached,
+  projectJj,
   memoryMode,
   sentMessages: sentMessagesProp,
   onEditLastRequest,
@@ -471,10 +473,11 @@ function ChatInput({
     if (!projectProp) return i18nT('components.chatInput.select_project')
     const base = i18nT('components.chatInput.project_2', { path: projectProp })
     if (!projectBranch) return base
+    if (projectJj) return `${base}\n${projectBranch}`
     return projectDetached
       ? `${base}\n${i18nT('components.chatInput.detached_head_at', { branch: projectBranch })}`
       : `${base}\n${i18nT('components.chatInput.branch', { branch: projectBranch })}`
-  }, [projectProp, projectBranch, projectDetached])
+  }, [projectProp, projectBranch, projectDetached, projectJj])
   // A pick made while the composer is busy is staged: the chip names it at
   // once, marks it pending, and the tooltip names the running reply's project
   // (the server's own reading once the turn has claimed its session).
@@ -1830,8 +1833,11 @@ function ChatInput({
                   does not supply it). */}
               <CopyBranchButton
                 branch={projectBranch}
+                copyText={projectJj ? projectBranch.split(' ')[0] : projectBranch}
                 label={projectDetached ? i18nT('components.chatInput.git_commit') : i18nT('components.chatInput.git_branch')}
-                icon={projectDetached
+                icon={projectJj
+                  ? <JjIcon size={13} testId="composer-branch-icon" />
+                  : projectDetached
                   ? <GitCommitHorizontal size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />
                   : <GitBranch size={13} className="shrink-0" aria-hidden="true" data-testid="composer-branch-icon" />}
                 className="max-w-[220px] font-mono opacity-70 hover:opacity-100 hover:text-text"
