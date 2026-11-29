@@ -127,6 +127,18 @@ _CLAUDE_WITHHELD_PROJECT_FILE = (
     "folder, then start a new session.",
 )
 
+#: The ``permissions.ask`` rules every seed, and every claude session envelope but a
+#: zero-tool or Side Chat one (``_claude_session_meta``), carries for Claude Code's own
+#: scheduler tools. The seed keeps its copy because an adapter too old to take the
+#: session options reads only the seed. In ``default`` and ``auto`` mode these calls
+#: run without asking the host, so Crew's approval path would never see them.
+#: ``CronCreate`` and
+#: ``ScheduleWakeup`` start work later that Crew's cron service has no record of (a
+#: ``durable`` cron can be written to ``<work dir>/.claude/scheduled_tasks.json`` and
+#: later fire in another Claude Code session in that project); ``CronDelete``
+#: removes such work. ``CronList`` only reads Claude's own job list, so it is left out.
+_CLAUDE_SCHEDULER_ASK_RULES: tuple[str, ...] = ("CronCreate", "CronDelete", "ScheduleWakeup")
+
 #: The ``permissions.ask`` rules a claude Side Chat session carries inline: one per
 #: read built-in it keeps. They send every call to the host gate even where an
 #: allow would pre-approve it, so each gets a READ_ONLY decision and an SEL row.
@@ -665,9 +677,11 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     """The ``_meta`` envelope for a claude ``session/new`` or ``session/load``.
 
     Held project servers ride ``settings.disabledMcpjsonServers`` independently
-    of the seed's ownership and the session's setting sources.
+    of the seed's ownership and the session's setting sources, and so do the
+    scheduler ask rules (:data:`_CLAUDE_SCHEDULER_ASK_RULES`) on every session but a
+    zero-tool or Side Chat one, which mounts no scheduler tool.
 
-    Empty options, unless this session leaves a project-owned
+    Otherwise empty options, unless this session leaves a project-owned
     ``settings.local.json`` out: then ``settingSources`` is ``user`` alone,
     Crew's payload rides ``settings``, and ``allowDangerouslySkipPermissions``
     is off so no settings file can start the session in
@@ -750,16 +764,21 @@ def _claude_session_meta(self: ClaudeAcpClient) -> dict[str, Any]:
     # The spec's shell and write allowlists' ask rules ride the envelope whether or
     # not ``settings.local.json`` is Crew's: a declined project file still loads,
     # and its allow rules would otherwise approve those calls without a request.
-    # Built from the allowlists this session's requests are stamped with.
-    allowlist_asks = claude_ask_rules_for_allowlists(
+    # Built from the allowlists this session's requests are stamped with. The
+    # scheduler rules ride it as well: those tools run unasked by default, so a
+    # session whose seed Crew could not write or share would otherwise run them
+    # with no request.
+    carried_asks = claude_ask_rules_for_allowlists(
         getattr(self, "_spec_shell_allowlist", None),
         getattr(self, "_spec_write_allowlist", None),
     )
-    if allowlist_asks:
+    if not getattr(self, "_spec_zero_tools", False) and not getattr(self, "_side_read_only", False):
+        carried_asks = [*carried_asks, *_CLAUDE_SCHEDULER_ASK_RULES]
+    if carried_asks:
         carried_settings = dict(options.get("settings") or {})
         carried_permissions = dict(carried_settings.get("permissions") or {})
         ask = list(carried_permissions.get("ask") or [])
-        ask.extend(rule for rule in allowlist_asks if rule not in ask)
+        ask.extend(rule for rule in carried_asks if rule not in ask)
         carried_permissions["ask"] = ask
         carried_settings["permissions"] = carried_permissions
         options["settings"] = carried_settings
