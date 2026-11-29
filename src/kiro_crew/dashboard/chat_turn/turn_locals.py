@@ -25,7 +25,7 @@ from typing import TYPE_CHECKING
 _join_segments = "".join
 
 if TYPE_CHECKING:
-    from asyncio import Task
+    from asyncio import Task, TimerHandle
     from asyncio.locks import Lock
     from collections.abc import Awaitable, Callable
     from typing import Any
@@ -316,6 +316,11 @@ class _ChatTurn:
     _ttft_quiet_text: "bool"
     _ttft_t0: "float | None"
     _ttft_visible: "_FirstVisibleClock"
+    # Stream open -> the stream's first event of any kind; never started on a turn
+    # that opens no timed prompt stream.
+    _first_event: "_FirstVisibleClock"
+    # The pending first-event notice (``session_events._arm_first_event_notice``).
+    _first_event_wait: "TimerHandle | None"
     _turn_billed: "bool"
     _turn_cache_rewrite: "bool"
     _turn_cache_likely: "bool"
@@ -486,6 +491,8 @@ class _ChatTurn:
         self._drained_subagent_notices = []
         self._held_harness_notices = []
         self._held_harness_notices_dropped = 0
+        self._first_event = _FirstVisibleClock(None)
+        self._first_event_wait = None
         # Text chunks held while the open segment could still be the backend's
         # alternation placeholder, with each one's ``released`` flag: dropped or
         # replayed by ``stream_chunks._settle_echo_hold`` at the segment's end.

@@ -14582,6 +14582,7 @@
         "harness_api_retry_server_error": "erro do servidor",
         "harness_api_retry_cloud_credential_error": "erro de credenciais da nuvem",
         "harness_api_retry_status": "HTTP {{status}}",
+        "first_event_wait": "O modelo não devolveu nada por {{seconds}} s depois que a mensagem foi enviada.",
         "crew_name_undispatchable": "Não é possível usar o nome da crew deste tópico. Renomeie ou recrie o Bot.",
         "code_channel_worktree_not_ready": "O worktree deste canal de código ainda não está pronto, então a mensagem não foi executada. Envie-a de novo em instantes.",
         "remote_crew_read_only": "Este chat rodou em uma crew remota e agora é somente leitura. Abra a sessão da própria crew para continuar.",

@@ -247,6 +247,9 @@ from kiro_crew.dashboard.chat_turn.segment_flush import (
     _turn_settle_answer,
 )
 from kiro_crew.dashboard.chat_turn.session_events import (
+    _arm_first_event_notice,
+    _disarm_first_event_notice,
+    _disarming_first_event_notice,
     _finish_harness_notices,
     _keep_cleared_turns,
     _on_agent_switched,
@@ -343,6 +346,7 @@ from kiro_crew.dashboard.chat_turn.turn_stats import (  # noqa: F401
     _broadcast_live_context,
     _context_usage_payload,
     _emit_ttft_metric,
+    _FirstVisibleClock,
     _on_complete,
     _turn_context_usage,
     turn_stats_meta,
@@ -1202,6 +1206,12 @@ async def _run_chat(
             event_stream = client.stream(prompt)
         if _timed:
             turn_timing.mark("stream_open")
+            # The stream's own wait: stream open to its first event of any kind,
+            # stored beside ``ttft_ms``, whose clock starts before admission.
+            turn._first_event = _FirstVisibleClock(time.monotonic())
+            if not is_slash:
+                event_stream = _disarming_first_event_notice(turn, event_stream)
+                _arm_first_event_notice(turn)
         # Admission, the session claim, the prompt build and every gate are
         # behind this turn, so the session's background helpers (title, tags)
         # cannot delay it from here on: this is the mark they wait for.
@@ -1209,6 +1219,8 @@ async def _run_chat(
         async for event in event_stream:
             if _timed:
                 turn_timing.mark("first_event")
+            turn._first_event.mark("event")
+            _disarm_first_event_notice(turn)
             # A usage_update moves the counts without an event of its own, so
             # each event is the chance to show it while the turn runs.
             _broadcast_live_context(turn)
@@ -1531,6 +1543,7 @@ async def _run_chat(
         await _on_error(turn, exc)
     finally:
         running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
+        _disarm_first_event_notice(turn)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
         if _timed:
