@@ -1661,9 +1661,9 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   `internal_auth.sandboxed_chat_caller` `denied` row. An admitted caller is held
   to that key at the point of use too (`rebound_refusal`): the project, workspace
   and agent handlers check the session they act on through `_app_cancel_denied`
-  under their lock, and the fork handler before it forks, so a slot rebound to
-  another session while the handler awaits is refused 403 `owner_only`. Close
-  does not await between the checkpoint and the close.
+  under their lock, the fork handler through `fork_slot`'s synchronous `recheck`,
+  and the close through `close_slot`'s `pre_pop_check`, so a slot rebound to
+  another session while the handler awaits is refused 403 `owner_only`.
 
 Windows has no OS sandbox to tell such a caller apart, so this rule does not apply
 there.

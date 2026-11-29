@@ -49,6 +49,10 @@ OWN_SLOT_ROUTES: frozenset[tuple[str, str]] = frozenset(
 OWN_SESSION_KEY = "sandboxed_internal_caller.own_session"
 
 
+class SessionRebound(Exception):
+    """Raised by a synchronous re-check when the admitted session is no longer the target."""
+
+
 async def is_sandboxed_internal_caller(request: web.Request) -> bool:
     """Whether *request* is an internal-secret call, with no app claim, from off the host."""
     if request.get("internal_auth") is not True or request.get("app"):
@@ -120,7 +124,7 @@ async def own_slot_route_refusal(
         request[OWN_SESSION_KEY] = session
         return None
     _audit(request, session, "not the caller's own session")
-    return _not_own()
+    return not_own_session()
 
 
 def rebound_refusal(request: Any, target_key: str) -> web.Response | None:
@@ -130,10 +134,11 @@ def rebound_refusal(request: Any, target_key: str) -> web.Response | None:
     if not pinned or target_key == pinned:
         return None
     _audit(request, pinned, "the slot was rebound to another session")
-    return _not_own()
+    return not_own_session()
 
 
-def _not_own() -> web.Response:
+def not_own_session() -> web.Response:
+    """The 403 a sandboxed caller gets for a session that is not its own."""
     return web.json_response(
         {"error": "owner authorization required", "code": "owner_only"}, status=403
     )

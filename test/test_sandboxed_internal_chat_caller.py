@@ -402,3 +402,75 @@ def test_the_point_of_use_check_holds_only_a_pinned_request():
     assert refused is not None and refused.status == 403
     # A request the checkpoint did not hold (owner, host caller) is not judged.
     assert _app_cancel_denied({}, slot, "op", "slack:999") is None
+
+
+@pytest.mark.asyncio
+async def test_a_fork_is_refused_when_the_slot_is_rebound_after_the_handler_checks(tmp_path):
+    from kiro_crew.dashboard import chat_fork
+
+    state, _ = _state_with_slots(tmp_path)
+    mine = state._slots["mine"]
+    mine.messages.append({"role": "user", "content": "hello", "id": "m1"})
+
+    async def rebind_then_template(slot, execution):
+        mine.linked_session_key = "slack:999"
+        return ""
+
+    with (
+        _placed(False),
+        patch.object(chat_fork, "conductor_root_fork_template", rebind_then_template),
+    ):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            "/api/chat/slots/mine/fork",
+            {},
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    # Refused either by this re-check or by the fork's own source-identity check.
+    assert status in (403, 503) and data.get("code") in ("owner_only", "store_unavailable")
+    assert set(state._slots) == {"mine", "victim", "linked"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rebind", [True, False])
+async def test_a_close_rechecks_the_session_at_the_pop(tmp_path, rebind):
+    state, _ = _state_with_slots(tmp_path)
+    mine = state._slots["mine"]
+    popped: list[str] = []
+
+    async def fake_close(st, slot, name, pre_pop_check=None):
+        if rebind:
+            slot.linked_session_key = "slack:999"  # a reconcile during the close's awaits
+        assert pre_pop_check is not None
+        pre_pop_check()
+        popped.append(name)
+
+    with _placed(False), patch("kiro_crew.dashboard.chat_handlers.close_slot", fake_close):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "DELETE",
+            "/api/chat/slots/mine",
+            None,
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    if rebind:
+        assert (status, data.get("code"), popped) == (403, "owner_only", [])
+    else:
+        assert (status, popped) == (200, ["mine"])
+    assert state._slots.get("mine") is mine
+
+
+@pytest.mark.asyncio
+async def test_an_owner_close_takes_no_recheck(tmp_path):
+    state, _ = _state_with_slots(tmp_path)
+    seen: list[object] = []
+
+    async def fake_close(st, slot, name, pre_pop_check=None):
+        seen.append(pre_pop_check)
+
+    with patch("kiro_crew.dashboard.chat_handlers.close_slot", fake_close):
+        status, _ = await _call(
+            _app(state, mode="owner"), "DELETE", "/api/chat/slots/mine", None, {}
+        )
+    assert (status, seen) == (200, [None])
