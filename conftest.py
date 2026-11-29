@@ -385,6 +385,7 @@ from conftest_floor_restores import (  # noqa: E402,F401 -- bound for pytest and
     _EXECUTOR_JOIN_SECS,
     _TELEMETRY_CONSENT_THREAD,
     _cancel_session_tree_checkpoints,
+    _clear_adoption_pin_caches,
     _close_skills_loaders_the_test_opened,
     _drain_windows_proactor_finalizers,
     _forget_crew_log_slot_index,

@@ -1444,7 +1444,7 @@ teardown on an over-budget read at a product site not listed in
 `test/conftest_floor_read_budget.py`, unless its module resets the budget in its own
 fixture.
 
-Ten members are there for a different reason — a **process-global** that any testpath
+Eleven members are there for a different reason, a **process-global** that any testpath
 can poison for every test after it, which is the same failure shape as host mutation
 one scope down:
 
@@ -1515,6 +1515,27 @@ one scope down:
   of a loader the test dropped before teardown. A dropped loader keeps its SQLite descriptors until the cyclic collector runs,
   and on a macOS host with the default `ulimit -n 256` that runs a worker out of
   descriptors (§ Close the SQLite handles and skills loaders a test opens).
+* `_clear_adoption_pin_caches` re-fills the two caches that hold what the adoption pin
+  table says, `builtin_adoption_pins.load_adoption_pins` and
+  `app_agent_tools.shipped_tools`, after a test that changed them. The pin table is
+  read once per process. A test that repoints the table (`install_pins`, a
+  `HARNESS_PINS_ENV` table) gets its path back from its `monkeypatch` undo but leaves
+  the fixture table cached, so a later test on the worker reads it in place of the
+  shipped one and loses what a deleted wheel copy's row froze:
+  `test_sandbox_protected_name_holds.py` then misses protected names, depending on the
+  xdist schedule. A cache that holds another object after the test than before it is
+  cleared and filled again at once from the shipped table; one the test never touched
+  costs two cache hits and no read. It re-fills rather than only clearing, because an
+  empty cache makes the next test read the table itself, and a test that patches
+  `Path.read_text` for the whole process (`test_file_change_snapshots.py`) then reads
+  its own patch. The change is told by the object the cache holds, not by
+  `cache_info()`, which `cache_clear()` zeroes. `_frozen_document` parses only the text
+  it is handed, and `credential_masks._pin_table_names` is keyed on the table's path,
+  the shipped file or a test's own `tmp_path`, so neither is touched. It is a rootdir
+  floor and not a `test/conftest_resets*.py` guard because those tear down before the
+  test's own `monkeypatch` is undone (`_a_shared_monkeypatch_first`), while the
+  fixture path still holds, and a read in that window would cache the fixture table
+  again.
 * `_restore_autonudge_singleton` puts `autonudge._INSTANCE` back to whatever the test
   inherited. It lives in `test/conftest_resets.py`, bound by `test/conftest.py`, rather
   than the rootdir floor, because only the `test/` suites drive the service; it is
