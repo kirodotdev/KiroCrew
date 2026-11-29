@@ -47,17 +47,20 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
   const u: KiroUsagePayload = d?.usage || {}
   // Kiro credit plan (internal) — the only usage this pill surfaces.
   // Number.isFinite guards against a stray NaN ever rendering as "NaN / NaN".
-  if (typeof u.credits_plan === 'number' && Number.isFinite(u.credits_plan)) {
-    const limit = Math.round(u.credits_plan)
+  const hasPlan = typeof u.credits_plan === 'number' && Number.isFinite(u.credits_plan)
+  const hasUsed = typeof u.credits_used === 'number' && Number.isFinite(u.credits_used)
+  const pooled = u.pooled === true
+  // A pooled (credit-sharing) reading with no personal limit is a reading too:
+  // the user's own used amount, with no limit to measure it against.
+  if (hasPlan || (pooled && hasUsed)) {
+    const limit = hasPlan ? Math.round(u.credits_plan as number) : null
     // credits_used is the real total (backend sets it to covered + overage);
     // fall back to 0 (not the limit) when the source omits it, so a partial
     // payload never implies a maxed plan.
-    const used = typeof u.credits_used === 'number' && Number.isFinite(u.credits_used)
-      ? Math.round(u.credits_used)
-      : 0
+    const used = hasUsed ? Math.round(u.credits_used as number) : 0
     const overage = typeof u.credits_overage === 'number' && Number.isFinite(u.credits_overage)
       ? u.credits_overage
-      : Math.max(0, used - limit)
+      : limit === null ? 0 : Math.max(0, used - limit)
     // Bonus grants come from untrusted CLI output. Validate every field so
     // one malformed grant cannot poison the readout or account panel.
     const bonusCredits = Array.isArray(u.bonus_credits)
@@ -96,6 +99,7 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
     const normalized: KiroCreditUsage = {
       used,
       limit,
+      pooled,
       overage,
       resets: u.resets,
       plan: u.plan,

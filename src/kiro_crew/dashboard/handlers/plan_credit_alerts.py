@@ -134,8 +134,10 @@ def decide(
         return None, kept
     top = max(crossed)
     shown = f"{percent:.0f}" if percent >= 10 else f"{percent:.1f}"
+    # A credit-sharing reading's limit is the user's own, not a plan's.
+    of = "your credit limit" if usage.get("pooled") is True else "your plan credits"
     text = (
-        f"You have used {shown}% of your plan credits ({used:g} of {plan:g}), "
+        f"You have used {shown}% of {of} ({used:g} of {plan:g}), "
         f"which is past your {top:g}% alert."
     )
     return text, kept

@@ -52,6 +52,10 @@ _BONUS_USED_RE = re.compile(
 )
 
 
+#: A credit line with a used amount and no limit, as kiro-cli prints it: "Credits (15.45 used)".
+_POOLED_USED_RE = re.compile(r"^Credits?\s*\(([\d.]+)\s+used\)", re.IGNORECASE)
+
+
 def _safe_float(text: str) -> float | None:
     """Parse a float, returning None on malformed input instead of raising."""
     try:
@@ -113,6 +117,17 @@ def _parse_usage(raw: str) -> dict[str, object]:
                 if covered is not None and plan is not None:
                     result["credits_covered"] = covered
                     result["credits_plan"] = plan
+        # Every credit line, counted so a pooled panel listing more than one (the
+        # organization's pool beside the user's share) is never read on a guess.
+        if "covered in plan" in line or _POOLED_USED_RE.match(line.strip()):
+            result["credit_lines"] = int(result.get("credit_lines", 0)) + 1  # type: ignore[call-overload]
+        # kiro-cli's line for a credit breakdown with no limit: "Credits (X used)".
+        if "pooled_used" not in result and "credits_plan" not in result:
+            m = _POOLED_USED_RE.match(line.strip())
+            if m:
+                v = _safe_float(m.group(1))
+                if v is not None:
+                    result["pooled_used"] = v
         if "billed at" in line and "overage_rate" not in result:
             m = re.search(r"\$([\d.]+)\s+per", line)
             if m:
@@ -196,6 +211,27 @@ def _normalize_text_usage(parsed: dict[str, object]) -> dict[str, object]:
     """
     covered = parsed.get("credits_covered")
     plan = parsed.get("credits_plan")
+    # A credit-sharing seat, named by the plan title kiro-cli prints from the
+    # usage answer. Its credit line is the user's own share: a limit there is the
+    # personal one an administrator set, and a "no personal limit" value, or a line
+    # with no limit at all, leaves only the used amount.
+    pooled_seat = parsed.get("plan") == kiro_usage_api.POOLED_PLAN_TITLE
+    has_plan = isinstance(plan, (int, float))
+    no_limit_shown = (
+        not isinstance(plan, (int, float)) or not 0 < plan < kiro_usage_api.NO_PERSONAL_LIMIT
+    )
+    # "Credits used:" is the overage line, never this user's total.
+    dropped = ("credits_covered", "credits_plan", "pooled_used", "credits_used", "credit_lines")
+    if pooled_seat and parsed.get("credit_lines", 0) != 1:
+        # None, or several credit lines (one may be the organization's pool):
+        # nothing says which is this user's, so no figure.
+        return {k: v for k, v in parsed.items() if k not in dropped}
+    if pooled_seat and no_limit_shown:
+        used = covered if has_plan else parsed.get("pooled_used")
+        no_limit = {k: v for k, v in parsed.items() if k not in dropped}
+        if isinstance(used, (int, float)):
+            no_limit.update({"credits_used": float(used), "pooled": True, "source": "text"})
+        return no_limit
     if not isinstance(covered, (int, float)) or not isinstance(plan, (int, float)):
         # No usable credit plan — preserve whatever parsed (e.g. just {"raw": ...}).
         return dict(parsed)
@@ -209,6 +245,10 @@ def _normalize_text_usage(parsed: dict[str, object]) -> dict[str, object]:
     out["credits_plan"] = float(plan)
     out["percentage"] = round(total / plan * 100, 1) if plan else 0.0
     out["source"] = "text"
+    out.pop("pooled_used", None)
+    out.pop("credit_lines", None)
+    if pooled_seat:
+        out["pooled"] = True
     return out
 
 

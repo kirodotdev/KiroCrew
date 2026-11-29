@@ -419,7 +419,13 @@ async def _inspect_usage_text() -> tuple[str, str]:
     usage = await cached_usage_for_current_signin()
     used = _number(usage.get("credits_used"))
     plan = _number(usage.get("credits_plan"))
-    if used is None or not plan:
+    pooled = usage.get("pooled") is True
+    if pooled and used is not None and not plan:
+        lines = [
+            f"Credits: {_amount(used)} used this billing cycle from your organization's "
+            "shared credit pool. No personal limit is set for you."
+        ]
+    elif used is None or not plan:
         if usage.get("reason") == "signin_required":
             return "No credit reading: sign in again to see your credits.", "signin_required"
         if usage.get("reason") == "plan_without_limit":
@@ -428,14 +434,18 @@ async def _inspect_usage_text() -> tuple[str, str]:
                 "signed-in account, so there is no balance to show."
             ), "plan_without_limit"
         return "No credit reading yet. Try `/usage` again in a few minutes.", "no_reading"
-    line = f"Credits: {_amount(used)} of {_amount(plan)} used"
-    pct = _number(usage.get("percentage"))
-    if pct is not None:
-        line += f" ({round(pct, 1):g}%)"
-    plan_name = usage.get("plan")
-    if isinstance(plan_name, str) and plan_name:
-        line += f" on {plan_name}"
-    lines = [line + "."]
+    else:
+        of = f"your {_amount(plan)}-credit limit" if pooled else _amount(plan)
+        line = f"Credits: {_amount(used)} of {of} used"
+        pct = _number(usage.get("percentage"))
+        if pct is not None:
+            line += f" ({round(pct, 1):g}%)"
+        plan_name = usage.get("plan")
+        if pooled:
+            line += " from your organization's shared credit pool"
+        elif isinstance(plan_name, str) and plan_name:
+            line += f" on {plan_name}"
+        lines = [line + "."]
     overage = _number(usage.get("credits_overage"))
     if overage is not None and overage > 0:
         lines.append(f"- Overage: {_amount(overage)} credits")

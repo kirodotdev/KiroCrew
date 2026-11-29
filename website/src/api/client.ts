@@ -1654,6 +1654,12 @@ export interface KiroUsagePayload {
   credits_covered?: number
   credits_overage?: number
   credits_plan?: number
+  /**
+   * The account draws from its organization's shared credit pool: `credits_used`
+   * is the user's own, and `credits_plan`, when present, is the personal limit set
+   * for them (absent when none is set).
+   */
+  pooled?: boolean
   resets?: string
   plan?: string
   cost_usd?: number
@@ -1682,7 +1688,10 @@ export interface KiroBonusCreditGrant {
 
 export interface KiroCreditUsage {
   used: number
-  limit: number
+  /** The plan's credits, or a pooled user's personal limit; `null` only for a pooled user with none. */
+  limit: number | null
+  /** The credits come from the organization's shared pool (credit sharing). */
+  pooled?: boolean
   overage: number
   resets?: string
   plan?: string

@@ -170,10 +170,13 @@ function formatResetDate(value: string): string {
  */
 function CreditForecastLine({
   usage,
+  limit,
   onClose,
   handoff,
 }: {
   usage: KiroCreditUsage
+  /** The reading's limit; the line exists only for a reading that has one. */
+  limit: number
   onClose: () => void
   handoff: boolean
 }) {
@@ -204,7 +207,7 @@ function CreditForecastLine({
   const bonusRemaining = usage.bonusCredits.reduce((sum, g) => sum + Math.max(g.total - g.used, 0), 0)
   const forecast = forecastCreditRunOut({
     used: usage.used,
-    limit: usage.limit,
+    limit,
     resets: usage.resets,
     bonusRemaining,
     dailyCredits,
@@ -766,9 +769,59 @@ export function CreditUsage({
     )
   }
 
-  const pct = usage.limit > 0 ? (usage.used / usage.limit) * 100 : 0
-  const remaining = Math.max(usage.limit - usage.used, 0)
-  const progressNow = Math.min(Math.max(usage.used, 0), Math.max(usage.limit, 0))
+  // The refresh line every reading ends with. A dimmed (stale) reading says so
+  // plainly: the gateway is showing an earlier value because its latest refresh
+  // returned none. While the stale-refresh notice below states that same fact,
+  // this line yields to it -- one statement, not two.
+  const refreshLine = (
+    <>
+      <div className="flex items-center justify-between gap-3 text-[12px] text-muted">
+        <span>
+          {refresh.checkedAt
+            ? i18nT('components.kiroAccountModal.balance_checked_at', { time: fmtTime(refresh.checkedAt) })
+            : usage.stale && refresh.notice?.kind !== 'stale'
+              ? i18nT('components.kiroAccountModal.balance_may_be_stale')
+              : null}
+        </span>
+        {refreshButton(true)}
+      </div>
+      {refreshNotice}
+      <p className="text-[11px] leading-relaxed text-muted">
+        {i18nT('components.kiroAccountModal.usage_scope')}
+      </p>
+    </>
+  )
+
+  if (usage.limit === null) {
+    // A pooled (credit-sharing) reading with no personal limit: the user's own
+    // credits used and the reset date. There is no balance, so no meter, no
+    // remaining count and no forecast; the pool's own total is not this user's.
+    return (
+      <div className="flex flex-col gap-3" data-testid="kiro-credits-pooled-no-limit">
+        {usage.plan && <DetailRow label={i18nT('app.plan')} value={usage.plan} />}
+        <div>
+          <div className="mb-2 flex items-baseline gap-2">
+            <span className="text-2xl font-bold text-text">{fmtNumber(usage.used)}</span>
+            <span className="text-sm text-muted">{i18nT('components.kiroAccountModal.pooled_used_this_cycle')}</span>
+          </div>
+          {usage.resets && (
+            <div className="text-[12px] text-muted">{i18nT('app.resets')} {formatResetDate(usage.resets)}</div>
+          )}
+        </div>
+        <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-elevated/40 p-3.5 text-[13px] text-muted">
+          <Info className="lucide-inline shrink-0" aria-hidden="true" />{' '}
+          {i18nT('components.kiroAccountModal.pooled_no_limit')}
+        </div>
+        {usage.bonusCredits && <BonusCredits grants={usage.bonusCredits} />}
+        {refreshLine}
+      </div>
+    )
+  }
+
+  const limit = usage.limit
+  const pct = limit > 0 ? (usage.used / limit) * 100 : 0
+  const remaining = Math.max(limit - usage.used, 0)
+  const progressNow = Math.min(Math.max(usage.used, 0), Math.max(limit, 0))
 
   return (
     <div className="flex flex-col gap-3">
@@ -776,7 +829,12 @@ export function CreditUsage({
       <div>
         <div className="mb-2 flex items-baseline gap-2">
           <span className="text-2xl font-bold text-text">{fmtNumber(usage.used)}</span>
-          <span className="text-sm text-muted">/ {fmtNumber(usage.limit)} {i18nT('app.credits')}</span>
+          <span className="text-sm text-muted">/ {fmtNumber(limit)} {i18nT('app.credits')}</span>
+          {usage.pooled && (
+            <span className="text-[12px] text-muted" data-testid="kiro-credits-pooled-limit">
+              {i18nT('components.kiroAccountModal.pooled_your_limit')}
+            </span>
+          )}
           <span className="ml-auto rounded-md bg-accent px-2 py-0.5 text-[12px] font-medium text-accent-fg">
             {fmtPercent(pct / 100)}
           </span>
@@ -802,45 +860,39 @@ export function CreditUsage({
           </span>
           {usage.resets && <span>{i18nT('app.resets')} {formatResetDate(usage.resets)}</span>}
         </div>
-        <CreditForecastLine usage={usage} onClose={onClose} handoff={handoff} />
+        <CreditForecastLine usage={usage} limit={limit} onClose={onClose} handoff={handoff} />
       </div>
-      <div className="rounded-lg border border-border px-3">
-        <DetailRow label={i18nT('app.overage_used')} value={`${fmtNumber(usage.overage)} ${i18nT('app.credits')}`} />
-        {usage.overageRate != null && (
-          <DetailRow
-            label={i18nT('app.overage_rate')}
-            value={i18nT('components.kiroAccountModal.overage_rate_value', {
-              rate: fmtCurrency(usage.overageRate),
-            })}
-          />
+      {usage.pooled
+        ? (
+          // A pooled seat has no overage of its own to report; the note says the
+          // limit is this user's, not the shared pool's.
+          <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-elevated/40 p-3.5 text-[13px] text-muted">
+            <Info className="lucide-inline shrink-0" aria-hidden="true" />{' '}
+            {i18nT('components.kiroAccountModal.pooled_with_limit')}
+          </div>
+        )
+        : (
+          <div className="rounded-lg border border-border px-3">
+            <DetailRow label={i18nT('app.overage_used')} value={`${fmtNumber(usage.overage)} ${i18nT('app.credits')}`} />
+            {usage.overageRate != null && (
+              <DetailRow
+                label={i18nT('app.overage_rate')}
+                value={i18nT('components.kiroAccountModal.overage_rate_value', {
+                  rate: fmtCurrency(usage.overageRate),
+                })}
+              />
+            )}
+            {usage.costUsd != null && (
+              <DetailRow
+                label={i18nT('components.kiroAccountModal.estimated_overage_cost')}
+                value={fmtCurrency(usage.costUsd)}
+              />
+            )}
+          </div>
         )}
-        {usage.costUsd != null && (
-          <DetailRow
-            label={i18nT('components.kiroAccountModal.estimated_overage_cost')}
-            value={fmtCurrency(usage.costUsd)}
-          />
-        )}
-      </div>
       {usage.bonusCredits && <BonusCredits grants={usage.bonusCredits} />}
-      {/* A compact Refresh beside every reading, with when this session last
-          refreshed it. A dimmed (stale) reading says so plainly: the gateway is
-          showing an earlier value because its latest refresh returned none.
-          While the stale-refresh notice below states that same fact, this line
-          yields to it -- one statement, not two. */}
-      <div className="flex items-center justify-between gap-3 text-[12px] text-muted">
-        <span>
-          {refresh.checkedAt
-            ? i18nT('components.kiroAccountModal.balance_checked_at', { time: fmtTime(refresh.checkedAt) })
-            : usage.stale && refresh.notice?.kind !== 'stale'
-              ? i18nT('components.kiroAccountModal.balance_may_be_stale')
-              : null}
-        </span>
-        {refreshButton(true)}
-      </div>
-      {refreshNotice}
-      <p className="text-[11px] leading-relaxed text-muted">
-        {i18nT('components.kiroAccountModal.usage_scope')}
-      </p>
+      {/* A compact Refresh beside every reading, with when this session last refreshed it. */}
+      {refreshLine}
     </div>
   )
 }

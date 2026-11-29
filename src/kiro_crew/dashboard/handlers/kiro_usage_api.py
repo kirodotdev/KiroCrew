@@ -89,6 +89,7 @@ Security controls (fixed as acceptance criteria):
   6. The caller runs the returned dict through ``_redact_strings`` before it is
      cached and served.
 """
+
 from __future__ import annotations
 
 import hashlib
@@ -101,7 +102,7 @@ import urllib.error
 import urllib.request
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import NamedTuple
+from typing import NamedTuple, TypeGuard
 
 from kiro_crew import hooks
 
@@ -476,9 +477,7 @@ def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
         audited = False
         for key in _SQLITE_TOKEN_KEYS:
             try:
-                row = con.execute(
-                    "SELECT value FROM auth_kv WHERE key=?", (key,)
-                ).fetchone()
+                row = con.execute("SELECT value FROM auth_kv WHERE key=?", (key,)).fetchone()
             except sqlite3.Error:
                 continue
             if not row:
@@ -508,9 +507,7 @@ def _token_from_sqlite(db: Path, now: datetime) -> _StoreToken | None:
                 # IdC userId when the blob carries it. Bounded; not a secret.
                 uid_raw = blob.get("userId") or blob.get("user_id")
                 user_id = uid_raw[:128] if isinstance(uid_raw, str) and uid_raw else None
-                token_type = (
-                    TOKEN_TYPE_EXTERNAL_IDP if key == AUTH_EXTERNAL_IDP_TOKEN_KEY else ""
-                )
+                token_type = TOKEN_TYPE_EXTERNAL_IDP if key == AUTH_EXTERNAL_IDP_TOKEN_KEY else ""
                 return _StoreToken(tok, expiry, user_id, token_type)
         # Audit-on-every-outcome: the DB was opened, so record the access even
         # when it yielded no usable token (missing rows / malformed blob / query
@@ -597,8 +594,12 @@ def _candidate_tokens() -> list[_Candidate]:
             cur_exp, cur_cli, cur_uid, cur_tt = current
             # OR provenance; prefer first non-None userId and the first non-empty
             # token type (same token = same user and sign-in).
-            freshest[tok] = (max(exp, cur_exp), cur_cli or from_cli_store,
-                             cur_uid if cur_uid is not None else uid, cur_tt or tt)
+            freshest[tok] = (
+                max(exp, cur_exp),
+                cur_cli or from_cli_store,
+                cur_uid if cur_uid is not None else uid,
+                cur_tt or tt,
+            )
 
     for read_id in _JSON_TOKEN_READ_IDS:
         _add(_token_from_json(read_id, now), from_cli_store=False)
@@ -966,20 +967,147 @@ def _limit_absent(node: object, depth: int = 0) -> bool:
     return True
 
 
+#: ``subscriptionInfo.type`` of a credit-sharing seat, whose credits come from one
+#: pool the organization shares.
+POOLED_SUBSCRIPTION_TYPE = "CREDIT_POOL"
+#: ``subscriptionInfo.subscriptionTitle`` of a credit-sharing seat. kiro-cli's own
+#: ``/usage`` prints it in its header, which is how the text scrape knows the seat.
+POOLED_PLAN_TITLE = "KIRO CREDIT POOLING"
+#: ``dimensionType`` of a CREDIT breakdown: the organization's shared pool, and
+#: the signed-in user's own share of it.
+_DIMENSION_POOLED = "POOLED"
+_DIMENSION_NON_POOLED = "NON_POOLED"
+#: The smallest ``usageLimit`` on a credit-sharing user's own breakdown that
+#: means "no personal limit is set": the service fills that slot with a value
+#: this large when an administrator set none, so a limit at or above it is
+#: never shown as a real cap.
+#: shortcut: a personal limit set this high reads as "no limit"; revisit if the
+#: service gains an explicit "no limit" field.
+NO_PERSONAL_LIMIT = 999_999.0
+
+
+def _credit_entries(data: dict) -> list[dict]:
+    """The ``CREDIT``-typed breakdowns of a GetUsageLimits answer."""
+    breakdowns = data.get("usageBreakdownList")
+    if not isinstance(breakdowns, list):
+        return []
+    return [b for b in breakdowns if isinstance(b, dict) and b.get("resourceType") == "CREDIT"]
+
+
+def _is_pooled(data: object) -> bool:
+    """True when the answer itself says the account draws from a shared credit pool.
+
+    Two fields can say so: the seat's ``subscriptionInfo.type``, or a CREDIT
+    breakdown tagged as the organization's pool (``dimensionType``). Nothing is
+    inferred from the shape of the numbers.
+    """
+    if not isinstance(data, dict):
+        return False
+    sub = data.get("subscriptionInfo")
+    if isinstance(sub, dict) and sub.get("type") == POOLED_SUBSCRIPTION_TYPE:
+        return True
+    return any(b.get("dimensionType") == _DIMENSION_POOLED for b in _credit_entries(data))
+
+
 def _plan_without_limit(data: object) -> bool:
     """True when the service reports a used amount and no credit limit at all.
 
     The plan pool is the one :func:`_map_response` picks and must carry a used
     amount, and the whole answer must be :func:`_limit_absent`: a limit anywhere in
     it (a second pool, a bonus or trial grant, expired or not, another quota) keeps
-    the generic no-reading message rather than claim there is none.
+    the generic no-reading message rather than claim there is none. A
+    credit-sharing answer (:func:`_is_pooled`) is read by :func:`_map_pooled`
+    instead, so it is never this.
     """
     if not isinstance(data, dict) or not isinstance(data.get("usageBreakdownList"), list):
+        return False
+    if _is_pooled(data):
         return False
     pool = _plan_pool([b for b in data["usageBreakdownList"] if isinstance(b, dict)])
     if not pool or _pool_used(pool) is None:
         return False
     return _limit_absent(data)
+
+
+def _add_plan_and_reset(data: dict, result: dict[str, object]) -> None:
+    """Set ``plan`` (the subscription title) and ``resets`` (YYYY-MM-DD) from the answer."""
+    sub = data.get("subscriptionInfo")
+    if not isinstance(sub, dict):
+        sub = {}
+    plan_name = sub.get("subscriptionTitle") or sub.get("type")
+    # Only a non-empty string may reach the dashboard as usage.plan — an object
+    # or array here would be cached and handed to React, crashing the usage UI.
+    # Bound the length defensively too.
+    if isinstance(plan_name, str) and plan_name:
+        result["plan"] = plan_name[:100]
+
+    ts = data.get("nextDateReset")
+    if ts is not None:
+        try:
+            result["resets"] = datetime.fromtimestamp(float(ts), tz=timezone.utc).strftime(
+                "%Y-%m-%d"
+            )
+        except (ValueError, OSError, OverflowError, TypeError):
+            pass
+
+
+def _map_pooled(data: dict) -> dict | None:
+    """The signed-in user's own usage from a credit-sharing answer (:func:`_is_pooled`).
+
+    The user's share is the one CREDIT breakdown tagged ``NON_POOLED``; the
+    organization's pool total (``POOLED``) is not read, because it is not this
+    user's usage. The reading always carries ``pooled: True`` and
+    ``credits_used``. ``credits_plan`` (with ``credits_covered``,
+    ``credits_overage`` and ``percentage``) is present only when an
+    administrator set a personal limit, and is that limit, not a plan's.
+
+    ``None`` when there is no single such breakdown with a readable used amount:
+    no figure is taken from another entry on a guess.
+    """
+    own = [b for b in _credit_entries(data) if b.get("dimensionType") == _DIMENSION_NON_POOLED]
+    if len(own) != 1:
+        return None
+    entry = own[0]
+    used = _pool_used(entry)
+    if used is None:
+        return None
+    limit = _bounded(entry.get("usageLimitWithPrecision"))
+    if limit is None:
+        limit = _bounded(entry.get("usageLimit"))
+    result: dict[str, object] = {"credits_used": used, "pooled": True, "source": "api"}
+    if limit is not None and 0 < limit < NO_PERSONAL_LIMIT:
+        overage = _bounded(entry.get("currentOverages"))
+        result.update(
+            {
+                "credits_plan": limit,
+                "credits_covered": min(used, limit),
+                "credits_overage": overage if overage is not None else max(0.0, used - limit),
+                "percentage": round(used / limit * 100, 1),
+            }
+        )
+    _add_plan_and_reset(data, result)
+    grants = _nested_bonuses(entry)
+    if grants:
+        result["bonus_credits"] = grants
+    return result
+
+
+def has_reading(usage: object) -> TypeGuard[dict]:
+    """True when a usage dict carries a figure to show.
+
+    A plan or personal limit (``credits_plan``), or a credit-sharing reading
+    (``pooled``) with the user's own used amount and no personal limit.
+    """
+    if not isinstance(usage, dict):
+        return False
+    if usage.get("credits_plan") is not None:
+        return True
+    used = usage.get("credits_used")
+    return (
+        usage.get("pooled") is True
+        and isinstance(used, (int, float))
+        and not isinstance(used, bool)
+    )
 
 
 def _map_response(data: dict) -> dict | None:
@@ -998,6 +1126,8 @@ def _map_response(data: dict) -> dict | None:
       source           "api"
 
     Returns None when no usable CREDIT breakdown with a finite used+limit exists.
+    A credit-sharing answer is read by :func:`_map_pooled` instead, and may have
+    no limit (see :func:`has_reading`).
     """
     if not isinstance(data, dict):
         return None
@@ -1008,6 +1138,11 @@ def _map_response(data: dict) -> dict | None:
     # AttributeError and strand the caller on {"available": False} instead of
     # the text fallback.
     breakdowns = [b for b in breakdowns if isinstance(b, dict)]
+    if _is_pooled(data):
+        # Never the plan-pool pick below: in a credit-sharing answer the first
+        # CREDIT entry may be the organization's pool, whose numbers are not
+        # this user's.
+        return _map_pooled(data)
     credit = _plan_pool(breakdowns)
     if not credit:
         return None
@@ -1066,24 +1201,7 @@ def _map_response(data: dict) -> dict | None:
     if cost is not None:
         result["cost_usd"] = cost
 
-    sub = data.get("subscriptionInfo")
-    if not isinstance(sub, dict):
-        sub = {}
-    plan_name = sub.get("subscriptionTitle") or sub.get("type")
-    # Only a non-empty string may reach the dashboard as usage.plan — an object
-    # or array here would be cached and handed to React, crashing the usage UI.
-    # Bound the length defensively too.
-    if isinstance(plan_name, str) and plan_name:
-        result["plan"] = plan_name[:100]
-
-    ts = data.get("nextDateReset")
-    if ts is not None:
-        try:
-            result["resets"] = datetime.fromtimestamp(
-                float(ts), tz=timezone.utc
-            ).strftime("%Y-%m-%d")
-        except (ValueError, OSError, OverflowError, TypeError):
-            pass
+    _add_plan_and_reset(data, result)
 
     # Best-effort bonus / free-trial pools. GetUsageLimits can carry additional
     # breakdown entries (promotional / welcome or free-trial pools) that are spent
@@ -1400,8 +1518,7 @@ def fetch_usage_limits(expected_arn: str | None) -> UsageResult:
     active_user_id = _anchor_user_id(candidates)  # None means blob had no userId
     if active_user_id is not None:
         # Drop candidates whose userId is known and differs from the signed-in user.
-        candidates = [c for c in candidates
-                      if c.user_id is None or c.user_id == active_user_id]
+        candidates = [c for c in candidates if c.user_id is None or c.user_id == active_user_id]
     reason = "unknown"
     # Set when GetUsageLimits itself refuses some candidate's credential
     # (``_is_auth_refusal``). Tracked
@@ -1502,7 +1619,9 @@ def fetch_usage_limits(expected_arn: str | None) -> UsageResult:
             reason = "unexpected error"
             logger.debug("Kiro usage API: unexpected error for a token candidate", exc_info=True)
             continue
-    _note_api_outcome(False, f"all {len(candidates)} candidate credential(s) failed; last: {reason}")
+    _note_api_outcome(
+        False, f"all {len(candidates)} candidate credential(s) failed; last: {reason}"
+    )
     return UsageResult(None, AUTH_REJECTED if saw_unauthorized else AUTH_OTHER, active_user_id)
 
 
