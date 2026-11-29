@@ -171,6 +171,69 @@ def test_program_class_does_not_read_a_sibling_holding_a_space_as_the_fleet_root
     assert mod._program_class([sibling, "-m", "pytest"], [str(fleet)]) == "foreign"
 
 
+@pytest.mark.parametrize("probe_cwd", ["inside-fleet", "outside-fleet"])
+@pytest.mark.parametrize(
+    "program",
+    ["python3", "./bin/python", "../bin/python", "./s pace/bin/python"],
+    ids=["bare-name", "dot-relative", "parent-relative", "relative-with-space"],
+)
+def test_a_relative_program_attributes_nothing_wherever_the_probe_runs(
+    mod, tmp_path, monkeypatch, program, probe_cwd
+):
+    """A relative argv[0] is resolved by the scanned process's cwd, which is unreadable here.
+
+    Resolving it against the probe's own cwd instead reads ``fleet`` whenever the
+    conductor runs the probe from inside a worktree, and ``fleet`` stops a session.
+    """
+    fleet = tmp_path / "wt"
+    for sub in ("src", "bin", "s pace/bin"):
+        (fleet / sub).mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(fleet / "src" if probe_cwd == "inside-fleet" else elsewhere)
+    assert mod._program_class([program, "-m", "pytest", "-n", "8"], [str(fleet)]) == "unknown"
+
+
+@pytest.mark.parametrize("probe_cwd", ["inside-fleet", "outside-fleet"])
+def test_an_absolute_program_is_attributed_wherever_the_probe_runs(
+    mod, tmp_path, monkeypatch, probe_cwd
+):
+    fleet = tmp_path / "wt"
+    for sub in ("src", "bin"):
+        (fleet / sub).mkdir(parents=True)
+    elsewhere = tmp_path / "elsewhere"
+    elsewhere.mkdir()
+    monkeypatch.chdir(fleet / "src" if probe_cwd == "inside-fleet" else elsewhere)
+    assert mod._program_class([f"{fleet}/bin/python", "-m", "pytest"], [str(fleet)]) == "fleet"
+
+
+@pytest.mark.parametrize("program", [".venv/bin/python", "./.venv/bin/python"])
+def test_a_relative_venv_program_is_not_read_as_the_probes_own_venv(
+    mod, tmp_path, monkeypatch, program
+):
+    """The venv check would otherwise find the venv of whatever checkout the probe runs in."""
+    checkout = tmp_path / "other-checkout"
+    (checkout / ".venv" / "bin").mkdir(parents=True)
+    (checkout / ".venv" / "pyvenv.cfg").write_text("home = /usr\n", encoding="utf-8")
+    fleet = tmp_path / "wt"
+    fleet.mkdir()
+    monkeypatch.chdir(checkout)
+    assert mod._program_class([program, "-m", "pytest"], [str(fleet)]) == "unknown"
+
+
+def test_owner_class_does_not_resolve_a_bare_program_against_the_probes_cwd(
+    mod, tmp_path, monkeypatch
+):
+    fleet = tmp_path / "wt"
+    (fleet / "src").mkdir(parents=True)
+    entry = tmp_path / "205"
+    entry.mkdir()
+    monkeypatch.chdir(fleet / "src")
+    assert (
+        mod._owner_class(entry, [str(fleet)], ["python3", "-m", "pytest", "-n", "8"]) == "unknown"
+    )
+
+
 def test_owner_class_reads_the_working_directory(mod, tmp_path):
     fleet = tmp_path / "wt"
     (fleet / "src").mkdir(parents=True)
