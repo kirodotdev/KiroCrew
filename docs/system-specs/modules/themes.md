@@ -212,7 +212,8 @@ cannot reach the hardcoded shadow value.
    `dashboard/theme_zip.py` unpacks it into a private temporary directory and
    refuses what only an archive can express — a name that leaves the directory
    (absolute, `:` in any component, `..`, backslash, or a target that does not
-   resolve under the directory), a symlink or other non-regular entry, a file
+   resolve under the directory), a component Windows rewrites on write (a
+   trailing dot or space, or a device stem such as `nul` or `com1.txt`), a symlink or other non-regular entry, a file
    and a folder sharing one name, a path over six parts (even metadata),
    an unreadable member, a member compressed
    with anything but stored or deflate (`zipfile` decompresses a whole BZIP2 or
