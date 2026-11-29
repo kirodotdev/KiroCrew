@@ -502,6 +502,16 @@ async def test_unsupported_extension_is_rejected_before_any_write(tmp_path: Path
 
 
 @pytest.mark.asyncio
+async def test_new_msg_file_is_created_with_a_text_body(tmp_path: Path, mock_sel) -> None:
+    """A ``.msg`` lands without a format check: the Files panel's "New file"
+    posts one empty line, and a ROS message definition is plain text."""
+    async with TestClient(TestServer(_make_app())) as client:
+        resp = await _upload(client, directory=str(tmp_path), content=b"\n", filename="Pose.msg")
+        assert resp.status == 200, await resp.text()
+    assert (tmp_path / "Pose.msg").read_bytes() == b"\n"
+
+
+@pytest.mark.asyncio
 async def test_iwork_document_refusal_names_the_export_remedy(tmp_path: Path, mock_sel) -> None:
     async with TestClient(TestServer(_make_app())) as client:
         resp = await _upload(
