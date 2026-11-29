@@ -23,8 +23,8 @@ Instance fields read: ``_agent``, ``_agent_capabilities``, ``_agent_version``,
 ``_pending_init_notifications``,
 ``_pid``, ``_pool_lookup``, ``_process``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``, ``_remote_session_servers``, ``_remote_workspace_agents``,
-``_session_label_elements``, ``_start_collect_timeout``, ``_wire_mode_id``, ``_work_dir``,
-``_write_remote_token``.
+``_session_label_elements``, ``_start_collect_timeout``, ``_start_time``, ``_wire_mode_id``,
+``_work_dir``, ``_write_remote_token``.
 """
 
 from __future__ import annotations
@@ -35,7 +35,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Awaitable, Callable, Mapping
 
-from kiro_crew import session_head
+from kiro_crew import kas_registry_loopback, session_head
 from kiro_crew.acp import (
     kas_approve_for_me,
     kas_cli_settings,
@@ -564,6 +564,7 @@ async def create_session(
         managed_entries=kas_extras.managed_entries,
         app_launches=kas_extras.app_launches,
         user_servers=kas_extras.hoist_user_servers,
+        registry_pointers=kas_extras.hoist_registry_pointers,
     )
     # The host's last word on its own tool surface. A host that reads an
     # agent spec passes the list straight back; one that has nothing else
@@ -599,6 +600,15 @@ async def create_session(
             without_excluded_stubs(wire_servers, kas_agents)
         )
     withheld_notice = "\n\n".join(n for n in (withheld_notice, *remote_notices) if n)
+    # Before the request: under an MCP registry the engine reaches Crew's
+    # loopback site for these while it serves session/new (kas_registry_loopback).
+    kas_registry_loopback.register(
+        self.pid,
+        wire_servers,
+        str(session_work_dir),
+        started=getattr(self, "_start_time", None),
+        channel_id=channel_id,
+    )
     from kiro_crew.acp import kas_memory
 
     kas_memory_mode = await kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
@@ -1195,6 +1205,8 @@ async def _finish_create_session(
     # The token this session's stubs carry, so a later claim (warm-pool
     # rekey) can name THIS session instead of every session on the runtime.
     handle.stub_session_token = stub_token
+    # A later load of this session then replaces its loopback record, not adds one.
+    kas_registry_loopback.name_session(stub_token, session_id)
     handle.member_dispatch_mounted = member_dispatch_mounted
     # The projection's client obligation, on the driver that answers this
     # session's permission requests. Empty for a host with no mirror and for a

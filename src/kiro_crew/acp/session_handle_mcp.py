@@ -687,10 +687,11 @@ def _registry_filtered_message(readiness: KasMcpReadiness) -> str:
     return (
         "KAS managed MCP initialization failed: "
         f"{readiness.filtered_detail}: filtered by this account's MCP registry. "
-        "The KAS backend cannot carry the registry marker for Crew's servers, so "
-        "the host drops them (see the enterprise MCP governance guide). To start "
-        "KAS sessions without Crew's servers, declare registry mode: "
-        "`kirocrew config set agent.mcp_registry_mode true`."
+        "Crew's servers run under a registry only once registry mode is declared "
+        "and the registry's catalog lists them (see the enterprise MCP governance "
+        "guide). Declare it with `kirocrew config set agent.mcp_registry_mode true` "
+        "and restart: KAS sessions then start, without Crew's servers until the "
+        "catalog has them."
     )
 
 

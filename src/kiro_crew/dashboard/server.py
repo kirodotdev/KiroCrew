@@ -1108,6 +1108,11 @@ async def start_dashboard(
         app.on_startup.append(_contrib_startup)
         app.on_cleanup.append(_contrib_shutdown)
 
+        # The registry loopback site has its own runner, stopped with this app.
+        from kiro_crew.dashboard import registry_loopback_boot as registry_loopback
+
+        registry_loopback.register_shutdown(app)
+
         # Static files — the React dist/ build, registered whether or not it is
         # built yet (each route resolves static/dist per request), then static/.
         _register_dist_static_routes(app, _DIST_DIR)
@@ -1462,6 +1467,10 @@ async def start_dashboard(
         await ssm_gate.start_after_bind(
             app, runner, _cfg.dashboard.shared_crew, _bound_port, _ssm_ref
         )
+    # The loopback site an MCP-registry account's catalog points Crew's servers
+    # at, imported and bound only where registry mode is declared; a held port
+    # is logged and only costs governed KAS sessions those servers.
+    await registry_loopback.start_if_declared(_cfg)
 
     # Port bind succeeded — now safe to write the secret file. Offloaded:
     # _write_secret_file does blocking fs I/O (os.open/os.close, plus the

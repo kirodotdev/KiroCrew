@@ -764,6 +764,12 @@ class KasHarness(MembershipHarness):
         if machine is not None:
             # None of the names the host's config drops.
             kas_machine.drop_engine_env(env, machine)
+        # Where this gateway serves the registry loopback site, the engine dials it
+        # directly, so the site's peer check sees the engine and not a proxy.
+        from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
+
+        if loopback.host_is_registry_governed():
+            loopback.with_loopback_no_proxy(env)
         engine_bundle = _runs_crew_engine_bundle(spawned_binary)
         if engine_bundle:
             # The validated argv owns this endpoint, including after agent.env is merged.
@@ -1502,14 +1508,19 @@ class KasHarness(MembershipHarness):
         *,
         agent_capabilities: dict[str, Any],
     ) -> list[dict[str, Any]]:
-        """The caller's list, unchanged.
+        """The caller's list; under an MCP registry, Crew's own servers as pointers.
 
         This host reads its own agent spec, so the session-level array is an
         override of same-named entries rather than the whole tool surface, and it
-        accepts every transport Crew injects. Returning the same object is what
-        makes the request byte-identical to one built without this seam.
+        accepts every transport Crew injects. The same object comes back,
+        byte-identical, unless :func:`kas_registry_loopback.marks_pointers` says
+        this session's pointers would reach Crew's loopback site.
         """
-        return requested
+        from kiro_crew import kas_registry_loopback as loopback  # noqa: PLC0415
+
+        if not loopback.harness_marks_pointers(self):
+            return requested
+        return loopback.mark_control_plane_pointers(requested)
 
     # ── Seam 4: inbound requests the host answers ──
 

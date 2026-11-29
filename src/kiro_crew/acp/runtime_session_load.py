@@ -19,7 +19,7 @@ Instance fields read: ``_acp_backend``, ``_agent``, ``_agent_capabilities``,
 ``_pool_lookup``, ``_record_keeping_sessions``, ``_record_tree_in_background``,
 ``_refuse_over_ceiling_start``,
 ``_remote_session_servers``, ``_remote_workspace_agents``, ``_session_label_elements``,
-``_wire_mode_id``, ``_work_dir``, ``_write_remote_token``, ``can_release``,
+``_start_time``, ``_wire_mode_id``, ``_work_dir``, ``_write_remote_token``, ``can_release``,
 ``kas_spawn_route``, ``release_session``.
 """
 
@@ -31,7 +31,7 @@ import time
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Mapping
 
-from kiro_crew import session_head
+from kiro_crew import kas_registry_loopback, session_head
 from kiro_crew.acp import (
     batch_guard,
     kas_approve_for_me,
@@ -536,6 +536,7 @@ async def load_session(
             managed_entries=kas_extras.managed_entries,
             app_launches=kas_extras.app_launches,
             user_servers=kas_extras.hoist_user_servers,
+            registry_pointers=kas_extras.hoist_registry_pointers,
         )
         # REBIND, not just re-assign the param: the hoist changes the array, and
         # wire_servers is what the stall diagnostic and the session report read.
@@ -623,6 +624,16 @@ async def load_session(
     budget = await self._session_start_budget()
     if parking is not None:
         await self._park_in_start_agent(resume_sid, parking, budget)
+    # Before the request, as on session/new, and after the park, whose release
+    # unregisters this id and its record with it (kas_registry_loopback).
+    kas_registry_loopback.register(
+        self.pid,
+        wire_servers,
+        str(session_work_dir),
+        session_id=resume_sid,
+        started=getattr(self, "_start_time", None),
+        channel_id=channel_id,
+    )
     self._session_inits_in_flight += 1
     loaded_session_id = ""
     if require_replay:
@@ -670,6 +681,13 @@ async def load_session(
     finally:
         buffered_init = self._finish_session_init(loaded_session_id)
         replayed_turn_frames = self._load_replay_frames.pop(resume_sid, 0)
+        if not loaded_session_id:
+            # Nothing was restored: the fresh session that replaces this load
+            # on the same runtime must not find its record.
+            # shortcut: a cancel after the response and before the handle leaves
+            # the record with the resident session, as it leaves that session's
+            # queue; close the window for both if it bites.
+            kas_registry_loopback.forget(pid=self.pid, session_id=resume_sid)
 
     if require_replay and not replayed_turn_frames:
         # Free the resident session but keep its stored record: on KAS the

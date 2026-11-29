@@ -34,7 +34,7 @@ import weakref
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, NamedTuple
 
-from kiro_crew import member_essential_context
+from kiro_crew import kas_registry_loopback, member_essential_context
 from kiro_crew.acp import kas_engine_features, kas_env_launch, runtime_start
 from kiro_crew.acp.harness import SessionExtras
 from kiro_crew.acp.ipc_pickup import with_ipc_pickups
@@ -560,7 +560,10 @@ async def _kas_custom_agents(
     if extras.custom_agents is not None and not remote:
         # Read from the engine the harness spawned; kiro builds no payload and skips it.
         hoist = kas_engine_features.engine_reads_session_mcp_timeout(self._harness)
-        extras = dataclasses.replace(extras, hoist_user_servers=hoist)
+        pointers = kas_registry_loopback.harness_marks_pointers(self._harness)
+        extras = dataclasses.replace(
+            extras, hoist_user_servers=hoist, hoist_registry_pointers=pointers
+        )
     return extras
 
 
