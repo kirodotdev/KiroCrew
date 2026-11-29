@@ -3219,6 +3219,7 @@
         "fact_origin_gate": "off",
         "lesson_tier_policy": "off",
         "lesson_fold": "enforce",
+        "lesson_topic_index": "off",
         "rule_authority_order": "enforce",
         "member_lesson_dedup": "off",
         "relevance_rule": "enforce",
@@ -3909,6 +3910,24 @@
         "enforce"
       ],
       "defaultValue": "enforce"
+    },
+    {
+      "path": "memory.lesson_topic_index",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Lesson Topic Index",
+      "help": "Whether the session-start rule block is followed by a short index of the rules its budget left out: one line per topic (its top words and rule count), at most 1,500 characters, and a hint to call memory_recall with a topic's words. 'off' (default) adds nothing. 'shadow' adds nothing either and records, in the local injection receipts, the index 'enforce' would add. 'enforce' adds it. Topics come from stored vectors and categories; no model is called. The rule block itself is unchanged.",
+      "hasChildren": false,
+      "enumValues": [
+        "off",
+        "shadow",
+        "enforce"
+      ],
+      "defaultValue": "off"
     },
     {
       "path": "memory.rule_authority_order",

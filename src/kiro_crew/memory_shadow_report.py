@@ -35,6 +35,11 @@ a lesson ``off`` withheld that the session needed. Its control is a hashed sampl
 of the session-start lessons (``lessons`` on ``session_start`` lines), scored the
 same way. A high miss rate argues for the stage, so it passes when at least one
 would-add lesson was needed and its rate is at least the control's.
+
+``lesson_topic_index`` is scored the same way, from its session-start lines. Its
+unit is a rule in a topic the index would name, by its hashed tag: *missed* when a
+later ``memory_recall`` of the same session delivered it or a ``learn_add`` of the
+same session re-taught it. Its card also splits those two outcomes.
 """
 
 from __future__ import annotations
@@ -107,13 +112,25 @@ STAGES: Final[tuple[Stage, ...]] = (
             "ctrl = the same for session-start lessons; passes when miss > 0 and >= ctrl"
         ),
     ),
+    Stage(
+        "lesson_topic_index",
+        "receipts:lesson_topic_index",
+        _modes.lesson_topic_index_mode_from,
+        bias=(
+            "seen = sampled session starts with an index, changed = rules the index "
+            "would name; miss = indexed rules the same session later recalled or "
+            "re-taught, ctrl = the same for session-start lessons; shadow shows no "
+            "index, so recalls here are the baseline enforce must beat"
+        ),
+    ),
 )
 STAGE_NAMES: Final[tuple[str, ...]] = tuple(s.name for s in STAGES)
 #: Stages with no outcome trace yet: Dreaming proposes but records nothing to join.
 _UNTRACED: Final = frozenset({"dream"})
 #: Stages that record on the injection receipts instead of the store's ``memory_meta``.
-_RECEIPT_STAGES: Final = frozenset({"inject_lessons_per_turn"})
+_RECEIPT_STAGES: Final = frozenset({"inject_lessons_per_turn", "lesson_topic_index"})
 _PER_TURN: Final = "inject_lessons_per_turn"
+_TOPIC_INDEX: Final = "lesson_topic_index"
 _STAGE_LOG_NAME: Final = "stage-log.json"
 #: Outcome receipt kinds, as :mod:`kiro_crew.injection_receipts` names them.
 _OUTCOMES: Final = ("recall", "learn_add")
@@ -177,7 +194,17 @@ def read_receipts(receipt_dir: Path, since: datetime | None) -> list[dict]:
     Shards are named by local day, so a shard one day before *since* is still read
     and each line is filtered on its own ``ts``.
     """
-    keep = ("ts", "session_key", "sk", "phase", "memory_store", "lessons", _PER_TURN, *_OUTCOMES)
+    keep = (
+        "ts",
+        "session_key",
+        "sk",
+        "phase",
+        "memory_store",
+        "lessons",
+        _PER_TURN,
+        _TOPIC_INDEX,
+        *_OUTCOMES,
+    )
     floor = (since.date() - timedelta(days=1)).isoformat() if since else ""
     lines: list[dict] = []
     try:
@@ -579,6 +606,52 @@ def _per_turn_units(lines: list[dict], store: str, start) -> tuple[dict, dict, d
     return added, control, {**tally, "tiers": tiers, "sources": sources}
 
 
+def _topic_units(lines: list[dict], store: str, start) -> tuple[dict, dict, dict]:
+    """Indexed-rule units, control units and the sampled lines' tallies for the topic index.
+
+    Units are keyed by the rule's hashed tag (``member_tag``), the only name the
+    receipt keeps for an indexed rule.
+    """
+    from kiro_crew.memory_lesson_topic_index import member_tag
+    from kiro_crew.memory_shadow_trace import control_keys, session_tag
+
+    indexed: dict = {}
+    control: dict = {}
+    tally = {"starts": 0, "topics": 0, "rules": 0, "chars": 0}
+    for line in lines:
+        if line.get("phase") != _SESSION_START or not _store_matches(line, store):
+            continue
+        if start is not None and line["ts"] < start:
+            continue
+        field = _dict(line.get(_TOPIC_INDEX))
+        if field.get("mode") != _SHADOW_MODE:
+            continue
+        tag = session_tag(line.get("session_key"))
+        for key in control_keys(line.get("session_key"), _dict_list(line.get("lessons"))):
+            _first_seen(control, (tag, member_tag(key)), line["ts"])
+        tally["starts"] += 1
+        tally["chars"] += _count(field.get("chars"))
+        for topic in _dict_list(field.get("topics")):
+            topic = _dict(topic)
+            tally["topics"] += 1
+            tally["rules"] += _count(topic.get("count"))
+            for member in _dict_list(topic.get("members")):
+                if isinstance(member, str) and member:
+                    _first_seen(indexed, (tag, member), line["ts"])
+    return indexed, control, tally
+
+
+def _tagged_outcomes(lines: list[dict], store: str, kind: str | None = None) -> dict:
+    """:func:`_outcomes` keyed by each key's hashed tag, optionally of one outcome kind."""
+    from kiro_crew.memory_lesson_topic_index import member_tag
+
+    picked = lines if kind is None else [line for line in lines if line.get("phase") == kind]
+    out: dict[str, list[tuple[datetime, str]]] = {}
+    for key, seen in _outcomes(picked, store).items():
+        out.setdefault(member_tag(key), []).extend(seen)
+    return out
+
+
 def _dict_list(raw: object) -> list:
     return raw if isinstance(raw, list) else []
 
@@ -628,6 +701,12 @@ def _receipt_stage(stage: Stage, stage_log: dict, lines: list[dict], store: str,
         lines,
         store,
     )
+    if stage.name == _TOPIC_INDEX:
+        indexed, control, tally = _topic_units(lines, store, start)
+        card["rate"] = None
+        card["would_index"] = tally
+        card["units"] = (indexed, control)
+        return card
     added, control, sampled = _per_turn_units(lines, store, start)
     card["rate"] = (
         round(sampled["turns_with_block"] / sampled["turns"], 4) if sampled["turns"] else None
@@ -709,8 +788,18 @@ def build_report(
         # A unit the stage also drops (a dedup vector fold of a row first kept) is
         # not a kept row, so it leaves the control.
         control = {u: t for u, t in control.items() if u not in dropped}
-        card["miss"] = _score(dropped, outcomes)
-        card["control"] = _score(control, outcomes)
+        if s.name == _TOPIC_INDEX:
+            card["miss"] = _score(dropped, _tagged_outcomes(lines, store))
+            card["control"] = _score(control, _tagged_outcomes(lines, store))
+            card["would_index"]["recalled"] = _score(
+                dropped, _tagged_outcomes(lines, store, "recall")
+            )["missed"]
+            card["would_index"]["retaught"] = _score(
+                dropped, _tagged_outcomes(lines, store, "learn_add")
+            )["missed"]
+        else:
+            card["miss"] = _score(dropped, outcomes)
+            card["control"] = _score(control, outcomes)
         in_window = sum(
             1
             for line in lines
@@ -776,6 +865,16 @@ def _would_inject_line(card: dict) -> str:
     )
 
 
+def _would_index_line(card: dict) -> str:
+    w = card["would_index"]
+    return (
+        f"would index {card['stage']}: sampled session starts={w['starts']} "
+        f"topics={w['topics']} rules={w['rules']} chars={w['chars']}  "
+        f"indexed rules later recalled={w.get('recalled', 0)} "
+        f"re-taught={w.get('retaught', 0)}"
+    )
+
+
 def _row(cells: Iterable[str]) -> str:
     return "  ".join(str(c).ljust(w) for c, (_, w) in zip(cells, _COLUMNS)).rstrip()
 
@@ -818,6 +917,10 @@ def render_text(report: dict[str, Any]) -> list[str]:
     if adding:
         out.append("")
         out.extend(_would_inject_line(c) for c in adding)
+    indexing = [c for c in report["stages"] if c.get("would_index") and c["data"]]
+    if indexing:
+        out.append("")
+        out.extend(_would_index_line(c) for c in indexing)
     out.append("")
     out.append(
         "seen = items the stage looked at; "

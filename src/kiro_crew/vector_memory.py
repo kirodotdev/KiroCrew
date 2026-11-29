@@ -1470,6 +1470,7 @@ class VectorMemoryStore:
         authority_order: str = "off",
         lesson_fold: str = "off",
         relevance_rule: str = "off",
+        lesson_topic_index: str = "off",
     ) -> str:
         """Format lessons for prompt injection, most relevant first."""
         from kiro_crew import recall_pool as _recall_pool  # circular import at module level
@@ -1488,6 +1489,7 @@ class VectorMemoryStore:
                 authority_order,
                 lesson_fold,
                 relevance_rule,
+                lesson_topic_index,
             )
             pooled = _recall_pool.offload(self, "lessons", job_args)
             if pooled is not None:
@@ -1505,6 +1507,7 @@ class VectorMemoryStore:
             authority_order=authority_order,
             lesson_fold=lesson_fold,
             relevance_rule=relevance_rule,
+            lesson_topic_index=lesson_topic_index,
         )
 
     def turn_lessons(
