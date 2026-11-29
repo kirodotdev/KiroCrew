@@ -1732,6 +1732,10 @@ def _prepare_telemetry() -> None:
 
 def main() -> None:
     """Sync entry point for ``python -m kiro_crew.mcp_gateway.gatewayd``."""
+    from kiro_crew.inherited_signal_ignores import release_inherited_ignores
+
+    # The daemon starts every backend: a SIGTERM ignore it inherited must not reach them.
+    release_inherited_ignores()
     # Resolve (and, on first launch of an upgraded install, MIGRATE) the data home
     # NOW — synchronously, on the main thread, before the event loop starts below.
     # This is a SEPARATE process entrypoint from cli.main() (the MCP-gateway daemon

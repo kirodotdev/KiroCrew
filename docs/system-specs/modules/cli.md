@@ -1748,6 +1748,38 @@ session, which must not be handed to the person as their earlier chat.
 
 `console_scripts` in `setup.cfg` maps `kirocrew` → `kiro_crew._bootstrap:main`.
 
+### Inherited signal ignores stop at the entry point
+
+A process whose launcher ignored SIGTERM (`trap '' TERM`) starts with SIGTERM
+ignored. An ignored signal stays ignored across `exec`, so every child it
+started (an ACP runtime, an MCP backend, a tunnel, a browser) used to ignore the
+SIGTERM that Kiro Crew's own stop paths send. The first call of every process
+entry, `_bootstrap.main`, the `python -m kiro_crew` block, `gatewayd.main` and
+the MCP stub's `main`, is `inherited_signal_ignores.release_inherited_ignores`.
+It replaces an inherited SIGTERM `SIG_IGN` with a handler that does nothing. The
+process still takes no action on SIGTERM, and since a caught signal resets to
+its default across `exec`, every child starts with the default, third-party
+spawns included. A handler already in place is left alone, and a blocking call
+the handler interrupts is retried (PEP 475). It does nothing off POSIX or off
+the main thread.
+
+SIGINT and SIGHUP are not released. `&` ignores SIGINT and `nohup` ignores
+SIGHUP so that a Ctrl-C or a terminal hangup sent to the whole process group
+leaves the job running, and every child shares the gateway's group, so those
+ignores stay on every child.
+
+An in-place restart execs Kiro Crew again, which resets whatever SIGTERM handler
+the process holds by then (the no-op, or the gateway's and asyncio's own) to the
+default and would drop the launcher's ignore. The module records which signals
+it released, and every such exec (`platform_compat.reexec_launcher`,
+`reexec_python_module`, `live_target.maybe_reexec` and the two
+`pod/runtime_boot` execs) runs inside `inherited_signal_ignores.kept_across_exec()`,
+which sets each released signal back to `SIG_IGN` first and puts the handler it
+held back if the exec fails. The successor then releases it again itself. `test_inherited_signal_ignores.py` pins the behaviour. It also
+pins that every console script is a listed entry point whose first call is the
+release, and that every `os.exec*` in product code is either inside
+`kept_across_exec()` or a listed handover to another program.
+
 ### Data home owned by another account
 
 A run as root that keeps the person's `HOME` (`sudo kirocrew ...` on macOS keeps

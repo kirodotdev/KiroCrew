@@ -943,6 +943,11 @@ def _hard_exit(code: int) -> NoReturn:
 
 def main() -> None:
     """Sync entry point for ``python -m kiro_crew.mcp_gateway.stub``."""
+    from kiro_crew.inherited_signal_ignores import release_inherited_ignores
+
+    # The stub can start its server itself (the fallback): a SIGTERM ignore
+    # it inherited must not reach it.
+    release_inherited_ignores()
     try:
         rc = asyncio.run(_amain())
     except KeyboardInterrupt:
