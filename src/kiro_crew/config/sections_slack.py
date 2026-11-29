@@ -480,6 +480,26 @@ class SlackConfig:
             tags=["slack"],
         ),
     )
+    conductor_mode: bool | None = field(
+        default=None,
+        metadata=_meta(
+            "Always use conductor mode",
+            "Start every new Slack thread as a Conductor thread: its first message is "
+            "the goal, as if it had been sent as `!conductor <message>`. Only where "
+            "`!conductor` would start one: the owner or a shared user Slack confirms, "
+            "with slack.thread_conductor on, and in a public channel only with "
+            "slack.thread_conductor_public_channels on; anything else starts a normal "
+            "chat. A `!` command, `!temporary` or `!incognito` as the first message, a "
+            "message with a file or a forwarded message, a thread that already has a "
+            "chat, agent or Bot, and a review-mode channel keep their behaviour. New "
+            "code channels also start in conductor mode; while this is unset they "
+            "follow slack.code_channel_defaults.conductor_mode, which also decides "
+            "while config.local.json sets that key. Applies only where conductor "
+            "mode is offered (every build but LTS). Unset by default, which starts "
+            "threads as normal chats; a malformed value reads as unset. No restart.",
+            tags=["slack"],
+        ),
+    )
     code_channels: bool = field(
         default=False,
         metadata=_meta(

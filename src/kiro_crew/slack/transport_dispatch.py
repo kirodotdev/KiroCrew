@@ -611,10 +611,9 @@ async def handle_message_transport(
         return
 
     # ── Path-independent keyword commands: sessions / spawn / run / cron ──
-    # These need no LLM session (they dispatch to the subagent/task/cron
-    # services or render the sessions view), so they run here alongside the
-    # status/ping shortcuts. This is the SAME helper the native path uses, so
-    # both paths share one implementation. handle_sessions defaults to True
+    # They need no LLM session, so they run beside the status/ping shortcuts, then
+    # slack.conductor_mode's start (its goal the typed text; none with an
+    # attachment). The SAME helper as native. handle_sessions defaults to True
     # here (unlike native, which keeps its own earlier sessions block) because
     # the transport path has no !temporary/!incognito modifier machinery that
     # could rewrite text into a bare "sessions" match.
@@ -632,6 +631,7 @@ async def handle_message_transport(
         task_runner=task_runner,
         cron_service=cron_service,
         channel_agent=agent_override,
+        typed_text="" if spool_attachments else spool_text,
     ):
         return
 

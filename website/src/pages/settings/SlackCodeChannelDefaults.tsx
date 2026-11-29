@@ -20,11 +20,10 @@ import { useFolderSortMode } from '../../hooks/useFolderSortMode'
 import { useAvailableModelsQuery } from '../../hooks/useAvailableModels'
 import { EFFORT_LEVELS, effortLabel } from '../../lib/effort'
 import { Field, INHERIT_MODEL, ModelField } from '../../components/crew/crewFields'
-import { SettingsToggle } from '../../components/settings'
 import { useCrewMode } from '../../hooks/usePreviewFlag'
 import { i18nT } from '../../i18n/t'
 import { compareText } from '../../i18n/format'
-import { APPROVAL_MODES, slackCodeDraftFrom, type SlackCodeDraft } from './slackCodeDraft'
+import { APPROVAL_MODES, conductorInForce, slackCodeDraftFrom, type SlackCodeDraft } from './slackCodeDraft'
 
 const APPROVAL_LABEL_KEY: Record<string, string> = {
   ask: 'components.approvalModePicker.normal_label',
@@ -148,24 +147,15 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
   const autoFolderAgent = autoFolder?.default_agent && autoFolder.default_agent !== autoInfo?.legacy_agent
     ? autoFolder.default_agent
     : ''
-  // "Always use conductor mode" decides the agent only where conductor mode is
-  // offered (every build but LTS; the server reads the same edition lock);
-  // hidden and inert otherwise.
+  // "Always use conductor mode" (its toggle is in the page's Behavior section)
+  // decides the agent only where conductor mode is offered (every build but LTS;
+  // the server reads the same edition lock); inert otherwise.
   const conductorModeOffered = useCrewMode()
-  // `config.local.json` sets the switch, or may: a save here could not change it.
-  const conductorOverlay = data.code_channel_conductor_mode_overlay_state ?? 'absent'
-  // The switch's value in force. Pinned by config.local.json: the server's
-  // (overlay-applied) value, never a draft kept from before the pin; unreadable:
-  // off, as the bind and the save read it (fail-closed, as for the helper-agents
-  // switch); otherwise the draft. The toggle, its note, the preview and the
-  // picker all read this one value.
-  const conductorValue = conductorOverlay === 'pinned'
-    ? data.code_channel_defaults?.conductor_mode === true
-    : conductorOverlay === 'unreadable' ? false : draft.conductorMode
+  // The value in force for new code channels, as the bind and the save read it
+  // (`conductorInForce`): the preview and the picker read this one value.
+  const conductorValue = conductorInForce(data, draft).codeChannels
   const conductorOn = conductorModeOffered && conductorValue
   const conductorAgent = data.code_channel_conductor_agent ?? ''
-  // Where config.local.json lives, as the server names it (home shown as ~).
-  const overlayPath = data.code_channel_dispatch_overlay_path || '~/.kiro/crew/config.local.json'
 
   const folderOptions = useMemo(() => {
     // The auto folder is the default row; it is listed again only when it is
@@ -307,47 +297,19 @@ export default function SlackCodeChannelDefaults({ data, draft, onChange, readOn
                   />
                 </Field>
                 </div>
-                {conductorModeOffered && (
-                  // Full width, above the field it overrides: while on, conductor
-                  // mode decides every new code channel's agent.
-                  <div className="sm:col-span-2" data-testid="slack-code-conductor-mode">
-                    <SettingsToggle
-                      label={i18nT('pages.settings.slackPanel.slackCode.conductor_mode')}
-                      description={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_desc', { agent: conductorAgent })}
-                      hint={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_hint')}
-                      checked={conductorValue}
-                      onChange={v => onChange({ conductorMode: v })}
-                      disabled={readOnly || conductorOverlay !== 'absent'}
-                      configKey="slack.code_channel_defaults.conductor_mode"
-                    />
-                    {/* No hand-off: the card sits beside the unsaved Slack draft. */}
-                    {conductorOverlay === 'unreadable' && (
-                      <div className="mt-1" data-testid="slack-code-conductor-mode-overlay" data-state="unreadable">
-                        <ErrorNotice variant="inline" message={i18nT('pages.settings.slackPanel.slackCode.conductor_mode_overlay_unreadable', { path: overlayPath })} />
-                      </div>
-                    )}
-                    {conductorOverlay === 'pinned' && (
-                      <div className="flex items-start gap-2 rounded-md border border-border bg-bg-elevated px-3 py-2 mt-1" data-testid="slack-code-conductor-mode-overlay" data-state="pinned">
-                        <Info size={12} className="text-muted flex-none mt-0.5" />
-                        <span className="text-[12px] text-muted">{conductorValue
-                          ? i18nT('pages.settings.slackPanel.slackCode.code_channel_dispatch_overlay_on', { path: overlayPath })
-                          : i18nT('pages.settings.slackPanel.slackCode.code_channel_dispatch_overlay_off', { path: overlayPath })}</span>
-                      </div>
-                    )}
-                    {/* Display only: a conductor cannot work without helpers, and
-                        the switch never turns them on for the owner. The setting's
-                        name is a link to its toggle in the Code channels block above. */}
-                    {conductorOn && !draft.dispatch && (
-                      <div data-testid="slack-code-conductor-helpers-off">
-                        <InlineWarning text={
-                          <Trans
-                            i18nKey="pages.settings.slackPanel.slackCode.conductor_mode_helpers_off"
-                            // eslint-disable-next-line jsx-a11y/control-has-associated-label -- the control's label is the setting name `Trans` renders inside it
-                            components={{ toggle: <button type="button" className="text-accent hover:underline bg-transparent border-none p-0 cursor-pointer text-left" onClick={focusHelpersToggle} /> }}
-                          />
-                        } />
-                      </div>
-                    )}
+                {/* Display only: a conductor cannot work without helpers, and
+                    "Always use conductor mode" never turns them on for the owner.
+                    The setting's name is a link to its toggle in the Code
+                    channels block above. */}
+                {conductorOn && !draft.dispatch && (
+                  <div className="sm:col-span-2" data-testid="slack-code-conductor-helpers-off">
+                    <InlineWarning text={
+                      <Trans
+                        i18nKey="pages.settings.slackPanel.slackCode.conductor_mode_helpers_off"
+                        // eslint-disable-next-line jsx-a11y/control-has-associated-label -- the control's label is the setting name `Trans` renders inside it
+                        components={{ toggle: <button type="button" className="text-accent hover:underline bg-transparent border-none p-0 cursor-pointer text-left" onClick={focusHelpersToggle} /> }}
+                      />
+                    } />
                   </div>
                 )}
                 <Field label={i18nT('pages.settings.slackPanel.slackCode.agent')}

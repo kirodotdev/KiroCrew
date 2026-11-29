@@ -125,6 +125,9 @@ async def api_slack_config_get(request: web.Request) -> web.Response:
             "session_folder": slack.session_folder,
             "auto_link_sessions": slack.auto_link_sessions,
             "show_in_session_list": slack.show_in_session_list,
+            # "Always use conductor mode": True / False, or None while unset (new
+            # code channels then follow code_channel_defaults.conductor_mode).
+            "conductor_mode": slack.conductor_mode,
             **code_view,
         }
     )

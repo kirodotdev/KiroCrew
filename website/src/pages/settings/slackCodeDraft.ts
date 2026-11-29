@@ -21,8 +21,14 @@ export interface SlackCodeDraft {
   effort: string
   /** One of APPROVAL_MODES; 'ask' (the default) is stored as unset. */
   approval: string
-  /** `code_channel_defaults.conductor_mode`, "Always use conductor mode"; off is stored as unset. */
+  /** `code_channel_defaults.conductor_mode`, the earlier code-channel-only switch;
+   *  no longer drawn, kept so new code channels still follow it while
+   *  `slackConductor` is unset. */
   conductorMode: boolean
+  /** `slack.conductor_mode`, "Always use conductor mode" in Behavior; null = unset.
+   *  The toggle turned back off over an unset key is unset again; only the note's
+   *  "Stop for code channels" sets an explicit `false`. */
+  slackConductor: boolean | null
 }
 
 /** The approval modes a code channel's session can start in, in picker order.
@@ -51,6 +57,39 @@ export function slackCodeDraftFrom(c: SlackConfigData): SlackCodeDraft {
     effort: d?.reasoning_effort ?? '',
     approval: approvalFromWire(d?.approval_mode),
     conductorMode: d?.conductor_mode === true,
+    slackConductor: typeof c.conductor_mode === 'boolean' ? c.conductor_mode : null,
+  }
+}
+
+/** "Always use conductor mode" as the runtime reads it, from one GET and the draft.
+ *  `config.local.json` unreadable: off everywhere (fail-closed, as the bind and
+ *  the save). It pins the earlier key: that value decides code channels. It pins
+ *  `slack.conductor_mode`: the server's (overlay-applied) value, never a draft.
+ *  Otherwise the draft's `slack.conductor_mode` once set, else the earlier key.
+ *  `locked`: either pin (or doubt) disables the toggle and the save leaves it out. */
+export function conductorInForce(c: SlackConfigData, d: SlackCodeDraft) {
+  const earlierOverlay = c.code_channel_conductor_mode_overlay_state ?? 'absent'
+  const newOverlay = c.conductor_mode_overlay_state ?? 'absent'
+  const unreadable = earlierOverlay === 'unreadable' || newOverlay === 'unreadable'
+  const earlierPinned = earlierOverlay === 'pinned'
+  const newPinned = newOverlay === 'pinned'
+  const threads: boolean | null = newPinned
+    ? (typeof c.conductor_mode === 'boolean' ? c.conductor_mode : null)
+    : d.slackConductor
+  const earlier = earlierPinned ? c.code_channel_defaults?.conductor_mode === true : d.conductorMode
+  return {
+    unreadable,
+    earlierPinned,
+    newPinned,
+    locked: unreadable || earlierPinned || newPinned,
+    /** `slack.conductor_mode` in force: Conductor threads. */
+    threads: !unreadable && threads === true,
+    /** Whether `slack.conductor_mode` is set at all (null: the earlier key decides code channels). */
+    threadsSet: threads !== null,
+    /** New code channels start in conductor mode. */
+    codeChannels: !unreadable && (earlierPinned ? earlier : threads ?? earlier),
+    /** Only the earlier key turns code channels on. */
+    earlierOnly: !unreadable && threads === null && earlier,
   }
 }
 
@@ -58,11 +97,12 @@ export function slackCodeDraftFrom(c: SlackConfigData): SlackCodeDraft {
  *  save of an unrelated Slack field never re-validates a default (a stored model
  *  that has since become unavailable must not block a token change). A cleared
  *  picker sends null, which clears the stored value. A switch config.local.json
- *  sets (or may) is left out: `conductor_mode` with *conductorLocked*, and
+ *  sets (or may) is left out: `conductor_mode` with *conductorLocked* (and
+ *  `slack.conductor_mode` with *slackConductorLocked*), and
  *  `code_channel_dispatch` with *dispatchLocked*. The card shows it disabled,
  *  so a draft edit made before the lock landed is not something the person can
  *  see or undo, and sending it would refuse the whole save. */
-export function slackCodePayload(d: SlackCodeDraft, saved: SlackCodeDraft, conductorLocked = false, dispatchLocked = false): Partial<SlackConfigSave> {
+export function slackCodePayload(d: SlackCodeDraft, saved: SlackCodeDraft, conductorLocked = false, dispatchLocked = false, slackConductorLocked = conductorLocked): Partial<SlackConfigSave> {
   const out: Partial<SlackConfigSave> = {}
   for (const k of SLACK_CODE_SWITCHES) {
     if (d.switches[k] !== saved.switches[k]) out[k] = d.switches[k]
@@ -73,6 +113,7 @@ export function slackCodePayload(d: SlackCodeDraft, saved: SlackCodeDraft, condu
   // chosen here is then stored as an explicit off.
   const enabling = d.switches.code_channels && !saved.switches.code_channels
   if (!dispatchLocked && (d.dispatch !== saved.dispatch || enabling)) out.code_channel_dispatch = d.dispatch
+  if (!slackConductorLocked && d.slackConductor !== null && d.slackConductor !== saved.slackConductor) out.conductor_mode = d.slackConductor
   const wire = (x: SlackCodeDraft) => ({
     folder: x.folder || null,
     agent: x.agent || null,

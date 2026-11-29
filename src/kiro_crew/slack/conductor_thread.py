@@ -42,6 +42,7 @@ is the Slack side of it:
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import threading
 from collections import OrderedDict
@@ -542,6 +543,133 @@ async def start(
     return True, STARTED_TEXT
 
 
+def always_on(cfg: Any) -> bool:
+    """``slack.conductor_mode`` ("Always use conductor mode") is a real ``True``.
+
+    Ordinary threads follow this key alone: the earlier
+    ``code_channel_defaults.conductor_mode`` never starts one.
+    """
+    return getattr(getattr(cfg, "slack", None), "conductor_mode", None) is True
+
+
+#: ``(channel, thread)`` whose default start is running -> set when it ends. A later
+#: message in that thread waits for it, then follows the route it made.
+_starting: dict[tuple[str, str], asyncio.Event] = {}
+
+
+def _review_channel(cfg: Any, channel: str) -> bool:
+    """Whether *channel*'s own config puts it in review mode; unreadable counts as yes."""
+    from kiro_crew.config.sections_slack import ACTIVATION_REVIEW
+
+    try:
+        return bool(cfg.channel_config(channel).activation == ACTIVATION_REVIEW)
+    except Exception:
+        logger.debug("conductor thread: channel activation unreadable", exc_info=True)
+        return True
+
+
+async def start_by_default(
+    slack: Any,
+    channel: str,
+    reply_ts: str,
+    msg_ts: str,
+    session_key: str,
+    user_id: str,
+    text: str,
+    conversation_log: Any,
+    *,
+    typed: str | None = None,
+    may_start: bool = True,
+) -> bool:
+    """Start a Conductor thread from a new thread's first message; True when handled.
+
+    With :func:`always_on`, the message that would open a normal chat starts one as
+    ``!conductor <typed>`` would, with every gate and refusal of :func:`start`.
+    *typed* is what the sender typed (no attachment paths or file contents), with
+    its leading mention stripped; *text*, the ingested message, is what a later
+    message routes. Nothing happens, and nothing is posted or audited, in a
+    review-mode channel, without *may_start* (an attachment or a forwarded
+    message), for a ``!`` word, a ``!temporary`` / ``!incognito`` thread, a thread
+    whose session is not its own Slack key (a dashboard link, a cron's post, a flat
+    DM's ``slack:<channel>``), one that already holds turns, runs its own agent or
+    a channel's agent, while ``config.local.json`` cannot be read, in a workspace
+    that is not admitted, or where ``!conductor`` would be refused: the message then
+    goes on to a normal chat. A message arriving while this thread's start runs
+    waits for it, then goes to the Conductor it made (True), or on to a normal
+    chat when none was made.
+    """
+    from kiro_crew.slack import handler
+    from kiro_crew.slack.code_channels.binding import live_config
+    from kiro_crew.slack.thread_parent import has_prior_turns, is_slack_born
+
+    cfg = live_config()
+    if not always_on(cfg) or _review_channel(cfg, channel):
+        return False
+    key = (channel, reply_ts)
+    pending = _starting.get(key)
+    if pending is not None:
+        await pending.wait()
+        if binding_for(channel, reply_ts) is None:
+            return False
+        return bool(
+            await handler.maybe_route_linked_thread(
+                text, session_key, user_id, channel, slack, reply_ts
+            )
+        )
+    goal = (text if typed is None else typed).strip()
+    if not may_start or not goal or goal.startswith("!"):
+        return False
+    if not is_slack_born(session_key) or session_key == f"slack:{channel}":
+        return False
+    if handler._is_slack_restricted(session_key) or handler._thread_agents.get(session_key):
+        return False
+    if handler.channel_pinned_agent(channel) is not None:
+        return False
+    # Claimed before the first await, so a second message cannot start a second one.
+    done = _starting[key] = asyncio.Event()
+    try:
+        from kiro_crew.dashboard.slack_code_settings import (
+            conductor_overlay_state,
+            slack_conductor_overlay_state,
+        )
+
+        # config.local.json unreadable: whether it turns the switch off is unknown,
+        # so off, as the settings page, the save and the code-channel bind read it.
+        for state in (slack_conductor_overlay_state, conductor_overlay_state):
+            if await asyncio.to_thread(state) == "unreadable":
+                return False
+        if await has_prior_turns(conversation_log, session_key):
+            return False
+        # Asked first so a sender or room ``!conductor`` would refuse gets today's
+        # chat with no refusal line and no denied row; ``start`` asks it all again.
+        why, _room = await refusal(
+            slack, channel, reply_ts, user_id, session_key, in_thread=True, goal=goal
+        )
+        if why:
+            return False
+        # The workspace check ``start`` makes too, asked here so it writes no row.
+        from kiro_crew.slack.code_channels import surface
+
+        team = await _team_of(slack, channel, "")
+        if not surface.workspace_admitted(team):
+            return False
+        started, _text = await start(
+            slack,
+            channel,
+            reply_ts,
+            user_id,
+            goal,
+            session_key=session_key,
+            msg_ts=msg_ts,
+            team_id=team,
+            in_thread=True,
+        )
+        return started
+    finally:
+        _starting.pop(key, None)
+        done.set()
+
+
 async def _bind(
     slack: Any,
     channel: str,
@@ -555,7 +683,6 @@ async def _bind(
     channel_wide: bool = False,
 ) -> Any:
     """Open the conductor's session, link it to the thread and bind the thread."""
-    import asyncio
     import dataclasses
 
     from kiro_crew import crew_mode

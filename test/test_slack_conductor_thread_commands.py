@@ -844,3 +844,331 @@ def test_a_shared_user_reaches_the_slash_conductor_and_nothing_else(monkeypatch)
     handler, replies = _slash_gate(monkeypatch, "conductor fix it", STRANGER)
     assert handler.await_count == 0
     assert replies == ["⛔ You are not authorized to use this command."]
+
+
+# ── slack.conductor_mode: a new thread's first message starts a Conductor thread ──
+
+
+def _always(
+    monkeypatch, *, on: object = True, thread: bool = True, activation: str = "mention"
+) -> list[dict]:
+    """``slack.conductor_mode`` set to *on*; ``start`` recorded, and admitted unless told."""
+    cfg = SimpleNamespace(
+        slack=SimpleNamespace(
+            thread_conductor=thread, thread_conductor_public_channels=False, conductor_mode=on
+        ),
+        channel_config=lambda _c: SimpleNamespace(activation=activation),
+    )
+    monkeypatch.setattr(cc_binding, "live_config", lambda orch=None: cfg)
+    starts: list[dict] = []
+
+    async def fake_start(slack, channel, thread_ts, user_id, goal, **kw):
+        starts.append({"channel": channel, "thread": thread_ts, "goal": goal, **kw})
+        return True, ct.STARTED_TEXT
+
+    async def admitted(*_a, **_k):
+        return "", ROOM_IM
+
+    monkeypatch.setattr(ct, "start", fake_start)
+    monkeypatch.setattr(ct, "refusal", admitted)
+    return starts
+
+
+def _first(
+    text: str, *, key: str = f"slack:{THREAD}", log: Any = None, **kw
+) -> tuple[bool, _Slack]:
+    slack = _Slack()
+    handled = asyncio.run(
+        _handler.maybe_handle_keyword_command(
+            text, slack, MagicMock(), DM, THREAD, THREAD, key, OWNER, log, **kw
+        )
+    )
+    return handled, slack
+
+
+def test_always_on_starts_a_conductor_thread_with_the_first_message_as_goal(monkeypatch):
+    starts = _always(monkeypatch)
+    handled, slack = _first("<@UBOT> fix the flaky test")
+    assert handled is True
+    assert starts == [
+        {
+            "channel": DM,
+            "thread": THREAD,
+            "goal": "fix the flaky test",
+            "session_key": f"slack:{THREAD}",
+            "msg_ts": THREAD,
+            "team_id": TEAM,
+            "in_thread": True,
+        }
+    ]
+
+
+@pytest.mark.parametrize("on", [None, False, "true"])
+def test_off_unset_or_malformed_leaves_a_normal_chat(monkeypatch, on):
+    starts = _always(monkeypatch, on=on)
+    assert _first("fix the flaky test")[0] is False
+    assert starts == []
+
+
+def test_only_the_new_key_starts_threads_never_the_code_channel_one(monkeypatch):
+    starts = _always(monkeypatch, on=None)
+    cfg = cc_binding.live_config()
+    cfg.slack.code_channel_defaults = SimpleNamespace(conductor_mode=True)
+    assert _first("fix it")[0] is False and starts == []
+
+
+@pytest.mark.parametrize("text", ["!conductor", "!bot reviewer", "!temporary", "  "])
+def test_a_bang_word_or_empty_first_message_is_never_a_goal(monkeypatch, text):
+    starts = _always(monkeypatch)
+    assert _first(text)[0] is False
+    assert starts == []
+
+
+@pytest.mark.parametrize(
+    "key",
+    [
+        "dashboard:chat-7",  # a thread linked to another chat
+        "cron:job1",  # a cron's post
+        f"slack:{DM}",  # a flat DM's one conversation
+        f"slack:{THREAD}:temporary",  # a !temporary / !incognito thread
+    ],
+)
+def test_a_thread_that_already_has_a_route_keeps_it(monkeypatch, key):
+    starts = _always(monkeypatch)
+    monkeypatch.setattr(_handler, "_is_slack_restricted", lambda k: k.endswith(":temporary"))
+    assert _first("fix it", key=key)[0] is False
+    assert starts == []
+
+
+def test_a_thread_with_turns_or_its_own_agent_keeps_its_chat(monkeypatch):
+    starts = _always(monkeypatch)
+    log = MagicMock()
+    log.recent.return_value = [{"role": "user", "text": "earlier"}]
+    assert _first("fix it", log=log)[0] is False
+    monkeypatch.setitem(_handler._thread_agents, f"slack:{THREAD}", "reviewer")
+    assert _first("fix it")[0] is False
+    assert starts == []
+
+
+def test_a_review_mode_channel_keeps_drafting_by_its_own_config(monkeypatch):
+    """The channel's own activation decides, not a turn field a queued replay may lack."""
+    starts = _always(monkeypatch, activation="review")
+    assert _first("fix it")[0] is False
+    assert starts == []
+
+
+def test_an_unreadable_channel_config_starts_none(monkeypatch):
+    starts = _always(monkeypatch)
+
+    def broken(_channel):
+        raise RuntimeError("config")
+
+    cc_binding.live_config().channel_config = broken
+    assert _first("fix it")[0] is False and starts == []
+
+
+@pytest.mark.parametrize("reader", ["slack_conductor_overlay_state", "conductor_overlay_state"])
+def test_an_unreadable_config_local_json_starts_none(monkeypatch, _on, reader):
+    """Either key's overlay unreadable: off, as the settings page and the bind read it."""
+    from kiro_crew.dashboard import slack_code_settings
+
+    starts = _always(monkeypatch)
+    monkeypatch.setattr(slack_code_settings, reader, lambda: "unreadable")
+    handled, slack = _first("fix it")
+    assert handled is False and starts == []
+    assert slack.posts == [] and slack.ephemerals == []
+    _on.log_api_access.assert_not_called()
+
+
+def test_a_workspace_not_admitted_starts_none_and_writes_no_row(monkeypatch, _on):
+    starts = _always(monkeypatch)
+    monkeypatch.setattr(cc_surface, "workspace_admitted", lambda team: False)
+    handled, slack = _first("fix it")
+    assert handled is False and starts == [] and slack.posts == []
+    _on.log_api_access.assert_not_called()
+
+
+def test_the_goal_is_the_typed_text_never_the_ingested_one(monkeypatch):
+    starts = _always(monkeypatch)
+    ingested = "/tmp/kc-att/notes.txt\n[file contents]\nfix it"
+    assert _first(ingested, typed_text="<@UBOT> fix it")[0] is True
+    assert [s["goal"] for s in starts] == ["fix it"]
+
+
+def test_an_attachment_takes_a_normal_chat_on_the_transport_path(monkeypatch):
+    starts = _always(monkeypatch)
+    assert _first("/tmp/kc-att/notes.txt\n[file contents]", typed_text="")[0] is False
+    assert starts == []
+
+
+def test_a_refused_start_falls_through_silently(monkeypatch, _on):
+    starts = _always(monkeypatch)
+
+    async def refused(*_a, **_k):
+        return ct.OFF_TEXT, ""
+
+    monkeypatch.setattr(ct, "refusal", refused)
+    handled, slack = _first("fix it")
+    assert handled is False and starts == []
+    assert slack.posts == [] and slack.ephemerals == []
+    _on.log_api_access.assert_not_called()
+
+
+def test_a_real_refusal_uses_the_conductor_gates(monkeypatch, _on):
+    """Without the stubbed ``refusal``: the feature switch off means a normal chat."""
+    _always(monkeypatch, thread=False)
+
+    async def real_refusal(*a, **k):
+        return await _REAL_REFUSAL(*a, **k)
+
+    monkeypatch.setattr(ct, "refusal", real_refusal)
+    handled, slack = _first("fix it")
+    assert handled is False and slack.posts == []
+
+
+_REAL_REFUSAL = ct.refusal
+
+
+# ── The native dispatch decides attachments, forwards and review mode ──
+
+
+def _turn(**over: Any) -> MagicMock:
+    turn = MagicMock()
+    turn.text = "/tmp/kc-att/a.png\nfix it"
+    turn.spool_text = "fix it"
+    turn.spool_attachments = 0
+    turn.action_context = None
+    turn.channel_activation = None
+    turn.interpret_commands = True
+    turn.route_pinned = False
+    turn.target_slot_name = None
+    turn.asker_key = None
+    turn.context_builder = None
+    turn.channel_agent = None
+    turn.subagent_manager = turn.task_runner = turn.cron_service = None
+    turn.conversation_log = None
+    turn.channel, turn.user_id = DM, OWNER
+    turn.thread_ts = turn.msg_ts = turn.reply_ts = THREAD
+    turn.session_key = f"slack:{THREAD}"
+    turn.slack = _Slack()
+    turn.sessions = MagicMock()
+    turn.sessions.get_session_for_thread = MagicMock(return_value=None)
+    for name, value in over.items():
+        setattr(turn, name, value)
+    return turn
+
+
+def _dispatch(monkeypatch, turn: MagicMock) -> bool:
+    from unittest.mock import patch
+
+    from kiro_crew.slack.handler_runtime import dispatch
+
+    with (
+        patch.object(_handler, "maybe_route_linked_thread", AsyncMock(return_value=False)),
+        patch.object(_handler, "expire_slack_options", AsyncMock()),
+        patch.object(_handler, "get_dashboard_state", lambda: None),
+        patch.object(_handler, "_get_default_agent", lambda: None),
+        patch.object(_handler, "shared_command_refused", lambda *_a, **_k: False),
+        patch.object(_handler, "_route_bang_command", AsyncMock(return_value=False)),
+        patch.object(
+            _handler,
+            "maybe_apply_privacy_modifiers",
+            AsyncMock(side_effect=lambda text, cmd, *_a: (text, cmd, False)),
+        ),
+    ):
+        return asyncio.run(dispatch._dispatch_before_turn(turn))
+
+
+def test_the_native_dispatch_starts_one_from_the_typed_text(monkeypatch):
+    starts = _always(monkeypatch)
+    assert _dispatch(monkeypatch, _turn()) is False  # handled: no plain turn
+    assert [s["goal"] for s in starts] == ["fix it"]
+
+
+@pytest.mark.parametrize(
+    "over",
+    [
+        {"spool_attachments": 1},  # a file: today's normal chat
+        {"action_context": "[Forwarded via message shortcut: channel=C1]"},
+        {"channel_activation": "review"},
+    ],
+)
+def test_the_native_dispatch_starts_none_for_an_attachment_a_forward_or_review(monkeypatch, over):
+    starts = _always(monkeypatch)
+    assert _dispatch(monkeypatch, _turn(**over)) is True  # goes on to a normal turn
+    assert starts == []
+
+
+def test_a_queued_replay_in_a_review_channel_starts_none(monkeypatch):
+    """A drained message carries no ``channel_activation``; the channel's config decides."""
+    starts = _always(monkeypatch, activation="review")
+    assert _dispatch(monkeypatch, _turn(channel_activation=None)) is True
+    assert starts == []
+
+
+# ── Two fast messages in a new thread: one start, the second follows it ──
+
+
+def _barrier(monkeypatch, *, binds: bool):
+    """``start`` that waits on a gate, then binds the thread when *binds*."""
+    _always(monkeypatch)
+    gate, entered = asyncio.Event(), asyncio.Event()
+    calls: list[str] = []
+    bound: dict[str, Any] = {}
+
+    async def slow_start(slack, channel, thread_ts, user_id, goal, **_kw):
+        calls.append(goal)
+        entered.set()
+        await gate.wait()
+        if binds:
+            bound["binding"] = object()
+        return binds, ct.STARTED_TEXT
+
+    routed = AsyncMock(return_value=True)
+    monkeypatch.setattr(ct, "start", slow_start)
+    monkeypatch.setattr(ct, "binding_for", lambda _c, _t: bound.get("binding"))
+    monkeypatch.setattr(_handler, "maybe_route_linked_thread", routed)
+    return gate, entered, calls, routed
+
+
+#: A failing deadline for each wait, so a start that never runs fails the test.
+_BOUND = 10.0
+
+
+async def _two(gate: asyncio.Event, entered: asyncio.Event) -> tuple[bool, bool]:
+    def msg(text: str):
+        return _handler.maybe_handle_keyword_command(
+            text, _Slack(), MagicMock(), DM, THREAD, THREAD, f"slack:{THREAD}", OWNER, None
+        )
+
+    first = asyncio.ensure_future(msg("fix the flaky test"))
+    second = None
+    try:
+        await asyncio.wait_for(entered.wait(), _BOUND)
+        second = asyncio.ensure_future(msg("and the docs"))
+        await asyncio.sleep(0)
+        assert not second.done()  # waits for the start in flight, never a plain chat
+        gate.set()
+        return await asyncio.wait_for(first, _BOUND), await asyncio.wait_for(second, _BOUND)
+    finally:
+        gate.set()
+        pending = [t for t in (first, second) if t is not None and not t.done()]
+        for task in pending:
+            task.cancel()
+        await asyncio.gather(*pending, return_exceptions=True)
+
+
+def test_a_second_message_waits_for_the_start_and_goes_to_its_conductor(monkeypatch):
+    gate, entered, calls, routed = _barrier(monkeypatch, binds=True)
+    assert asyncio.run(_two(gate, entered)) == (True, True)
+    assert calls == ["fix the flaky test"]  # one start, one folder, one session
+    assert routed.await_args.args[0] == "and the docs"
+    assert ct._starting == {}
+
+
+def test_a_second_message_takes_a_normal_chat_when_the_start_made_none(monkeypatch):
+    gate, entered, calls, routed = _barrier(monkeypatch, binds=False)
+    assert asyncio.run(_two(gate, entered)) == (False, False)
+    assert calls == ["fix the flaky test"]
+    routed.assert_not_awaited()
+    assert ct._starting == {}

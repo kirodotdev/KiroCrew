@@ -22,6 +22,7 @@ from typing import TYPE_CHECKING, cast
 
 if TYPE_CHECKING:
     from kiro_crew.slack.handler import (
+        ACTIVATION_REVIEW,
         HOOK_REPLY,
         SHARED_OWNER_ONLY_TEXT,
         ConversationLog,
@@ -338,6 +339,14 @@ async def _dispatch_before_turn(turn: _SlackTurn) -> bool:
         cron_service=cron_service,
         handle_sessions=False,
         channel_agent=channel_agent,
+        # A review-mode channel drafts its replies for the owner, as before; an
+        # attachment or a forwarded message takes today's normal chat.
+        conductor_by_default=(
+            turn.channel_activation != ACTIVATION_REVIEW
+            and not turn.spool_attachments
+            and turn.action_context is None
+        ),
+        typed_text=turn.spool_text,
     ):
         return False
 
@@ -389,6 +398,8 @@ async def maybe_handle_keyword_command(
     cron_service: CronService | None = None,
     handle_sessions: bool = True,
     channel_agent: str | None = None,
+    conductor_by_default: bool = True,
+    typed_text: str | None = None,
 ) -> bool:
     """Intercept the path-independent keyword commands.
 
@@ -412,6 +423,15 @@ async def maybe_handle_keyword_command(
     ``!temporary``/``!incognito`` modifier rewrites cannot turn a modified
     message into a bare ``sessions`` match). The transport path has no such
     modifier machinery, so it uses the default and handles all four commands.
+
+    Last, below every command, the one more path-independent start: with
+    ``slack.conductor_mode`` on, a new thread's first message starts a Conductor
+    thread (:func:`kiro_crew.slack.conductor_thread.start_by_default`), which also
+    returns ``True``. Its goal is *typed_text*, what the sender typed, when given
+    (``""`` starts none: the transport path's spelling for an attachment).
+    *conductor_by_default* off (a review-mode channel, an attachment, a forwarded
+    message) starts none; a message in a thread whose start is still running
+    still waits for it and goes to its Conductor.
     """
     # Resolve the agent so the command-intercept persists record the real agent
     # name in session metadata (thread override, then channel override, then
@@ -513,7 +533,20 @@ async def maybe_handle_keyword_command(
                 )
             return True
 
-    return False
+    from kiro_crew.slack import conductor_thread
+
+    return await conductor_thread.start_by_default(
+        slack,
+        channel,
+        reply_ts,
+        msg_ts,
+        session_key,
+        user_id,
+        text,
+        conversation_log,
+        typed=_message_command_text(text if typed_text is None else typed_text),
+        may_start=conductor_by_default,
+    )
 
 
 async def _handle_sessions_command(
