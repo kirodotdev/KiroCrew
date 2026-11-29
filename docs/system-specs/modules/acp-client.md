@@ -3347,7 +3347,16 @@ each other entry gets `@<server>` in its `excludedTools` for every user server
 moved, as it never saw the server in the active agent's block. A sub-agent the
 engine runs from its own roster is no entry of the batch and reaches the array
 with its own tool list; the whole-reach rule is what keeps a tool the agent holds
-back away from it. A start a person waits on leaves a moved server to the first
+back away from it. A registered sub-agent's own stdio servers move on the same
+terms, each read against that entry's own settings stamp
+(`kas_subagent_session_servers.hoist_target_servers`), with two more: no other
+entry may declare the name, and every entry of the batch may run no sub-agent
+outside it (it denies every sub-agent, denies every one but batch ids named
+literally, or its `tools` selects no sub-agent tool), since no `excludedTools`
+reaches an agent the engine runs from its own roster. Every other entry, the
+session's own included, then gets `@<server>` in its `excludedTools`, and no
+start waits for such a server nor names it to the first turn (`mcp_start_wait`
+skips a moved server the session's own entry excludes). A start a person waits on leaves a moved server to the first
 turn as it leaves the block's (`mcp_start_wait`, which reads the
 `versionNegotiation` key through `kas_agents_session_hoist.is_moved_user_element`).
 Where user servers do not move, they stay in the block: KAS launches block

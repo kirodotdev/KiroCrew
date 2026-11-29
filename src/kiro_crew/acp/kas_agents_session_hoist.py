@@ -145,7 +145,10 @@ def hoist_servers_for_session(
       active agent's block. A sub-agent the engine runs from its own roster is no
       entry of the batch and reaches the array with its own tool list, so a user
       server moves only when the active agent reaches it whole
-      (:func:`_mounts_whole`): a tool the agent holds back must not reach it;
+      (:func:`_mounts_whole`): a tool the agent holds back must not reach it.
+      A registered sub-agent's own stdio servers move on the same terms when no
+      agent outside the batch can run, and every other entry then excludes them
+      (:mod:`kiro_crew.acp.kas_subagent_session_servers`);
     * an entry with a ``type`` other than ``stdio`` or no usable command -- a
       registry marker or a malformed entry keeps the block path, where it is
       honoured;
@@ -200,7 +203,8 @@ def hoist_servers_for_session(
     session start. ``None`` resolves in place, for a caller that is
     already off the loop.
 
-    The active agent's ``tools`` / ``excludedTools`` / ``permissions`` are untouched:
+    The active agent's ``tools`` / ``excludedTools`` / ``permissions`` are untouched
+    (but for a sub-agent's moved server, which it excludes):
     ``@server`` refs resolve wherever the server was declared, which is the same
     property ``member_dispatch`` already relies on for ``@kirocrew-dashboard``.
 
@@ -325,6 +329,17 @@ def hoist_servers_for_session(
         else:
             del copied["mcpServers"]
         out_agents.append(copied)
+    if isinstance(file_servers, dict):
+        # Deferred: kas_subagent_targets imports kas_agents, which imports this module.
+        from kiro_crew.acp.kas_subagent_session_servers import hoist_target_servers
+
+        out_agents, from_targets = hoist_target_servers(
+            out_agents,
+            agent_id,
+            taken,
+            kept_names=MANAGED_MCP_SERVER_NAMES | frozenset(apps) | frozenset(file_servers),
+        )
+        hoisted.extend(from_targets)
     if not hoisted:
         agents = out_agents if relaunched_in_block else custom_agents
         return agents, _pin_legacy_negotiation(_managed_first(session_servers), stub_ms)

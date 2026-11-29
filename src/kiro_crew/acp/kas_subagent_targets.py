@@ -50,7 +50,9 @@ agent's own spec ``preToolUse`` hooks (``turn_spec_hooks._fire``). Its entry
 withholds auto-approval for both, and the staleness check reads every entry of
 the batch (:func:`registered_unprompted`), so a hook added later re-projects a
 session whose target auto-approves what it covers. Its servers get the
-session's ssh-agent verdict, as the session's own agent's do.
+session's ssh-agent verdict, as the session's own agent's do, and where they
+can, move to the session-level array as the session's own agent's do
+(:mod:`kiro_crew.acp.kas_subagent_session_servers`).
 """
 
 from __future__ import annotations
