@@ -440,6 +440,26 @@ def _vendored_adapter_entry(
     return None
 
 
+def _volta_package_manifests(shim: str, package: str) -> list[Path]:
+    """Where *package*'s ``package.json`` sits when *shim* is a Volta shim for it.
+
+    Volta keeps its shims in its own ``bin`` folder and installs a global package
+    into an npm prefix beside it, ``tools/image/packages/<package>``, in npm's
+    Windows (``node_modules``) or POSIX (``lib/node_modules``) layout. Taken from
+    the shim's own folder, unresolved: a POSIX shim links to Volta's ``volta-shim``,
+    which need not live in the Volta home. Empty when *shim* is not in a ``bin``
+    folder. Pure (no file is read).
+    """
+    shims = Path(shim).parent
+    if shims.name != "bin":
+        return []
+    image = shims.parent / "tools" / "image" / "packages" / package
+    return [
+        image / "node_modules" / package / "package.json",
+        image / "lib" / "node_modules" / package / "package.json",
+    ]
+
+
 def _node_adapter_manifest_version(argv: list[str], package: str) -> str:
     """The ``version`` in the npm manifest of *package* that *argv* runs, or ``""``.
 
@@ -447,8 +467,9 @@ def _node_adapter_manifest_version(argv: list[str], package: str) -> str:
     running the adapter, which enters stdio-server mode on any argv. Each argv
     element that is a file is followed to its real path. The manifest is looked for
     in a Windows ``.cmd`` shim's ``node_modules`` (the npm prefix, or beside the
-    package from ``node_modules/.bin``) and in the four directories above the
-    element. Only a manifest named *package* counts, so a wrapper script or an
+    package from ``node_modules/.bin``), in the Volta package image when the last
+    element (the adapter's entry) is a Volta shim, and in the four directories above
+    the element. Only a manifest named *package* counts, so a wrapper script or an
     override that names some other file answers ``""``. Blocking (small file reads).
     """
     for element in argv:
@@ -462,6 +483,10 @@ def _node_adapter_manifest_version(argv: list[str], package: str) -> str:
         if here.parent.name == ".bin":
             shim_roots.append(here.parent.parent)
         candidates = [root / package / "package.json" for root in shim_roots]
+        # Not for a ``node`` before the entry: a Volta ``node`` shim sits in Volta's
+        # ``bin`` too, and that image can hold a copy other than the entry argv runs.
+        if element == argv[-1]:
+            candidates += _volta_package_manifests(element, package)
         candidates += [d / "package.json" for d in list(here.parents)[:4]]
         for manifest in candidates:
             try:
