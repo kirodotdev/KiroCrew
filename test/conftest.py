@@ -279,6 +279,7 @@ from conftest_opt_in import (  # noqa: E402,F401 -- bound for pytest and importe
     forget_env_at_teardown,
     healthy_host_memory,
     host_abs,
+    interpreter_root,
     isolate_mcp_host_paths,
     make_escaping_link,
     named_cron_caller,
