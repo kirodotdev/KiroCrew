@@ -7,6 +7,7 @@
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { useEffect } from 'react'
 import { api } from '../../api/client'
+import { failedWithNoData } from '../../api/queryState'
 import { noteSendRevision } from '../../api/sendRace'
 import type { SendState } from '../../api/sharedCrew'
 import { effectiveMode, showsTeamAttribution } from '../../api/sharedCrewMode'
@@ -62,6 +63,16 @@ export function useSharedCrewPeople(enabled = true, { fetchOnMount = true }: { f
 export function useViewerIsNotOwner(client?: QueryClient) {
   const query = useQuery({ queryKey: [...sharedCrewKeys.viewer, 'owner-ok'], queryFn: () => api.viewerOwnerOk(), staleTime: 60_000, retry: false }, client)
   return { notOwner: query.data === false, owner: query.data === true, failed: query.data === undefined && !!query.error, error: query.error, retry: query.refetch }
+}
+
+/** A teammate's own principal for the account surfaces, read only once
+ *  `useViewerIsNotOwner` says this tab is not the owner's, so the owner's view
+ *  never reads it. `failed` is a read that failed with no answer yet, held
+ *  through a retry (`failedWithNoData`); `retry` refetches it. */
+export function useTeammatePrincipal(notOwner: boolean) {
+  const query = useSharedCrewViewer(notOwner)
+  const failed = notOwner && failedWithNoData(query)
+  return { principal: query.data, failed, retry: query.refetch }
 }
 
 /** Whether this Crew shows who did what (bylines, decision attribution,

@@ -716,7 +716,12 @@ reads that the Crew runs on this account for everyone who uses it
 Once `/api/auth/me` says the tab is not the owner's, the nav's account circle
 (`AccountAvatar`) draws the teammate's own initials from its principal, or an empty
 person circle while it names no one. When that owner check fails, those places say
-so with Try again, and the account circle draws the empty person circle.
+so with Try again, and the account circle draws the empty person circle. The
+principal is read only for a tab the owner check says is not the owner's
+(`useTeammatePrincipal`), so the owner's view never reads it. When that read fails
+with no answer yet, the account circle stays empty, never falling back to the Crew
+account's initials, and those places keep the note and add a notice that the
+teammate's name could not be loaded, with Try again, which reads the principal again.
 
 The managed-environment lane never removes Remote Crew rows; a gone environment's row
 is removed with Remove.

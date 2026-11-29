@@ -6196,7 +6196,8 @@
       "kiro_account_in_settings": "Kiro-Konto in den Einstellungen",
       "credit_usage_not_ready": "Dein Guthaben ist noch nicht bereit.",
       "crew_runs_on_account": "Diese Crew läuft für alle, die sie nutzen, über dieses Kiro-Konto.",
-      "owner_check_failed": "Es ließ sich nicht bestätigen, dass das deine Crew ist, daher ist dieses Kiro-Konto vielleicht nicht dein eigenes."
+      "owner_check_failed": "Es ließ sich nicht bestätigen, dass das deine Crew ist, daher ist dieses Kiro-Konto vielleicht nicht dein eigenes.",
+      "teammate_name_failed": "Dein Name in dieser Crew ließ sich nicht laden, daher zeigt dein Kontosymbol keine Initialen."
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",
