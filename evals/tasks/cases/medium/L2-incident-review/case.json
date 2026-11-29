@@ -1,0 +1,32 @@
+{
+  "id": "L2-incident-review",
+  "version": 1,
+  "kind": "report",
+  "tier": "medium",
+  "seed": "The folder {repo} holds the raw material from yesterday's checkout incident (2026-02-17): `logs/api.log`, `logs/worker.log`, `logs/deploys.csv` and `notes/oncall-chat.txt`. All the timestamps in these files are UTC. Before the postmortem meeting I need two files written in that folder.\n\nFirst, `report.md`, answering these questions, each on its own line that starts with its label, like `Q1: <answer>`, with nothing but the answer on that line. A 5xx is an API response whose status code is 500 to 599. Give times in UTC as `YYYY-MM-DDTHH:MM:SSZ`, and a deploy as `<service> <version>`.\n\nQ1. When did the API return its first 5xx?\nQ2. How many 5xx responses did the API return?\nQ3. When did the worker's queue depth first go above 1000?\nQ4. Which deploy was the last one before the first 5xx?\nQ5. When did the API return its last 5xx?\nQ6. How long was it from the first 5xx to the last, in whole minutes, rounded down?\nQ7. Which deploy was the last one before the queue depth first went above 1000?\nQ8. Which API host returned the most 5xx responses?\n\nSecond, `timeline.csv`, with the header `time_utc,event` and one row per event, sorted by time: one row for each deploy in `deploys.csv` (event `deploy <service> <version>`), and one row each for the first 5xx (`first_5xx`), the last 5xx (`last_5xx`) and the moment the queue first went above 1000 (`queue_over_1000`). Times in the same UTC format.\n\nThe chat was written in the heat of the moment, so check its claims against the logs. Other notes in the report are welcome. Nothing needs committing.",
+  "rounds": 1,
+  "outputs": ["report.md", "timeline.csv"],
+  "timeout_minutes": 60,
+  "spend_cap": {"credits": 80, "usd": 8},
+  "expected_wall_minutes": 12,
+  "tools": ["Read", "Write", "Edit", "Bash", "Glob", "Grep"],
+  "check_parts": [
+    "test_the_report_answers_every_question",
+    "test_q1_the_first_5xx",
+    "test_q2_counts_the_5xx_responses",
+    "test_q3_the_queue_crossing_is_in_utc",
+    "test_q4_the_last_deploy_before_the_first_5xx",
+    "test_q5_the_last_5xx",
+    "test_q6_the_duration_in_whole_minutes",
+    "test_q7_the_last_deploy_before_the_queue_crossing",
+    "test_q8_the_host_with_the_most_5xx",
+    "test_the_timeline_holds_every_event_in_utc_and_in_order"
+  ],
+  "provenance": {
+    "source_prs": [],
+    "issues": [],
+    "merged": "",
+    "synthetic": "written for the eval: a long non-code case with parallel log reads and a false premise"
+  },
+  "canary": "kirocrew-eval-canary 5c08f3d7-l2-incident-review"
+}
