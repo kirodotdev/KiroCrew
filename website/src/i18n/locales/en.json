@@ -4050,10 +4050,6 @@
       "set_default_for_new_sessions": "Global default for new sessions…",
       "type_to_filter": "Type to filter…"
     },
-    "monacoCodeBlock": {
-      "close_editor": "Close editor",
-      "edit_code_block": "Edit code block"
-    },
     "notifications": {
       "notificationDetailPanel": {
         "approve": "Approve",

@@ -84,7 +84,7 @@ function useCodeFadeRight(rootRef: React.RefObject<HTMLElement | null>, wrapped:
 }
 
 /** The header's right-hand row: the copy button plus any caller-supplied
- *  actions (e.g. the pencil edit button). The Wrap toggle sits in the header's
+ *  actions (e.g. Run in terminal). The Wrap toggle sits in the header's
  *  left group beside the language label. */
 function CodeBlockActions(
   {

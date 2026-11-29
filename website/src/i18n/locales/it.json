@@ -7181,11 +7181,8 @@
       "type_to_filter": "Digita per filtrare…"
     },
     "monacoCodeBlock": {
-      "close_editor": "Chiudi l'editor",
       "copied": "Copiato!",
-      "copy": "Copia",
-      "edit_code_block": "Modifica il blocco di codice",
-      "not_saved_hint": "Non salvato nella chat. Chiudendo si perdono le modifiche."
+      "copy": "Copia"
     },
     "notifications": {
       "notifMeta": {

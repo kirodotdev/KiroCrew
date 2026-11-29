@@ -157,10 +157,9 @@ export function renderUserContent(opts: UserContentRenderOpts) {
   // (Done there, not here, so tests that mock MarkdownRenderer don't need the
   // context export.)
   //
-  // Fenced code in a user's message is copy-only: EditableCodeBlock's scratch
-  // editor never writes back to the message, so its pencil would read as
-  // editing what was sent. Edit & resend is the message's real edit. The
-  // context reaches every renderer below, an expanded paste chip included.
+  // Fenced code in a user's message is copy-only: Edit & resend is the
+  // message's edit. The context reaches every renderer below, an expanded
+  // paste chip included.
   return (
     <MessageErrorBoundary rawContent={opts.content}>
       <ReadOnlyCodeCtx.Provider value={true}>
