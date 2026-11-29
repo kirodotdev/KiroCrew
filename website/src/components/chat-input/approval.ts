@@ -290,7 +290,10 @@ export function useToolApproval({ slotId, slotApprovalChrome, approvalMode, disp
     return () => clearTimeout(t)
   }, [approvalToolCallId])
 
-  const showGhost = !!pendingApproval && !pillVisible && ghostSettled
+  // A first-use AWS card's text is the server's own (the account and role the
+  // request resolved to), which no tool row shows: it is never folded away, so
+  // the choices are not offered without it.
+  const showGhost = !!pendingApproval && (approvalMeta?.aws_first_use === '1' || (!pillVisible && ghostSettled))
 
   // Auto-dismiss the failure notice. Bounded lifetime keeps a transient
   // backend hiccup from leaving a permanent banner over the composer.

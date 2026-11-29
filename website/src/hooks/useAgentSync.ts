@@ -27,7 +27,8 @@ export interface AgentSource {
   /** Pending tool approval blocking the session, if any */
   /** `target` names the request the scene decides; null when the slot sent
    *  no owner-bound identity for it, and then nothing decides it. */
-  pendingApproval?: { tool: string; requestId: string; target: ApprovalTarget | null } | null
+  /** `rejectOnly`: a first-use AWS card, whose account and role only the chat's own card shows. */
+  pendingApproval?: { tool: string; requestId: string; target: ApprovalTarget | null; rejectOnly?: boolean } | null
 }
 
 const MAX_AGENTS = 8
@@ -67,6 +68,7 @@ export function useAgentSync() {
     waitingForInput: !!sl.waiting_for_input,
     pendingApproval: sl.pending_approval_info
       ? { tool: sl.pending_approval_info.tool, requestId: sl.pending_approval_info.request_id,
+          rejectOnly: sl.pending_approval_info.aws_first_use === '1',
           target: sl.pending_approval_info.origin === 'native'
             ? nativeTarget(sl.pending_approval_info.request_id, sl.key, sl.pending_approval_info.request_mid)
             : sl.pending_approval_info.origin === 'coordinator'
