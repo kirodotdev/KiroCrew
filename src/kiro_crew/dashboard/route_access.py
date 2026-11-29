@@ -59,6 +59,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # Strict internal path: the ``app_store_search`` tool's read leg, called with the
     # internal secret; a loopback cookie also reaches it (apps/routes_registry.py).
     ("GET", "/api/app-store/search"): RouteAccess("app_store.search", UNSTABLE),
+    # Strict internal path: the ``aws_access`` tool's gateway leg, called with the
+    # internal secret for an attested session (handlers/aws_access.py). It confirms an
+    # AWS identity only against an approval the permission gate recorded.
+    ("POST", "/api/aws-access"): RouteAccess("aws.access.confirm", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.

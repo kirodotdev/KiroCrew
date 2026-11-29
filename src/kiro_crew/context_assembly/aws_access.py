@@ -20,6 +20,9 @@ Rules the note is held to:
 * **Nothing from the session.** No code that builds a prompt is handed the tier a
   session was spawned under, so the text names every tier, and no value from a
   session or from configuration is put into it.
+* **Kiro Crew's own route is named, for after a failed lookup.** A chat that can
+  read the owner's files needs no hand-out (``aws_vend``), so the note says to
+  run ``aws`` first and to call the access tool when that finds nothing.
 
 Builder state read and written: ``_aws_access_told`` and ``_aws_access_lock``.
 """
@@ -63,7 +66,8 @@ def note_text(*, bound_folders: bool = False) -> str:
     return (
         f"{AWS_ACCESS_HEADER} What works for AWS in this chat. Run `aws` plainly first: "
         f"it uses the owner's default setup. {deny_guidance.AWS_PROFILE_LINE} "
-        f"{deny_guidance.AWS_TIER_LINE} {deny_guidance.AWS_HIDDEN_LINE}"
+        f"{deny_guidance.AWS_TIER_LINE} {deny_guidance.AWS_HIDDEN_LINE} "
+        f"{deny_guidance.AWS_HANDOUT_LINE}"
         f"{_BOUND_LINE if bound_folders else ''}\n\n"
     )
 

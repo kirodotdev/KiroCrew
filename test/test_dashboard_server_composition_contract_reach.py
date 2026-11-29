@@ -741,6 +741,7 @@ _DASHBOARD_HOOKS = {
         "_connections_warm_shutdown",
         "_workflow_shutdown",
         "_unlink_unix_socket",
+        "_stop_aws_listener",
     ),
     "on_shutdown": ("_workflow_stop_publication",),
     "on_response_prepare": ("_finalize_asset_cache_control",),
@@ -760,6 +761,7 @@ _API_HOOKS = {
         "_connections_warm_shutdown",
         "_workflow_shutdown",
         "_unlink_unix_socket",
+        "_stop_aws_listener",
     ),
     "on_shutdown": ("_workflow_stop_publication",),
     "on_response_prepare": (),
@@ -796,7 +798,7 @@ _DASHBOARD_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
     _deferred _deferred
     register_all subprocess_executor subprocess_executor subprocess_executor
     _register_deploy_routes
@@ -884,7 +886,7 @@ _API_BOOT = tuple("""
     _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred _deferred _deferred _deferred
     _deferred _deferred _deferred _deferred
-    _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
+    _deferred _deferred _deferred _deferred_instances _deferred_instances _deferred_instances _deferred _deferred _deferred _deferred
     _deferred _deferred
     _register_deploy_routes _register_stt_hooks _register_own_host_warm
     _register_config_watch _register_prevent_sleep_shutdown

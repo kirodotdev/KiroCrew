@@ -72,55 +72,45 @@ may not be able to see the owner's AWS files: one of those tiers hides them, or
 something outside Kiro Crew does, such as a sandbox the host runs agents in.
 Then `--profile` will not help, and neither will a credential command run in
 this chat's shell (such as `ada`), which cannot reach the owner's files or
-sign-in from here. Say once which command you ran and what it said, and do not
-retry it or conclude that this host has no AWS access.
+sign-in from here. Do not retry the command, and do not conclude that this host
+has no AWS access.
 
 Destructive AWS operations are separately denied on purpose.
 
-#### If this host vends credentials through an MCP tool
+#### If the owner's AWS files are hidden: ask Kiro Crew for access
 
-Some managed and enterprise hosts install an MCP server that mints short-lived
-credentials on demand. When one is present it **supersedes** the profile advice
-above, and two of its properties routinely mislead:
+Kiro Crew's own route then is its `aws_access` tool. Call it once, with a
+profile name the owner gave you or with nothing for the default setup. A person
+confirms the account and role, and the tool's answer gives the words to put in
+front of each `aws` command in this chat. If the tool refuses, or nobody
+confirms, say once which command you ran and what the tool said. Where its
+answer names no next step, this chat has no AWS access.
 
-- The host may make the profile files unreadable even to commands that are
-  otherwise allowed, and may reject an explicit `--profile`. Call the vending
-  tool, then run the command with no profile flag.
-- An **empty profile list is not a broken tool.** It means nobody has registered
-  a profile on this machine yet. That is a one-line setup step for the user, not
-  a missing capability — and it is a different failure from a policy block, so do
-  not describe it as one.
+Three things about it routinely mislead:
 
-Distinguish the two before reporting anything: a policy block produces a refusal
-message, while an unconfigured vendor produces an empty or "no profile" result
-with no refusal at all.
+- **A person answers, every time.** No approval mode answers for them, so a
+  chat nobody is watching gets no AWS access. Do not look for another way to
+  get the call approved.
+- **The answer holds names, never a credential.** Credentials are handed to
+  each `aws` command as it runs. Do not run the hand-out helper yourself, and
+  do not print or copy what it returns.
+- **A refusal that names the owner's step is not a policy block.** When the
+  host setup itself does not resolve (a sign-in that ran out, a profile that is
+  not there), the tool says so and names what the owner does in their own
+  terminal. Report that step; do not attempt it from here.
 
-#### If the credential tool appears to be missing entirely
+#### If `aws_access` appears to be missing
 
-A tool search that returns nothing is **not** evidence that the capability does
-not exist here, and it is never grounds for explaining the architecture. Under
-MCP Tool Search a tool's spec is absent from your list until you load it, and a
-keyword query can score below the match threshold while the exact id hits. So:
+A tool search that returns nothing is **not** evidence that the tool does not
+exist here, and it is never grounds for explaining the architecture. Under MCP
+Tool Search a tool's spec is absent from your list until you load it, and a
+keyword query can score below the match threshold while the exact id hits.
+Retry with the exact id, loaded as the `[TOOL NAMES]` block says, not a keyword
+query. This alone resolves most cases.
 
-1. Retry with the exact id, loaded as the `[TOOL NAMES]` block says — not a
-   keyword query. This alone resolves most cases.
-2. If it still misses, the server may be registered but not mounted for THIS
-   session. Say that, and name the three things that cause it: the session
-   started before the server was registered (a new session or an Apply & restart
-   fixes it), the session runs an app agent whose policy neutralizes ungranted
-   ambient servers, or the server is in `mcpServers` but never referenced from
-   the agent's `tools` array. For the default agent, send the user to
-   **MCP Servers** to check the server is listed and
-   on; a server whose program is not found on this computer is dropped from the
-   agent's spec.
-   `~/.kiro/agents/kirocrew.json` is rebuilt on every gateway start, so never
-   tell the user to hand-edit it or run `jq`/`sed` on it.
-
-**Never invent a reason.** Claiming that a server "is only injected into CLI
-sessions" or "is not part of this product's MCP set" is the failure mode this
-paragraph exists to stop: it is confidently phrased, unfalsifiable from inside
-the session, and it sends the user to rebuild something that was already working.
-Report what you observed — the search missed — and hand back the checks above.
+**Never invent a reason.** If it still misses, report what you observed (the
+search missed) and stop there. A confident guess about why sends the user to
+rebuild something that was already working.
 
 ### Enterprise SSO session material
 
@@ -147,9 +137,9 @@ back the step, not a request for the material.
 
 A refusal in this family is not always about a path: a command whose job is to
 **obtain** a credential lands here too. The supported route for that is the
-owning client's own credential helper, as the user set it up, or the
-credential-vending tool the host provides — both are the user's setup step, so
-report what you needed instead of re-attempting the acquisition yourself.
+owning client's own credential helper, as the user set it up. That is the
+user's setup step, so report what you needed instead of re-attempting the
+acquisition yourself.
 
 ### The governance trust root
 

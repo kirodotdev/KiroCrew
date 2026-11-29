@@ -523,6 +523,11 @@ async def _start_unix_site(runner: web.AppRunner, port: int) -> Path | None:
     holder = runner.app.get(AGENT_SOCKET_HOLDER_KEY) if runner.app is not None else None
     if isinstance(holder, dict):
         holder["path"] = agent_path
+    # The AWS hand-out listener (``aws_vend.listener``): its own socket and its own
+    # failure. Without it no spawn is wired for a hand-out.
+    from kiro_crew.aws_vend import listener as aws_listener
+
+    await aws_listener.start(port)
     return path
 
 
@@ -596,7 +601,13 @@ def _register_unix_socket_cleanup(app: web.Application, holder: dict[str, Path |
         except Exception:  # pragma: no cover — cleanup must never break shutdown
             logger.debug("dashboard unix socket cleanup failed", exc_info=True)
 
+    async def _stop_aws_listener(app_: web.Application) -> None:
+        from kiro_crew.aws_vend import listener as aws_listener
+
+        await aws_listener.stop()
+
     app.on_cleanup.append(_unlink_unix_socket)
+    app.on_cleanup.append(_stop_aws_listener)
     agent_holder: dict[str, Path | None] = {"path": None}
     app[AGENT_SOCKET_HOLDER_KEY] = agent_holder
     register_agent_site_cleanup(app, agent_holder)

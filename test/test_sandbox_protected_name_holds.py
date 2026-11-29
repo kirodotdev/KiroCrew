@@ -381,6 +381,7 @@ class TestLeafOnlyNamesHaveNoBetterHold:
         "<crew>/apps/spec-builder/data/trust": "standard",
         "<crew>/auth-store-staging": "standard",
         "<crew>/aws-control-staging": "standard",
+        "<crew>/aws-handout": "standard",
         "<crew>/aws_service_consent.json": "standard",
         "<crew>/backup": "standard",
         "<crew>/browser-cookies.txt": "standard",

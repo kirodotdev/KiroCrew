@@ -484,6 +484,16 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # dashboard/handlers/aws_consent.py; both read text this module already
         # scrubbed.
         "apps/builtins/aws_control/backend/accounts.py",
+        # The AWS hand-out's text builders (``aws_vend``). They return text and
+        # emit nothing: `identity.card_text` redacts the agent's task and a failed
+        # reading's detail as a first-use card's text is BUILT, `access.answer`
+        # redacts that detail as the access tool's refusal is built, and
+        # `resolve` redacts the host setup's error line it hands to both. The card
+        # reaches a person through the permission prompt and the refusal reaches
+        # the agent as the tool's result.
+        "aws_vend/access.py",
+        "aws_vend/identity.py",
+        "aws_vend/resolve.py",
         # Same shape, one layer earlier: scrubs runner-supplied job payload as the
         # run record is BUILT and persisted. `_redact` covers `step`, `error` and
         # each progress line, and `_json_safe` recurses through nested structures
