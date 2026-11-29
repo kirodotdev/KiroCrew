@@ -987,6 +987,8 @@ class TelegramDispatcher:
                 interpret_commands=interpret_commands,
                 drain=False,
                 agent=turn_agent,
+                # Only an option press carries a tag; its label goes as written.
+                quick_prompts=not origin_tag,
             ),
             refused=_refused,
         )

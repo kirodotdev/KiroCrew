@@ -503,6 +503,7 @@ class ChannelTurns:
         prepare: Callable[[Any, str], Awaitable[str]] | None = None,
         monitor: MonitorWake | None = None,
         skill_trigger_text: str | None = None,
+        quick_prompts: bool = True,
     ) -> TurnOutcome:
         """Answer *text* from *asker*, rendering into *renderer*.
 
@@ -514,6 +515,8 @@ class ChannelTurns:
         idempotent, and an empty answer ends the turn EMPTY with nothing recorded.
         *skill_trigger_text*, when given, is what skill triggers match instead of
         *text*: a turn Kiro Crew generated names the words its sender wrote.
+        *quick_prompts* off sends a leading quick-prompt token as written: a
+        tapped chat option passes it, because the model wrote that label.
 
         Every classified ending returns a :class:`TurnOutcome`. Once the turn body
         is entered only ``CancelledError`` propagates, after the turn is finalized --
@@ -553,6 +556,7 @@ class ChannelTurns:
             prepare=prepare,
             monitor=monitor,
             skill_trigger_text=skill_trigger_text,
+            quick_prompts=quick_prompts,
         )
 
     def _opens_crew_log(self, asker: Asker) -> bool:
@@ -690,6 +694,7 @@ class ChannelTurns:
         quiet: bool = False,
         monitor: MonitorWake | None = None,
         skill_trigger_text: str | None = None,
+        quick_prompts: bool = True,
     ) -> TurnOutcome:
         """Run one turn from fully resolved inputs; :meth:`answer` resolves them.
 
@@ -698,7 +703,8 @@ class ChannelTurns:
         the mute read with :func:`drive_turn`'s :func:`conversation_is_muted`.
         *quiet* silences the tool-less and memory refusals without touching the
         record, which is all ``ChannelTurn.unprompted`` ever meant.
-        *skill_trigger_text* is handed to ``build_message`` unchanged.
+        *skill_trigger_text* and *quick_prompts* are handed to ``build_message``
+        unchanged.
         """
         channel = self.channel
         sessions = self._sessions
@@ -1202,6 +1208,7 @@ class ChannelTurns:
                     context_provider=provider,
                     user_display_name=asker.display_name,
                     skill_trigger_text=skill_trigger_text,
+                    quick_prompts=quick_prompts,
                     tab_notices=bracket.tab_notices,
                     **typed_text_span(cancelled_preamble, prompt),
                     # A wake has nobody waiting on it, and a refused one stops its monitor.
@@ -1726,6 +1733,7 @@ async def drive_turn(turn: ChannelTurn, *, sessions: Any, ctx_builder: Any) -> N
         is_muted=lambda: conversation_is_muted(sessions, turn),
         quiet=turn.unprompted,
         skill_trigger_text=turn.skill_trigger_text,
+        quick_prompts=turn.quick_prompts,
     )
 
 
