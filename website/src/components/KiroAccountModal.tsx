@@ -37,7 +37,7 @@ export type { KiroBonusCreditGrant, KiroCreditUsage }
  * the fetch itself failed with nothing cached, `'signin-required'`
  * when no live Kiro credential could be read, `'signin-rejected'` when the
  * usage API refused the one that was, `'api-key'` when the sessions run on a
- * `KIRO_API_KEY` and so spend credits kiro-cli's login does not own, `'no-limit'`
+ * `KIRO_API_KEY` and so spend credits no login here owns, `'no-limit'`
  * when the usage service reports no credit limit for the account (so there is no
  * balance to show), or `'config-unreadable'` when the gateway holds no reading
  * AND the config read that decides whether this is a Kiro harness at all
@@ -739,7 +739,7 @@ export function CreditUsage({
     // Same passive shape as the account-only notice, and for the same reason:
     // the key stays in place until the user removes it, so another read answers
     // the same and there is no failure to recover from. It must be said, though:
-    // the login named above is not the account these chats bill.
+    // these chats bill the key's account, not any login named here.
     return (
       <div className="flex items-center gap-2 rounded-lg border border-border bg-bg-elevated/40 p-3.5 text-[13px] text-muted">
         <Info className="lucide-inline shrink-0" aria-hidden="true" />{' '}

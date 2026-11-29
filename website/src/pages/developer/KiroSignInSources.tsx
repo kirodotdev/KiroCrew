@@ -82,6 +82,19 @@ export function ApiKeyIgnoredText({ signedIn }: { signedIn: boolean }) {
 }
 
 /**
+ * How to stop using a `KIRO_API_KEY` the engine signs in with. The key is not a
+ * sign-in stored here, so no Sign out turns it off; the setting does.
+ */
+export function ApiKeyStopText() {
+  return (
+    <Trans
+      i18nKey="pages.developer.kiroSignInCard.api_key_in_use_stop"
+      components={{ settingRef: <SettingRef configKey={KAS_API_KEY_SETTING} valuePlaceholder="false" /> }}
+    />
+  )
+}
+
+/**
  * Remove the sign-in stored in this app (the card's Sign out, and "Use the Kiro
  * CLI account"). One mutation for both, so each leaves the same state behind.
  */

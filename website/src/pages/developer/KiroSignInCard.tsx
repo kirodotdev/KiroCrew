@@ -31,6 +31,7 @@ import { signInLapsed } from './kiroSignInState'
 import { KiroAccountUnlocksList } from './KiroAccountUnlocks'
 import {
   ApiKeyIgnoredText,
+  ApiKeyStopText,
   SignInStoreUnreadableErrors,
   KiroSignInSourcesNotice,
   noticeLeadsCard,
@@ -424,6 +425,9 @@ export function KiroSignInCard() {
           </h2>
           <p className="mt-1 max-w-sm text-sm text-muted">
             {i18nT('pages.developer.kiroSignInCard.api_key_in_use_body')}
+          </p>
+          <p className="mt-2 max-w-sm text-[13px] leading-relaxed text-muted" data-testid="kiro-sign-in-api-key-stop">
+            <ApiKeyStopText />
           </p>
         </div>
       ) : cliHeader ? (
