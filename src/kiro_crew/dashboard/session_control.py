@@ -161,7 +161,6 @@ if TYPE_CHECKING:  # every owner-defined name this module forwards, for type che
         _ANGLE_BRACKETS,
         _BARE_PINGS,
         _CREDENTIAL_MARKERS,
-        _MAX_SENDERS,
         _MAX_SLOTS,
         _NOT_A_CODE_CHANNEL,
         AUDIENCE_UNREAD_REFUSAL,
