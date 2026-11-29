@@ -32,6 +32,7 @@ from kiro_crew.context_assembly import mcp_servers as _mcp_servers
 from kiro_crew.context_assembly import member as _member
 from kiro_crew.context_assembly import sections as _sections
 from kiro_crew.context_assembly import turn as _turn
+from kiro_crew.context_assembly import worker_mcp as _worker_mcp
 
 if TYPE_CHECKING:
     from pathlib import Path
@@ -909,6 +910,14 @@ def build_message(
         )
     ):
         parts.append(_aws_block)
+    # A conductor's worker's MCP servers, so it dispatches instead of saying it
+    # lacks one. Once per window and again when the names change.
+    if not minimal_context and (
+        _worker_block := _worker_mcp.turn_block(
+            self, session_key, agent, member, rebuilt=is_new_session or needs_reinjection
+        )
+    ):
+        parts.append(_worker_block)
 
     # Reset the per-session skill-body record on any turn that owns the one-shot
     # window-rebuild flag (fresh session or first turn after a compaction), match

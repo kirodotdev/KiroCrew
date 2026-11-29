@@ -288,9 +288,14 @@ LOOKUP_NAMES = 30
 LOOKUP_QUERY_MAX = 100
 
 
+def clean_name(name: str) -> str:
+    """*name* in the summary's plain character set, cut to its length; may be ``""``."""
+    return _SUMMARY_NAME_STRIP.sub("", name).strip()[:_SUMMARY_NAME_CHARS]
+
+
 def _lookup_names(key: str, names: list[str]) -> dict[str, Any]:
     """``{key: [names]}`` in the summary's plain character set, capped, with ``key_more``."""
-    clean = [_SUMMARY_NAME_STRIP.sub("", n).strip()[:_SUMMARY_NAME_CHARS] for n in names]
+    clean = [clean_name(n) for n in names]
     shown = [n for n in clean if n]
     out: dict[str, Any] = {key: shown[:LOOKUP_NAMES]}
     if len(shown) > LOOKUP_NAMES:
@@ -318,6 +323,23 @@ def _callable_tools(spec: dict[str, Any], name: str, tools: list[str]) -> list[s
     return [t for t in tools if (whole or t in picked) and t not in off]
 
 
+def callable_servers(spec: dict[str, Any]) -> list[str]:
+    """The raw, sorted names of the MCP servers *spec*'s worker can call, uncapped.
+
+    A server entry switched off (``disabled``) starts no process, and one the spec
+    excludes whole (``@server`` in ``excludedTools``, a deny rule) leaves the
+    session, so neither is one the worker can call, though ``_mounted`` lists it.
+    """
+    from kiro_crew.agent_sdk import spec_withholds_server_whole
+    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
+
+    if spec.get("tools") == "*":
+        # KAS takes a bare ``"*"`` for every tool (``kas_agents._project_tools``).
+        spec = {**spec, "tools": ["*"]}
+    mounted = {n: e for n, e in _mounted(spec).items() if not mcp_entry_is_muted(e)}
+    return sorted(n for n in mounted if not spec_withholds_server_whole(spec, n))
+
+
 def lookup(spec: dict[str, Any], query: str = "") -> dict[str, Any]:
     """The compact answer to "can my worker reach X?", before a conductor dispatches.
 
@@ -339,18 +361,10 @@ def lookup(spec: dict[str, Any], query: str = "") -> dict[str, Any]:
     # shortcut: a hand-written spec that leaves ``includeMcpJson`` on also mounts
     # the global mcp.json servers, which this reads as lacking; every spec Kiro Crew
     # writes turns it off. Read them in (as ``agent_capabilities`` does) if reported.
-    from kiro_crew.agent_sdk import spec_withholds_server_whole
-    from kiro_crew.mcp_cleanup import mcp_entry_is_muted
-
     if spec.get("tools") == "*":
         # KAS takes a bare ``"*"`` for every tool (``kas_agents._project_tools``).
         spec = {**spec, "tools": ["*"]}
-
-    # A server entry switched off (``disabled``) starts no process, and one the spec
-    # excludes whole (``@server`` in ``excludedTools``, a deny rule) leaves the
-    # session, so neither is one the worker can call, though ``_mounted`` lists it.
-    mounted = {n: e for n, e in _mounted(spec).items() if not mcp_entry_is_muted(e)}
-    has = sorted(n for n in mounted if not spec_withholds_server_whole(spec, n))
+    has = callable_servers(spec)
     needle = query.strip().lower()
     if not needle:
         return _lookup_names("servers", has)
