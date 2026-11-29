@@ -40,7 +40,7 @@ from kiro_crew.history import (
     parse_search_query,
     transcript_stem,
 )
-from kiro_crew.history_search import search_coverage_note
+from kiro_crew.history_search import fold_text, search_coverage_note
 from kiro_crew.messaging.link import (
     UNBIND_REASON_ORIGIN_REBIND,
     UNBIND_REASON_USER_UNLINK,
@@ -399,7 +399,7 @@ async def resolve_session_choices(
 
     Raises whatever the history layer raises; the caller decides what to tell the user.
     """
-    normalized = " ".join(query.casefold().split())
+    normalized = " ".join(query.split())
     coverage_note = ""
     if normalized:
         rows = await asyncio.to_thread(conv_log.search_sessions, query, fetch_limit)
@@ -432,7 +432,7 @@ async def resolve_session_choices(
                 for row in listed
                 if isinstance(row, dict)
                 and needles_match_text(
-                    needles, " ".join(str(row.get("title") or "").casefold().split()), floor
+                    needles, " ".join(fold_text(str(row.get("title") or "")).split()), floor
                 )
             ]
     else:

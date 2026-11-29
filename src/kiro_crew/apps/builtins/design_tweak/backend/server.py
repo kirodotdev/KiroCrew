@@ -306,6 +306,7 @@ _RELAY_TIMEOUT = 30
 _WS_IDLE = 3600
 _CLIENT_READ_TIMEOUT = preview_files.CLIENT_READ_TIMEOUT
 _OVERLAY_PATH = preview_files.OVERLAY_PATH
+_is_loopback_request = preview_files.is_loopback_request
 
 _HOP_BY_HOP = {
     "connection",

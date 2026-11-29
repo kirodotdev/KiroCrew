@@ -753,6 +753,7 @@ class SessionManager:
     set_slack_paused = _links.set_slack_paused
     is_slack_paused = _links.is_slack_paused
     get_session_for_thread = _links.get_session_for_thread
+    slack_thread_owners = _links.slack_thread_owners
     channel_key_for_stem = _links.channel_key_for_stem
     set_mirror_link = _links.set_mirror_link
     get_mirror_link = _links.get_mirror_link
@@ -797,6 +798,7 @@ class SessionManager:
     teardown_scope = _teardown.teardown_scope
     tearing_down = _teardown.tearing_down
     set_child_teardown_handler = _teardown.set_child_teardown_handler
+    shared_session_keys_on_pid = _teardown.shared_session_keys_on_pid
     set_recycle_callback = _teardown.set_recycle_callback
     _fire_recycle_callback = _teardown._fire_recycle_callback
     remove = _teardown.remove
@@ -961,6 +963,11 @@ class SessionManager:
         # surface that can reach the user (a dashboard notification, a Slack DM)
         # decides what to do with it. Args: (session_key, parked_secs).
         self.on_stuck_turn: Callable[[str, float], None] | None = None
+        # Fired by the idle sweep after it reset a session on the idle clock
+        # (not an orphan reap). The same kind of seam as ``on_stuck_turn``: the
+        # dashboard checks the chat for a message whose turn never took the
+        # session. Args: (session_key,).
+        self.on_idle_expired: Callable[[str], None] | None = None
         # Fired once per turn by the RSS tick for a session over the ceiling whose
         # memory is held by processes outside its runtime's tree. Args: (key, notice).
         self.on_leftover_memory: Callable[[str, str], None] | None = None

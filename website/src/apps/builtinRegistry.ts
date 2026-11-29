@@ -64,18 +64,14 @@ export const BUILTIN_COMPONENT_REGISTRY: Record<string, BuiltinAppEntry> = {
   '/workflows': { component: lazy(() => import('./workflows/WorkflowsPage')), appId: 'workflows' },
   '/dev-fleet': { component: lazy(() => import('./dev-fleet/DevFleetPage')), appId: 'dev-fleet' },
   '/issue-radar': { component: lazy(() => import('./issue-radar/IssueRadarPage')), appId: 'issue-radar' },
-  '/meetings': { component: lazy(() => import('./meetings/MeetingsPage')), appId: 'meetings' },
   '/papyrus': { component: lazy(() => import('./papyrus/PapyrusPage')), appId: 'papyrus' },
-  '/pptx-maker': { component: lazy(() => import('./pptx-maker/PptxMakerPage')), appId: 'pptx-maker' },
   '/ops-mission-control': { component: lazy(() => import('./ops-mission-control/OpsMissionControlPage')), appId: 'ops-mission-control' },
   '/design-critique': { component: lazy(() => import('./design-critique/DesignCritiquePage')), appId: 'design-critique' },
   '/crew-companion': { component: lazy(() => import('./crew-companion/CrewCompanionPage')), appId: 'crew-companion' },
   '/md-notebook': { component: lazy(() => import('./md-notebook/MdNotebookPage')), appId: 'md-notebook' },
   '/mochi': { component: lazy(() => import('./mochi/MochiPage')), appId: 'mochi' },
   '/spec-builder': { component: lazy(() => import('./spec-builder/SpecBuilderPage')), appId: 'spec-builder' },
-  '/personal-shopper': { component: lazy(() => import('./personal-shopper/PersonalShopperPage')), appId: 'personal-shopper' },
   '/design-tweak': { component: lazy(() => import('./design-tweak/DesignTweakPage')), appId: 'design-tweak' },
-  '/project-scaffolder': { component: lazy(() => import('./project-scaffolder/ProjectScaffolderPage')), appId: 'project-scaffolder' },
 }
 
 /**

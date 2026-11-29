@@ -302,6 +302,13 @@ def _register_config_watch(
         if change.touched("dashboard.channels_enabled"):
             state.push_refresh("config")
 
+    def _push_auto_update(change: ConfigChange) -> None:
+        # Settings -> About's auto-update switch reads the saved value off the shared
+        # config query, so a switch set from the CLI or $EDITOR reaches every open
+        # dashboard only through a refresh frame (the toggle route pushes its own).
+        if change.touched("auto_update"):
+            state.push_refresh("config")
+
     async def _sync_stale_wake(change: ConfigChange) -> None:
         # The `dashboard_stale_wake` preview's one cron job exists only while the
         # preview is on, from whichever writer flipped it (dashboard, CLI, $EDITOR).
@@ -339,6 +346,14 @@ def _register_config_watch(
         # ``kirocrewConfig`` query, which only a refresh frame invalidates.
         if change.touched("apps"):
             state.push_refresh("config")
+
+    def _push_catalog_config(change: ConfigChange) -> None:
+        # The agent catalog lists the crewmates and reads these keys, and no writer
+        # of them announces itself (the CLI, $EDITOR, a turn's shell, the dashboard's
+        # crewmate routes), so this frame is what makes every open picker re-read it.
+        # ``agent.kas_bundle`` takes a restart, and a dashboard re-reads the catalog
+        # when its socket reconnects.
+        state.push_refresh("agents")
 
     def _push_bot_session_listing(change: ConfigChange) -> None:
         # Each Bot thread's row carries whether its sessions are listed
@@ -464,6 +479,14 @@ def _register_config_watch(
         ),
         live.subscribe("apps", callback=_push_app_settings, name="apps"),
         live.subscribe(
+            "agents",
+            "agent.acp_backend",
+            "agent.member_acp_backend",
+            "agent.default_agent",
+            callback=_push_catalog_config,
+            name="agent_catalog.config",
+        ),
+        live.subscribe(
             "dashboard.show_bot_sessions_in_list",
             callback=_push_bot_session_listing,
             name="dashboard.show_bot_sessions_in_list",
@@ -481,6 +504,7 @@ def _register_config_watch(
             callback=_push_channels_switch,
             name="dashboard.channels_enabled",
         ),
+        live.subscribe("auto_update", callback=_push_auto_update, name="auto_update"),
         # Slack's live voice state follows the file, so a CLI or hand edit of
         # voice_reply (enabled above all) reaches a running gateway.
         live.subscribe("voice_reply", callback=_apply_voice_reply, name="voice_reply"),

@@ -638,6 +638,10 @@ While closed (a login lost or expired while running), the gate middleware (inser
 
 A `gateway` start whose `boot_platform` failed only because nobody is signed in does not exit at once (`cli._serve_sign_in_first`, `kiro_crew/lts_signin_gateway.py`). It applies only when the failure's recorded cause is `CAUSE_NO_SIGN_IN` and `signed_in()` (the resolver's `select`, where only "no sign-in" reads as signed out) still finds none. A lapsed, unreadable or profile-less sign-in, any other composition failure, `--test-mode`, `--json-ready` or `--headless`, a process inside a Crew agent sandbox, and a gateway the desktop app spawned (`KIROCREW_DESKTOP_GATEWAY`, set by `website/electron/gateway-supervisor.js`, whose window cannot mint a token from this app yet) all exit as before. The app is a separate aiohttp application bound to `127.0.0.1` only. It composes no platform and starts no agent, cron, channel or session. Its routes are an allow-list (`ALLOWED_ROUTES` and the `/assets/` and `/fonts/` prefixes): the SPA shell and its static files, `/api/theme/boot`, `/api/health` and `/api/live`, a synthetic `GET /api/kiro-prerequisite` carrying `lts_sign_in_only: true`, and Crew's own sign-in `GET /api/kas-login` and `POST /api/kas-login/{device,poll,cancel}`. The outermost middleware answers 404 to anything else, WebSocket upgrades included. The dashboard's deny-audit, Host, CSRF and token middlewares follow, and the sign-in handlers keep their owner check. `POST /api/kas-login/device` accepts only `provider: "idc"` (400 `organisation_sign_in_required` otherwise), since a personal account has no organisation profile; the browser-redirect flow and sign-out are not served. The gateway prints a `http://127.0.0.1:<port>?token=` link and opens it unless `--no-open`. A link is accepted only within `LINK_WINDOW_SECS` (5 minutes), so while nobody has signed in the app prints a fresh link 30 s before the last one stops working (it does not open the browser again). `KiroPrerequisiteGate` renders `KasLoginGate organisationOnly` (Company SSO alone, already open). Once `signed_in()` sees a sign-in, the synthetic status carries `lts_signed_in_restart: true` and the page shows "Signed in. Start Kiro Crew again."; the app waits up to 15 s for that read, stops and closes its socket. A sign-in the next start could not use (lapsed, no profile, unreadable; `lts_sign_in.resolve`) exits with its own cause instead; otherwise it prints the same line with the start command and exits 0. The sign-in link carries the `boot` claim, so its session dies with the process and no other session is revoked. The app holds the data home's `GatewayLock` while it serves. No gateway starts in that process, so no listening socket is handed from the sign-in app to a gateway: the next start loads the rules with the new sign-in on the normal path. Tests: `test/test_lts_signin_gateway.py` walks every dashboard and MCP route and asserts each one off the allow-list answers 403 or 404, with and without the owner token.
 
+#### Organisation-only sign-in in the running app
+
+Once an LTS gateway is up, every surface that starts Crew's own sign-in offers and accepts Company SSO alone, as the sign-in-only app does. A Builder ID or social sign-in saved in the vault would become the one LTS sign-in, which `lts_sign_in.select` then refuses (a Builder ID one stores no profile: `not_eligible`), so the gate would close on the whole dashboard with no sign-in route left open. The rule is `lts_sign_in.provider_eligible(provider, policy)`: only `ORGANISATION_PROVIDER` (`"idc"`) under the LTS policy, any provider under `oss`. `POST /api/kas-login/device` and `POST /api/kas-login/loopback` answer any other provider with 400 `organisation_sign_in_required` before a sign-in starts. `GET /api/kas-login` carries `organisation_only: true`, and the sign-in chooser (`KasLoginGate`, its Settings card included) then shows the Company SSO form alone. `kirocrew kas login` exits 2 for any other `--provider`, its default `builder_id` included, and names the Company SSO command. An `oss` build is unchanged. Tests: `test/test_kas_login_api.py`, `test/test_cli_kas_login.py`, `website/src/components/KasLoginGate.test.tsx`.
+
 #### LTS hardcoded Red controls (`edition_locks.py`)
 
 The LTS edition RFC ([rfc-crew-lts-edition](../../request-for-change/rfc-crew-lts-edition.md), appendix "Red") lists controls governance cannot reach. An LTS build hardcodes them at each feature's own on/off read through the same module: `locked_off()` is true in an LTS build; `follows_policy(decision)` serves the rows the RFC writes as "follows `<key>`; off by default" by accepting a permit only when the policy layer gave it (`layer` `policy` or `both`, not `default` or a `profile` alone); `sandbox_mode_floor()` / `unsandboxed_exec_floor()` are the one sandbox floor. An `oss` build passes every site unchanged. Which policy tier may widen a key (remote versus a local `security_policy.json`) is the RFC's D3 work, not these helpers.
@@ -1353,6 +1357,16 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `safe_context_call`, so an older companion's `AttributeError`, or any other
   raise, answers `False`, and `PlatformCompositionError` propagates out of
   `ensure`.
+- `SandboxPolicy.session_masks(identity: SpawnIdentity) -> SessionMasks`: asked by
+  the agent launch tail (`acp/launch.py::resolve_session_masks`) once per spawn, off
+  the event loop, with `SpawnIdentity.session_key` naming the session the process is
+  started for (empty for a pooled or background runtime). Its hidden directories must
+  exist before spawning and join the harness's mask. All paths and containment checks
+  use canonical spellings; its existing read-only directories become live read-only
+  windows strictly inside its own mask, never inside a harness mask. ADD-only and
+  fail-closed, including a wrap that returns unwrapped argv; the contract is in
+  [security](security.md) ("Per-session masks"). Default `SessionMasks()`; a
+  companion without the method asks for nothing.
 - `SlackEnterpriseGate.heartbeat_safe_tools() -> frozenset[str]` — consulted by
   `slack/gateway_runtime/tool_policy.py::_is_heartbeat_safe_tool` after the core
   branches, matched only as the exact trusted `@server/tool` identity. Default
@@ -1391,6 +1405,15 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   mark apps `defaultInstall` for a one-time install and trust grant on first
   boot. Honoured only for a pinned row in force at the `owner` tier; contract in
   [app-kit-platform](app-kit-platform.md) §15.1.
+  A row may also carry `appNamespace: "<namespace>"`. An app installed from that
+  registry then has the public app id `<namespace>.<name>` in `kirocrew.app.*`
+  metrics instead of `private` (`apps/store_origin.py`). Read only from a pinned
+  build row that is still served (a name an operator registry also claims is
+  served by neither, so stays `private`), and only when that registry's cached
+  index lists the app at the clone target its install record names. An id that
+  does not match `^[a-z0-9][a-z0-9._-]{0,63}$` stays
+  `private`. A destination sees these names only when it lists
+  the namespace in `OtlpDestination.named_entity_namespaces`; otherwise it gets `private`.
 - `TelemetryProvider.otlp_destinations(cfg) -> Sequence[OtlpDestination]` — the
   OTLP collectors this edition sends telemetry to. Read by
   `metrics/provider.py::_otlp_destinations` once per recorder build (through
@@ -1661,13 +1684,36 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `extra_mcp_servers()` entry this host supplies to the spec a custom agent's
   session runs, at spawn and never in the user's file, built as
   `mcp_sources.seed_edition_servers` builds it and without `autoApprove`, under
-  the custom-agent opt-outs; not while a wildcard of the agent's own
-  `allowedTools` reaches it, and not for a Crew Mode conductor. An edition check
+  the custom-agent opt-outs, and not for a Crew Mode conductor. Where a wildcard
+  of the agent's own `allowedTools` reaches it, kiro-cli does not get it. KAS
+  adds an `ask` rule for `<server>/*` whenever `allowedTools` is a non-empty
+  list, unless it names the server and no wildcard reaches it after trimming
+  entries. Its calls still prompt otherwise, and a KAS agent that grants no
+  tools gets it too. A `permissions` block that would not carry the required
+  rule keeps it out there as well. An edition check
   that reports where it is mounted judges the spec
   `default_crew_servers.session_spec_on(backend, agent, spec)` returns, the one
   list of the spawns that add it, so it never counts the server where a spawn
   does not add it. Read through `getattr`, so an edition provider that predates
   it names none. Default `()`. v1 addition, no `CONTRACT_VERSION` bump.
+- `McpToolingProvider.launch_token_normalizer(token: str) -> str` — WIRED:
+  `mcp_gateway.launch_approval_normalize.normalized_command_hash` maps each
+  argument of an MCP launch through it (the command stays literal in the
+  digest, so a changed program is still refused), in the gateway's rewrite pass
+  (`LaunchApprovals.admit`) and the operator's approval writer
+  (`launch_approval.approve`), so an approved launch whose only change is a
+  folded version folder keeps its approval (security.md). `hashing.hash_command`
+  never calls it, so the pool key, the broker stub and gatewayd's check stay
+  literal. A launch whose arguments it leaves unchanged, a call that raises or returns a
+  non-string, and a provider without the method (read through `getattr`) fold
+  nothing. Default returns the token unchanged. v1 addition, no
+  `CONTRACT_VERSION` bump.
+- `McpToolingProvider.folder_free_mcp_servers() -> FrozenSet[str]` — WIRED:
+  `mcp_gateway.folder_use` reads it through `getattr`, so MCP Management shares a
+  listed server with the page-wide switch like Kiro Crew's own instead of keeping
+  it in each chat until the person turns its Share switch on (spec:
+  `mcp-shareability.md`, "Folder use gates routing"). Default empty set; no
+  `CONTRACT_VERSION` bump.
 - `McpToolingProvider.extra_mcp_scopes() -> List[McpScope]` — provider-specific
   GLOBAL MCP config scopes. `/api/mcp/apply` and the MCP uninstall path write
   each returned scope's `global_json` (and strip its `agent_mcp_file`) IN

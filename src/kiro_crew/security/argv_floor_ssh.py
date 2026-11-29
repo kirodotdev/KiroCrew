@@ -19,7 +19,6 @@ in ``argv_floor_self`` and the host verdicts in ``argv_floor_hosts``, both below
 from __future__ import annotations
 
 import contextvars
-import fnmatch
 import functools
 import re
 import shlex
@@ -27,7 +26,7 @@ from typing import TYPE_CHECKING
 from urllib.parse import unquote
 
 if TYPE_CHECKING:
-    from collections.abc import Callable, Iterable
+    from collections.abc import Callable, Iterable, Iterator
 
 # The reader names a test instruments on the facade are reached as attributes of
 from ..trust_patterns import ENV_ASSIGNMENT_RE
@@ -37,7 +36,7 @@ from ..trust_patterns import ENV_ASSIGNMENT_RE
 # keep resolving the unpatched object and the instrument would count nothing.
 from . import argv_rules as _argv_rules
 from . import shell_normalizer as _shell_normalizer
-from .argv_floor_hosts import _GLOB_CHARS, _host_is_self
+from .argv_floor_hosts import _GLOB_CHARS, _glob_matches, _host_is_self
 from .argv_floor_self import (
     _SELF_FLOOR_QUOTE_JUNK_RE,
     _heredoc_data_view,
@@ -536,21 +535,68 @@ def _ssh_verb_basename(token: str) -> str:
     return base[: -len(".exe")] if base.endswith(".exe") else base
 
 
-def _ssh_family_verb(token: str) -> "str | None":
-    """The ssh-family verb *token* invokes, or None.
+def _ssh_family_verbs(token: str) -> "tuple[str, ...]":
+    """Every ssh-family verb *token* can invoke, in sorted order; empty if none.
 
     Path-qualified (``/usr/bin/ssh``) and Windows (``ssh.exe``) spellings
     resolve to the bare verb.  A glob basename that CAN expand to one
-    (``s?h``, see ``_GLOB_CHARS``) resolves to the verb it can name.
+    (``s?h``, see ``_GLOB_CHARS``) resolves to every verb it can name:
+    ``s??`` names ``scp`` and ``ssh``, and the walk judges the line as each.
+    The order is fixed, so no verdict follows the per-process hash seed.
     """
     base = _ssh_verb_basename(token)
     if base in _SSH_FAMILY_VERBS:
-        return base
-    if _GLOB_CHARS.intersection(base):
-        for verb in _SSH_FAMILY_VERBS:
-            if fnmatch.fnmatchcase(verb, base) or fnmatch.fnmatchcase(verb + ".exe", base):
-                return verb
-    return None
+        return (base,)
+    if not _GLOB_CHARS.intersection(base):
+        return ()
+    return tuple(
+        verb
+        for verb in sorted(_SSH_FAMILY_VERBS)
+        if _glob_matches(verb, base) or _glob_matches(verb + ".exe", base)
+    )
+
+
+def _ssh_family_verb(token: str) -> "str | None":
+    """The first verb ``_ssh_family_verbs`` gives for *token*, or None."""
+    verbs = _ssh_family_verbs(token)
+    return verbs[0] if verbs else None
+
+
+def _frame_verb_choices(
+    tokens: "list[str]",
+    executed: "set[int]",
+    run_globs: "set[int]",
+    bound: "dict[str, tuple[str, ...]]",
+    case_patterns: "set[int]",
+) -> "Iterator[tuple[int, str, str | None, bool]]":
+    """``(index, token, verb, glob_verb)`` per token, once per verb it can be (``s??``
+    comes as ``scp`` and as ``ssh``, toward deny); ``None`` when it names none.
+    Lazy, so a copy the walk binds in *bound* applies to later tokens. A glob bash
+    does not run that ends its command (``git add *;``) is an operand. ``glob_verb``
+    marks a bare glob bash RUNS (``s?h``, ``env s?h``): its operands keep host glob
+    matching, while the same glob as an operand, or a lone ``*``, is a file name.
+    That test reads *run_globs*, *executed* plus the glued-split run positions.
+    A ``case`` arm's pattern word (*case_patterns*) is never a verb.
+    """
+    for i, token in enumerate(tokens):
+        if i in case_patterns:
+            yield i, token, None, False
+            continue
+        verbs = _ssh_family_verbs(token)
+        globbed = bool(verbs) and _ssh_verb_basename(token) not in verbs
+        if globbed and i not in executed and token.endswith((";", "|")):
+            verbs = ()
+        glob_verb = (
+            bool(verbs)
+            and globbed
+            and not any(sep in token for sep in "/\\")
+            and (i not in run_globs or not token.strip("*"))
+        )
+        if not verbs and bound:
+            stripped = token.strip("\"'")
+            verbs = bound.get(stripped, ()) or bound.get(_program_basename(stripped), ())
+        for verb in verbs or (None,):
+            yield i, token, verb, glob_verb
 
 
 # ssh_config keywords that SET the destination.  ``-o hostname=…`` rewrites
@@ -1276,6 +1322,9 @@ def _judge_ssh_to_self(text_lower: str, own_line: bool, raw_text: "str | None" =
     ``export`` / ``declare -x`` / ``typeset -x`` persists through the command
     boundary.
     """
+    # One simple ``gh search`` line runs only gh, which runs none of its words.
+    if own_line and raw_text is not None and _argv_rules.is_one_plain_gh_search_line(raw_text):
+        return False
     # A here-document body that no program on the line runs is data, not argv: the
     # self floor's view blanks it, and the line read that way may allow. The view
     # reads neither a ``\r`` (it drops one from a tag but not from the closing line,
@@ -1302,8 +1351,10 @@ def _judge_ssh_to_self(text_lower: str, own_line: bool, raw_text: "str | None" =
     # the reset is a purely ADDITIONAL denial and never removes one main had.
     # The bodies are found on the words as written (*cased*), since bash closes a body
     # only on its tag with case; without them, on the lowered line as before.
+    messages = not _HEREDOC_RESET.get()
     if own_line and "<<" in text_lower and _HEREDOC_RESET.get():
         reset = _shell_normalizer._heredoc_body_quotes_literal(cased or text_lower)
+        messages = reset == (cased or text_lower)
         text_lower = reset.lower() if cased is not None else reset
     # Single quotes read as literal only in the caller's own line, and only when it
     # has no live substitution opener before the splices below rewrite it: a spliced
@@ -1337,8 +1388,11 @@ def _judge_ssh_to_self(text_lower: str, own_line: bool, raw_text: "str | None" =
     if _function_call_binds_self(kept):
         return True
     # The mask above keeps double-quoted text as data, but bash runs a ``$(...)``
-    # there, so each such body is judged as a command line of its own.
-    if any(map(_is_ssh_to_self, _double_quoted_substitution_bodies(unmasked))):
+    # there, so each such body is judged as a command line of its own. Under the reset,
+    # message text is cut only on an own line it left as written: a body and closing
+    # line it removed leave a heredoc bash never reads.
+    bodies = _double_quoted_substitution_bodies(unmasked, messages)
+    if any(map(_is_ssh_to_self, bodies)):
         return True
     # A self-targeting ``RSYNC_RSH`` set in one frame is inherited by
     # LATER frames (an exported value, or a command-scoped prefix on a command
@@ -1356,7 +1410,7 @@ def _judge_ssh_to_self(text_lower: str, own_line: bool, raw_text: "str | None" =
     # an ssh-family binary, bound to the verb they now carry.  Shared across
     # frames (a copy staged in a wrapper payload reaches its siblings); a
     # copy staged in an EARLIER command line is the documented residual.
-    bound_program_verbs: "dict[str, str]" = {}
+    bound_program_verbs: "dict[str, tuple[str, ...]]" = {}
     framed = _self_frames(text_lower, literal)
     frames = [tokens for _source, tokens in framed]
     # A wrapper's option words are read in the case they were written in
@@ -1396,6 +1450,11 @@ def _judge_ssh_to_self(text_lower: str, own_line: bool, raw_text: "str | None" =
         # when every case in the frame is plainly written, judged on the words as
         # the user wrote them; any other shape reads every word as a possible verb.
         case_patterns = _plain_case_pattern_indices(tokens, written_source)
+        # Bash runs ``s?h`` in ``cd tmp;s?h``. The glued-split reading only adds
+        # run positions, and only the glob verb test reads them.
+        run_globs = executed | _argv_rules._executed_program_indices(
+            tokens, cased_tokens, glue_split=True
+        )
         # Only a submitted line that is one simple ``git add`` gets this reading.
         file_operands = (
             _argv_rules._file_operand_indices(tokens, cased_tokens)
@@ -1412,50 +1471,14 @@ def _judge_ssh_to_self(text_lower: str, own_line: bool, raw_text: "str | None" =
         xargs_prefix_index: "int | None" = None  # a bare ``xargs`` in this simple command
         # Once per FRAME, not once per verb token: see ``_is_credential_mint``.
         disqualified: "bool | None" = None
-        for i, token in enumerate(tokens):
-            verb = None if i in case_patterns else _ssh_family_verb(token)
-            # A glob that bash does not run and that ends its command (``git add
-            # *; curl localhost:3000``) is that command's last operand, not an
-            # ssh verb whose operand scan would run on past the ``;``.
-            if (
-                verb is not None
-                and _ssh_verb_basename(token) != verb
-                and i not in executed
-                and token.endswith((";", "|"))
-            ):
-                verb = None
-            # A bare glob (``s?h``) that bash RUNS -- program
-            # position, or the program a wrapper runs (``env s?h``) -- is an ssh
-            # verb whose glob operands (``local*``) keep host glob matching.  The
-            # same glob as another program's operand (``tar … s* *.*``,
-            # ``find s* l*``) is a filename: it already spends the one filesystem
-            # expansion this floor models, so a glob after it is not read as this
-            # host.  Two wildcard words in a row are every five-field cron
-            # schedule (``0 * * * *``), and a working directory that expands both
-            # into a self connection also makes a lone ``*`` that whole command
-            # line, which no static floor reads.  A verb glob with a directory part
-            # (``/usr/bin/s?h``) expands outside it, so its operands keep glob
-            # host matching.  A word of only ``*`` keeps the filename reading
-            # wherever it sits: it is the field of a cron schedule
-            # (``* * * * * root …``) far more often than a program.
-            glob_verb = (
-                verb is not None
-                and _ssh_verb_basename(token) != verb
-                and not any(sep in token for sep in "/\\")
-                and (i not in executed or not token.strip("*"))
-            )
-            # A wildcard that is a plain ``git add`` operand (``_file_operand_indices``)
-            # is a file name: the words after it get no DNS lookup, only the own-name
-            # and literal loopback checks. Any slot not proven a file operand keeps
-            # the DNS check (``sshpass s?h <alias>``, ``find -exec s?h …``).
+        for i, token, verb, glob_verb in _frame_verb_choices(
+            tokens, executed, run_globs, bound_program_verbs, case_patterns
+        ):
+            # A plain ``git add`` operand glob (``_file_operand_indices``) is a file name:
+            # the words after it skip the DNS lookup, never the own-name/loopback checks.
             filename_glob = (
                 verb is not None and _ssh_verb_basename(token) != verb and i in file_operands
             )
-            if verb is None and bound_program_verbs and i not in case_patterns:
-                stripped_prog = token.strip("\"'")
-                verb = bound_program_verbs.get(stripped_prog) or bound_program_verbs.get(
-                    _program_basename(stripped_prog)
-                )
             if verb is None:
                 stripped_tok = token.strip("\"'")
                 if rsync_env.observe(token, stripped_tok, i in executed):
@@ -1490,11 +1513,11 @@ def _judge_ssh_to_self(text_lower: str, own_line: bool, raw_text: "str | None" =
                         operands.append(peeked)
                     if len(operands) >= 2:
                         for source in operands[:-1]:
-                            bound_verb = _ssh_family_verb(source)
-                            if bound_verb is not None:
+                            bound_verbs = _ssh_family_verbs(source)
+                            if bound_verbs:
                                 dest = operands[-1]
-                                bound_program_verbs[dest] = bound_verb
-                                bound_program_verbs[_program_basename(dest)] = bound_verb
+                                bound_program_verbs[dest] = bound_verbs
+                                bound_program_verbs[_program_basename(dest)] = bound_verbs
                                 break
                 cmd_start = _ends_argv(token) or (
                     cmd_start and _ENV_ASSIGN_PREFIX_RE.match(stripped_tok) is not None
@@ -1579,6 +1602,14 @@ def _judge_ssh_to_self(text_lower: str, own_line: bool, raw_text: "str | None" =
                     if _proxyjump_value_targets_self(_unmask_separators(stripped)):
                         return True
                 elif ">" in stripped or "<" in stripped:
+                    # A quoted ``>``/``<`` can sit inside an option's value
+                    # (``-o proxycommand='ssh h >x'``): check that value as the
+                    # option and operand branches below do.
+                    option_word = not opts_terminated and stripped.startswith("-")
+                    if _routing_option_value_targets_self(
+                        _unmask_separators(stripped), value_slot=option_shadow or option_word
+                    ):
+                        return True
                     # A redirection construct.  The part before the operator is
                     # an ordinary word when non-numeric
                     # (``localhost>/dev/null``); a bare or fd-prefixed operator

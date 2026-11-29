@@ -240,9 +240,10 @@ function BulkActions({ selectedIds, items, onDone, onActed }: { selectedIds: Set
     {selectedIds.size > 0 && (
     <div className="flex items-center gap-2 px-3 py-2 bg-accent/5 border border-accent/20 rounded-lg mb-3">
       <span className="text-[13px] text-text-strong font-medium">{i18nT('pages.knowledge.index.selected_count', { count: selectedIds.size })}</span>
-      <Btn disabled={pending} onClick={() => bulkArchiveMutation.mutate({ status: 'archived', ids: Array.from(selectedIds) })}>{i18nT('pages.knowledge.index.archive')}</Btn>
-      <Btn disabled={pending} onClick={() => { void handleBulkDelete() }}>{i18nT('pages.knowledge.index.delete')}</Btn>
-      <Btn onClick={copySelected}><Copy size={12} /> {copied ? i18nT('pages.knowledge.index.copied') : i18nT('pages.knowledge.index.copy_content')}</Btn>
+      {/* Filled, with the strong edge: the plain edge vanishes on the tint. */}
+      <Btn className="border-border-strong bg-bg-elevated" disabled={pending} onClick={() => bulkArchiveMutation.mutate({ status: 'archived', ids: Array.from(selectedIds) })}>{i18nT('pages.knowledge.index.archive')}</Btn>
+      <Btn className="border-border-strong bg-bg-elevated" disabled={pending} onClick={() => { void handleBulkDelete() }}>{i18nT('pages.knowledge.index.delete')}</Btn>
+      <Btn className="border-border-strong bg-bg-elevated" onClick={copySelected}><Copy size={12} /> {copied ? i18nT('pages.knowledge.index.copied') : i18nT('pages.knowledge.index.copy_content')}</Btn>
       <button onClick={onDone} className="ml-auto text-[12px] text-muted hover:text-text bg-transparent border-none cursor-pointer">{i18nT('pages.knowledge.index.clear')}</button>
     </div>
     )}
@@ -717,7 +718,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
         <div role="tablist" aria-label={i18nT('pages.knowledge.index.knowledge_library')} className="flex gap-1">
           {TABS.map((t, i) => {
             const { ref, ...roving } = rovingTab(i)
-            const tabClass = `flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium border-b-2 transition-all bg-transparent cursor-pointer shrink-0 whitespace-nowrap ${tab === t ? 'border-accent text-text font-semibold' : 'border-transparent text-muted hover:text-text'}`
+            const tabClass = `flex items-center gap-1.5 px-3 py-2 text-[13px] font-medium border-b-2 transition-all bg-transparent cursor-pointer shrink-0 focus-visible:outline-offset-[-2px] focus-visible:rounded-md whitespace-nowrap ${tab === t ? 'border-accent text-text font-semibold' : 'border-transparent text-muted hover:text-text'}`
             return t === 'sources' ? (
               // Its own render site, so find_ui can read the registered tab's label key.
               <button key={t} type="button" role="tab" id={tabId(t)}
@@ -855,7 +856,7 @@ export default function KnowledgePage({ embedded = false }: { embedded?: boolean
               <div ref={entitySectionRef} className="border border-accent/30 rounded-lg p-4 bg-accent/5">
                 <div className="flex items-center gap-2 mb-2">
                   <span className="text-sm font-medium text-text-strong">{i18nT('pages.knowledge.index.items_mentioning')} <Badge variant="aim">{selectedEntity}</Badge></span>
-                  <Btn aria-label={i18nT('pages.knowledge.index.clear_entity_selection')} onClick={() => { setSelectedEntity(null) }}><X size={12} /></Btn>
+                  <Btn className="border-border-strong bg-bg-elevated" aria-label={i18nT('pages.knowledge.index.clear_entity_selection')} onClick={() => { setSelectedEntity(null) }}><X size={12} /></Btn>
                 </div>
                 {/* Above any list from an earlier read, so a failed refresh is not passed off as current. */}
                 <ErrorNotice

@@ -8,7 +8,7 @@ three things around that write:
 
 * :func:`writer_principal` names the person a write is attributed to. It is
   derived by the server, never read from the request body: the verified actor
-  of a person's own dashboard request, else the author of the latest user turn
+  of a person's own dashboard request, else whoever started the turn running
   in the session that called the lessons route (the turn whose agent called
   ``learn_add``), else Unknown.
 * :func:`writer_stamp` is the reduced form stored on the lesson row
@@ -134,10 +134,9 @@ def writer_principal(request: Any, state: Any, session_key: str) -> Principal:
 
     A person's own dashboard request names its verified actor. A write the
     agent makes (the ``learn_add`` tool posts through the internal caller)
-    names the author of the latest user turn in its session. Anything else is
-    Unknown.
+    names who started the turn running in its session. Anything else is Unknown.
     """
-    from kiro_crew.shared_crew.decisions import turn_initiator
+    from kiro_crew.shared_crew.decisions import running_turn_initiator
     from kiro_crew.shared_crew.identity import actor_of
 
     try:
@@ -151,7 +150,7 @@ def writer_principal(request: Any, state: Any, session_key: str) -> Principal:
     slot = slot_for_session(state, session_key)
     if slot is None:
         return Principal.unknown()
-    return turn_initiator(getattr(slot, "messages", None))
+    return running_turn_initiator(slot)
 
 
 def crew_is_shared(state: Any, writer: Principal) -> bool:

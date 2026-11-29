@@ -30,6 +30,7 @@ from kiro_crew.dashboard import channel_handoff as ch
 from kiro_crew.hook_runtime.hook_types import HookResult
 from kiro_crew.slack import events as ev
 from kiro_crew.slack import midturn
+from kiro_crew.slack.shared_channel_agent import OTHER_WORD_TEXT
 
 #: The ⏳ the thread's own Slack queue puts on a queued message (``slack/events.py``).
 _QUEUE_REACTION = "hourglass_flowing_sand"
@@ -453,6 +454,7 @@ class TestNativeSession:
         orch.conv_log = ConversationLog(base_dir=tmp_path)
         steers: list[str] = []
         landed: list[bool] = []
+        unmarked: list[int] = []
 
         class _SteeredMidStream(ScriptedProvider):
             supports_steer = True
@@ -480,6 +482,8 @@ class TestNativeSession:
                         task_busy=True,
                     )
                 )
+                # Counted for the task this turn, and so its reply, runs in.
+                unmarked.append(midturn._unmarked_steers.get(asyncio.current_task(), 0))
                 yield make_event(EVENT_TEXT_CHUNK, text="then the tests")
                 yield make_event(EVENT_COMPLETE, stop_reason=STOP_REASON_END_TURN)
 
@@ -501,7 +505,7 @@ class TestNativeSession:
         )
         ev._track_router_task(orch, _MSG_TS, turn, None, "U_OWNER")
         await asyncio.wait_for(turn, timeout=30)
-        assert landed == [True] and steers == ["also check the tests"]
+        assert landed == [True] and steers == ["also check the tests"] and unmarked == [1]
         rows = orch.conv_log.read_messages(canonical_key(_MSG_TS))
         assert [(r["role"], r["content"]) for r in rows] == [
             ("user", "hello"),
@@ -1096,8 +1100,8 @@ class TestLinkedThread:
     @pytest.mark.parametrize(
         ("text", "runs", "refusal"),
         [
-            ("!queue !ta kirocrew", "!ta kirocrew", "⛔ Owner-only command."),
-            ("!steer !yolo", "!yolo", "⛔ Owner-only command."),
+            ("!queue !ta kirocrew", "!ta kirocrew", OTHER_WORD_TEXT),
+            ("!steer !yolo", "!yolo", OTHER_WORD_TEXT),
             ("!queue !dashboard", "!dashboard", "⛔ Not authorized."),
         ],
     )

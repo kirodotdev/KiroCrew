@@ -558,9 +558,9 @@ class TestMiscSlashCommands:
         assert "Imported 3 messages" in body and "slot-3" in body
 
     @pytest.mark.asyncio
-    async def test_allowlist_is_disabled(self, slack, sessions, owner):
+    async def test_the_removed_allowlist_word_is_an_unknown_command(self, slack, sessions, owner):
         assert await _slash("!allowlist", slack, sessions) == ""
-        assert "Multi-user access is disabled" in _texts(slack)
+        assert "Unknown command `!allowlist`. In a thread: `!stop`" in _texts(slack)
 
     @pytest.mark.asyncio
     async def test_title_sets_thread_title(self, slack, sessions, owner):
@@ -645,6 +645,7 @@ class TestChannelCommand:
         await _slash("!channel agent research-bot", slack, sessions)
         assert "Unknown agent" in _texts(slack)
         assert "`research` (Research Bot)" in _texts(slack)
+        assert "`default`" not in _texts(slack).split("Crew Bots:")[1]
 
         slack.actions.clear()
         await _slash("!channel agent Research", slack, sessions)
@@ -673,6 +674,48 @@ class TestChannelCommand:
         saved = json.loads(config_path().read_text(encoding="utf-8"))
         assert saved["slack"]["channels"]["C1"]["agent"] == "research"
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("typed", "saved_agent", "hinted"),
+        [("research", "research", True), ("demo", "demo", False), ("off", "", False)],
+    )
+    async def test_agent_subcommand_names_channel_bot_only_for_a_bot(
+        self, slack, sessions, owner, agents_dir, monkeypatch, typed, saved_agent, hinted
+    ):
+        """A Bot key's reply names `!channel bot`; a plain agent and `off` reply as before."""
+        from unittest.mock import MagicMock
+
+        from kiro_crew.config import live
+        from kiro_crew.config.loader import KiroCrewConfig, config_path
+        from kiro_crew.config.sections import KiroCrewAgentConfig
+
+        cfg = KiroCrewConfig.load()
+        cfg.agents["research"] = KiroCrewAgentConfig(kiro_agent="kirocrew")
+        monkeypatch.setattr(live, "snapshot", lambda: cfg)
+        audit = MagicMock()
+        monkeypatch.setattr(h, "sel", lambda: audit)
+        # The hint names `!channel bot`, which needs the dashboard (its Bot chat lives there).
+        monkeypatch.setattr(h, "_dashboard_state", MagicMock())
+
+        await _slash(f"!channel agent {typed}", slack, sessions)
+
+        label = f"*{saved_agent}*" if saved_agent else "default"
+        text = _texts(slack)
+        assert f"Agent for this channel: {label}" in text
+        assert ("`!channel agent off` and then `!channel bot research`" in text) is hinted
+        assert ("own session" in text) is hinted
+        if not hinted:
+            assert text.rstrip().endswith(f"Agent for this channel: {label}")
+        saved = json.loads(config_path().read_text(encoding="utf-8"))
+        assert saved["slack"]["channels"]["C1"]["agent"] == saved_agent
+        audit.log_api_access.assert_called_once_with(
+            caller="U1",
+            operation="slack.channel_agent",
+            outcome="allowed",
+            source="slack",
+            resources=f"C1:{saved_agent or 'default'}",
+        )
+
 
 # ──────────────────────────────────────────────────────────────────────
 # maybe_handle_keyword_command
@@ -693,7 +736,7 @@ class TestKeywordCommands:
             lambda s, limit=0, kind=None, include_ended=False: [],
         )
         handled = await h.maybe_handle_keyword_command(
-            "sessions", slack, sessions, "C1", "t1", "msg1", "t1", "U1"
+            "sessions", slack, sessions, "D1", "t1", "msg1", "t1", "U1"
         )
         assert handled is True
         assert "_No recent sessions._" in _texts(slack)
@@ -1092,7 +1135,7 @@ class TestSessionsHelper:
             raise OSError("history unreadable")
 
         monkeypatch.setattr("kiro_crew.slack.sessions_view._collect_recent_sessions", _boom)
-        await h._handle_sessions_command("sessions", slack, "C1", "t1", "msg1", "t1", None)
+        await h._handle_sessions_command("sessions", slack, "D1", "t1", "msg1", "t1", None)
         assert "_Sessions unavailable._" in _texts(slack)
 
     @pytest.mark.asyncio
@@ -1102,7 +1145,7 @@ class TestSessionsHelper:
             lambda s, limit=0, kind=None, include_ended=False: [{"key": "s1"}],
         )
         monkeypatch.setattr(h, "_build_sessions_blocks", lambda rows: [{"type": "divider"}])
-        await h._handle_sessions_command("sessions", slack, "C1", "t1", "msg1", "t1", None)
+        await h._handle_sessions_command("sessions", slack, "D1", "t1", "msg1", "t1", None)
         assert [a for a in slack.actions if a[0] == "blocks"]
 
 

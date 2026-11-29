@@ -99,6 +99,7 @@ async def _run_turn(
     interpret_commands: bool,
     drain: bool,
     agent: str | None = None,
+    quick_prompts: bool = True,
 ) -> bool:
     """Run one model turn for a message ``handle_message`` admitted, then drain.
 
@@ -115,7 +116,8 @@ async def _run_turn(
     *thread* is the message's own Topic id, which the voice leg answers in;
     *reply_thread* is the Topic the route resolved for every other reply.
     *agent* is the agent read with *session_key* before admission; ``None``
-    resolves the route's agent here.
+    resolves the route's agent here. *quick_prompts* off sends a leading
+    quick-prompt token as written: an option press passes it.
     """
     from kiro_crew.telegram import transport_dispatch as facade
 
@@ -127,9 +129,11 @@ async def _run_turn(
         if persisted:
             agent = persisted
 
+    # Only the owner is asked to approve a tool. Anyone else would be answering
+    # their own request, so they get no prompt and the tool is denied.
     decider = (
         facade.TelegramApprovalDecider(session_key=session_key)
-        if self.approval_mode == APPROVAL_INTERACTIVE
+        if self.approval_mode == APPROVAL_INTERACTIVE and self._is_owner(user_id)
         else None
     )
     renderer = facade.TelegramRenderer(
@@ -469,6 +473,7 @@ async def _run_turn(
             # no @handle, which ``build_message`` treats as "omit the line".
             user_display_name=getattr(msg, "username", "") or None,
             tab_notices=_tab_notices,
+            quick_prompts=quick_prompts,
             _admission_timeout=TURN_BUILD_ADMISSION_TIMEOUT_SECS,
             **_typed_span,
         )

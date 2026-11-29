@@ -10,6 +10,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AlertTriangle, ArrowDown, Check, ChevronLeft, ChevronRight, Loader, Loader2, MessageCircleQuestionMark, MessageSquare, Pause, PencilLine, CircleStop, EyeOff, X } from 'lucide-react'
 import { safeGetItem, safeSetItem } from '../../../utils/safeStorage'
+import { CREW_PANEL_VIEW_EVENT, takeCrewPanelView, type CrewPanelView } from './crewPanelView'
 import { useCrewBack, type CrewBack } from '../../../components/crew/useCrewBack'
 import { api } from '../../../api/client'
 import type { CrewWorker, ConductorModeRun } from '../../../types'
@@ -32,7 +33,7 @@ import { CrewStatusDot } from '../../../components/crew/CrewModeMarks'
 import CrewApprovalCards, { crewApprovalRequests } from '../../../components/crew/CrewApprovalCards'
 import { crewRouteNotServed, crewSubDispatcher, crewWorkerGroup, mergeCrewWorkers, searchCrewWorkers } from '../../../lib/crewWorkers'
 import { fmtRelativeTime } from '../sessionOrder'
-import { CREW_FINISHED_OPEN_KEY, CREW_WORKER_SEARCH_MIN, CrewPanelBack, CrewWorkerSearch, openCrewSession, reopenCrewWorker, useCrewWorkerQuery, useCrewWorkers, useLiveCrewWorkers } from './CrewWorkerList'
+import { CREW_FINISHED_OPEN_KEY, CREW_WORKER_SEARCH_MIN, CrewPanelBack, CrewShowOlder, CrewWorkerSearch, openCrewSession, reopenCrewWorker, useCrewWorkerQuery, useCrewWorkers, useLiveCrewWorkers } from './CrewWorkerList'
 import { usePersistedBool } from '../../../hooks/usePersistedBool'
 import { RadioChipGroup, radioChip } from '../../../components/RadioChipGroup'
 import { useCrewMode } from '../../../hooks/usePreviewFlag'
@@ -41,11 +42,12 @@ import { conductorModeRunState, type ConductorModeRunState } from '../../../lib/
 
 export interface ConductorModeCounts { total: number; done: number; running: number; approvals: number; questions: number }
 
-export function conductorModeCounts(workers: readonly CrewWorker[], approvals: number, questions: number): ConductorModeCounts {
+/** `closedOmitted`: the closed workers the list answer left out, all done. */
+export function conductorModeCounts(workers: readonly CrewWorker[], approvals: number, questions: number, closedOmitted = 0): ConductorModeCounts {
   const g = workers.map(crewWorkerGroup)
   return {
-    total: workers.length,
-    done: g.filter(x => x === 'done').length,
+    total: workers.length + closedOmitted,
+    done: g.filter(x => x === 'done').length + closedOmitted,
     running: g.filter(x => x === 'working').length,
     approvals,
     questions,
@@ -825,7 +827,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   // The same pending-question record the chat's own card reads.
   const pendingQuestion = useAppSelector(st => pendingQuestionFor(st.chat.pendingQuestions, root))
   const questionCount = pendingQuestion?.questions?.length ? 1 : 0
-  const c = conductorModeCounts(workers, approvals.length, questionCount)
+  const closedOmitted = listed.data?.closed_omitted ?? 0
+  const c = conductorModeCounts(workers, approvals.length, questionCount, closedOmitted)
   const waitingNames = [...new Set(approvals.map(a => a.title))]
   // Same query key and read as the side panel's Summary tab, so one cache serves both.
   const summary = useQuery({ queryKey: ['session-summary', root], queryFn: () => api.sessionSummary(root), enabled: !!root, staleTime: 30_000, retry: false })
@@ -865,6 +868,8 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
   const unfinishedTops = tree.filter(n => !n.allDone)
   const finishedTops = tree.filter(n => n.allDone)
   const finishedCount = finishedTops.reduce((s, n) => s + n.size, 0)
+  // The closed members the answer left out are finished, but a search never read them.
+  const finishedOmitted = searching ? 0 : closedOmitted
   // Only a top-level row can have a crew when any row has one.
   const gutter = tree.some(n => n.kids.length > 0)
   const [foldChoices, setFoldChoices] = useState(readCrewBoardExpanded)
@@ -886,7 +891,25 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
       onToggle={searching ? undefined : () => toggleRow(n, pathToViewing.has(n.w.key))} onOpen={n.w.remote_crew ? undefined : () => open(n.w)}
       pausedIn={pause?.stopped.includes(n.w.key) ? root : undefined} />
   )
-  const [view, setView] = useState<'status' | 'list'>('status')
+  const [view, setView] = useState<CrewPanelView>('status')
+  // A request to show the Workers list (`requestCrewPanelList`): one left before
+  // this panel mounted, taken in the effect (a state initializer runs twice under
+  // StrictMode and would drop it), and one sent while the panel is on screen.
+  // Only the conductor's own Board takes it: a worker's Board shows the same crew
+  // and is on screen while the click switches to the conductor, so it leaves the
+  // request for the Board that mounts there.
+  useEffect(() => {
+    if (viewing !== root) return
+    const pendingView = takeCrewPanelView(root)
+    if (pendingView) setView(pendingView)
+    const onRequest = (e: Event) => {
+      if ((e as CustomEvent<string>).detail !== root) return
+      const next = takeCrewPanelView(root)
+      if (next) setView(next)
+    }
+    window.addEventListener(CREW_PANEL_VIEW_EVENT, onRequest)
+    return () => window.removeEventListener(CREW_PANEL_VIEW_EVENT, onRequest)
+  }, [root, viewing])
   const [doneOpen, setDoneOpen] = useState(false)
   const [droppedOpen, setDroppedOpen] = useState(false)
   // The work ledger through the Crew page's own read (GET /api/crew-board), same key and cadence.
@@ -1142,16 +1165,17 @@ export default function ConductorModeCrewPanel({ root, viewing, active, onAct }:
           <ul className="space-y-1.5">
             {unfinished.map(memberRow)}
           </ul>
-          {finishedTops.length > 0 && (
+          {(finishedTops.length > 0 || finishedOmitted > 0) && (
             <details className="group" data-testid="conductor-mode-finished" open={searching || finishedOpen}
               onToggle={e => { if (!searching) setFinishedOpen((e.currentTarget as HTMLDetailsElement).open) }}>
               <summary className="flex items-center gap-1 cursor-pointer list-none text-[12px] text-muted hover:text-text py-1">
                 <ChevronRight size={14} className="transition-transform group-open:rotate-90" aria-hidden="true" />
-                {i18nT('components.crewMode.conductor_mode_finished', { n: finishedCount })}
+                {i18nT('components.crewMode.conductor_mode_finished', { n: finishedCount + finishedOmitted })}
               </summary>
               <ul className="space-y-1.5 mt-1">
                 {finished.map(memberRow)}
               </ul>
+              <CrewShowOlder root={root} omitted={closedOmitted} />
             </details>
           )}
         </div>

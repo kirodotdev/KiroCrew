@@ -11,11 +11,12 @@ object per name, the manifest, owners never importing their facade, no shared gl
 rebound). These tests pin what is particular to this facade: every name the test trees
 patch through it reaches every module holding it, and the scan finds the seams it is known
 to have; the owners are exactly the ``session_storage_parts`` modules, layered lowest
-first, the package init defines nothing and no two owners define one name; the facade
-binds every name its owners define but the two caches ``store_inventory`` rebinds, and
-forwards no table; the names served from outside the family stay visible to type
-checkers; the store keeps logging, and naming its exceptions, under the facade's name; and
-a facade write of the scan cache is still the cache a cached scan answers from.
+first, and no module outside the family imports one; the package init defines nothing and
+no two owners define one name; the facade binds every name its owners define but the two
+caches ``store_inventory`` rebinds, and forwards no table; the names served from outside
+the family stay visible to type checkers; the store keeps logging, and naming its
+exceptions, under the facade's name; and a facade write of the scan cache is still the
+cache a cached scan answers from.
 """
 
 from __future__ import annotations
@@ -30,6 +31,7 @@ from pathlib import Path
 from types import ModuleType
 
 import facade_mirror_scan
+import owner_import_scan
 import pytest
 import source_corpus
 
@@ -165,6 +167,24 @@ def test_the_owners_are_every_parts_module_in_layer_order() -> None:
         if later:
             late[owner] = later
     assert late == {}
+
+
+def test_only_the_family_imports_an_owner() -> None:
+    """A module outside the family that imported an owner would hold bindings the
+    facade's mirror never indexes, so a patch through the facade would miss it."""
+    owners = frozenset(_index().owners)
+    family = {
+        f"{name.removeprefix('kiro_crew.').replace('.', '/')}.py" for name in (FACADE, *owners)
+    }
+    sources = source_corpus.iter_candidate_sources(
+        require_any=tuple(name.rpartition(".")[2] for name in owners)
+    )
+    importers = owner_import_scan.owner_importers(
+        sources, source_corpus.src_root(), lambda name: name in owners
+    )
+    # An owner importing a lower owner proves the scan reads real imports.
+    assert "session_storage_parts/batch_removal.py" in importers
+    assert importers - family == set()
 
 
 def test_the_package_init_defines_nothing() -> None:

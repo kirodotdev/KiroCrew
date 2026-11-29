@@ -372,6 +372,9 @@ def test_a_readable_uncarried_deny_is_named_as_refused_by_the_gate() -> None:
     notice = spec_keys_notice("a", lost)
     assert "no effect" not in notice and "is not refused" not in notice
     assert "refuses a plain command they name, and each command of a plain chain" in notice
+    assert "a quote, a backslash, a non-ASCII character, PowerShell's --%, # or [[ in a chain" in (
+        notice
+    )
 
 
 @pytest.mark.parametrize(
@@ -379,6 +382,10 @@ def test_a_readable_uncarried_deny_is_named_as_refused_by_the_gate() -> None:
     [
         ("cd app && docker push x", True),
         ("ls; docker push x", True),
+        ("cd D:/app && docker push x", True),
+        ("cd D:\\app && docker push x", False),
+        ("cd café && docker push x", False),
+        ("ls --% && docker push x", False),
         ("echo $(docker push x)", False),
         ("echo `docker push x`", False),
         ("docker push x > out", False),

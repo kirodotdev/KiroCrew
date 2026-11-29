@@ -49,20 +49,20 @@ from kiro_crew.snapshot_components import (
 from kiro_crew.staging import staging_dir
 
 
-def _caller_name() -> str:
+def _caller_name(default: str = "unknown") -> str:
     """The account running the command, for the audit row and the manifest.
 
     ``USER`` first, so a run with a non-empty ``USER`` records that name; then
-    ``USERNAME``, which Windows sets instead; then the login the OS reports; ``unknown``
+    ``USERNAME``, which Windows sets instead; then the login the OS reports; *default*
     when none of them names one.
     """
     name = os.environ.get("USER") or os.environ.get("USERNAME")
     if name:
         return name
     try:
-        return getpass.getuser() or "unknown"
+        return getpass.getuser() or default
     except (ImportError, KeyError, OSError):
-        return "unknown"
+        return default
 
 
 def _fsize(p: Path) -> int:

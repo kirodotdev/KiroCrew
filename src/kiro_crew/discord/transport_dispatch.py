@@ -1056,6 +1056,8 @@ class DiscordDispatcher:
                     else None
                 ),
                 skill_trigger_text=skill_trigger_text,
+                # Only an option press carries a tag; its label goes as written.
+                quick_prompts=not origin_tag,
             )
             if resumed_key is None and outcome.stop_reason is not None:
                 # The pick is what `!model` shows and a cold start re-applies, so

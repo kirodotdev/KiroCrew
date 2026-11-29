@@ -22,6 +22,8 @@ import socket
 import urllib.error
 import urllib.parse
 import urllib.request
+from collections.abc import Callable
+from pathlib import Path
 
 from kiro_crew.app_lifecycle_client import _socket_unavailable
 from kiro_crew.asset_downloader import network_failure_cause
@@ -32,6 +34,12 @@ from kiro_crew.port_resolution import resolve_client_port_ex
 from kiro_crew.terminal_safe import safe_terminal_line
 
 _TIMEOUT_SECS = 30
+
+#: How long a batch reuses one minted credential: half the ``ttl=2m`` it is minted
+#: with, so it is never sent near its expiry. Each mint registers a one-time link
+#: nonce and the gateway keeps only the newest 50, so a mint per key would push out
+#: sign-in links nobody has opened yet.
+CREDENTIAL_REUSE_SECS = 60.0
 
 #: The dashboard's own static session key, which the browser dashboard sends too.
 #: ``_memory_write_gate`` checks it only after the owner gate has already passed.
@@ -114,12 +122,8 @@ def _gateway_peer_verifier(port: int):
     return _verify
 
 
-def forget_via_gateway(key: str, *, expect_value_json: str, superseded_by: str | None) -> None:
-    """Tombstone *key* through the gateway's owner-gated delete route.
-
-    Returns only when the gateway answered ``ok``. Raises :class:`AlreadyAbsent` on
-    404 and :class:`ForgetRefused` on every other refusal, including no gateway.
-    """
+def _gateway() -> tuple[str, str, Path, Callable[[socket.socket], None]]:
+    """``(base url, local secret, socket path, peer check)`` for this home's gateway."""
     port, _evidence_backed = resolve_client_port_ex(None)
     # The socket carries the request, so the secret is the port-keyed one; see
     # app_lifecycle_client._post_lifecycle_action for why no dial_host is passed.
@@ -129,9 +133,16 @@ def forget_via_gateway(key: str, *, expect_value_json: str, superseded_by: str |
             "no running gateway for this home; start it with `kirocrew gateway`. "
             "Nothing was forgotten."
         )
-    socket_path = dashboard_socket_path(port)
-    verify_peer = _gateway_peer_verifier(port)
     base = "http://127.0.0.1:%d" % port
+    return base, secret, dashboard_socket_path(port), _gateway_peer_verifier(port)
+
+
+def mint_credential() -> str:
+    """Mint a two-minute owner credential through ``/api/token/local``.
+
+    Raises :class:`ForgetRefused` when no verified gateway grants one.
+    """
+    base, secret, socket_path, verify_peer = _gateway()
     mint = urllib.request.Request(
         f"{base}/api/token/local?ttl=2m", headers={"X-Local-Secret": secret}
     )
@@ -161,7 +172,26 @@ def forget_via_gateway(key: str, *, expect_value_json: str, superseded_by: str |
     credential = minted.get("token") if isinstance(minted, dict) else None
     if not isinstance(credential, str) or not credential:
         raise ForgetRefused("the gateway returned an empty local credential")
+    return credential
 
+
+def forget_via_gateway(
+    key: str,
+    *,
+    expect_value_json: str,
+    superseded_by: str | None,
+    credential: str | None = None,
+) -> None:
+    """Tombstone *key* through the gateway's owner-gated delete route.
+
+    *credential* is one :func:`mint_credential` returned, which a batch reuses for
+    up to :data:`CREDENTIAL_REUSE_SECS`; without it, one is minted for this delete.
+    Returns only when the gateway answered ``ok``. Raises :class:`AlreadyAbsent` on
+    404 and :class:`ForgetRefused` on every other refusal, including no gateway.
+    """
+    if credential is None:
+        credential = mint_credential()
+    base, _secret, socket_path, verify_peer = _gateway()
     body: dict[str, str] = {"expect_value_json": expect_value_json}
     if superseded_by is not None:
         body["superseded_by"] = superseded_by

@@ -27,9 +27,11 @@ else ever reaches the pipe.
 from __future__ import annotations
 
 import base64
+import functools
 import gzip
 import json
 import re
+import socket
 import sys
 import time
 import traceback
@@ -67,7 +69,7 @@ _ALLOWLIST: dict[str, tuple[str, tuple[str, ...]]] = {
     "current_tab": ("current_tab", ()),
     "js": ("js", ("expression", "target_id")),
     "cdp": ("_local_cdp", ("method", "params")),
-    "http_get": ("_local_http_get", ("url", "headers", "timeout")),
+    "http_get": ("_local_http_get", ("url", "headers", "timeout", "addresses")),
     "js_isolated": ("_local_js_isolated", ("expression",)),
     "frame_owner_count": ("_local_frame_owner_count", ()),
     "closed_secret_count": ("_local_closed_secret_count", ()),
@@ -121,8 +123,58 @@ class _NoRedirect(urllib.request.HTTPRedirectHandler):
         return None
 
 
+def _pinned_connect(addresses: list[str]) -> Callable[..., socket.socket]:
+    """``HTTPConnection._create_connection`` dialing only *addresses*, in order."""
+
+    def connect(address: tuple[str, int], *args: Any, **kwargs: Any) -> socket.socket:
+        last: OSError = OSError(f"{address[0]} did not resolve to an approved address")
+        for ip in addresses:
+            try:
+                return socket.create_connection((ip, address[1]), *args, **kwargs)
+            except OSError as exc:
+                last = exc
+        raise last
+
+    return connect
+
+
+class _PinnedOpen:
+    """A handler whose DIRECT connection goes only to the addresses the gateway approved.
+
+    The gateway resolved the URL's host name and vetted every answer; dialing those
+    addresses, not the name, keeps a second lookup from landing somewhere else. The
+    TLS name check still uses the host name. A request through a proxy
+    (``HTTP(S)_PROXY``) is left alone: the proxy, not this process, reaches the host.
+    """
+
+    addresses: list[str] = []
+
+    def do_open(self, http_class: Any, req: Any, **kwargs: Any) -> Any:
+        if not (req.has_proxy() or req._tunnel_host):
+            http_class = functools.partial(_pinned_conn, http_class, self.addresses)
+        return super().do_open(http_class, req, **kwargs)  # type: ignore[misc]
+
+
+def _pinned_conn(base: Any, addresses: list[str], host: str, **kwargs: Any) -> Any:
+    conn = base(host, **kwargs)
+    conn._create_connection = _pinned_connect(addresses)
+    return conn
+
+
+class _PinnedHTTP(_PinnedOpen, urllib.request.HTTPHandler):
+    pass
+
+
+class _PinnedHTTPS(_PinnedOpen, urllib.request.HTTPSHandler):
+    pass
+
+
 def _local_http_get(
-    helpers: Any, url: str, headers: dict[str, str] | None = None, timeout: float = 20.0
+    helpers: Any,
+    url: str,
+    headers: dict[str, str] | None = None,
+    timeout: float = 20.0,
+    addresses: list[str] | None = None,
 ) -> Any:
     """Harness ``http_get``'s plain urllib GET, without following a redirect.
 
@@ -130,12 +182,19 @@ def _local_http_get(
     ``{"status", "location"}`` and the next hop is a new call that is judged and
     asked again. At most :data:`HTTP_BODY_CAP_BYTES` of the body are read (after
     gzip), so a huge response cannot fill this process; the gateway cuts far below
-    that. Harness's hosted fetch proxy is not used.
+    that. Harness's hosted fetch proxy is not used. *addresses*, when given, are the
+    only ones a direct connection may dial (:class:`_PinnedOpen`); an empty list
+    means the name did not resolve, so no direct connection is made.
     """
     del helpers
     h = {"User-Agent": "Mozilla/5.0", "Accept-Encoding": "gzip"}
     h.update(headers or {})
-    opener = urllib.request.build_opener(_NoRedirect)
+    pinned: list[Any] = []
+    if addresses is not None:
+        for handler in (_PinnedHTTP(), _PinnedHTTPS()):
+            handler.addresses = [str(a) for a in addresses]
+            pinned.append(handler)
+    opener = urllib.request.build_opener(_NoRedirect, *pinned)
     try:
         with opener.open(urllib.request.Request(url, headers=h), timeout=timeout) as r:
             body: Any = r

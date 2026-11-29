@@ -111,6 +111,37 @@ def test_collect_artifact_paths_finds_absolute_file_paths() -> None:
     assert all(p.startswith("/") and "." in p.rsplit("/", 1)[-1] for p in out)
 
 
+@pytest.mark.parametrize(
+    "template",
+    [
+        "wrote /home/u/c{c}{c}/report.md",
+        "wrote /c{c}{c}/src/report.md",
+        "wrote /home/u/a{c}b.md",
+        "wrote x{c}/home/u/a.md",
+        "wrote /home/u/a.md{c}x",
+        "{c} /home/u/a.md",
+    ],
+    ids=[
+        "folder-name",
+        "first-folder-name",
+        "file-name",
+        "glued-before",
+        "after-the-extension",
+        "list-marker",
+    ],
+)
+def test_collect_artifact_paths_reads_a_plus_exactly_like_a_hyphen(template: str) -> None:
+    # A temp dir or a C++ project folder holds `+`, so a file a run wrote there is
+    # listed like one under a folder that holds `-`.
+    with_hyphen: list[str] = []
+    _collect_artifact_paths(template.replace("{c}", "-"), with_hyphen)
+    with_plus: list[str] = []
+    _collect_artifact_paths(template.replace("{c}", "+"), with_plus)
+
+    assert with_hyphen
+    assert with_plus == [path.replace("-", "+") for path in with_hyphen]
+
+
 def test_collect_artifact_paths_ignores_non_paths() -> None:
     out: list[str] = []
     _collect_artifact_paths({"a": "hello world", "b": ["x/y", "relative/no.txt"]}, out)
@@ -196,7 +227,7 @@ def test_summary_does_not_label_an_unserializable_result_as_json() -> None:
 
 def test_summary_header_format_is_pinned_for_frontend() -> None:
     """The dashboard's WorkflowCompletionCard detects/parses completions by
-    matching this exact header shape (regex in website/.../WorkflowCompletionCard.tsx):
+    matching this exact header shape (the frontend's ``WF_COMPLETION_RE``):
 
         [Workflow completion event]\\nWorkflow `<name>` (<run_id>) -> **<status>**
 

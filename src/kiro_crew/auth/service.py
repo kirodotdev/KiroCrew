@@ -61,6 +61,10 @@ MAX_POLL_TRANSPORT_FAILURES = 3
 # the user to pick one, capped by the approved token's own expiry.
 PROFILE_CHOICE_WAIT = timedelta(minutes=10)
 
+# The store slots whose Kiro profile is the user's company's own, so its Region and
+# AWS account say where Kiro was set up (``status``'s ``profile``).
+_COMPANY_IDENTITIES = frozenset({"identity_center", "external_idp"})
+
 
 def _load_relay_viewer_cps_url() -> str:
     """``tunnel.relay_viewer_cps_url`` while ``tunnel.relay_viewer_enabled`` is on, else "".
@@ -443,6 +447,12 @@ class KasLoginService:
         spawn-time owner decision and ``kirocrew doctor`` read, so the three cannot
         disagree. A rejected refresh does NOT flip ``usable``: that is a report for
         the user to act on, not a reason to hand the spawn back to kiro-cli's login.
+
+        ``profile`` is ``{"region", "account"}`` of the Kiro profile a company
+        sign-in (IAM Identity Center or External IdP) runs in, read from its profile
+        ARN, so the card can say where the company configured Kiro. ``None`` for
+        every other sign-in: a social or Builder ID profile belongs to Kiro, not
+        to the user, so its account says nothing about where they set Kiro up.
         """
 
         def _read() -> tuple[KasToken | None, datetime | None]:
@@ -464,6 +474,11 @@ class KasLoginService:
             "has_refresh_token": bool(token.refresh_token) if token else False,
             "refresh_rejected": rejected is not None,
             "usable": token.is_usable() if token else False,
+            "profile": (
+                control_plane.profile_location(token.profile_arn)
+                if token and token.identity in _COMPANY_IDENTITIES
+                else None
+            ),
         }
 
     async def begin_device(

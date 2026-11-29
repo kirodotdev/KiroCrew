@@ -83,7 +83,14 @@ def task_run(name: str, args: dict[str, Any]) -> str:
     spec = args["spec"]
     task_name = args.get("name", "")
     _src = "cron" if mcp_core._resolve_session_key().startswith("cron:") else "mcp"
-    d = mcp_core._post("/api/taskrunner", {"spec": spec, "name": task_name, "source": _src})
+    body: dict[str, Any] = {"spec": spec, "name": task_name, "source": _src}
+    if isinstance(args.get("include_memory"), bool):
+        body["include_memory"] = args["include_memory"]
+    else:
+        # Left unset: agent.subagent_memory decides. A run a person starts never
+        # sends this, so it keeps memory as before.
+        body["memory_default"] = True
+    d = mcp_core._post("/api/taskrunner", body)
     if d.get("error"):
         return f"Error: {d['error']}"
 
@@ -720,6 +727,7 @@ if TYPE_CHECKING:  # names the owners import from elsewhere in kiro_crew, still 
     from kiro_crew import autonudge, session_directive  # noqa: F401
     from kiro_crew.agent_sdk.mcp_problems import MCP_SERVER_WAIT_SECS  # noqa: F401
     from kiro_crew.autonudge_judge import ending_phrase, screen_phrase  # noqa: F401
+    from kiro_crew.autonudge_judge_phrases import ungated_cost_phrase  # noqa: F401
     from kiro_crew.config.loader import KiroCrewConfig  # noqa: F401
     from kiro_crew.mcp_tools._limits import _MONITOR_DEFAULT_MAX_CYCLES  # noqa: F401
     from kiro_crew.monitoring.also_wake import (  # noqa: F401

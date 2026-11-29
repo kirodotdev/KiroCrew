@@ -28,7 +28,9 @@ from .argv_floor_ssh import (
     _splice_static_substitutions,
 )
 from .shell_commands import (
+    _double_quoted_substitution_spans,
     _heredoc_body_substitutions,
+    _is_message_line,
     _without_quoted_heredoc_text,
     read_commands,
 )
@@ -41,6 +43,7 @@ from .shell_normalizer import (
     _opens_comment,
     _self_tokens,
 )
+from .shell_normalizer_walk import _BACKTICK_BODY_ESCAPE_RE
 
 
 def _live_substitutions(text: str) -> "list[tuple[int, int, str]]":
@@ -153,12 +156,50 @@ def _substitution_reaches_self(text_lower: str, raw_text: "str | None" = None) -
             fresh = [p for p in nested if (p, None, False) not in seen]
             seen.update((p, None, False) for p in fresh)
             work += [(p, None, False, p not in joined_here) for p in fresh]
-        for (_start, _end, body), (_s, _e, cased_body) in zip(subs, written):
-            body = _without_quoted_heredoc_text(body)
-            kept = None if cased is None else _without_quoted_heredoc_text(cased_body)
-            if (body, kept, True) not in seen:
-                seen.add((body, kept, True))
-                work.append((body, kept, True, True))
+            # One quoting level down, a payload read from double quotes runs with its
+            # escaped openers live (``eval "echo \$(...)"``), and no frame walk judges it:
+            # read the text again with each escaped ``$(`` or backtick opener inside double
+            # quotes unescaped, as bash hands it on. Single-quoted and ANSI-C text keeps its
+            # backslashes, and so does a heredoc body, blanked out of the walk as in
+            # ``_live_substitutions``.
+            if "\\$(" in text or "\\`" in text:
+                scan = text
+                docs = read_commands(text, heredocs=True) if "<<" in text else []
+                for doc in [doc for cmd in docs for doc in cmd.heredocs]:
+                    blank = "".join(c if c == "\n" else " " for c in text[doc.start : doc.end])
+                    scan = scan[: doc.start] + blank + scan[doc.end :]
+                down = "".join(
+                    (
+                        step.char
+                        if step.state == 2
+                        and (step.text == "\\`" or scan.startswith("\\$(", step.offset))
+                        else text[step.offset : step.offset + len(step.text)]
+                    )
+                    for step in _iter_shell_chars(scan)
+                )
+                joined_down: set[str] = set()
+                for p in _nested_shell_payloads(
+                    _self_tokens(down), allow_join=allow_join, joined_out=joined_down
+                ):
+                    # As in a body, the text a ``cat`` prints from a quoted heredoc is data.
+                    cut = _without_quoted_heredoc_text(p)
+                    if p not in nested and (cut, None, True) not in seen:
+                        seen.add((cut, None, True))
+                        work.append((cut, None, True, p not in joined_down))
+        message = bool(subs) and _is_message_line(text, [(s, e) for s, e, _b in subs])
+        for (start, _end, body), (_s, _e, cased_body) in zip(subs, written):
+            body = _without_quoted_heredoc_text(body, message)
+            kept = None if cased is None else _without_quoted_heredoc_text(cased_body, message)
+            bodies = [(body, kept)]
+            if text[start] == "`" and "\\" in body:
+                # Bash removes the backslash before ``$``, a backtick or ``\`` in a
+                # backtick body before it reads the body, wherever it sits there.
+                unescaped = [_BACKTICK_BODY_ESCAPE_RE.sub(r"\1", t) for t in (body, kept or "")]
+                bodies.append((unescaped[0], None if kept is None else unescaped[1]))
+            for item in bodies:
+                if (*item, True) not in seen:
+                    seen.add((*item, True))
+                    work.append((*item, True, True))
     return False
 
 
@@ -267,9 +308,19 @@ def _reaches_self_over_ssh(text_lower: str, raw_text: "str | None" = None) -> bo
             and not any("<<" in ln and ln.endswith("\\") for ln in text_lower.split("\n"))
         ):
             view = _heredoc_data_view(cased).lower()
+        # Body bounds are found on the words as written (bash closes a heredoc only on its
+        # tag with case); a message line's body is read to its ``)`` when the flag cuts text.
+        same = cased if cased is not None and len(cased) == len(text_lower) else None
+        spans = _double_quoted_substitution_spans(same) if same else []
+        message = bool(spans) and _is_message_line(text_lower, [(a, e) for a, e, _p in spans])
+        bounds = {a + 2: e - p for a, e, p in spans if message}
         for source in _shell_payload_sources(view):
             if source == view or "\n" not in source:
                 continue
+            at = len(text_lower) - len(source)
+            body = text_lower[at : bounds.get(at, at)] if text_lower.endswith(source) else ""
+            if _without_quoted_heredoc_text(body, True) != _without_quoted_heredoc_text(body):
+                source = body
             payload_cased = _cased_payload(cased, text_lower, source)
             if payload_cased is not None:
                 payload_cased = _without_quoted_heredoc_text(payload_cased)

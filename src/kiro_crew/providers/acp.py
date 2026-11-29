@@ -840,8 +840,20 @@ class AcpProvider(LLMProvider):
         process per session) and is not a member, so subagents fall back to the
         legacy per-process path — and neither does any harness added later,
         until someone adds it deliberately.
+
+        On KAS membership is necessary, not sufficient: this provider's own
+        process must also qualify (``acp.kas_subagent_sharing.runtime_hosts_subagents``),
+        or its sub-agents keep the dedicated path.
         """
-        return self._client.backend in ACP_BACKENDS_SESSION_SHARING
+        backend = self._client.backend
+        if backend == ACP_BACKEND_KAS and backend in ACP_BACKENDS_SESSION_SHARING:
+            from kiro_crew.acp.kas_subagent_sharing import runtime_hosts_subagents
+
+            return runtime_hosts_subagents(
+                getattr(self._client, "_runtime", None),
+                chat_shared=getattr(self._client, "_shared_runtime", False) is True,
+            )
+        return backend in ACP_BACKENDS_SESSION_SHARING
 
     @property
     def manual_compact_unsupported_backend(self) -> str | None:
@@ -1112,6 +1124,12 @@ class AcpProvider(LLMProvider):
         # Only the shared runtime's session records a head (KAS, kiro_crew.session_head).
         return isinstance(self._client, AcpSessionProvider) and self._client.session_head_held
 
+    @property
+    def loads_project_memory(self) -> bool:
+        # Only the direct client records what its envelope sent; a shared-runtime
+        # session carries no such record, so Crew keeps its copy there.
+        return isinstance(self._client, AcpClient) and self._client.loads_project_memory
+
     def note_user_message(self, text: str) -> None:
         # Only the shared runtime's session starts a KAS sign-in; the direct
         # client gets the engine's own OAuth requests and has no trigger.
@@ -1122,6 +1140,11 @@ class AcpProvider(LLMProvider):
         # Only the shared runtime's session starts a KAS sign-in, as above.
         if isinstance(self._client, AcpSessionProvider):
             self._client.set_mcp_sign_in_ended_hook(hook)
+
+    def set_mcp_consent_hook(self, hook: Callable[[dict[str, str]], bool]) -> None:
+        # Only the shared runtime's session receives a KAS consent link, as above.
+        if isinstance(self._client, AcpSessionProvider):
+            self._client.set_mcp_consent_hook(hook)
 
     def mcp_sign_in_ended(self, server_name: str) -> bool:
         return isinstance(self._client, AcpSessionProvider) and self._client.mcp_sign_in_ended(
@@ -1177,6 +1200,10 @@ class AcpProvider(LLMProvider):
     def take_batch_refusal(self, request_id: str | int) -> str | None:
         """The client's batch-guard refusal reason for *request_id*, taken once."""
         return self._client.take_batch_refusal(request_id)
+
+    def take_floor_refusal(self, request_id: str | int) -> str | None:
+        """The client's security-floor refusal reason for *request_id*, taken once."""
+        return self._client.take_floor_refusal(request_id)
 
     async def reject_tool(self, request_id: str | int, reason: str = "") -> None:
         # *reason*: what the person typed with the rejection, sent only when given
@@ -1510,6 +1537,7 @@ class AcpProvider(LLMProvider):
     _bind_unbound_effort = _acp_model_effort._bind_unbound_effort
     _advertised_effort_levels = _acp_model_effort._advertised_effort_levels
     accepts_effort_level = _acp_model_effort.accepts_effort_level
+    effort_left_unapplied = _acp_model_effort.effort_left_unapplied
     supports_effort = _acp_model_effort.supports_effort
     _resolve_effort = _acp_model_effort._resolve_effort
     _set_effort_config_option = _acp_model_effort._set_effort_config_option

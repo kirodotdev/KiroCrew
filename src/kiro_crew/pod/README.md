@@ -575,7 +575,11 @@ Policy, a disabled `Schedule` service and a principal without `TASK_CREATE` all
 refuse invisibly from the client side, and without the probe each surfaces as a
 failed `pod up` blaming the worktree build. The probe result is cached per
 process, since the gate sits on the chokepoint every `schtasks` call funnels
-through.
+through. At a verb's gate, `runtime.require_backend()` turns a probe call Task
+Scheduler does not answer within its budget into a `PodError`, never
+`PodBackendAbsent`, because no answer is no proof of none; a refused delete of
+the throwaway task does not fail the gate but logs a warning naming the task
+left behind.
 
 Teardown is `stop`'s job here as on the other two. A separate mandatory lifetime
 Job supplies the whole-run proof, independent of the optional resource-ceiling

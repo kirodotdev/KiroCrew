@@ -85,6 +85,7 @@ from kiro_crew.mcp_caller import CallerContext  # noqa: F401 - not a seam
 from kiro_crew.mcp_caller import new_tenant_nonce  # noqa: F401 - not a seam
 from kiro_crew.mcp_caller import _parent_pid as _ppid_fn  # noqa: F401
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS  # noqa: F401 - not a seam
+from kiro_crew.mcp_gateway import backend_caller_scope as _scope_hooks
 from kiro_crew.mcp_gateway import socketsec  # noqa: F401
 from kiro_crew.mcp_gateway import tool_surface  # noqa: F401 - not a seam
 from kiro_crew.mcp_gateway import backend_record, credwatch, hazards, launch_approval, transport
@@ -96,6 +97,7 @@ from kiro_crew.mcp_gateway.admission import (
     DEFAULT_FLOOR,
     OUTCOME_FAILURE,
     OUTCOME_NEUTRAL,
+    SPAWN_PERMIT_INIT_WINDOW_SECS,
     Admission,
     OnQueued,
     Permit,
@@ -133,9 +135,11 @@ from kiro_crew.mcp_gateway.daemon.admission_protocol import (  # noqa: F401
 )
 from kiro_crew.mcp_gateway.daemon.audit import (  # noqa: F401
     _audit_abort_applied,
+    _audit_agent_binding,
     _audit_agent_socket_decision,
     _audit_caller_claimed,
     _audit_caller_rekey,
+    _audit_declaring_agent_denied,
     _audit_disconnect_cancel,
     _audit_owner_port,
     _audit_peer_allowed,
@@ -159,18 +163,31 @@ from kiro_crew.mcp_gateway.daemon.cli import (  # noqa: F401
     _default_cli_socket_path,
 )
 from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
+    _ERA_PROBE_METHOD,
+    _JSONRPC_METHOD_NOT_FOUND,
     REGISTERED_CAPABILITIES,
+    _await_declaring_agent,
+    _declaring_agent,
+    _frame_lines,
     _handle_connection,
+    _holds_answer_off_the_table,
+    _is_era_probe,
+    _method_not_found,
+    _read_line_or_gone,
+    _should_leave_unshareable,
     _teardown_connection,
+    _warn_no_declared_env,
 )
 from kiro_crew.mcp_gateway.daemon.control import (  # noqa: F401
     _RECYCLE_SERVER_NAME_MAX,
     _apply_abort,
+    _apply_agent_binding,
     _apply_claim,
     _apply_owner_port,
     _apply_recycle_server,
     _apply_set_spawn_capacity,
     _apply_stand_down,
+    _owner_sender_refusal,
     _pong_payload,
     _serve_control_frame,
     _session_mounts_reply,
@@ -198,6 +215,7 @@ from kiro_crew.mcp_gateway.daemon.diagnostics import (  # noqa: F401
     _zombie_diagnostic_path,
 )
 from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
+    _AGENT_BINDINGS,
     _CONN_INDEX,
     _MAX_EVICTED_KEYS,
     _MAX_MOUNT_SESSIONS,
@@ -210,6 +228,8 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
     _SESSION_MOUNTS_OVERFLOWED,
     _TOKEN_BINDINGS,
     _apply_recaller,
+    _attested_session_key,
+    _bind_agents,
     _bind_token,
     _caller_from_register,
     _conn_index_add,
@@ -218,13 +238,16 @@ from kiro_crew.mcp_gateway.daemon.identity import (  # noqa: F401
     _peer_admitted,
     _pid_live_tenants,
     _record_session_mount,
+    _refresh_bound_agents,
     _register_pids,
     _resolve_peer_identity,
     _resolve_register_identity,
+    _sent_by_owner,
     _session_mounts,
     _session_mounts_complete,
     _store_mount_entry,
     _StubConn,
+    _token_agents,
     _token_caller,
     _token_is_unbound,
 )
@@ -314,6 +337,7 @@ from kiro_crew.mcp_gateway.daemon.wire import (  # noqa: F401
     _WRITE_REPLY_TIMEOUT_SECS,
     STUB_KEEPALIVE_TYPE,
     _drain_inbox_to_stub,
+    _finish_write,
     _is_ping_frame,
     _jsonrpc_error,
     _jsonrpc_parse_error,
@@ -500,6 +524,40 @@ def _owner_port_event() -> asyncio.Event:
 _OWN_START_TIME: str = ""
 
 
+#: ``(loop, event)`` woken whenever an agent binding is recorded, so a stub that
+#: registered a private backend before its binding arrived (a warm-pool race, or
+#: a reconnect to a restarted daemon) can re-check and pick its declaring agent
+#: up. The mirror of :data:`_OWNER_PORT_EVENT`; made for the running loop on
+#: first use.
+_AGENT_BINDING_EVENT: Optional[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = None
+
+
+def _wake_agent_binding_waiters() -> None:
+    """Pulse the agent-binding event, so every private-backend wait re-checks."""
+    global _AGENT_BINDING_EVENT
+    if _AGENT_BINDING_EVENT is None:
+        return
+    try:
+        current = asyncio.get_running_loop()
+    except RuntimeError:
+        current = None
+    if _AGENT_BINDING_EVENT[0] is current:
+        event = _AGENT_BINDING_EVENT[1]
+        event.set()
+        event.clear()
+    else:
+        _AGENT_BINDING_EVENT = None
+
+
+def _agent_binding_event() -> asyncio.Event:
+    """The event pulsed on each recorded agent binding. Made for the running loop."""
+    global _AGENT_BINDING_EVENT
+    loop = asyncio.get_running_loop()
+    if _AGENT_BINDING_EVENT is None or _AGENT_BINDING_EVENT[0] is not loop:
+        _AGENT_BINDING_EVENT = (loop, asyncio.Event())
+    return _AGENT_BINDING_EVENT[1]
+
+
 #: Number of stub writers currently inside their write+drain critical section
 #: (see :func:`_drain_inbox_to_stub`). A frame there has been dequeued but not
 #: yet flushed, so it is invisible to BOTH the inbox depth and the pending map.
@@ -636,9 +694,10 @@ async def run_gatewayd(
     path) propagate so the caller can surface a clear error.
     """
     # Published for the ping reply before anything can connect.
-    global _OWNER_PID, _OWNER_PORT_EVENT
+    global _OWNER_PID, _OWNER_PORT_EVENT, _AGENT_BINDING_EVENT
     _OWNER_PID = int(owner_pid) if owner_pid > 0 else 0
     _OWNER_PORT_EVENT = None
+    _AGENT_BINDING_EVENT = None
     # Before anything can connect too: a stub that registers first must find the
     # port a respawn after the bind was given, not wait for an announce.
     _set_owner_port(owner_port if _OWNER_PID > 0 and _is_port_number(owner_port) else 0)
@@ -1167,7 +1226,8 @@ async def _acquire_backend(
     connection (no reuse, no pool capacity budget, released when the
     connection ends); ``was_spawned`` is then always ``True``.
 
-    ``declaring_agent`` is the agent named on this connection's Register frame.
+    ``declaring_agent`` is the agent the daemon resolved for this connection
+    (``connection._declaring_agent``), not the bare name its Register carries.
     It is NOT part of pool identity -- it never reaches ``pool_key`` -- and is
     used for exactly one thing: selecting the declared-env sidecar of a
     connection-PRIVATE backend, the one read that returns rotating secrets
@@ -1296,7 +1356,8 @@ async def _acquire_backend(
                     init_done=backend._init_done_event,
                     init_state=lambda: backend._init_state,
                     process_exited=backend.process.wait,
-                    timeout=backend.initialize_timeout_secs,
+                    timeout=min(backend.initialize_timeout_secs, SPAWN_PERMIT_INIT_WINDOW_SECS),
+                    deadline=backend.initialize_timeout_secs,
                 )
         return backend
 
@@ -1489,6 +1550,11 @@ async def _acquire_backend(
             raise _TargetUnknown(
                 f"ssh-agent socket decision changed for server {pool_key.server_name!r}"
             )
+        # Resolved before the child exists: an await after the spawn could be
+        # cancelled and leave a process nothing registered or reaps.
+        configured_folders = await asyncio.to_thread(
+            _scope_hooks.launch_folders, list(args), fresh_target[3]
+        )
         backend = await spawn_backend(
             pool_key=pool_key,
             command=command,
@@ -1516,6 +1582,9 @@ async def _acquire_backend(
             spawn_env.pop(_sk, None)
         backend.control_plane = control_plane
         backend.control_plane_denial = denial[0] if not control_plane and denial else ""
+        # The folders the server was configured with stay in its roots once the
+        # gateway answers them (``backend_caller_scope``).
+        _scope_hooks.note_launch(backend, configured_folders)
         backend.owner_port = owner_port
         # Start the stdout pump immediately so replies to the first
         # forwarded message can route back. The task is owned by the
@@ -1675,8 +1744,13 @@ def main() -> None:
     # every later config_dir() is a cheap lookup; a fresh install with no legacy
     # home just creates the directory.
     from kiro_crew.config.paths import ensure_data_home
+    from kiro_crew.config.validation import prime_extension_config_keys
 
     ensure_data_home()
+    # Before the first config load (telemetry reads it next): validation only
+    # reads the app and plugin key snapshot, so an unprimed one warns about
+    # every top-level section a plugin owns. Synchronous, so off the loop.
+    prime_extension_config_keys()
     _prepare_telemetry()
     # The gateway's PATH part, for the launch approval fold. Taken out of the
     # env so no backend inherits it.

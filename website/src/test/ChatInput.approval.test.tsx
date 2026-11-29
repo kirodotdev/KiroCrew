@@ -12,6 +12,7 @@ import { queryPendingApprovalAction } from '../pages/chat/composerFocus'
 import { sseSubagentPending, sseSubagentSpawn, sseSubagentTool } from '../store/chatSlice'
 import type { RootState } from '../store'
 import { reconcileGoneSubagent, sseChatMessage } from '../store/chatSlice'
+import { registerToolPill } from '../store/toolPillRegistry'
 
 vi.mock('../api/client', () => {
   // Declared INSIDE the factory: vi.mock is hoisted above module-level
@@ -533,6 +534,39 @@ describe('ChatInput approval flow', () => {
     // that ran past the 1000ms default under load in one of four full runs. A
     // named ceiling for that chain, not a longer guess (website/docs/testing.md).
     await waitFor(() => expect(screen.getByText(/command/)).toBeInTheDocument(), { timeout: 5000 })
+  })
+
+  it('a first-use AWS card keeps its text beside the choices, with its tool row in view or with none', () => {
+    const text = 'First use of this AWS account and role\nAccount: 000000000000\nRole: MadeUpVerifyRole'
+    const withMeta = (extra: Record<string, unknown>) => {
+      const state = stateWithApproval()
+      const row = (state.chat!.messages as unknown as { meta: Record<string, unknown> }[])[1]
+      row.meta = { ...row.meta, tool_input: text, ...extra }
+      return createTestStore(state)
+    }
+    // The call's own row is on screen, which folds any other card's details out of the bar.
+    const pill = document.createElement('button')
+    pill.getBoundingClientRect = () => ({ top: 100, bottom: 120 }) as DOMRect
+    const unregister = registerToolPill('tc-1', pill)
+    try {
+      const plain = renderWithProviders(<ChatInput {...defaultProps} />, { store: withMeta({}) })
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+      expect(screen.queryByText(/Account: 000000000000/)).not.toBeInTheDocument()
+      plain.unmount()
+      const own = renderWithProviders(<ChatInput {...defaultProps} />, { store: withMeta({ aws_first_use: '1' }) })
+      expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+      expect(screen.getByText(/Account: 000000000000/)).toHaveTextContent('Role: MadeUpVerifyRole')
+      own.unmount()
+    } finally {
+      unregister()
+    }
+    // A sub-agent's card: a coordinator row, which names no tool row at all.
+    const target = { origin: 'coordinator', id: 'ap-123', slot: 'slot-1', instance: 'inst-123' }
+    renderWithProviders(<ChatInput {...defaultProps} />, {
+      store: withMeta({ aws_first_use: '1', mid: undefined, tool_call_id: undefined, registry: 'coordinator', approval_target: target }),
+    })
+    expect(screen.getByRole('button', { name: 'Allow once' })).toBeInTheDocument()
+    expect(screen.getByText(/Account: 000000000000/)).toHaveTextContent('Role: MadeUpVerifyRole')
   })
 
   it('uses approvalFullCommand for TrustDropdown', () => {

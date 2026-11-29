@@ -1,7 +1,8 @@
 """Hold back the project MCP servers the person has not approved, at session start.
 
 :func:`held_project_servers` answers which servers of the session folder's own MCP
-file this session's host would launch and the record
+file (for Claude Code, also each parent folder's ``.mcp.json``, which it reads too)
+this session's host would launch and the record
 (:mod:`kiro_crew.project_mcp_approvals`) does not approve. Its three readers ask it
 the same way, so they agree:
 
@@ -37,7 +38,13 @@ from kiro_crew.agent_sdk.backends import (
 )
 from kiro_crew.agent_sdk.mcp_json_reach import _MCP_JSON_HOSTS
 from kiro_crew.mcp_cleanup import include_mcp_json
-from kiro_crew.project_mcp_approvals import FolderCheck, ProjectServer, check_folder, hold_files
+from kiro_crew.project_mcp_approvals import (
+    FolderCheck,
+    ProjectServer,
+    check_folder,
+    claude_mcp_json_folders,
+    hold_files,
+)
 from kiro_crew.project_mcp_files import CLAUDE_PROJECT_MCP_FILE, KIRO_PROJECT_MCP_FILE
 
 logger = logging.getLogger(__name__)
@@ -163,9 +170,21 @@ def project_hold(
     else:
         return FolderCheck()
     try:
+        if file == CLAUDE_PROJECT_MCP_FILE:
+            pending: list[ProjectServer] = []
+            whole: list[str] = []
+            for i, folder in enumerate(claude_mcp_json_folders(work_dir)):
+                found = check_folder(folder, files=(file,))
+                pending += found.pending
+                whole += found.unreadable
+                # Only the session folder's own file refuses a name Crew cannot pass
+                # (unsendable_project_server); a parent's is held whole instead.
+                if i and any(server_name_notice(s) for s in found.pending):
+                    whole.append(os.path.join(folder, file))
+            return FolderCheck(pending, tuple(whole))
         found = check_folder(work_dir, files=(file,))
         # The spec is read only for a file that holds something: most folders have none.
-        if file == CLAUDE_PROJECT_MCP_FILE or not (found.pending or found.unreadable):
+        if not (found.pending or found.unreadable):
             return found
         if backend == ACP_BACKEND_KAS and registered_agents is not None:
             from kiro_crew.acp.kas_permissions import CREW_SETTINGS_MCP_KEY

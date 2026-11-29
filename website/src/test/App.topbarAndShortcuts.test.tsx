@@ -595,6 +595,24 @@ describe('onCycleReasoningEffort keyboard shortcut (#5120)', () => {
       store.getState().dashboard.slots.find((s: { key: string }) => s.key === 'slot-1')?.reasoning_effort,
     ).toBe(''))
   })
+
+  it.each([
+    ['forward', 'D', 'KeyD'],
+    ['backward', 'C', 'KeyC'],
+  ])('asks the slot for its effort answer again after a cycled level lands (%s)', async (_direction, key, code) => {
+    const { api } = await import('../api/client')
+    const { store } = await import('../store')
+    ;(api.chatSlotReasoningEffort as ReturnType<typeof vi.fn>).mockClear()
+    store.dispatch({ type: 'dashboard/sseSlots', payload: [{ key: 'slot-1', messages: 0, running: false, agent: 'kirocrew', reasoning_effort: 'low' }] })
+    store.dispatch({ type: 'chat/setActiveSlot', payload: 'slot-1' })
+    const { queryClient } = renderWithProviders(<App />, { route: '/chat' })
+    queryClient.setQueryData(['slot-selection-capabilities', 'slot-1'], { known: true, effort_supported: true, effort_levels: ['low', 'high'] })
+    await act(async () => {
+      document.dispatchEvent(new KeyboardEvent('keydown', { key, code, altKey: true, shiftKey: true, bubbles: true }))
+    })
+    expect(api.chatSlotReasoningEffort).toHaveBeenCalledTimes(1)
+    await waitFor(() => expect(queryClient.getQueryState(['slot-selection-capabilities', 'slot-1'])?.isInvalidated).toBe(true))
+  })
 })
 
 describe('onCycleReasoningEffort follows the session\'s harness', () => {
@@ -1224,14 +1242,19 @@ describe('agent-switch notice host', () => {
     // pickers close on failure, the auto-compact write fires its last one from
     // an unmount, and the keyboard cycle has no anchor at all -- so a layout
     // that renders no banner shows those failures nowhere.
+    // The third copy shows only the fullscreen hint, over a Remote Crew tab,
+    // where the local pane (and the dashboard's copy in it) is hidden.
     const src = readFileSync(join(__dirname, '..', 'App.tsx'), 'utf8')
     const frames = '{(isPopout || isEmbed) && agentSwitchNotice && <AgentSwitchNoticeBanner'
-    expect(src.split('<AgentSwitchNoticeBanner').length - 1).toBe(2)
+    const remoteHint = '{activeInstanceId !== null && isFullScreenExitHint(agentSwitchNotice) && <AgentSwitchNoticeBanner'
+    expect(src.split('<AgentSwitchNoticeBanner').length - 1).toBe(3)
     expect(src.split(frames).length - 1).toBe(1)
+    expect(src.split(remoteHint).length - 1).toBe(1)
     expect(src.indexOf(frames)).toBeGreaterThan(src.indexOf('<WsContext.Provider'))
     expect(src.indexOf(frames)).toBeLessThan(src.indexOf('{appPopoutRoute ? ('))
     const dashboard = src.indexOf('<AgentSwitchNoticeBanner', src.indexOf('<ShellHeader shell={shell} />'))
     expect(dashboard).toBeGreaterThan(src.indexOf(frames))
+    expect(src.indexOf(remoteHint)).toBeGreaterThan(src.indexOf('<InstancesViewport'))
   })
 })
 

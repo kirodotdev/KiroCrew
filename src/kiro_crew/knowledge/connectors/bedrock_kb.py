@@ -1219,7 +1219,6 @@ def search_remote_sources_bounded(
     its connect/read timeouts. The worker releases its slot in its
     ``finally``.
     """
-    has_remote = False
     try:
         row = store.db.execute(
             "SELECT 1 FROM sources WHERE source_type = 'bedrock_kb' LIMIT 1"

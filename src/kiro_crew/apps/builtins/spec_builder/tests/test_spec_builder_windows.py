@@ -60,9 +60,20 @@ def test_settings_read_pins_utf8_and_round_trips_a_non_ascii_base_path(tmp_path,
     path.write_text(json.dumps({"base_path": str(project), "model": ""}), encoding="utf-8")
     monkeypatch.setattr(repo, "_settings_path", lambda: path)
     spy = _ReadTextSpy(monkeypatch)
+    bytes_reads: list[str] = []
+    real_read_bytes = Path.read_bytes
+
+    def spy_bytes(path_self):
+        bytes_reads.append(Path(path_self).name)
+        return real_read_bytes(path_self)
+
+    monkeypatch.setattr(Path, "read_bytes", spy_bytes)
 
     assert repo._load_settings()["base_path"] == str(project)
-    assert spy.seen["settings.json"] == "utf-8"
+    # The settings read takes the bytes and decodes them as UTF-8 itself, so a
+    # byte-order mark can be named; the host's default encoding never enters.
+    assert "settings.json" in bytes_reads
+    assert "settings.json" not in spy.seen
 
 
 def test_deleted_tombstones_read_pins_utf8_and_keeps_non_ascii_entries(tmp_path, monkeypatch):

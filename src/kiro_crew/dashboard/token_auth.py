@@ -38,7 +38,7 @@ from kiro_crew.dashboard.origin import (
     is_proxied_request,
     mark_audit_claimed,
 )
-from kiro_crew.dashboard.refresh_tokens import (
+from kiro_crew.dashboard.refresh_tokens import (  # noqa: F401  # REFRESH_COOKIE_PATH: re-export
     MAX_REFRESH_TTL_SECS,
     REFRESH_COOKIE_PATH,
     bind_chain_peer,
@@ -46,6 +46,7 @@ from kiro_crew.dashboard.refresh_tokens import (
     foreign_port_cookies,
     generate_refresh_token,
     refresh_cookie_name,
+    refresh_cookie_path,
 )
 
 # Canonical revocation-generation definitions live in revocation_gen so the
@@ -79,6 +80,7 @@ from kiro_crew.dashboard.token_auth_callers import (
     _note_unattested_tcp_session_key,
     _unix_request_socket,
     _verify_unix_peer,
+    unattested_session_key_mode,
 )
 from kiro_crew.dashboard.token_auth_paths import (
     _APPS_UI_BYPASS_RE,
@@ -91,6 +93,7 @@ from kiro_crew.dashboard.token_auth_paths import (
     _log_auth,
     _log_query_token_refused,
 )
+from kiro_crew.dashboard.token_auth_sessionless import sessionless_internal_call_refused
 from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401  # re-export through this facade
     ANCESTORS_CLAIM,
     APP_IAT_CLAIM,
@@ -750,9 +753,31 @@ def token_auth_middleware(
                         _log_auth(request, "internal", "denied", "delegated record missing")
                         return _deny(request, "Forbidden", "caller_record_missing")
                     if _unix_sock is None and not _ipc_granted:
-                        # Log only: records a TCP caller whose declared key nothing
-                        # attests, and the request goes on exactly as before.
-                        await _note_unattested_tcp_session_key(request)
+                        # Records a TCP caller whose declared key nothing attests.
+                        # In the default "log" mode the request goes on exactly as
+                        # before; in "enforce" (opt-in) the unattested key is refused.
+                        _unattested = await _note_unattested_tcp_session_key(request)
+                        if _unattested and unattested_session_key_mode() == "enforce":
+                            _sel = _sel_fn()
+                            _sel.log_api_access(
+                                caller=_caller,
+                                forwarded=is_proxied_request(request),
+                                operation="internal_auth",
+                                outcome="denied",
+                                source="token_auth",
+                                resources=path,
+                                error="unattested session key",
+                            )
+                            _log_auth(request, "internal", "denied", "unattested session key")
+                            return _deny(request, "Forbidden", "session_required")
+                    # A call that names NO session reads as the person, which a
+                    # sandboxed process is not: logged, or refused when enforced. The
+                    # note above covers a DECLARED key; this covers the absent one.
+                    if await sessionless_internal_call_refused(
+                        request, path, capability_granted=_ipc_granted
+                    ):
+                        _log_auth(request, "internal", "denied", "sessionless sandboxed caller")
+                        return _deny(request, "Forbidden", "session_required")
                     await publish_actor(
                         request, trust=tailnet_trust, serve_peer=None, internal=True
                     )
@@ -1454,10 +1479,12 @@ def token_auth_middleware(
             # co-existing gateways keep their sessions until accumulation
             # genuinely threatens overflow. This page request only carries
             # other-port ACCESS cookies (path "/"); other-port refresh cookies
-            # (path "/api/auth") are trimmed on the next refresh call.
+            # (path "<prefix>/api/auth") are trimmed on the next refresh call.
             if cookie_jar_needs_pruning(request.cookies):
                 for _stale_name, _stale_path in foreign_port_cookies(
-                    request.cookies, _cookie_port_from_host(request, port)
+                    request.cookies,
+                    _cookie_port_from_host(request, port),
+                    refresh_cookie_path(request),
                 ):
                     resp.set_cookie(_stale_name, "", max_age=0, path=_stale_path)
 
@@ -1502,7 +1529,7 @@ def token_auth_middleware(
                     refresh_cookie_name(_cookie_port_from_host(request, port)),
                     "",
                     max_age=0,
-                    path=REFRESH_COOKIE_PATH,
+                    path=refresh_cookie_path(request),
                 )
             elif not app_name and not credential_family_refusal(_family, _ancestors):
                 # An app session gets no chain either: a rotation mints a plain
@@ -1578,7 +1605,7 @@ def token_auth_middleware(
                             httponly=True,
                             samesite="Lax",
                             secure=is_https_request(request),
-                            path=REFRESH_COOKIE_PATH,
+                            path=refresh_cookie_path(request),
                             max_age=min(refresh_remaining, MAX_REFRESH_TTL_SECS),
                         )
                         # Audit the initial-mint event so forensics can trace any
@@ -1616,9 +1643,11 @@ def token_auth_middleware(
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.token_auth_app_scope import (  # noqa: F401
+        _APP_ID_PREFIXES,
         _APP_PERMS_PRIME_MARGIN,
         _APP_PERMS_TTL,
         _APP_TOKEN_IMPLICIT_ALLOW,
+        _URL_PATH_SEP,
         EXACT_API_ENTRY_MARK,
         RESERVED_APP_PATH_SEGMENTS,
         _api_pattern_matches,
@@ -1629,6 +1658,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_perms_denied,
         _app_perms_lock,
         _disabled_facts_locked,
+        _path_names_one_app,
         _read_grant_facts,
         _scope_refusal,
         app_token_path_allowed,
@@ -1658,11 +1688,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         derive_caller_app,
         effective_request_app,
         folder_principal,
+        live_dashboard_mode,
         refuse_unattributable_caller,
         request_origin,
     )
     from kiro_crew.dashboard.token_auth_paths import (  # noqa: F401
         _403_HTML,
+        _403_SCRIPT,
+        _403_SCRIPT_HASH,
         _APP_WINDOW_EXCLUDED_PATHS,
         _APPS_SPA_EXCLUDED_RE,
         _BYPASS_EXACT_METHODS,
@@ -1680,9 +1713,22 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SPA_FALLBACK_EXCLUDED_PREFIXES,
         TEAMS_WEBHOOK_PATH,
         UPDATE_REVALIDATE_PATH,
+        _403_csp,
         _credential_fingerprint,
         is_csrf_exempt,
         register_app_window_paths,
+    )
+    from kiro_crew.dashboard.token_auth_sessionless import (  # noqa: F401
+        _MAX_TRACKED,
+        _NO_SESSION_KEYS,
+        _SESSIONLESS_COUNTS,
+        LOG_WINDOW_SECS,
+        SESSIONLESS_INTERNAL_CALL_MODES,
+        _caller_on_host,
+        _names_no_session,
+        _platform_has_sandbox,
+        _sessionless_log_last,
+        sessionless_internal_call_mode,
     )
     from kiro_crew.dashboard.token_auth_tokens import (  # noqa: F401
         _FAMILY_KEY_PREFIX,
@@ -1735,51 +1781,31 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
 
 if TYPE_CHECKING:  # names it serves from outside the family, from their homes
-    from kiro_crew import (  # noqa: F401
-        platform_compat,
-    )
-    from kiro_crew.atomic_write import (  # noqa: F401
-        retry_read_sharing_window,
-    )
+    from kiro_crew import platform_compat  # noqa: F401
+    from kiro_crew.atomic_write import retry_read_sharing_window  # noqa: F401
     from kiro_crew.dashboard.app_scope_refusal import (  # noqa: F401
         GrantFacts,
         ScopeRefusal,
         app_label,
         scope_refusal,
     )
-    from kiro_crew.dashboard.boot_id import (  # noqa: F401
-        current_boot_id,
-    )
-    from kiro_crew.dashboard.origin import (  # noqa: F401
-        request_is_unix_socket,
-    )
+    from kiro_crew.dashboard.boot_id import current_boot_id  # noqa: F401
+    from kiro_crew.dashboard.origin import request_is_unix_socket  # noqa: F401
     from kiro_crew.dashboard.revocation_gen import (  # noqa: F401
         persist_next_revocation_gen,
         publish_revocation_gen,
     )
-    from kiro_crew.executors import (  # noqa: F401
-        subprocess_executor,
-    )
+    from kiro_crew.executors import local_auth_executor, subprocess_executor  # noqa: F401
     from kiro_crew.mcp_gateway.socketsec import (  # noqa: F401
         PeerCredResult,
         check_peer_is_self,
         get_peer_pid,
     )
-    from kiro_crew.member_memory_auth import (  # noqa: F401
-        session_key_is_attested,
-    )
-    from kiro_crew.messaging.link import (  # noqa: F401
-        is_channel_session_key,
-    )
-    from kiro_crew.peer_resolve import (  # noqa: F401
-        resolve_peer_tenancy,
-    )
-    from kiro_crew.runtime_ownership import (  # noqa: F401
-        session_keys_bound_to_pid,
-    )
-    from kiro_crew.session_token_sig import (  # noqa: F401
-        verify_session_token,
-    )
+    from kiro_crew.member_memory_auth import session_key_is_attested  # noqa: F401
+    from kiro_crew.messaging.link import is_channel_session_key  # noqa: F401
+    from kiro_crew.peer_resolve import resolve_peer_tenancy  # noqa: F401
+    from kiro_crew.runtime_ownership import session_keys_bound_to_pid  # noqa: F401
+    from kiro_crew.session_token_sig import verify_session_token  # noqa: F401
 
 # This module is the facade of dashboard token authentication: every name is reached through
 # it as ``kiro_crew.dashboard.token_auth.<name>``. A read is served by the owner that binds
@@ -1791,12 +1817,14 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
 #   ``token_auth_tokens`` -- minting, validating, pinning and revoking session tokens
 #   ``token_auth_app_scope`` -- what an app token may reach
 #   ``token_auth_callers`` -- Unix-socket peer verification and request attribution
+#   ``token_auth_sessionless`` -- session-less internal calls from a sandboxed process
 #: Owner modules, lowest layer first: the first holder of a name answers its reads.
 _OWNERS = (
     "kiro_crew.dashboard.token_auth_paths",
     "kiro_crew.dashboard.token_auth_tokens",
     "kiro_crew.dashboard.token_auth_app_scope",
     "kiro_crew.dashboard.token_auth_callers",
+    "kiro_crew.dashboard.token_auth_sessionless",
 )
 for _owner in _OWNERS:
     _importlib.import_module(_owner)

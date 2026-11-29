@@ -73,6 +73,9 @@ export interface ChatHistorySearchResponse {
   /** Per `kind` (`''` for all): the rows this step scanned that match the
    *  query and day with that kind. Absent on a reply that scanned nothing. */
   counts?: Partial<Record<ChatHistoryKind, number>>
+  /** Opaque name of the row layout `index` and `next_before` address; another value means the rows moved.
+   *  Absent on the early empty reply, which reads no rows. */
+  row_layout?: string
 }
 
 /** `history/counts`: every tab's count over the chat's whole history. */
@@ -81,6 +84,9 @@ export interface ChatHistoryCountsResponse {
   total: number
   /** False when the server stopped at its row budget before the first row. */
   complete: boolean
+  /** True while the chat's search cache is being built: these counts came
+   *  from a row walk, and a read once the build is done can differ. */
+  indexing?: boolean
 }
 
 export interface ChatHistoryAroundResponse {
@@ -90,6 +96,8 @@ export interface ChatHistoryAroundResponse {
   total: number
   /** False at the first row or at the chat's display floor. */
   has_earlier: boolean
+  /** Opaque name of the row layout `start` and `end` address; another value means the rows moved. */
+  row_layout: string
 }
 
 /** Shared Crew first-submit-wins fields of one send (see `api/sendRace.ts`). */
@@ -122,7 +130,9 @@ function themeConsentSha(colorTheme?: string): string | null {
   return stored
 }
 
-type CrewWorkersAnswer = { root: string; workers: CrewWorker[]; root_closed?: boolean; root_title?: string; root_kind?: 'mate'; paused?: CrewPause }
+/** `closed_omitted`: the root's closed workers the answer left out, older than every
+ *  closed one it lists (it lists the newest `closed_limit`, 200 unless asked). */
+type CrewWorkersAnswer = { root: string; workers: CrewWorker[]; root_closed?: boolean; root_title?: string; root_kind?: 'mate'; paused?: CrewPause; closed_omitted?: number }
 /** The last answer and ETag of each root's worker list, for If-None-Match. */
 const crewWorkersEtags = new Map<string, { etag: string; data: CrewWorkersAnswer }>()
 
@@ -247,11 +257,13 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
      *  through another worker (`GET /api/chat/slots/{root}/crew-workers`). */
     /** A closed root (its tab gone) still answers, from saved data:
      *  `root_closed: true` and its saved `root_title`. */
-    crewWorkers: async (root: string): Promise<CrewWorkersAnswer> => {
+    crewWorkers: async (root: string, closedLimit?: number): Promise<CrewWorkersAnswer> => {
       // Revalidate with the last ETag (sent as received, weak `W/` prefix included:
       // If-None-Match compares weakly). A 304 means unchanged: keep the cached list.
+      // The tag is a digest of the body, so another `closed_limit` matches only an identical list.
       const hit = crewWorkersEtags.get(root)
-      const r = await fetch('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers', hit ? { headers: { 'If-None-Match': hit.etag } } : undefined)
+      const query = closedLimit === undefined ? '' : '?closed_limit=' + closedLimit
+      const r = await fetch('/api/chat/slots/' + encodeURIComponent(root) + '/crew-workers' + query, hit ? { headers: { 'If-None-Match': hit.etag } } : undefined)
       if (r.status === 304 && hit) return hit.data
       const data: CrewWorkersAnswer = await j(r)
       const etag = r.headers?.get('etag')
@@ -371,7 +383,7 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
     },
     /** Create a chat slot on this machine. A session on a connected crew is
      *  created on that crew and opened through its window, never here. */
-    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean) => {
+    createChatSlot: async (name?: string, agent?: string, model?: string, mode?: string, memory_mode?: string, title?: string, artifact?: string, folder_id?: string, agent_kind?: 'member' | 'template', no_session_folder?: boolean, app_agent_owner?: string, default_folder?: boolean, project_from_slot?: string, start_mode_default?: boolean, project?: string) => {
       const resolvedMemoryMode = memory_mode ?? await resolveDefaultMemoryMode(
         () => fetch('/api/dashboard/config').then(j),
       )
@@ -403,6 +415,9 @@ export function createChatEndpoints({ post, put, del, patch, j, jAccepted, jfetc
         // approval mode (`dashboard.default_approval_mode`). Never sent for an
         // app page's or a hand-off's create, which keep how they start.
         ...(start_mode_default ? { start_mode_default: true } : {}),
+        // The new chat's project, judged and applied by the server before the chat
+        // is first published; a refused directory makes no chat at all.
+        ...(project ? { project } : {}),
       }).then(j).then(takeSessionFolderNotice) as Promise<ChatSlot>
     },
     /** Create, or reopen, the person's chat a built-in app's page launches inside

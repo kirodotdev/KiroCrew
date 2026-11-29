@@ -202,6 +202,25 @@ describe('ChatHistorySearch', () => {
     await waitFor(() => expect(mocks.chatHistoryAround).toHaveBeenLastCalledWith('chat-7', 0, 19, expect.anything(), undefined))
   })
 
+  it('drops a Show earlier page read from another row layout and offers no more paging', async () => {
+    mocks.chatHistoryAround.mockResolvedValueOnce({ ...AROUND, row_layout: 'layout-1' })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    fireEvent.click((await screen.findAllByRole('option'))[0])
+    expect(await screen.findByText('before it')).toBeInTheDocument()
+    expect(screen.getByRole('button', { name: 'Show later messages' })).toBeInTheDocument()
+
+    // A rotation moved the rows: the "earlier" offsets now hold newer ones.
+    mocks.chatHistoryAround.mockResolvedValueOnce({ messages: [{ role: 'user', content: 'a newer row', cls: 'msg msg-u', ts: '2026-11-20T11:00:00Z', meta: { mid: 'm-48' } }], start: 19, end: 39, total: 30, has_earlier: true, row_layout: 'layout-2' })
+    fireEvent.click(screen.getByRole('button', { name: 'Show earlier messages' }))
+
+    await waitFor(() => expect(screen.queryByRole('button', { name: 'Show earlier messages' })).toBeNull())
+    expect(screen.queryByRole('button', { name: 'Show later messages' })).toBeNull()
+    expect(screen.queryByText('a newer row')).toBeNull()
+    expect(screen.getByText('before it')).toBeInTheDocument()
+    expect(screen.getByTestId('chat-history-preview')).toHaveTextContent('the plum report is ready')
+  })
+
   it('shows the preview error when a saved hit no longer exists', async () => {
     mocks.chatHistoryAround.mockRejectedValueOnce(new Error('message_not_found'))
     const { input } = open()
@@ -281,6 +300,46 @@ describe('ChatHistorySearch', () => {
     await waitFor(() => expect(mocks.chatHistoryCounts).toHaveBeenCalled())
     expect(screen.queryByTestId('chat-history-tab-count-all')).toBeNull()
     expect(screen.queryByTestId('chat-history-tab-count-links')).toBeNull()
+  })
+
+  it('reads the counts again while the chat is being indexed, until it is not', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(NOW)
+    mocks.chatHistoryCounts
+      .mockResolvedValueOnce({ counts: { '': 3 }, total: 50, complete: true, indexing: true })
+      .mockResolvedValueOnce({ counts: { '': 3 }, total: 50, complete: true, indexing: true })
+      .mockResolvedValue({ counts: { '': 40, links: 7 }, total: 50, complete: true })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(1)
+    // 1 s, then 2 s later: the third reply is the built cache's.
+    await act(async () => { await vi.advanceTimersByTimeAsync(1000) })
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(2)
+    await act(async () => { await vi.advanceTimersByTimeAsync(2000) })
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(3)
+    // The reply lands, then the tabs render it.
+    await act(async () => { await vi.advanceTimersByTimeAsync(50) })
+    expect(screen.getByTestId('chat-history-tab-count-all')).toHaveTextContent('40')
+    expect(screen.getByTestId('chat-history-tab-count-links')).toHaveTextContent('7')
+    // A reply without `indexing` ends the re-reads.
+    await act(async () => { await vi.advanceTimersByTimeAsync(30_000) })
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(3)
+  })
+
+  it('stops reading the counts again after three tries', async () => {
+    vi.useFakeTimers({ toFake: ['Date', 'setTimeout', 'clearTimeout', 'setInterval', 'clearInterval'] })
+    vi.setSystemTime(NOW)
+    mocks.chatHistoryCounts.mockResolvedValue({ counts: { '': 3 }, total: 50, complete: true, indexing: true })
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+    await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+    for (const wait of [1000, 2000, 4000]) {
+      await act(async () => { await vi.advanceTimersByTimeAsync(wait) })
+    }
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(4)
+    await act(async () => { await vi.advanceTimersByTimeAsync(50_000) })
+    expect(mocks.chatHistoryCounts).toHaveBeenCalledTimes(4)
   })
 
   it('keeps the list and flags a failed count read through ErrorNotice', async () => {
@@ -516,6 +575,50 @@ describe('ChatHistorySearch, older history with no recent hit', () => {
     expect(await screen.findAllByRole('option')).toHaveLength(2)
     expect(mocks.chatHistorySearch).toHaveBeenCalledTimes(3)
     expect(screen.queryByTestId('chat-history-search-error')).toBeNull()
+  })
+
+  it('restarts the list once when a page was read from another row layout, then stops paging', async () => {
+    const moved = { index: 11, role: 'user', ts: '2026-11-21T09:00:00Z', mid: 'm-60', snippet: 'a newer plum listed as older' }
+    const replies = [
+      { ...HITS, next_before: 12, row_layout: 'layout-1' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-2' },
+      { ...HITS, next_before: 12, row_layout: 'layout-2' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-3' },
+    ]
+    // Past the four replies a read stays pending, so a loop cannot spin.
+    mocks.chatHistorySearch.mockImplementation(() => replies.shift() ?? new Promise(() => {}))
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenCalledTimes(4))
+    await waitFor(() => expect(screen.queryByRole('status')).toBeNull())
+    await act(async () => {})
+    expect(mocks.chatHistorySearch.mock.calls.map(call => call[1].before)).toEqual([undefined, 12, undefined, 12])
+    const options = screen.getAllByRole('option')
+    expect(options).toHaveLength(2)
+    expect(options[0]).toHaveTextContent('the plum report is ready')
+    expect(options[1]).toHaveTextContent('where is the plum report')
+    expect(screen.queryByText(/listed as older/)).toBeNull()
+    expect(screen.queryByRole('button', { name: 'Search older messages' })).toBeNull()
+  })
+
+  it('says no recent message matches when a second moved page ends the paging with no hit listed', async () => {
+    const moved = { index: 11, role: 'user', ts: '2026-11-21T09:00:00Z', mid: 'm-60', snippet: 'a newer plum listed as older' }
+    const replies = [
+      { hits: [], next_before: 12, total: 50, row_layout: 'layout-1' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-2' },
+      { hits: [], next_before: 12, total: 50, row_layout: 'layout-2' },
+      { hits: [moved], next_before: 5, total: 50, row_layout: 'layout-3' },
+    ]
+    // Past the four replies a read stays pending, so a loop cannot spin.
+    mocks.chatHistorySearch.mockImplementation(() => replies.shift() ?? new Promise(() => {}))
+    const { input } = open()
+    fireEvent.change(input, { target: { value: 'plum' } })
+
+    await waitFor(() => expect(mocks.chatHistorySearch).toHaveBeenCalledTimes(4))
+    // Older rows were never read, so the list must not say nothing matches.
+    await waitFor(() => expect(screen.getByRole('status')).toHaveTextContent('No recent messages match'))
+    expect(screen.queryByRole('option')).toBeNull()
   })
 
   it('offers to search older messages when the steps it runs alone found nothing', async () => {

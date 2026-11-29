@@ -56,16 +56,35 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Strict internal path: the ``app_store_search`` tool's read leg, called with the
+    # internal secret; a loopback cookie also reaches it (apps/routes_registry.py).
+    ("GET", "/api/app-store/search"): RouteAccess("app_store.search", UNSTABLE),
+    # Strict internal path: the ``aws_access`` tool's gateway leg, called with the
+    # internal secret for an attested session (handlers/aws_access.py). It confirms an
+    # AWS identity only against an approval the permission gate recorded.
+    ("POST", "/api/aws-access"): RouteAccess("aws.access.confirm", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
     ("POST", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.change", UNSTABLE),
+    # Owner dashboard only (apps/browser_recipes_routes.py); only narrows the approvals.
+    ("POST", "/api/browser/recipe-watch-off"): RouteAccess(
+        "apps.browser_recipes.watch_off", UNSTABLE
+    ),
+    # Internal secret plus an attested bot turn in its own thread
+    # (handlers/member_memory_self.py); reads the bot's own memory, writes nothing.
+    ("POST", "/api/member/self/memory/list"): RouteAccess("member.memory.list", UNSTABLE),
     # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     ("GET", "/api/connections/app-manifests"): RouteAccess(
         "connections.app_manifests.read", UNSTABLE
     ),
     # Owner gate (handlers_instances_gate._guard); writes nothing.
     ("GET", "/api/instances/bots"): RouteAccess("instances.bots.read", UNSTABLE),
+    # Internal secret plus session_status's caller gates (handlers/worker_capabilities.py);
+    # reads the server names of the worker that caller would dispatch, writes nothing.
+    ("GET", "/api/session-control/worker-capabilities"): RouteAccess(
+        "session_control.worker_capabilities.read", UNSTABLE
+    ),
     # Owner dashboard only (handlers/mcp_project_file.py); adds one server to a chat
     # folder's project MCP file, the Apply of an mcp.server card with target project.
     ("POST", "/api/mcp/project-file"): RouteAccess("mcp.project_file.change", UNSTABLE),
@@ -108,10 +127,19 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/managed-environments/{sandbox_id}/ssh-session"): RouteAccess(
         "managed_environments.ssh_session.start", UNSTABLE
     ),
-    # Stop, resume or delete one environment this Crew made.
+    # Add one environment another client made, after a fresh List for this sign-in shows it.
+    ("POST", "/api/managed-environments/{sandbox_id}/adopt"): RouteAccess(
+        "managed_environments.adopt", UNSTABLE
+    ),
+    # Stop or resume one environment this Crew made or the person added; delete one it made.
     ("POST", "/api/managed-environments/{sandbox_id}/{action}"): RouteAccess(
         "managed_environments.change", UNSTABLE
     ),
+    # Owner gate on every verb (handlers/ssh_auth_sock_consent.py), verbs from its audit
+    # operation names; the GET writes nothing but a refused caller's audit row.
+    ("GET", "/api/ssh-agent/consent"): RouteAccess("ssh_agent.consent.read", UNSTABLE),
+    ("POST", "/api/ssh-agent/consent"): RouteAccess("ssh_agent.consent.grant", UNSTABLE),
+    ("DELETE", "/api/ssh-agent/consent"): RouteAccess("ssh_agent.consent.revoke", UNSTABLE),
     # Owner dashboard only (handlers/tailnet_mobile.py _guard); removes only the listed
     # phone-access keys from config.local.json.
     ("POST", "/api/tailnet/mobile/clear-overrides"): RouteAccess(
@@ -119,6 +147,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     # Gateway auth middleware: 403 without a token (tips.api_tips_exploratory); reads only.
     ("GET", "/api/tips/exploratory"): RouteAccess("tips.exploratory.read", UNSTABLE),
+    # Gateway auth middleware, as the artifact detail route (artifacts_parts/library_reads.py);
+    # builds a Word file from one artifact's shown text, writes nothing.
+    ("GET", "/api/artifacts/{slug}/docx"): RouteAccess("artifacts.export_docx", UNSTABLE),
     # Owner dashboard or Shared Crew teammate only: 404 for an app token, 403 for an
     # internal caller (dashboard/handlers/member_held_limits.py).
     ("GET", "/api/members/{slug}/held-limits"): RouteAccess("members.held_limits.read", UNSTABLE),
@@ -143,6 +174,27 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/responses/{response_id}/input_items"): RouteAccess(
         "crew_api.responses.input_items.resolve", PREVIEW
     ),
+    # The same two checks (crew_api_conversations): a conversation is its owner's.
+    # Contract test: test_crew_api_conversations.py.
+    ("POST", "/v1/conversations"): RouteAccess("crew_api.conversations.create", PREVIEW),
+    ("GET", "/v1/conversations/{conversation_id}"): RouteAccess(
+        "crew_api.conversations.resolve", PREVIEW
+    ),
+    ("POST", "/v1/conversations/{conversation_id}"): RouteAccess(
+        "crew_api.conversations.update", PREVIEW
+    ),
+    ("DELETE", "/v1/conversations/{conversation_id}"): RouteAccess(
+        "crew_api.conversations.delete", PREVIEW
+    ),
+    # The two paged reads (crew_api_conversation_lists), behind the same two checks.
+    # Contract test: test_crew_api_conversation_routes.py.
+    ("GET", "/v1/conversations"): RouteAccess("crew_api.conversations.list.resolve", PREVIEW),
+    ("GET", "/v1/conversations/{conversation_id}/items"): RouteAccess(
+        "crew_api.conversations.items.resolve", PREVIEW
+    ),
+    # One conversation's event stream (crew_api_events), behind the same two checks.
+    # Contract test: test_crew_api_events.py.
+    ("GET", "/v1/crew/events"): RouteAccess("crew_api.events.resolve", PREVIEW),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.
@@ -168,6 +220,10 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     # first-party session is answered 404. Reads only.
     # Contract test: test_crew_api_grant_self.py.
     ("GET", "/v1/crew/grant"): RouteAccess("crew_api.grant.read", PREVIEW),
+    # A verified app credential lists the Bots of its grant; otherwise the owner gate
+    # and then the machine owner alone, who lists every Bot. Reads only.
+    # Contract test: test_crew_api_bots.py.
+    ("GET", "/v1/crew/bots"): RouteAccess("crew_api.bots.list", PREVIEW),
     # Owner dashboard only (handlers/project_mcp_approve.py); the mcp.project_server
     # card's Apply. Records the approval and restarts open chats.
     ("POST", "/api/mcp/project-servers/approve"): RouteAccess(

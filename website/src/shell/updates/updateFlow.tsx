@@ -5,12 +5,12 @@ import { useAppSelector } from '../../store'
 import { api } from '../../api/client'
 import { updateAffordance } from '../../utils/updateAffordance'
 import { baseRelease, compareVersions, isNewSection, notesPredateRunningRelease } from '../../utils/releaseVersion'
-import { safeSetItem } from '../../utils/safeStorage'
+import { safeGetItem, safeSetItem } from '../../utils/safeStorage'
 import Clickable from '../../components/Clickable'
 import MarkdownRenderer from '../../components/MarkdownRenderer'
 import ErrorNotice from '../../components/ErrorNotice'
 import { reportForError, type ErrorReport } from '../../utils/errorReport'
-import { InAppUpdateFlow } from '../../pages/settings/AboutPanelUpdateFlow'
+import { InAppUpdateFlow, InstalledRestartStep, useInstalledAndWaiting } from '../../pages/settings/AboutPanelUpdateFlow'
 import WhatsNewAutoUpdateToggle from '../../components/WhatsNewAutoUpdateToggle'
 import { i18nT } from '../../i18n/t'
 
@@ -31,6 +31,8 @@ export function useUpdateFlow() {
       || s.dashboard.status?.update_latest_version
       || '',
   )
+  // The raw build, for matching the status frame's installed or armed version.
+  const updateTargetRawVersion = useAppSelector(s => s.dashboard.status?.update_latest_version) || ''
   // Availability and capability are separate facts; `updateAffordance` is the one
   // place that combines them, so the modal and the nav badge cannot disagree.
   const affordance = updateAffordance({
@@ -62,7 +64,7 @@ export function useUpdateFlow() {
   // Show changelog on first load after version change (auto-update)
   useEffect(() => {
     if (!version || version === '—') return
-    const lastSeen = localStorage.getItem('mc-last-version')
+    const lastSeen = safeGetItem('mc-last-version')
     if (lastSeen === version) return
     // First visit — no baseline to diff, just record current version
     if (!lastSeen) { safeSetItem('mc-last-version', version); return }
@@ -141,7 +143,7 @@ export function useUpdateFlow() {
     updating, setUpdating, showUpdateModal, setShowUpdateModal, changes, staleNotesFrom, showChangelog, setShowChangelog,
     fullChangelog,
     setFullChangelog, showFull, setShowFull, updateError, setUpdateError, handleUpdate, version, affordance,
-    updateCommand, updateTargetVersion,
+    updateCommand, updateTargetVersion, updateTargetRawVersion,
   }
 }
 
@@ -168,8 +170,10 @@ function ChangelogDialog({ flow, updateAvailable }: { flow: ReturnType<typeof us
     changes, staleNotesFrom, setShowChangelog,
     fullChangelog, setFullChangelog, showFull, setShowFull, handleUpdate, version, affordance, updateCommand,
     updateTargetVersion,
+    updateTargetRawVersion,
   } = flow
   const close = useCallback(() => { setShowChangelog(false); setShowFull(false) }, [setShowChangelog, setShowFull])
+  const waiting = useInstalledAndWaiting(updateTargetRawVersion || updateTargetVersion)
   // Escape closes like the X button; Tab stays inside; focus returns on close.
   const dialogRef = useRef<HTMLDivElement>(null)
   useDialogFocusTrap(dialogRef, close)
@@ -254,10 +258,13 @@ function ChangelogDialog({ flow, updateAvailable }: { flow: ReturnType<typeof us
             <button className="w-full py-2 rounded-lg text-[13px] font-medium cursor-pointer bg-accent text-accent-fg border-none hover:opacity-90 transition-opacity" onClick={handleUpdate}>
               {i18nT('app.update_when_i_restart')}
             </button>
+          ) : affordance === 'arm' && waiting ? (
+            // Installed, or armed for the next start: only a restart is left.
+            <InstalledRestartStep version={updateTargetVersion} onHandoff={() => setShowChangelog(false)} />
           ) : affordance === 'arm' ? (
             <InAppUpdateFlow
               version={updateTargetVersion}
-              manualCommand=""
+              rawVersion={updateTargetRawVersion}
               onHandoff={() => setShowChangelog(false)}
             />
           ) : affordance === 'command' ? (

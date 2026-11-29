@@ -124,7 +124,7 @@ from kiro_crew.dashboard import directive_queue
 from kiro_crew.dashboard import engine_fallback as _engine_fallback
 from kiro_crew.dashboard import git_repo_touches as _git_repo_touches
 from kiro_crew.dashboard import run_clock as _run_clock
-from kiro_crew.dashboard import trace_binding
+from kiro_crew.dashboard import running_bot_turns, trace_binding
 from kiro_crew.dashboard.chat_delivery import COMMANDS_OFF_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import START_BACKGROUND_META_KEY  # noqa: F401
 from kiro_crew.dashboard.chat_delivery import TURN_ACTOR_META_KEY as _TURN_ACTOR_META_KEY
@@ -209,6 +209,7 @@ from kiro_crew.dashboard.chat_turn.queue_cycle import (
     _note_failed_before_the_try,
     _turn_record_outcome,
     _TurnExit,
+    note_message_failed_before_start,
 )
 from kiro_crew.dashboard.chat_turn.queue_drain import (  # noqa: F401
     _RESTORED_DRAIN_IDS,
@@ -246,13 +247,18 @@ from kiro_crew.dashboard.chat_turn.segment_flush import (
     _turn_settle_answer,
 )
 from kiro_crew.dashboard.chat_turn.session_events import (
+    _arm_first_event_notice,
+    _disarm_first_event_notice,
+    _disarming_first_event_notice,
     _finish_harness_notices,
     _keep_cleared_turns,
     _on_agent_switched,
     _on_clear_status,
     _on_compaction_status,
     _on_harness_notice,
+    _on_model_fallback,
     _on_todo_update,
+    _restore_refused_text,
 )
 from kiro_crew.dashboard.chat_turn.session_reset import (
     _arm_pending_reset_retry,
@@ -331,6 +337,7 @@ from kiro_crew.dashboard.chat_turn.turn_marker import (  # noqa: F401
     _clear_local_turn_marker,
     _gateway_shutdown_requested,
     register_turn_observer,
+    unanswered_turn_opener,
 )
 from kiro_crew.dashboard.chat_turn.turn_reply_seams import _flush_thinking_stream, _notify_turn_died
 from kiro_crew.dashboard.chat_turn.turn_spec_hooks import _turn_stop_hook
@@ -339,6 +346,7 @@ from kiro_crew.dashboard.chat_turn.turn_stats import (  # noqa: F401
     _broadcast_live_context,
     _context_usage_payload,
     _emit_ttft_metric,
+    _FirstVisibleClock,
     _on_complete,
     _turn_context_usage,
     turn_stats_meta,
@@ -523,6 +531,7 @@ from kiro_crew.slack.code_channels.worker_approvals import finish as finish_work
 from kiro_crew.slack.code_channels.worker_approvals import start as start_worker_approval_relay
 from kiro_crew.slack.handler import _reply_by_voice, post_linked_approval
 from kiro_crew.start_priority import StartPriority
+from kiro_crew.steering_plan import entries_matching_a_file
 from kiro_crew.tracing import turns as trace_turns
 from kiro_crew.trust_patterns import (  # noqa: F401 -- compatibility re-export
     _mask_quoted_separators,
@@ -1197,6 +1206,12 @@ async def _run_chat(
             event_stream = client.stream(prompt)
         if _timed:
             turn_timing.mark("stream_open")
+            # The stream's own wait: stream open to its first event of any kind,
+            # stored beside ``ttft_ms``, whose clock starts before admission.
+            turn._first_event = _FirstVisibleClock(time.monotonic())
+            if not is_slash:
+                event_stream = _disarming_first_event_notice(turn, event_stream)
+                _arm_first_event_notice(turn)
         # Admission, the session claim, the prompt build and every gate are
         # behind this turn, so the session's background helpers (title, tags)
         # cannot delay it from here on: this is the mark they wait for.
@@ -1204,6 +1219,8 @@ async def _run_chat(
         async for event in event_stream:
             if _timed:
                 turn_timing.mark("first_event")
+            turn._first_event.mark("event")
+            _disarm_first_event_notice(turn)
             # A usage_update moves the counts without an event of its own, so
             # each event is the chance to show it while the turn runs.
             _broadcast_live_context(turn)
@@ -1357,13 +1374,7 @@ async def _run_chat(
             elif event.kind == EVENT_HARNESS_NOTICE:
                 _on_harness_notice(turn, event)
             elif event.kind == EVENT_MODEL_FALLBACK:
-                # kiro-cli moved this turn onto another model, or could not. The
-                # handle already moved the resolved model; the slot follows a
-                # promotion, and the finally ends the walk with one notice.
-                if event.model_fallback is not None:
-                    _engine_fallback.record_engine_fallback(
-                        state, slot, client, turn._engine_fallback_walk, event.model_fallback
-                    )
+                _on_model_fallback(turn, event)
             elif event.kind == EVENT_SUBAGENT_LIST:
                 await _on_subagent_list(turn, event)
             elif event.kind == EVENT_SUBAGENT_ACTIVITY:
@@ -1383,6 +1394,7 @@ async def _run_chat(
 
         await _turn_compact_command(turn)
 
+        _restore_refused_text(turn)
         await _turn_settle_answer(turn)
         # After the reply's last segment and before the turn is saved.
         _finish_harness_notices(turn)
@@ -1530,6 +1542,8 @@ async def _run_chat(
     except Exception as exc:
         await _on_error(turn, exc)
     finally:
+        running_bot_turns.end(turn)  # first, so nothing below can skip it; never raises
+        _disarm_first_event_notice(turn)
         trace_turns.release_turn_root(_trace_root)
         state.release_turn_heartbeat(turn)
         if _timed:

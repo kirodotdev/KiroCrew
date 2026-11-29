@@ -3,6 +3,7 @@
 // The role/offline badges, reminder and release items were deliberately
 // removed; these tests exercise the current contract only.
 import { act, screen, fireEvent, waitFor, within } from '@testing-library/react'
+import { Route, Routes, useLocation } from 'react-router-dom'
 import { renderWithProviders, createTestStore } from '../test/helpers'
 import LinkedSurfacesSection from './LinkedSurfacesSection'
 import { addSlotOptimistic, sseSlots } from '../store/dashboardSlice'
@@ -119,6 +120,11 @@ function mount(
     { store },
   )
   return { store, ...view }
+}
+
+/** Renders the query of the route it is mounted on, so a test can read where a link landed. */
+function SearchProbe() {
+  return <p>{useLocation().search}</p>
 }
 
 const notifications = (store: ReturnType<typeof createTestStore>) =>
@@ -359,6 +365,42 @@ describe('LinkedSurfacesSection', () => {
       await waitFor(() => expect(channelTargets).toHaveBeenCalled())
       expect(screen.queryByText(L('connect_to', { label: 'zzq-target-label' }))).not.toBeInTheDocument()
       expect(screen.getByText(L('disconnect_from', { label: 'zzq-guild' }))).toBeInTheDocument()
+    })
+
+    it('a Discord with threads and no allowed user ID says to add one and opens its settings', async () => {
+      // Discord ignores every message until it has an allowed user ID; with
+      // thread IDs alone the menu listed threads, no DM, and nothing said why
+      // (#42095). Bound to a Discord thread or not, the row is there, and
+      // another channel's DM target does not hide it.
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'discord', target_id: 'thread:555', label: 'Discord thread · 555' }),
+        target({ channel_type: 'telegram', target_id: 'user:42', label: 'Telegram DM · 42' }),
+      ] as never)
+      const store = createTestStore()
+      store.dispatch(addSlotOptimistic({
+        key: SLOT, messages: 0, running: false, links: [link({ target: 'thread:555' })],
+      } as ChatSlot))
+      renderWithProviders(
+        <Routes>
+          <Route path="/" element={<LinkedSurfacesSection slotKey={SLOT} variant="dropdown" />} />
+          <Route path="/settings/channels/discord" element={<SearchProbe />} />
+        </Routes>,
+        { store },
+      )
+      const row = await screen.findByText(L('discord_add_user_id'))
+      expect(row.closest('button')).toHaveTextContent(L('discord_add_user_id_why'))
+      fireEvent.click(row)
+      expect(await screen.findByText('?highlight=channels.allowed-user-ids-discord')).toBeInTheDocument()
+    })
+
+    it('no add-a-user-ID row once Discord has a DM target', async () => {
+      channelTargets.mockResolvedValue([
+        target({ channel_type: 'discord', target_id: 'thread:555', label: 'Discord thread · 555' }),
+        target({ channel_type: 'discord', target_id: 'user:118273645', label: 'Discord DM · 118273645' }),
+      ] as never)
+      mount()
+      expect(await screen.findByText(L('connect_to', { label: 'Discord DM' }))).toBeInTheDocument()
+      expect(screen.queryByText(L('discord_add_user_id'))).not.toBeInTheDocument()
     })
 
     it('a slack offer routes through the slack-link path and stores the returned thread', async () => {

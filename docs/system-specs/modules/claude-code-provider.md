@@ -137,7 +137,10 @@ recovers a lost session; if the fresh process fails too, the give-up line shows
 the provider's own remedy. See the Lost backend session entry in
 [error handling](../common/error-handling.md). The trigger is the provider's
 `errorKind`, not a harness check, so any backend that emits that kind is
-recycled the same way.
+recycled the same way. Likewise a session the adapter does not hold is
+answered on newer releases (verified on 0.107.0) with the ACP SDK's `-32002`
+`Resource not found` and a `data.sessionId`, not "Session not found" text;
+Crew reads that frame structurally and takes the same lost-session recovery.
 
 ### Overloaded answers
 
@@ -183,6 +186,23 @@ arrives as a `permission_request` event and runs Crew's own approval path:
 checks, and its SEL decision record. A Claude session is governed like any other on
 that path.
 
+Claude Code's own scheduler tools would skip that path, so Crew makes them ask.
+`CronCreate`, `CronDelete` and `ScheduleWakeup` run in `default` and `auto` mode
+without asking, and Crew's cron service has no record of the work they schedule. So
+the settings payload Crew renders, both the seed it writes and the inline settings
+the exclusion path sends, carries a `permissions.ask` rule for each
+(`_CLAUDE_SCHEDULER_ASK_RULES` in `acp/client_claude_seed.py`), merged with any ask
+rules already there; the call then arrives as `session/request_permission`. A
+rejected `CronCreate` or `ScheduleWakeup` schedules nothing in `default` and in `auto`
+mode, and a rejected `CronDelete` deletes nothing in `default` mode, the only mode it
+was measured in (claude-agent-acp 0.100.0 with Claude Code 2.1.316 and 2.1.318). A
+`CronCreate` with `durable: true` can write `<work dir>/.claude/scheduled_tasks.json`
+(not measured here): Claude Code documents that file for a task kept across sessions
+with feature-flag fetching off, and a task saved there can later fire in another
+Claude Code session in that project. `CronList` only reads Claude's own job list and
+carries no rule. A session with no seed and no exclusion gets none of these rules,
+the same gap its deny rules have.
+
 **What escapes is a call that was already pre-approved, because it never asks.** The
 SDK evaluates permissions in a fixed order and `allow` rules sit at step 5, ahead of
 the callback at step 6. Anthropic's documentation states the consequence in bold:
@@ -200,7 +220,8 @@ own `settings.local.json`, it loads the `user` source alone (see "A project-owne
 settings file" below). What Crew does write is a session-scoped
 `.claude/settings.local.json`, and only while it can prove the file still holds the
 bytes it wrote; that seed carries deny rules translated from the spec's
-`disabledTools` and never merges into a foreign project settings file.
+`disabledTools` and the scheduler ask rules above, and never merges into a foreign
+project settings file.
 
 A session can OPEN it further, and only on purpose. `KIROCREW_CC_PERMISSION_MODE=auto`
 resolves through `agent_sdk.backends.resolve_cc_permission_mode` and is seeded as
@@ -266,6 +287,21 @@ person with the upgrade command (`user_worded`), so a chat surface shows them, a
 `ensure_ready` does not retry them with a fresh process: a respawn reads the same
 version. A chat that needs none of the options still starts on such an adapter,
 without Crew's MCP tools. Pinned by `test/test_claude_below_floor_before_spawn.py`.
+
+When the held project servers are the only need (`_claude_needs_options_besides_held`
+is false), the refusal is `ClaudeHeldProjectServersUnroutable` and names both ways
+forward: allow the servers, or upgrade. Its own text, which Slack and the other
+channels show, sends the person to a dashboard Claude Code chat on the same folder,
+the one place that raises these cards. The dashboard turn whose start it refuses raises the servers'
+`mcp.project_server` cards in the chat
+(`dashboard.project_mcp_cards.offer_cards_for_refused_start`) and, when at least one
+card is there, shows the refusal worded for that chat (`with_cards_shown`): it names
+the cards alone only when every held server has one, and otherwise also the servers
+left with only a notice (a secret in the launch, too large, an unusable name, past the
+card limit), which must be fixed in the file; once they are all allowed,
+nothing held remains and the next message starts the chat. The servers never run
+before that: the old adapter is never handed a session that relies on
+`disabledMcpjsonServers`.
 
 ### The agent spec's own hooks
 
@@ -495,9 +531,10 @@ own servers. Pinned by `test/test_claude_mcp_identity.py`.
 the primary spawn (not only on the model-substitution retry) with
 `permissions.defaultMode` when requested, `permissions.deny` rules derived from
 the spec's `disabledTools`, and the `permissions.ask` rules a `toolsSettings` shell
-or write allowlist needs (above). Project-server holds belong only to the inline
+or write allowlist needs (above) together with the scheduler rules. Project-server holds belong only to the inline
 settings on `session/new`, `session/load` and `session/fork`, not this shared seed:
-`disabledMcpjsonServers` names each server of the folder's `.mcp.json` the person
+`disabledMcpjsonServers` names each server of the folder's `.mcp.json`, and of each
+parent folder's that Claude Code also reads (the home folder's excepted), the person
 has not approved there (see the project MCP check in [security](security.md)).
 Claude Code reads those names as rejected regardless of the session's setting
 sources. Once the provider-advertised model cache is warm it
@@ -768,14 +805,22 @@ puts it on the wire for `session/new` and `session/load`:
 
 The claude CLI then loads neither project tier: not the project's local file, and not
 a checked-in `.claude/settings.json`. No `permissions.allow` a repository carries can
-pre-approve a tool, so every call still reaches Crew's gate. Crew's deny rules, and
-its model allowlist when the seed carries one, ride the inline settings. That makes
-the permission surface governed (`_permission_surface_governed`), so the session gets
-the full `mcpServers` array: `send_message`, `cron_add`, `spawn_run` and the spec's
-servers. A cron job on such a project delivers its result. The cost is that
+pre-approve a tool, so every call still reaches Crew's gate. Crew's deny and ask
+rules, and its model allowlist when the seed carries one, ride the inline settings.
+That makes the permission surface governed (`_permission_surface_governed`), so the
+session gets the full `mcpServers` array: `send_message`, `cron_add`, `spawn_run` and
+the spec's servers. A cron job on such a project delivers its result. The cost is that
 project-scope config does not load on this path either: its `settings.json` env and
 plugins, and its `CLAUDE.md` memory files, which the SDK loads only with the
-`project` source. The runtime warning names the same list.
+`project` source. The runtime warning names the same list. Crew's steering load
+therefore keeps its `AGENTS.md` copy on this path even when the project's `CLAUDE.md`
+imports that file. `_claude_session_meta` records, as it builds each envelope,
+whether it carried `settingSources` (`_claude_project_memory_loaded`, cleared before
+the next envelope and at `_reset_state`); `ClaudeAcpClient.loads_project_memory`
+answers True only for an envelope that carried none, and `AcpProvider` passes that to
+context assembly, which then leaves out an `AGENTS.md` the project's `CLAUDE.md`
+links to or directly imports
+([memory-skills-hooks](memory-skills-hooks.md), the steering-resources paragraph).
 
 What the project tiers REFUSE is carried, not dropped. Leaving a tier out must drop its
 allows, never its restrictions, so `_project_settings_restrictions` reads the
@@ -989,7 +1034,16 @@ stamped with an Agent call that has no link, still yields an activity event that
 it as a child's, with no title and nothing stored. A session directive is refused
 from any call an activity event names, with or without a card (`_native_child_tc` on
 the dashboard, as the messaging driver's own set), so no child can act on the
-parent's chat. The ids outlive
+parent's chat. A call can be named a child's first on a `tool_call_update`: the
+adapter emits a call eagerly, naming no parent, when Claude Code asks permission for
+it before the spawning Agent call has streamed, and the streamed `tool_use` then
+stamps the parent on an update or routes the update to the child's session. Both
+transports mark the call on that update, ahead of the frame's own events, so a
+result on the same frame finds the mark (`client_native_children._late_child_mark`,
+`session_handle_claude_children._child_session_call_marks`). A call may be marked
+again on each later update, which is harmless: every reader of the mark is
+idempotent. A permission request the adapter sends before the parent is known
+still reads as the parent's: nothing on that request names the child. The ids outlive
 the turn, because a background child keeps running after the turn that started it;
 a later turn that reads one of its frames lists it again. The parent is the boundary,
 as for a kiro-cli child: a `spawn_continue` or `POST /api/spawn` resume naming a child

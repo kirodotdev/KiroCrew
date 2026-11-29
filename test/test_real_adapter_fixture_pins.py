@@ -41,6 +41,7 @@ import pytest
 from acp_frame_replay_harness import CORPUS, read_fixture
 from real_adapter_gate import (
     CODEX_ACP_PACKAGE,
+    DSH_PACKAGE,
     GOOSE_PIN,
     OPENCODE_PACKAGE,
     PI_ACP_PACKAGE,
@@ -74,6 +75,7 @@ PINNED_FIXTURE_ADAPTERS: dict[str, tuple[str, str]] = {
     "pi": (PI_ACP_PACKAGE, "pi-acp"),
     "copilot": (COPILOT_PACKAGE, "Copilot"),
     "goose": (GOOSE_PACKAGE, "goose"),
+    "deepseek": (DSH_PACKAGE, "deepseek-harness-acp"),
 }
 
 #: Adapters held to a measured release written here instead of the lane manifest.
@@ -91,9 +93,13 @@ def _pin(package: str) -> str:
 
     pi is two pinned packages, and either can move the wire on its own, so a pi
     capture's header names both, ``<pi-acp> (pi <pi>)``, and a bump of either reds.
+    dsh's ACP bridge answers ``initialize`` as 0.0.1 on every release, so a deepseek
+    header names the dsh release after it the same way, ``0.0.1 (dsh <dsh>)``.
     """
     if package == PI_ACP_PACKAGE:
         return f"{pinned_version(PI_ACP_PACKAGE)} (pi {pinned_version(PI_PACKAGE)})"
+    if package == DSH_PACKAGE:
+        return f"0.0.1 (dsh {pinned_version(DSH_PACKAGE)})"
     if package == GOOSE_PACKAGE:
         return GOOSE_PIN["version"]
     return MEASURED_NOT_INSTALLED.get(package) or pinned_version(package)
@@ -498,8 +504,9 @@ def test_a_measured_only_pin_is_not_also_in_the_lane_manifest() -> None:
 #: release (``unmeasured``), in its note as ``<label> <version>``, must not be older
 #: than the lane pin (or, for kiro-cli and KAS, the floor). One naming none at all
 #: is held too: otherwise writing ``unmeasured`` would dodge the check.
-#: ``<dir>`` -> header key -> the label the note names that release by. pi has
-#: none: its pin is two releases, so a pi one carries ``_pin``'s string as written.
+#: ``<dir>`` -> header key -> the label the note names that release by. pi and
+#: deepseek have none: each pin names two releases, so one of theirs carries
+#: ``_pin``'s string as written.
 _NOTE_LABELS: dict[str, dict[str, str]] = {
     "codex": {"agent_version": "codex-acp"},
     "opencode": {"agent_version": "opencode"},

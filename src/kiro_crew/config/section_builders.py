@@ -76,6 +76,7 @@ from kiro_crew.config.memory_sections import (
     dream_mode_from,
     extraction_instructions_from,
     fact_origin_gate_mode_from,
+    inject_lessons_per_turn_mode_from,
     kind_routing_mode_from,
     lesson_fold_mode_from,
     lesson_origin_gate_mode_from,
@@ -144,7 +145,7 @@ from kiro_crew.instances.crew_ref import clean_crew_ref
 
 # Runtime-budget policy and coercion live in the monitoring limits leaf module,
 # keeping the section builders free of duplicated bounds.
-from kiro_crew.monitoring.limits import coerce_runtime_ceiling
+from kiro_crew.monitoring.limits import coerce_budget_notice_pct, coerce_runtime_ceiling
 
 # The speech-to-text bounds come from the package that owns them, so a tuning
 # knob cannot be clamped past what the session accepts; its defaults are the
@@ -234,6 +235,7 @@ def _build_monitoring_config(data: dict, prefer_structured_arming: bool) -> Moni
     return MonitoringConfig(
         prefer_structured_arming=prefer_structured_arming,
         max_runtime_secs=coerce_runtime_ceiling(section.get("max_runtime_secs")),
+        budget_notice_pct=coerce_budget_notice_pct(section.get("budget_notice_pct")),
     )
 
 
@@ -424,7 +426,9 @@ def _build_memory_config(memory_data: dict) -> MemoryConfig:
         dream=dream_mode_from(section.get("dream")),
         inject_memory=section.read("inject_memory", _safe_bool),
         inject_lessons=section.read("inject_lessons", _safe_bool),
-        inject_lessons_per_turn=section.read("inject_lessons_per_turn", _safe_bool),
+        inject_lessons_per_turn=inject_lessons_per_turn_mode_from(
+            section.get("inject_lessons_per_turn")
+        ),
         inject_activity=section.read("inject_activity", _safe_bool),
         startup_recall_timeout_secs=section.read(
             "startup_recall_timeout_secs", _safe_float, 0.0, STARTUP_RECALL_TIMEOUT_MAX_SECS
@@ -880,6 +884,9 @@ def _build_slack_config(slack_data: dict) -> SlackConfig:
         thread_conductor_public_channels=section.read(
             "thread_conductor_public_channels", _safe_bool
         ),
+        # Only a real boolean is a choice: anything else reads as unset, which opens
+        # no Conductor thread and leaves new code channels to the earlier key.
+        conductor_mode=mode if isinstance(mode := section.get("conductor_mode"), bool) else None,
         # Default False: an unparseable value must never add user scopes or PKCE.
         slack_mcp=section.read("slack_mcp", _safe_bool),
         code_channel_defaults=_build_code_channel_defaults(slack_data.get("code_channel_defaults")),

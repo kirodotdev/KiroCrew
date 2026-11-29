@@ -545,6 +545,9 @@ if TYPE_CHECKING:  # names it serves from outside the family, from their homes
     from kiro_crew.autonudge_judge import (  # noqa: F401
         screen_phrase,
     )
+    from kiro_crew.autonudge_judge_phrases import (  # noqa: F401
+        ungated_cost_phrase,
+    )
     from kiro_crew.directive_origin import (  # noqa: F401
         USER_ORIGIN_DIRECTIVES as _USER_ORIGIN_DIRECTIVES,
     )

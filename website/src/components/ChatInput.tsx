@@ -48,7 +48,7 @@ import PasteHoverLayer from './PasteHoverLayer'
 import FollowUpBar from './FollowUpBar'
 import { platformShortcut } from '../utils/platform'
 import { useLanguageGeneration } from '../i18n/useLanguageGeneration'
-import { useComposerDraftText, useComposerMentionSlice, useComposerPasteSlice, useComposerVoiceSlice, type ComposerVoiceInputProps } from '../chat-core/composer/Composer'
+import { useComposerDraftText, useComposerMentionSlice, useComposerPasteSlice, useComposerVoiceSlice } from '../chat-core/composer/Composer'
 import { useComposerTreeDrop } from './composerTreeDrop'
 import { hasListLine } from './composerListIndent'
 import { useStopEscapeHatch } from '../hooks/useStopEscapeHatch'
@@ -71,7 +71,7 @@ import { SpawnApprovalCard } from './chat-input/SpawnApprovalCard'
 import { useComposerPickers } from '../chat-core/composer/pickers'
 import { ComposerPickerMenus } from '../chat-core/composer/PickerMenus'
 import { usePickerSource } from './dashboardPickerSource'
-import { useDictationControls, useHoldToTalk } from './chat-input/voice'
+import { NO_VOICE, useDictationControls, useHoldToTalk } from './chat-input/voice'
 import { HoldToTalkBar, MicButton, VoiceCaptureStatus } from './chat-input/VoiceControls'
 import { AgentChip, ContextUsageControl, ModelChip, SessionControlChips, useContextPopover, useShelfMeasure } from './chat-input/ContextShelf'
 import { useAutoCompactThreshold } from './chat-input/autoCompact'
@@ -87,6 +87,7 @@ import { CollapsedComposerBar, collapseMenuRowElement, useComposerCollapse } fro
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { useComposerFocus, useComposerKeyDown, useEditorInput } from './chat-input/keyboard'
 import { useComposerOptimizeEscape } from './chat-input/optimizeEscape'
+import { useComposerEditableLog } from './chat-input/editableLog'
 import { ESCAPE_PRIORITY, useEscapeLayer } from '../hooks/useEscapeLayer'
 import { INPUT_DEFAULT_MAX_H, INPUT_DRAG_MIN_H, INPUT_PREFILL_MAX_H, useInputAreaKeyboardLift, useManualHeight, useStripHeights, useTextareaAutosize } from './chat-input/sizing'
 import { usePromptHistory } from './chat-input/draftHistory'
@@ -119,7 +120,7 @@ import { afterSlide, forgetAfterSlide, slideHeld } from '../utils/panelSlide'
 const IMAGE_ACCEPT = 'image/png,image/jpeg,image/gif,image/webp,image/bmp,image/svg+xml,image/heic,image/heif,.heic,.heif'
 // Video containers the server accepts (see `_ALLOWED_VIDEO_EXT`). MIME form, not
 // extensions, because this string is also what the MOBILE photo picker filters
-// the library by: iOS shows videos only when a video/* type is listed, so an
+// the library by: iOS shows videos only when a video MIME type is listed, so an
 // extension-only hint is what made a phone able to attach photos and nothing else.
 // One MIME per accepted extension — `video/x-m4v` is NOT covered by `video/mp4`
 // in a picker's filter, so omitting it hides a file the server would accept.
@@ -162,9 +163,6 @@ export {
 export { UNATTENDED_APPROVAL_SOURCES } from './chat-input/approval'
 export type { ComposerBusyMode } from './chat-input/props'
 
-/** No Voice atom mounted: every dictation value at its idle default. */
-const NO_VOICE: Partial<ComposerVoiceInputProps> = {}
-
 function ChatInput({
   aboveComposer,
   value: valueProp,
@@ -188,7 +186,7 @@ function ChatInput({
   pendingFiles = [],
   pendingDirs = [],
   resizedInfo,
-  onRemoveFile: onRemoveFileProp,
+  onRemoveFile: onRemoveFileProp, onPendingFilesChange: onPendingFilesChangeProp,
   onRemoveDir,
   attachmentAnnouncement,
   pendingSessions = [],
@@ -246,6 +244,7 @@ function ChatInput({
   afterApprovalMode,
   reasoningEffort,
   effortIsDefault = false,
+  effortNotOffered = '',
   hasEffort,
   providerId: _providerId,
   onFileSelect: onFileSelectProp,
@@ -487,7 +486,7 @@ function ChatInput({
   const listIndentHintId = useId()
   const draftHasListLine = useMemo(() => hasListLine(value), [value])
   // True while the textarea or the hint's own Dismiss button has focus, so a
-  // Tab from the textarea lands on Dismiss instead of unmounting it mid-move.
+  // Tab from the textarea lands on Dismiss instead of hiding it mid-move.
   const [textareaFocused, setTextareaFocused] = useState(false)
   const listHintDismissRef = useRef<HTMLButtonElement>(null)
   // Dismiss hides the visible line only; screen readers still get the hint
@@ -708,6 +707,7 @@ function ChatInput({
     composerDisabled: disabled || typingLocked || streamingDictationReadOnly,
   })
   useEffect(() => { onOptimizingChange?.(optimizing) }, [optimizing, onOptimizingChange])
+  useComposerEditableLog({ disabled, optimizing, typingLocked, streamingDictation: streamingDictationReadOnly, voiceRecording, voiceTranscribing })
   // A locked composer (a memory-mode switch is moving its draft) must not
   // start an optimize: the rewrite would land in the slot being deleted.
   // Every optimize entry, Send included, goes through here.
@@ -722,8 +722,8 @@ function ChatInput({
     // A typing lock keeps another collaborator's draft read-only until the
     // lease ends, so the stash must neither clear nor replace it.
     inert: disabled || optimizing || voiceRecording || voiceTranscribing || typingLocked,
-    attachmentCount: pendingFiles.length + pendingSessions.length
-      + (pendingQuote ? 1 : 0) + (uploading || holdSend ? 1 : 0) + (knowledgeChip ? 1 : 0),
+    attachmentCount: pendingSessions.length + (pendingQuote ? 1 : 0) + (uploading || holdSend ? 1 : 0) + (knowledgeChip ? 1 : 0),
+    pendingFiles, onPendingFilesChange: onPendingFilesChangeProp ?? mention?.onPendingFilesChange,
     rowsInOverflow: stashRowsInOverflow, menuGlyph: stashMenuGlyph, trackSendRef: promptStashTrackSendRef,
   })
   // A file-tree row dropped here goes to the host's "Add to chat" handler;
@@ -809,8 +809,8 @@ function ChatInput({
   // measurement waits for a strip box that would never appear.
   const hasQuote = !!pendingQuote
   const uploadsRunning = useComposerUploadsRunning(uploadSlot)
-  const { fileStripRef, sessionStripRef, uploadStripRef, stripH } = useStripHeights({
-    pendingFilesCount: pendingFiles.length, pendingDirsCount: pendingDirs.length, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef,
+  const { terminalHeaderRef, fileStripRef, sessionStripRef, uploadStripRef, stripH } = useStripHeights({
+    terminalActive: terminal.active, pendingFilesCount: pendingFiles.length, pendingDirsCount: pendingDirs.length, hasSessionRefs, uploadsRunning, setManualHeight, dragMinHRef,
   })
   /** True when the composer holds something a send would carry.
    *
@@ -903,12 +903,11 @@ function ChatInput({
     (promptStashEnabled && (!!promptStash.error || !!promptStash.notice || promptStash.count > 0))
   const inlineToolbar = inlineToolbarWhileFits && textFitsOneRow && !pendingFiles.length && !pendingDirs.length && !hasQuote && !hasSessionRefs && !inBoxStatusStrip && manualHeight === null &&
     !terminal.active && !voiceHoldMode && !showDictation && !lexicalLoadFailed
-  // The list-indent hint shows under the text while the textarea has focus.
-  // On the one-row shape it stays screen-reader only: a visible row would sit
-  // beside the text and squeeze it, and reshaping the box on every focus and
-  // blur moves the toolbar under the pointer. Focus never changes the shape.
-  const listHintVisible = draftHasListLine && textareaFocused && !listHintDismissed && !(lexicalComposer && !lexicalLoadFailed) && !inlineToolbar
-  const listHintShown = listHintVisible && !(showDictation || voiceHoldMode)
+  // The list-indent hint's row sits under the text and shows while the textarea has
+  // focus; blurred, it stays laid out but hidden, so focus never resizes the box. On
+  // the one-row shape it stays screen-reader only, as a row there would squeeze the text.
+  const listHintRow = draftHasListLine && !listHintDismissed && !(lexicalComposer && !lexicalLoadFailed) && !inlineToolbar && !(showDictation || voiceHoldMode)
+  const listHintShown = listHintRow && textareaFocused
   useEffect(() => {
     if (!listHintShown) setListHintSaveError(null)
   }, [listHintShown])
@@ -1039,33 +1038,6 @@ function ChatInput({
       {terminal.failure === 'failed' && (
         <Glass variant="chip" thickness="thick" radius={8} className="mb-1.5 flex px-3 py-1.5">
           <ErrorNotice message={i18nT('components.chatInput.terminal_failed')} variant="inline" onDismiss={terminal.dismissFailure} />
-        </Glass>
-      )}
-      {terminal.active && (
-        <Glass variant="chip" thickness="thick" radius={8} className="mb-1 flex flex-col gap-1.5 px-3 py-2" role="group" aria-label={i18nT('components.chatInput.terminal_review')}>
-          <div className="text-sm text-muted flex items-center gap-1.5" role="status">
-            <Terminal className="lucide-inline shrink-0" />
-            {/* The folder name, as on the project chip; the review dialog shows the full path. */}
-            <span className="min-w-0 [overflow-wrap:anywhere]" title={terminalValidation ? undefined : project || undefined}>
-              {terminalValidation || (project && onProjectClick && !shelfCompact
-                ? i18nT('components.chatInput.terminal_panel')
-                : i18nT('components.chatInput.terminal_hint', { workspace: project ? (pathBasename(stripTrailingSeparators(project)) || project) : i18nT('components.chatInput.terminal_default_directory') }))}
-            </span>
-          </div>
-          {!showGhost && !composerCollapsed && (
-            <Btn
-              primary
-              className="self-end max-w-full"
-              onClick={fireComposer}
-              disabled={!!terminal.blocked || terminal.pending || disabled || optimizing || voiceTranscribing || !connected}
-              title={i18nT(terminal.failure === 'limit'
-                ? 'components.chatInput.terminal_review_at_capacity'
-                : 'components.chatInput.terminal_review')}
-            >
-              {terminal.pending ? <Loader2 className="lucide-inline shrink-0 animate-spin" /> : <Terminal className="lucide-inline shrink-0" />}
-              <span className="min-w-0 whitespace-normal text-left [overflow-wrap:anywhere]">{i18nT('components.chatInput.terminal_run_review')}</span>
-            </Btn>
-          )}
         </Glass>
       )}
 
@@ -1392,6 +1364,49 @@ function ChatInput({
             {i18nT('components.chatInput.tree_drop_folder_refused')}
           </div>
         )}
+        {/* Grows the composer open when a leading ! turns terminal mode on, and
+            folds it shut when the ! is removed. Padding sits on the inner row so
+            the height animation can reach 0. */}
+        <AnimatePresence initial={false}>
+        {terminal.active && (
+          <motion.div
+            key="terminal-header"
+            // Measured like the strips below it, so a manually sized composer
+            // grows by the header instead of squeezing the editor under it.
+            ref={terminalHeaderRef}
+            // Height only: the row's text stays readable while it opens.
+            initial={reduceMotion ? false : { height: 0 }}
+            animate={{ height: 'auto' }}
+            exit={reduceMotion ? { height: 0, transition: { duration: 0 } } : { height: 0 }}
+            transition={{ type: 'spring', damping: 26, stiffness: 280, mass: 0.7 }}
+            style={{ overflow: 'hidden' }}
+          >
+          <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 px-3 pt-2 pb-1" role="group" aria-label={i18nT('components.chatInput.terminal_review')} data-testid="composer-terminal-header">
+            <div className="text-sm text-muted flex min-w-0 items-center gap-1.5" role="status">
+              <Terminal className="lucide-inline shrink-0" />
+              {/* The folder name, as on the project chip; the review dialog shows the full path. */}
+              <span className="min-w-0 [overflow-wrap:anywhere]" title={terminalValidation ? undefined : project || undefined}>
+                {terminalValidation || (project && onProjectClick && !shelfCompact
+                  ? i18nT('components.chatInput.terminal_panel')
+                  : i18nT('components.chatInput.terminal_hint', { workspace: project ? (pathBasename(stripTrailingSeparators(project)) || project) : i18nT('components.chatInput.terminal_default_directory') }))}
+              </span>
+            </div>
+            <Btn
+              primary
+              className="ml-auto max-w-full"
+              onClick={fireComposer}
+              disabled={!!terminal.blocked || terminal.pending || disabled || optimizing || voiceTranscribing || !connected}
+              title={i18nT(terminal.failure === 'limit'
+                ? 'components.chatInput.terminal_review_at_capacity'
+                : 'components.chatInput.terminal_review')}
+            >
+              {terminal.pending ? <Loader2 className="lucide-inline shrink-0 animate-spin" /> : <Terminal className="lucide-inline shrink-0" />}
+              <span className="min-w-0 whitespace-normal text-left [overflow-wrap:anywhere]">{i18nT('components.chatInput.terminal_run_review')}</span>
+            </Btn>
+          </div>
+          </motion.div>
+        )}
+        </AnimatePresence>
         <SessionRefStrip refs={pendingSessions} onRemove={onRemoveSessionRef} rootRef={sessionStripRef} />
         <UploadingStrip slot={uploadSlot} rootRef={uploadStripRef} focusAfterLast={() => { const trigger = plus.plusBtnRef.current; if (trigger) trigger.focus(); else composerControl()?.focus() }} />
         <FilePreviewStrip files={pendingFiles} dirs={pendingDirs} resizedInfo={resizedInfo} onRemove={removeFileEndingUndoBurst} onRemoveDir={removeDirEndingUndoBurst} rootRef={fileStripRef} />
@@ -1618,15 +1633,16 @@ function ChatInput({
         {pasteBlocks.length > 0 && <PasteHoverLayer ref={hoverRef} value={value} blocks={pasteBlocks} mirrorRef={mirrorRef} onActivePanelChange={setPastePreviewPanelId} />}
         </>)}
         </motion.div>
-        {/* The Tab rule and its way out. Screen readers get it through the
-            textarea's aria-describedby; sighted keyboard users see the same
-            line while the textarea has focus, except on the one-row shape. */}
+        {/* The Tab rule and its way out. Screen readers get both sentences
+            through the textarea's aria-describedby; sighted keyboard users see
+            the way out while the textarea has focus, except on the one-row shape. */}
         {draftHasListLine && !(lexicalComposer && !lexicalLoadFailed) && (
-          <div className={listHintShown ? 'flex flex-wrap items-baseline gap-x-2 px-4 pt-1 text-[12px] text-muted' : 'sr-only'}>
-            <p id={listIndentHintId} data-testid="list-indent-hint" className={listHintShown ? 'min-w-0' : 'sr-only'}>
+          <div className={listHintRow ? `flex flex-wrap items-baseline gap-x-2 px-4 pt-1 text-[12px] text-muted${listHintShown ? '' : ' invisible'}` : 'sr-only'}>
+            <p id={listIndentHintId} data-testid="list-indent-hint" className={listHintRow ? 'min-w-0' : 'sr-only'}>
+              <span className="sr-only">{i18nT('components.chatInput.list_indent_keys')} </span>
               {i18nT('components.chatInput.list_indent_hint')}
             </p>
-            {listHintShown && (
+            {listHintRow && (
               <button
                 ref={listHintDismissRef}
                 type="button"
@@ -1635,6 +1651,7 @@ function ChatInput({
                 // Keep the textarea focused on a pointer press; its blur would
                 // hide this button before the click lands.
                 onMouseDown={e => e.preventDefault()}
+                onFocus={() => setTextareaFocused(true)}
                 onBlur={e => { if (e.relatedTarget !== inputRef.current) setTextareaFocused(false) }}
                 onClick={() => {
                   if (!savePrefExplicitly(LIST_HINT_DISMISSED_KEY, '1')) {
@@ -1703,7 +1720,7 @@ function ChatInput({
                 also owns the flex sizing so the scroller keeps filling the
                 row. */}
             <div className="relative min-w-0 flex-1">
-              <div ref={attachControlRow} data-testid="composer-control-row" data-fade-left={controlRowEdges.left ? 'true' : undefined} data-fade-right={controlRowEdges.right ? 'true' : undefined} className="edge-fade-x flex items-center gap-0.5 overflow-x-auto">
+              <div ref={attachControlRow} data-testid="composer-control-row" data-fade-left={controlRowEdges.left ? 'true' : undefined} data-fade-right={controlRowEdges.right ? 'true' : undefined} className="edge-fade-x flex items-center gap-0.5 overflow-x-auto py-1 -my-1 [&_:focus-visible]:outline-offset-[-2px]">
 
               {onAutomationClick && (
                 <SessionAutomationPopover
@@ -1759,8 +1776,8 @@ function ChatInput({
                   Steer and queue wait out an in-flight optimize, like the idle
                   Send: the draft is being rewritten under them. Enter already
                   waits (the keydown checks `optimizingRef`). Stop is not gated. */}
-              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={isQueued && !terminal.active} composerHasDraft={composerHasDraft && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} />
-            </>) : busyMode === 'responsive' && onStop && ((isRunning && !composerHasDraft) || stopState === 'soft_pending' || stopState === 'killing') ? (
+              <BusySendControls stopState={stopState} killingEscaped={killingEscaped} stopWithTap={stopWithTap} isQueued={isQueued && !terminal.active} composerHasDraft={(composerHasDraft || uploadsRunning) && !terminal.active} canSteer={canSteer} onSteer={onSteer} steerOnly={steerOnly} fireComposer={fireComposer} disabled={disabled || optimizing} holdSend={holdSend} holdSendReason={holdSendReason} connected={connected} effectiveBusyMode={effectiveBusyMode} setBusySendMode={setBusySendMode} onBusyModePicked={focusComposerAfterPick} sendOnEnter={sendOnEnter} jevAutoAvailable={jevAutoAvailable} onStop={onStop} terminalActive={terminal.active} stopDeclinedArmed={stopDeclinedArmed} />
+            </>) : busyMode === 'responsive' && onStop && ((isRunning && !composerHasDraft && !uploadsRunning) || stopState === 'soft_pending' || stopState === 'killing') ? (
               // Responsive (crewmate) mode keeps the Stop control: an empty
               // composer mid-turn is Stop, and a stop in progress keeps its
               // escalation states. Once the person types, the plain Send below
@@ -1971,7 +1988,7 @@ function ChatInput({
             <ContextUsageControl contextPct={contextPct} contextUnknown={contextUnknown} contextUsedTokens={contextUsedTokens} contextWindowTokens={contextWindowTokens} derivePctFromUsed={derivePctFromUsed} showContextPct={showContextPct} showContextTokens={showContextTokens} shelfCompact={shelfCompact} modelName={modelName} cacheSlot={sessionOnPeer ? null : activeSlot} ctxPopoverOpen={ctxPopoverOpen} setCtxPopoverOpen={setCtxPopoverOpen} autoCompactThreshold={autoCompactThreshold} />
           )}
           {onModelClick && modelName && (
-            <ModelChip modelName={modelName} harnessBackend={harnessBackend} modelIsJevRouted={modelIsJevRouted} modelIsInheritedDefault={modelIsInheritedDefault} modelIsAutoChosen={modelIsAutoChosen} reasoningEffort={reasoningEffort} effortIsDefault={effortIsDefault} hasEffort={hasEffort} isRunning={isRunning} shelfTiny={shelfTiny} composerControl={composerControl} modelChipPressedFromComposerRef={modelChipPressedFromComposerRef} onModelClick={onModelClick} />
+            <ModelChip modelName={modelName} harnessBackend={harnessBackend} modelIsJevRouted={modelIsJevRouted} modelIsInheritedDefault={modelIsInheritedDefault} modelIsAutoChosen={modelIsAutoChosen} reasoningEffort={reasoningEffort} effortIsDefault={effortIsDefault} effortNotOffered={effortNotOffered} hasEffort={hasEffort} isRunning={isRunning} shelfTiny={shelfTiny} composerControl={composerControl} modelChipPressedFromComposerRef={modelChipPressedFromComposerRef} onModelClick={onModelClick} />
           )}
           </div>
         </div>

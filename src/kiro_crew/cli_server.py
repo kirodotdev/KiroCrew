@@ -583,6 +583,10 @@ async def _run_task(args: argparse.Namespace) -> None:
         elif result.status == "cancelled":
             print("\n⚠️  Task cancelled")
             sys.exit(1)
+        elif result.status == "paused":
+            # A step ended by asking the user to choose; nothing here can answer it.
+            print(f"\n⏸️  Task paused ({label}): {live_error(result)}", file=sys.stderr)
+            sys.exit(1)
     finally:
         await sessions.close_all()
 
@@ -943,8 +947,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.cli_server_restart import (  # noqa: F401
         _POLL_EXITED,
         _POLL_EXPIRED,
+        _POLL_HANDED_OFF,
         _POLL_SERVED,
         _READY_DIED,
+        _READY_HANDED_OFF,
         _READY_OK,
         _READY_TIMEOUT,
         _READY_UNCONFIRMED,
@@ -961,6 +967,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _RESTART_STOP_TIMEOUT,
         _RESTART_TOKEN_TTL,
         _RESTART_TOKEN_WAIT,
+        _desktop_update_log,
         _died_replacement_message,
         _gateway_log_lines_since,
         _gateway_log_mark,
@@ -990,6 +997,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.cli_server_stop import (  # noqa: F401
         _MAX_ECHOED_NAME_LEN,
         _SHUTDOWN_RESPONSE_MAX_BYTES,
+        _STOP_TREE_TIMEOUT_SECS,
         _SUPERVISOR_SEARCH_DEPTH,
         _config_dir_owner,
         _desktop_supervisor_pid,

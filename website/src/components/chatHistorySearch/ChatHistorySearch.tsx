@@ -9,11 +9,11 @@
  *  (`ChatHistoryPreview`). The chat itself never loads or scrolls to a hit,
  *  which can sit tens of thousands of rows back. */
 import { useCallback, useEffect, useMemo, useRef, useState, type KeyboardEvent, type ReactNode } from 'react'
-import { useInfiniteQuery, useQuery } from '@tanstack/react-query'
+import { useInfiniteQuery, useQuery, useQueryClient } from '@tanstack/react-query'
 import { AppWindow, CalendarDays, File, FileCode, FileText, Image as ImageIcon, Link2, Pin, Search, Video, X } from 'lucide-react'
 
 import { api } from '../../api/client'
-import type { ChatHistoryHit, ChatHistoryKind, ChatHistorySearchParams } from '../../api/client'
+import type { ChatHistoryHit, ChatHistoryKind, ChatHistorySearchParams, ChatHistorySearchResponse } from '../../api/client'
 import { SEARCH_MIN_CHARS } from '../../api/client/sessions'
 import { useDebouncedValue } from '../../hooks/useDebouncedValue'
 import { useImeGuard } from '../../hooks/useImeGuard'
@@ -34,6 +34,10 @@ const DEBOUNCE_MS = 250
 /** Steps searched on their own while the list is still short; past it, a button. */
 const AUTO_STEPS = 8
 const AUTO_HITS = 20
+/** Re-reads of the counts while the chat's search cache is still being built:
+ *  1 s, 2 s, then 4 s after each reply that says `indexing`. */
+const INDEXING_RETRIES = 3
+const INDEXING_FIRST_RETRY_MS = 1000
 const DAY_S = 86_400
 const DAY_RE = /^(\d{4})-(\d{2})-(\d{2})$/
 
@@ -69,6 +73,11 @@ function marked(text: string, query: string): ReactNode[] {
   if (pos < text.length) out.push(text.slice(pos))
   return out
 }
+
+/** Where the next page resumes, and the row layout the page before it read. */
+type PageParam = { before: number; layout: string | undefined } | undefined
+/** A page read from another row layout than the one it continues: never listed. */
+type SearchPage = ChatHistorySearchResponse & { moved?: true }
 
 /** Each tab's `kind`, label key and icon (the quick entries and the result
  *  rows draw the same icon for that type). */
@@ -127,15 +136,32 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
     until: day ? dayEpoch(day, 1) : undefined,
   }
   const enabled = textOn || !!kind || !!day
+  const queryKey = ['chat-history-search', slotKey, params]
   const search = useInfiniteQuery({
-    queryKey: ['chat-history-search', slotKey, params],
-    queryFn: ({ pageParam, signal }) => api.chatHistorySearch(slotKey, { ...params, before: pageParam }, signal),
-    initialPageParam: undefined as number | undefined,
-    getNextPageParam: last => last.next_before ?? undefined,
+    queryKey,
+    queryFn: async ({ pageParam, signal }): Promise<SearchPage> => {
+      const page = await api.chatHistorySearch(slotKey, { ...params, before: pageParam?.before }, signal)
+      // A rotation, rewind or regenerate moved the rows `before` counted in.
+      return pageParam && page.row_layout !== pageParam.layout ? { ...page, hits: [], moved: true } : page
+    },
+    initialPageParam: undefined as PageParam,
+    getNextPageParam: (last): PageParam => (last.moved || last.next_before == null ? undefined : { before: last.next_before, layout: last.row_layout }),
     enabled,
     staleTime: 15_000,
   })
   const hits = useMemo(() => (enabled ? (search.data?.pages ?? []).flatMap(p => p.hits) : []), [enabled, search.data])
+  // A moved page restarts the list from the newest hit, once per query: in a
+  // busy chat at the byte budget every page could move, so a second one only
+  // ends the paging and the hits already listed stay.
+  const queryClient = useQueryClient()
+  const restarted = useRef(new Set<string>())
+  const moved = search.data?.pages.some(p => p.moved) ?? false
+  const keyId = JSON.stringify(queryKey)
+  useEffect(() => {
+    if (!moved || restarted.current.has(keyId)) return
+    restarted.current.add(keyId)
+    void queryClient.resetQueries({ queryKey: JSON.parse(keyId), exact: true })
+  }, [moved, keyId, queryClient])
   // Every tab's count comes from one whole-chat read keyed by the query and
   // day alone, never the tab: a tab switch reuses it, so no count moves. A
   // reply for an older query lands under its own key and is never shown.
@@ -145,6 +171,12 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
     queryFn: ({ signal }) => api.chatHistoryCounts(slotKey, countParams, signal),
     enabled,
     staleTime: 60_000,
+    // While the server builds the chat's search cache it answers from a row
+    // walk; read again a few times so the whole-chat counts show without a
+    // new search. `dataUpdateCount` is the replies this key has had.
+    refetchInterval: ({ state }) => (state.data?.indexing && state.dataUpdateCount <= INDEXING_RETRIES
+      ? INDEXING_FIRST_RETRY_MS * 2 ** (state.dataUpdateCount - 1)
+      : false),
   })
   // A walk the server cut at its row budget is not the whole chat, so its
   // numbers (a 0 above all) are not shown as totals.
@@ -239,7 +271,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
   let status: string | null = null
   if (enabled && !search.isError) {
     if (search.isFetching && hits.length === 0) status = i18nT('components.chatHistorySearch.searching')
-    else if (search.data && hits.length === 0 && !search.hasNextPage) status = i18nT(kind === 'pinned' ? 'components.chatHistorySearch.no_pinned' : 'components.chatHistorySearch.no_results')
+    else if (search.data && hits.length === 0 && !search.hasNextPage && !moved) status = i18nT(kind === 'pinned' ? 'components.chatHistorySearch.no_pinned' : 'components.chatHistorySearch.no_results')
     else if (search.data && hits.length === 0) status = i18nT('components.chatHistorySearch.no_recent_results')
   }
 
@@ -305,14 +337,17 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
                   result never scrolls away. The other tabs share one row that
                   scrolls sideways when the panel is narrow (a phone), its
                   scrollbar hidden, its clipped edges faded (`edge-fade-x`), and
-                  the chosen tab kept in view. */}
+                  the chosen tab kept in view. The row scrolls sideways only:
+                  `overflow-x-auto` alone turns overflow-y to auto too, and the
+                  tabs' 1px underline overlap (-mb-px) then lets a phone drag
+                  their labels up and down over the list below. */}
               <div role="tablist" aria-label={i18nT('components.chatHistorySearch.tabs_label')} className="flex items-end min-w-0 flex-1" data-testid="chat-history-tablist">
                 {tabButton(tabs[0])}
                 <div
                   ref={setTabsScroller}
                   data-fade-left={tabEdges.left ? '' : undefined}
                   data-fade-right={tabEdges.right ? '' : undefined}
-                  className="edge-fade-x flex flex-nowrap min-w-0 flex-1 overflow-x-auto scrollbar-none"
+                  className="edge-fade-x flex flex-nowrap min-w-0 flex-1 overflow-x-auto overflow-y-hidden overscroll-x-contain touch-pan-x scrollbar-none"
                   data-testid="chat-history-tabs"
                 >
                   {tabs.slice(1).map(tabButton)}

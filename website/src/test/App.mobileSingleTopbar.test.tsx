@@ -77,6 +77,8 @@ vi.mock('../api/client', () => ({
     notifications: vi.fn().mockResolvedValue({ notifications: [] }),
     status: vi.fn().mockResolvedValue({ uptime: '1h', sessions: 0, messages: 0, cron_jobs: 0, subagents: 0, lessons: 0 }),
     sessionsUsage: vi.fn().mockResolvedValue({ usage: null }),
+    // The owner's tab: with no answer here the owner check fails, and the nav avatar drops the account's initials.
+    viewerOwnerOk: vi.fn().mockResolvedValue(true),
     listApps: vi.fn().mockResolvedValue([]),
     // Command Bar off, so the Search labels and the dialog below are the palette's;
     // the launcher's own labels are pinned in QuickSearchSurface.test.tsx.

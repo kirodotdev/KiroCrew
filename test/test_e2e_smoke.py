@@ -52,7 +52,7 @@ def gateway():
             os.environ["KIROCREW_KIRO_BIN"] = previous
 
 
-_openers: dict[int, urllib.request.OpenerDirector] = {}
+_openers: dict[tuple[int, str], urllib.request.OpenerDirector] = {}
 
 
 def _opener(gateway) -> urllib.request.OpenerDirector:
@@ -68,8 +68,16 @@ def _opener(gateway) -> urllib.request.OpenerDirector:
     that cookie on every later request with no ``?token=`` -- the minted
     session token has a fresh, non-revoked nonce so mixed_internal writes
     pass.
+
+    The cache key is ``(port, token)``, one primed opener per spawned
+    gateway. The function-scoped ``acp_gateway`` binds ``--port 0``, so the
+    OS can hand a new gateway the port a stopped one used; a port-only key
+    would then replay the stopped gateway's session cookie, which the new
+    gateway rejects with 403 ``forbidden``. Each spawn mints its own link
+    token, so the token tells two gateways on one port apart.
     """
-    opener = _openers.get(gateway.port)
+    key = (gateway.port, gateway.token)
+    opener = _openers.get(key)
     if opener is None:
         jar = http.cookiejar.CookieJar()
         opener = urllib.request.build_opener(urllib.request.HTTPCookieProcessor(jar))
@@ -78,7 +86,7 @@ def _opener(gateway) -> urllib.request.OpenerDirector:
         )
         with opener.open(prime, timeout=10):
             pass
-        _openers[gateway.port] = opener
+        _openers[key] = opener
     return opener
 
 

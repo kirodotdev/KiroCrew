@@ -71,7 +71,8 @@ Conductor mode is on in the dashboard, with nothing to turn on. A new chat's
 composer offers the conductor mode switch, and an ongoing plain chat offers it
 right of the permission button (that chat then stays in conductor mode). A
 conductor mode chat shows its welcome, its side panel's **Board** tab lists its
-crew members, and the Sessions list draws it as a crew card with a **Conductor
+crew members and is its one task board (the panel shows no **Dashboard** tab there),
+and the Sessions list draws it as a crew card with a **Conductor
 mode** filter. Its crew members are listed there, not as rows of your list. To
 start every new chat in conductor mode, turn on **Settings → Chat → Sessions →
 Start New Chats in conductor mode** (off by default). The first time you open a
@@ -79,6 +80,16 @@ conductor mode chat, its side panel opens on the **Board**. To keep the panel
 closed instead, turn off **Settings → Chat → Side panel → Auto-Open Board in Side
 Panel** (on by default). Conductor mode used to be a Feature Preview; a switch for
 it saved from then is ignored.
+
+A link can open a new chat with a prompt waiting in its composer:
+`<dashboard>/chat?new=1&prefill=<URL-encoded prompt>`. Add `&conductor=1` to open
+that chat in conductor mode, on whichever agent `agent.crew_mode_agent` names, or
+`&bot=<name>` to open it on one of your own Bots instead (a name that is not one
+of your Bots is refused rather than opened on another agent). If the dashboard
+tries to turn conductor mode on and is refused, the chat still opens as a plain
+chat and says so. The prompt is never
+sent for you: you read it and press Enter. A bookmark, a browser userscript or an
+issue page can build these links.
 
 The LTS edition does not offer conductor mode:
 

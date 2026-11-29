@@ -11,7 +11,6 @@ from __future__ import annotations
 import copy
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from aiohttp import web
@@ -20,6 +19,7 @@ from test_crew_oauth_mvp import _post, _proxy_app, proxy_env  # noqa: F401 -- fi
 
 from kiro_crew.acp import _dispatch as d
 from kiro_crew.acp.client import AcpClient
+from kiro_crew.acp.session_mcp import SessionMcpProjection
 from kiro_crew.acp.types import JsonRpcMessage
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKEND_CLAUDE,
@@ -258,16 +258,17 @@ async def test_the_proxy_rewrites_a_tools_list_answer(proxy_env, sse):  # noqa: 
 
 def _pi_client(monkeypatch, tmp_path, *, disabled=()) -> AcpClient:
     element = {"name": "github", "type": "http", "url": GITHUB_URL, "headers": []}
-    projection = SimpleNamespace(
+    projection = SessionMcpProjection(
         servers=[
             element,
             {"name": "other", "type": "http", "url": "https://x.test/", "headers": []},
         ],
+        restricted=frozenset(),
         disabled_tools=frozenset(disabled),
         disabled_servers=frozenset(),
+        allowlist=None,
         zero_tools=False,
         agent_spec={},
-        allowlist=None,
     )
     import kiro_crew.acp.session_mcp as session_mcp
 

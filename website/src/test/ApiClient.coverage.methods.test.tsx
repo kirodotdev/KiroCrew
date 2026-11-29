@@ -536,6 +536,20 @@ describe('publishToProvider', () => {
   })
 })
 
+describe('artifactDocx', () => {
+  it('runs session-expiry recovery on a refused export, and a saved one clears the banner', async () => {
+    const banner = () => document.getElementById('mc-session-expired')
+    fetchMock.mockResolvedValueOnce(res(403, { error: 'auth' }, { headers: { 'X-Auth-Required': 'true' } }))
+    fetchMock.mockResolvedValue(res(401, 'revoked'))
+    await expect(api.artifactDocx('plan')).rejects.toBeInstanceOf(ApiError)
+    await vi.waitFor(() => expect(banner()).not.toBeNull())
+    expect(fetchMock).toHaveBeenCalledWith('/api/auth/refresh', expect.anything())
+    fetchMock.mockResolvedValue(res(200, 'docx'))
+    await expect(api.artifactDocx('plan')).resolves.toBeInstanceOf(Blob)
+    expect(banner()).toBeNull()
+  })
+})
+
 describe('voice synthesis request ownership', () => {
   it('announces the request synchronously and sends the same id to the gateway', async () => {
     const started = vi.fn()
@@ -627,6 +641,8 @@ describe('every api method issues one well-formed /api request', () => {
       { id: 'send', app: 'doc-store', endpoint: '/api/apps/doc-store/send' },
       { surface: 'file-overflow', path: '/tmp/a.txt', kind: 'file' },
     ],
+    // `prepareAppSession(item)`: the URL is `item.endpoint`, as above.
+    prepareAppSession: [{ id: 'new-ws', endpoint: '/api/apps/doc-store/create' }],
     // `importSessionFromFile(file)` posts the file's BYTES as the request body,
     // deliberately un-wrapped. The generic `'sw-1'` would arrive as a STRING
     // body, which `call()` then tries to JSON-parse -- a harness artifact,

@@ -220,11 +220,36 @@ prefix as their working directory, because a pod gateway's cwd is the agent's
 workspace and a `pip/` package written there would otherwise run as the owner the
 moment they press Install. Their environment also sets `PIP_CONFIG_FILE` to the
 null device, so pip loads no config file (the user's `~/.config/pip/pip.conf` or
-`~/.pip/pip.conf`, `/etc/pip.conf`, the venv's own) and installs from its default
-index, PyPI: an `index-url` in the user's file, such as a CodeArtifact repository
-whose login has expired, would otherwise answer 401 for every locked wheel and
-fail the install with pip's raw output. A mirror set in pip's config or in
-`PIP_INDEX_URL` is therefore not used; the lock's hashes pin every file either
+`~/.pip/pip.conf`, `/etc/pip.conf`, the venv's own). The one exception to the
+`PIP_*` scrub is the first pip install attempt when the user has pip index
+settings: its `PIP_CONFIG_FILE` stays the null device, and it carries whichever
+of the five index keys (`PIP_INDEX_URL`, `PIP_EXTRA_INDEX_URL`,
+`PIP_TRUSTED_HOST`, `PIP_CERT`, `PIP_CLIENT_CERT`) are set, as
+`sdk_extras._configured_index_env` reads them: the gateway's own variables of
+those names merged over pip's config, so a network that reaches only a mirror
+can install. That read is a third spawn: `pip config list` by the interpreter
+whose pip installs (the gateway's when it has pip, else the venv's after it has
+its own), with a fixed argv, `-I`, `PYTHON*` scrubbed, stdin from the null
+device, a 15 s timeout, read-only, in the gateway's cwd and with `PIP_*`
+inherited; it runs right before the pip step, after the stage's stop check. The
+first attempt adds `--only-binary :all:`, so pip builds nothing from that index:
+every file it installs is a locked wheel whose sha256 the lock pins (index pages
+and metadata also come from there but never run). Any failed exit of it (no
+route, a 401 or 403, a hash mismatch, no wheel for this host), a timeout of it
+and a spawn of it that cannot start (an index value past the OS's per-string
+exec limit, or one with a NUL, which Python's `Popen` refuses) are logged, and the
+step runs once more exactly as it does with no settings: pip's default index,
+PyPI, sdist builds allowed, a fresh timeout. A stop is not retried. The gateway
+log names each attempt's index by scheme and host only and keeps the first
+attempt's pip output, or why it could not start, redacted
+(`sdk_extras._redact_pip_output`), which is where a mirror's network, TLS or
+proxy reason is; when the second attempt fails too, the error Settings shows is
+its output plus one last line naming the index tried first. This differs from
+the Feishu SDK installer, which retries only on a download failure. A host that
+must build the locked pillow (glibc older than 2.27) and reaches only a mirror
+still cannot install: its first attempt is certain to fail, and the error shown
+is the second's. With no pip index settings the step is one run, as above; the
+lock's hashes pin every file either
 way. `NO_PROXY`/`no_proxy` always carry `127.0.0.1,localhost`: neither `urllib`
 nor `websockets` bypasses a proxy for loopback on its own, and a shell with
 `HTTPS_PROXY` set would send the relay URL (secret and all) to the proxy host. A
@@ -273,10 +298,15 @@ equal by a test):
 | `frame_owner_count`, `closed_secret_count` | -- | the worker's own count over `DOM.getDocument` with `pierce`: every `iframe`/`frame`/`object`/`embed`, and the secret-looking fields inside closed shadow roots |
 | `page_clock` | `state` (`hold`, `run`, `release`) | the worker's own event breakpoints on the page's timer and animation-frame callbacks (`reflex` `virtual_time`) |
 | `cdp` | `method, params=None` | the worker's own call of Harness `cdp(method, **params)` on the daemon's current tab, for the `cdp` op; a param named `session_id` or `_response_timeout` (the helper's own arguments) is refused |
-| `http_get` | `url, headers=None, timeout` | `_local_http_get` (Harness `http_get`'s plain `urllib` GET from the worker, redirects not followed, body read at most 512 KiB, no browser; `BROWSER_USE_API_KEY` is scrubbed, so never Browser Use's fetch proxy), for the `http_get` op |
+| `http_get` | `url, headers=None, timeout, addresses=None` | `_local_http_get` (Harness `http_get`'s plain `urllib` GET from the worker, a direct connection dialing only `addresses` when given, redirects not followed, body read at most 512 KiB, no browser; `BROWSER_USE_API_KEY` is scrubbed, so never Browser Use's fetch proxy), for the `http_get` op |
 | `set_files` | `expression, files` | the worker's own `DOM.setFileInputFiles`: `expression` (the walker's `fileInput(ref, true)`) is evaluated in the walker's isolated world and must give a node, and `files` is 1 to 100 paths, the gateway's staged copies (the `upload` op). For a `webkitdirectory` node (read on the node in that world) it first sends `Page.bringToFront`, since the full Chrome build lists a staged folder into a folder field only for the active tab and Harness opens its tabs in the background, and, before the set, through `Runtime.callFunctionOn` on the node in that world, sets a flag on the node's wrapper there to false and adds a capture-phase `input` listener to the node's root (its document or shadow root, ahead of the page's own listeners on the field) that sets it true on the browser's own event whose target is the node (`isTrusted`; one the page dispatches is ignored) and then removes itself (the page cannot read or write the flag itself, and the reset keeps a flag an earlier upload left in the reused world from counting); it then reads that flag for up to 3 s, not the node's `files`, which the page's own `change` handler may already have cleared: a flag still false is `folder_field_unsupported`, nothing reported set; a flag read that fails because a new document replaced the page after the set (the top frame's `loaderId`, read just before the set, changed: the page navigated, as one that submits on its own `change` does) counts as filled |
 | `chooser_files` | `x, y, files, folder=False` | the worker's own `upload via: chooser`: `Page.setInterceptFileChooserDialog` on for this call only, a click at `x, y`, then the first `Page.fileChooserOpened` within 3 s gets `DOM.setFileInputFiles` by its `backendNodeId`; `no_chooser`, `not_multiple` (2+ paths on `selectSingle`) and `not_folder_input` (`folder` on an input without `webkitdirectory`, read by `DOM.describeNode`) set nothing (the `upload` op itself never sends a folder this way: `_fits` refuses it first); a chooser opened in a frame that is not the tab's top frame or of its origin (`Page.getFrameTree`) is `frame_refused`; interception off in `finally` |
 | `drop_files` | `x, y, files` | the worker's own `upload via: drop`: no press; `Input.dispatchDragEvent` `dragEnter`, `dragOver`, `drop` at `x, y` carrying the staged paths; the browser's own hit test (`DOM.getNodeForLocation`, through every shadow root, closed ones too, honouring `pointer-events: none` as the drop does) must find a node in the tab's top frame that is not itself a frame element (`IFRAME`, `FRAME`, `OBJECT`, `EMBED`, `PORTAL`, `FENCEDFRAME`), checked again before each of the three events (the page's own drag handlers run in between; a failed check after `dragEnter` sends `dragCancel`), else `frame_refused` |
+
+`ops._page` interprets frame refs by default. Its keyword-only `frame_refs=False`
+keeps arguments literal in the top document while retaining URL refusal and
+isolated-world dispatch. App browser recipes use that mode for every walker call
+([app-kit-platform](app-kit-platform.md), browser recipes).
 
 `run.py`, Harness's MCP server, `upload_file` and the agent-helper loader are not
 reachable through it (`fill_input` is, and only the `fill` op calls it, always on
@@ -306,8 +336,8 @@ Kiro's Chromium (`_stop_handle`, `_abandon_start`, and the port launcher's
 own (`relay.request_browser_close`, to the URL in `DevToolsActivePort`) and waits up
 to `_STOP_GRACE_SECS` for the process to exit, so Chromium writes its profile
 (`exit_type` `Normal`) and keeps recent cookies. A browser that ignores the request,
-or has no live port, gets the forced tree kill after that wait. macOS and Linux are
-unchanged. A gateway that exits without this teardown leaves Kiro's Chromium
+or has no live port, gets the forced tree kill after that wait. macOS and Linux send
+no close request. A gateway that exits without this teardown leaves Kiro's Chromium
 running on Windows, and Chromium hands a second browser on the same profile to
 the first one. So before a Windows launch (`earlier_chromium.prepare_profile`) the
 supervisor looks for a browser an earlier run left, and addresses it only when
@@ -316,7 +346,18 @@ endpoint at that file's browser path answers `Browser.getVersion` as Chromium. T
 browser gets `Browser.close`, and the launch waits for its port to close and its
 lock to go, then clears the session files so its tabs do not reopen. A browser that
 still holds its port or lock at the deadline fails the start with a message naming
-it, and its port file is removed. Nothing here signals a process. The gateway also
+it, and its port file is removed. Nothing here signals a process. On macOS and Linux
+the browser dies with the gateway, but Chromium's profile lock can outlive it:
+`SingletonLock` is a symlink to `<host>-<pid>`, and Chromium refuses a profile whose
+lock names another host (exit code 21, "in use on another computer") without checking
+that pid, so a host whose name changes on restart kept its browser down until a person
+removed the lock the sandbox hides. Before a POSIX launch the same `prepare_profile`
+reads the lock (`earlier_chromium.clear_stale_singleton_lock`) and removes it, with the
+`SingletonSocket` and `SingletonCookie` links Chromium recreates anyway, when its host
+is not this one or its pid is gone here (`platform_compat.pid_exists`); it logs one line
+naming the lock and the reason. A lock from this host whose pid is alive stays, as does
+a target that is not `<host>-<pid>` or a regular file at the lock's path: those are
+Chromium's own to judge. The gateway also
 reclaims a stray daemon from a previous life at startup, then runs the startup
 auto-install (see the driver section).
 
@@ -890,7 +931,15 @@ gateway-wide lock and is preceded by a tab bind: the session keeps the agent tab
 it was bound to while the browser still has it (`switch_tab` back to it if the
 daemon moved), adopts the daemon's current tab when no other session owns it,
 and otherwise opens a tab of its own; a daemon whose current tab was closed (an
-ended chat's, or one the person closed) counts as having none. Chat B therefore
+ended chat's, or one the person closed) counts as having none. The ledger alone
+does not prove the browser still has the bound tab: when the `switch_tab` back
+to it fails, the bind asks the browser (`Target.getTargets` through the relay,
+`browser_ops._browser_has_target`), and a tab the browser no longer lists -- a
+close whose `targetDestroyed` never reached the relay -- leaves the ledger
+(`CdpRelay.forget_target`) and the bind takes the opener / adopt / new-tab path,
+so one missed event does not fail every op of the chat until a restart rebuilds
+the ledger; a switch that fails while the browser still lists the tab, or when
+the browser cannot be asked, fails the op and keeps the binding. Chat B therefore
 never clicks on chat A's page, `tabs` lists and switches only the caller's own
 tabs, and a takeover in chat A fences A's tab while B keeps browsing. A popup
 belongs to the chat that owns its nearest owned ancestor by opener links, which
@@ -1771,9 +1820,25 @@ governed by this row.
 
 `navigate` auto-drives only public HTTP(S) targets. Literal loopback, private,
 link-local, reserved, alternate- or percent-encoded IP or host name, non-ASCII
-host, parser-differential and non-HTTP forms are refused; DNS names are not
-resolved, so public-name-to-private-address rebinding remains an accepted
-residual. The one exception is `dashboard.browser_local_origins`, an
+host, parser-differential and non-HTTP forms are refused. A host NAME the gate
+admits is then resolved in the gateway (`browser_harness/host_vet.py`: one lookup,
+5 s timeout, answers reused for 30 s) and refused when any address it answers with
+is not public (`link_unfurl.address_is_not_public`), before the request
+(`url_blocked`) and on every landing, frame read, `tabs list` and named `js` target
+(`ops.url_passes`). A split-horizon intranet name that resolves to a private address
+is refused too, as for link previews. A name that does not resolve there (or not
+within the timeout) is admitted, as before the lookup existed, and its page is
+judged once it loads: the relay enables `Network` on its own session of each agent
+tab and keeps, per host, the remote address of the tab's last document response
+(`CdpRelay.document_remote`, any frame); a landing on such a name whose document,
+read for the tab the daemon is on, came from a non-public address on the URL's own
+port is blanked (`host_vet.landing_inward`). A failed lookup is reused for 30 s like
+an answer (a host longer than 253 characters is never looked up or kept), and `tabs list` and frame reads look their hosts up at once. No proxy
+setting of this computer is consulted for the browser, since Chrome routes by its
+own. **Accepted residual:** a name whose answer changes between that lookup and
+Chrome's own (DNS rebinding) is not seen for a name that resolved here; the
+remote-address check runs only for an unresolved name, because behind a proxy a
+connection's remote address is the proxy's. The one exception is `dashboard.browser_local_origins`, an
 operator-written list of exact loopback origins (`localhost`, `127.0.0.1` or
 `[::1]` plus a required port, e.g. `localhost:5173`). The config coercer drops
 every other shape; the tool admits a `navigate` whose own `host:port` equals an
@@ -2011,6 +2076,23 @@ to the console every time, and to `gateway-launch.log` at most once a minute per
 trigger per panel (`website/electron/runtime/window/browser-panels.js`), so a
 hidden page that keeps taking focus cannot flood the file.
 
+Two more records tell that failure apart from a composer lock that never
+cleared. Each focus and blur of a dashboard window writes one `window focus:`
+or `window blur:` line to `gateway-launch.log`
+(`website/electron/window-focus-log.js`): the window (`main` or `connection`),
+whether the dashboard view holds keyboard focus, and which view does
+(`dashboard`, `embedded` for a browser panel or crew pane, or `none`), never a
+URL or title. The chat composer writes one `[pane] composer editable=<bool>
+reason=<word> id=<id> seq=<n>` line each time whether it takes keystrokes, or
+the reason, changes (`website/src/components/chat-input/editableLog.ts`), which
+the main window's frame-load forwarder copies into the same log. `disabled`,
+`optimizing`, `typing_locked` and `streaming_dictation` make the box read-only;
+`voice_recording` and `voice_transcribing` hold sending but leave it typeable,
+and `none` means no lock. `id` names one mounted composer in one page load. A
+composer writes at most 20 of these lines a minute and still writes the state
+it settled in once the minute frees up; `seq` counts every change, so a gap
+shows how many the cap skipped. No line carries typed text, a key or a slot id.
+
 ### Doctor
 
 `kirocrew doctor` prints one informational row (`_doctor_browser_leftover` in
@@ -2025,7 +2107,7 @@ modifies it, and the row is silent when the directory is absent.
 |---|---|
 | The relay can reach the user's whole Chrome | the agent gets only the listed ops, on tabs it created; the relay never attaches the user's tabs. **Accepted residual:** CDP is browser-wide, so a bug in the tab filter would let the agent act on a tab the user opened; tests pin the filter and the card always shows which tab is live |
 | Agent runs its own script or CDP command | `js`, `cdp` and `http_get` (the owner's decision, 2026-11-19: "改成这三个每次都弹卡") ask a person on a card every call, except `js` (the owner's decision, 2026-11-25: "YOLO和trust情况下 browser 用JS不需要approval", `docs/decisions/2026-11-25-browser-js-runs-with-no-card-under-yolo-trust-or-site-trust.md`) on a person's chat that trusts all tools or that YOLO reaches, or in the current tab of a site that chat holds an `act` grant for, and the card does not come from the host: the default spec auto-approves the whole `@kirocrew-core` server (`allowedTools`), so no permission request is raised for a `browser` call. Every call of the three reaches `run_browser_op`, whatever surface or approval let the tool call through, and the route opens its own Allow / Deny card there and runs the call only on an Allow for that session and call digest, once (`browser_card_ask`): for `cdp` and `http_get` no site grant, "Trust all tools", trust-reads, YOLO, trusted pattern, hook auto-approve or app `browserSites` grant answers it, and for `js` only the exceptions above do, and a session with no dashboard slot or window to answer (the heartbeat, a channel, an unattended task, a Crew Mode worker) is refused. The card shows the whole call, redacted as every question card is, and refuses one too long to show (`too_long_for_card`), and says what the op can do (`cdp`: every site's cookies, every tab); `capabilities.browse` holds them at the route and every helper; a named tab must be the caller's (`js` `target_id`, `cdp` `params.targetId`), a `js` target's own URL passes the navigate gate, and `cdp` takes no session id, so neither attaches the user's tabs by name; the committed-URL check runs before and after; SEL records the op and the `cdp` method, never the script, params or result; the result is redacted and capped. **Accepted residual:** CDP is browser-wide. A `cdp` command that names no tab still reaches the whole browser: `Storage.getCookies` reads every site's cookies in the user's own Chrome, `Target.getTargets` lists the user's tabs, `Browser.close` closes it, `Target.setAutoAttach` can pause new tabs; a `js` expression reads what its page holds, a filled password field included. Redaction masks credential-shaped text, not every secret. **Accepted residual** (owner's decision): under "Trust all tools", YOLO or a site's `act` grant, a page that injects instructions can make the agent run any script in its own tab without asking |
-| Agent fetches a URL outside the browser | `http_get` is plain HTTP from the helper worker with none of the browser's cookies; the navigate gate reads its URL in the shim, at the route and in the op, so loopback, private, link-local and non-http(s) URLs are refused, and an app slot's sites hold it; SEL records the URL without its query, never headers or body. A redirect is not followed (`helper_worker._local_http_get`): the answer is its `status` and `location`, so the next hop is another `http_get`, gated and asked again. At most 512 KiB of the body is read. **Accepted residual:** the gate judges a host name without resolving it, so a public name that resolves to a private address is fetched, as for `navigate` (`url_gate.py`); no browser login rides along |
+| Agent fetches a URL outside the browser | `http_get` is plain HTTP from the helper worker with none of the browser's cookies; the navigate gate reads its URL in the shim, at the route and in the op, so loopback, private, link-local and non-http(s) URLs are refused, and an app slot's sites hold it; SEL records the URL without its query, never headers or body. A host name is resolved and vetted in the gateway (`host_vet`), and the worker's direct connection dials only the approved addresses (`helper_worker._PinnedOpen`), so the name cannot be re-pointed between the check and the socket. A name that did not resolve is fetched unpinned, as before the check. The worker itself drops the pin for a request its urllib sends to a proxy (its own proxy settings and bypass list), so the gateway never guesses the route. A redirect is not followed (`helper_worker._local_http_get`): the answer is its `status` and `location`, so the next hop is another `http_get`, gated and asked again. At most 512 KiB of the body is read |
 | Harness sends data out | five environment fences, a pinned version, a test on the fence; no CLI, MCP server or update check runs |
 | Agent claims input | `/api/browser/input/*` and `/api/browser/live/*` refuse the internal secret |
 | Agent types a password | `type`, `paste` and printable `press_key` refuse password fields, resolved through open shadow roots; the frame masks them (boxes clipped to the frame, shadow roots walked) |
@@ -2037,7 +2119,8 @@ modifies it, and the row is silent when the directory is absent.
 | The daemon's socket leaves the hidden leaf | a data home too deep for the AF_UNIX path limit is refused, never relocated to system temp |
 | Another chat drives the tab a person has taken over | every op binds to the calling session's own tab under one gateway-wide lock; a takeover fences that session's tab, and a tab another session owns is never streamed to this session's card |
 | A takeover lands inside an agent op | the claim and the op route share a per-session fence: the claim cancels the op in flight and is confirmed only once the route has left it |
-| An agent-written `pip/` or `venv/` package in the gateway's cwd runs on Install or the startup auto-install | both installer spawns run `python -I` with `PYTHON*`/`PIP_*` scrubbed and the prefix as cwd |
+| An agent-written `pip/` or `venv/` package in the gateway's cwd runs on Install or the startup auto-install | the venv and pip spawns run `python -I` with `PYTHON*`/`PIP_*` scrubbed (`PIP_CONFIG_FILE` the null device; the first pip attempt adds only whichever of the five index keys the user's pip settings set) and the prefix as cwd; the `pip config list` read that finds those keys runs `-I` with `PYTHON*` scrubbed, so a package in the cwd cannot shadow pip there either |
+| An agent writes a pip config file the owner's pip reads | **Accepted residual, both in-app installers (the browser harness and the Feishu SDK).** A sandboxed agent can write a pip config file (pip's user files `~/.config/pip/pip.conf`, `~/.pip/pip.conf`, macOS `~/Library/Application Support/pip/pip.conf`, Windows `%APPDATA%\pip\pip.ini`, and an unsealed site file `<interpreter prefix>/pip.conf`; pip also reads global files such as `/etc/pip.conf`) and so choose, for the first attempt of an install that runs as the owner outside the sandbox (the startup auto-install too), the index host, extra indexes, `trusted-host`, the CA bundle and the client-certificate path. It cannot change what is installed or run: every file is checked against the shipped hash lock, that attempt installs wheels only, and the fallback is the run with no settings. For the harness installer it can make the first attempt fail (one wasted attempt) or stall it until the 15-minute timeout (then the fallback: a delay, never a failure the run with no settings would not also have; on a network that reaches only the user's mirror, a config pointed elsewhere leaves only that run, which cannot reach pypi.org); point `cert`/`client-cert` at owner files, which the owner's pip loads without printing; with a `client-cert`, make the owner's pip authenticate as the owner (mutual TLS) to a host and URL path the agent picks, for the GET requests pip makes for index pages and files, which the hash lock does not limit (this matters where the agent cannot read that certificate itself, such as a folder the sandbox hides); and with a `file://` index whose link is named like a locked wheel, make the owner's pip hash a file the agent cannot read and print that sha256 in pip's hash-mismatch line ("Got <sha256>"), which reaches the gateway log for both installers (never the harness's install error). The OS sandbox does not fence network egress, so the index host is not a new egress path. The Feishu SDK installer differs in one way: `sdk_extras._lay_down` falls back only on a download failure and not after its 10-minute timeout, so the same settings can make its install fail outright (a hash mismatch, a stall); the harness installer reading the same settings does not change that. [Agents ask before changing gateway-trusted files](../../decisions/2026-11-20-agents-ask-before-changing-gateway-trusted-files.md) covers other files the gateway launches from or trusts; this residual does not supersede it, for the reasons [the decision](../../decisions/2026-11-24-the-browser-harness-installer-tries-the-users-pip-index-first.md) gives |
 | The relay URL (and its secret) goes to a corporate proxy | `NO_PROXY` always carries the loopback names |
 | Agent spells a password one key at a time | `press_key` with a printable key runs the same focused-password-field refusal as `type`; named keys and Ctrl/Meta chords stay allowed so the agent can leave the field |
 | Agent reads Kiro's profile cookies or the daemon's IPC credential | `HIDDEN` leaves in every sandbox mode |

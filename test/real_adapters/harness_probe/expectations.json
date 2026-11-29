@@ -26,7 +26,8 @@
       "literal": "Y",
       "expansion": {"p-dollar": "Y", "p-envprefix": "Y"},
       "ambient": ["opencode-project", "opencode-user"],
-      "crew_tool_bytes_ceiling": 160000
+      "crew_tool_bytes_ceiling": 161636,
+      "note": "160000 plus the 486 bytes the app_store_search tool adds on this harness (#41498: 159403 bytes without it, 159889 with it, same base) and the bytes the aws_access tool adds (#44032: 161779 bytes measured with a description 449 bytes longer than the one that ships) and the 306 bytes monitor_stop's re-arm sentence adds (#44296), dropping back to the target once tool specs are deferred (#30603)."
     },
     "goose": {
       "literal": "Y",
@@ -37,7 +38,8 @@
     "pi": {
       "literal": "-",
       "ambient": ["pi-user"],
-      "crew_tool_bytes_ceiling": 40000
+      "crew_tool_bytes_ceiling": 171000,
+      "note": "171000: an ordinary pi session carries Kiro Crew's core and cron servers since #42217's fix (170788 and 170788 bytes measured on main 23f72347dfba with the fix merged), dropping back to the target once tool specs are deferred (#30603)."
     },
     "deepseek": {
       "literal": "Y",

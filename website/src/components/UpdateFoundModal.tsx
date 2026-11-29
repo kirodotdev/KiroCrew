@@ -1,9 +1,10 @@
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from 'react'
 import { useQuery, useMutation, useQueryClient } from '@tanstack/react-query'
-import { useLocation, useNavigate } from 'react-router-dom'
+import { useLocation } from 'react-router-dom'
 import { Trans } from 'react-i18next'
 import MarkdownRenderer from './MarkdownRenderer'
 import ErrorNotice from './ErrorNotice'
+import InfoTip from './InfoTip'
 import { InAppUpdateFlow } from '../pages/settings/AboutPanelUpdateFlow'
 import { updateInfoQuery } from '../api/updateInfoQuery'
 import { failedWithNoData } from '../api/queryState'
@@ -18,9 +19,9 @@ import type { StatusData } from '../types'
 import { i18nT } from '../i18n/t'
 import { copyToClipboard } from '../utils/clipboard'
 import { updateAffordance } from '../utils/updateAffordance'
-import { settingsPath } from './settingsPath'
 import { shouldNudge, snoozeRecord, skipRecord, type UpdateNudgeRecord, type UpdateNudgeVerdict } from '../utils/updateNudge'
 import { foldStableStamp } from '../utils/displayVersion'
+import { stagedConsumesOffer } from '../utils/releaseVersion'
 import { editionOwnsUpdatePrompts, type UpdateState } from '../hooks/useUpdateSubscription'
 import { useDialogFocusTrap } from '../hooks/useDialogFocusTrap'
 import { reportForError } from '../utils/errorReport'
@@ -94,7 +95,6 @@ type Candidate = {
  * mounted, so its per-version session state survives, and opens once released.
  */
 export default function UpdateFoundModal({ held = false }: { held?: boolean } = {}) {
-  const navigate = useNavigate()
   const queryClient = useQueryClient()
   const { data: desktop } = useQuery<UpdateState | null>({
     queryKey: ['update-state'],
@@ -116,6 +116,15 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
   // The unattended paths never restart a running gateway: a staged update waits
   // for the person's restart, and this is where they take it.
   const gwRestartReady = useAppSelector(s => s.dashboard.status?.update_restart_ready === true)
+  const gwRestartReadyVersion = useAppSelector(s => s.dashboard.status?.update_restart_ready_version) || ''
+  // A versionless note covers assets_gone and older gateways. A versioned note
+  // counts only when the staged version is the raw offer: a restart reaches it
+  // then. Any other staged version keeps the install action: an older one
+  // because a restart would start it instead of the offer, a newer one because
+  // it was staged from another lane and a restart would skip the switch
+  // (`stagedConsumesOffer`).
+  const gwRestartReadyForOffer = gwRestartReady
+    && (!gwRestartReadyVersion || stagedConsumesOffer(gwRestartReadyVersion, gwVersion))
   // The person armed the update: it applies at the next start, never while the
   // gateway runs. Only their own restart (or quit) brings it in.
   const gwArmedVersion = useAppSelector(s => s.dashboard.status?.update_armed_version) || ''
@@ -194,7 +203,11 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
         source: 'gateway', version: gwVersion,
         displayVersion: gwVersionDisplay || gwVersion,
         sameAsRunning: gwVersion === runningVersion,
-        affordance: gwRestartReady || (afford === 'apply' && !!gwArmedVersion) ? 'restart' : afford,
+        // An in-app arm of THIS offer for the next start (a gateway on the
+        // stable link) leaves only the restart too; a mandatory dialog must not
+        // keep the arm step, which then has no button.
+        affordance: gwRestartReadyForOffer || (afford === 'apply' && !!gwArmedVersion)
+          || (afford === 'arm' && gwArmedVersion === gwVersion) ? 'restart' : afford,
         command: gwCommand,
       }
     }
@@ -529,11 +542,6 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
     }
   }
 
-  const goToAbout = () => {
-    dismiss()
-    navigate(settingsPath({ tab: 'about' }))
-  }
-
   return (
     // The scrim is presentation, not a control: an ARIA button must not
     // contain interactive descendants, and with programmatic focus never
@@ -566,6 +574,9 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
                 ? i18nT('components.updateFoundModal.update_required')
                 : i18nT('components.updateFoundModal.update_available')}
             </span>
+            {/* Where this update waits once the dialog is put away: a hint, not
+                a step, so it sits in the info button beside the title. */}
+            {!required && <InfoTip text={i18nT('components.updateFoundModal.you_can_update_anytime_from_settings_about')} />}
           </div>
           {!required && (
             <button
@@ -581,6 +592,9 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
         </div>
 
         <div className="px-4 py-3 text-sm text-text">
+          {/* No body sentence where the one button names the version (the in-app
+              Update): the title and that button say it all. */}
+          {!(candidate.source === 'gateway' && candidate.affordance === 'arm') && (
           <p>
             {/* One interpolated key, not fixed JSX fragments: the version slot
                 sits in locale-specific positions (sentence-medial in ja/ko,
@@ -598,6 +612,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
                 />
               )}
           </p>
+          )}
           {required && (
             // Why the modal cannot be dismissed. `update_min_version` is
             // non-empty whenever `update_required` is true (both authorities
@@ -625,7 +640,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
             <div className="mt-2">
               <InAppUpdateFlow
                 version={candidate.displayVersion}
-                manualCommand=""
+                rawVersion={candidate.version}
                 onHandoff={required ? undefined : () => setHandedOffVersion(candidate.version)}
                 askAgent={!required}
               />
@@ -674,7 +689,7 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
           {restarting && <p className="mt-2 text-[12px] text-muted">{i18nT('components.updateFoundModal.updating_and_restarting')}</p>}
           {candidate.affordance === 'restart' && !restarting && (
             <p data-testid="update-restart-ready-note" className="mt-2 text-[12px] text-muted">
-              {gwArmedVersion && !gwRestartReady
+              {gwArmedVersion && !gwRestartReadyForOffer
                 ? i18nT('components.updateFoundModal.update_armed_note')
                 : i18nT('components.updateFoundModal.update_installed_restart_note')}
               {gwArmedVersion && (
@@ -709,16 +724,6 @@ export default function UpdateFoundModal({ held = false }: { held?: boolean } = 
           />
           {!required && (
           <p className="mt-2 text-[12px] flex items-center gap-3">
-            {/* One full-sentence key, not a prefix + link-text pair: the link
-                phrase sits sentence-finally in ja/ko, so a split key cannot be
-                translated with correct word order. */}
-            <button
-              type="button"
-              className="underline text-muted hover:text-text cursor-pointer bg-transparent border-none p-0 text-[12px] text-left"
-              onClick={goToAbout}
-            >
-              {i18nT('components.updateFoundModal.you_can_update_anytime_from_settings_about')}
-            </button>
             {/* Skip lives with the low-emphasis prose, keeping the footer at
                 its two-action maximum — a three-button footer row makes the
                 dismissal read as the primary choice. */}

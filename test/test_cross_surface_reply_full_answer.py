@@ -86,6 +86,64 @@ class TestTheLegIsHandedTheWholeAnswer:
         assert handed == [_ANSWER]
 
 
+# kiro-cli's receipt for a message folded into the running turn, as the model writes it.
+_ACK = "[STEERING steer-1a2b3c4d-0e5f: Posted both comments on the PR.]"
+
+
+class TestTheLegIsHandedNoSteerAck:
+    @pytest.mark.asyncio
+    async def test_an_ack_on_the_last_line_is_not_handed_over(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        handed = await _mirrored_text(
+            monkeypatch, [AcpEvent(kind=EVENT_TEXT_CHUNK, text=_ANSWER + "\n\n" + _ACK)]
+        )
+        assert handed == [_ANSWER]
+
+    @pytest.mark.asyncio
+    async def test_a_reply_that_is_only_the_ack_hands_over_no_text(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # The leg sends nothing for an empty text.
+        handed = await _mirrored_text(monkeypatch, [AcpEvent(kind=EVENT_TEXT_CHUNK, text=_ACK)])
+        assert handed == [""]
+
+    @pytest.mark.asyncio
+    async def test_an_ack_above_the_final_choices_leaves_them_numbered(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        handed = await _mirrored_text(
+            monkeypatch,
+            [
+                AcpEvent(
+                    kind=EVENT_TEXT_CHUNK,
+                    text=_ANSWER + "\n\n" + _ACK + "\n\n[OPTIONS: Gamma | Delta]",
+                )
+            ],
+        )
+        parts = await channel_egress_parts(handed[0], TransportCapabilities(), number_options=True)
+        sent = "\n".join(parts)
+        assert "[STEERING" not in sent and "[OPTIONS:" not in sent
+        assert _ANSWER in sent and "Gamma" in sent and "Delta" in sent
+
+    @pytest.mark.asyncio
+    async def test_an_earlier_ask_that_an_ack_followed_is_still_stripped(
+        self, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        handed = await _mirrored_text(
+            monkeypatch,
+            [
+                AcpEvent(
+                    kind=EVENT_TEXT_CHUNK,
+                    text="Which one?\n\n[OPTIONS: Alpha | Beta]\n\n" + _ACK,
+                ),
+                _tool(1),
+                AcpEvent(kind=EVENT_TEXT_CHUNK, text="Done, I picked Alpha."),
+            ],
+        )
+        assert handed == ["Which one?\n\nDone, I picked Alpha."]
+
+
 class TestOnlyTheFinalAskIsOffered:
     def test_an_earlier_segments_trailer_is_stripped_and_the_final_one_kept(self) -> None:
         text = chat_runner._cross_surface_reply_text(

@@ -116,7 +116,7 @@ from kiro_crew.dashboard.token_auth import (
 from kiro_crew.effort import EFFORT_LEVELS
 from kiro_crew.executors import discovery_executor
 from kiro_crew.external_text import redact_external_text as _redact_external
-from kiro_crew.gateway_identity import gateway_id
+from kiro_crew.gateway_identity import cached_gateway_id, gateway_id
 from kiro_crew.mcp_gateway.socketsec import PeerCredResult, check_peer_is_self
 from kiro_crew.security_posture import build_posture_snapshot_async, posture_counts_async
 from kiro_crew.session_workspace import is_valid_id
@@ -362,11 +362,13 @@ async def _liveness_payload(request: web.Request) -> dict[str, object]:
     just opened, which IS a direct-local request, so the gate does not fence off
     the caller that needs it. It is minted on first read
     (:func:`kiro_crew.gateway_identity.gateway_id`) and reveals nothing about the
-    machine: a random id, not a derived one. It is read in a worker thread: the
-    first read on a fresh data home mints the file, and ``/api/health`` is the
-    most-polled route there is, so a stalled filesystem would otherwise stall the
-    loop that answers every other request. Later reads are served from the
-    module's cache and the hop costs only a thread round-trip.
+    machine: a random id, not a derived one. The first read is in a worker thread:
+    on a fresh data home it mints the file, and ``/api/health`` is the most-polled
+    route there is, so a stalled filesystem would otherwise stall the loop that
+    answers every other request. Later reads come from the module's cache on the
+    loop, with no thread hop: the desktop app kills a gateway that misses about a
+    minute of ``/api/live`` probes, and a probe queued behind a stalled default
+    executor would land that kill before the stall watchdog writes its stack dump.
     """
     payload: dict[str, object] = {"ok": True}
     if is_direct_local_request(request) and check_host(request):
@@ -380,7 +382,7 @@ async def _liveness_payload(request: web.Request) -> dict[str, object]:
                 "app": "kirocrew",
                 "version": kiro_crew.__version__,
                 "edition": edition.EDITION,
-                "gateway_id": await asyncio.to_thread(gateway_id),
+                "gateway_id": cached_gateway_id() or await asyncio.to_thread(gateway_id),
             }
         )
         # The off-loop watchdog's sustained-lag reading, for a local probe

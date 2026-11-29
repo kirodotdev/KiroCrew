@@ -379,8 +379,10 @@ still reaches it. The capsule's credits segment is also the desktop's door to th
 account modal (balance, sign-in state, `KiroAccountModal`). The phone has no such
 door and no account row: its Settings row, captioned **Account & Settings** and
 drawn as the account's initials (`AccountAvatar`; an empty person circle with no
-reading), leads to **Settings -> Kiro account**, whose **Credits** section
-(`KiroCreditsCard`) renders the modal's body. On a Kiro harness (kiro-cli or KAS)
+reading; a Shared Crew teammate's own initials, see
+[shared-crew](../../docs/system-specs/modules/shared-crew.md)), leads to
+**Settings -> Kiro account**, whose **Credits** section (`KiroCreditsCard`) renders
+the modal's body. On a Kiro harness (kiro-cli or KAS)
 that section is always there (its Refresh fills an empty reading); on any other
 harness only for a reading the desktop segment would show --
 `kiroAccountEntry = kiroCreditSurface || (kiroUsageState !== null && !pillHidden)`, the
@@ -660,7 +662,10 @@ keeps its compositor settle. Once it settles, the resting state is published thr
 `togglePanel` / the strip's focus (only for a run that revealed the panel) / the strip's
 close, and the placement takes it back with no width transition, since the spacer
 already stands at the column's width. A run's owner is fixed by its first event: a vertical
-start, a pinch (`ctrlKey`), a run over content that can still scroll that way, and a
+start, a pinch (`ctrlKey`), a run over content that can still scroll that way, a run
+over a region marked `data-owns-scroll-x` (the follow-up options row, arrows included,
+and the session, embed and terminal tab strips; a run there with no room left that way
+is cancelled so the browser's history swipe does not start), and a
 direction with nothing to do are all left alone; a new run during a settle grabs the
 panel where it is presenting it and follows from there, as a phone's drag can; anything else is cancelled event by event, with
 `overscroll-behavior-x: contain` on the document root while it runs, so macOS's
@@ -794,6 +799,23 @@ adopts and cancels whatever is running before either writes. A scrim has the sam
 requirement in its other half: derive its opacity from the offset (over the drawer's
 OWN travel, so the dim reaches 0 exactly as the panel clears the edge) rather than
 holding a literal, or it cannot dim with the finger.
+
+While the finger drives a registered panel (`registerDrawerTargets`), `useDrawerSwipe`
+sets `will-change: transform` on the panel and `will-change: opacity` on its scrim, and
+the settle's arrival clears both. The drag writes those two properties from the main
+thread on every touchmove; without a layer of its own the panel is painted into the
+page's layer, so each write repaints the panel and the chat under it (about three paints
+and 1.5M CSS px per frame in Chromium), and a phone rasterizes that on the main thread.
+The settle needs no help: a WAAPI transform animation gets its layer from the browser.
+The layer is dropped at rest because the shell's nav drawer stays mounted.
+
+Nothing the drag does may re-render the page under it. `useDrawerSwipe` reports the
+drag through a ref (`dragging.current`), read where it matters (the scrim's click
+guard), not through state: as state, the lock and the release each re-rendered the
+whole chat page. The opening lock still renders once, because it mounts the panel. On
+the phone the chat page also builds the drawer's kept session list at the first idle
+moment after it mounts (`SessionsSidebarChrome`), so the first pull adopts a list that
+already exists rather than building it inside the gesture.
 
 ## Horizontal insets below the breakpoint
 

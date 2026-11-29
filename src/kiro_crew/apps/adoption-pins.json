@@ -12,6 +12,22 @@
       "legacyNav": {
         "route": "/personal-shopper",
         "icon": "ShoppingBag"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/personal-shopper",
+            "/api/apps/personal-shopper/*"
+          ],
+          "storage": true,
+          "network": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/personal-shopper",
+            "/api/apps/personal-shopper/*"
+          ]
+        }
       }
     },
     {
@@ -56,14 +72,58 @@
     {
       "name": "pptx-maker",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-pptx-maker",
-      "commit": "f189ef631db6fea2c8331d6080f24d340963f2e6",
-      "version": "0.3.4",
-      "treeSha256": "409e75595ee8e75f3a3cb8dba664f5a568771f177a0865de067975e4eca78bc3",
-      "archiveSha256": "0605507264ba24052bdcec135f4f141e3d9681dab3d645b78c8181548e97fbd1",
-      "minAppSdkLevel": 1,
+      "commit": "f2b6ed42e1b344b4cad43780c75b8fa05afac00e",
+      "version": "0.3.6",
+      "treeSha256": "34dd003f415949f96d70a697231ed53d22a87152b9d4c8b03ee12271f4291b80",
+      "archiveSha256": "64855155051d5b27a71dbcef864bb6e83ffdb591621e97e4d5e6993d04e58f2d",
+      "minAppSdkLevel": 20,
       "legacyNav": {
         "route": "/pptx-maker",
         "icon": "Presentation"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/pptx-maker",
+            "/api/apps/pptx-maker/*"
+          ],
+          "mcpTools": [
+            "@sdpm/analyze_template",
+            "@sdpm/apply_style",
+            "@sdpm/code_to_slide",
+            "@sdpm/generate_pptx",
+            "@sdpm/grid",
+            "@sdpm/import_attachment",
+            "@sdpm/init_presentation",
+            "@sdpm/list_asset_sources",
+            "@sdpm/list_guides",
+            "@sdpm/list_styles",
+            "@sdpm/list_templates",
+            "@sdpm/list_workflows",
+            "@sdpm/measure_slides",
+            "@sdpm/pptx_to_json",
+            "@sdpm/read_examples",
+            "@sdpm/read_guides",
+            "@sdpm/read_workflows",
+            "@sdpm/run_python",
+            "@sdpm/run_style_python",
+            "@sdpm/search_assets"
+          ],
+          "network": true,
+          "storage": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/pptx-maker",
+            "/api/apps/pptx-maker/*"
+          ]
+        },
+        "placeholderSpellings": {
+          "{ENGINE_ROOT}": "{APP_DATA}/vendor/sdpm",
+          "{ENGINE_MCP_DIR}": "{APP_DATA}/vendor/sdpm/mcp-local",
+          "{APP_PROMPTS}": "{APP_ROOT}/prompts",
+          "{TOOLS_PATH}": "{HOST_PATH}{PATH_SEP}{APP_DATA}/vendor/preview-tools/bin"
+        }
       }
     },
     {
@@ -160,14 +220,36 @@
     {
       "name": "meetings",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-meetings",
-      "commit": "a1e710690930abc025f051a97e20fe9db502d7f7",
-      "version": "0.1.3",
-      "treeSha256": "3bb25cb8eb58fbc0373c5c5a61df768cdf43c0ebfef0c6f6444b181003b202e4",
-      "archiveSha256": "7514bb05c9924e2610cba97ac8b12bf46a7d85ec9b5534a15bc9421482fce30c",
-      "minAppSdkLevel": 7,
+      "commit": "8de3b7b631ce9221aa6b2e745029513425f818dd",
+      "version": "0.1.4",
+      "treeSha256": "8a0ed67bccc9624e874569c90f545189afc1ca83a9e6e9f7792c2ef766af5a9e",
+      "archiveSha256": "5082d2fcab5db742973aad3e8c5ecf27db8c69ac74a8e75f50048601a3246ab6",
+      "minAppSdkLevel": 14,
       "legacyNav": {
         "route": "/meetings",
         "icon": "CalendarClock"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/meetings",
+            "/api/apps/meetings/*",
+            "/api/ws/stt"
+          ],
+          "network": true,
+          "storage": true,
+          "agentTurns": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/meetings",
+            "/api/apps/meetings/*",
+            "/api/ws/stt"
+          ]
+        },
+        "agentReadOnlyDirs": [
+          "notes"
+        ]
       }
     },
     {
@@ -181,6 +263,24 @@
       "legacyNav": {
         "route": "/project-scaffolder",
         "icon": "FolderPlus"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/project-scaffold",
+            "/api/browse-dirs",
+            "/api/recent-projects",
+            "/api/favorite-projects"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/api/project-scaffold",
+            "/api/browse-dirs",
+            "/api/recent-projects",
+            "/api/favorite-projects"
+          ]
+        }
       }
     },
     {

@@ -877,6 +877,7 @@ async def _retry_failed_run(
             # otherwise the retried agent is a different experiment.
             delegation=dict(old.delegation),
             include_memory=old.include_memory,
+            **({"memory_shadow": True} if getattr(old, "memory_shadow", False) else {}),
             include_lessons=old.include_lessons,
             include_project=old.include_project,
             # Same scope the original ran under. Omitting it makes a retry widen to

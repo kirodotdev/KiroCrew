@@ -61,6 +61,7 @@ from kiro_crew.acp_tool_gate import gate_extension_issue
 from kiro_crew.config.paths import config_dir
 from kiro_crew.instances import run_marker
 from kiro_crew.subprocess_utf8 import UTF8_TEXT
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # The shared autouse fixture, bound here by name so pytest registers it for this module.
 _no_ambient_pi_env = acp_pi_backend_helpers._no_ambient_pi_env
@@ -158,6 +159,7 @@ def test_the_adapter_is_told_to_run_the_launcher(monkeypatch, tmp_path) -> None:
         "KIROCREW_PI_GATE_SESSION": nonce,
         "KIROCREW_PI_MCP_HANDOFF": handoff,
         "KIROCREW_PI_MCP_KEY": rig.adapter._mcp_key.hex(),
+        "KIROCREW_PI_MCP_WAIT_MS": "8000",
         "KIROCREW_PI_STEER": steer._stem(),
         "KIROCREW_PI_STEER_KEY": steer.key.hex(),
     }
@@ -565,7 +567,7 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
     ):
         artifact_dir = tmp_path / "pi-gate"
         artifact_dir.mkdir()
-        stale = artifact_dir / "kirocrew_pi_gate_999999_gate.ts"
+        stale = artifact_dir / f"kirocrew_pi_gate_{UNALLOCATABLE_PID}_gate.ts"
         stale.write_text("gate", encoding="utf-8")
         monkeypatch.setattr(sandbox.platform_compat, "pid_exists", lambda _pid: False)
         removed = sandbox.cleanup_stale_sandbox_profiles(
@@ -577,7 +579,7 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
     def test_sweep_refuses_a_linked_pi_gate_artifact_directory(self, monkeypatch, tmp_path):
         target = tmp_path / "outside-pi-gate"
         target.mkdir()
-        stale = target / "kirocrew_pi_gate_999999_gate.ts"
+        stale = target / f"kirocrew_pi_gate_{UNALLOCATABLE_PID}_gate.ts"
         stale.write_text("gate", encoding="utf-8")
         make_dir_link(tmp_path / "pi-gate", target)
         monkeypatch.setattr(sandbox.platform_compat, "pid_exists", lambda _pid: False)
@@ -590,7 +592,7 @@ class TestTheGateArtifactsStayReachableInsideTheSandbox:
     def test_sweep_refuses_a_linked_run_artifact_directory(self, monkeypatch, tmp_path):
         target = tmp_path / "outside-run"
         target.mkdir()
-        stale = target / "kirocrew_sandbox_999999.py"
+        stale = target / f"kirocrew_sandbox_{UNALLOCATABLE_PID}.py"
         stale.write_text("launcher", encoding="utf-8")
         make_dir_link(tmp_path / "run", target)
         monkeypatch.setattr(sandbox.platform_compat, "pid_exists", lambda _pid: False)

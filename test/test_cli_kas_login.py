@@ -19,6 +19,7 @@ import pytest
 
 from kiro_crew import cli_kas, cli_kas_login
 from kiro_crew.auth.store import KasToken, TokenStore
+from kiro_crew.auth.whoami import START_URL_EXTRA_KEY
 from kiro_crew.cloud import login_vault
 from kiro_crew.cloud.login import parse_login_output
 from kiro_crew.cloud.login_target import parse_whoami_output
@@ -165,6 +166,16 @@ class TestWhoami:
         out = capsys.readouterr().out
         assert "SocialGoogle" in out
         assert "atk-secret" not in out and "rtk-secret" not in out
+
+    def test_text_names_the_profile_arn_and_json_carries_none(self, home_store, capsys):
+        token = _token("identity_center", "Enterprise")
+        token.extra[START_URL_EXTRA_KEY] = "https://acme.awsapps.com/start"
+        home_store.save(token)
+        assert cli_kas.kas_cmd(_parse("whoami")) == 0
+        lines = f"  start URL: https://acme.awsapps.com/start\n  profile:   {token.profile_arn}\n"
+        assert lines in capsys.readouterr().out
+        assert cli_kas.kas_cmd(_parse("whoami", "--format", "json")) == 0
+        assert token.profile_arn not in capsys.readouterr().out
 
 
 class TestLogout:
@@ -389,6 +400,26 @@ class TestLogin:
         err = capsys.readouterr().err
         assert "ignoring --region" in err
         assert fake_service.begun[0]["provider"] == "google"
+
+    @pytest.mark.parametrize("provider", ["builder_id", "google", "github"])
+    def test_an_lts_build_starts_no_personal_sign_in(
+        self, home_store, fake_service, capsys, monkeypatch, provider
+    ):
+        """The LTS checks refuse a Builder ID or social vault sign-in, so the verb's
+        default (builder_id) must not store one; it names the company SSO command."""
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        assert cli_kas.kas_cmd(_parse("login", "--provider", provider)) == 2
+        err = capsys.readouterr().err
+        assert "IAM Identity Center" in err
+        assert "kas login --provider idc --start-url" in err
+        assert fake_service.begun == []
+
+    def test_an_lts_build_still_starts_company_sso(self, home_store, fake_service, monkeypatch):
+        monkeypatch.setattr("kiro_crew.edition.EDITION", "lts")
+        fake_service.polls = [{"status": "authorized", "provider": "Enterprise"}]
+        args = _parse("login", "--provider", "idc", "--start-url", "https://acme.awsapps.com/start")
+        assert cli_kas.kas_cmd(args) == 0
+        assert [b["provider"] for b in fake_service.begun] == ["idc"]
 
     def test_a_live_sign_in_answers_already_signed_in(self, home_store, fake_service, capsys):
         """kiro-cli ignores a login over a live session; so does this, in words the

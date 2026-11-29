@@ -114,6 +114,7 @@ from kiro_crew.cron_service.identity import (  # noqa: F401 -- re-exported
     agent_sequence_dispatches,
     bind_cron_memory,
     build_cron_session_context,
+    cron_sequence_step_keys,
     cron_session_key_is_stable,
     resolve_cron_memory,
 )
@@ -783,6 +784,7 @@ class CronService:
     attach_run_task = _run_registry.attach_run_task
     discard_finished_run = _run_registry.discard_finished_run
     running_since = _run_registry.running_since
+    run_waiting_until = _run_registry.run_waiting_until
     run_trigger = _run_registry.run_trigger
     set_refresh_callback = _run_registry.set_refresh_callback
     set_timeout_alert = _run_registry.set_timeout_alert

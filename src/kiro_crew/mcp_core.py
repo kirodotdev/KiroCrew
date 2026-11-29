@@ -53,7 +53,11 @@ from kiro_crew.history import (  # noqa: F401
 
 # Bound on the facade for mcp_core_parts/history.py: unbound, the mirror would
 # serve these from outside its family (pinned by test_mcp_core_facade.py).
-from kiro_crew.history_search import snippet_needle_tiers, tiered_first_hit  # noqa: F401
+from kiro_crew.history_search import (  # noqa: F401
+    fold_clusters,
+    snippet_needle_tiers,
+    tiered_first_hit,
+)
 from kiro_crew.knowledge.dedup import dedup_sweep
 from kiro_crew.knowledge.embedder import create_embedder_from_config
 from kiro_crew.knowledge.retrieval import HybridRetriever, vector_leg

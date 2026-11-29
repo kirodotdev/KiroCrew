@@ -73,6 +73,7 @@ class _ChatSlot:
         "agent",
         "agent_kind",
         "backend",
+        "trigger_skills",
         "crew_mode_agent",
         "app_agent_owner",
         "model",
@@ -384,6 +385,7 @@ class _ChatSlot:
         "_turn_owner_sent",
         "_turn_agent_started",
         "_turn_wrote_text",
+        "_turn_row",
         "_steer_admissions",
         "_steer_decision_strips",
         "_steer_possibly_delivered",
@@ -466,6 +468,7 @@ class _ChatSlot:
     # Initialised by state_parts/slot_session.py.
     agent_kind: str
     backend: str
+    trigger_skills: tuple[str, ...] | None
     crew_mode_agent: str
     app_agent_owner: str
     _welcomed_agent: str
@@ -784,6 +787,9 @@ class _ChatSlot:
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool
+    #: The row the running turn answers (its frozen ``_current_replay_message``);
+    #: ``shared_crew.decisions.running_turn_initiator`` reads it.
+    _turn_row: dict[str, Any] | None
     _steer_admissions: dict[str, dict]
     _steer_decision_strips: dict[str, dict]
     _steer_possibly_delivered: set[str]
