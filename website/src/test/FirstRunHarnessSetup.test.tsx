@@ -37,7 +37,7 @@ vi.mock('../components/settingRef/useConfigSchema', () => ({
   useConfigSchema: () => schemaQuery.value.schema,
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api, ApiError } from '../api/client'
 

@@ -13,6 +13,7 @@ import { Btn } from '../../components/ui'
 import { useOutageFailure } from '../../hooks/useOutageFailure'
 import { fmtBytes, fmtPercent } from '../../i18n/format'
 import { i18nT } from '../../i18n/t'
+import { rereadModelsAfterSwitch } from '../../providers/adapters/acp'
 import { reportForError } from '../../utils/errorReport'
 import { isKasEngineHighlight, KAS_BUNDLE_CONFIG_KEY } from './kasEngineLink'
 import { KIRO_SIGN_IN_TARGET } from './kiroSignInLink'
@@ -106,7 +107,9 @@ export function KasBundleCard({ kiroPickRunsOnKas = false }: { kiroPickRunsOnKas
     onSuccess: () => {
       setRestartPending(true)
       void qc.invalidateQueries({ queryKey: STATUS_QUERY_KEY })
-      void qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
+      // `/api/models` follows the saved engine at once, so the picker re-reads
+      // it, once the config names the new engine: the saved list is keyed by it.
+      void rereadModelsAfterSwitch(qc)
     },
   })
 

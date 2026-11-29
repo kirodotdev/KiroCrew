@@ -8,7 +8,7 @@ import { api, type AcpBackendProbe, type KasBundleStatus } from '../api/client'
 import type { KiroPrerequisiteStatus } from '../api/client/onboarding'
 import { ACP_BACKEND_KAS, configuredAcpBackend, DEFAULT_ACP_BACKEND, setupMarkerErrorMessage, type AcpBackendConfig } from '../api/acpBackend'
 import { useKasLoginStatus } from '../hooks/useKasLogin'
-import { clearCachedModels } from '../providers/adapters/acp'
+import { rereadModelsAfterSwitch } from '../providers/adapters/acp'
 import { KIRO_PREREQUISITE_KEY } from '../hooks/useKiroPrerequisite'
 import { i18nT } from '../i18n/t'
 import { HarnessLogo } from './HarnessLogo'
@@ -131,14 +131,11 @@ export default function FirstRunHarnessSetup({ status, onDone }: {
       }
     },
     onSettled: () => {
-      void qc.invalidateQueries({ queryKey: ['kirocrewConfig'] })
       void qc.invalidateQueries({ queryKey: ['kas-bundle'] })
       // The probe reads the stored pick (`kiro_selection_runs_on_kas`), as Settings re-asks.
       void qc.invalidateQueries({ queryKey: ['acpBackends'] })
-      // The model list belongs to the harness just saved, as on the Settings switch:
-      // drop the last-good list first, then the query, so no old harness's ids remain.
-      clearCachedModels()
-      void qc.resetQueries({ queryKey: ['available-models'] })
+      // The model list belongs to the harness just saved, as on the Settings switch.
+      void rereadModelsAfterSwitch(qc)
       void qc.resetQueries({ queryKey: ['kiro-usage'] })
     },
   })

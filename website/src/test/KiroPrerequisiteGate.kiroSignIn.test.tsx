@@ -33,7 +33,7 @@ vi.mock('../api/client', async () => ({
   },
 }))
 
-vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn() }))
+vi.mock('../providers/adapters/acp', () => ({ clearCachedModels: vi.fn(), rereadModelsAfterSwitch: vi.fn() }))
 
 import { api } from '../api/client'
 import type { KiroPrerequisiteStatus } from '../api/client'
@@ -317,12 +317,13 @@ describe('KiroPrerequisiteGate first-run Kiro sign-in hold', () => {
       { enabled: true, engine_choice: 'engine', chat_needs_sign_in: true } as never,
     )
     vi.mocked(api.patchConfig).mockResolvedValue({} as never)
-    const { clearCachedModels } = await import('../providers/adapters/acp')
+    // The helper drops the saved list and the query (useAvailableModels.savedList.test.tsx).
+    const { rereadModelsAfterSwitch } = await import('../providers/adapters/acp')
     vi.mocked(api.kasLoginStatus).mockResolvedValue(signedIn)
     renderGate()
     await screen.findByRole('heading', { name: 'How do you want to start?' }, CHAIN)
     fireEvent.click(await screen.findByTestId('harness-setup-continue-with-kiro', {}, CHAIN))
-    await waitFor(() => expect(clearCachedModels).toHaveBeenCalled(), CHAIN)
+    await waitFor(() => expect(rereadModelsAfterSwitch).toHaveBeenCalled(), CHAIN)
     expect(api.patchConfig).toHaveBeenCalledWith('agent.kas_bundle', true)
   })
 
