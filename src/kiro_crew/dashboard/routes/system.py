@@ -66,6 +66,8 @@ def register(app: web.Application) -> None:
     app.router.add_post("/api/notifications/push/subscribe", handlers.api_push_subscribe)
     app.router.add_post("/api/notifications/push/unsubscribe", handlers.api_push_unsubscribe)
     app.router.add_get("/api/update/check", handlers.api_update_check)
+    # A click in About: may fetch with the owner's own git config.
+    app.router.add_post("/api/update/check", handlers.api_update_check_now)
     app.router.add_get("/api/changelog", handlers.api_changelog)
     app.router.add_get("/api/releases", handlers.api_releases)
     app.router.add_post("/api/update", handlers.api_update_apply)

@@ -481,7 +481,13 @@ redirect that fetch nor dress up an unapproved origin for it. `kirocrew update`
 and the dashboard update pass `None`: their fetch inherits the process
 environment and so applies the operator's own rewrite, and the pin judges that
 rewritten URL, as before (a pin written for the `ssh` spelling of an `https`→`ssh`
-rewrite still passes there). A URL the fetch will not use is never judged. **A pin blocks; an unresolvable pin does not:** if governance cannot be read
+rewrite still passes there). The owner's dashboard click that runs the update
+check is the one fetch that resolves its URL isolated but connects under the
+operator's config (cli.md, "Whose git config the check's fetch reads"), so the
+operator's rewrite applies at that fetch and no pin judges it; that holds only
+because `manual_check_operator_transport()` keeps that click isolated on every
+governed install, the only place an update source pin can be in force. A URL the
+fetch will not use is never judged. **A pin blocks; an unresolvable pin does not:** if governance cannot be read
 at all the update proceeds, because refusing one would strand a host on a build
 that may need a patch. `unattended_apply` is the exception and then reads `false`
 (`unattended_apply_allowed`): reading it as on would install unattended on a host
@@ -4639,7 +4645,8 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   `require_policy_signature` / `trust_keys` / `trust_public_keys`, and
   `read_policy_trust_root` (the side-effect-free trust-root reader).
 - `platform/update_governance.py` — the shared update seam (`resolve_remote_url`,
-  `git_command_env`, `update_blocked_reason`, `update_required`, `min_version`) called by
+  `git_command_env`, `update_blocked_reason`, `update_required`, `min_version`,
+  `manual_check_operator_transport`) called by
   the update handler owners (`dashboard/handlers/updates_verdict.py`, `updates_check.py`,
   `updates_apply.py`), `cli_server_update.py` and the gateway's update owners
   (`slack/gateway_runtime/update_schedule.py`, `slack/gateway_runtime/update_apply.py`).

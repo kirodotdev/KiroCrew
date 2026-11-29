@@ -3868,6 +3868,54 @@ ahead) OR the pull already landed and only a restart is missing (`HEAD` equals
 its upstream while the on-disk `__version__` outranks the one this process
 imported).
 
+**Whose git config the check's fetch reads.** The boot check, the 12-hour poll
+and the update popup (`GET /api/update/check`) share one isolated check: every
+git call runs under `git_command_env()`, which reads no global config (and,
+outside Windows, no system config) and pins `credential.helper` empty, so no
+credential helper runs. A machine owner's click in About that runs the check
+(**Check for updates**, and, while the update's notes are not loaded, the Update
+button or **Show what's in this update**) is `POST /api/update/check`, with its
+own single-flight slot (`_manual_check_task`) so the click is never answered by an
+isolated run.
+
+- **Its fetch.** On a standalone install the click's FETCH alone runs under
+  `git_command_env(human_transport=True)`, paired with
+  `repo_exec_config_reason(..., human_transport=True)` as `kirocrew update` pairs
+  them, so a private HTTPS remote that signs in through a credential helper can
+  be checked; the isolated env's `GIT_ALLOW_PROTOCOL` and `GIT_PROXY_COMMAND`
+  still apply. That fetch reads the operator's global config (its credential
+  helper and `core.sshCommand` among it), as `kirocrew update`'s own fetch does;
+  every other exec-vector pin, `core.hooksPath` included, still holds. Every
+  other git call of that check stays isolated, including the URL resolution in
+  `fetch_and_pin_upstream`: the fetch applies the operator's
+  `url.<base>.insteadOf` rewrites to the URL it is handed, so a URL already
+  rewritten under that config would be rewritten twice. A checkout whose own
+  config the paired probe refuses (a repository-level `credential.helper`) falls
+  back to the isolated fetch.
+- **What still fails closed.** The fetch runs from a scratch git directory under
+  the system `PATH`, so a helper loaded only through a conditional include on
+  the checkout's path, branch or remotes (`includeIf "gitdir:"`, `"onbranch:"`,
+  `"hasconfig:remote.*.url:"`) still does not run, and outside Windows neither
+  does a helper program git finds only on a `PATH` directory other than the
+  system bin directories and git's own exec path: that click reports
+  `git_fetch_failed`, and `kirocrew update` is unaffected.
+- **Who gets it.** A governed install (a security policy installed, an
+  enterprise profile, the LTS edition, or `agent.mcp_registry_mode` turned on)
+  always keeps the click isolated, so the operator's config is read only where
+  no update source pin is in force; `update_governance.manual_check_operator_transport`
+  is the one read, and an unreadable answer is isolated. Any `POST` but the
+  machine owner's (`is_host_owner_dashboard_request`), a Shared Crew teammate's
+  included, is answered as `GET` is.
+- **How long the answer lasts.** The click's verdict is cached like any check's,
+  so the Update button arms against it, and the next isolated check replaces it
+  with its own result: on such a remote the boot check, the 12-hour poll and a
+  channel switch still report `git_fetch_failed`. While the cache still holds
+  the verdict of the last successful click whose fetch used the operator's
+  config (`_click_verdict`, on any standalone checkout), `GET` answers with it
+  and runs no check of its own, so the update popup, which reads its notes
+  through `GET` in every tab, shows the click's answer instead of replacing it
+  with a failure; a later write of a different verdict ends that.
+
 Commit distance is the primary signal because `__version__` is bumped only at a
 release: comparing version strings alone reported "you're on the latest version"
 to a checkout hundreds of commits behind `main`, for as long as the next bump
