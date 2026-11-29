@@ -155,6 +155,12 @@ skipped. Do not put the key in the systemd unit or in
 `kirocrew service install` warns when it sees a key in your shell that the
 service will not inherit.
 
+Kiro Agent's built-in engine (`agent.kas_bundle`, or the route taken when
+`kiro-cli` cannot run) ignores the key unless `agent.kas_api_key_sign_in` is on
+and no Kiro Crew sign-in is stored, and the Kiro account tab in Settings says so:
+turn it on with `kirocrew config set agent.kas_api_key_sign_in true` and restart
+the gateway.
+
 ### A service-started gateway lacks AWS container credentials, region or the ssh-agent
 
 A gateway started by `kirocrew service install` does not inherit the installing

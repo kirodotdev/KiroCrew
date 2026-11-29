@@ -225,6 +225,44 @@ describe('KiroSignInCard', () => {
     expect(hero).toHaveTextContent('Your agents run on your Kiro account.')
   })
 
+  it('signed out while Kiro Agent signs in with KIRO_API_KEY: the header says so, not "Sign in to Kiro"', async () => {
+    kasLoginStatus.mockResolvedValue(SIGNED_OUT)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    act(() => { queryClient.setQueryData(['kas-bundle'], { api_key_in_use: true, api_key_ignored: false }) })
+    const hero = await screen.findByTestId('kiro-sign-in-hero')
+    // An entry left from before a switch of harness says nothing: only Kiro Agent as the main harness shows it.
+    expect(hero).not.toHaveAttribute('data-hero')
+    act(() => { queryClient.setQueryData(['kirocrewConfig'], ON_KAS) })
+    await waitFor(() => expect(hero).toHaveAttribute('data-hero', 'api-key'))
+    expect(within(hero).getByRole('heading', { name: 'Running on KIRO_API_KEY' })).toBeInTheDocument()
+    expect(hero).toHaveTextContent("You don't need to sign in here.")
+    expect(screen.queryByRole('heading', { name: 'Sign in to Kiro' })).toBeNull()
+    expect(screen.queryByText('Your agents run on your Kiro account.')).toBeNull()
+    expect(screen.queryByTestId('kiro-sign-in-api-key-ignored')).toBeNull()
+    // Signing in stays possible: a sign-in stored here is used in place of the key.
+    expect(await screen.findByRole('button', { name: 'Continue with Google' })).toBeInTheDocument()
+  })
+
+  it.each([
+    // Signed out: the line says the whole step that makes the key the sign-in.
+    ['signed out', SIGNED_OUT, 'kiro-sign-in-hero', 'KIRO_API_KEY is set, but Kiro Agent is not using it. To sign in with the key, set agent.kas_api_key_sign_in to true and restart Kiro Crew.'],
+    // Signed in: the stored sign-in wins, and the line says only that.
+    ['signed in', SIGNED_IN, 'kiro-sign-in-summary', 'Your Kiro sign-in is used instead of KIRO_API_KEY.'],
+  ])('%s with a KIRO_API_KEY that Kiro Agent does not use: one line says so', async (_label, status, shown, line) => {
+    kasLoginStatus.mockResolvedValue(status)
+    const { queryClient } = renderWithProviders(<KiroSignInCard />)
+    expect(await screen.findByTestId(shown)).toBeInTheDocument()
+    // No key set: nothing about a key anywhere on the card.
+    expect(screen.queryByTestId('kiro-sign-in-api-key-ignored')).toBeNull()
+    act(() => {
+      queryClient.setQueryData(['kirocrewConfig'], ON_KAS)
+      queryClient.setQueryData(['kas-bundle'], { api_key_in_use: false, api_key_ignored: true })
+    })
+    const hint = await screen.findByTestId('kiro-sign-in-api-key-ignored')
+    expect(hint).toHaveTextContent(line)
+    expect(screen.queryByText('Running on KIRO_API_KEY')).toBeNull()
+  })
+
   it('signed out: picking a provider shows the device code in the card, and "Use another way" returns to the choices', async () => {
     kasLoginStatus.mockResolvedValue(SIGNED_OUT)
     renderWithProviders(<KiroSignInCard />)

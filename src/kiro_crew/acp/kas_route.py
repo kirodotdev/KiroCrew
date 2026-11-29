@@ -675,7 +675,8 @@ def bundle_route_lacks_sign_in(
 
     That chat cannot start: the bundle runs no kiro-cli, so Kiro Crew's own
     sign-in is the only one it takes. False in KAS machine mode, where the host's
-    token file is the engine's sign-in, and whenever the answer cannot be worked
+    token file is the engine's sign-in, where ``agent.kas_api_key_sign_in`` has the
+    engine sign in with ``KIRO_API_KEY``, and whenever the answer cannot be worked
     out (an unreadable store, a failed route check), so a guess never asks anyone
     to sign in. *pin* is a Bot's own pin, as :func:`resolve_kas_route` takes it.
     Blocking (vault, kiro-cli store and config reads); never raises.
@@ -690,7 +691,13 @@ def bundle_route_lacks_sign_in(
                 return False
         except sign_in.SignInError:
             pass  # no usable sign-in: the route decides
-        return resolve_kas_route(environ=environ, home=home, pin=pin).bundle
+        if not resolve_kas_route(environ=environ, home=home, pin=pin).bundle:
+            return False
+        # agent.kas_api_key_sign_in: the engine signs in with KIRO_API_KEY, so the
+        # chat starts. warn=False: the dashboard asks this on a timer.
+        from kiro_crew.auth.bridge import api_key_sign_in_applies
+
+        return not api_key_sign_in_applies(os.environ if environ is None else environ, warn=False)
     except Exception:  # noqa: BLE001 - unknown answers False, never a prompt
         return False
 
