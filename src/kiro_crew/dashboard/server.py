@@ -1109,7 +1109,7 @@ async def start_dashboard(
         app.on_cleanup.append(_contrib_shutdown)
 
         # The registry loopback site has its own runner, stopped with this app.
-        from kiro_crew.dashboard.server_runtime import registry_loopback
+        from kiro_crew.dashboard import registry_loopback_boot as registry_loopback
 
         registry_loopback.register_shutdown(app)
 

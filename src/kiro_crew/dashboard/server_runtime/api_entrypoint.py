@@ -409,7 +409,7 @@ async def start_api_server(
     _register_connections_warm_lifecycle(app, state)
     _register_workflow_lifecycle(app, state)
     # Slack KAS sessions reach the registry loopback site too, as on the dashboard.
-    from kiro_crew.dashboard.server_runtime import registry_loopback
+    from kiro_crew.dashboard import registry_loopback_boot as registry_loopback
 
     registry_loopback.register_shutdown(app)
 

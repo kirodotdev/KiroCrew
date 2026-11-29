@@ -589,8 +589,8 @@ async def test_sessions_are_marked_only_while_the_site_holds_its_port(monkeypatc
 async def test_the_site_starts_only_where_registry_mode_is_declared(monkeypatch):
     from types import SimpleNamespace
 
+    from kiro_crew.dashboard import registry_loopback_boot as registry_loopback
     from kiro_crew.dashboard import registry_loopback_site as site
-    from kiro_crew.dashboard.server_runtime import registry_loopback
 
     started: list[bool] = []
 

@@ -3937,7 +3937,7 @@ mode it runs the catalog entry of that name and strips the client's `env` and
 `dashboard/registry_loopback_site.py` on `127.0.0.1:LOOPBACK_PORT` (5470), outside the
 dashboard app and its middlewares. Both gateway entrypoints, `start_dashboard` and
 the headless `start_api_server`, bind it after their own port through
-`dashboard/server_runtime/registry_loopback.py` (`start_if_declared`), which imports
+`dashboard/registry_loopback_boot.py` (`start_if_declared`), which imports
 the site only where the mode is declared, and stop it with the app
 (`register_shutdown`).
 
