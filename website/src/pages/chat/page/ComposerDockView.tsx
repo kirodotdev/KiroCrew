@@ -234,6 +234,7 @@ interface ComposerDockViewProps {
   mentionEditRange: ReturnType<typeof useFileMentionActions>['mentionEditRange']
   removeDirChip: (rel: string) => void
   removeFileChip: (p: string) => void
+  replacePendingFiles: (files: string[]) => void
   selectPickedFile: ReturnType<typeof useFileMentionActions>['selectPickedFile']
   followupAddToSession: (item: FollowupItem, index: number) => void
   followupStartInNewChat: (item: FollowupItem, index: number, mode: FollowupStartMode) => Promise<void>
@@ -353,7 +354,7 @@ export default function ComposerDockView({
   handleFileOpen, handleOptimizeResult, tabsCtl, sendHeld, composerBandRef, scrollBottom, handleResumeSession, composerRootChange, composerUserEdit, followUpMulti,
   followUpOptions, followUpPicked, followUpPickedRef, followUpSourceKey, toggleFollowUpOption, dashCfg, jevAutoConsented, refusedPress, setRefusedPress, send, composerSend, pickModel, setProject, projectSwitching, switchAgent,
   currentSlot, activeFolderName, anchorSessionControl, openSessionControl, refreshSessionControlStatuses, sessionControlKey, sessionControlRect, sessionControls, setOpenSessionControl,
-  activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, selectPickedFile, followupAddToSession,
+  activeAgentName, attachmentAnnouncement, clampOutOfTokens, handleAddToContext, mentionKeyEdit, optimizerMentionGuard, mentionEditRange, removeDirChip, removeFileChip, replacePendingFiles, selectPickedFile, followupAddToSession,
   followupStartInNewChat, followupStartInWorktree, displayMode, _modelPinActive, _modelPinAgent, _modelPinPinned, _pinShownModel, _slotProject, defaultEffort, effectiveEffort, effortLevelsOverride,
   effortSupported, effortAutoNote = false, ultracode, fastMode, fastUnavailable, approveForMe, modelMarker, pinModelToAgentMut, projectBranch, projectGit, projectGitError, shownModel, cardOwnsRecovery, resumeAfterSignIn, continuable, continuing, handleContinue, interrupted, dockGutter, dockRef,
   endQuoteFlight, flyingQuote, inputAreaRef, isAtBottom, answerQuestionCard, handleCancelQueued, handleCancelAllQueued, handleEditQueued, handleEditOpenQueued, handleInterruptQueued, handleReorderQueued, keepQuestionAnswer, queuedMessages,
@@ -712,6 +713,7 @@ export default function ComposerDockView({
               pendingDirs={pendingDirs}
               resizedInfo={resizedInfo}
               onRemoveFile={removeFileChip}
+              onPendingFilesChange={replacePendingFiles}
               onRemoveDir={removeDirChip}
               attachmentAnnouncement={attachmentAnnouncement}
               pendingSessions={pendingSessions}
