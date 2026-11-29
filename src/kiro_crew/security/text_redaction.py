@@ -287,21 +287,21 @@ def _word_start(buf: str, cut: int) -> int:
     return _snap_back(buf, cut)
 
 
-def _outside_batch_spans(buf: str, cut: int, context: str = "") -> int:
+def _outside_batch_spans(buf: str, cut: int, context: str = "", kept: str = "") -> int:
     """``cut`` moved back so no span the batch plan replaces in ``buf`` straddles it.
 
     The detectors' hold, once snapped back to a word start, can land inside a value the
     plan reads whole (a token glued to the word before the cut), or right at its end.
     Each move walks back to whitespace, as :func:`_aws_label_cut` does, and is checked
     again against every span, so the commit never splits one. The plan reads ``buf``
-    after ``context``, the raw text already sent, as the committed window is read: a
-    value whose label went out earlier is still a span.
+    after ``context``, the raw text already sent, and after ``kept``, as the committed
+    window is read: a value whose label went out earlier is still a span.
     """
     # No span starts before the buffer, so a cut at its start stays without reading
     # the plan; a held unit reports that cut on every feed until it is decided.
     if cut <= 0:
         return cut
-    with _submodule(_SEAM).look_behind(context, buf):
+    with _submodule(_SEAM).look_behind(context, buf, kept=kept):
         spans = [(start, end) for start, end in _batch_spans(buf) if start < cut]
     # One walk from the last span back. A move only lowers ``cut`` to at most the start
     # of the span that moved it, so a span that starts later cannot straddle the new
@@ -339,6 +339,8 @@ class StreamRedactor:
         "_discard_kind",
         "_discarded",
         "_ctx",
+        "_kept",
+        "_kept_room",
         "_engine_tail",
         "_engine_pad",
         "_engine_seen",
@@ -357,6 +359,11 @@ class StreamRedactor:
         # The raw text already emitted (the detectors' look-behind), and the kind of
         # a unit being dropped to its end.
         self._ctx = ""
+        # The look-behind as the whole text is read, which the detectors read each
+        # window after as well, and its room: kept from a line drop until nothing of
+        # the dropped line is left in it (``compat.stream_left``).
+        self._kept = ""
+        self._kept_room = 0
         self._engine_tail = ""
         self._engine_pad = 0
         self._engine_seen = ""  # what a line drop has read so far (``compat.line_drop_tail``)
@@ -369,7 +376,11 @@ class StreamRedactor:
     def _engine_read(self, boundary: bool = False) -> StreamRead | None:
         """The detectors' hold on the buffer; keeps the private-key blocks it ended."""
         read = _submodule(_SEAM).stream_read(
-            self._ctx, self._buf, boundary=boundary, armour_from=self._armour_from
+            self._ctx,
+            self._buf,
+            boundary=boundary,
+            armour_from=self._armour_from,
+            kept=self._kept,
         )
         if read is not None:
             self._armour_blocks = read.armour_blocks
@@ -382,16 +393,20 @@ class StreamRedactor:
         seam = _submodule(_SEAM)
         suspension = redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.set(True)
         try:
-            with seam.look_behind(self._ctx, text, self._armour_from, ahead):
+            with seam.look_behind(self._ctx, text, self._armour_from, ahead, self._kept):
                 return self._redact(text)
         finally:
             redaction._TOKEN_PARAM_EXEMPT_SUSPENDED.reset(suspension)
             self._left(text)
 
-    def _left(self, raw: str) -> None:
-        """Note raw text that left the buffer (emitted or dropped), for the look-behind."""
-        keep = _submodule(_SEAM).stream_context_max()
-        self._ctx = (self._ctx + raw)[-keep:]
+    def _left(self, raw: str, tail: str = "") -> None:
+        """Note raw text that left the buffer (emitted, or dropped as the detectors'
+        ``tail``), for the look-behind."""
+        seam = _submodule(_SEAM)
+        keep = seam.stream_context_max()
+        self._ctx, self._kept, self._kept_room = seam.stream_left(
+            self._ctx, self._kept, self._kept_room, raw, tail
+        )
         # A block whose BEGIN left the buffer is decided: whole text resumes its
         # private-key scan after the block's END line, so the stream does too.
         k = len(raw)
@@ -410,7 +425,7 @@ class StreamRedactor:
         dropped, self._engine_pad, done = seam.discard_run(
             self._engine_tail, self._engine_pad, self._buf
         )
-        self._left(self._buf[:dropped])
+        self._left(self._buf[:dropped], self._engine_tail)
         self._buf = self._buf[dropped:]
         if not done:
             return ""
@@ -586,7 +601,7 @@ class StreamRedactor:
             commit, raw = self._buf[: engine.cut], self._buf[engine.cut :]
             self._buf = ""
             out = self._redact_window(commit, raw) if commit else ""
-            self._left(raw)
+            self._left(raw, engine.tail)
             self._engine_tail, self._engine_pad, self._engine_seen = engine.tail, 0, engine.seen
             return out + engine.tag
         if engine is not None:
@@ -597,7 +612,7 @@ class StreamRedactor:
             engine_cut = (
                 snapped
                 if snapped == engine.cut
-                else _outside_batch_spans(self._buf, snapped, self._ctx)
+                else _outside_batch_spans(self._buf, snapped, self._ctx, self._kept)
             )
             safety_cuts.append(engine_cut)
 
@@ -744,7 +759,9 @@ class StreamRedactor:
             # The same holds for every value the batch plan masks that the floor would split,
             # read as the window is, with its closer (a quote or tag); a held unit wins anyway.
             if engine is None or not engine.undecided or engine.cut > i:
-                with _submodule(_SEAM).look_behind(self._ctx, self._buf, self._armour_from):
+                with _submodule(_SEAM).look_behind(
+                    self._ctx, self._buf, self._armour_from, kept=self._kept
+                ):
                     for start, end in _batch_spans(self._buf):
                         stop = _submodule(_SEAM).closer_end(self._buf, end)
                         if start < i < stop:
@@ -763,7 +780,7 @@ class StreamRedactor:
             # detectors' own cut, kept out of any span the plan replaces; a run
             # they hold nothing in keeps the floor.
             if engine is not None and engine.undecided:
-                i = min(i, _outside_batch_spans(self._buf, engine.cut, self._ctx))
+                i = min(i, _outside_batch_spans(self._buf, engine.cut, self._ctx, self._kept))
 
         if i <= 0:
             return ""  # whole buffer is a (possibly partial) credential run — hold
@@ -831,6 +848,8 @@ class StreamRedactor:
     def _end_engine_segment(self) -> None:
         """Forget the detectors' look-behind and any unit being dropped (a new segment)."""
         self._ctx = ""
+        self._kept = ""
+        self._kept_room = 0
         self._engine_tail = ""
         self._engine_pad = 0
         self._armour_from = 0

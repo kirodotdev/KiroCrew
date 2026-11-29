@@ -25,15 +25,28 @@ the rest of its line, even text the whole text keeps: a stream past the bound do
 not keep the line's start, which the readers of that text read it from. When the
 discarded line names a private-key block (a BEGIN line), whose body can run past the
 line's end, the stream discards the rest of the text (:func:`line_tail`).
+
+A dropped line can also end in text a value on a later line is read with: an
+``Authorization`` scheme, an AWS key ID, a ``.netrc`` entry. The whole text reads that
+pair through any run of blanks or line breaks after the scheme and, in the credential
+plan, through any run of default-ignorable characters, so the raw look-behind loses it
+to a run longer than ``CONTEXT``. From a line drop on, a stream therefore keeps a second
+look-behind, the text read that way (:func:`left`), until nothing of the dropped line
+is left in it, and reads each window after both (:func:`read_again`). The second read
+only adds Secret hits and holds, so past a run it cut short the stream can mask more
+than the whole text does, never less.
 """
 
 from __future__ import annotations
 
+from dataclasses import replace
+
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 
-from .charsets import B64STD
+from .charsets import B64STD, run_end
 from .encoded import RUN_CHARS
 from .engine import render, resolve, scan
+from .headers import _BLANKS
 from .model import SECRET, TAG, TAIL_ALL, TAIL_B64RUN, TAIL_ENCRUN, TAIL_LINE, Hit, Span
 from .table import TABLE
 
@@ -50,6 +63,14 @@ _RUN_TAILS = {TAIL_B64RUN: B64STD, TAIL_ENCRUN: RUN_CHARS}
 _BEGINS = tuple({row.begin for row in TABLE.armour})
 _BEGIN_KEEP = max(map(len, _BEGINS)) - 1
 _IGNORABLE = dict.fromkeys(DEFAULT_IGNORABLE)
+#: The longest run of blanks, and of line breaks, :func:`left` keeps. A header is read
+#: through five such runs (after its name, its separator and its scheme, the line breaks
+#: and the blanks after them), so the name, the scheme and the pairing window all stay inside
+#: ``CONTEXT`` whatever the runs' lengths were.
+RUN_KEEP = 64
+#: Each blank as a space and CR as LF, so a run of either kind is one repeated character.
+_RUN_MASK = {**{ord(c): " " for c in _BLANKS}, ord("\r"): "\n"}
+_LONG_RUNS = (" " * (RUN_KEEP + 1), "\n" * (RUN_KEEP + 1))
 
 
 def discard(tail: str, pad: int, chunk: str) -> tuple[int, int, bool]:
@@ -107,9 +128,86 @@ def line_tail(seen: str, dropped: str) -> tuple[str, str]:
     return tail, seen[-_BEGIN_KEEP:]
 
 
+def _cut_runs(text: str) -> str:
+    """*text* with each run of blanks, and each run of line breaks, cut to its first
+    :data:`RUN_KEEP` characters. One pass: each kind's next long run is looked up again
+    only once the scan has passed it."""
+    mask = text.translate(_RUN_MASK)
+    found = [mask.find(run) for run in _LONG_RUNS]
+    out: list[str] = []
+    pos = 0
+    while max(found) != -1:
+        at = min(k for k in found if k != -1)
+        out.append(text[pos : at + RUN_KEEP])
+        pos = run_end(mask, at, mask[at])
+        found = [
+            k if k == -1 or k >= pos else mask.find(run, pos)
+            for k, run in zip(found, _LONG_RUNS, strict=True)
+        ]
+    out.append(text[pos:])
+    return "".join(out)
+
+
+def left(context: str, kept: str, room: int, text: str, tail: str = "") -> tuple[str, str, int]:
+    """``(context, kept, room)`` once *text* has left a stream: sent, or dropped as *tail*.
+
+    *context* is the look-behind as written, its last ``CONTEXT`` characters. *kept* is
+    the look-behind as the whole text is read, kept from a line drop
+    (:data:`~.model.TAIL_LINE`) on. The readers that pair a value with text on an
+    earlier line skip a run however long it is: ``headers._header`` the blanks and line
+    breaks after a scheme, the credential plan's second read every default-ignorable
+    character. So the raw suffix loses the scheme, key ID or ``.netrc`` entry a dropped
+    line ended in to a run longer than ``CONTEXT``. A line drop starts *kept* from
+    *context*; from then on every text that leaves is added to it with those characters
+    removed and each run of blanks or of line breaks cut to :data:`RUN_KEEP`. *room* is
+    how many more characters *kept* takes: once ``CONTEXT`` have been added since the
+    last line drop nothing of a dropped line is left in it, and it is empty again.
+    """
+    if tail == TAIL_LINE:
+        kept, room = (kept or context) + text, CONTEXT
+        kept = _cut_runs(kept.translate(_IGNORABLE))[-CONTEXT:]
+    elif kept:
+        read = _cut_runs(kept + text.translate(_IGNORABLE))
+        room -= len(read) - len(kept)
+        kept = read[-CONTEXT:] if room > 0 else ""
+    return (context + text)[-CONTEXT:], kept, room
+
+
+def read_again(
+    kept: str, text: str, final: bool, armour_from: int, base: int
+) -> tuple[list[Hit], int | None]:
+    """``(hits, open_from)`` of *text* read after *kept* (:func:`left`), in the offsets
+    of a window where *text* starts at *base*: the hits that start in *text*, and the
+    earliest undecided unit. ``armour_from`` is an offset in *text*, negative before it.
+    """
+    origin = len(kept)
+    result = scan(kept + text, final=final, origin=origin, armour_from=max(0, origin + armour_from))
+    shift = base - origin
+    hits = [
+        replace(
+            h,
+            start=h.start + shift,
+            end=h.end + shift,
+            anchor=h.anchor if h.anchor < 0 else max(0, h.anchor + shift),
+        )
+        for h in result.hits
+        if h.start >= origin
+    ]
+    return hits, None if result.open_from is None else result.open_from + shift
+
+
+def with_again(resolved: list[Hit], again: list[Hit]) -> list[Hit]:
+    """*resolved* joined with the Secret hits a second read resolved to (*again*):
+    every Secret span of *resolved* stays, since only Secret hits are added."""
+    return resolve(resolved + [h for h in resolve(again) if h.tier == SECRET])
+
+
 class StreamRedactor:
     def __init__(self) -> None:
         self._ctx = ""
+        # The look-behind as the whole text is read, and its room (:func:`left`).
+        self._kept = ""
+        self._room = 0
         self._pending = ""
         self._pos = 0  # input offset of the start of ``_pending``
         self._spans: list[Span] = []
@@ -160,13 +258,16 @@ class StreamRedactor:
                 i, done = len(chunk), False
         self._pos += i
         if self._mode != TAIL_ALL:
-            self._ctx = (self._ctx + chunk[:i])[-CONTEXT:]
+            self._left(chunk[:i], self._mode)
         if not done:
             return ""
         self._close_open_span(self._pos)
         self._mode = ""
         self._pad = 0
         return chunk[i:]
+
+    def _left(self, text: str, tail: str = "") -> None:
+        self._ctx, self._kept, self._room = left(self._ctx, self._kept, self._room, text, tail)
 
     def _close_open_span(self, end: int) -> None:
         if self._open_span is not None:
@@ -192,7 +293,15 @@ class StreamRedactor:
         result = scan(
             window, final=final, origin=base, armour_from=max(0, self._armour_from - offset)
         )
-        resolved = resolve([h for h in result.hits if h.start >= base])
+        hits, open_from = [h for h in result.hits if h.start >= base], result.open_from
+        resolved = resolve(hits)
+        if self._kept and self._kept != self._ctx:
+            again, opened = read_again(
+                self._kept, self._pending, final, self._armour_from - self._pos, base
+            )
+            hits, resolved = hits + again, with_again(resolved, again)
+            if opened is not None:
+                open_from = opened if open_from is None else min(open_from, opened)
         n = len(window)
         if final:
             cut = n
@@ -200,15 +309,13 @@ class StreamRedactor:
             tail_hit = next(
                 (h for h in resolved if h.tier == SECRET and h.tail and h.end == n), None
             )
-            if tail_hit is not None and (
-                result.open_from is None or result.open_from >= tail_hit.start
-            ):
+            if tail_hit is not None and (open_from is None or open_from >= tail_hit.start):
                 self._note_blocks(result.armour_blocks, tail_hit.start, offset)
-                tail, self._seen = span_tail(result.hits, tail_hit, window)
+                tail, self._seen = span_tail(hits, tail_hit, window)
                 return self._start_discard(window, base, offset, resolved, tail_hit, tail)
             cut = n - TAIL
-            if result.open_from is not None:
-                cut = min(cut, result.open_from)
+            if open_from is not None:
+                cut = min(cut, open_from)
             cut = max(cut, base)
             moved = True
             while moved:
@@ -223,7 +330,7 @@ class StreamRedactor:
         out = render(window, resolved, base, cut)
         self._record(resolved, base, cut, offset)
         self._note_blocks(result.armour_blocks, cut, offset)
-        self._ctx = window[:cut][-CONTEXT:]
+        self._left(window[base:cut])
         self._pending = window[cut:]
         self._pos += cut - base
         return out
@@ -238,7 +345,8 @@ class StreamRedactor:
         self._pad = 0
         if self._mode != TAIL_ALL:
             # The window ends inside the run: no padding has been read yet.
-            self._ctx = window[-CONTEXT:]
+            self._left(window[base : tail_hit.start])
+            self._left(window[tail_hit.start :], tail)
         self._pos += len(window) - base
         self._pending = ""
         return out

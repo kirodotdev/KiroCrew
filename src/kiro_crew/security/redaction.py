@@ -546,23 +546,35 @@ def _credential_redaction_plan(
     if not isinstance(text, str):
         return plan
     look = compat._LOOK_BEHIND.get()
-    context, armour_from, ahead = (
-        (look[0], look[2], look[3]) if look is not None and look[1] == text else ("", 0, "")
+    context, armour_from, ahead, kept = (
+        (look[0], look[2], look[3], look[4])
+        if look is not None and look[1] == text
+        else ("", 0, "", "")
     )
-    if (text.isascii() and context.isascii() and ahead.isascii()) or not (
+    ignorable = not (text.isascii() and context.isascii() and ahead.isascii()) and bool(
         _IGNORABLE_RE.search(text) or _IGNORABLE_RE.search(context) or _IGNORABLE_RE.search(ahead)
-    ):
+    )
+    if not ignorable and not kept:
         return plan
     view_context, view, view_armour_from = _ignorable_view(context, text, armour_from)
     if not view:
         return plan
     # The stream's window reads between its context and look-ahead as the raw plan
     # does, so a key ID sent earlier or read after it pairs with the secret in it.
-    with compat.look_behind(view_context, view, view_armour_from, _IGNORABLE_RE.sub("", ahead)):
-        view_plan = compat.credential_plan(view, defer_token_param, token_param_prefixes)
-    if view_plan[2].get(0) == REDACTION_UNAVAILABLE_RECORD:
-        return [(0, len(text), REDACTION_UNAVAILABLE_TAG)], view_plan[1], view_plan[2]
-    return _with_view_plan(text, plan, view_plan)
+    # A stream that has dropped a line also reads the window after its look-behind as
+    # the whole text is read (``compat.stream_left``), so a value paired with the end
+    # of that line is masked whatever run of blanks or ignorables came between.
+    view_ahead = _IGNORABLE_RE.sub("", ahead)
+    behinds = [view_context] if ignorable else []
+    if kept and kept != view_context:
+        behinds.append(kept)
+    for behind in behinds:
+        with compat.look_behind(behind, view, view_armour_from, view_ahead):
+            view_plan = compat.credential_plan(view, defer_token_param, token_param_prefixes)
+        if view_plan[2].get(0) == REDACTION_UNAVAILABLE_RECORD:
+            return [(0, len(text), REDACTION_UNAVAILABLE_TAG)], view_plan[1], view_plan[2]
+        plan = _with_view_plan(text, plan, view_plan)
+    return plan
 
 
 def _ignorable_view(context: str, text: str, armour_from: int) -> tuple[str, str, int]:
