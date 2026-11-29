@@ -1203,8 +1203,8 @@ around that write.
 
 Writer. `writer_principal` derives who the write is attributed to, never from the
 request body: the verified actor of a person's own dashboard request; for an agent
-write (`learn_add` posts through the internal caller), the author of the latest
-user turn in the calling session (`decisions.turn_initiator`); else Unknown. A
+write (`learn_add` posts through the internal caller), whoever started the turn
+running in the calling session (`decisions.running_turn_initiator`); else Unknown. A
 known writer is stored on the row as `written_by` `{id, kind, name}` in both lesson
 stores. A row without one (every lesson written before this) loads unchanged.
 
@@ -1661,9 +1661,13 @@ already shows (`approval:<len>:<slot>:<request id>`, `approval-state:<id>`,
 `question:<ask id>`), so every tab computes it without a lookup. A decision opens
 the moment its card shows: a slot permission prompt in `chat_runner` (unless it was
 declined at its append), a background approval in `ApprovalCoordinator.request`, and
-a blocking or agent question in `QuestionCoordinator`. The initiator is the
-author of the turn that asked (the latest user message's `author` stamp) or, for a
-background approval, the `Principal.system` of its source; the responder is the
+a blocking or agent question in `QuestionCoordinator`. The initiator is whoever
+started the asking turn (`decisions.running_turn_initiator`): for a turn opened by a
+person's own `user` row, that row's `author` stamp (the slot's `_turn_row`, frozen
+when the turn started; a message queued behind the turn writes its row on arrival, so
+the newest user row can be a person still waiting); for any other turn (a recovery
+replay, a nudge, a sub-agent completion) the newest user row's stamp. For a
+background approval it is the `Principal.system` of its source; the responder is the
 request's verified actor. Every existing gate on the approve and answer routes runs
 before the registry sees a response. A client that sends `response_id` gets 409
 `already_resolved` with the decision on a lost race; a client that sends none keeps

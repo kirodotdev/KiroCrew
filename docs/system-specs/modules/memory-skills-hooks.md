@@ -4644,8 +4644,8 @@ reworded instead of presenting a rejected write as success.
 
 **Who wrote a lesson.** `POST /api/lessons` derives the writer on the server
 (`shared_crew.memory_changes.writer_principal`): the verified actor of a person's own
-dashboard request, else the author of the latest user turn in the calling session (the
-turn whose agent called `learn_add`), else no one. A known writer is stored on the row as
+dashboard request, else whoever started the turn running in the calling session (the
+turn whose agent called `learn_add`; `decisions.running_turn_initiator`), else no one. A known writer is stored on the row as
 `written_by` (`{id, kind, name}`, no issuer, subject or login) by both stores; an
 exact-rule enrichment names the person who changed it last. A row with no writer, which
 includes every lesson written before this field existed, carries no `written_by` key.

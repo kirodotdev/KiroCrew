@@ -818,6 +818,7 @@ async def _end_turn_tail(
         slot._turn_channel_narrowed = False
         slot._turn_channel_origin = False
         slot._turn_user_sent = False
+        slot._turn_row = None
         # The live browser card's turn ends with the agent's: the screencast
         # stops, the input lock opens and the card folds to its done line. The
         # turn was opened by the first ``browser`` op (``handlers/browser_ops``),

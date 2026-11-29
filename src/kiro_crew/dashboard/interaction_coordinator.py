@@ -20,10 +20,10 @@ from kiro_crew.shared_crew.decisions import (
     decisions_for,
     open_and_broadcast,
     question_decision_id,
+    running_turn_initiator,
     settle_after_wait,
     state_approval_decision_id,
     system_initiator,
-    turn_initiator,
 )
 
 _Redactor = Callable[[str], tuple[str, object]]
@@ -428,9 +428,8 @@ class ApprovalCoordinator:
 
 
 def _question_initiator(state: Any, slot_key: str) -> Principal:
-    """Who started the turn that asked: the latest user message's author."""
-    slot = getattr(state, "_slots", {}).get(slot_key)
-    return turn_initiator(getattr(slot, "messages", None))
+    """Who started the turn that asked (``running_turn_initiator``)."""
+    return running_turn_initiator(getattr(state, "_slots", {}).get(slot_key))
 
 
 #: Retained outcomes cover one ask per live dashboard slot; terminal entries yield first.
