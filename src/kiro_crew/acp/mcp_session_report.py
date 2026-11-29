@@ -74,6 +74,7 @@ from kiro_crew.agent_sdk.mcp_problems import MCP_STATUS_CAP
 from kiro_crew.agent_sdk.mcp_refs import parse_tools_refs
 from kiro_crew.agent_sdk.tool_search import TOOL_SEARCH_LOADER_TOOL
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS, mcp_entry_is_muted
+from kiro_crew.mcp_provenance import is_withheld_mute
 from kiro_crew.security import redact_credentials, redact_exfiltration_urls
 
 logger = logging.getLogger(__name__)
@@ -766,6 +767,11 @@ class McpSessionReport:
     #: ``disabled``. Only :meth:`not_ready` reads it, so a switched-off server is
     #: named as that and never as one that failed or is still connecting.
     switched_off: tuple[str, ...] = ()
+    #: The servers of :attr:`switched_off` whose mute is the spec rebuild's, not the
+    #: owner's: held back for a ``secret://`` env reference nothing would resolve
+    #: (``mcp_provenance.is_withheld_mute``). Still ``disabled`` in :meth:`not_ready`;
+    #: the chat's reader names their cause (``mcp_problems.session_mcp_states``).
+    secret_withheld: tuple[str, ...] = ()
     #: Servers the host's registry dropped instead of starting, as its status
     #: snapshots list them (:data:`REGISTRY_FILTER_FIELDS`). They never report, so
     #: without this they would read as still connecting for the whole session.
@@ -887,6 +893,7 @@ class McpSessionReport:
         self.declared = ()
         self.declared_omitted = 0
         self.switched_off = ()
+        self.secret_withheld = ()
         self.registry_dropped = ()
         self._snapshot_at = 0
         self._heard = False
@@ -1013,6 +1020,12 @@ class McpSessionReport:
             if mcp_entry_is_muted(entry)
         )
         self.switched_off, _ = self._keep("switched_off", _clean(muted))
+        withheld = (
+            raw
+            for raw, entry in (servers.items() if isinstance(servers, dict) else ())
+            if is_withheld_mute(entry)
+        )
+        self.secret_withheld, _ = self._keep("secret_withheld", _clean(withheld))
 
     def declared_unreported(self) -> tuple[str, ...]:
         """Declared servers that have not reported at all yet, in spec order."""
