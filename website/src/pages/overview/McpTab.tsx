@@ -14,6 +14,7 @@ import ErrorNotice from '../../components/ErrorNotice'
 import AgentSpecNotRewrittenNotice from '../../components/AgentSpecNotRewrittenNotice'
 import McpShareRefusedNotice from './McpShareRefusedNotice'
 import McpUnreadableFilesNotice from './McpUnreadableFilesNotice'
+import McpSwitchAllMenu from './McpSwitchAllMenu'
 import { clearStagedChanges, stagedChangesSnapshot, useStagedChangesMemory } from '../../hooks/useMcpStagedChangesMemory'
 import { useProvider } from '../../providers'
 import McpBrowserModal from '../../components/McpBrowserModal'
@@ -879,18 +880,24 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
     tools: (a: McpServer, b: McpServer) => (a.tools?.length || 0) - (b.tools?.length || 0),
   }), [])
   const { sorted: sortedServers, sort: mcpSort, toggle: toggleMcpSort } = useSortableTable(filtered, 'mcp-overview', mcpComparators, { key: 'name', dir: 'asc' })
-  // All off stages every listed row's Kiro Crew switch off, exactly as a click
+  // All off / All on stage every listed row's Kiro Crew switch, exactly as a click
   // on each would, for one Apply. Inert switches are skipped (staged uninstall,
-  // disabled in the shared config, a built-in that is on). No All on: switching
-  // a fresh install on here is where the user confirms it.
+  // disabled in the shared config, a built-in that is on). All on takes only a row
+  // that needs no confirming: on before this draft, switched off while it ran, a
+  // built-in or an app's server; switching a fresh install on here confirms it.
   const allOffTargets = sortedServers.filter(s => {
     const p = pending[s.name]
     if (p?.uninstall || disabledInSharedConfig(s)) return false
     if (s.builtin === true && (s.presence || DEFAULT_PRESENCE).kirocrew) return false
     return effectivePresence(s, p).kirocrew
   })
-  const stageAllOff = () => {
-    for (const s of allOffTargets) toggleScope(s.name, 'kirocrew', false, s.presence || DEFAULT_PRESENCE)
+  const allOnTargets = sortedServers.filter(s => {
+    const p = pending[s.name]
+    if (p?.uninstall || disabledInSharedConfig(s) || effectivePresence(s, p).kirocrew) return false
+    return (s.presence || DEFAULT_PRESENCE).kirocrew || s.switchedOffWhileOn === true || s.builtin === true || !!s.app
+  })
+  const stageAll = (targets: McpServer[], on: boolean) => {
+    for (const s of targets) toggleScope(s.name, 'kirocrew', on, s.presence || DEFAULT_PRESENCE)
   }
   // Counted from the UNFILTERED list, like the header total it sits beside: the
   // count exists to say "these are here, not dropped", and a search that hides
@@ -955,7 +962,7 @@ export default function McpTab({ onManagedProviderClick }: McpTabProps = {}) {
           {mcpFilter && <button className="absolute right-2 top-1/2 -translate-y-1/2 text-muted hover:text-text transition-colors cursor-pointer" onClick={() => setMcpFilter('')} aria-label={i18nT('pages.overview.mcpTab.clear_search')}>{"\u00d7"}</button>}
         </div>
         <div className="ml-auto flex items-center gap-2">
-          <Btn onClick={stageAllOff} disabled={apply.isPending || allOffTargets.length === 0} title={i18nT('pages.overview.mcpTab.all_off_help')} data-testid="mcp-all-off"><ToggleLeft size={14} /> {i18nT('pages.overview.mcpTab.all_off')}</Btn>
+          <McpSwitchAllMenu disabled={apply.isPending} onAllOn={allOnTargets.length > 0 ? () => stageAll(allOnTargets, true) : undefined} onAllOff={allOffTargets.length > 0 ? () => stageAll(allOffTargets, false) : undefined} />
           {/* `title` as well as `aria-label`: the sign-in guidance names this control
               by that string, and an icon-only button renders none of it — without a
               hover the reader cannot match the instruction to the button it means. */}
