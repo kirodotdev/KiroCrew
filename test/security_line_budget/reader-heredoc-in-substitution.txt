@@ -1,0 +1,14 @@
++197
+The shared command reader ended a double-quoted `$(` at the first `)` the paren walk
+proved, so a quote or paren inside a here-document body in that substitution made it
+miss bash's own `)`, and every command after it was read as part of the substitution.
+The reader now closes such a `$(` with the heredoc-aware close the ssh floor's span
+reader already used (`_substitution_close`, shared by both and by the heredoc-body
+scan), and a here-document tag line that ends in a carriage return closes its body the
+way bash does, so the command after a CRLF here-document is read, not swallowed. One
+quote- and comment-aware arithmetic frame walk (`_live_arithmetic_frames`) decides every
+`((` / `$((` span, and the reader consumes a live arithmetic span as one opaque token so
+a quote, `#`, `))` or `<<` inside it cannot change the reading around it; the span's own
+text is still read for commands, so a `#` that reparses it, or a bare `((` subshell, does
+not hide a denied command. The second inline arithmetic walk the reader carried is gone,
+so there is one walk, not two that can drift.

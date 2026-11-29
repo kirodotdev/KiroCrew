@@ -16,7 +16,6 @@ that command keeps one :data:`SUBST` step in its place.
 
 from __future__ import annotations
 
-import re
 from typing import NamedTuple
 
 from . import shell_normalizer as _shell
@@ -34,6 +33,8 @@ _CUT_CHARS = frozenset(";&|\n`()")
 #: Doubled, these end one command as one operator (``&&``, ``||``).
 _DOUBLED = frozenset("&|")
 _BLANKS = frozenset(" \t")
+#: The first prefix a substitution's close is read on; it doubles until it is enough.
+_FIRST_PREFIX = 64
 
 
 class ShellStep(NamedTuple):
@@ -174,12 +175,134 @@ def _is_fd_prefix(raw: str) -> bool:
     return raw[:1] == "{" and raw[-1:] == "}" and name.isidentifier() and name.isascii()
 
 
+def _live_arithmetic_frames(
+    text: str, lead: "int | None" = None
+) -> "tuple[set[tuple[int, int]], set[int], set[int]]":
+    """Closed arithmetic spans, their shifts, and shifts still held at text's end.
+
+    *lead* stops the walk once the span that opens at offset *lead* is decided (it either
+    closes as arithmetic or its frame is gone), so :func:`_live_arithmetic_span` costs
+    about the length of that one span, not the whole of *text*. It is the offset of the
+    leading ``((``: ``0`` for a bare ``((`` suffix, ``1`` for a ``$((`` suffix. ``None``
+    walks the whole text, for the callers that read every span.
+    """
+    spans: set[tuple[int, int]] = set()
+    shifts: set[int] = set()
+    expansion: list[str] = []
+    frames: list[list] = []  # [kind, depth, held shift offsets, opener]
+    fresh: "list | None" = None
+    closing = odd_dollar = seen_lead = False
+    comment_end = 0
+    dollars = 0
+    for step in _shell._iter_shell_chars(text):
+        if step.offset < comment_end:
+            continue
+        if step.text == "\\\n":
+            continue  # the shell folds a line continuation away before it reads ``((``
+        # A ``#`` opens no comment inside an arithmetic ``((`` span: bash does not honour one
+        # there, so a ``$((`` whose close needs a ``#`` read past is a command substitution
+        # bash reparses, whose command (``$(( a #)\n rm … ))``) must still be read.
+        if (
+            step.active
+            and step.char == "#"
+            and not (frames and frames[-1][0] == "((")
+            and _shell._opens_comment(text, step.offset)
+        ):
+            newline = text.find("\n", step.offset)
+            comment_end = len(text) if newline < 0 else newline
+            continue
+        dollars = dollars + 1 if step.active and step.char == "$" else 0
+        if step.active and dollars % 2 and text.startswith(("${", "$["), step.offset):
+            expansion.append("}" if text[step.offset + 1] == "{" else "]")
+        elif step.active and expansion and step.char == expansion[-1]:
+            expansion.pop()
+        char, opened, fresh = (step.char if step.active and not expansion else ""), fresh, None
+        if closing:
+            closing = False
+            held, opener = frames.pop()[2:]
+            if char == ")":
+                spans.add((opener, step.offset + len(step.text)))
+                shifts.update(held)
+                char = ""
+            else:
+                frames.append(["(", 0, [], opener])
+        top = frames[-1] if frames else ["", 0, [], -1]
+        if char == "(" and opened is not None:
+            opened[0] = "(("
+        elif char == "(" and (top[0] != "((" or odd_dollar):
+            frames.append(fresh := ["(", 0, [], step.offset])
+        elif char == "(":
+            top[1] += 1
+        elif char == ")" and top[0] == "((":
+            top[1], closing = top[1] - bool(top[1]), not top[1]
+        elif char == ")" and top[0] == "(" or char == "`" and top[0] == "`":
+            frames.pop()
+        elif char == "`":
+            frames.append(["`", 0, [], step.offset])
+        odd_dollar = dollars % 2 == 1
+        near = text[max(step.offset - 1, 0) : step.offset + 3]
+        if (
+            step.active
+            and not expansion
+            and text.startswith("<<", step.offset)
+            and "<<<" not in near
+        ):
+            if frames and frames[-1][0] == "((":
+                frames[-1][2].append(step.offset)
+        if lead is not None:
+            seen_lead = seen_lead or any(frame[3] == lead for frame in frames)
+            lead_open = any(frame[3] == lead for frame in frames)
+            if seen_lead and not closing and (not lead_open or any(s == lead for s, _e in spans)):
+                break
+    held = {shift for frame in frames if frame[0] == "((" for shift in frame[2]}
+    return spans, shifts, held
+
+
+def _live_arithmetic_span(suffix: str) -> "int | None":
+    """End offset of the live arithmetic span that opens at the start of *suffix* (a
+    ``$((`` or a bare ``((``), or ``None`` when it is not arithmetic: a ``$((`` bash
+    reparses as ``$( (…) )``, or a ``((`` that never closes with ``))``. A line
+    continuation the shell folds away (``$(\\``-newline-``((``) is read through, so the
+    opener is recognised the way bash reads it."""
+    head = suffix[:16]
+    if "\\" in head:
+        head = _shell._fold_line_continuations(head)
+    if head.startswith("$(("):
+        lead = 1
+    elif head.startswith("(("):
+        lead = 0
+    else:
+        return None
+    for start, end in _live_arithmetic_frames(suffix, lead=lead)[0]:
+        if start == lead:
+            return end
+    return None
+
+
+def _mask_arith_spans(text: str) -> str:
+    """*text* with each live ``((…))`` / ``$((…))`` arithmetic span blanked to spaces
+    (newlines kept). A ``)``, ``#`` or ``<<`` inside an arithmetic span is inert to a
+    paren or heredoc walk, so blanking the span lets :func:`_substitution_close` end a
+    ``$(`` at its own ``)`` the way :func:`read_commands` reads the span as one token:
+    the one arithmetic walk decides each span once, for both."""
+    spans = _live_arithmetic_frames(text)[0]
+    if not spans:
+        return text
+    chars = list(text)
+    for start, end in spans:
+        for index in range(start, end):
+            if chars[index] != "\n":
+                chars[index] = " "
+    return "".join(chars)
+
+
 def read_commands(
     command: str,
     track: bool = True,
     _base: int = 0,
     nested: bool = True,
     heredocs: bool = False,
+    _paren_closes: bool = False,
 ) -> "list[ShellCommand]":
     """*command* as the commands a shell would run, in reading order.
 
@@ -189,11 +312,19 @@ def read_commands(
     substitution body (its :data:`SUBST` step stays). *heredocs* reads past a live
     ``<<`` instead of stopping: each body goes to its command's :attr:`ShellCommand.heredocs`,
     and the substitutions in an unquoted body are read as commands of their own, listed
-    after the line. With both, a ``$((…))`` / ``((…))`` span is tracked too: a ``<<`` in
-    it is a shift, not a heredoc, once the span closes with ``))`` on the line of the
-    ``<<``. Until then the ``<<`` is held as a heredoc, so a span that closes as two
-    subshells, or is still open at the next newline, reads as if it were no span. The
-    list is never empty: the last command holds whatever follows the last separator.
+    after the line. A live ``$((…))`` / ``((…))`` arithmetic span is read as ONE opaque
+    token (:func:`_live_arithmetic_span`), so a quote, ``#``, ``))`` or ``<<`` inside it
+    cannot change the reading around it; a ``$((`` bash reparses as ``$( (…) )`` is not a
+    span and is read as a substitution. The list is never empty: the last command holds
+    whatever follows the last separator.
+
+    A double-quoted ``$(…)`` ends at its own ``)``, past any heredoc body inside it
+    (:func:`_substitution_close`); *_paren_closes* ends it where
+    :func:`_matching_close_paren` does instead, for :func:`_heredocs` and for the
+    commands read inside a substitution. shortcut: a body two quoted substitutions deep
+    keeps the paren-only close, so each read re-reads the text for heredocs once and
+    the walks over nested bodies stay linear in calls; read deeper bodies the same way
+    if a caller needs the commands after such a body.
     """
     out: list[ShellCommand] = []
     steps: list[ShellStep] = []
@@ -202,10 +333,6 @@ def read_commands(
     expansion: list[str] = []  # closers of open ``${…}`` / ``$[…]``
     pos, state = 0, 0
     pending: list[list] = []  # [owner index or None, tag, strip tabs, quoted] per ``<<``
-    arith = track and heredocs
-    frames: list[list] = []  # [kind, depth, held heredocs] per open paren
-    fresh: "list | None" = None  # the frame the step before opened
-    closing = odd_dollar = False
 
     def cut(separator: str) -> None:
         nonlocal steps
@@ -223,40 +350,51 @@ def read_commands(
         for step in _shell._iter_shell_chars(text, state):
             at = _base + pos + step.offset
             dollars = dollars + 1 if step.active and step.char == "$" else 0
-            if arith and not expansion and step.text != "\\\n":  # bash drops a continuation
-                char, opened, fresh = (step.char if step.active else ""), fresh, None
-                if closing:  # the ``)`` before closed the arithmetic's own depth
-                    closing = False
-                    held = frames.pop()[2]
-                    if char == ")":
-                        char = ""  # ``))`` ends it: its held ``<<`` were shifts
-                        held_ids = {id(h) for h in held}
-                        pending = [doc for doc in pending if id(doc) not in held_ids]
-                    else:
-                        frames.append(["(", 0, []])  # ``((a) …)``: two subshells
-                top = frames[-1] if frames else ["", 0, []]
-                if char == "(" and opened is not None:
-                    opened[0] = "(("  # ``((`` or ``$((``
-                elif char == "(" and (top[0] != "((" or odd_dollar):
-                    frames.append(fresh := ["(", 0, []])
-                elif char == "(":
-                    top[1] += 1
-                elif char == ")" and top[0] == "((":
-                    top[1], closing = top[1] - bool(top[1]), not top[1]
-                elif char == ")" and top[0] == "(" or char == "`" and top[0] == "`":
-                    frames.pop()
-                elif char == "`":
-                    frames.append(["`", 0, []])
-                odd_dollar = dollars % 2 == 1
             live_syntax = step.active and not expansion
+            if (
+                step.char == "$"
+                and (step.state == 2 or step.active and dollars % 2)
+                or step.char == "("
+                and step.state == 0
+                and step.active
+                and not expansion
+            ):
+                # A live ``$((…))`` / ``((…))`` arithmetic span is read as ONE opaque token:
+                # the one arithmetic walk finds its end, so a quote, ``#``, ``))`` or ``<<``
+                # inside it cannot change the reading around it. A ``$((`` bash reparses as
+                # ``$( (…) )`` is not a span (``_live_arithmetic_span`` returns ``None``) and
+                # falls through to the substitution path below, so its command is still read.
+                span = _live_arithmetic_span(text[step.offset :])
+                if span is not None:
+                    end = pos + step.offset + span
+                    if nested:
+                        # Read the span's own text for commands, as a substitution body is
+                        # read: a command base surfaces inside a ``((…))`` (bash parses it
+                        # as arithmetic, so a ``#`` reparse or a bare ``((`` subshell can
+                        # still carry one) stays seen, while the span is one token outside.
+                        lead = 3 if text.startswith("$((", step.offset) else 2
+                        inner = text[step.offset + lead : step.offset + span - 2]
+                        out.extend(read_commands(inner, track, at + lead, True, heredocs, True))
+                    steps.append(
+                        ShellStep(
+                            at,
+                            _base + end,
+                            text[step.offset : step.offset + span],
+                            "(",
+                            step.state,
+                            False,
+                            False,
+                        )
+                    )
+                    in_redirect = False
+                    resume, resume_state = end, step.state
+                    break
             near = text[max(step.offset - 1, 0) : step.offset + 3]  # ``<<<`` takes one word
             if live_syntax and text.startswith("<<", step.offset) and "<<<" not in near:
                 if not heredocs:
                     stop = "<<"
                     break
                 pending.append([None, *_heredoc_tag(text, step.offset + 2)])
-                if arith and frames and frames[-1][0] == "((":
-                    frames[-1][2].append(pending[-1])  # a shift if the span closes first
             if live_syntax and step.char == "#" and _shell._opens_comment(text, step.offset):
                 newline = text.find("\n", step.offset)  # a comment's quotes open nothing
                 resume = len(command) if newline < 0 else pos + newline
@@ -264,10 +402,10 @@ def read_commands(
             if step.state == 2 and text.startswith("$(", step.offset):
                 # bash reads "$(…)" from an unquoted start, then the double quote resumes
                 body = text[step.offset + 2 :]
-                close, proven = _shell._matching_close_paren(body, 0)
+                close, proven = _substitution_close(body, _paren_closes)
                 if nested:
                     inner = body[: close - 1 if proven else close]
-                    out.extend(read_commands(inner, track, at + 2, heredocs=heredocs))
+                    out.extend(read_commands(inner, track, at + 2, True, heredocs, True))
                 end = pos + step.offset + 2 + close
                 steps.append(ShellStep(at, _base + end, SUBST, SUBST, 2, False, False))
                 in_redirect = False
@@ -280,7 +418,7 @@ def read_commands(
                 end = closer + 1 if closed else len(text)
                 if nested:
                     inner = text[step.offset + 1 : end - closed]
-                    out.extend(read_commands(inner, track, at + 1, heredocs=heredocs))
+                    out.extend(read_commands(inner, track, at + 1, True, heredocs, True))
                 steps.append(ShellStep(at, _base + pos + end, SUBST, SUBST, 2, False, False))
                 in_redirect = False
                 resume, resume_state = pos + end, 2
@@ -300,17 +438,8 @@ def read_commands(
                 cut(step.char)
                 in_redirect = False
                 if step.char == "\n" and pending:  # the bodies start on the next line
-                    # A ``<<`` still HELD in an open arithmetic span at this newline is
-                    # a left shift the reader is about to read as a body only because
-                    # the span never closed with ``))`` on the ``<<``'s line. Record
-                    # which pending docs those are so the body-quote reset can skip
-                    # them: escaping a quote inside such a fiction would reset a real
-                    # command's quote after the arithmetic and over-refuse.
-                    arith_held_ids = {id(doc) for frame in frames for doc in frame[2]}
-                    for frame in frames:
-                        frame[2] = []  # a held ``<<`` whose span is still open is a heredoc
                     resume = _read_bodies(
-                        command, pos + step.offset + 1, pending, out, track, _base, arith_held_ids
+                        command, pos + step.offset + 1, pending, out, track, _base, _paren_closes
                     )
                     pending = []
                     break
@@ -353,17 +482,17 @@ def _read_bodies(
     out: "list[ShellCommand]",
     track: bool,
     base: int,
-    arith_held_ids: "set[int] | None" = None,
+    paren_closes: bool = False,
 ) -> int:
     """Take each pending body from *at* up to its tag line, attach it to its command,
     read the substitutions of an unquoted one, and return the offset past the last tag line.
 
-    *arith_held_ids* are the ``id()`` of the pending docs whose ``<<`` was a left shift
-    held in an open arithmetic span (see the caller): their :class:`HereDoc` is marked
-    ``arith_held`` so the body-quote reset skips the fiction."""
-    for doc_entry in pending:
-        owner, tag, strip, quoted = doc_entry
-        held = arith_held_ids is not None and id(doc_entry) in arith_held_ids
+    A ``<<`` inside an arithmetic span never reaches here, because :func:`read_commands`
+    reads the span as one opaque token, so every body taken here is a real here-document.
+    A tag line ending in a carriage return (a here-document written with CRLF endings)
+    closes its body the way bash closes it: the trailing ``\\r`` is dropped before the
+    tag is matched, so the ``$(`` or command after the body is read, not swallowed."""
+    for owner, tag, strip, quoted in pending:
         start = body_end = tail = at
         while at < len(command):
             newline = command.find("\n", at)
@@ -373,29 +502,34 @@ def _read_bodies(
                 newline = command.find("\n", end + 1)  # bash folds a backslash-newline first
                 joined = len(command) if newline < 0 else newline
                 line, end = line[:-1] + command[end + 1 : joined], joined
-            if (line.lstrip("\t") if strip else line) == tag:
+            delim = line[:-1] if line.endswith("\r") else line
+            if (delim.lstrip("\t") if strip else delim) == tag:
                 body_end, tail, at = at, end, end + 1
                 break
             at = end + 1
         else:
             body_end = tail = at = len(command)  # an unclosed body runs to the end, as in bash
         body = command[start:body_end]
-        doc = HereDoc(body, base + start, base + body_end, quoted, base + tail, held)
+        doc = HereDoc(body, base + start, base + body_end, quoted, base + tail)
         out[owner] = out[owner]._replace(heredocs=out[owner].heredocs + (doc,))
         if not quoted:
-            out.extend(_body_substitutions(body, base + start, track))
+            out.extend(_body_substitutions(body, base + start, track, paren_closes))
     return min(at, len(command))
 
 
-def _body_substitutions(body: str, base: int, track: bool) -> "list[ShellCommand]":
+def _body_substitutions(
+    body: str, base: int, track: bool, paren_closes: bool = False
+) -> "list[ShellCommand]":
     """The commands of each ``$(…)`` / backtick in an unquoted heredoc body, read once."""
     out: list[ShellCommand] = []
-    for _start, _stop, inner_at, inner in _heredoc_body_substitutions(body):
-        out.extend(read_commands(inner, track, base + inner_at, heredocs=True))
+    for _start, _stop, inner_at, inner in _heredoc_body_substitutions(body, paren_closes):
+        out.extend(read_commands(inner, track, base + inner_at, True, True, True))
     return out
 
 
-def _heredoc_body_substitutions(body: str) -> "list[tuple[int, int, int, str]]":
+def _heredoc_body_substitutions(
+    body: str, paren_closes: bool = False
+) -> "list[tuple[int, int, int, str]]":
     """``(start, stop, inner_start, inner)`` of each ``$(…)`` / backtick in an unquoted
     heredoc body, in order; ``start:stop`` spans the opener to the closer. There a quote
     is a plain character and only a backslash escapes. The one scan of such a body: the
@@ -407,7 +541,7 @@ def _heredoc_body_substitutions(body: str) -> "list[tuple[int, int, int, str]]":
             i += 2
         elif body.startswith("$(", i):
             rest = body[i + 2 :]  # the walk starts unquoted inside the substitution
-            close, proven = _shell._matching_close_paren(rest, 0)
+            close, proven = _substitution_close(rest, paren_closes)
             out.append((i, i + 2 + close, i + 2, rest[: close - 1 if proven else close]))
             i += 2 + close
         elif body[i] == "`":
@@ -600,7 +734,10 @@ def _heredocs(text: str) -> "list[HereDoc]":
     """Each here-document body :func:`read_commands` finds in *text*."""
     if "<<" not in text:
         return []
-    return [doc for cmd in read_commands(text, heredocs=True) for doc in cmd.heredocs]
+    # Each ``$(`` closes where ``_matching_close_paren`` closes it, so a re-read of
+    # ``_close_past_heredocs`` starts no further re-read for a ``$(`` inside it.
+    commands = read_commands(text, heredocs=True, _paren_closes=True)
+    return [doc for cmd in commands for doc in cmd.heredocs]
 
 
 def heredoc_text_spans(text: str) -> "list[tuple[int, int]]":
@@ -608,37 +745,107 @@ def heredoc_text_spans(text: str) -> "list[tuple[int, int]]":
     return [(doc.start, doc.end) for doc in _heredocs(text)]
 
 
-def _close_past_heredocs(rest: str) -> "tuple[int, bool]":
+def _close_past_heredocs(rest: str, size: int = _FIRST_PREFIX) -> "tuple[int, bool]":
     """:func:`_matching_close_paren` of *rest* with each heredoc body blanked, read on a
     prefix that doubles until it is proven to give the same answer as the whole of *rest*.
 
     :func:`read_commands` reads left to right, and a body starts after the newline that ends
-    its ``<<`` line. So in a prefix, every body that closes before the prefix ends is the
-    body the whole text gives, and a ``<<`` on the prefix's last line has no body in it.
-    A body that runs to the prefix's end may close later, so that prefix is not enough.
-    A body counts as complete only when its tag line's newline is inside the prefix (a tag
-    line cut at the prefix's end can read as the tag when the whole text does not). A close
-    is taken from the prefix only when both walks of :func:`_matching_close_paren_reach`
-    finished inside it, since a ``${...}`` walk that runs on can move the close later.
-    Otherwise the prefix grows; at the whole of *rest* it is the answer.
+    its ``<<`` line. A prefix ends at a newline, so no line of it is cut (an arithmetic
+    ``))`` or a tag word reads on to its line's end). Only what starts before the close
+    can move it, and each such thing must end inside the prefix the way the whole text
+    ends it: a body whose tag line's newline is inside the prefix, and a quoted
+    substitution that :func:`_settled_in` the prefix. A close is taken from the prefix
+    only when both walks of :func:`_matching_close_paren_reach` finished inside it, since
+    a ``${...}`` walk that runs on can move the close later. Otherwise the prefix grows;
+    at the whole of *rest* it is the answer. The first prefix is *size*, so a
+    substitution re-reads about its own length and a line of them reads in linear time.
     """
-    size = 1024
+    while True:
+        cut = rest.find("\n", size - 1)
+        part = rest if cut < 0 else rest[: cut + 1]
+        whole = len(part) == len(rest)
+        read = read_commands(part, heredocs=True, _paren_closes=True) if "<<" in part else []
+        docs = [doc for cmd in read for doc in cmd.heredocs]
+        blank = bytearray(len(part))
+        for doc in docs:
+            blank[doc.start : doc.end] = b"\1" * (doc.end - doc.start)
+        text = "".join(" " if b and c != "\n" else c for b, c in zip(blank, part))
+        end, proven, reach = _walk._matching_close_paren_reach(text, 0)
+        if whole:
+            return end, proven
+        # Only what starts before the close can move it.
+        if (
+            reach is not None
+            and reach < len(part)
+            and all(d.tail < len(part) for d in docs if d.start < reach)
+            and all(
+                _settled_in(part, step)
+                for cmd in read
+                for step in cmd.steps
+                if step.text == SUBST and step.start < reach
+            )
+        ):
+            return end, proven
+        size *= 2
+
+
+def _settled_in(part: str, step: ShellStep) -> bool:
+    """Whether the whole text gives the :data:`SUBST` *step* of a read of its prefix *part*
+    the same end: it closes inside *part*, and for a ``$(`` holding a ``{`` both walks of
+    :func:`_matching_close_paren_reach` finished there (a ``${...}`` walk that runs on can
+    move the close later)."""
+    if step.end >= len(part):
+        return False
+    if not part.startswith("$(", step.start) or "{" not in part[step.start : step.end]:
+        return True
+    return _walk._matching_close_paren_reach(part[step.start + 2 :], 0)[2] is not None
+
+
+def _substitution_close(
+    rest: str, paren_closes: bool = False, arithmetic: bool = True
+) -> "tuple[int, bool]":
+    """``(end, proven)`` of the ``)`` that closes the ``$(`` *rest* follows, read from an
+    unquoted start. A ``)`` or quote in a heredoc body inside it is data.
+
+    A heredoc body starts after the newline that ends its ``<<`` line, so when the text
+    the close walk read has no newline after its first ``<<`` (none at all, a ``<<<``
+    here-string, a ``$(( 1 << n ))`` shift), no body can change that walk and the
+    heredoc re-read is skipped. Otherwise only a prefix of *rest* is re-read
+    (:func:`_close_past_heredocs`). The walk itself reads a prefix that doubles: one
+    whose walks all finish inside it gives the whole text's close, and one whose walk
+    runs on is part of the whole text's walk, so a ``<<`` line in it re-reads.
+    """
+    if paren_closes:
+        return _shell._matching_close_paren(rest, 0)
+    size = _FIRST_PREFIX
     while True:
         part = rest[:size]
-        whole = len(part) == len(rest)
-        docs = _heredocs(part)
-        if whole or all(d.end < len(part) and d.tail < len(part) for d in docs):
-            for doc in docs:
-                part = (
-                    part[: doc.start]
-                    + re.sub("[^\n]", " ", part[doc.start : doc.end])
-                    + part[doc.end :]
-                )
-            end, proven, reach = _walk._matching_close_paren_reach(part, 0)
-            if whole:
-                return end, proven
-            if reach is not None and reach < len(part):
-                return end, proven
+        # Blank each ``((…))`` arithmetic span so a ``)`` or ``#`` inside it cannot move
+        # the ``$(`` close: read_commands reads such a span as one opaque token, and this
+        # close reads it the same way, from the one arithmetic walk.
+        probe = _mask_arith_spans(part) if arithmetic and "((" in part else part
+        end, proven, reach = _walk._matching_close_paren_reach(probe, 0)
+        window = part if reach is None else part[:reach]
+        _spans, shifts, held = _live_arithmetic_frames(window)
+        k = window.find("<<")
+        needs_more = False
+        while k >= 0:
+            if "\n" in window[k:]:
+                if arithmetic and k in shifts:
+                    k = window.find("<<", k + 2)
+                    continue
+                if arithmetic and k in held:
+                    needs_more = True
+                else:
+                    return _close_past_heredocs(rest, size)
+            k = window.find("<<", k + 2)
+        if needs_more:
+            if len(part) == len(rest):
+                return _close_past_heredocs(rest, size)
+            size *= 2
+            continue
+        if len(part) == len(rest) or reach is not None and reach < len(part):
+            return end, proven
         size *= 2
 
 
@@ -646,13 +853,8 @@ def _double_quoted_substitution_spans(text: str) -> "list[tuple[int, int, bool]]
     """``(start, end, proven)`` of each ``$(...)`` directly inside double quotes in *text*.
 
     *start* is the ``$``; *end* is just past the matching ``)`` when *proven*, else the end
-    of *text*. A ``)`` in a heredoc body inside the substitution does not end it.
-
-    A heredoc body starts after the newline that ends its ``<<`` line, so when the text
-    the close walk read has no newline after its first ``<<`` (none at all, a ``<<<``
-    here-string, a ``$(( 1 << n ))`` shift), no body can change that walk and the
-    heredoc re-read is skipped. Each body that does hold a heredoc before its close
-    re-reads only a prefix of the rest of *text* (:func:`_close_past_heredocs`).
+    of *text*. A ``)`` in a heredoc body inside the substitution does not end it
+    (:func:`_substitution_close`).
     """
     spans: "list[tuple[int, int, bool]]" = []
     i, state = 0, 0
@@ -662,12 +864,7 @@ def _double_quoted_substitution_spans(text: str) -> "list[tuple[int, int, bool]]
             at = i + step.offset
             dollars = dollars + 1 if step.state == 2 and step.text == "$" else 0
             if dollars % 2 and text.startswith("(", at + 1):
-                rest = text[at + 2 :]
-                end, proven, reach = _walk._matching_close_paren_reach(rest, 0)
-                window = rest if reach is None else rest[:reach]
-                k = window.find("<<")
-                if k >= 0 and "\n" in window[k:]:
-                    end, proven = _close_past_heredocs(rest)
+                end, proven = _substitution_close(text[at + 2 :], arithmetic=False)
                 spans.append((at, at + 2 + end if proven else len(text), proven))
                 i, state = spans[-1][1], 2
                 break

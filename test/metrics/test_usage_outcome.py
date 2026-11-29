@@ -295,6 +295,16 @@ class TestCommandScanner:
         command = "gh pr create --title t --body-file - <<'EOF'\nwon't && can't\nEOF\n"
         assert _kinds(uo.outcome_events([_tool(command, PR_URL + "\n")])) == ["pr"]
 
+    def test_a_create_after_a_message_read_from_a_here_document_counts(self):
+        # bash ends the message substitution at its own ``)``: the quote and paren in the
+        # here-document body are message text, so the create after it runs.
+        command = (
+            "git commit -m \"$(cat <<'EOF'\nFix it; it's done (really)\nEOF\n)\" "
+            "&& gh pr create --fill"
+        )
+        row = _tool(command, COMMIT_OUT + PR_URL + "\n")
+        assert _kinds(uo.outcome_events([row])) == ["commit", "pr"]
+
 
 class TestPullRequests:
     def test_a_created_pull_request_is_counted_by_its_url(self):

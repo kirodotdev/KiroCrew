@@ -189,6 +189,17 @@ def _shell(command: str) -> AcpEvent:
         "ls;git push origin x",
         "ls\ngh pr merge 1",
         "ls 'quoted; text' && gh pr create --title \"a; b\"",
+        # A quote in a here-document body inside a quoted substitution is body text.
+        "echo \"$(cat <<'EOF'\nfix it; it's done\nEOF\n)\" && gh pr merge 5",
+        # A multiline arithmetic shift is not a here-document body.
+        'echo "$((1 << 2\n))" && gh pr merge 5',
+        # Quoted, reparsed, and commented ``((`` forms do not hide writes.
+        "echo \"$( echo '((' ; cat <<'EOF'\nit's done ))\nEOF\n)\" && gh pr merge 5",
+        'echo "$((echo A) ; (gh pr merge 5))"',
+        'echo "$(: # ((\ncat <<EOF\n))"\nEOF\n)" && gh pr merge 5',
+        # A ``#`` inside ``$((`` is not a comment to bash; the ``)`` after it reparses the
+        # construct, so the merge on the next line runs and must classify as a write.
+        'echo "$(( a #)\n gh pr merge 5 ))"',
     ],
 )
 def test_clearly_write_shell_commands_are_write_class(command):

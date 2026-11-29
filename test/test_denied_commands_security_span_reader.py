@@ -66,10 +66,16 @@ class TestSpanReaderSkip:
         # A heredoc body starts after the newline that ends its ``<<`` line, so a body
         # whose close comes first (or a ``<<<`` / ``1 << n`` on one line) needs no
         # re-read. Counted, not timed: one re-read per body was the quadratic cost.
+        # The heredoc-aware re-read is the only reader call on the span path.
         reads = []
-        real = _shell_commands._heredocs
+        real = _shell_commands.read_commands
+
+        def counting(text, *args, **kwargs):  # type: ignore[no-untyped-def]
+            reads.append(text)
+            return real(text, *args, **kwargs)
+
         with monkeypatch.context() as mp:
-            mp.setattr(_shell_commands, "_heredocs", lambda text: reads.append(text) or real(text))
+            mp.setattr(_shell_commands, "read_commands", counting)
             _shell_commands._double_quoted_substitution_spans(line)
         assert reads == []
         assert is_denied(line) is None
@@ -134,9 +140,14 @@ class TestSpanReaderSkip:
         def chars(n):
             line = "".join("echo \"$(cat <<'E'\nt\nE\n)\"\n" for _ in range(n)) + "echo ssh"
             read = []
-            real = _shell_commands._heredocs
+            real = _shell_commands.read_commands
+
+            def counting(t, *args, **kwargs):  # type: ignore[no-untyped-def]
+                read.append(len(t))
+                return real(t, *args, **kwargs)
+
             with monkeypatch.context() as mp:
-                mp.setattr(_shell_commands, "_heredocs", lambda t: read.append(len(t)) or real(t))
+                mp.setattr(_shell_commands, "read_commands", counting)
                 _shell_commands._double_quoted_substitution_spans(line)
             return sum(read)
 

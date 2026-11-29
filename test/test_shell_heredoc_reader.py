@@ -168,6 +168,9 @@ class TestReader:
         ),
         pytest.param(f"x=$[1<<2]\ny=$((1<<2))\n{HOME}", id="old-arith-is-no-heredoc"),
         pytest.param(f'echo "$(printf ok)"; x=$((1<<2))\n{HOME}', id="quoted-subst-then-shift"),
+        # a multiline arithmetic span closes at its ``))`` the way bash does, so the wipe
+        # on the next line is read, not swallowed as a here-document body
+        pytest.param(f"x=$((1<<2\n))\n{HOME}", id="shift-in-multiline-arith"),
     ],
 )
 def test_the_floor_refuses(cmd):
@@ -225,8 +228,6 @@ def test_the_floor_refuses(cmd):
         ),
         # a ``$((`` that is not arithmetic: its heredoc is real
         pytest.param(f"n=$((cat <<'EOF'\n{HOME}\nEOF\n) | wc -l)", id="failed-arith-subst-data"),
-        # main's reading: a span that closes on a later line is not followed
-        pytest.param(f"x=$((1<<2\n))\n{HOME}", id="shift-in-multiline-arith"),
         # main's reading: a ``((`` that closes as subshells keeps its heredoc
         pytest.param(f"((cat <<'EOF'\n{HOME}\nEOF\n); echo z)", id="heredoc-in-failed-arith"),
         pytest.param(f"cat <<'EOF' | grep \"$(true)\"\n{HOME}\nEOF", id="pipe-grep-quoted-subst"),
@@ -297,38 +298,31 @@ def test_the_arithmetic_line_reading_stays_linear(monkeypatch, cmd):
     assert sum(chars) <= 12 * len(cmd)  # each line is read a fixed number of times
 
 
-def test_releasing_arithmetic_shifts_does_linear_identity_work(monkeypatch):
+def test_a_run_of_arithmetic_shifts_reads_in_linear_text(monkeypatch):
+    # ``((1<<1<<1 … ))`` is one opaque arithmetic span: its many ``<<`` are shifts, not
+    # here-documents, and the command after it is read. The one walk that decides the span
+    # reads the text a fixed number of times, so the work grows with the text, not its square.
     from kiro_crew.security import shell_commands
 
-    work = 0
+    real_iter = shell_commands._shell._iter_shell_chars
+    visited = 0
 
-    def counting_all(values):
-        nonlocal work
-        for value in values:
-            work += 1  # one evaluated identity comparison per yielded value
-            if not value:
-                return False
-        return True
+    def counting(*args, **kwargs):  # type: ignore[no-untyped-def]
+        nonlocal visited
+        for step in real_iter(*args, **kwargs):
+            visited += 1
+            yield step
 
-    def counting_id(value):
-        nonlocal work
-        work += 1
-        return id(value)
-
-    monkeypatch.setattr(shell_commands, "all", counting_all, raising=False)
-    monkeypatch.setattr(shell_commands, "id", counting_id, raising=False)
     counts = []
     for shifts in (2000, 4000):
-        work = 0
-        commands = read_commands("((1" + "<<1" * shifts + ")); rm -f scratch", heredocs=True)
-        counts.append(work)
+        visited = 0
+        with monkeypatch.context() as mp:
+            mp.setattr(shell_commands._shell, "_iter_shell_chars", counting)
+            commands = read_commands("((1" + "<<1" * shifts + ")); rm -f scratch", heredocs=True)
+        counts.append(visited)
         assert [word.raw for word in commands[-1].argv] == ["rm", "-f", "scratch"]
         assert all(not command.heredocs for command in commands)
-
-    # Count either identity comparisons or ID lookups, not unrelated reader work.
-    assert 0 < counts[0] <= 2 * 2000, counts
-    assert 0 < counts[1] <= 2 * 4000, counts
-    assert counts[1] <= 2 * counts[0], counts
+    assert counts[1] <= 2.5 * counts[0], counts
 
 
 def _nested_failed_arith(depth: int) -> str:
@@ -363,3 +357,96 @@ def test_deep_arithmetic_nesting_reads_in_linear_calls(monkeypatch, cmd):
     monkeypatch.setattr(rm_floor._commands, "read_commands", counting)
     assert rm_floor._rm_wipe_targets_nested(cmd) == set()
     assert len(calls) <= len(cmd)
+
+
+def _body_substitutions_line(count: int) -> str:
+    return "cat <<E\n" + "$(<<F\nF\n)" * count + "E"
+
+
+def _quoted_heredoc_substitutions_line(count: int) -> str:
+    return "echo " + " ".join("\"$(cat <<'E'\n))))\nE\n)\"" for _ in range(count))
+
+
+@pytest.mark.parametrize(
+    "make",
+    [_body_substitutions_line, _quoted_heredoc_substitutions_line],
+    ids=["substitutions-in-a-heredoc-body", "quoted-heredoc-substitutions"],
+)
+def test_a_line_of_heredoc_substitutions_reads_in_linear_text(monkeypatch, make):
+    # Each substitution's close re-reads only about its own length, so the text handed
+    # to the reader grows with the line, not with substitutions times a fixed prefix.
+    from kiro_crew.security import shell_commands
+
+    read = shell_commands.read_commands
+    chars: list[int] = []
+
+    def counting(text, *args, **kwargs):  # type: ignore[no-untyped-def]
+        chars.append(len(text))
+        return read(text, *args, **kwargs)
+
+    monkeypatch.setattr(shell_commands, "read_commands", counting)
+    totals = []
+    for count in (100, 200):
+        chars.clear()
+        line = make(count)
+        shell_commands.read_commands(line, heredocs=True)
+        totals.append(sum(chars))
+        assert sum(chars) <= 16 * len(line), (count, sum(chars), len(line))
+    assert totals[1] <= 2.5 * totals[0], totals
+
+
+def test_arithmetic_detection_scans_each_expansion_about_once(monkeypatch):
+    # A line of many double-quoted ``$((…))`` must not re-walk the whole remaining line for
+    # every expansion. Counted (not timed): the characters the shell walker visits during one
+    # ``read_commands`` call. The round-2 regression grew this about 4x per doubling (n full
+    # suffix walks); bounding the arithmetic check to its own span keeps it about 2x (linear).
+    from kiro_crew.security import shell_commands
+
+    real_iter = shell_commands._shell._iter_shell_chars
+
+    def work(n: int) -> int:
+        visited = [0]
+
+        def counting(*args, **kwargs):  # type: ignore[no-untyped-def]
+            for step in real_iter(*args, **kwargs):
+                visited[0] += 1
+                yield step
+
+        line = "echo " + '"$((1))" ' * n
+        with monkeypatch.context() as mp:
+            mp.setattr(shell_commands._shell, "_iter_shell_chars", counting)
+            shell_commands.read_commands(line, nested=False, heredocs=True)
+        return visited[0]
+
+    base, doubled = work(100), work(200)
+    assert doubled <= 2.5 * base, (base, doubled)
+
+
+def _subst_heredoc_line(newlines: "list[str]", after: str) -> str:
+    # echo "$(cat <<'EOF' <n0> body ) ' ( <n1> EOF <n2> )" <after>
+    n0, n1, n2 = newlines
+    return "echo \"$(cat <<'EOF'" + n0 + "note ) ' ( done" + n1 + "EOF" + n2 + ')" ' + after
+
+
+@pytest.mark.parametrize(
+    "newlines",
+    [
+        pytest.param(["\n", "\n", "\n"], id="lf"),
+        pytest.param(["\r\n", "\r\n", "\r\n"], id="crlf"),
+        pytest.param(["\n", "\r\n", "\n"], id="mixed-body-crlf"),
+        pytest.param(["\r\n", "\n", "\r\n"], id="mixed-tag-crlf"),
+    ],
+)
+def test_a_here_document_in_a_substitution_does_not_hide_the_command_after_it(newlines):
+    # A here-document body inside a double-quoted ``$( )`` is data: its ``)``, quote and
+    # paren do not end the substitution, which closes at bash's own ``)`` even when the tag
+    # line ends in a carriage return (CRLF or mixed endings). So the denied command after it
+    # is read, at both decision outputs. Before the fix the CRLF tag line never matched the
+    # tag, the substitution ran to the end of the text, and the command was hidden.
+    from kiro_crew.acp.batch_guard import classify_command
+
+    assert is_denied(_subst_heredoc_line(newlines, "&& rm -rf $HOME")) is not None
+    pushed = _subst_heredoc_line(newlines, "&& git push origin main")
+    assert is_denied(pushed) is not None
+    assert classify_command(pushed) == "write"
+    assert classify_command(_subst_heredoc_line(newlines, "&& gh pr merge 5")) == "write"

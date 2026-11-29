@@ -1711,7 +1711,14 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   live separator that ended it (`;`, `&`, `&&`, `|`, `||`, newline, a backtick or paren,
   `<<` where a heredoc stopped the read). It keeps the two facts a dequoted token list
   drops: which characters were quoted, and where a live operator glued to a word ends a
-  command; `nested=False` skips the commands of a quoted substitution body.
+  command; `nested=False` skips the commands of a quoted substitution body. A
+  double-quoted `$(…)` ends at its own `)`, and a quote or paren in a heredoc body inside
+  it is data (`_substitution_close`, the close the ssh floor's span reader uses), so the
+  command after `git commit -m "$(cat <<'EOF'` … `EOF` `)"` is read. A `<<` inside a
+  closed `$((…))` or `((…))` span there is a shift, not a heredoc, and a double-quoted
+  `$((…))` stays arithmetic. The commands read
+  inside a substitution, and the text `_heredocs` reads, keep the paren-only close
+  (`_matching_close_paren`), so each read re-reads the text for heredocs once.
   `heredocs=True` reads on past a live `<<` / `<<-` instead of stopping: at the next live
   newline each body is taken up to its tag line (leading tabs stripped for `<<-`) and given
   to its command as a `HereDoc` (body, raw offsets, whether the tag was quoted), and the read
