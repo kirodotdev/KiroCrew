@@ -1462,7 +1462,11 @@ like the identity-drift refusals beside it) and
 `AcpSessionHandle._refuse_reused_call_id` on the handle (SEL error
 `tool_call_id_reused`, host notice cause `reused_call_id`). Arguments that equal the
 cached ones, extend them with keys the cache lacks, or are absent keep the cached
-provenance. Not caught: arguments sharing no key with the cache, and a non-string
+provenance, and so does a `command` that shell-splits to exactly one word, the
+cached command: codex-acp strips `bash -lc` off an approval's command but leaves a
+script that needed mixed quoting (an apostrophe in a double-quoted title, a heredoc
+body) quoted, and refusing it answered every such command `cancel` with no card,
+YOLO included (#44389). Not caught: arguments sharing no key with the cache, and a non-string
 value (a seeded path list); closing those needs a gateway-minted call id.
 
 Both transports use `_dispatch.select_tool_title`; the direct client imports
