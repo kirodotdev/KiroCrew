@@ -121,12 +121,12 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
     const staleRoot = rootFold.stale
     const { rows: freshRoot, navScope: treeRootScope, container: treeRootContainer } = heldLane(sectionRows(freshRootRaw, sidebarRows.isPinned, kindSections), 'list', 'tree:root', undefined, sectionRankOf(sidebarRows.isPinned, kindSections))
     const rootHeaders = sectionHeaders(freshRoot, sidebarRows.isPinned, kindSections)
+    // Caption header before the pinned band when a property filter narrows the
+    // list; the dividers under the band then close it with the double rule.
+    const bandCaptioned = !!pinnedBandCaption && freshRoot.length > 0 && sidebarRows.isPinned(freshRoot[0])
     return (
       <>
-        {/* Caption header before the pinned band when a property filter narrows the list. */}
-        {pinnedBandCaption && freshRoot.length > 0 && sidebarRows.isPinned(freshRoot[0]) && (
-          <PinnedSessionDivider caption={pinnedBandCaption} />
-        )}
+        {bandCaptioned && <PinnedSessionDivider caption={pinnedBandCaption} />}
         {freshRoot.map((s, i) => {
           const dividerNext = i < freshRoot.length - 1
             && !startsAutomaticSection(freshRoot, i + 1) && !rootHeaders[i + 1] ? freshRoot[i + 1] : null
@@ -138,7 +138,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
           const crewWorkers = crewHold ? crewHold.rows : null
           return (
             <Fragment key={sessionRowIdentity(s)}>
-              {startsAutomaticSection(freshRoot, i) && <PinnedSessionDivider />}
+              {startsAutomaticSection(freshRoot, i) && <PinnedSessionDivider closesBand={bandCaptioned} />}
               {kindHeader && <KindSectionHeader kind={kindHeader} />}
               {renderSessionRow(s, 0, crewWorkers ? null : dividerNext, treeRootScope, treeRootScope, treeRootContainer, undefined, undefined, crew)}
               {crewWorkers && (
@@ -151,7 +151,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
         })}
         {!searchRanked && staleExpanded.has('root')
           && staleRoot.length > 0 && freshRoot.length > 0
-          && sidebarRows.isPinned(freshRoot[freshRoot.length - 1]) && <PinnedSessionDivider />}
+          && sidebarRows.isPinned(freshRoot[freshRoot.length - 1]) && <PinnedSessionDivider closesBand={bandCaptioned} />}
         {renderStaleSection('root', staleRoot, 0)}
       </>
     )
@@ -378,6 +378,9 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
           </motion.div>
           </SessionRowWindowContext.Provider>
   )
+  // Caption header before the flat lane's pinned band when a property filter
+  // narrows the list; the divider under the band then closes it with the double rule.
+  const flatBandCaptioned = !!pinnedBandCaption && flatSlots.length > 0 && sidebarRows.isPinned(flatSlots[0])
   const renderFlatLane = (): React.ReactNode => (
           // Flat view: every chat exploded out of its folder into one lane.
           // Removes only the folder rendering hierarchy — sort, pin priority,
@@ -413,10 +416,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
               {folderCreateError && renderFolderCreateError(folderCreateError.folderId, folderCreateError.columnId)}
               {searchHeader}
               {localGroupHeader}
-              {/* Caption header before the pinned band when a property filter narrows the list. */}
-              {pinnedBandCaption && flatSlots.length > 0 && sidebarRows.isPinned(flatSlots[0]) && (
-                <PinnedSessionDivider caption={pinnedBandCaption} />
-              )}
+              {flatBandCaptioned && <PinnedSessionDivider caption={pinnedBandCaption} />}
               {(() => {
                 // Date segments (Today / Yesterday / Last 7 Days / …) between
                 // rows — resurrects the 9bb0f71 active-list pattern: only for
@@ -457,7 +457,7 @@ export function createListLanes(shell: SidebarScope & LaneRows & FolderBlocks) {
                     && !startsAutomaticSection(flatOrdered, i + 1) && !flatHeaders[i + 1] ? next : null
                   return (
                     <Fragment key={sessionRowIdentity(s)}>
-                      {startsAutomaticSection(flatOrdered, i) && <PinnedSessionDivider />}
+                      {startsAutomaticSection(flatOrdered, i) && <PinnedSessionDivider closesBand={flatBandCaptioned} />}
                       {kindHeader && <KindSectionHeader kind={kindHeader} />}
                       {showHeader && (
                         <div data-date-header data-testid="date-segment-header" className="px-3 pt-3 pb-1 text-[11px] font-semibold text-muted uppercase tracking-[.06em] select-none first:pt-1">{seg}</div>

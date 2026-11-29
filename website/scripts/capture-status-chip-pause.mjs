@@ -1,6 +1,6 @@
 /**
  * Status chips narrowing, hovered, and with Pinned paused; then the filter
- * menu reading "Pause all" with Pinned marked "paused (pins follow filters)", then "Resume all" with plain "paused".
+ * menu reading "Pause all" with Pinned marked "paused · pins filtered", then "Resume all" with plain "paused".
  * Usage: node scripts/<this file> [outDir]
  */
 import { chromium } from 'playwright'
@@ -28,9 +28,9 @@ const FILTER_BTN = 'button[aria-label^="Sort and filter sessions"]'
 const FRAMES = [
   { name: 'shot-01-all-narrowing', stored: ['1', '1', '1'] },
   { name: 'shot-02-hover-unread', stored: ['1', '1', '1'], hover: 'unread', expectHint: 'pause' },
-  { name: 'shot-03-pinned-paused', stored: ['1', '1', '2'], expectState: 'paused (pins follow filters)' },
+  { name: 'shot-03-pinned-paused', stored: ['1', '1', '2'], expectState: 'paused · pins filtered' },
   { name: 'shot-04-hover-paused-pinned', stored: ['1', '1', '2'], hover: 'pinned', expectHint: 'resume' },
-  { name: 'shot-05-menu-pause-all', stored: ['1', '1', '2'], menu: 'Pause all filters', menuPinned: /· paused \(pins follow filters\)\s*$/ },
+  { name: 'shot-05-menu-pause-all', stored: ['1', '1', '2'], menu: 'Pause all filters', menuPinned: /· paused · pins filtered\s*$/ },
   { name: 'shot-06-menu-resume-all', stored: ['2', '2', '2'], menu: 'Resume all filters', menuPinned: /· paused\s*$/ },
 ]
 
@@ -74,6 +74,11 @@ async function run() {
       if (frame.expectState) {
         const state = page.locator('[data-testid="filter-chip-pinned-toggle"] [data-chip-state]')
         if (!(await state.isVisible()) || !(await state.innerText()).includes(frame.expectState)) throw new Error(`${frame.name}: paused state not shown`)
+        // innerText reads through a CSS ellipsis, so measure the label too: the
+        // whole point of the suffix is that it fits the chip at this width (#44674).
+        const label = page.locator('[data-testid="filter-chip-pinned-toggle"] .truncate')
+        const width = await label.evaluate(el => ({ scroll: el.scrollWidth, client: el.clientWidth }))
+        if (width.scroll > width.client) throw new Error(`${frame.name}: paused label is cut off (${width.scroll}px of text in ${width.client}px)`)
       }
       const field = await page.locator('[data-testid="search-field-glass"]').first().boundingBox()
       const row = await pinnedChip.locator('xpath=..').boundingBox()

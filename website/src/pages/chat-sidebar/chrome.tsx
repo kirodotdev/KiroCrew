@@ -55,8 +55,13 @@ export function createTabModeForClick(e: React.MouseEvent): 'foreground' | 'back
  *  "Pinned · always shown" (or its locale equivalent). The captioned form labels
  *  the band so the viewer knows why the pinned rows are exempt from the active
  *  filter. The plain form (no caption) renders `aria-hidden` because it is purely
- *  decorative; the captioned form omits it so the text is reachable. */
-export function PinnedSessionDivider({ caption }: { caption?: string } = {}) {
+ *  decorative; the captioned form omits it so the text is reachable.
+ *
+ *  The plain form is one line, unless `closesBand` says a captioned divider opened
+ *  the band above it: then it draws the double rule that closes the band. A
+ *  double rule with no caption in view read as a doubled line with nothing to
+ *  label (#44674). */
+export function PinnedSessionDivider({ caption, closesBand }: { caption?: string; closesBand?: boolean } = {}) {
   if (caption) {
     return (
       <div
@@ -75,7 +80,9 @@ export function PinnedSessionDivider({ caption }: { caption?: string } = {}) {
       data-testid="pinned-session-divider"
       data-pinned-divider=""
       aria-hidden="true"
-      className="mx-3 my-1 h-[4px] shrink-0 border-y border-border-strong opacity-70"
+      className={closesBand
+        ? 'mx-3 my-1 h-[4px] shrink-0 border-y border-border-strong opacity-70'
+        : 'mx-3 my-1 h-px shrink-0 bg-border-strong opacity-70'}
     />
   )
 }
