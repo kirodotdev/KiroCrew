@@ -2281,7 +2281,11 @@ against sweep completeness, and are torn down at `close_all`.
   `open_task_session` dispatches on the same membership rule `get_bg_session`
   uses (`_bg_backend_supports_runtime`): a backend outside
   `ACP_BACKENDS_ACP_RUNTIME` has no shared runtime to open a per-step session on,
-  so it gets a dedicated per-session provider through `get_or_create`. The
+  so it gets a dedicated per-session provider through `get_or_create`. A KAS
+  run runtime whose recorded engine fails `engine_shares_chats` (below
+  `KAS_CHAT_SHARING_MIN_ENGINE`, or unread) takes the same dedicated path, so a
+  task session gets its own process below the floor every other KAS
+  multi-session path reads. The
   only bare `semaphore.acquire()` sites are: the helper itself; a
   brand-new session the caller just created and registered (no recycle window);
   and `try_acquire` (a non-blocking, no-`await`-suspension atomic take used by

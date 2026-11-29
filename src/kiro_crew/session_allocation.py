@@ -967,6 +967,31 @@ class SessionAllocationService:
             runtime = await owner._get_or_bootstrap_run_runtime(
                 parent_session_key, agent=agent, cwd=cwd, start_priority=start_priority
             )
+            from kiro_crew.acp_backends import ACP_BACKEND_KAS
+            from kiro_crew.agent_sdk.chat_runtime_sharing import engine_shares_chats
+
+            if getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS:
+                harness = getattr(runtime, "_harness", None)
+                engine = getattr(harness, "bundle_engine_version", "") or getattr(
+                    harness, "relay_engine_version", ""
+                )
+                if not engine_shares_chats(engine if isinstance(engine, str) else None):
+                    # One process per session below the floor every other KAS
+                    # multi-session path reads (``engine_shares_chats``), as in
+                    # ``kas_subagent_sharing.runtime_hosts_subagents``.
+                    self._deps.logger.info(
+                        "task-session: run engine %s is below the sharing floor; "
+                        "%s keeps its own process",
+                        engine or "unknown",
+                        key,
+                    )
+                    return await owner.get_or_create(
+                        key,
+                        agent=agent,
+                        approval_policy=approval_policy,
+                        cwd=cwd,
+                        start_priority=start_priority,
+                    )
         # Reserve the key for the create-and-register window, as
         # ``get_or_create`` does, so ``has_allocation_reservation`` and
         # ``session_keys`` see a per-step session that is still being created.
