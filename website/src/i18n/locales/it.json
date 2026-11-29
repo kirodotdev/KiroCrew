@@ -15132,6 +15132,7 @@
         "feed_lost_hint": "Gli aggiornamenti si sono fermati. Riprova per rimetterti in pari.",
         "file_on_crew": "L'agente su {{name}} ha inviato {{file}}. Il file resta su {{name}}.",
         "approval_hint": "Approva esegue solo questo comando. Rifiuta lo salta; l’agente continua senza.",
+        "override_hint": "Una regola di sicurezza ha bloccato questo comando. Rifiutalo qui o consentilo nella dashboard di {{name}}.",
         "retry": "Riprova",
         "running_on_header": "Su {{name}}",
         "unreachable": "Impossibile raggiungere {{name}}. Riprova quando torna online.",

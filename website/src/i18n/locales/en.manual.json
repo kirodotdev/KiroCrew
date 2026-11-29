@@ -7090,6 +7090,7 @@
         "feed_lost": "Lost live updates from {{name}}.",
         "feed_lost_hint": "Updates stopped. Retry to catch up.",
         "approval_hint": "Approve runs this one command. Reject skips it; the agent continues without it.",
+        "override_hint": "A security rule blocked this command. Reject it here, or allow it on {{name}}'s own dashboard.",
         "file_on_crew": "The agent on {{name}} sent {{file}}. The file stays on {{name}}.",
         "retry": "Retry",
         "running_on_header": "On {{name}}",
