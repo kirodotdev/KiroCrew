@@ -1224,7 +1224,7 @@ export function useWebSocket() {
 
     ws.onclose = (ev) => {
       if (socket.wsRef.current === ws) reconnectSnapshot.disarm()
-      socket.handleClose(ws, dispatch, voice.releaseVoiceOnSocketLoss, connect, ev?.code)
+      socket.handleClose(ws, dispatch, voice.releaseVoiceOnSocketLoss, connect, ev?.code, ev?.reason, ev?.wasClean)
     }
 
     ws.onerror = () => { /* onclose will fire */ }

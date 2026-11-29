@@ -1332,6 +1332,23 @@ def _reset_subagent_not_due_memo():
 
 
 @per_test_guard
+def _reset_ws_close_log_budget():
+    """Start each test with the minute budget of ``/api/ws`` open and close lines unspent."""
+
+    def cold():
+        module = sys.modules.get("kiro_crew.dashboard.ws_close_log")
+        if module is not None:
+            module._window_start = float("-inf")
+            module._window_lines = 0
+
+    cold()
+    try:
+        yield
+    finally:
+        cold()
+
+
+@per_test_guard
 def _reset_waiting_sends():
     """Start each test with no dashboard send recorded as waiting in fair admission.
 
