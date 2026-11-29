@@ -393,12 +393,13 @@ Three structural facts explain most of the rest:
   session stopped by `-x` / `--maxfail`, or a failure a plugin counted beside the
   tests (a `--cov-fail-under` miss) retries nothing. Nor does a session in which
   a failed test is the pull request's own: its file is among the paths the pull
-  request changed (a renamed file under its new name), or a `conftest.py` in its
+  request changed (a renamed file under either name), or a `conftest.py` in its
   folder or a folder above it is, or any Python file under `test/` that is not a
   test module is (a shared helper or fixture; imports are not traced). A pull
   request's own test must pass without a retry. The job lists the changed paths
-  before the tests (`git diff --name-only --diff-filter=d HEAD^1 HEAD` on the
-  merge commit, after a marker line) and names the list in
+  before the tests (`git diff --no-renames --name-only HEAD^1 HEAD` on the
+  merge commit, after a marker line; a deleted path is listed, so a deleted or
+  moved `conftest.py` still counts) and names the list in
   `CI_SHARD_RETRY_CHANGED_FILES`; with no list, or one without the marker,
   nothing is retried. A change to product code that makes an unchanged test
   flaky is not caught by this rule: that test is retried, and the record and the

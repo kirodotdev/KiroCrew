@@ -2359,7 +2359,7 @@ jobs:
         run: |
           # The first line is the marker the plugin requires, so an empty list
           # is told from a file that was never written.
-          if ! { echo "# files this pull request changed"; git -c core.quotepath=off diff --name-only --diff-filter=d HEAD^1 HEAD; } > "$CHANGED_FILE"; then
+          if ! { echo "# files this pull request changed"; git -c core.quotepath=off diff --no-renames --name-only HEAD^1 HEAD; } > "$CHANGED_FILE"; then
             rm -f "$CHANGED_FILE"
             echo "::warning::could not list the changed files; the shard retry is off for this shard."
           fi

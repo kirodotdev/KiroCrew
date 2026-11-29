@@ -10,16 +10,22 @@ invocations load the plugin, the summary step and the record's upload. The plugi
 from __future__ import annotations
 
 import importlib.util
+import os
+import subprocess
 from pathlib import Path
 
 import pytest
 import yaml
+
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
 
 _REPO_ROOT = Path(__file__).resolve().parents[1]
 _WORKFLOW = _REPO_ROOT / ".github/workflows/ci.yml"
 _PLUGIN = "-p scripts.ci_shard_retry"
 _RECORD = "${{ runner.temp }}/ci-shard-retry.jsonl"
 _CHANGED = "${{ runner.temp }}/ci-shard-retry-changed.txt"
+# A scratch repository must not read the host's git settings.
+_GIT_ENV = {**os.environ, "GIT_CONFIG_GLOBAL": os.devnull, "GIT_CONFIG_NOSYSTEM": "1"}
 
 
 def _retry_module():
@@ -119,16 +125,89 @@ def test_the_changed_files_are_listed_before_the_tests_on_a_pull_request(steps, 
     assert step["env"]["CHANGED_FILE"] == run_tests["env"][_retry_module().ENV_CHANGED]
     command = step["run"]
     # The pull request's own change: the merge commit against its first parent.
-    # Deleted paths are left out; a renamed file is listed under its new name.
     retry = _retry_module()
     assert (
-        f'{{ echo "{retry.CHANGED_MARKER}"; git -c core.quotepath=off diff --name-only '
-        '--diff-filter=d HEAD^1 HEAD; } > "$CHANGED_FILE"'
+        f'{{ echo "{retry.CHANGED_MARKER}"; git -c core.quotepath=off diff --no-renames '
+        '--name-only HEAD^1 HEAD; } > "$CHANGED_FILE"'
     ) in command
+    # A deleted path is listed, and a renamed file under both names: a deleted or
+    # moved conftest.py still makes the tests below it the pull request's own.
+    assert "--no-renames" in command
+    assert "--diff-filter" not in command
     # A path outside ASCII is written as it is, not quoted and escaped.
     assert "-c core.quotepath=off" in command
     # A list that could not be written leaves no file, and no file means no retry.
     assert 'rm -f "$CHANGED_FILE"' in command
+
+
+def _git(repo: Path, *args: str) -> None:
+    subprocess.run(
+        [
+            "git",
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@example.com",
+            "-c",
+            "commit.gpgsign=false",
+            *args,
+        ],
+        cwd=repo,
+        env=_GIT_ENV,
+        check=True,
+        capture_output=True,
+        **UTF8_TEXT,
+    )
+
+
+def test_the_listing_names_deleted_files_and_both_names_of_a_move(steps, tmp_path) -> None:
+    # A pull_request run checks out the merge commit, whose first parent is the
+    # base branch's tip; the listing must name only what the pull request changed.
+    repo = tmp_path / "repo"
+    repo.mkdir()
+    _git(repo, "init", "-q", "-b", "main")
+    for rel in (
+        "test/sub/conftest.py",
+        "test/test_gone.py",
+        "test/test_kept.py",
+        "src/base_only.py",
+    ):
+        (repo / rel).parent.mkdir(parents=True, exist_ok=True)
+        (repo / rel).write_text("x = 1\n", encoding="utf-8")
+    _git(repo, "add", "-A")
+    _git(repo, "commit", "-q", "-m", "base")
+    _git(repo, "checkout", "-q", "-b", "pr")
+    _git(repo, "rm", "-q", "test/test_gone.py")
+    (repo / "test/other").mkdir()
+    _git(repo, "mv", "test/sub/conftest.py", "test/other/conftest.py")
+    (repo / "test/test_kept.py").write_text("x = 2\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "the pull request")
+    _git(repo, "checkout", "-q", "main")
+    (repo / "src/base_only.py").write_text("x = 3\n", encoding="utf-8")
+    _git(repo, "commit", "-q", "-am", "the base moves on")
+    _git(repo, "merge", "-q", "--no-ff", "-m", "merge", "pr")
+
+    listed = tmp_path / "changed.txt"
+    step = _step(steps, "List the files this pull request changed")
+    subprocess.run(
+        ["bash", "-c", step["run"]],
+        cwd=repo,
+        env={**_GIT_ENV, "CHANGED_FILE": str(listed)},
+        check=True,
+        capture_output=True,
+        **UTF8_TEXT,
+    )
+    retry = _retry_module()
+    changed = retry.changed_files({retry.ENV_CHANGED: str(listed)})
+    assert changed == {
+        "test/sub/conftest.py",
+        "test/other/conftest.py",
+        "test/test_gone.py",
+        "test/test_kept.py",
+    }
+    # The conftest.py moved away still makes the tests in its old folder the pull
+    # request's own.
+    assert retry.changed_for("test/sub/test_a.py", changed) == "test/sub/conftest.py"
 
 
 def test_the_summary_runs_on_a_red_shard_too(steps, run_tests) -> None:
