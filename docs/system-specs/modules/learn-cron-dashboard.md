@@ -7346,7 +7346,11 @@ Legacy monitor MCP calls refuse a zero cap or budget. An omitted runtime default
 to the `monitoring.max_runtime_secs` ceiling (7 days as shipped). An omitted cycle
 cap is none on a gated loop, whose quiet ticks cost no turn, and 24 on a loop that
 re-injects every interval (`gate=false`, or no subject to observe); a
-`watch="work-ledger"` patrol takes no bound from the model at all. The controller persists
+`watch="work-ledger"` patrol takes no bound from the model at all. An ungated arm's
+acknowledgement, from the tool and from the applier alike, adds one sentence
+(`autonudge_judge_phrases.ungated_cost_phrase`): each cycle is a full model turn,
+and a deterministic check belongs in a script cron that raises `Skip()` until its
+output changes. It warns and never refuses, since acting on silence is legitimate. The controller persists
 changed canonical allowlisted facts,
 fingerprint, dedicated latest
 classification/reason fields, error counters, decision, and next deadline
