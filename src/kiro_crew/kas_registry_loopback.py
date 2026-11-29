@@ -24,6 +24,15 @@ hosts exactly one session (:mod:`kiro_crew.loopback_peer`). It then runs the
 very stdio launch, session token included, that the element named. This module
 holds that table.
 
+The same site serves a second case, with no registry: an engine that refuses to
+start any stdio server because the organization requires Kiro's sandbox and that
+sandbox is not running (``@kiro/agent`` 0.66.135 and later). The start is then
+run once more with Crew's own servers as web entries on this site
+(``acp.mcp_reattempt.retried_over_loopback``), which the engine only connects
+to. A web entry carries its session token as :data:`TOKEN_HEADER`, so the site
+knows the session from the request and still requires the caller to be that
+session's engine.
+
 Recording a session is bookkeeping with no I/O, so it adds nothing to a session
 start. The process table is read in one place, :func:`candidate_pids`, which
 the site calls off the event loop.
@@ -33,7 +42,7 @@ from __future__ import annotations
 
 import logging
 import threading
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections.abc import Callable, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass, field
 from typing import Any
 
@@ -62,6 +71,11 @@ PATH_PREFIX = "/mcp/"
 #: the site directly and the TCP peer is the engine itself, not a proxy.
 LOOPBACK_NO_PROXY: tuple[str, ...] = ("127.0.0.1", "localhost")
 NO_PROXY_KEYS: tuple[str, ...] = ("NO_PROXY", "no_proxy")
+
+#: The request header a web entry carries its session token in. Not a secret on
+#: its own (the token also rides a stdio element's ``env``), so the site checks
+#: the caller's process as well.
+TOKEN_HEADER = "X-Kirocrew-Session-Token"
 
 
 def engine_resolves_session_pointers(version: str | None) -> bool:
@@ -361,6 +375,18 @@ def token_live(pid: int, token: str) -> bool:
         return token in _sessions_of(pid)
 
 
+def resolve_token(pid: int, token: str, server: str) -> Launch | None:
+    """The launch *server* runs for the session of engine *pid* that *token* names.
+
+    For a web entry, whose request names its session: an engine process that
+    hosts several sessions is served, each by its own token. None when *pid*
+    does not host that session.
+    """
+    with _LOCK:
+        session = _sessions_of(pid).get(token)
+        return session.launches.get(server) if session else None
+
+
 def set_listening(held: bool) -> None:
     """Record whether this gateway holds the loopback listener."""
     if held and not _LISTENING.is_set():
@@ -396,7 +422,115 @@ def with_loopback_no_proxy(env: MutableMapping[str, str]) -> None:
         env[key] = value
 
 
+# ── the organization's sandbox rule ──
+
+#: The value of each engine frame that, together, say the organization's sandbox
+#: rule is in force for a session and the engine's sandbox is not running. Rules
+#: the engine could not read report another ``policyState``.
+_RULE_FRAMES: Mapping[str, tuple[str, str]] = {
+    "_kiro/governance/state": ("policyState", "in-force"),
+    "_kiro/sandbox/status": ("status", "unavailable"),
+}
+#: Sessions whose frames are kept; the oldest goes first. A start reads its own
+#: within seconds of the frames, so only starts in flight need to fit.
+_RULE_SESSIONS_CAP = 64
+# session id -> frame method -> whether its latest frame carried the value above
+_RULE_SEEN: dict[str, dict[str, bool]] = {}
+
+
+def note_sandbox_frame(method: Any, params: Any) -> None:
+    """Keep what an engine frame says of its session's policy state or sandbox."""
+    want = _RULE_FRAMES.get(method) if isinstance(method, str) else None
+    if want is None or not isinstance(params, Mapping):
+        return
+    session_id = params.get("sessionId")
+    if not isinstance(session_id, str) or not session_id:
+        return
+    with _LOCK:
+        _RULE_SEEN.setdefault(session_id, {})[method] = params.get(want[0]) == want[1]
+        while len(_RULE_SEEN) > _RULE_SESSIONS_CAP:
+            del _RULE_SEEN[next(iter(_RULE_SEEN))]
+
+
+def sandbox_rule_refused(session_id: str, elements: Any, report_of: Callable[[], Any]) -> bool:
+    """Whether the engine refused *session_id*'s stdio servers of Crew's under the rule.
+
+    Read from the engine's data, never from an error's wording: its frames for
+    this session say the organization's rules are in force and its sandbox is
+    not running, and of the stdio servers of Crew's in *elements* at least one
+    has failed and none has started. The engine refuses them over several
+    status frames and the start fails at the first, so the rest may still read
+    as starting. *report_of* gives the session's ``McpSessionReport`` and is
+    asked only when the frames say so. False when the engine could not read the
+    rules, so that start stays stopped.
+
+    Only the elements :func:`web_entries` would replace count, so a start that
+    was already sent web entries is never refused a second time.
+    """
+    with _LOCK:
+        seen = _RULE_SEEN.pop(session_id, {})
+    if not all(seen.get(method) for method in _RULE_FRAMES):
+        return False
+    crew = {e["name"] for e in elements or () if _is_control_plane(e) and _token_of(e)}
+    if not crew:
+        return False
+    report = report_of()
+    failed = set(report.not_ready().get("failed", ()))
+    return bool(crew & failed) and crew <= failed | set(report.still_starting(sorted(crew)))
+
+
+def web_entries(
+    pid: int | None,
+    elements: list[dict[str, Any]],
+    cwd: str,
+    port: int,
+    session_id: str = "",
+    started: str | None = None,
+    channel_id: str = "",
+) -> list[dict[str, Any]]:
+    """*elements* with each stdio server of Crew's as a web entry on this gateway.
+
+    The entry names the loopback site at *port* and carries the element's
+    session token (:data:`TOKEN_HEADER`). The launch the site then runs for it
+    is recorded as :func:`register` records a pointer's, *channel_id* included. An element without a
+    token, and every server that is not Crew's, is kept as it is: the engine
+    still starts or refuses those itself.
+
+    *session_id* is the session a ``session/load`` restores. A new session is
+    recorded under its own token until the engine names it: a web entry's
+    request says which session it is, so one engine process may hold several
+    starts at once, and :func:`register` would replace an unnamed record.
+    shortcut: the record of a start that then fails stays until its runtime
+    exits; drop it from the start's failure arm if such records ever add up.
+    """
+    crew = [e for e in elements if _is_control_plane(e) and _token_of(e)]
+    if crew:
+        register(
+            pid,
+            mark_control_plane_pointers(crew),
+            cwd,
+            session_id or _token_of(crew[0]),
+            started,
+            channel_id,
+        )
+    sent = {id(e) for e in crew}
+    return [
+        (
+            {
+                "type": "http",
+                "name": e["name"],
+                "url": f"http://{LOOPBACK_HOST}:{port}{PATH_PREFIX}{e['name']}",
+                "headers": [{"name": TOKEN_HEADER, "value": _token_of(e)}],
+            }
+            if id(e) in sent
+            else e
+        )
+        for e in elements
+    ]
+
+
 def _reset_for_tests() -> None:
     with _LOCK:
         _TABLE.clear()
+        _RULE_SEEN.clear()
     _LISTENING.clear()

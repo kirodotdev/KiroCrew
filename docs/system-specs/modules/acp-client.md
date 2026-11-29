@@ -4024,6 +4024,35 @@ names to the engine's `NO_PROXY`; on any other host the engine's environment is
 untouched. The user guide's KAS section names the catalog entries and what
 the peer rule does and does not admit.
 
+#### The organization's sandbox rule: web entries on the same site
+
+An engine from 0.66.135 refuses every stdio server it would start itself while the
+organization requires Kiro's sandbox and that sandbox is not running. It sends two
+frames that name the starting session, after the request goes out:
+`_kiro/governance/state` (`policyState` is `in-force` when the rules were read) and
+`_kiro/sandbox/status` (`status` is `unavailable` when the sandbox is wanted and not
+running). The reader loop keeps their latest value per session (`note_sandbox_frame`).
+
+When the readiness barrier fails, `_wait_managed_mcp` asks `sandbox_rule_refused`: the
+frames say `in-force` and `unavailable`, and of Crew's stdio servers in the sent array
+at least one is `failed` and none has started (the engine fails them over several
+status frames). Only then it raises `SandboxRuleRefusal`, with the same text. The
+error's wording is never read, so a start whose rules the engine could not read keeps
+its ordinary error. The frames do not say "required": a start whose sandbox is only
+wanted, and where one of Crew's servers fails by itself first, is run once more too.
+
+`acp/mcp_reattempt.retried_over_loopback` wraps `create_session` and `load_session`.
+The refused session is deleted, or for a load closed with its record kept. The wrapper
+asks the site for `web_port()`, a second listener on `127.0.0.1` at a port the kernel
+picks, logs one line, and runs the start once more. `web_entries` records each of
+Crew's stdio elements as `register` does and sends it as an `http` entry carrying
+`TOKEN_HEADER`; every other element goes out unchanged. With no port to bind, and on
+Windows (the engine below kiro-cli is not looked for), the refusal stands.
+
+The site attests the TCP peer as above, then serves the launch of the session the
+token names under that engine pid (`resolve_token`), so one engine process may host
+several such sessions.
+
 ### KAS engine features (`acp/kas_engine_features.py`)
 
 Three `initialize` flags under `agentCapabilities._meta.kiro` are read; `mcpRegistryPointers` and `mcpOAuthClientSecret` each turn on a change to what the KAS projection sends. Only a literal `true` counts, and with the flag absent the request is byte-identical to one built without the module. `runtime_session_setup` hands `kas_engine_features.advertised(self._agent_capabilities)` to every harness's `session_extras` as `engine_features`; only `KasHarness` reads it, down to `kas_agents._project_mcp_servers`.

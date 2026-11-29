@@ -51,6 +51,7 @@ from kiro_crew.acp._dispatch import (
 from kiro_crew.acp.kas_agents import hoist_servers_for_session
 from kiro_crew.acp.kas_settings_mcp import without_excluded_stubs
 from kiro_crew.acp.mcp_prune import PruneResult, prune_session_servers, record_pruned
+from kiro_crew.acp.mcp_reattempt import retried_over_loopback
 from kiro_crew.acp.mcp_startable import PrunedServer
 from kiro_crew.acp.member_goal_mount import mount_member_goal_tools
 from kiro_crew.acp.runtime_models import _substitute_model_from_advisory
@@ -212,6 +213,7 @@ def _close_abandoned_new(
 
 
 @runtime_session_start
+@retried_over_loopback
 async def create_session(
     self: AcpRuntime,
     cwd: str | Path | None = None,
@@ -231,6 +233,7 @@ async def create_session(
     member_context: bool | None = None,
     harness_options: Mapping[str, Any] | None = None,
     harness_state: Any = None,
+    crew_web_port: int = 0,
 ) -> AcpSessionHandle:
     """Create a new ACP session on this runtime. Returns a session handle.
 
@@ -311,6 +314,7 @@ async def create_session(
             bg_runtime_start=bg_runtime_start,
             member_context=member_context,
             harness_options=harness_options,
+            crew_web_port=crew_web_port,
         )
     agent = await self._source_agent(agent)
     if memory_mode != "persistent":
@@ -609,6 +613,17 @@ async def create_session(
         started=getattr(self, "_start_time", None),
         channel_id=channel_id,
     )
+    if crew_web_port:
+        # The start the engine's sandbox rule refused, sent again: the engine
+        # starts no process for a web entry, it connects to the same site.
+        wire_servers = kas_registry_loopback.web_entries(
+            self.pid,
+            wire_servers,
+            str(session_work_dir),
+            crew_web_port,
+            started=getattr(self, "_start_time", None),
+            channel_id=channel_id,
+        )
     from kiro_crew.acp import kas_memory
 
     kas_memory_mode = await kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)

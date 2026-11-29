@@ -190,7 +190,8 @@ def _cold_registry_loopback():
         site = sys.modules.get("kiro_crew.dashboard.registry_loopback_site")
         if site is not None:
             site._BRIDGES.clear()
-            site._RUNNER = site._SWEEPER = None
+            site._RUNNER = site._SWEEPER = site._WEB_RUNNER = None
+            site._WEB_PORT = 0
 
     clear()
     try:
