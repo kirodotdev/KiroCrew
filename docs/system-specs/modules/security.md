@@ -1881,7 +1881,25 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   end, the drop takes the rest of the text (`stream.line_tail`), and a unit
   that already runs to the end of the text keeps its own drop
   (`stream.span_tail`). The stream invariant after a drop: it sends no
-  credential the whole text masks. In `text_redaction.StreamRedactor` a value
+  credential the whole text masks. A dropped line can end in text a value on a
+  later line is read with (an `Authorization` scheme, an AWS key ID, a `.netrc`
+  entry), and the whole text reads that pair through any run of blanks or line
+  breaks after the scheme and, in the credential plan, through any run of
+  default-ignorable characters, so the 1,024 raw characters of look-behind
+  (`stream.CONTEXT`) lose it to a longer run. From a line drop on, both streams
+  therefore keep a second look-behind of the same length, the text as the whole
+  text is read: those characters removed and each run of blanks or of line breaks
+  cut to 64 (`stream.left`, `stream.RUN_KEEP`). Each window is read after it as
+  well (`stream.read_again`, `compat.look_behind(kept=...)`,
+  `compat._joined_stream_read`), and that read only adds masks and holds: no
+  span another read masks is dropped. A scheme only that look-behind still holds
+  waits for its value without holding the blanks and line breaks before it: the
+  stream sends them as they come (`stream.open_after_runs`), so no run is held
+  or read again, and the cut runs keep the scheme in reach. It is empty again once 1,024 characters
+  have been added since the last line drop, when nothing of a dropped line is
+  left in it. Past a run cut to 64 the stream can pair text the whole text reads
+  as too far apart, so it masks more there, never less. In
+  `text_redaction.StreamRedactor` a value
   one of its own STRONG anchors also reads (a Bearer value, a JWT-shaped value)
   stays with that pass's 4 KiB ceiling. `compat.py` is the seam
   the credential plan reads (`compat.credential_plan`): the detectors read the text,
