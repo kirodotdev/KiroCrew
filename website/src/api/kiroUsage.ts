@@ -115,10 +115,11 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
   // the Refresh that can fill it, so the segment stays on screen; on any other
   // harness shell/topbar/kiroUsageReadout.tsx hides the segment (see
   // isKiroHarness). No readable Kiro credential -> terminal, with its remedy
-  // named: sign in again. Empty cache (Kiro warming) -> spinner. API-key auth
-  // with no stored login is not a terminal state: the /usage scrape returns the
-  // real balance for it just as it does for an SSO sign-in, so it resolves to a
-  // reading. A KIRO_API_KEY beside a stored login is `api-key`, above.
+  // named: sign in again. Empty cache (Kiro warming) -> spinner. On kiro-cli,
+  // API-key auth with no stored login is not a terminal state: the /usage scrape
+  // returns the real balance for it just as it does for an SSO sign-in, so it
+  // resolves to a reading. A KIRO_API_KEY beside a stored login, or the key the
+  // built-in engine signs in with, is `api-key`, below.
   if (u.available === false) {
     // `signin-rejected`: the API refused a credential, so a read failed.
     // `signin-required`: no credential was read, so there may be no sign-in.
@@ -126,8 +127,8 @@ export function parseKiroUsagePayload(d: { usage?: KiroUsagePayload } | undefine
       return u.credential_rejected === true ? 'signin-rejected' as const : 'signin-required' as const
     }
     // The sessions run on a KIRO_API_KEY while kiro-cli's own login is another
-    // identity: the gateway reads no balance rather than the login's, which is
-    // not what the sessions spend. Permanent until the key is removed, so a
+    // identity, or the built-in engine signs in with the key: the gateway reads
+    // no balance for the key's account. Permanent until the key is removed, so a
     // terminal state like `signin-required`, with no refresh to offer.
     if (u.reason === 'api_key') return 'api-key' as const
     if (u.reason === 'account_unproven') {

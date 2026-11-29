@@ -109,7 +109,7 @@ export function kiroUsageSegment({ kiroUsageState, usageSegmentHidden, setKiroUs
       // states are one coin glyph apart in opacity alone.
       node = (<HoverTip key="usage" label={i18nT('app.kiro_credit_usage_unavailable')}><button className={`${seg} text-muted opacity-60`} onClick={() => setKiroUsageOpen(true)} aria-label={i18nT('app.kiro_credit_usage_unavailable')}><Coins size={12} /> <span className="font-mono text-[11px] tabular-nums">—</span></button></HoverTip>)
     } else if (kiroUsageState === 'api-key') {
-      // The sessions bill a KIRO_API_KEY, not the login kiro-cli holds, so there
+      // The sessions bill a KIRO_API_KEY, whose balance is not read here, so there
       // is no balance to show. A muted dash with the same info mark as the
       // account-only state, so it reads as a configuration and not a failed read;
       // the modal behind it says whose credits are being spent.
