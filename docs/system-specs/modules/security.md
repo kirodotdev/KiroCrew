@@ -1847,8 +1847,8 @@ Two mechanisms make "the split changed nothing for a caller" a tested claim rath
   characters (`charsets.fold_wide`, NFKC for that block, one index for one), and
   CJK text or punctuation right before a key reads as a blank
   (`charsets.breaks_word`). That pass reads every value as written, a quoted value
-  closes only on its opening quote as written, an XML value closes only on
-  `</key>` written in ASCII, as in the first pass, an unquoted value ends at CJK
+  closes only on its opening quote as written, an XML value closes on a `<` written
+  in ASCII then `/key>` through the fold (`<／key>` too), an unquoted value ends at CJK
   punctuation or a CJK blank (U+3000-U+303F and the full-width block, category P
   or Z), and an unquoted value that starts with a Han, kana or Hangul character is
   a sentence, not a value (any other non-ASCII first character, such as an
