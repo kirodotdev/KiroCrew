@@ -44,7 +44,7 @@ vi.mock('../components/CodeBlock', () => ({
   CodeBlock: ({ code, lang, headerActions, footerActions }: {
     code: string; lang?: string; headerActions?: React.ReactNode; footerActions?: React.ReactNode
   }) => (
-    <div data-testid="rendered-block" data-lang={lang ?? ''}>
+    <div data-testid="rendered-block" className="code-block" data-lang={lang ?? ''}>
       <span data-testid="rendered-code">{code}</span>
       <div data-testid="header-actions">{headerActions}</div>
       <div data-testid="footer-actions">{footerActions}</div>
@@ -149,6 +149,38 @@ describe('EditableCodeBlock editor height cap', () => {
       expect(el.className).not.toMatch(/max-h-/)
       el = el.parentElement
     }
+  })
+})
+
+describe('EditableCodeBlock editor width', () => {
+  // The editor's virtualized scroller has no width of its own, so a host that
+  // sizes to its content (the user bubble, the thread panel) would shrink it
+  // to the header line. It keeps the width of the block it replaced instead.
+  it('sizes the editor to the rendered block, bounded by its host', () => {
+    render(<EditableCodeBlock code="const a = 1" lang="ts" complete />)
+    vi.spyOn(screen.getByTestId('rendered-block'), 'getBoundingClientRect').mockReturnValue({ width: 660 } as DOMRect)
+    openEditor()
+    const editorBlock = screen.getByTestId('pierre-editor').closest('.code-block') as HTMLElement
+    expect(editorBlock.style.width).toBe('660px')
+    // A pixel min-width would outlive a later resize of the host and overflow
+    // it; both bounds are the host's width, so the editor follows the host.
+    expect(editorBlock.style.minWidth).toBe('100%')
+    expect(editorBlock.style.maxWidth).toBe('100%')
+  })
+
+  it('does the same from the footer pencil', () => {
+    render(<EditableCodeBlock code="const a = 1" lang="ts" complete />)
+    vi.spyOn(screen.getByTestId('rendered-block'), 'getBoundingClientRect').mockReturnValue({ width: 548 } as DOMRect)
+    fireEvent.click(footerActionsRow().getByLabelText('Edit code block'))
+    const editorBlock = screen.getByTestId('pierre-editor').closest('.code-block') as HTMLElement
+    expect(editorBlock.style.width).toBe('548px')
+  })
+
+  it('sets no width when the block has no measured width', () => {
+    render(<EditableCodeBlock code="const a = 1" lang="ts" complete />)
+    openEditor()
+    const editorBlock = screen.getByTestId('pierre-editor').closest('.code-block') as HTMLElement
+    expect(editorBlock.getAttribute('style')).toBeNull()
   })
 })
 

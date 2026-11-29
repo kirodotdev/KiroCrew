@@ -1,4 +1,4 @@
-import { memo, useCallback, useEffect, useRef, useState } from 'react'
+import { memo, useCallback, useEffect, useRef, useState, type MouseEvent } from 'react'
 import { Pencil, X, Copy, Check } from 'lucide-react'
 import { copyCode } from '../utils/clipboard'
 import { CodeBlock } from './CodeBlock'
@@ -36,6 +36,7 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
   useLanguageGeneration() // memo() bails out of the provider-level repaint; subscribe directly
   const [editing, setEditing] = useState(false)
   const [copied, setCopied] = useState(false)
+  const [editWidth, setEditWidth] = useState<number>()
   const valueRef = useRef(code)
   const timerRef = useRef<ReturnType<typeof setTimeout>>()
   const wrapperRef = useRef<HTMLDivElement>(null)
@@ -61,7 +62,20 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
   // fire for a HEADER edit on a block sitting mid-viewport (top already
   // visible, just not flush with it), yanking the page up for no reason the
   // click gave it.
-  const startEditing = useCallback(() => {
+  //
+  // The editor's scroller is virtualized and has no intrinsic width, so in a
+  // host that sizes to its content (the user bubble's `w-fit`, the thread
+  // panel's `items-start` column) it would shrink to its header line. The
+  // rendered block's width is read at the click and given to the editor as
+  // its `width`, so the swap does not squeeze the code into a narrow strip.
+  // Only that pixel width feeds the host's fit-content size (percentage
+  // min/max widths are cyclic there and ignored); once the host is laid out,
+  // `min-width` and `max-width` of 100% pin the editor to the host's width,
+  // so it still shrinks and grows when the window or a pane is resized.
+  const startEditing = useCallback((e: MouseEvent<HTMLElement>) => {
+    const block = e.currentTarget.closest('.code-block')
+    const width = block ? block.getBoundingClientRect().width : 0
+    setEditWidth(width > 0 ? width : undefined)
     setEditing(true)
     requestAnimationFrame(() => {
       const el = wrapperRef.current
@@ -104,7 +118,7 @@ const EditableCodeBlock = memo(function EditableCodeBlock(
 
   return (
     // 'code-block' is a stable theming hook — see website/docs/theming-contract.md
-    <div ref={wrapperRef} className="code-block rounded-xl border border-border bg-bg-elevated overflow-hidden">
+    <div ref={wrapperRef} className="code-block rounded-xl border border-border bg-bg-elevated overflow-hidden" style={editWidth ? { width: editWidth, minWidth: '100%', maxWidth: '100%' } : undefined}>
       {/* The header closes off the scroll box below it: once the editor scrolls,
           a partly visible first line meets the header edge, and without a rule
           between them it reads as text sliding under the title bar. Same token
