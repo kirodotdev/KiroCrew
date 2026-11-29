@@ -22,8 +22,16 @@ export function useProjectGit(project: string) {
   // project that was deleted or revoked would keep showing its old branch
   // indefinitely. Treat an errored query as "no branch" and fall back to the
   // folder name, which is the same degradation as a non-repo project.
-  const projectBranch = projectGitError
-    ? ''
-    : projectGit?.branch || (projectGit?.detached ? projectGit.head || '' : '')
-  return { projectGit, projectGitError, projectBranch }
+  return { projectGit, projectGitError, projectBranch: projectBranchOf(projectGit, projectGitError) }
+}
+
+/** The label after the folder name: the jj change and bookmark when the
+ *  gateway found a jj workspace, else the branch, else the short commit of a
+ *  detached HEAD. Empty for a non-repo or an errored probe. */
+export function projectBranchOf(
+  git: { branch?: string; detached?: boolean; head?: string; jjLabel?: string } | undefined,
+  errored: boolean,
+): string {
+  if (errored) return ''
+  return git?.jjLabel || git?.branch || (git?.detached ? git.head || '' : '')
 }

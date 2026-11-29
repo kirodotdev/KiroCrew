@@ -476,6 +476,8 @@ export interface ChatInputProps {
   projectBranch?: string
   /** True when the project's HEAD is detached, so the label is a commit. */
   projectDetached?: boolean
+  /** True when `projectBranch` is a jj change label, which names no git ref. */
+  projectJj?: boolean
   memoryMode?: string
   /** User-sent messages for ↑/↓ history navigation (oldest → newest). */
   sentMessages?: PromptHistoryItem[]
