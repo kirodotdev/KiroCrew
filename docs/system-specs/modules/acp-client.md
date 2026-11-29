@@ -3945,6 +3945,19 @@ the headless `start_api_server`, bind it after their own port through
 the site only where the mode is declared, and stop it with the app
 (`register_shutdown`).
 
+Those elements have to be at the session level to be marked and recorded, and under
+registry mode they would not be: the agent spec's Crew servers then carry the registry
+marker, and `hoist_servers_for_session` leaves a marked entry in the agent's block.
+The engine resolves a marked block entry against the catalog all the same and calls
+the site, which holds no record and refuses it; the chat then fails to start on its
+failed managed servers. So where `harness_marks_pointers` holds, the runtime sets
+`SessionExtras.hoist_registry_pointers` and the hoist moves Crew's own local launches
+even when marked, without the block's marker. They travel as session-level elements
+with the session token like any other managed server, and take the path above. Seen
+in a run of 2026-11-29 with engine 0.66.117 against a stand-in registry on loopback,
+not a real account: before, 403 for the engine on all four servers; after, all four
+connected and a tool call on each served.
+
 A pointer whose name the account's catalog does not hold is not started: the engine
 lists it in `unresolvedRegistryServers`. `mcp_session_report._registry_filtered` reads
 that list as a registry drop only from a status snapshot that also carries the catalog
