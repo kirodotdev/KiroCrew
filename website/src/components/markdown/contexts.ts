@@ -224,8 +224,9 @@ export const SessionActionCtx = createContext<SessionActions>({})
 export type ClosedSessionActions = {
   lookup?: (key: string) => Promise<{ key: string; title: string } | null>
   /** Resumes the session after checking again that it still exists, and says
-   *  so itself when it cannot. `gone` tells the chip to drop. */
-  open?: (session: { key: string; title: string }) => Promise<'opened' | 'gone' | 'failed'>
+   *  so itself when it cannot. `gone` tells the chip to drop; `superseded`
+   *  (a later pick owns the pane) ends the click quietly. */
+  open?: (session: { key: string; title: string }) => Promise<'opened' | 'gone' | 'failed' | 'superseded'>
 }
 export const ClosedSessionCtx = createContext<ClosedSessionActions>({})
 

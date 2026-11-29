@@ -811,6 +811,13 @@ closed-session chip's name (`components/markdown/linkTargets.ts`), localized at
 render from the raw row it caches. A session missing from the slot list has an
 unknown title, so the fork-of tag and the embedded tab keep its key. Resuming a
 closed session still sends its raw title, or its key when untitled, never the label.
+A click on a closed-session chip checks the session again (`lib/openClosedSession.ts`)
+before it resumes it. A pick the person makes while that check runs owns the pane:
+a switch or open of theirs (the active session's too), a resume, a fork, a foreground create, a request made since that
+opened, or a later chip click (`noLaterPick`, `pages/chat/page/sessionsDrawer.ts`).
+The click then ends `superseded`: it resumes nothing and the chip shows no notice. A
+background create or the page's own automatic switch is not a pick, so the click
+still opens.
 The collapsed sidebar's session flyout (`pages/chat/SessionFlyout.tsx`), a row's
 scroll stub (`chat-sidebar/rows.ts`) and the two cleanup lists
 (`chat-sidebar/sessionCleanup.tsx`, `chat-sidebar/FolderCleanupPanel.tsx`) read
