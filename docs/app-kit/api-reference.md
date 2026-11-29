@@ -1242,6 +1242,11 @@ and the install prompt says so.
   `{ outcome: 'decided' }`, or `settled` (someone else decided it first), `gone` (it is no
   longer pending) or `failed`, each with the sentence the dashboard's approval card shows.
   An approval object you built yourself decides nothing.
+- A `pendingApproval` with `rejectOnly: true` is a first-use AWS card, whose account and
+  role only the chat's own card shows. Offer Reject only, and send the person to the
+  session to approve it: an approve sends nothing and resolves to `reject-only`, with a
+  sentence that says so, while a reject is sent as usual. An older host's approval has no
+  `rejectOnly`, so test `rejectOnly === true`.
 - `create` resolves to `{ key }`; the new session is the person's, as **New session** in
   the sidebar makes it, and appears in `sessions` when the list updates.
 
