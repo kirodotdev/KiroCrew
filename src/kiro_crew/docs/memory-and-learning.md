@@ -388,7 +388,9 @@ scheduled jobs.
 - `kirocrew memory import <file> [--store <name>]` — load a file written by
   `kirocrew memory export` into the default store, or into the named one. The
   file is checked before anything is written; a bad file imports nothing and
-  exits 1. The `markdown` collection is never imported, and a private Bot (V2)
+  exits 1. A skipped row is explained on stderr (a fact's key must start with
+  an allowed prefix such as `pref.` or `project.`), and an import that landed
+  none of the file's rows exits 1. The `markdown` collection is never imported, and a private Bot (V2)
   store refuses the import: use the dashboard copy, which keeps provenance.
   Embeddings are built later by the gateway; `memory stats` shows the progress.
 - `kirocrew memory import-text <file> [--store <name>] [--yes | --dry-run]` — save what
