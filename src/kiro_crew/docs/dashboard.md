@@ -157,7 +157,9 @@ terminals. With no such shell the new one is refused with an `error` frame
 and offers Reconnect for after you close another terminal. The dashboard sets no tab count of its own. A gateway restart also ends every shell. Run work that must outlive either inside
 `tmux` or `screen`.
 
-**Selection toolbar.** Highlighting text in a terminal shows a floating toolbar with **Send to chat** and **Copy**. Send to chat appends the selection to the chat composer draft (never overwrites the draft, never auto-sends), annotated with a `Terminal output (path):` header — using the live `cwd` value when the backend has reported one, else the terminal's spawn directory — and wrapped in a code fence so the agent reads it as literal output. Copy places the raw selection on the clipboard.
+**Selection toolbar.** Highlighting text in a terminal shows a floating toolbar with **Send to chat** and **Copy**. Send to chat appends the selection to the chat composer draft (never overwrites the draft, never auto-sends), annotated with a `Terminal output (path):` header — using the live `cwd` value when the backend has reported one, else the terminal's spawn directory — and wrapped in a code fence so the agent reads it as literal output. Copy places the raw selection on the clipboard. The toolbar stays where it is while you use it, and steps aside when the browser's own menu opens on a right-click.
+
+**Copy all output.** The dock's **More actions** menu has **Copy all output**, which puts the active terminal's whole scrollback on the clipboard (while a full-screen program such as `vim` or `less` runs, its screen) and confirms with a "Copied from terminal" note in the pane.
 
 **Ctrl+C and Ctrl+V.** On Windows and Linux the terminal sends Ctrl+C to the shell as an interrupt and Ctrl+V as a raw `^V`, so copy and paste use Ctrl+Shift+C and Ctrl+Shift+V. To use the plain keys, turn on **Ctrl+C and Ctrl+V copy and paste** under Settings → Display → Terminal (off by default, saved per browser, not shown on macOS). With it on, Ctrl+C copies and clears a selection and still stops the running command when nothing is selected, and Ctrl+V pastes instead of reaching the shell.
 

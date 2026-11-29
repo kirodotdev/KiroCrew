@@ -7001,6 +7001,7 @@
       "exit_fullscreen": "Quitter le plein écran",
       "fullscreen_shortcut": "Plein écran ({{shortcut}})",
       "exit_fullscreen_shortcut": "Quitter le plein écran ({{shortcut}})",
+      "copy_all_output": "Copier toute la sortie",
       "find": "Rechercher"
     },
     "tabCloseMenu": {

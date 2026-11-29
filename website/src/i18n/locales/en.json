@@ -4639,6 +4639,7 @@
       "exit_fullscreen": "Exit fullscreen",
       "fullscreen_shortcut": "Fullscreen ({{shortcut}})",
       "exit_fullscreen_shortcut": "Exit fullscreen ({{shortcut}})",
+      "copy_all_output": "Copy all output",
       "find": "Find"
     },
     "chatInput": {

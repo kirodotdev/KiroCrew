@@ -6818,6 +6818,7 @@
       "exit_fullscreen": "Vollbild beenden",
       "fullscreen_shortcut": "Vollbild ({{shortcut}})",
       "exit_fullscreen_shortcut": "Vollbild beenden ({{shortcut}})",
+      "copy_all_output": "Gesamte Ausgabe kopieren",
       "find": "Suchen"
     },
     "tabCloseMenu": {
