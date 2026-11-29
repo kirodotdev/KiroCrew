@@ -79,6 +79,8 @@ logger = logging.getLogger(__name__)
 #   ``argv_floor_ssh_gate`` -- the gate that decides whether a line can run an ssh verb
 #   ``argv_floor_ssh_operand`` -- the operand-position self-target reader and its brace
 #   and run-time hostname-substitution helpers
+#   ``argv_floor_ssh_case`` -- the ``case`` statement reading (which pattern words are not
+#   verbs), a leaf of ``argv_floor_ssh``
 #   ``argv_floor_ssh`` -- the ssh self-target floor
 #   ``argv_floor_ssh_bodies`` -- the ssh floor's reading of substitution bodies
 #   ``argv_floor_tar`` -- the tar grammar the git/tar floor reads a tar argv with
@@ -91,6 +93,7 @@ _OWNERS = (
     "kiro_crew.security.argv_floor_hosts",
     "kiro_crew.security.argv_floor_ssh_gate",
     "kiro_crew.security.argv_floor_ssh_operand",
+    "kiro_crew.security.argv_floor_ssh_case",
     "kiro_crew.security.argv_floor_ssh",
     "kiro_crew.security.argv_floor_ssh_bodies",
     "kiro_crew.security.argv_floor_tar",
@@ -334,7 +337,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _BINARY_COPY_VERBS,
         _CALL_ASSIGNMENT_RE,
         _CALL_WRAPPER_WORDS,
-        _CASE_BODY_KEYWORDS,
         _EMPTY_EXPANSION_RE,
         _ENV_ASSIGN_PREFIX_RE,
         _FLAT_SUBSTITUTION_RE,
@@ -375,9 +377,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _mask_sq_apostrophes,
         _may_name_ssh_verb,
         _open_frame_could_run_git_tar,
-        _plain_case_pattern_indices,
-        _plain_case_patterns,
-        _plain_case_word,
         _proxyjump_value_targets_self,
         _remote_forward_value_targets_self,
         _resolve_line_assignments,
@@ -395,21 +394,76 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.security.argv_floor_ssh_bodies import (  # noqa: F401
         _COMMAND_SEPARATORS,
+        _COMPOUND_HEADS,
+        _GIT_COMMIT_DATA_LONG,
+        _GIT_COMMIT_DATA_SHORT,
+        _GIT_COMMIT_LONG,
+        _GLOB_META,
+        _NONSHELL_CONSUMER_HEADS,
         _PATH_SEPARATOR_BACKSLASH_RE,
+        _PLAIN_WORD_RE,
+        _PRINTED_SCRIPT_RE,
+        _PROCSUB_CONTINUATION_RE,
         _PROGRAM_WORD_RE,
+        _RESOLUTION_REDEF_RE,
+        _carry_case,
+        _cased_body,
+        _commit_long_option,
+        _commit_reads_its_message_from_stdin,
+        _consumer_resolution_redefined,
+        _cut_data_bodies,
+        _dequote,
+        _fold_outside_quoted_heredocs,
+        _folded_scanner_reaches_self,
+        _frame_may_write,
+        _frame_output_may_run,
+        _is_inert_trailing_command,
+        _is_nonshell_consumer,
+        _judged,
+        _leg_judge,
+        _leg_tokens,
         _line_may_name_ssh_verb,
+        _list_may_run_a_body,
         _live_substitutions,
+        _only_prints,
         _reaches_self_over_ssh,
+        _steps_expand_nothing,
         _substitution_reaches_self,
+        _tokens,
+        _unglued,
         _with_backslash_path_separators,
+        _without_escaped_opener_spans,
+    )
+    from kiro_crew.security.argv_floor_ssh_case import (  # noqa: F401
+        _CASE_BODY_KEYWORDS,
+        _plain_case_pattern_indices,
+        _plain_case_patterns,
+        _plain_case_word,
     )
     from kiro_crew.security.argv_floor_ssh_gate import (  # noqa: F401
+        _EXTGLOB_GROUP_CAP,
+        _EXTGLOB_OPENERS,
+        _EXTGLOB_SEPARATORS,
+        _EXTGLOB_WORD_CAP,
         _GATE_WORD_SEPARATORS,
         _QUOTED_SEP_SENTINELS,
         _SSH_FAMILY_VERBS,
+        _as_typed_extglob_names_verb,
+        _as_typed_extglob_verb_tokens,
         _cannot_name_ssh_verb,
+        _dequote_unquoted,
+        _extglob_group_end,
+        _extglob_pattern_matches,
+        _extglob_scan_words,
+        _extglob_split_alternatives,
+        _extglob_word_names_ssh_verb,
+        _extglob_word_too_complex,
+        _extglob_word_verbs,
         _gate_words,
         _glob_can_name_ssh_verb,
+        _has_extglob_opener,
+        _line_has_exec_carrier,
+        _word_has_live_extglob,
     )
     from kiro_crew.security.argv_floor_ssh_operand import (  # noqa: F401
         _ARITH_INT_LITERAL_RE,
@@ -453,6 +507,11 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.atomic_write import on_event_loop as _event_loop_running  # noqa: F401
     from kiro_crew.security import argv_rules as _argv_rules  # noqa: F401
     from kiro_crew.security import shell_normalizer as _shell_normalizer  # noqa: F401
+    from kiro_crew.security.call_views import (  # noqa: F401
+        _CALL_VIEWS,
+        once_per_call,
+        sharing_views,
+    )
     from kiro_crew.security.denied_rules import (  # noqa: F401
         _GIT_PUBLISH_UNGATED,
     )
@@ -476,6 +535,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     )
     from kiro_crew.security.self_kill_windows import _windows_self_kill  # noqa: F401
     from kiro_crew.security.shell_commands import (  # noqa: F401
+        SUBST,
         _double_quoted_substitution_bodies,
         _double_quoted_substitution_spans,
         _heredoc_body_substitutions,
@@ -503,14 +563,18 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         _decode_shell_quoted_literals,
         _dequote_token,
         _ends_argv,
+        _fold_line_continuations,
         _glob_could_expand_to,
         _is_mint_verb,
         _is_self_program,
+        _is_shell_command_flag,
         _iter_shell_chars,
         _matching_close_paren,
+        _modes_may_diverge,
         _nested_shell_payloads,
         _only_single_quoted_openers,
         _opens_comment,
+        _pipes_into_evaluator,
         _program_basename,
         _push_option_matches,
         _push_token_redirection,
@@ -521,6 +585,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         _shell_join_continuations,
         _shell_payload_walk,
         _shell_quote_walk,
+        _shell_tokens,
         _split_push_command_segments,
         _split_shell_words,
         _strip_redirect,

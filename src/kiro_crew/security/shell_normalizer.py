@@ -53,6 +53,14 @@ from .shell_normalizer_programs import (  # noqa: F401  (also re-exported for im
     _PYTHON_OPERAND_FLAGS,
     _PYTHON_PROGRAM_RE,
 )
+from .shell_normalizer_protected import (  # noqa: F401  (also re-exported for importers)
+    _protected_name_in_substitution,
+)
+from .shell_normalizer_quote_pairs import (  # noqa: F401  (also re-exported for importers)
+    _drop_empty_quote_pairs,
+    _drop_token_empty_pairs,
+    _modes_may_diverge,
+)
 from .shell_normalizer_redirects import (  # noqa: F401  (also re-exported for importers)
     _ARRAY_EXPAND_RE,
     _OUTPUT_REDIRECT_RE,
@@ -119,7 +127,6 @@ from .shell_normalizer_walk import (  # noqa: F401  (also re-exported for import
 )
 from .vocabulary import (
     _KILL_BY_NAME_PROGRAMS,
-    _SELF_NAME_RE,
     _SELF_PROGRAM_RE,
     _SELF_PROGRAM_SPELLINGS,
 )
@@ -1095,7 +1102,11 @@ def _cased_payload(cased: "str | None", source: str, payload: str) -> "str | Non
 
 
 def _self_tokens(
-    text_lower: str, *, resolve: bool = True, cased: "str | None" = None
+    text_lower: str,
+    *,
+    resolve: bool = True,
+    cased: "str | None" = None,
+    preserve_structure: bool = False,
 ) -> "list[str]":
     """Tokenize the WHOLE command, resolving quoting before any splitting.
 
@@ -1164,44 +1175,16 @@ def _self_tokens(
                 " ; " if step.active and step.char == "\n" else step.text
                 for step in _iter_shell_chars(command)
             )
-        tokens = normalize_shell_command(command)
+        tokens = (
+            _expanded_tokens(_structured_shell_tokens(command))
+            if preserve_structure
+            else normalize_shell_command(command)
+        )
         if not resolve:
             return tokens
         return _resolve_function_aliases(_resolve_local_assignments(tokens))
     except Exception:
         return []
-
-
-def _protected_name_in_substitution(tokens: "list[str]", start: int) -> str:
-    """The protected program name a substitution starting at *start* could produce.
-
-    Scans forward until the substitution closes (``shlex`` splits it across tokens
-    because it splits on whitespace only) and returns the product name, or a
-    by-name kill program, if either appears inside it.  Returns "" when neither does.
-
-    The depth is read from the shared quote-aware walk, with the quote state
-    carried ACROSS tokens because ``shlex`` splits on whitespace and a quoted word
-    can span one. A private ``str.count`` walk closed the substitution at a QUOTED
-    ``)`` and stopped scanning there, so a name hidden after it was never seen --
-    an UNDER-deny for this rule, not the over-deny a previous audit of this line
-    recorded.
-    """
-    depth = 0
-    state = 0
-    ansi = False
-    for token in tokens[start:]:
-        walk = _shell_quote_walk(token, state=state, ansi=ansi)
-        depth += walk.paren_delta
-        state, ansi = walk.end_state, walk.end_ansi
-        m = _SELF_NAME_RE.search(token)
-        if m:
-            return m.group(0)
-        for verb in _KILL_BY_NAME_PROGRAMS:
-            if verb in token:
-                return verb
-        if depth <= 0 and state == 0 and token is not tokens[start]:
-            break
-    return ""
 
 
 _FUNC_DEF_RE = re.compile(r"\A(?:function\s+)?([A-Za-z_][A-Za-z0-9_]*)\s*\(\)")
@@ -1919,7 +1902,6 @@ def _decode_shell_quoted_literals(cmd: str) -> str:
     return _ANSI_C_QUOTE_RE.sub(_replace, cmd)
 
 
-@once_per_call(fresh=list)
 def _shell_tokens(cmd: str) -> list[str]:
     """Tokenize *cmd* the way a POSIX shell hands argv to a program.
 
@@ -1928,26 +1910,39 @@ def _shell_tokens(cmd: str) -> list[str]:
     empty-string concatenation (``g""it`` -> ``git``) and whitespace-run collapsing
     -- and NOTHING else: no tilde, no ``$HOME``, no path resolution.  This is the
     shared core of two callers that need the same token identity but must stop at
-    different points:
-
-    * :func:`normalize_shell_command` continues on to expand ``~``/``$HOME``,
-      because it feeds path matchers that decide FILE identity.
-    * :func:`_deny_segment_views` stops here, because expansion is
-      platform-dependent and would land the operator's real home path in the
-      audit trail -- see that function.
+    different points: :func:`normalize_shell_command` goes on to expand ``~``/``$HOME``;
+    :func:`_deny_segment_views` stops here.
 
     On parse failure (unbalanced quotes) falls back to whitespace splitting with
     quote/backslash stripping, so a hostile unterminated quote yields a degraded
     view rather than no view.
     """
+    return _shell_tokens_keyed((cmd, False))  # type: ignore[arg-type]
+
+
+def _structured_shell_tokens(cmd: str) -> list[str]:
+    """:func:`_shell_tokens` with the escape-aware empty-pair collapse of
+    :mod:`shell_normalizer_quote_pairs`, for the ssh-to-self scanner leg only. Quote-free
+    text reads the same in both modes, so it shares the plain memo entry."""
+    return _shell_tokens_keyed((cmd, _modes_may_diverge(cmd)))  # type: ignore[arg-type]
+
+
+@once_per_call(fresh=list)  # type: ignore[arg-type]  # keyed on the (cmd, preserve_structure) tuple
+def _shell_tokens_keyed(key: "tuple[str, bool]") -> list[str]:
+    """:func:`_shell_tokens` memoized per ``(cmd, preserve_structure)``; modes never cross."""
+    cmd, preserve_structure = key
     if not cmd or not cmd.strip():
         return []
+    if preserve_structure:
+        cmd = _drop_empty_quote_pairs(cmd)
     cmd = _decode_shell_quoted_literals(cmd)
     try:
         tokens = shlex.split(cmd, posix=True)
     except ValueError:
         # Unbalanced quotes or other parse errors — fall back to basic split.
         tokens = [t.strip("\"'\\") for t in cmd.split()]
+    if preserve_structure:
+        return [_drop_token_empty_pairs(token) for token in tokens]
     # Strip empty-string concatenation artifacts: ca""t -> cat, g''it -> git
     return [_EMPTY_QUOTE_RE.sub("", token) for token in tokens]
 
@@ -1978,9 +1973,14 @@ def normalize_shell_command(cmd: str) -> list[str]:
     # handled: shlex strips quotes and produces a literal ``$HOME/...`` token,
     # which the loop then expands safely without backslash reinterpretation.
 
+    return _expanded_tokens(_shell_tokens(cmd))
+
+
+def _expanded_tokens(tokens: "list[str]") -> list[str]:
+    """*tokens* with ``$HOME`` / ``${HOME}`` and a leading ``~`` expanded, per token."""
     home = os.path.expanduser("~")
     resolved: list[str] = []
-    for token in _shell_tokens(cmd):
+    for token in tokens:
         # Expand $HOME/${HOME} per-token (after shlex, so Windows backslashes
         # in the expanded path are never reinterpreted as escape characters).
         # Uses a callable replacement to avoid re.error on Windows where the
