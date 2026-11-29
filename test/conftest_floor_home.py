@@ -200,6 +200,34 @@ def _overlaps_a_real_data_home(path: pathlib.Path) -> "pathlib.Path | None":
     return None
 
 
+def _managed_root_over(path: pathlib.Path) -> "pathlib.Path | None":
+    """The live data home *path* equals or sits inside, with NO own-scratch exemption.
+
+    :func:`_overlaps_a_real_data_home` exempts this run's own scratch under
+    ``<home>/scratch`` because the isolation floor treats a path it created there as
+    test-owned. ``member_essential_context``'s managed-source guard grants no such
+    exemption -- it refuses a project workspace anywhere under ``~/.kiro/crew`` or
+    ``~/.kirocrew``, scratch included -- so the temp-base relocation
+    (:func:`conftest_floor_tmp._short_tmp_base_target`) keys off this stricter,
+    carve-out-free containment to move an agent's scratch ``TMPDIR`` out from under it.
+
+    Containment one way only: the guard refuses a base AT or BELOW a managed root. A base
+    ABOVE one (``Path.home()`` itself) holds nothing the guard refuses, so it is left.
+    """
+    try:
+        here = path.expanduser().resolve()
+    except OSError:  # an unreadable component cannot be a managed root
+        return None
+    for real in _REAL_DATA_HOMES:
+        try:
+            live = real.resolve()
+        except OSError:
+            live = real.absolute()
+        if here == live or live in here.parents:
+            return real
+    return None
+
+
 def _an_agent_inherited_the_live_home(value: str) -> bool:
     """Whether a Kiro Crew agent's shell handed this run the live ``KIROCREW_HOME``.
 
