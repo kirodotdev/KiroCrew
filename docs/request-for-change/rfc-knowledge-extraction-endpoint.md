@@ -5,7 +5,7 @@ author: Sergii Pogorielov
 created: 2026-11-29
 last-audited: 2026-11-29
 audited-at: 3384beb2fe
-doc-pr: null
+doc-pr: 44660
 implementation-prs: []
 tracking-issues: [44580]
 supersedes: []
@@ -18,8 +18,9 @@ Status: draft. Nothing is on main; acceptance is requested from a maintainer.
 It answers [#44580](https://github.com/kirodotdev/KiroCrew/issues/44580), which
 was routed to this process. Every code reference below was read at
 `3384beb2fe`. An implementation of sections D1-D7 exists on a local branch
-(`feat/knowledge-extraction-openai-endpoint`, not pushed, no pull request); the
-measurements in section 2 ran on an earlier build with the same request shape.
+(`feat/knowledge-extraction-openai-endpoint`, not pushed, no pull request). The
+measurements in section 2 ran on an earlier build with the same request shape,
+apart from the one re-run that section names.
 
 It lands on its own because it moves a data boundary in the sense of
 CONTRIBUTING.md: document text goes to a server other than the agent harness.
@@ -135,7 +136,10 @@ link, `qwen3.8-flash-next`, 262,144 tokens per slot.
 - The direct side lost 4 chunks, all cut off by its own fixed output cap of
   1,500 tokens (`finish_reason: length`); this model writes longer replies than
   the first. That is a defect in the measured build, and D4 sizes the cap
-  differently because of it.
+  differently because of it. A re-run of the direct side on the local branch,
+  with the cap sized as D4 says (3,988 tokens), extracted 26 of 26 chunks at
+  16.5 seconds per chunk: every reply ended normally, the longest used 1,736
+  tokens and took 27 seconds, and no name came near D4's 80-character limit.
 - The fixed per-call harness prefix was again about 1,630 tokens.
 - On 3 of 4 fresh harness sessions this model opened with a tool call, which the
   tool gate denied before the model answered. The first model made none.
@@ -145,8 +149,9 @@ link, `qwen3.8-flash-next`, 262,144 tokens per slot.
   shared history but does not prove it.
 
 Read together: on a small-slot local server the harness path loses most chunks;
-on a large-slot server it works, at more time per chunk, a resend the server
-must cache, and replies that are never schema-bound.
+on a large-slot server both paths extract every chunk, and the harness path
+costs more time per chunk (25.0 against 16.5 seconds), a resend the server must
+cache, and replies that are never schema-bound.
 
 Limits of these measurements: one machine, two models, one harness and one
 corpus, one run each, and the second run changed the model as well as the slot
@@ -222,14 +227,16 @@ host, so a config writer cannot point chunks somewhere new (G5).
 One stateless request per chunk: the system-less extraction prompt as a single
 user message, `temperature: 0`, an output cap,
 `chat_template_kwargs.enable_thinking: false`, and a JSON-schema
-`response_format` that caps the reply (15 entities, 10 relations, 120-character
-descriptions, a 600-character summary, a 100-character title, closed lists for
+`response_format` that caps the reply (15 entities, 10 relations, 80-character
+names, 120-character descriptions, a 600-character summary, a 100-character
+title, closed lists for
 entity types, relation types and categories). The source-summary prompt goes
 through the same worker with no schema. No tool definitions and no history are
 sent. A reply over 1 MB is discarded.
 
 The output cap is sized from the schema, so that the largest reply the schema
-allows fits under it; the fixed 1,500 tokens of the measured build cut off 4 of
+allows fits under it at 2 characters per token, which is why every string in
+the schema is bounded; the fixed 1,500 tokens of the measured build cut off 4 of
 26 replies on one model (section 2). A reply the server reports as cut off
 (`finish_reason: length`) is an unusable reply in the sense of D5, never a
 partial extraction.
