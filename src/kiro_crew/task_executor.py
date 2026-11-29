@@ -650,7 +650,7 @@ class _StepPrompt:
     def opened(self, ask: tool_permission.Ask) -> None:
         self._run.last_task_time = _time.time()
 
-    def closed(self, token: object, decision: str, by: str) -> None:
+    def closed(self, token: object, decision: str, by: str, cause: str) -> None:
         return None
 
 
