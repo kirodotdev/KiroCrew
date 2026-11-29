@@ -1507,26 +1507,20 @@ class KasHarness(MembershipHarness):
         *,
         agent_capabilities: dict[str, Any],
     ) -> list[dict[str, Any]]:
-        """The caller's list, with Crew's own servers marked as registry pointers.
+        """The caller's list; under an MCP registry, Crew's own servers as pointers.
 
         This host reads its own agent spec, so the session-level array is an
         override of same-named entries rather than the whole tool surface, and it
-        accepts every transport Crew injects.
-
-        On an engine known to read a session-level ``_meta.kiro.type`` (the
-        bundle's, :data:`kas_registry_loopback.POINTER_MIN_ENGINE_VERSION`), each
-        of Crew's own stdio elements is marked ``registry``. Without an MCP
-        registry the engine runs the element's own launch, so nothing changes;
-        under one it runs the catalog entry of that name, which reaches Crew's
-        loopback site (:mod:`kiro_crew.acp.kas_registry_loopback`). Any other
-        engine gets the same object back, byte-identical to before.
+        accepts every transport Crew injects. The same object comes back,
+        byte-identical, unless :func:`kas_registry_loopback.marks_pointers` says
+        this session's pointers would reach Crew's loopback site.
         """
-        from kiro_crew.acp import kas_registry_loopback  # noqa: PLC0415
+        from kiro_crew.acp import kas_registry_loopback as loopback  # noqa: PLC0415
 
-        version = self.bundle_engine_version or self.relay_engine_version
-        if not kas_registry_loopback.engine_resolves_session_pointers(version):
+        bundle = self.bundle_engine_version
+        if not loopback.marks_pointers(bundle or self.relay_engine_version, relay=not bundle):
             return requested
-        return kas_registry_loopback.mark_control_plane_pointers(requested)
+        return loopback.mark_control_plane_pointers(requested)
 
     # ── Seam 4: inbound requests the host answers ──
 

@@ -284,6 +284,27 @@ def _forget_tracing_switch():
 
 
 @per_test_guard
+def _cold_registry_loopback():
+    """Start each test with no registry loopback session, listener or child recorded.
+
+    ``acp.kas_registry_loopback`` keeps its session table and its governed and
+    listening flags process-wide, and ``dashboard.registry_loopback_site`` its
+    runner, sweeper and children. A session left by one test names an engine pid
+    to the next, a flag left set marks a later test's servers as pointers, and a
+    runner bound on a closed loop makes a later ``start()`` answer True without
+    listening.
+    """
+    loopback = sys.modules.get("kiro_crew.acp.kas_registry_loopback")
+    if loopback is not None:
+        loopback._reset_for_tests()
+    site = sys.modules.get("kiro_crew.dashboard.registry_loopback_site")
+    if site is not None:
+        site._BRIDGES.clear()
+        site._RUNNER = site._SWEEPER = site._STARTING = None
+    yield
+
+
+@per_test_guard
 def _reset_browser_media_watches():
     """Start each test with no media watch and no ending already handed over.
 

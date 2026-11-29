@@ -602,7 +602,7 @@ async def create_session(
     withheld_notice = "\n\n".join(n for n in (withheld_notice, *remote_notices) if n)
     # Before the request: under an MCP registry the engine reaches Crew's
     # loopback site for these while it serves session/new (kas_registry_loopback).
-    kas_registry_loopback.register(self.pid, wire_servers, str(session_work_dir))
+    await kas_registry_loopback.register_off_loop(self.pid, wire_servers, str(session_work_dir))
     from kiro_crew.acp import kas_memory
 
     kas_memory_mode = await kas_memory.runtime_memory_mode(self.acp_backend, kas_memory_mode)
@@ -1199,6 +1199,8 @@ async def _finish_create_session(
     # The token this session's stubs carry, so a later claim (warm-pool
     # rekey) can name THIS session instead of every session on the runtime.
     handle.stub_session_token = stub_token
+    # A later load of this session then replaces its loopback record, not adds one.
+    kas_registry_loopback.name_session(stub_token, session_id)
     handle.member_dispatch_mounted = member_dispatch_mounted
     # The projection's client obligation, on the driver that answers this
     # session's permission requests. Empty for a host with no mirror and for a

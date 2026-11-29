@@ -24,21 +24,24 @@ hosts exactly one session (:mod:`kiro_crew.acp.loopback_peer`). It then runs the
 very stdio launch, session token included, that the element named. This module
 holds that table.
 
-Pure bookkeeping, no I/O except the liveness probe of a recorded pid and the
-walk that finds a runtime's engine when a session is recorded.
+Bookkeeping. Its only I/O is the process table: the walk that finds a runtime's
+engine when a session is recorded, and the check that a recorded pid is still
+that process.
 """
 
 from __future__ import annotations
 
+import asyncio
 import logging
-import os
 import threading
-from collections.abc import Iterable, Mapping, MutableMapping
+from collections.abc import Callable, Iterable, Mapping, MutableMapping
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew import platform_compat
 from kiro_crew.acp.kas_agents_mcp_servers import MANAGED_MCP_SERVER_NAMES
 from kiro_crew.acp.loopback_peer import engine_pid
+from kiro_crew.executors import subprocess_executor
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
 logger = logging.getLogger(__name__)
@@ -116,13 +119,53 @@ class Launch:
     token: str
 
 
-# pid -> token -> server name -> Launch
-_TABLE: MutableMapping[int, dict[str, dict[str, Launch]]] = {}
+@dataclass
+class _Session:
+    """One recorded session: what it launches, and what says the record is stale."""
+
+    launches: dict[str, Launch]
+    #: The ACP session id; ``""`` until ``session/new`` has answered.
+    session_id: str
+    #: The engine's process start id when recorded. A pid is a number the host reuses.
+    started: str | None
+
+
+# engine pid -> session token -> _Session
+_TABLE: dict[int, dict[str, _Session]] = {}
 _LOCK = threading.Lock()
 _GOVERNED = threading.Event()
+#: Set while this gateway holds the loopback listener (the site sets and clears it).
+_LISTENING = threading.Event()
+#: Run once, when a status frame first shows the host is governed (the site's start).
+_on_governed: Callable[[], object] | None = None
 
 
-def register(pid: int | None, elements: Iterable[Any], cwd: str) -> int:
+def marks_pointers(version: str | None, *, relay: bool) -> bool:
+    """Whether a session on an engine at *version* sends Crew's servers as pointers.
+
+    Only where the catalog entry they then resolve to is answered by this
+    gateway: on a host under an MCP registry, with the loopback listener held by
+    this process (a port another process holds would be handed the calls), and
+    not on the kiro-cli relay on Windows, where the engine below kiro-cli is not
+    looked for (:func:`kiro_crew.acp.loopback_peer.engine_pid`). Anywhere else
+    the elements go out unmarked, as they did before the mark existed.
+    """
+    return (
+        engine_resolves_session_pointers(version)
+        and not (relay and platform_compat.IS_WINDOWS)
+        and _LISTENING.is_set()
+        and host_is_registry_governed()
+    )
+
+
+def _is_pointer(element: Any) -> bool:
+    return (
+        _is_control_plane(element)
+        and ((element.get("_meta") or {}).get("kiro") or {}).get("type") == "registry"
+    )
+
+
+def register(pid: int | None, elements: Iterable[Any], cwd: str, session_id: str = "") -> int:
     """Record the marked control-plane elements one session sends to the runtime at *pid*.
 
     *pid* is the process the gateway started. The record is kept under that
@@ -132,15 +175,19 @@ def register(pid: int | None, elements: Iterable[Any], cwd: str) -> int:
     Called before the ``session/new`` or ``session/load`` request goes out, since
     the engine resolves the catalog entry while it serves that request. Only a
     marked element that carries a session token is recorded. Returns the count.
+
+    *session_id* is the ACP session a ``session/load`` restores. A record this
+    engine already holds for that session is replaced: a reload mints a new
+    token for the same chat. So is one that never got a session id, which is a
+    start that did not finish. Any other record stays, and the engine then
+    hosts two sessions and is refused (:func:`resolve`).
     """
     if not pid:
         return 0
     launches: dict[str, Launch] = {}
     token = ""
     for element in elements:
-        if not _is_control_plane(element):
-            continue
-        if ((element.get("_meta") or {}).get("kiro") or {}).get("type") != "registry":
+        if not _is_pointer(element):
             continue
         element_token = _token_of(element)
         if not element_token or (token and element_token != token):
@@ -161,9 +208,33 @@ def register(pid: int | None, elements: Iterable[Any], cwd: str) -> int:
     if not launches:
         return 0
     engine = engine_pid(pid)
+    started = platform_compat.get_process_start_id(engine)
     with _LOCK:
-        _TABLE.setdefault(engine, {})[token] = launches
+        sessions = _TABLE.setdefault(engine, {})
+        for old in [t for t, s in sessions.items() if s.session_id in ("", session_id)]:
+            del sessions[old]
+        sessions[token] = _Session(launches, session_id, started)
     return len(launches)
+
+
+async def register_off_loop(
+    pid: int | None, elements: Iterable[Any], cwd: str, session_id: str = ""
+) -> int:
+    """:func:`register` for a caller on the event loop, since it reads the process table."""
+    pointers = [e for e in elements if _is_pointer(e)]
+    if not pointers:
+        return 0
+    return await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), register, pid, pointers, cwd, session_id
+    )
+
+
+def name_session(token: str, session_id: str) -> None:
+    """Give the session recorded as *token* the id ``session/new`` answered with."""
+    with _LOCK:
+        for sessions in _TABLE.values():
+            if token in sessions:
+                sessions[token].session_id = session_id
 
 
 def forget(token: str) -> None:
@@ -177,24 +248,21 @@ def forget(token: str) -> None:
                 del _TABLE[pid]
 
 
-def _alive(pid: int) -> bool:
-    if os.name == "nt":
-        # shortcut: Windows has no signal-0 probe; a dead pid is pruned when its
-        # handle is torn down (forget). Upgrade with OpenProcess if pids recycle.
-        return True
-    try:
-        os.kill(pid, 0)
-    except ProcessLookupError:
+def _same_process(pid: int, sessions: Mapping[str, _Session]) -> bool:
+    """Whether *pid* is still the engine process *sessions* were recorded for."""
+    if not platform_compat.pid_exists(pid):
         return False
-    except PermissionError:
-        return True
-    return True
+    now = platform_compat.get_process_start_id(pid)
+    return all(s.started is None or now is None or s.started == now for s in sessions.values())
 
 
 def candidate_pids() -> frozenset[int]:
-    """The engine pids that currently have a recorded session, dead ones pruned."""
+    """The engine pids that currently have a recorded session.
+
+    A pid whose process has ended, or that now names another process, is pruned.
+    """
     with _LOCK:
-        for pid in [p for p in _TABLE if not _alive(p)]:
+        for pid in [p for p, sessions in _TABLE.items() if not _same_process(p, sessions)]:
             del _TABLE[pid]
         return frozenset(_TABLE)
 
@@ -218,8 +286,8 @@ def resolve(pid: int, server: str) -> Launch | None:
                     server,
                 )
             return None
-        (launches,) = sessions.values()
-        return launches.get(server)
+        (session,) = sessions.values()
+        return session.launches.get(server)
 
 
 def token_live(pid: int, token: str) -> bool:
@@ -236,6 +304,22 @@ def note_access_mode(mode: Any) -> None:
             "the account's MCP registry is in force on this host; KAS sessions now "
             "start one per engine process so the loopback site can attest them"
         )
+        if _on_governed is not None:
+            _on_governed()
+
+
+def when_governed(callback: Callable[[], object]) -> None:
+    """Have *callback* run when a status frame first shows this host is governed."""
+    global _on_governed
+    _on_governed = callback
+
+
+def set_listening(held: bool) -> None:
+    """Record whether this gateway holds the loopback listener."""
+    if held:
+        _LISTENING.set()
+    else:
+        _LISTENING.clear()
 
 
 def host_is_registry_governed() -> bool:
@@ -245,7 +329,8 @@ def host_is_registry_governed() -> bool:
     try:
         from kiro_crew.config import KiroCrewConfig  # noqa: PLC0415
 
-        return bool(KiroCrewConfig.load().agent.mcp_registry_mode)
+        # ``is True``: the declared flag alone counts, never a stand-in config object.
+        return KiroCrewConfig.load().agent.mcp_registry_mode is True
     except Exception:  # noqa: BLE001 - an unreadable config reads as not declared
         return False
 
@@ -263,6 +348,9 @@ def with_loopback_no_proxy(env: MutableMapping[str, str]) -> None:
 
 
 def _reset_for_tests() -> None:
+    global _on_governed
     with _LOCK:
         _TABLE.clear()
     _GOVERNED.clear()
+    _LISTENING.clear()
+    _on_governed = None

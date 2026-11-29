@@ -416,10 +416,14 @@ for such a client pointer it runs the **catalog** entry of that name with the
 client's `env` and `headers` stripped. So no session token can travel with it.
 
 From engine **0.66.117** (the one Kiro Crew's bundle pins) Kiro Crew marks its
-own session-level elements that way. Without a registry the engine falls back to
-the element's own launch, so nothing changes there. Under a registry, the
-administrator lists each Crew server as a `streamable-http` remote on the
-user's loopback, with no header and no secret:
+own session-level elements that way, on a host under a registry only. A host
+with no registry sends them unmarked, exactly as before. Declare the registry
+with `kirocrew config set agent.mcp_registry_mode true` so the first chat after
+a gateway start is marked already; without it Kiro Crew learns of the registry
+from the first chat's status frame, so that one chat still goes out unmarked
+and fails as described at the end of this section. Under a
+registry, the administrator lists each Crew server as a `streamable-http` remote
+on the user's loopback, with no header and no secret:
 
 ```json
 {
@@ -434,8 +438,9 @@ One entry per server name in the tables above (`kirocrew-cron`, `kirocrew-guide`
 `kirocrew-mate`, ... with the same path pattern). The port is fixed: the catalog
 validates `url` before it expands any `${VAR}`, so it cannot be a variable.
 
-The gateway listens on `127.0.0.1:5470` for this alone (not a dashboard route)
-and decides who is calling from the TCP peer:
+On a host under a registry the gateway listens on `127.0.0.1:5470` for this
+alone (not a dashboard route); a host with no registry never opens the port. It
+decides who is calling from the TCP peer:
 
 | A request from | Answer |
 |---|---|
@@ -461,8 +466,13 @@ What this does not cover:
   read it: their sessions are marked, and the site finds the engine below
   kiro-cli;
 - the kiro-cli relay on Windows: the engine runs below kiro-cli there and is
-  not looked for, so it is answered 403;
-- a second gateway on the same machine: only one can hold the port;
+  not looked for, so those sessions are sent unmarked;
+- a second gateway on the same machine, or a port another program holds: only
+  the gateway that holds the port marks its sessions, and the other one's start
+  without Kiro Crew's servers, as before;
+- the engine's own sandbox: a server reached this way is started by the
+  gateway, outside the sandbox the engine would have started it in, with the
+  gateway's environment. It is the launch Kiro Crew wrote for that session;
 - a process running as the same OS user that can read the engine's memory or
   inject into it. That is the same boundary the session token in the engine's
   environment has today.

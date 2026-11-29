@@ -32,6 +32,8 @@ import subprocess
 import sys
 from collections.abc import Iterable
 
+from kiro_crew.subprocess_utf8 import UTF8_TEXT
+
 logger = logging.getLogger(__name__)
 
 _LOOPBACK_HEX = "0100007F"  # 127.0.0.1 as /proc/net/tcp prints it (little-endian)
@@ -157,12 +159,19 @@ def pid_from_lsof(output: str, server_port: int, peer_port: int) -> int | None:
 
 
 def _darwin(server_port: int, peer_port: int, wanted: frozenset[int]) -> int | None:
-    # shortcut: lsof costs a process spawn per new connection (the MCP client keeps
-    # its connection alive, so this is per session, not per call); move to libproc
-    # (proc_pidfdinfo PROC_PIDFDSOCKETINFO) if that shows up in start times.
+    # shortcut: lsof costs a process spawn per request, off the event loop (the
+    # site runs this lookup in the subprocess executor); move to libproc
+    # (proc_pidfdinfo PROC_PIDFDSOCKETINFO) if that shows up in call times.
+    from kiro_crew import platform_compat  # noqa: PLC0415
+
+    # From the system directories, never PATH: an entry the agent can write would
+    # otherwise choose what answers here.
+    lsof = platform_compat.trusted_system_bin("lsof")
+    if lsof is None:
+        return None
     out = subprocess.run(
         [
-            "/usr/sbin/lsof",
+            lsof,
             "-nP",
             "-a",
             "-p",
@@ -172,9 +181,9 @@ def _darwin(server_port: int, peer_port: int, wanted: frozenset[int]) -> int | N
             "pn",
         ],
         capture_output=True,
-        text=True,
         timeout=5,
         check=False,
+        **UTF8_TEXT,
     ).stdout
     found = pid_from_lsof(out, server_port, peer_port)
     return found if found in wanted else None

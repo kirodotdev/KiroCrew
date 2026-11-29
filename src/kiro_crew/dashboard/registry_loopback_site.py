@@ -17,6 +17,11 @@ it. Everything else is answered 403 with no detail: another local process, a
 child the engine spawned (a shell tool has its own pid), a request relayed by a
 local proxy or tunnel (its peer is the proxy), a shared engine process, a
 session already torn down.
+
+The port is bound only on a host under an MCP registry (:func:`start_when_governed`),
+and sessions are marked only while it is held. A child started here is the gateway's
+own, outside the sandbox the engine would have started it in; gatewayd is told which
+session it serves by a claim for the child's pid (:meth:`_Bridge.claim`).
 """
 
 from __future__ import annotations
@@ -34,6 +39,9 @@ from aiohttp import web
 
 from kiro_crew.acp import kas_registry_loopback as reg
 from kiro_crew.acp.loopback_peer import peer_pid
+from kiro_crew.executors import subprocess_executor
+from kiro_crew.mcp_gateway.claim import send_claim
+from kiro_crew.session_token_sig import verify_session_token
 
 logger = logging.getLogger(__name__)
 
@@ -101,6 +109,25 @@ class _Bridge:
         elif len(self.backlog) < _BACKLOG_CAP:
             self.backlog.append(msg)
 
+    async def claim(self) -> None:
+        """Tell gatewayd which session this child's connection serves.
+
+        gatewayd takes a session token only from a process under the runtime
+        that session's claim named, and this child is under the gateway, not the
+        engine. The gateway has already attested the engine, so it names the
+        child itself: a claim for the child's own pid, with no token, reaches
+        this child's connection and no other. Sent before every call, because
+        it lands only once the stub has registered, a restarted daemon forgets
+        it, and a claim that changes nothing costs one socket round trip.
+        """
+        args = self.launch.args
+        socket_path = args[args.index("--socket") + 1] if "--socket" in args[:-1] else ""
+        if not socket_path or self.proc is None:
+            return
+        session_key = await asyncio.to_thread(verify_session_token, self.launch.token)
+        if session_key:
+            await send_claim(socket_path, self.proc.pid, session_key)
+
     async def send(self, msg: Any) -> None:
         assert self.proc is not None and self.proc.stdin is not None
         self.proc.stdin.write(json.dumps(msg, separators=(",", ":")).encode() + b"\n")
@@ -122,19 +149,29 @@ class _Bridge:
 _BRIDGES: dict[str, _Bridge] = {}
 _RUNNER: web.AppRunner | None = None
 _SWEEPER: asyncio.Task[None] | None = None
+_STARTING: asyncio.Task[bool] | None = None  # held so the deferred start is not collected
 
 
 def _forbidden() -> web.Response:
     return web.Response(status=403, text="forbidden")
 
 
-def _attest(request: web.Request) -> int | None:
-    """The engine pid behind *request*, or None (refuse)."""
+def _engine_behind(server_port: int, peer_port: int) -> int | None:
+    return peer_pid(server_port, peer_port, reg.candidate_pids())
+
+
+async def _attest(request: web.Request) -> int | None:
+    """The engine pid behind *request*, or None (refuse).
+
+    Off the event loop: the lookup reads the process table and, on macOS, runs ``lsof``.
+    """
     peer = request.transport.get_extra_info("peername") if request.transport else None
     sock = request.transport.get_extra_info("sockname") if request.transport else None
     if not peer or not sock or peer[0] != reg.LOOPBACK_HOST:
         return None
-    return peer_pid(int(sock[1]), int(peer[1]), reg.candidate_pids())
+    return await asyncio.get_running_loop().run_in_executor(
+        subprocess_executor(), _engine_behind, int(sock[1]), int(peer[1])
+    )
 
 
 async def _sse(
@@ -161,7 +198,7 @@ async def _sse(
 
 async def _handle(request: web.Request) -> web.StreamResponse:
     server = request.match_info["server"]
-    pid = _attest(request)
+    pid = await _attest(request)
     if pid is None:
         return _forbidden()
     sid = request.headers.get(SESSION_HEADER)
@@ -207,6 +244,7 @@ async def _handle(request: web.Request) -> web.StreamResponse:
     if not all(isinstance(m, dict) for m in messages):
         return web.Response(status=400)
 
+    started_here = bridge is None
     if bridge is None:
         if not any(m.get("method") == "initialize" for m in messages):
             return web.Response(status=400, text="missing session")
@@ -223,6 +261,9 @@ async def _handle(request: web.Request) -> web.StreamResponse:
         _BRIDGES[sid] = bridge
 
     request_ids = {m["id"] for m in messages if "id" in m and "method" in m}
+    if request_ids and not started_here:
+        # Not on the request that started the child: it has not registered yet.
+        await bridge.claim()
     queue = asyncio.Queue[dict[str, Any] | None]()
     for rid in request_ids:
         bridge.waiting[rid] = queue
@@ -248,7 +289,9 @@ async def _sweep() -> None:
     """Close bridges whose session or engine is gone."""
     while True:
         await asyncio.sleep(_SWEEP_SECS)
-        live = reg.candidate_pids()
+        live = await asyncio.get_running_loop().run_in_executor(
+            subprocess_executor(), reg.candidate_pids
+        )
         for sid, bridge in list(_BRIDGES.items()):
             gone = bridge.pid not in live or not reg.token_live(bridge.pid, bridge.launch.token)
             if gone or (bridge.proc is not None and bridge.proc.returncode is not None):
@@ -259,6 +302,26 @@ def build_app() -> web.Application:
     app = web.Application(client_max_size=_LINE_LIMIT)
     app.router.add_route("*", reg.PATH_PREFIX + "{server}", _handle)
     return app
+
+
+async def start_when_governed() -> None:
+    """Bind now on a host declared governed, else once a status frame says it is.
+
+    A host with no MCP registry never holds the port. Sessions are marked only
+    while this gateway holds it (``kas_registry_loopback.marks_pointers``), so
+    the session whose status frame brings the news is the last one unmarked.
+    """
+    if reg.host_is_registry_governed():
+        await start()
+        return
+    loop = asyncio.get_running_loop()
+
+    def _start() -> None:
+        global _STARTING
+        _STARTING = loop.create_task(start(), name="registry-loopback-start")
+
+    # The frame is read on this loop; call_soon_threadsafe holds if that changes.
+    reg.when_governed(lambda: loop.call_soon_threadsafe(_start))
 
 
 async def start() -> bool:
@@ -282,14 +345,18 @@ async def start() -> bool:
         return False
     _RUNNER = runner
     _SWEEPER = asyncio.create_task(_sweep(), name="registry-loopback-sweep")
+    reg.set_listening(True)
     return True
 
 
-async def stop() -> None:
-    global _RUNNER, _SWEEPER
-    if _SWEEPER is not None:
-        _SWEEPER.cancel()
-        _SWEEPER = None
+async def stop(_app: web.Application | None = None) -> None:
+    """Close the listener and every child. Also the dashboard app's cleanup hook."""
+    global _RUNNER, _SWEEPER, _STARTING
+    reg.set_listening(False)
+    for task in (_SWEEPER, _STARTING):
+        if task is not None:
+            task.cancel()
+    _SWEEPER = _STARTING = None
     for sid in list(_BRIDGES):
         await _drop(sid)
     if _RUNNER is not None:

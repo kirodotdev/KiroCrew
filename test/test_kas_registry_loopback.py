@@ -102,17 +102,76 @@ def test_unmarked_or_tokenless_elements_are_not_recorded():
 def test_an_engine_process_with_two_sessions_is_refused():
     pid = os.getpid()
     reg.register(pid, reg.mark_control_plane_pointers([_element(token="a")]), "/w")
+    reg.name_session("a", "sess-a")
     reg.register(pid, reg.mark_control_plane_pointers([_element(token="b")]), "/w")
     assert reg.resolve(pid, "kirocrew-core") is None
     reg.forget("b")
     assert reg.resolve(pid, "kirocrew-core").token == "a"
 
 
-@pytest.mark.skipif(os.name == "nt", reason="no signal-0 probe on Windows")
+def test_a_reload_of_the_same_session_replaces_its_record():
+    """``session/load`` after an MCP change mints a new token for the same chat."""
+    pid = os.getpid()
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="a")]), "/w")
+    reg.name_session("a", "sess-1")
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="b")]), "/w", "sess-1")
+    assert reg.resolve(pid, "kirocrew-core").token == "b"
+    assert not reg.token_live(pid, "a")
+    # A load of ANOTHER session on the same engine is a second session.
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="c")]), "/w", "sess-2")
+    assert reg.resolve(pid, "kirocrew-core") is None
+
+
+def test_a_start_that_never_finished_does_not_count_as_a_session():
+    """A failed ``session/new`` leaves a record with no session id; the retry replaces it."""
+    pid = os.getpid()
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="a")]), "/w")
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="b")]), "/w")
+    assert reg.resolve(pid, "kirocrew-core").token == "b"
+    reg.register(pid, reg.mark_control_plane_pointers([_element(token="c")]), "/w", "sess-9")
+    assert reg.resolve(pid, "kirocrew-core").token == "c"
+
+
 def test_a_dead_engine_pid_is_pruned():
     dead = 2**22 + 12345  # above the default pid_max, never a live process
     reg.register(dead, reg.mark_control_plane_pointers([_element()]), "/w")
     assert dead not in reg.candidate_pids()
+
+
+def test_a_pid_that_now_names_another_process_is_pruned(monkeypatch):
+    from kiro_crew import platform_compat
+
+    pid = os.getpid()
+    reg.register(pid, reg.mark_control_plane_pointers([_element()]), "/w")
+    assert pid in reg.candidate_pids()
+    # The engine ended and the host handed its pid to a process started later.
+    monkeypatch.setattr(platform_compat, "get_process_start_id", lambda _pid: "a-later-start")
+    assert pid not in reg.candidate_pids()
+    assert reg.resolve(pid, "kirocrew-core") is None
+
+
+def test_servers_are_marked_only_where_the_site_would_answer(monkeypatch):
+    def marks(version="0.66.117", relay=False):
+        return reg.marks_pointers(version, relay=relay)
+
+    assert not marks(), "a host with no MCP registry sends them unmarked"
+    reg.note_access_mode("registry")
+    assert not marks(), "the listener is not held: a pointer would reach whoever holds the port"
+    reg.set_listening(True)
+    assert marks() and marks("0.66.145", relay=True)
+    assert not marks("0.66.62", relay=True), "an engine that drops the mark"
+    monkeypatch.setattr(reg.platform_compat, "IS_WINDOWS", True)
+    assert marks(), "the bundle engine is the recorded process on Windows too"
+    assert not marks("0.66.145", relay=True), "the engine below kiro-cli is not looked for there"
+
+
+def test_a_stand_in_config_object_does_not_declare_the_host_governed(monkeypatch):
+    from unittest.mock import MagicMock
+
+    from kiro_crew.config import KiroCrewConfig
+
+    monkeypatch.setattr(KiroCrewConfig, "load", lambda: MagicMock())
+    assert reg.host_is_registry_governed() is False
 
 
 def test_governed_flag_from_status_frame():
@@ -231,6 +290,7 @@ async def test_site_serves_the_attested_session_and_refuses_the_rest():
             element = _element(token="tok-live")
             element["args"] = ["-c", _ECHO_SERVER]
             reg.register(os.getpid(), reg.mark_control_plane_pointers([element]), os.getcwd())
+            reg.name_session("tok-live", "sess-live")
 
             async with http.post(url, json=init) as resp:
                 assert resp.status == 200
@@ -473,3 +533,30 @@ async def test_site_keeps_each_runtime_to_its_own_session(tmp_path, monkeypatch)
         assert '"name": "tok-first"' in await callers.answer(first)
         # A process tree nobody registered is refused.
         assert await callers.answer(outsider) == "403"
+
+
+# ── when the site binds ──
+
+
+@pytest.mark.asyncio
+async def test_the_site_binds_only_on_a_governed_host(monkeypatch):
+    from kiro_crew.dashboard import registry_loopback_site as site
+
+    bound = asyncio.Event()
+
+    async def _start() -> bool:
+        bound.set()
+        return True
+
+    monkeypatch.setattr(site, "start", _start)
+    # No registry declared and no status frame yet: the port is left alone.
+    await site.start_when_governed()
+    assert not bound.is_set()
+    # The first status frame that reports registry mode binds it.
+    reg.note_access_mode("registry")
+    await asyncio.wait_for(bound.wait(), 30)
+
+    # A host already known to be governed binds at once.
+    bound.clear()
+    await site.start_when_governed()
+    assert bound.is_set()
