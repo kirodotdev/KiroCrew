@@ -51,7 +51,9 @@ run, and the 409 a later press gets while it is in flight, can last that
 long too; the later press follows the run instead. This bounds the press,
 not the gateway: a turn a person starts in another session never waits on it.
 A global cap on attended turns at the dispatch every send and Resume reaches
-is a design of its own, and replaces this bound once it lands.
+is a design of its own, and replaces this bound once it lands. The candidates
+not yet dispatched are readable through :func:`waiting_names`, so a restart or
+stop during the run records them with the running ones.
 
 Every resumed turn keeps the person's provenance (the press is the owner's)
 but starts at BACKGROUND priority (``START_BACKGROUND_META_KEY`` on its queue
@@ -120,6 +122,14 @@ RESUME_ALL_MAX_RUNNING = 4
 #: flight, if any. Read and written only on the event loop with no await between
 #: the check and the set, so two presses cannot both start a run.
 _RUN_ATTR = "_resume_all_run"
+#: The ``DashboardState`` attribute holding the names the latest run has not yet
+#: dispatched or refused.
+_WAITING_ATTR = "_resume_all_waiting"
+
+
+def waiting_names(state: object) -> frozenset[str]:
+    """The sessions a resume-all run still holds behind its bound, not yet started."""
+    return frozenset(getattr(state, _WAITING_ATTR, None) or ())
 
 
 def _crew_roots(state: DashboardState) -> dict[str, str]:
@@ -336,7 +346,18 @@ async def _resume_candidates(
         _release_after(slot)
         resumed.append(name)
 
-    await asyncio.gather(*(_one(name, slot) for name, slot in candidates))
+    # The candidates not yet dispatched, which a restart's record must still name
+    # (``waiting_names``): they run no turn yet, so no turn marker names them.
+    waiting = {name for name, _slot in candidates}
+    setattr(state, _WAITING_ATTR, waiting)
+
+    async def _one_then_done(name: str, slot: _ChatSlot) -> None:
+        try:
+            await _one(name, slot)
+        finally:
+            waiting.discard(name)
+
+    await asyncio.gather(*(_one_then_done(name, slot) for name, slot in candidates))
 
     if candidates:
         logger.info(
