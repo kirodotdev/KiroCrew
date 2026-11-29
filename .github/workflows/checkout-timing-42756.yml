@@ -1,0 +1,167 @@
+# TEMPORARY (#42756): times three checkout shapes for ci.yml's `changes` job on
+# the fleet runner that job uses, for this pull request's own merge commit, and
+# prints the git state of the first round so the shapes can be compared. It
+# reads nothing but the public repository, anonymously, and writes only under
+# $RUNNER_TEMP. Delete this file once the numbers are posted on the issue.
+name: Checkout timing (temporary, #42756)
+
+on:
+  pull_request:
+    types: [opened, synchronize]
+
+permissions:
+  contents: read
+
+jobs:
+  timing:
+    name: Checkout timing (temporary, #42756)
+    runs-on: ${{ github.repository == 'kirodotdev/KiroCrew' && contains(fromJSON(vars.CODEBUILD_ACTOR_IDS || '[]'), github.actor_id) && (github.event_name == 'push' || github.event_name == 'merge_group' || (github.event_name == 'pull_request' && (github.event.action == 'opened' || github.event.action == 'synchronize') && github.event.pull_request.head.repo.full_name == github.repository)) && format('codebuild-kirocrew-gha-linux-{0}-{1}', github.run_id, github.run_attempt) || github.repository == 'kirodotdev/KiroCrew' && 'kirocrew-linux-4-core' || 'ubuntu-latest' }}
+    timeout-minutes: 45
+    steps:
+      - name: Time today's shape, the tree refetch and files-first
+        env:
+          SHA: ${{ github.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          ROUNDS: "5"
+        run: |
+          set -euo pipefail
+          url="${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}"
+          ref="refs/remotes/pull/${PR}/merge"
+          work="${RUNNER_TEMP}/checkout-timing"
+          csv="${work}.csv"
+          mkdir -p "$work"
+          : > "$csv"
+          now() { date +%s.%N; }
+          # Seconds from $1 to $2 for phase $3 of shape $4, round $5.
+          rec() { python3 -c 'import sys; print("%s,%s,%s,%.2f" % (sys.argv[3], sys.argv[4], sys.argv[5], float(sys.argv[2]) - float(sys.argv[1])))' "$@" | tee -a "$csv"; }
+          # `git checkout`, printing the wall time of its first `Updating files` progress line.
+          checkout_stamped() {
+            { git checkout --progress --force "$1" 2>&1 1>/dev/null; } | python3 -c '
+          import sys, time
+          seen = None
+          buf = b""
+          while True:
+              chunk = sys.stdin.buffer.read1(65536)
+              if not chunk:
+                  break
+              if seen is None:
+                  buf = (buf + chunk)[-4096:]
+                  if b"Updating files" in buf:
+                      seen = time.time()
+          print("%.6f" % (seen if seen is not None else time.time()))
+          '
+          }
+          init_repo() {
+            git init -q "$1"
+            cd "$1"
+            git remote add origin "$url"
+            git config --local gc.auto 0
+          }
+          blobless_fetch() {
+            git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --filter=blob:none origin \
+              '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' "+${SHA}:${ref}"
+          }
+          # The git state the `changes` job reads (issue #42756, step 3).
+          state() {
+            {
+              echo "## rev-parse HEAD HEAD^{tree} HEAD^1"; git rev-parse HEAD 'HEAD^{tree}' HEAD^1
+              echo "## merge-base HEAD^1 HEAD"; git merge-base HEAD^1 HEAD
+              echo "## rev-list --count HEAD"; git rev-list --count HEAD
+              # Both clones fetch every branch, a minute apart, and a push in between
+              # moves `--all`; so count over the first (today) clone's ref tips.
+              echo "## rev-list --count <today's ref tips>"
+              cut -d ' ' -f 1 "$work/tips-today.txt" | git rev-list --count --ignore-missing --stdin
+              echo "## rev-parse --short HEAD"; git rev-parse --short HEAD
+              echo "## diff --name-status HEAD^1 HEAD"; git diff --name-status HEAD^1 HEAD
+              echo "## diff -U0 HEAD^1 HEAD"; git diff -U0 HEAD^1 HEAD
+              echo "## ls-files -s"; git ls-files -s
+              echo "## status --porcelain"; git status --porcelain
+              echo "## working tree sha256"; git ls-files -z | xargs -0 sha256sum | sha256sum
+              echo "## config --local --list"; git config --local --list
+            } > "$1"
+          }
+          shape_today() { # round
+            local d="$work/today-$1" t0 t1 t2 tf
+            t0=$(now); init_repo "$d"; blobless_fetch; t1=$(now)
+            git sparse-checkout disable
+            git config --local --unset-all extensions.worktreeConfig || true
+            tf=$(checkout_stamped "$ref"); t2=$(now)
+            rec "$t0" "$t1" today "$1" fetch; rec "$t1" "$tf" today "$1" wait_to_first_file
+            rec "$tf" "$t2" today "$1" write; rec "$t0" "$t2" today "$1" total
+            if [ "$1" = 1 ]; then
+              git for-each-ref --format='%(objectname) %(refname)' > "$work/tips-today.txt"
+              echo "today rev-list --count --all: $(git rev-list --count --all)"
+              state "$work/state-today.txt"
+            fi
+            cd "$work"; rm -rf "$d"
+          }
+          shape_tree_refetch() { # round
+            local d="$work/nwf-$1" t0 t1 t2 t3 t4 tree
+            t0=$(now); init_repo "$d"; blobless_fetch; t1=$(now)
+            # actions/checkout v7.0.1 with `sparse-checkout: .github` (cone mode)
+            git sparse-checkout set .github
+            git checkout --progress --force "$ref" 2>/dev/null; t2=$(now)
+            # the new step of the `changes` job
+            tree="$(git rev-parse 'HEAD^{tree}')"
+            git fetch --refetch --no-filter --no-tags --no-write-fetch-head \
+              --no-recurse-submodules --no-auto-maintenance origin "$tree"
+            t3=$(now)
+            git sparse-checkout disable
+            git config --local --unset-all extensions.worktreeConfig
+            t4=$(now)
+            rec "$t0" "$t1" tree_refetch "$1" fetch; rec "$t1" "$t2" tree_refetch "$1" sparse_checkout
+            rec "$t2" "$t3" tree_refetch "$1" tree_fetch; rec "$t3" "$t4" tree_refetch "$1" write
+            rec "$t0" "$t4" tree_refetch "$1" total
+            if [ "$1" = 1 ]; then
+              echo "tree refetch rev-list --count --all: $(git rev-list --count --all)"
+              state "$work/state-tree-refetch.txt"
+            fi
+            cd "$work"; rm -rf "$d"
+          }
+          shape_files_first() { # round
+            local d="$work/f-$1" t0 t1 t2 t3 tf
+            t0=$(now); init_repo "$d"
+            git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=2 origin "+${SHA}:${ref}"
+            t1=$(now)
+            git sparse-checkout disable
+            git config --local --unset-all extensions.worktreeConfig || true
+            tf=$(checkout_stamped "$ref"); t2=$(now)
+            git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --filter=blob:none --unshallow origin \
+              '+refs/heads/*:refs/remotes/origin/*' '+refs/tags/*:refs/tags/*' "+${SHA}:${ref}"
+            t3=$(now)
+            rec "$t0" "$t1" files_first "$1" depth2_fetch; rec "$t1" "$t2" files_first "$1" checkout
+            rec "$t2" "$t3" files_first "$1" unshallow; rec "$t0" "$t3" files_first "$1" total
+            cd "$work"; rm -rf "$d"
+          }
+          for r in $(seq 1 "$ROUNDS"); do
+            shape_today "$r"
+            shape_tree_refetch "$r"
+            shape_files_first "$r"
+          done
+          echo "state digest today:        $(sha256sum < "$work/state-today.txt" | cut -d ' ' -f 1)"
+          echo "state digest tree refetch: $(sha256sum < "$work/state-tree-refetch.txt" | cut -d ' ' -f 1)"
+          if cmp -s "$work/state-today.txt" "$work/state-tree-refetch.txt"; then
+            echo "git state: IDENTICAL"
+          else
+            echo "git state: DIFFERS"
+            diff "$work/state-today.txt" "$work/state-tree-refetch.txt" | head -40 || true
+          fi
+          echo "::group::git state, today's shape"; cat "$work/state-today.txt"; echo "::endgroup::"
+          echo "::group::git state, tree refetch"; cat "$work/state-tree-refetch.txt"; echo "::endgroup::"
+          python3 - "$csv" "$(git version)" <<'PY' | tee -a "$GITHUB_STEP_SUMMARY"
+          import csv, statistics, sys
+          rows = list(csv.reader(open(sys.argv[1])))
+          print("### Checkout timing, PR merge commit (#42756)\n")
+          print("`%s`\n" % sys.argv[2])
+          print("| shape | round | phase | s |\n|---|---|---|---|")
+          for shape, rnd, phase, s in rows:
+              print("| %s | %s | %s | %s |" % (shape, rnd, phase, s))
+          print("\n| shape | phase | median s | min s | max s |\n|---|---|---|---|---|")
+          keys = []
+          for shape, _, phase, _ in rows:
+              if (shape, phase) not in keys:
+                  keys.append((shape, phase))
+          for shape, phase in keys:
+              vals = [float(s) for sh, _, ph, s in rows if (sh, ph) == (shape, phase)]
+              print("| %s | %s | %.2f | %.2f | %.2f |" % (shape, phase, statistics.median(vals), min(vals), max(vals)))
+          PY
