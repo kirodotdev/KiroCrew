@@ -6594,6 +6594,7 @@
       "exit_fullscreen": "Salir de pantalla completa",
       "fullscreen_shortcut": "Pantalla completa ({{shortcut}})",
       "exit_fullscreen_shortcut": "Salir de pantalla completa ({{shortcut}})",
+      "copy_all_output": "Copiar toda la salida",
       "find": "Buscar"
     },
     "tabCloseMenu": {

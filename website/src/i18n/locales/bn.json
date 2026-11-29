@@ -6418,6 +6418,7 @@
       "exit_fullscreen": "পূর্ণ স্ক্রিন থেকে বের হন",
       "fullscreen_shortcut": "পূর্ণ স্ক্রিন ({{shortcut}})",
       "exit_fullscreen_shortcut": "পূর্ণ স্ক্রিন থেকে বের হন ({{shortcut}})",
+      "copy_all_output": "সব আউটপুট কপি করো",
       "find": "খুঁজুন"
     },
     "tabCloseMenu": {

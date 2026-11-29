@@ -6242,6 +6242,7 @@
       "exit_fullscreen": "전체 화면 종료",
       "fullscreen_shortcut": "전체 화면 ({{shortcut}})",
       "exit_fullscreen_shortcut": "전체 화면 종료 ({{shortcut}})",
+      "copy_all_output": "전체 출력 복사",
       "find": "찾기"
     },
     "tabCloseMenu": {

@@ -6594,6 +6594,7 @@
       "exit_fullscreen": "Esci da schermo intero",
       "fullscreen_shortcut": "Schermo intero ({{shortcut}})",
       "exit_fullscreen_shortcut": "Esci da schermo intero ({{shortcut}})",
+      "copy_all_output": "Copia tutto l’output",
       "find": "Trova"
     },
     "tabCloseMenu": {

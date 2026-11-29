@@ -6770,6 +6770,7 @@
       "exit_fullscreen": "Выйти из полноэкранного режима",
       "fullscreen_shortcut": "Полный экран ({{shortcut}})",
       "exit_fullscreen_shortcut": "Выйти из полноэкранного режима ({{shortcut}})",
+      "copy_all_output": "Копировать весь вывод",
       "find": "Найти"
     },
     "tabCloseMenu": {
