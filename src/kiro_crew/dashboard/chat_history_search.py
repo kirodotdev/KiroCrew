@@ -47,6 +47,7 @@ from kiro_crew.dashboard.system_notices import is_speech_row
 from kiro_crew.dashboard.transcript_snapshot import SNAPSHOT_ATTEMPTS
 from kiro_crew.history import SEARCH_MIN_CHARS
 from kiro_crew.history_projection import TranscriptRevisionChanged
+from kiro_crew.imessage.plaintext import _grapheme_boundary
 from kiro_crew.messaging.outbound_files import (
     is_remote_destination,
     iter_local_refs,
@@ -339,7 +340,10 @@ def snippet_text(text: str) -> str:
 
 def _plain_snippet(text: str) -> str:
     flat = " ".join(text.split())
-    return flat if len(flat) <= PLAIN_SNIPPET_MAX else flat[:PLAIN_SNIPPET_MAX] + "…"
+    if len(flat) <= PLAIN_SNIPPET_MAX:
+        return flat
+    cut = _grapheme_boundary(flat, PLAIN_SNIPPET_MAX) or PLAIN_SNIPPET_MAX
+    return flat[:cut] + "…"
 
 
 def _without_widgets(content: str, widgets: list) -> str:
@@ -486,7 +490,10 @@ def _row_matches(row: _Row, query: Any) -> bool:
 def _label(text: str) -> str:
     """*text* redacted, then cut to ``MAX_LABEL_CHARS``, as a hit lists it."""
     shown = shown_text(text)
-    return shown if len(shown) <= MAX_LABEL_CHARS else shown[: MAX_LABEL_CHARS - 1] + "\u2026"
+    if len(shown) <= MAX_LABEL_CHARS:
+        return shown
+    cut = _grapheme_boundary(shown, MAX_LABEL_CHARS - 1) or MAX_LABEL_CHARS - 1
+    return shown[:cut] + "\u2026"
 
 
 def _names(paths: list[str]) -> list[str]:
