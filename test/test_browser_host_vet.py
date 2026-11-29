@@ -22,11 +22,11 @@ import pytest
 from kiro_crew.browser_harness import host_vet, ops, url_gate
 
 PUBLIC = "93.184.215.14"
-#: ``CdpRelay.document_remote`` answers: the document came straight from loopback,
+#: ``CdpRelay.document_remote`` answers for one host: the document came from loopback,
 #: from a public address, or from a proxy on its own port.
-_REMOTE_LOOP = ("http://nowhere.example/", "127.0.0.1", 80)
-_REMOTE_PUBLIC = ("http://nowhere.example/", PUBLIC, 80)
-_REMOTE_PROXY = ("http://nowhere.example/", "10.0.0.2", 3128)
+_REMOTE_LOOP = ("127.0.0.1", 80)
+_REMOTE_PUBLIC = (PUBLIC, 80)
+_REMOTE_PROXY = ("10.0.0.2", 3128)
 
 #: host -> the addresses the scripted resolver answers with.
 ANSWERS: dict[str, list[str]] = {
@@ -93,13 +93,15 @@ def test_an_unresolved_name_is_admitted_and_the_failure_is_cached(lookups: list[
     assert lookups == ["nowhere.example"]
 
 
-def test_nothing_is_resolved_while_a_proxy_is_configured(
+def test_a_proxy_stops_only_http_gets_lookup_not_the_browsers(
     lookups: list[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    """This computer's proxy settings are the worker's route, not Chrome's."""
     monkeypatch.setattr(host_vet, "proxied", lambda _url: True)
-    assert run(host_vet.check_url("http://loop.example/")) is None
-    assert run(host_vet.landing_inward("http://loop.example/", lambda: _REMOTE_LOOP)) is False
+    assert run(host_vet.check_fetch_url("http://loop.example/")) is None
     assert lookups == []
+    check = run(host_vet.check_url("http://loop.example/"))
+    assert check is not None and check.inward is True
 
 
 @pytest.mark.parametrize(
@@ -174,7 +176,12 @@ class _Browser:
         self.helpers: dict[str, Any] = {}
         self.token = ""
         self.polls = 0
-        self.remote: tuple[str, str, int] | None = None
+        self.remote: tuple[str, int] | None = None
+        self.remote_hosts: list[str] = []
+
+    async def _remote_of(self, host: str) -> tuple[str, int] | None:
+        self.remote_hosts.append(host)
+        return self.remote
 
     async def call(self, helper: str, **kwargs: Any) -> Any:
         self.calls.append((helper, kwargs))
@@ -211,7 +218,7 @@ class _Browser:
             sleep=sleep,
             url_allowed=lambda url: url_gate.url_allowed(url, allowed_local, 5476),
             check_host=host_vet.check_url,
-            landing_inward=lambda url: host_vet.landing_inward(url, lambda: self.remote),
+            landing_inward=lambda url: host_vet.landing_inward(url, self._remote_of),
         )
 
 
@@ -255,25 +262,34 @@ def test_a_resolved_name_is_judged_by_its_answers_not_the_remote_address(
 ) -> None:
     browser = _Browser("https://public.example/")
     browser.helpers["goto"] = {"frameId": "F"}
-    browser.remote = ("https://public.example/", "10.0.0.2", 443)  # e.g. a proxy on 443
+    browser.remote = ("10.0.0.2", 443)  # e.g. a proxy on 443
     out = run(ops.run_op("navigate", {"url": "https://public.example/"}, browser.ctx(tmp_path)))
     assert out["ok"] is True
+    assert browser.remote_hosts == []
+
+
+def test_the_remote_address_is_read_for_the_landed_host(lookups: list[str], tmp_path: Path) -> None:
+    browser = _Browser("http://Nowhere.Example./x")
+    browser.helpers["goto"] = {"frameId": "F"}
+    browser.remote = _REMOTE_LOOP
+    out = run(ops.run_op("navigate", {"url": "https://public.example/r"}, browser.ctx(tmp_path)))
+    assert out["code"] == "redirect_refused"
+    assert browser.remote_hosts == ["nowhere.example"]
 
 
 @pytest.mark.parametrize(
     ("url", "remote", "inward"),
     [
-        ("http://a.example/", ("http://a.example/x", "127.0.0.1", 80), True),
-        ("https://a.example/", ("https://a.example/", "[::1]", 443), True),
-        ("http://a.example:8080/", ("http://a.example:8080/", "169.254.1.1", 8080), True),
-        ("http://a.example/", ("http://a.example/", "10.0.0.5", 3128), False),  # a proxy
-        ("http://a.example/", ("http://b.example/", "127.0.0.1", 80), False),  # another doc
-        ("http://a.example/", ("http://a.example/", "", 0), False),  # from the cache
-        ("http://a.example/", ("http://a.example/", PUBLIC, 80), False),
+        ("http://a.example/", ("127.0.0.1", 80), True),
+        ("https://a.example/", ("[::1]", 443), True),
+        ("http://a.example:8080/", ("169.254.1.1", 8080), True),
+        ("http://a.example/", ("10.0.0.5", 3128), False),  # a proxy on its own port
+        ("http://a.example/", ("", 0), False),  # from the cache or a service worker
+        ("http://a.example/", (PUBLIC, 80), False),
         ("http://a.example/", None, False),
     ],
 )
-def test_remote_is_inward_judges_only_a_direct_answer_for_the_same_host(
+def test_remote_is_inward_judges_only_a_direct_answer_on_the_urls_port(
     url: str, remote: Any, inward: bool
 ) -> None:
     assert host_vet.remote_is_inward(url, remote) is inward
@@ -354,22 +370,27 @@ def test_http_get_pins_a_public_name_to_the_approved_addresses(
     ], "unresolved and proxied: as before"
 
 
-def test_the_relay_keeps_the_remote_address_of_each_tabs_main_document() -> None:
-    from kiro_crew.browser_harness.relay import CdpRelay
+def test_the_relay_keeps_each_tabs_document_remote_address_per_host() -> None:
+    from kiro_crew.browser_harness import relay as relay_mod
 
-    relay = CdpRelay()
+    relay = relay_mod.CdpRelay()
     deliver = relay._tab_events("T1")
 
-    def event(frame: str, kind: str, ip: str, port: Any = 80) -> dict[str, Any]:
-        response = {"url": "http://a.example/", "remoteIPAddress": ip, "remotePort": port}
-        params = {"frameId": frame, "type": kind, "response": response}
+    def event(url: str, kind: str, ip: str, port: Any = 80) -> dict[str, Any]:
+        response = {"url": url, "remoteIPAddress": ip, "remotePort": port}
+        params = {"frameId": "F", "type": kind, "response": response}
         return {"method": "Network.responseReceived", "params": params}
 
-    run(deliver(event("T1", "Document", "127.0.0.1")))
-    run(deliver(event("CHILD", "Document", PUBLIC)))  # a child frame's document
-    run(deliver(event("T1", "Script", PUBLIC)))  # not a document
-    assert relay.document_remote("T1") == ("http://a.example/", "127.0.0.1", 80)
-    run(deliver(event("T1", "Document", PUBLIC, port=True)))
-    assert relay.document_remote("T1") == ("http://a.example/", PUBLIC, 0)
+    run(deliver(event("http://A.example./", "Document", "127.0.0.1")))
+    run(deliver(event("http://frame.example/", "Document", PUBLIC)))  # a frame's document
+    run(deliver(event("http://a.example/x.js", "Script", PUBLIC)))  # not a document
+    assert relay.document_remote("T1", "a.example") == ("127.0.0.1", 80)
+    assert relay.document_remote("T1", "frame.example") == (PUBLIC, 80)
+    assert relay.document_remote("T2", "a.example") is None, "another tab's is its own"
+    run(deliver(event("http://a.example/", "Document", PUBLIC, port=True)))
+    assert relay.document_remote("T1", "a.example") == (PUBLIC, 0)
+    for n in range(relay_mod.DOC_REMOTE_HOSTS_MAX):
+        run(deliver(event(f"http://h{n}.example/", "Document", PUBLIC)))
+    assert relay.document_remote("T1", "frame.example") is None, "the oldest host goes first"
     relay.forget_target("T1")
-    assert relay.document_remote("T1") is None
+    assert relay.document_remote("T1", "h1.example") is None

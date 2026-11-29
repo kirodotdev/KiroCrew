@@ -1555,3 +1555,36 @@ async def test_a_host_name_that_resolves_inward_is_never_requested(
     body = await _op("tabs", {"action": "list"})
     assert body["code"] == "redirect_refused", body
     assert sup.calls[-1] == ("goto", {"url": "about:blank"})
+
+
+@pytest.mark.asyncio
+async def test_the_landing_reads_the_remote_address_of_the_tab_the_daemon_is_on(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A tab the op moved to (``tabs new``, a popup) is judged by its own document,
+    not by the tab the session was bound to before."""
+    from kiro_crew.browser_harness import host_vet
+
+    async def _unresolved(_host: str) -> list[str]:
+        raise OSError("NXDOMAIN")
+
+    monkeypatch.setattr(host_vet, "resolve", _unresolved)
+    monkeypatch.setattr(host_vet, "_cache", {})
+    asked: list[tuple[str, str]] = []
+
+    class _Relay:
+        def document_remote(self, target: str, host: str) -> Any:
+            asked.append((target, host))
+            return ("127.0.0.1", 80) if target == "T-new" else None
+
+    class _Sup:
+        relay = _Relay()
+
+        async def call(self, helper: str, **_kw: Any) -> Any:
+            return {"targetId": "T-new", "url": "http://nowhere.example/"}
+
+    hub = hub_mod.get_live_hub()
+    hub.bind_target("k", "T-old")
+    ctx = mod.build_context("k", _Sup(), hub)
+    assert await ctx.landing_inward("http://nowhere.example/") is True
+    assert asked == [("T-new", "nowhere.example")]

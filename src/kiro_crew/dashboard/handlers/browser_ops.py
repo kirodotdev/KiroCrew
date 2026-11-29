@@ -430,10 +430,15 @@ def build_context(
             raise HelperError("the browser is not running")
         await _GatedRelay(relay, caller_key or session_key).emulate(target_id, method, params)
 
-    def _document_remote() -> Any:
+    async def _document_remote(host: str) -> Any:
+        # The tab the daemon is on now: the one whose landing is being judged.
         relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
         read = getattr(relay, "document_remote", None)
-        return read(hub.target_of(session_key)) if callable(read) else None
+        if not callable(read):
+            return None
+        tab = await helper("current_tab")
+        target = (tab.get("targetId") or tab.get("target_id")) if isinstance(tab, dict) else None
+        return read(target, host) if isinstance(target, str) and target else None
 
     return harness_ops.OpContext(
         helper=helper,
@@ -1256,7 +1261,13 @@ async def run_browser_op(
     # Off the loop: the gate reads the operator's local-origins setting from disk.
     if isinstance(wanted, str) and (
         not await asyncio.to_thread(committed_url_allowed, wanted.strip(), own)
-        or getattr(await host_vet.check_url(wanted.strip()), "inward", False)
+        or getattr(
+            await (host_vet.check_fetch_url if op == "http_get" else host_vet.check_url)(
+                wanted.strip()
+            ),
+            "inward",
+            False,
+        )
     ):
         _audit(request, "denied", "url_blocked")
         return harness_ops.refusal("url_blocked", URL_BLOCKED_TEXT), 200

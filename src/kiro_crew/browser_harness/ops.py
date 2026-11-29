@@ -820,6 +820,9 @@ async def _with_frames(ctx: OpContext, nodes: list[Any]) -> list[Any]:
     if not slots:
         return nodes
     ids = await frames.slot_frames(len(slots)) if frames is not None else []
+    if frames is not None:  # every frame host's lookup at once, each may time out
+        hosts = [await frames.url(f) for f in ids[:FRAME_READ_CAP] if f]
+        await asyncio.gather(*(ctx.check_host(u) for u in hosts if u))
     budget = NODE_CAP - len(nodes)
     out: list[Any] = []
     for n in nodes:

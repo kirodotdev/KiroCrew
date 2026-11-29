@@ -14,10 +14,11 @@ working. An IP literal needs no lookup: the gate already judged it.
 A name that does not resolve here is admitted, as it was before this check: a
 network whose names only resolve elsewhere keeps browsing. Its page is judged
 after it loads instead, by the address the browser connected to
-(:func:`remote_is_inward`, from CDP's ``Network.responseReceived``). A URL an
-HTTP(S) proxy carries (:func:`_proxy_carries`: one named for its scheme, host not
-bypassed) is not resolved at all: the proxy, not this computer, reaches the host,
-and a connection's remote address is the proxy's. ``http_get`` makes its own connection, so it pins the connection to
+(:func:`remote_is_inward`, from CDP's ``Network.responseReceived``). For the
+browser no proxy setting of this computer is consulted, since Chrome routes by its
+own; for ``http_get``, a URL urllib sends to a proxy (:func:`_proxy_carries`: one
+named for its scheme, host not bypassed) is not resolved at all
+(:func:`check_fetch_url`), since the proxy, not this computer, reaches the host. ``http_get`` makes its own connection, so it pins the connection to
 the addresses this lookup approved (``helper_worker._local_http_get``).
 
 shortcut: a name that answers this lookup with a public address and the browser's
@@ -110,16 +111,30 @@ async def _lookup(host: str, now: Callable[[], float] = time.monotonic) -> tuple
 async def check_url(url: str) -> HostCheck | None:
     """Resolve *url*'s host when the gate admitted it by name; ``None`` when it did not.
 
-    ``None`` means there is nothing to judge: an IP literal (already judged), a URL
-    the gate refuses, an operator-listed loopback origin, or a URL a proxy carries
-    (:func:`_proxy_carries`). A name that does not resolve is not ``inward`` and has no
-    addresses.
+    ``None`` means there is no name to judge: an IP literal (already judged), a URL
+    the gate refuses, or an operator-listed loopback origin. A name that does not
+    resolve is not ``inward`` and has no addresses. Used for what the BROWSER opens,
+    so no proxy setting of this computer is consulted: Chrome routes by its own.
     """
     host = url_gate.public_dns_name(url)
-    if host is None or await asyncio.to_thread(proxied, url):
+    if host is None:
         return None
     addresses = await _lookup(host)
     return HostCheck(any(address_is_not_public(a) for a in addresses), addresses)
+
+
+async def fetch_proxied(url: str) -> bool:
+    """Whether ``http_get``'s worker sends *url* to a proxy (:func:`_proxy_carries`)."""
+    return await asyncio.to_thread(proxied, url)
+
+
+async def check_fetch_url(url: str) -> HostCheck | None:
+    """:func:`check_url` for ``http_get``: ``None`` for a URL urllib sends to a proxy.
+
+    The worker connects by urllib's own proxy settings, so for ``http_get`` they are
+    the route, and a proxied URL is the proxy's to reach.
+    """
+    return None if await fetch_proxied(url) else await check_url(url)
 
 
 def _port(parts: object) -> int:
@@ -129,35 +144,45 @@ def _port(parts: object) -> int:
     return int(port)
 
 
-def remote_is_inward(url: str, remote: tuple[str, str, int] | None) -> bool:
-    """Whether the document *url* committed on came from a non-public address.
+def remote_is_inward(url: str, remote: tuple[str, int] | None) -> bool:
+    """Whether a document for *url*'s host came from a non-public address.
 
-    *remote* is ``(response url, remote address, remote port)`` of the tab's last
-    main-frame document (``CdpRelay.document_remote``), or ``None``. Judged only
-    when it names the same host and the URL's own port, so a document from the
-    cache, a service worker or a proxy (another port) is not judged at all.
+    *remote* is ``(remote address, remote port)`` of the tab's last document response
+    for that host (``CdpRelay.document_remote``), or ``None``. Judged only on the
+    URL's own port, so a document from the cache or a service worker (no address) or
+    through a proxy on its own port is not judged at all.
     """
     if remote is None:
         return False
-    doc_url, address, remote_port = remote
+    address, remote_port = remote
     try:
-        want, got = urlsplit(url), urlsplit(doc_url)
-        same = (want.hostname or "") == (got.hostname or "") and _port(want) == remote_port
+        same_port = _port(urlsplit(url)) == remote_port
     except ValueError:
         return False
-    return bool(same and address) and address_is_not_public(address.strip("[]"))
+    return bool(same_port and address) and address_is_not_public(address.strip("[]"))
 
 
-async def landing_inward(url: str, remote_of: Callable[[], tuple[str, str, int] | None]) -> bool:
+async def landing_inward(
+    url: str, remote_of: Callable[[str], Awaitable[tuple[str, int] | None]]
+) -> bool:
     """The landing check's remote-address half: only for a name that did not resolve.
 
-    A name that resolved was judged by its answers; *remote_of* reads the tab's last
-    document's remote address (``CdpRelay.document_remote``) for one that did not.
+    A name that resolved was judged by its answers. For one that did not, *remote_of*
+    reads, for that host, the remote address of the judged tab's last document
+    response (``CdpRelay.document_remote``).
     """
     check = await check_url(url)
-    if check is None or check.addresses:
+    host = url_gate.public_dns_name(url)
+    if check is None or check.addresses or host is None:
         return False
-    return remote_is_inward(url, remote_of())
+    return remote_is_inward(url, await remote_of(host))
 
 
-__all__ = ["HostCheck", "check_url", "landing_inward", "remote_is_inward"]
+__all__ = [
+    "HostCheck",
+    "check_fetch_url",
+    "check_url",
+    "fetch_proxied",
+    "landing_inward",
+    "remote_is_inward",
+]

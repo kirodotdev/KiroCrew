@@ -9,9 +9,14 @@ this module by a call-time import.
 
 from __future__ import annotations
 
+import asyncio
 from typing import Any
 
 from kiro_crew.browser_harness import ops as _ops
+
+
+async def _shown(ctx: _ops.OpContext, url: Any) -> bool:
+    return url == "about:blank" or await _ops.url_passes(ctx, str(url or ""))
 
 
 async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
@@ -19,19 +24,22 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     owned = set(ctx.agent_targets())
     if action == "list":
         tabs = await ctx.helper("list_tabs")
-        mine = []
-        for t in tabs if isinstance(tabs, list) else []:
-            if not isinstance(t, dict) or (t.get("target_id") or t.get("targetId")) not in owned:
-                continue
-            url = t.get("url")
-            if url == "about:blank" or await _ops.url_passes(ctx, str(url or "")):
-                mine.append(
-                    {
-                        "target_id": t.get("target_id") or t.get("targetId"),
-                        "url": url,
-                        "title": t.get("title"),
-                    }
-                )
+        listed = [
+            t
+            for t in (tabs if isinstance(tabs, list) else [])
+            if isinstance(t, dict) and (t.get("target_id") or t.get("targetId")) in owned
+        ]
+        # One lookup per host at once: each tab's host may cost a resolver timeout.
+        passes = await asyncio.gather(*(_shown(ctx, t.get("url")) for t in listed))
+        mine = [
+            {
+                "target_id": t.get("target_id") or t.get("targetId"),
+                "url": t.get("url"),
+                "title": t.get("title"),
+            }
+            for t, ok in zip(listed, passes)
+            if ok
+        ]
         return {"ok": True, "tabs": mine}
     if action == "switch":
         target = args.get("target_id")
