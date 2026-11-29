@@ -167,19 +167,27 @@ fall-through test, so both words always reach their handlers, which answer with
 section 3's table. #41222 adds `!bot`; this set is shared with it, not copied
 (section 9, PR B).
 
-The owner gate is the one every `!` command already passes in
-`_route_bang_command` ("All other ! commands are owner-only"), so a shared user
-gets "Owner-only command." and an SEL `slack.owner_command` denial.
+`!conductor` is one of the words `_route_bang_command` passes for any allowed
+or confirmed shared user ("!stop, !title, !bot and !conductor are available to
+any allowed user"). `conductor_thread.start` then answers "Owner-only command."
+to anyone who is neither the owner nor a shared user Slack confirms
+(`opener_for`), and to a shared user's channel-wide `!conductor`. A shared
+user's other `!` words get `shared_channel_agent.OTHER_WORD_TEXT` ("⛔ Only the
+owner can use that. You can use `!bot`, `!trust`, `!title`, `!compact`,
+`!stop`, `!conductor` and `!channel agent <Bot>`.") and an SEL
+`slack.owner_command` denial.
 
 What it does, in order:
 
 1. **Refuse when it cannot apply** (fixed text, one SEL row each, nothing
    changes):
-   - `slack.thread_conductor` is off: "Conductor threads are off. Turn on
-     `slack.thread_conductor`."
+   - The build has no conductor mode: "Conductor threads are not available
+     here: this build has no conductor mode."
+   - `slack.thread_conductor` is off: "Conductor threads are off. The owner
+     turns them on with `kirocrew config set slack.thread_conductor true`."
    - Not in a thread (`reply_ts == msg_ts`, the same test
-     `_bang_link_to_dashboard` uses): "Use `!conductor` inside a thread, or
-     `/kirocrew conductor <goal>` to start one."
+     `_bang_link_to_dashboard` uses): "`!conductor` works inside a thread.
+     Send it again as a reply here."
    - The channel is a code channel (`active_binding` in
      `src/kiro_crew/slack/code_channels/binding.py`): "This channel already
      runs a conductor."
