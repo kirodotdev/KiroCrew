@@ -1260,6 +1260,24 @@ class TestBraceExpansionMirrorsBash:
                     "tail -n 3 /tmp/x/?* /w/kirocrew/gateway.log",
                 ],
             ),
+            *named_cases(
+                "test_a_quoted_glob_arg_next_to_a_product_path_is_not_a_kill",
+                "cmd",
+                [
+                    # A QUOTED glob is passed to the program literally -- bash never expands
+                    # it -- so its basename (``refs/*`` -> ``*``) is not a kill program, even
+                    # with a product-named redirect target in the same line.  The read-only
+                    # compound this rule over-matched (a reviewer's `git ls-remote`).
+                    "e=/w/kirocrew/reviews/x; git ls-remote origin 'refs/heads/u/*' > \"$e/o\" 2>&1",
+                    "git ls-remote origin 'refs/*' > /w/kirocrew/out",
+                    "git for-each-ref 'refs/remotes/*' > /w/kirocrew/refs.txt",
+                    "git ls-remote origin 'refs/heads/*' 'refs/tags/*' | tee /w/kirocrew/r",
+                    # A double-quoted glob is literal too.
+                    'git ls-remote origin "refs/*" > /w/kirocrew/out',
+                    # A glob whose only glob characters are quoted, mid-word.
+                    "grep -l 'p*ll' /w/kirocrew/notes.md",
+                ],
+            ),
         ],
     )
     def test_a_glob_or_brace_next_to_a_product_path_is_allowed(self, cmd):
@@ -1311,6 +1329,11 @@ class TestAGlobArgumentIsNotAKillProgram:
                     # A kill after a benign wildcard read is judged on its own.
                     "grep -E x /tmp/a/* /w/kirocrew/log; pkill -f kirocrew",
                     "ls /w/kirocrew/* && killall kirocrew",
+                    # A QUOTED glob of the SAME spelling earlier on the line does not
+                    # excuse a later LIVE one: the quoted-glob allowance is withdrawn for a
+                    # spelling that is an active glob anywhere in the command.
+                    "'p*ll' -f x; p*ll -f kirocrew",
+                    "xargs 'p*ll' -f kirocrew < /dev/null; p*ll -f kirocrew",
                     "sh -c 'grep -e x /tmp/x/*; pk?ll -f kirocrew'",
                     # sed's ``e`` command, and output piped into an executor, still withdraw it.
                     "sed -e e /tmp/x/* /w/kirocrew/log",

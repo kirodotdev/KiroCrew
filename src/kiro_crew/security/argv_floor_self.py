@@ -181,6 +181,55 @@ def _is_kill_by_name_program(token: str) -> bool:
     return _glob_could_expand_to(base, _KILL_BY_NAME_PROGRAMS)
 
 
+def _is_kill_by_name_literal(token: str) -> bool:
+    """True if *token*'s basename IS a kill-by-name program, with no glob expansion.
+
+    The literal half of :func:`_is_kill_by_name_program`: a quoted word reaches this
+    as its de-quoted self, so ``'pkill'`` still counts, while a word that is a kill
+    program only because a glob COULD expand to one (``p*ll``, ``refs/*`` -> ``*``)
+    does not. The caller gates that glob half on the glob being live syntax.
+    """
+    return _shell_normalizer._program_basename(token) in _KILL_BY_NAME_PROGRAMS
+
+
+def _quoted_glob_words(source: str) -> "frozenset[str] | None":
+    """De-quoted words of *source* whose glob characters are all QUOTED or escaped.
+
+    Bash expands a glob only when ``*?[`` are live syntax, so a quoted glob
+    (``git ls-remote 'refs/*'``) is passed to the program literally and never
+    becomes another command -- its basename ``*`` is not a kill program. Reading
+    ``read_commands`` (the shared shell reader, below this module) rather than the
+    git/tar floor's ``argv_floor_ssh._glob_word_spellings``, which sits above it:
+    this is that function's self-floor sibling. Returns the words that carry a glob
+    with no live glob character; ``None`` when the reader cannot parse *source*, so
+    the caller treats every glob as live (fail closed).
+    """
+    from .shell_commands import read_commands  # local: shell_commands is below this module
+
+    try:
+        commands = read_commands(source, nested=False)
+    except Exception:
+        return None
+    glob_bearing: "set[str]" = set()
+    live: "set[str]" = set()
+    for word in (word for command in commands for word in command.words):
+        steps = word.steps
+        if not any(step.char in "*?[" for step in steps):
+            continue
+        text = "".join(
+            step.char
+            for step in steps
+            if step.text not in ("'", '"') or step.state and not step.active
+        )
+        glob_bearing.add(text)
+        if any(step.active and step.char in "*?[" for step in steps):
+            live.add(text)
+    # A spelling is inert only when EVERY occurrence of it is quoted: a spelling
+    # that is quoted in one word and a live glob in another (``'p*ll' ... ; p*ll
+    # -f kirocrew``) must stay refused, so a live occurrence anywhere removes it.
+    return frozenset(glob_bearing - live)
+
+
 #: An operator expansion (``${w%/}``, ``${!x}``) or a substitution can rewrite a value.
 _VALUE_REWRITE_RE = re.compile(r"\$\{(?![a-z_][a-z0-9_]*\})|\$\(|`", re.IGNORECASE)
 #: What a directory loop's body may run: each moves, links or prints a path, and none
@@ -972,9 +1021,21 @@ def _self_kill_span(text_lower: str) -> "tuple[int, int] | None":
         # Once per FRAME, not once per trigger token: see ``_is_credential_mint``.
         disqualified: "bool | None" = None
         dir_globs: "frozenset[int] | None" = None
+        quoted_globs: "frozenset[str] | None" = None
+        quoted_globs_read = False
         for i, token in enumerate(tokens):
             if not _is_kill_by_name_program(token):
                 continue
+            # A token that is a kill program ONLY because a glob could expand to one
+            # reaches the product solely when bash expands that glob. A quoted glob
+            # (``git ls-remote 'refs/*'`` -> basename ``*``) is passed literally and
+            # never runs, so it is not a kill. A live glob (``p*ll``) still is.
+            if not _is_kill_by_name_literal(token):
+                if not quoted_globs_read:
+                    quoted_globs = _quoted_glob_words(source)
+                    quoted_globs_read = True
+                if quoted_globs is not None and token in quoted_globs:
+                    continue
             # ``echo pkill kirocrew`` prints two words; it does not kill anything.
             if disqualified is None:
                 disqualified = _shell_normalizer._data_consumer_command_disqualified(tokens)

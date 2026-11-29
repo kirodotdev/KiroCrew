@@ -1,0 +1,9 @@
++61
+The self-protection-kill argv floor read a quoted glob as a possible pkill
+program, so a read-only compound such as
+`git ls-remote origin 'refs/*' > "$E/out"` was refused as a self-kill. The
+glob half of the kill-program test now fires only on a live (unquoted) glob,
+read with the shared shell reader the same way the git/tar floor reads an
+active glob, plus a helper that lists the inert (all-quoted) glob words of a
+command. The lines are the two helpers, their docstrings, the per-frame lazy
+gate in `_self_kill_span`, and the facade manifest entries that forward them.
