@@ -635,32 +635,28 @@ def _service_cmd(args: argparse.Namespace) -> int:
         if action == "disable":
             from kiro_crew import kept_grants
 
-            # The service runs in its account's default data home (its unit or plist
-            # sets no KIROCREW_HOME), so the mark reaches the gateway this stops only
-            # from that home, and never under sudo, where the data home is root's.
-            # A missed mark would let its grants come back at the next start.
-            sudo_user = os.environ.get("SUDO_USER", "").strip()
-            refusal = None
-            if getattr(os, "geteuid", lambda: -1)() == 0 and sudo_user not in ("", "root"):
-                refusal = (
-                    "under_sudo",
-                    f"Run kirocrew service disable as {sudo_user}, without sudo: it asks "
-                    "for sudo itself where it needs it.",
+            # The mark reaches a running gateway only when it uses this data home.
+            # That is proven live, by this user's gateway on the port this home
+            # records (``port_in_this_home``), never from the environment: sudo,
+            # another KIROCREW_HOME and a home set in the unit's overrides file all
+            # fail the proof. A missed mark would let its grants come back.
+            if service_controller.is_service_active() and not kept_grants.port_in_this_home(
+                resolve_client_port(None)
+            ):
+                print(
+                    f"❌ Could not confirm the running service uses this data home "
+                    f"({config_dir()}), so a stop from here would leave its kept YOLO and "
+                    "chat trust on. Run kirocrew service disable as the account the "
+                    "service runs as, without sudo, with the KIROCREW_HOME it uses. "
+                    "Nothing was stopped.",
+                    file=sys.stderr,
                 )
-            elif not is_default_home():
-                refusal = (
-                    "not_service_home",
-                    "Run kirocrew service disable with KIROCREW_HOME unset: the service "
-                    "uses the default data home (~/.kiro/crew).",
-                )
-            if refusal is not None:
-                print(f"❌ {refusal[1]} Nothing was stopped.", file=sys.stderr)
                 sel().log_api_access(
                     caller="cli",
                     operation="service_disable",
                     outcome="denied",
                     source="cli",
-                    resources=f"rc=1 reason={refusal[0]}",
+                    resources="rc=1 reason=home_unconfirmed",
                 )
                 return 1
             earlier = (kept_grants.kept_dir() / kept_grants.USER_STOP_FILE).exists()

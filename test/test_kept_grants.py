@@ -227,7 +227,8 @@ class TestTheUserStopMark:
         disable = MagicMock(side_effect=_disable)
         monkeypatch.setattr(cli_server.service_controller, "disable_service", disable)
         monkeypatch.setattr(cli_server, "sel", MagicMock())
-        monkeypatch.setattr(cli_server, "is_default_home", lambda: True)  # the service's home
+        monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)  # this home's
+        monkeypatch.setattr(cli_server.service_controller, "is_service_active", lambda: True)
         assert cli_server._service_cmd(SimpleNamespace(service_action="disable")) == rc
         disable.assert_called_once()
         assert mark.exists() == (earlier or kept)
@@ -252,43 +253,58 @@ class TestTheUserStopMark:
 
         monkeypatch.setattr(cli_server.service_controller, "disable_service", _disable)
         monkeypatch.setattr(cli_server, "sel", MagicMock())
-        monkeypatch.setattr(cli_server, "is_default_home", lambda: True)  # the service's home
+        monkeypatch.setattr(kept_grants, "port_in_this_home", lambda port: True)  # this home's
+        monkeypatch.setattr(cli_server.service_controller, "is_service_active", lambda: True)
         with pytest.raises(KeyboardInterrupt):
             cli_server._service_cmd(SimpleNamespace(service_action="disable"))
         assert mark.exists() == (earlier or stop_sent)
 
     @pytest.mark.parametrize(
-        ("under_sudo", "default_home", "reason"),
+        ("active", "proven", "refused"),
         [
-            (True, True, "under_sudo"),  # the data home is root's
-            (False, False, "not_service_home"),  # a KIROCREW_HOME the service does not use
+            # A running gateway this home cannot prove is its own: sudo (root's
+            # home), another KIROCREW_HOME, or a home set in the unit's overrides.
+            (True, False, True),
+            (True, True, False),  # this home's own gateway
+            (False, False, False),  # nothing running: no grants to end, nothing kept
         ],
     )
-    def test_service_disable_from_another_data_home_refuses_before_marking_or_stopping(
+    def test_service_disable_refuses_a_running_gateway_of_another_data_home(
         self,
         home: Path,
         monkeypatch: pytest.MonkeyPatch,
-        under_sudo: bool,
-        default_home: bool,
-        reason: str,
+        active: bool,
+        proven: bool,
+        refused: bool,
     ) -> None:
         # The mark would land in a home the stopped gateway never reads.
         from kiro_crew import cli_server
 
-        if under_sudo:
-            monkeypatch.setenv("SUDO_USER", "alice")
-            monkeypatch.setattr(cli_server.os, "geteuid", lambda: 0, raising=False)
-        else:
-            monkeypatch.delenv("SUDO_USER", raising=False)
-        monkeypatch.setattr(cli_server, "is_default_home", lambda: default_home)
-        disable = MagicMock(return_value=(0, True))
+        asked: list[int] = []
+
+        def _proof(port: int) -> bool:
+            asked.append(port)
+            return proven
+
+        monkeypatch.setattr(cli_server.service_controller, "is_service_active", lambda: active)
+        monkeypatch.setattr(cli_server, "resolve_client_port", lambda port: 5476)
+        monkeypatch.setattr(kept_grants, "port_in_this_home", _proof)
+        disable = MagicMock(return_value=(0, active))
         monkeypatch.setattr(cli_server.service_controller, "disable_service", disable)
         sel = MagicMock()
         monkeypatch.setattr(cli_server, "sel", sel)
-        assert cli_server._service_cmd(SimpleNamespace(service_action="disable")) == 1
-        disable.assert_not_called()
-        assert not _record_path(home, kept_grants.USER_STOP_FILE).exists()
-        assert _audits(sel) == [("service_disable", "denied", f"rc=1 reason={reason}")]
+        rc = cli_server._service_cmd(SimpleNamespace(service_action="disable"))
+        mark = _record_path(home, kept_grants.USER_STOP_FILE)
+        if refused:
+            assert rc == 1
+            assert asked == [5476]
+            disable.assert_not_called()
+            assert not mark.exists()
+            assert _audits(sel)[-1] == ("service_disable", "denied", "rc=1 reason=home_unconfirmed")
+        else:
+            assert rc == 0
+            disable.assert_called_once()
+            assert mark.exists() == active
 
     def test_a_gateway_without_a_dashboard_keeps_and_records_yolo_too(self) -> None:
         # The headless server boot runs the same restore, which arms the recorder.
