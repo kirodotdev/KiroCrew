@@ -216,6 +216,7 @@
       "runtime/update/install-splash.js",
       "runtime/update/policy-source.js",
       "runtime/update/freshness-gate.js",
+      "runtime/update/lane-phases.js",
       "runtime/update/feed-lane.js",
       "runtime/update/policy-channel.js",
       "update-logger.js",

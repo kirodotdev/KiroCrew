@@ -14,6 +14,7 @@ const {
   createFreshnessGate,
 } = require("./freshness-gate");
 const { noteRelaunch } = require("../../relaunch-intent");
+const { createPhase } = require("./lane-phases");
 
 const FORCE_EXIT_AFTER_MS = 5 * 1000; // failsafe: guarantee exit after quitAndInstall
 // darwin: how long after `before-quit-for-update` Squirrel's own quit may take
@@ -93,7 +94,6 @@ function createFeedLane({
   isPolicyGoverned = () => false,
 }) {
   let updateReady = false;
-  let downloading = false;
   let stagedVersion = null; // version electron-updater has downloaded + staged
   // The channel whose feed served the staged build. The freshness gate refuses a
   // stage from a channel the install no longer follows, so it has to know where
@@ -119,31 +119,21 @@ function createFeedLane({
   let downloadWasAutomatic = false;
   let foundVersion = null; // last version surfaced to the user, awaiting consent
   let foundChannel = null; // the channel whose feed offered foundVersion
-  let installing = false;
-  // The install claiming `installing` was dispatched from the quit handler, not
-  // from a click. Read only on the failure path, where the two want opposite
-  // things: a click's install can be recovered from in place (bring the gateway
-  // back, leave the app running, let the user retry), but this one has a quit
-  // waiting behind it that already stopped the gateway and already got its
-  // preventDefault. Recovery here would leave the app alive with a dead
-  // dashboard — see reportUpdaterFailure.
-  let deferredInstalling = false;
-  let quitHandled = false;
-  // The quit path's own freshness gate is in flight. The quit itself is already
-  // being handled, so a second Cmd+Q during the wait is held rather than obeyed.
-  let quitPathVerifying = false;
-
-  //: A quit that arrived while the MANUAL path owned the install, prevented rather
-  //: than obeyed. That path has multi-second awaits (the freshness verify, then
-  //: stopGateway) before it reaches quitAndInstall, and simply standing down inside
-  //: them lets Electron exit first -- the user asked to install and restart and gets
-  //: a plain quit with the stage uninstalled. So the quit is held and replayed by
-  //: `honorDeferredQuit` once the path either installs (which quits anyway) or aborts.
-  let quitDeferredForInstall = false;
-  // Set while Squirrel.Mac stages the update inside quitAndInstall() (see
-  // holdQuitsWhileStaging). `stagingQuitHeld` records that a quit arrived then.
+  // The lane's own phases (see lane-phases.js), each changed only through its
+  // transition(): the download, the quit handler's claim on the quit it took for
+  // the install, and where that quit-time install is. The quit path is the one
+  // place an install starts (the Install click only arms it), so `installing()`
+  // covers every dispatched install. The check and the gate waiting on it are
+  // the freshness gate's phases.
+  const download = createPhase("download");
+  const quitClaim = createPhase("quitClaim");
+  const quitPath = createPhase("quitPath");
+  const downloading = () => download.value === "running";
+  const quitHandled = () => quitClaim.value === "claimed";
+  const installing = () => ["installing", "staging", "staging-quit-held"].includes(quitPath.value);
+  // The listener and timer that hold quits while Squirrel.Mac stages the update
+  // inside quitAndInstall() (quitPath `staging`; see holdQuitsWhileStaging).
   let stagingHold = null;
-  let stagingQuitHeld = false;
   // The channel the LAST configureFeed() pointed the updater at. Captured at
   // check time because the update-available handler's direction gate must
   // compare the candidate against the channel its FEED was configured for, not
@@ -153,10 +143,11 @@ function createFeedLane({
   // switch and stage it. Null until the first configureFeed().
   let feedChannel = null;
   // The check lifecycle and the pre-install freshness verdict (see
-  // freshness-gate.js). The flags it carries -- `checking`, `checkInFlight`,
-  // `verifyingStage`, `preparingDownload`, `verifyQuiet`, `abandonedCheck`,
-  // `abandonedError`, `inFlightCheckError` -- are this lane's check state, read
-  // and written through `gate`; the stage and the feed channel stay here and are
+  // freshness-gate.js). Its `check` and `gateOwner` phases, their flag views
+  // (`checking`, `verifyingStage`, `preparingDownload`, `verifyQuiet`,
+  // `abandonedCheck`), the check's `checkInFlight` promise and the captured
+  // `abandonedError` and `inFlightCheckError` are this lane's check state, read
+  // and moved through `gate`; the stage and the feed channel stay here and are
   // handed to it as readers. `configureFeed`, `safeCheck` and `offerVerdict` are
   // hoisted declarations below, so they can be passed before their definition.
   const gate = createFreshnessGate({
@@ -238,7 +229,7 @@ function createFeedLane({
    */
   async function safeCheck() {
     if (gate.checking) return;
-    if (installing || quitHandled) {
+    if (installing() || quitHandled()) {
       // Install activity: the gateway is stopped on purpose and the process
       // is handing off to the platform installer. The poll timer already
       // skips this window (see pollTimer below); the renderer-driven path
@@ -258,7 +249,7 @@ function createFeedLane({
       // before governance was detected installs on quit while the provider
       // also applies — violating the exclusive-owner goal. Mirrors the
       // cleanup the update-not-available handler performs.
-      downloading = false;
+      download.transition("idle");
       foundVersion = null;
       if (updateReady) {
         log.info(`[update] policy stand-down: discarding staged ${stagedVersion}`);
@@ -271,7 +262,7 @@ function createFeedLane({
       emit("not-available", {});
       return;
     }
-    if (downloading) {
+    if (downloading()) {
       // A download is in flight. Re-entering the check would restart the
       // updater's flow underneath the running download; report progress
       // instead. update-downloaded/error clears the flag.
@@ -346,7 +337,7 @@ function createFeedLane({
    * invoked from inside a check, so its discovery is already current.
    */
   async function startDownload({ automatic = false } = {}) {
-    if (installing || quitHandled) {
+    if (installing() || quitHandled()) {
       // An install dispatch is underway: the gateway is being stopped on
       // purpose and the process is handing off to the platform installer. A
       // download must not start in this window. The dangerous caller is the
@@ -362,7 +353,7 @@ function createFeedLane({
       log.info("[update] download requested during install activity — skipping");
       return;
     }
-    if (downloading) { emit("downloading", { version: pendingVersion() }); return; }
+    if (downloading()) { emit("downloading", { version: pendingVersion() }); return; }
     // A click's own re-check is still in flight (below). Standing down loses
     // nothing — that call downloads whatever the check surfaces — and covers
     // both re-entrant callers: a second click, and the automatic caller the
@@ -392,7 +383,7 @@ function createFeedLane({
     if (!automatic) {
       const asked = foundVersion;
       log.info(`[update] confirming ${asked} is still the newest before downloading`);
-      gate.preparingDownload = true;
+      gate.gateOwner.transition("download");
       // The click is answered at once, before the round trip: `update:download`
       // resolves without awaiting this call, and the gate's own `checking` and
       // `found` are suppressed (see the handlers), so without this emit the
@@ -428,7 +419,7 @@ function createFeedLane({
           // identity match could spend it. Kept while an install runs (reachable
           // only with a versionless stage, which the return above lets through):
           // that install proceeded on the promise the abandonment keeps.
-          if (!installing) gate.liftAbandonment();
+          if (!installing()) gate.liftAbandonment();
         }
         // safeCheck() claims its check before its first await, so either way
         // `checkInFlight` is now the one this gate is waiting on.
@@ -440,7 +431,7 @@ function createFeedLane({
           log.info(`[update] the feed did not answer in ${FRESHNESS_CHECK_TIMEOUT_MS}ms — downloading ${asked}`);
         }
       } finally {
-        gate.preparingDownload = false;
+        gate.gateOwner.transition("none");
       }
       // The check may have moved everything underneath this call. Each return
       // below still leaves the renderer on a state that replaces the interim
@@ -448,7 +439,7 @@ function createFeedLane({
       // check owning the feed and the channel re-check emit `checking`, a stage
       // emits `downloaded` here, and a retraction or suppressed downgrade has
       // already emitted `not-available`.
-      if (downloading) return; // an automatic download won the race
+      if (downloading()) return; // an automatic download won the race
       if (gate.checking && gate.checkInFlight !== ownCheck) {
         // A NEWER check now owns the feed: the new-lane re-check an earlier
         // click queued behind the check this one joined, or one the user
@@ -489,13 +480,13 @@ function createFeedLane({
       emit("not-available");
       return;
     }
-    downloading = true;
+    download.transition("running");
     downloadWasAutomatic = automatic;
     emit("downloading", { version: pendingVersion() });
     try {
       await autoUpdater.downloadUpdate();
     } catch (err) {
-      downloading = false;
+      download.transition("idle");
       emitError("download", err);
     }
   }
@@ -597,7 +588,7 @@ function createFeedLane({
     // in the meantime clears `installing` and owns the recovery, so it is left
     // alone.
     const handoffDeadline = setTimeout(() => {
-      if (handedOff || !installing) return;
+      if (handedOff || !installing()) return;
       log.error(`[update] Squirrel did not quit the app within ${DARWIN_HANDOFF_DEADLINE_MS}ms of the installer taking over (${reason}) — exiting`);
       try { app.exit(0); } catch { process.exit(0); }
     }, DARWIN_HANDOFF_DEADLINE_MS);
@@ -632,16 +623,18 @@ function createFeedLane({
    * Released when the installer takes over, when the install fails
    * (reportUpdaterFailure replays a held quit), or after STAGING_QUIT_HOLD_MAX_MS.
    * Darwin only: the Windows and Linux installers quit the app themselves at
-   * once, and holding that quit would block the install.
+   * once, and holding that quit would block the install. Only for a dispatched
+   * install that nothing holds yet: an installer that refused inside the
+   * dispatch has already ended the quit.
    */
   function holdQuitsWhileStaging(reason) {
-    if (osPlatform !== "darwin" || stagingHold) return;
+    if (osPlatform !== "darwin" || quitPath.value !== "installing") return;
     const onQuit = (event) => {
       event.preventDefault();
       // Re-armed per quit, the pattern deferredInstallOnQuit uses.
       app.once("before-quit", onQuit);
-      if (stagingQuitHeld) return;
-      stagingQuitHeld = true;
+      if (quitPath.value === "staging-quit-held") return;
+      quitPath.transition("staging-quit-held");
       log.info(`[update] quit requested while the installer stages the update (${reason}) — holding it`);
       showNotice(Notification, "Finishing the update", "Kiro Crew is preparing the update and will restart by itself in a moment.");
     };
@@ -652,7 +645,7 @@ function createFeedLane({
     }, STAGING_QUIT_HOLD_MAX_MS);
     if (typeof timer.unref === "function") timer.unref();
     stagingHold = { onQuit, timer };
-    stagingQuitHeld = false;
+    quitPath.transition("staging");
     app.once("before-quit", onQuit);
   }
 
@@ -662,8 +655,8 @@ function createFeedLane({
     app.removeListener("before-quit", stagingHold.onQuit);
     clearTimeout(stagingHold.timer);
     stagingHold = null;
-    const held = stagingQuitHeld;
-    stagingQuitHeld = false;
+    const held = quitPath.value === "staging-quit-held";
+    quitPath.transition("installing");
     return held;
   }
 
@@ -730,7 +723,7 @@ function createFeedLane({
    */
   async function armInstallOnQuit() {
     // A quit-time install already owns this stage (or is verifying it).
-    if (installing || gate.verifyingStage || quitHandled) {
+    if (installing() || gate.verifyingStage || quitHandled()) {
       log.info("[update] arm click ignored: an install already owns this stage");
       return;
     }
@@ -764,24 +757,24 @@ function createFeedLane({
   // gateway must be stopped first; before-quit can't await async work, so
   // preventDefault, stop the gateway, then quitAndInstall.
   /**
-   * Replay a quit that `deferredInstallOnQuit` held while the manual path owned the
-   * install. Called on every exit from that path that does NOT itself quit, so the
-   * user's request is honored late instead of silently dropped -- an app that ignores
-   * Cmd+Q is the failure this pairs with, and it is worse than a late quit because
-   * nothing tells the user their request was discarded.
+   * Replay a quit held while Squirrel.Mac staged an install that then failed
+   * (quitPath `quit-replayed`, see reportUpdaterFailure), so the user's request is
+   * honored late instead of silently dropped -- an app that ignores Cmd+Q is the
+   * failure this pairs with, and it is worse than a late quit because nothing tells
+   * the user their request was discarded.
    *
-   * Idempotent: the flag is cleared first, so a caller reached twice cannot stack two
-   * quits, and a path that both aborts and later fails cannot double-quit.
+   * Idempotent: the phase moves on first, so a caller reached twice cannot stack two
+   * quits.
    */
   function honorDeferredQuit() {
-    if (!quitDeferredForInstall) return;
-    quitDeferredForInstall = false;
-    // Drop the listener the defer branch re-armed. The quit being replayed is the
-    // user's plain quit, not a request to install: re-entering this handler on the way
-    // out would find `installing` cleared by the abort and fall through to the
-    // quit-time install, so an abort would end in the very dispatch it just refused.
+    if (quitPath.value !== "quit-replayed") return;
+    quitPath.transition("idle");
+    // Drop any quit-time install listener still armed. The quit being replayed is
+    // the user's plain quit, not a request to install: re-entering that handler on
+    // the way out would find `installing()` false after the failure and fall through
+    // to the quit-time install, so the failure would end in another dispatch.
     app.removeListener("before-quit", deferredInstallOnQuit);
-    log.info("[update] the manual install path finished — honoring the quit it deferred");
+    log.info("[update] the install failed — honoring the quit held while it staged");
     quitWithoutInstalling();
   }
 
@@ -803,7 +796,7 @@ function createFeedLane({
   }
 
   function deferredInstallOnQuit(event) {
-    if (quitPathVerifying) {
+    if (quitPath.value === "holding") {
       // A second Cmd+Q while the quit path's own freshness gate is asking the
       // feed. main.js has already begun stopping the gateway, and this quit is
       // already being handled: prevent it again, or Electron exits mid-check
@@ -812,43 +805,12 @@ function createFeedLane({
       app.once("before-quit", deferredInstallOnQuit);
       return;
     }
-    if (quitHandled || !updateReady) return;
+    if (quitHandled() || !updateReady) return;
     // Belt-and-suspenders: if policy governance arrived just before quit,
     // skip the install. The provider will handle it.
     if (isPolicyGoverned()) {
       log.info("[update] policy stand-down: skipping deferred install on quit");
       relaunchIfAsked();
-      return;
-    }
-    // `installing` and `verifyingStage` stand for "the manual path already owns this
-    // install". Standing down for them would land a SECOND quitAndInstall() against
-    // the same install directory plus a second forceExitFailsafe -- but returning
-    // WITHOUT preventing is not the way to avoid that, because that path has not
-    // quit yet. It is mid-await (the freshness verify, then stopGateway), so an
-    // unprevented quit lets Electron exit before quitAndInstall() runs: the user
-    // asked to install and restart and gets a plain quit with the stage still
-    // uninstalled. Hold the quit and let that path replay it via
-    // `honorDeferredQuit` when it finishes -- on success quitAndInstall quits
-    // anyway, and on every abort the parked quit is the user's own request being
-    // honored late rather than dropped. No notifyInstallCanceled here, unlike the
-    // two returns below: the install IS still proceeding.
-    if (installing || gate.verifyingStage) {
-      log.info("[update] quit requested while the manual install path owns the install — deferring it");
-      quitDeferredForInstall = true;
-      // The app is now on its way out: a newer build the manual path's gate
-      // finds must not start a ~350MB download the replayed quit will kill.
-      if (gate.verifyingStage) gate.verifyQuiet = true;
-      event.preventDefault();
-      // RE-ARM, because this listener was registered with `app.once` and Electron has
-      // already unregistered it by the time we get here. Every other exit from this
-      // handler either quits or hands off, so being consumed is correct for them --
-      // this is the one branch that returns with the app still running. Without the
-      // re-arm a SECOND Cmd+Q (the natural reaction to an app that did not quit)
-      // reaches only main.js's handler and Electron exits before quitAndInstall(),
-      // which is the exact "plain quit with the stage uninstalled" outcome this
-      // branch exists to prevent. Re-entry is safe: `quitDeferredForInstall` is
-      // already latched, so a second pass through here just prevents again.
-      app.once("before-quit", deferredInstallOnQuit);
       return;
     }
     // The opt-out has to govern the update the user opted out BECAUSE OF.
@@ -879,7 +841,7 @@ function createFeedLane({
         return;
       }
     }
-    quitHandled = true;
+    quitClaim.transition("claimed");
     event.preventDefault();
     (async () => {
       // Same signal as the manual path, and FIRST: main.js has already begun
@@ -894,13 +856,13 @@ function createFeedLane({
       // verifyStageIsLatest): a quit must not hang on the network, and an
       // offline quit still installs what was already downloaded. The listener
       // is re-armed for the wait so a second Cmd+Q is held, not obeyed.
-      quitPathVerifying = true;
+      quitPath.transition("holding");
       app.once("before-quit", deferredInstallOnQuit);
       let freshness;
       try {
-        freshness = await gate.verifyStageIsLatest({ quiet: true });
+        freshness = await gate.verifyStageIsLatest();
       } finally {
-        quitPathVerifying = false;
+        quitPath.transition("idle");
         app.removeListener("before-quit", deferredInstallOnQuit);
       }
       if (freshness === "superseded") {
@@ -934,13 +896,13 @@ function createFeedLane({
       // The stop takes seconds, and a second quit during it would find no
       // listener (this one was registered with app.once) and exit before the
       // install. Hold it for the stop, as the freshness gate above does.
-      quitPathVerifying = true;
+      quitPath.transition("holding");
       app.once("before-quit", deferredInstallOnQuit);
       try { await stopGateway(); } catch (err) {
         stillRunning = gatewayStillRunning(err) ? err : null;
         log.error("[update] stop on quit errored", err);
       } finally {
-        quitPathVerifying = false;
+        quitPath.transition("idle");
         app.removeListener("before-quit", deferredInstallOnQuit);
       }
       // The user asked to QUIT: with a gateway from this app's bundle still
@@ -963,10 +925,10 @@ function createFeedLane({
       // Same stage re-check as the manual path: a feed response in flight at
       // quit time can invalidate the stage while the gateway stops. The user
       // asked to QUIT, so skip the install and let the quit proceed. What
-      // makes the re-entry safe is the LISTENER state, not `quitHandled`: a
-      // retraction handler resets `quitHandled = false` and removes this
-      // listener, and it was registered with app.once so it has already been
-      // consumed -- either way no live before-quit hook re-prevents the quit,
+      // makes the re-entry safe is the LISTENER state, not the quit claim: a
+      // retraction handler releases the claim and removes this listener, and
+      // it was registered with app.once so it has already been consumed --
+      // either way no live before-quit hook re-prevents the quit,
       // so app.quit() exits normally without installing the withdrawn build.
       // `checking` is the manual path's abort too (see applyUpdateAndRestart) and
       // it is here for the same reason, which the freshness gate did not remove:
@@ -1003,15 +965,12 @@ function createFeedLane({
       // not blocked mid-swap, and onInstallFailed is never even called. The
       // failsafe is no backstop either: it only arms on `before-quit-for-update`,
       // which a rejected installer never emits, so the app survives the failed
-      // quit until the user notices and quits again.
+      // quit until the user notices and quits again. The same claim tells
+      // reportUpdaterFailure the install came from a quit, so a failure finishes
+      // the quit it preventDefault'ed instead of recovering in place.
       //
-      // `deferredInstalling` alongside it, because the two install paths want
-      // OPPOSITE things from a failure and only this flag can tell them apart:
-      // the manual path recovers in place, this one finishes the quit it
-      // preventDefault'ed. See reportUpdaterFailure.
-      //
-      // Set both here rather than beside the "installing" event so the freshness
-      // gate above still awaits the feed with the flag clear (`installing`
+      // Claimed here rather than beside the "installing" event so the freshness
+      // gate above still awaits the feed with `installing()` false (`installing`
       // outranks `checking`, so an early claim would misattribute that check's
       // own failure), and so neither quit-time refusal leaves it latched.
       // Re-check governance after the gateway stopped (same race as manual path).
@@ -1021,8 +980,7 @@ function createFeedLane({
         quitWithoutInstalling();
         return;
       }
-      installing = true;
-      deferredInstalling = true;
+      quitPath.transition("installing");
       quitAndInstall();
       forceExitFailsafe("deferred install on quit");
     })();
@@ -1181,7 +1139,7 @@ function createFeedLane({
    * preserved as-is.
    */
   function failurePhase() {
-    return downloading ? "download" : installing ? "install" : "check";
+    return downloading() ? "download" : installing() ? "install" : "check";
   }
 
   // `phase` is read when the `error` EVENT fires and passed in by the deferred
@@ -1189,16 +1147,13 @@ function createFeedLane({
   // download has already cleared `downloading`), and re-deriving then would
   // relabel that download failure as a check failure.
   function reportUpdaterFailure(err, phase = failurePhase()) {
-    downloading = false;
+    download.transition("idle");
     if (phase === "install") {
-      // The dispatch is over: allow a retry (updateReady is still true -- the
-      // zip is still staged).
-      installing = false;
-      // Stop holding quits before either branch below quits or recovers. A quit
-      // held while Squirrel staged is the same request as one held before the
-      // dispatch, so the manual branch replays it the same way.
-      if (releaseStagingHold()) quitDeferredForInstall = true;
-      if (deferredInstalling) {
+      if (installing()) {
+        // The dispatch is over: allow a retry (updateReady is still true -- the
+        // zip is still staged). Stop holding quits first; a quit held while
+        // Squirrel staged is kept to replay (`quit-replayed`).
+        quitPath.transition(releaseStagingHold() ? "quit-replayed" : "idle");
         // Dispatched from the quit handler, so recovery is the WRONG answer here
         // even though this is the same Squirrel rejection: that quit was
         // preventDefault'ed and is still waiting, the gateway is already stopped,
@@ -1208,23 +1163,21 @@ function createFeedLane({
         // recovery could not do it anyway (it bails while the app is quitting).
         // Finish the quit instead: the stage survives on disk and is offered
         // again next launch, which is what the notification promises.
-        deferredInstalling = false;
         log.error("[update] deferred install on quit failed — quitting without installing", err);
         notifyDeferredInstallFailed();
         emitError(phase, err);
         quitWithoutInstalling();
         return;
       }
+      // A later install-phase failure, once the first already ended the dispatch.
       // Tell the host to bring the gateway back. Observed live in the OTA lane: a
       // Squirrel signature rejection lands here; without recovery the app
       // survives with a dead dashboard.
       try { if (onInstallFailed) onInstallFailed(); } catch { /* advisory */ }
-      // Recovering in place is the right answer for a manual failure -- but if the
-      // user pressed Cmd+Q while this install was running, that quit was held rather
-      // than obeyed. Recovery restores the gateway; it must not also swallow the
-      // request to leave. Emit the error first so the failure is on screen for the
-      // brief moment before the app goes.
-      if (quitDeferredForInstall) {
+      // Recovery restores the gateway; it must not also swallow a held quit the
+      // first failure left to replay. Emit the error first so the failure is on
+      // screen for the brief moment before the app goes.
+      if (quitPath.value === "quit-replayed") {
         emitError(phase, err);
         honorDeferredQuit();
         return;
@@ -1305,7 +1258,7 @@ function createFeedLane({
       }, 0);
       return;
     }
-    if (gate.checking && installing) {
+    if (gate.checking && installing()) {
       // A check was already running when this install dispatched — the one order
       // `safeCheck`'s early return cannot prevent, since it only refuses to START a
       // check during an install. `installing` outranks `checking` in the phase
@@ -1361,7 +1314,7 @@ function createFeedLane({
       log.info("[update] abandoned freshness check reports up to date after the install was dispatched — ignoring");
       return;
     }
-    downloading = false;
+    download.transition("idle");
     foundVersion = null;
     // The feed's gate is DIFFERENCE-based (allowDowngrade=true), so "not
     // available" means the followed lane publishes exactly the running version:
@@ -1381,7 +1334,7 @@ function createFeedLane({
     updateReady = false;
     stagedVersion = null;
     stagedNotes = "";
-    quitHandled = false;
+    quitClaim.transition("none");
     app.removeListener("before-quit", deferredInstallOnQuit);
     disarmSessionEndNotice();
     log.info("[update] up to date");
@@ -1472,7 +1425,7 @@ function createFeedLane({
         updateReady = false;
         stagedVersion = null;
         stagedNotes = "";
-        quitHandled = false;
+        quitClaim.transition("none");
         app.removeListener("before-quit", deferredInstallOnQuit);
         disarmSessionEndNotice();
       }
@@ -1570,7 +1523,7 @@ function createFeedLane({
     // from the feed lane would violate the exclusive-owner goal.
     if (isPolicyGoverned()) {
       log.info(`[update] policy stand-down mid-download: discarding ${info && info.version}`);
-      downloading = false;
+      download.transition("idle");
       // Explicitly clear any stale "downloading" badge: the progress handler
       // may have been suppressed partway through, leaving the renderer on an
       // intermediate state that never self-clears until the next check poll.
@@ -1578,7 +1531,7 @@ function createFeedLane({
       return;
     }
     updateReady = true;
-    downloading = false;
+    download.transition("idle");
     stagedVersion = (info && info.version) || null;
     // electron-updater downloads what the last successful check offered, so the
     // bytes come from the channel that offered `foundVersion`. No check runs
@@ -1622,7 +1575,7 @@ function createFeedLane({
   // under a dispatch that already passed its guard) races the handoff.
   // Staged-but-idle and installing are different states; only the latter is
   // unsafe to probe.
-  const pollTimer = setInterval(() => { if (!installing && !quitHandled) safeCheck(); }, checkIntervalMs);
+  const pollTimer = setInterval(() => { if (!installing() && !quitHandled()) safeCheck(); }, checkIntervalMs);
   // Timers must never hold the process open (Electron quit, tests).
   if (typeof launchTimer.unref === "function") launchTimer.unref();
   if (typeof pollTimer.unref === "function") pollTimer.unref();
@@ -1637,8 +1590,10 @@ function createFeedLane({
     relaunch: () => relaunch(),
     getInfo,
     isReady: () => updateReady,
-    // The lane's phase flags, read and never written: auto-update.lane-phases.test.js
-    // pins each combination the lane reaches to the enum values that will hold it.
+    // The old flag names, read from the phases (and from the check's promise and
+    // the staging hold's listener, which must agree with them), so
+    // auto-update.lane-phases.test.js pins each combination the lane reaches to
+    // the enum values that hold it.
     flags: () => ({
       checking: gate.checking,
       checkInFlight: gate.checkInFlight !== null,
@@ -1646,14 +1601,14 @@ function createFeedLane({
       verifyQuiet: gate.verifyQuiet,
       preparingDownload: gate.preparingDownload,
       verifyingStage: gate.verifyingStage,
-      downloading,
-      quitHandled,
-      quitPathVerifying,
-      installing,
-      deferredInstalling,
+      downloading: downloading(),
+      quitHandled: quitHandled(),
+      quitPathVerifying: quitPath.value === "holding",
+      installing: installing(),
+      deferredInstalling: installing(),
       stagingHold: stagingHold !== null,
-      stagingQuitHeld,
-      quitDeferredForInstall,
+      stagingQuitHeld: quitPath.value === "staging-quit-held",
+      quitDeferredForInstall: quitPath.value === "quit-replayed",
       stagedArmed,
       relaunchAfterInstall,
     }),

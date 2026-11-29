@@ -6,6 +6,7 @@
 // one gate per lane and reads the flags through it; the stage (`updateReady`,
 // `stagedVersion`, `stagedChannel`) and the feed's channel stay the lane's,
 // handed in as readers, because the gate judges them and never owns them.
+const { createPhase } = require("./lane-phases");
 
 // How long the pre-install freshness check (verifyStageIsLatest) may take
 // before the install proceeds on the stage it already has. Bounded on BOTH
@@ -36,11 +37,13 @@ async function withinFreshnessBound(promise) {
 /**
  * One lane's check lifecycle and freshness gate.
  *
- * The returned object carries the check flags as plain fields, so the lane's
- * handlers read and write them directly (`gate.checking`, `gate.abandonedError`),
- * and the lifecycle operations and the gate's verdict as methods. Every
- * `checking = true` goes through `claimCheck`, every release through
- * `checkSettled`; the fields are shared state, not a snapshot.
+ * The check's state is two of the lane's phases (see lane-phases.js): `check`,
+ * the check in flight, and `gateOwner`, the gate waiting on the feed. The
+ * returned object carries `gateOwner` (the lane's Download click moves it), the
+ * old check flags as read-only views of both (`gate.checking`), the two captured
+ * errors as plain fields (`gate.abandonedError`), and the lifecycle operations
+ * and the gate's verdict as methods. Every claim goes through `claimCheck`,
+ * every release through `checkSettled`.
  *
  * @param {object} deps
  * @param {{checkForUpdates: Function, isUpdaterActive: Function,
@@ -71,8 +74,13 @@ function createFreshnessGate({
   offerVerdict,
   emit,
 }) {
+  const check = createPhase("check");
+  const gateOwner = createPhase("gateOwner");
+  // The gate a check is abandoned by, and the value that records it.
+  const abandonedBy = { download: "abandoned-by-download", install: "abandoned-by-quit" };
   const gate = {
-    checking: false,
+    gateOwner,
+    get checking() { return check.value !== "idle"; },
     // Resolves when the check that owns `checking` settles; null whenever no check
     // is in flight.
     //
@@ -87,16 +95,19 @@ function createFreshnessGate({
     // apart from `checking` because it doubles as the install path's re-entrancy
     // guard: the verify awaits the feed BEFORE `installing` is set, so without it
     // two fast clicks would both reach the dispatch.
-    verifyingStage: false,
+    get verifyingStage() { return gateOwner.value === "install"; },
     // A manual download's own pre-download check is in flight. The download path's
     // re-entrancy guard, for the same reason `verifyingStage` is the install
     // path's: the gate awaits the feed BEFORE `downloading` is set.
-    preparingDownload: false,
+    get preparingDownload() { return gateOwner.value === "download"; },
     // Suppress the automatic download of a newer build found by the check a
-    // verify JOINED (the gate's own read downloads nothing). Set only for the
-    // quit-time caller: discovering a newer release seconds before the process
-    // exits must not start a ~350MB fetch the exit will kill.
-    verifyQuiet: false,
+    // verify JOINED (the gate's own read downloads nothing), until that check
+    // settles. The verify is the quit-time caller: discovering a newer release
+    // seconds before the process exits must not start a ~350MB fetch the exit
+    // will kill.
+    get verifyQuiet() {
+      return check.value === "abandoned-by-quit" || (check.value === "running" && gateOwner.value === "install");
+    },
     // A freshness check whose bounded WAIT expired while its request stayed in
     // flight (see verifyStageIsLatest). The fail-open contract sends that caller
     // straight on to install, so the abandoned request's outcome can now land
@@ -106,7 +117,7 @@ function createFreshnessGate({
     // the lane's handlers decline to touch the stage, the install, or a download
     // for it. Cleared when the request settles, or when an install gate joins
     // the request and needs its answer (see verifyStageIsLatest).
-    abandonedCheck: false,
+    get abandonedCheck() { return check.value.startsWith("abandoned"); },
     // The error an abandoned request REJECTED with, captured by its own rejection
     // continuation. This, not the timing of the flag above, is what identifies an
     // error as the abandoned check's own.
@@ -152,9 +163,7 @@ function createFreshnessGate({
    * same request back. Idempotent.
    */
   function checkSettled() {
-    gate.checking = false;
-    gate.verifyQuiet = false;
-    gate.abandonedCheck = false;
+    check.transition("idle");
     // Wake anyone waiting on this check BEFORE returning, and drop the promise so
     // a later waiter cannot latch onto an already-resolved one. Nulled first so
     // the callback cannot observe a settled check that still looks in flight.
@@ -164,20 +173,20 @@ function createFreshnessGate({
     if (release) release();
   }
   /**
-   * Give up on the check in flight: its late outcome becomes inert (see
-   * `abandonedCheck`), and its rejection is captured afresh for the identity
-   * match (see `abandonedError`).
+   * The waiting gate gives up on the check in flight: its late outcome becomes
+   * inert (see `abandonedCheck`), and its rejection is captured afresh for the
+   * identity match (see `abandonedError`).
    */
   function abandonCheck() {
-    gate.abandonedCheck = true;
+    check.transition(abandonedBy[gateOwner.value]);
     gate.abandonedError = null;
   }
   /**
-   * A gate joined an abandoned check and needs its answer: the outcome counts
-   * again, and its failure is no longer one the identity match should spend.
+   * A gate joined a check in flight and needs its answer: an abandoned outcome
+   * counts again, and its failure is no longer one the identity match should spend.
    */
   function liftAbandonment() {
-    gate.abandonedCheck = false;
+    check.transition("running");
     gate.abandonedError = null;
   }
   /**
@@ -188,7 +197,7 @@ function createFreshnessGate({
    * directly would be a window with nothing to wait on.
    */
   function claimCheck() {
-    gate.checking = true;
+    check.transition("running");
     // The previous check's claimed error must not answer for this one.
     gate.inFlightCheckError = null;
     gate.checkInFlight = new Promise((resolve) => { releaseCheckInFlight = resolve; });
@@ -202,7 +211,7 @@ function createFreshnessGate({
    * clicked.
    */
   function ownsCheck() {
-    return gate.preparingDownload || gate.verifyingStage;
+    return gateOwner.value !== "none";
   }
 
   /**
@@ -252,20 +261,17 @@ function createFreshnessGate({
    * forfeit flag to stop an abandoned check licensing the reuse) could still hand
    * back a verdict a channel switch had invalidated.
    *
-   * @param {{quiet?:boolean}} [o] `quiet` suppresses the automatic download of a
-   *   newer build (the quitting caller).
+   * The caller is the quit path, so the verify is always quiet: it starts no
+   * new-lane check and no download (see `verifyQuiet`), since the process is
+   * about to exit.
+   *
    * @returns {Promise<"latest"|"superseded"|"channel-changed"|"unknown">}
    */
-  async function verifyStageIsLatest({ quiet = false } = {}) {
+  async function verifyStageIsLatest() {
     const { ready, version: staged } = stage();
     if (!ready) return "superseded";
-    if (!staged) return refuseStageFromChangedChannel({ quiet }) ? "channel-changed" : "unknown";
+    if (!staged) return refuseStageFromChangedChannel({ quiet: true }) ? "channel-changed" : "unknown";
     if (gate.checking) {
-      // A QUIET caller needs the quiet on the check already running: a newer
-      // version in its answer would otherwise start a ~350MB automatic download
-      // seconds before the process exits. Safe to set because checkSettled()
-      // clears it, and the check that will call it is the one in flight.
-      if (quiet) gate.verifyQuiet = true;
       // Lift any abandonment of this check: no install is running when a gate
       // starts (both install paths refuse to start one while another runs), so
       // whoever abandoned it was the download gate, or an install that has since
@@ -274,7 +280,10 @@ function createFreshnessGate({
       // must reach them, or a newer build or a retraction landing inside this
       // bound is ignored and the stale stage reads as "latest".
       liftAbandonment();
-      gate.verifyingStage = true;
+      // Owning the joined check makes it quiet (see `verifyQuiet`): a newer
+      // version in its answer would otherwise start a ~350MB automatic download
+      // seconds before the process exits.
+      gateOwner.transition("install");
       try {
         if (await withinFreshnessBound(gate.checkInFlight) === "timeout") {
           // Abandon the joined check: its late outcome becomes inert, so the
@@ -283,22 +292,22 @@ function createFreshnessGate({
           // already stopped for it. safeCheck's catch records its rejection
           // for the identity match.
           abandonCheck();
-          if (refuseStageFromChangedChannel({ quiet })) return "channel-changed";
+          if (refuseStageFromChangedChannel({ quiet: true })) return "channel-changed";
           log.info(`[update] the check in flight did not answer in ${FRESHNESS_CHECK_TIMEOUT_MS}ms — installing the staged ${staged}`);
           return "unknown";
         }
       } finally {
-        gate.verifyingStage = false;
+        gateOwner.transition("none");
       }
       // That check's own handlers have already applied its verdict to the stage.
-      return stageVerdict(staged, { quiet });
+      return stageVerdict(staged, { quiet: true });
     }
-    gate.verifyingStage = true;
+    gateOwner.transition("install");
     try {
       configureFeed();
       // An updater the library holds inactive (an unpackaged build) sends no
       // request for a check, so none is sent for the read: the stage stands.
-      if (!autoUpdater.isUpdaterActive()) return stageVerdict(staged, { quiet });
+      if (!autoUpdater.isUpdaterActive()) return stageVerdict(staged, { quiet: true });
       // The rejection is folded into the race rather than left to the catch
       // below: a read that fails AFTER the timeout already won would otherwise
       // be an unhandled rejection. A read given up on needs nothing else: its
@@ -307,7 +316,7 @@ function createFreshnessGate({
         readOffer().then((offered) => ({ offered }), (err) => ({ failed: true, err })),
       );
       if (answer === "timeout" || answer.failed) {
-        if (refuseStageFromChangedChannel({ quiet })) return "channel-changed";
+        if (refuseStageFromChangedChannel({ quiet: true })) return "channel-changed";
         if (answer === "timeout") {
           log.info(`[update] the feed did not answer in ${FRESHNESS_CHECK_TIMEOUT_MS}ms — installing the staged ${staged}`);
         } else {
@@ -320,17 +329,17 @@ function createFreshnessGate({
       // own (a promoted release is the same bytes on both channels), or it does
       // not, and the stage is superseded. Only a switch since the read was sent
       // still refuses.
-      if (refuseFromChangedChannel(null, { quiet })) return "channel-changed";
+      if (refuseFromChangedChannel(null, { quiet: true })) return "channel-changed";
       return answer.offered !== null && offerVerdict(answer.offered) === "staged" ? "latest" : "superseded";
     } catch (err) {
       // configureFeed() threw, so no request went out. A feed we could not
       // reach is not evidence that the stage is stale: the failure is logged
       // and folded into "unknown", and the renderer is not told.
-      if (refuseStageFromChangedChannel({ quiet })) return "channel-changed";
+      if (refuseStageFromChangedChannel({ quiet: true })) return "channel-changed";
       log.error(`[update] freshness check failed — installing the staged ${staged}`, err);
       return "unknown";
     } finally {
-      gate.verifyingStage = false;
+      gateOwner.transition("none");
     }
   }
 
