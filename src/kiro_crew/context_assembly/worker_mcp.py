@@ -8,7 +8,7 @@ conductor's job is to dispatch.
 
 Rules the block is held to:
 
-* **Conductors only.** The goal conductor (``CONDUCTOR_AGENTS``) reads the
+* **Conductors only.** The goal conductor and its ledger variant read the
   ``kirocrew-worker`` spec; a Bot's own chat reads its worker's spec
   (``mate_worker.member_worker_spec``). Every other agent, a sub-agent's session
   and a turn with no session key get nothing.
@@ -35,6 +35,7 @@ import hashlib
 import logging
 import re
 import secrets
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -132,12 +133,12 @@ def render(servers: tuple[tuple[str, str], ...], *, bot: bool) -> str:
     if not servers:
         return ""
     nonce = secrets.token_hex(4)
-    from kiro_crew.context_assembly.markers import _neutralize_context_payload
+    from kiro_crew.context_assembly import markers as _markers
 
     # Each row also gets the scrub every untrusted payload ahead of the request
     # gets: the allowlist keeps brackets out, not a dashed turn fence.
     lines = [
-        _neutralize_context_payload(f"{name}: {desc}" if desc else name)
+        _markers._neutralize_context_payload(f"{name}: {desc}" if desc else name)
         for name, desc in servers[:ROW_CAP]
     ]
     if len(servers) > ROW_CAP:
@@ -153,17 +154,22 @@ def render(servers: tuple[tuple[str, str], ...], *, bot: bool) -> str:
 
 def _worker_spec(agent: str | None, member: str) -> tuple[dict[str, Any] | None, bool]:
     """``(spec, bot)`` for a conductor *agent*, or ``(None, False)`` for any other. Blocking."""
-    from kiro_crew.dashboard.session_control_parts.caller_access import CONDUCTOR_AGENTS
+    from kiro_crew.agent_files import (
+        CONDUCTOR_AGENT_FILENAME,
+        LEDGER_CONDUCTOR_AGENT_FILENAME,
+        WORKER_AGENT_FILENAME,
+    )
     from kiro_crew.mate_worker import MATE_CONDUCTOR_AGENT
+
+    # The goal conductor and its ledger variant: ``caller_access.CONDUCTOR_AGENTS``,
+    # read from the agent file names because no context owner imports the dashboard.
+    conductors = {Path(f).stem for f in (CONDUCTOR_AGENT_FILENAME, LEDGER_CONDUCTOR_AGENT_FILENAME)}
 
     if agent == MATE_CONDUCTOR_AGENT and member:
         from kiro_crew.mate_worker import member_worker_spec
 
         return member_worker_spec(member), True
-    if agent in CONDUCTOR_AGENTS:
-        from pathlib import Path
-
-        from kiro_crew.agent_files import WORKER_AGENT_FILENAME
+    if agent in conductors:
         from kiro_crew.agent_sdk import agent_specs
         from kiro_crew.config import paths
 

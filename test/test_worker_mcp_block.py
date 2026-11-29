@@ -88,10 +88,14 @@ class TestWhoGetsIt:
         assert "not yours" in block and "dispatch a `kirocrew-worker`" in block
         assert split_blocks(block).get("worker_mcp", 0) == len(block)
 
-    def test_the_ledger_conductor_is_told_too(self, builder, agents_dir):
+    def test_every_dispatching_conductor_is_told(self, builder, agents_dir):
+        from kiro_crew.dashboard.session_control_parts.caller_access import CONDUCTOR_AGENTS
+
         _write_worker(agents_dir, {"slack": {"command": "slack-mcp"}})
 
-        assert _fenced(_block(builder, "kirocrew-ledger-conductor")) == ["slack"]
+        assert "kirocrew-ledger-conductor" in CONDUCTOR_AGENTS
+        for agent in CONDUCTOR_AGENTS:
+            assert _fenced(_block(builder, agent, rebuilt=True)) == ["slack"], agent
 
     @pytest.mark.parametrize(
         "agent", ["kirocrew", "kirocrew-worker", "kirocrew-guest", MATE_WORKER_AGENT, None]
