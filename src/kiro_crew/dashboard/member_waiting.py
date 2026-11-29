@@ -46,6 +46,7 @@ from kiro_crew.crew_log.entry_types import (
 )
 from kiro_crew.dashboard.slot_row_memo import is_posted_note_row
 from kiro_crew.history import HUMAN_TURN_META_KEY
+from kiro_crew.messaging.graphemes import joins_previous
 from kiro_crew.warm_task_brief_contract import WARM_TASK_BRIEF_MESSAGE_KINDS
 
 logger = logging.getLogger(__name__)
@@ -63,7 +64,14 @@ OPTION_MAX_CHARS = 80
 
 def _clip(text: str, limit: int) -> str:
     text = " ".join(text.split())
-    return text if len(text) <= limit else text[: limit - 1].rstrip() + "…"
+    if len(text) <= limit:
+        return text
+    # Step the cut back past a flag, accent or vowel sign, so no half shows
+    # before the ellipsis; one character wider than the limit keeps the plain cut.
+    cut = limit - 1
+    while cut > 0 and joins_previous(text, cut):
+        cut -= 1
+    return text[: cut or limit - 1].rstrip() + "…"
 
 
 def _option_items(rows: list[dict[str, Any]], answered_at: float = 0.0) -> list[dict[str, Any]]:
