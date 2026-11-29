@@ -117,6 +117,16 @@ def _read_listed_theme(path: Path, slug: str) -> Any:
         return None
 
 
+def _created_key(theme: dict[str, Any]) -> str:
+    """Sort key for the list: ``created_at`` when it is a non-empty string, else last.
+
+    The value is read as written from a file a person can edit, so a number, a
+    ``null``, a list or an object must sort like a missing stamp, not raise.
+    """
+    created = theme.get("created_at")
+    return created if isinstance(created, str) and created else "9999"
+
+
 def _list_themes_sync() -> list[dict[str, Any]]:
     """Blocking enumeration of custom + installed themes (run off-loop)."""
     themes_path = _themes_dir()
@@ -161,7 +171,7 @@ def _list_themes_sync() -> list[dict[str, Any]]:
                 }
             )
     # Sort by created_at (oldest first), falling back to name
-    result.sort(key=lambda t: t.get("created_at") or "9999")
+    result.sort(key=_created_key)
     return result
 
 

@@ -292,6 +292,23 @@ describe('shared change card layout', () => {
     expect(screen.queryByText(L('reason_label', { name: 'Kiro Crew' }))).toBeNull()
   })
 
+  it('names the first Bot as the roster shows it, never by its key, when it has no display name', async () => {
+    server.use(http.get('*/v1/crew/owner/bots', () => HttpResponse.json({ members: [
+      { name: 'mate', slug: 'mate', slot_key: SLOT, running: false },
+    ] })))
+    pending = [card({
+      kind: 'crewmate.check_ins',
+      title: 'Set the check-ins for “Bot”',
+      reason: 'You asked for a daily nudge.',
+      changes: [{ field: 'daily', label: 'Daily Goal Reminder', before: false, after: true }],
+      params: { member: 'mate', daily: true },
+    })]
+    renderCards()
+    const shown = i18nT('components.assistantWelcome.default_name')
+    expect(await screen.findByText(L('reason_label', { name: shown }), {}, ROSTER_CHAIN)).toBeInTheDocument()
+    expect(screen.queryByText(L('reason_label', { name: 'mate' }))).toBeNull()
+  })
+
   it('keeps a typed secret when the proposer resolves after the card is drawn', async () => {
     let release!: () => void
     const gate = new Promise<void>(r => { release = r })

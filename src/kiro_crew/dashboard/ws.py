@@ -45,6 +45,7 @@ from kiro_crew.dashboard.subagent_replay_scope import (
 )
 from kiro_crew.dashboard.warm_task_brief import handle_focus_frame, note_view_closed
 from kiro_crew.dashboard.websocket_hub import SLOT_PATCH_CAPABILITY, SLOT_PATCH_WS_FLAG
+from kiro_crew.dashboard.ws_close_log import log_close, log_open, note_exception
 from kiro_crew.dashboard.ws_event_scope import (
     DASHBOARD_USER_AUDITEE,
     _audit_allow,
@@ -686,6 +687,7 @@ async def _serve_ws(
     # ``api_ws`` without passing through that middleware, the flag defaults to
     # False and ``_send_ws_all`` keeps its deny-by-default behaviour.
     ws["_app"] = ws_app
+    log_open(ws, state.ws_client_count())
     ws["_is_dashboard_user"] = request.get("is_dashboard_user", False)
     # Shared Crew: the socket's trusted actor is the upgrade request's, as the
     # auth middleware published it. Frames never name a principal.
@@ -1762,8 +1764,8 @@ async def _serve_ws(
                     pass
             elif msg.type in (WSMsgType.ERROR, WSMsgType.CLOSE):
                 break
-    except (asyncio.CancelledError, Exception):
-        pass
+    except (asyncio.CancelledError, Exception) as exc:
+        note_exception(ws, exc)
     finally:
         status_task.cancel()
         if check_task is not None:
@@ -1787,7 +1789,7 @@ async def _serve_ws(
 
 
 async def api_ws(request: web.Request) -> web.StreamResponse:
-    """GET /api/ws: serve the socket, and unregister it on every exit.
+    """GET /api/ws: serve the socket, and unregister it and log its close on every exit.
 
     ``_serve_ws`` registers the socket before it sends the connect-time frames and
     hands it back through *registered*. Those frames are awaited before the
@@ -1799,8 +1801,13 @@ async def api_ws(request: web.Request) -> web.StreamResponse:
     registered: list[web.WebSocketResponse] = []
     try:
         return await _serve_ws(request, registered)
+    except BaseException as exc:
+        for ws in registered:
+            note_exception(ws, exc)
+        raise
     finally:
         if registered:
             state: DashboardState = request.app["state"]
             for ws in registered:
                 state.unregister_ws(ws)
+                log_close(ws, state.ws_client_count(), shutting_down=shutdown_event.is_set())

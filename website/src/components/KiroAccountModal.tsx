@@ -19,9 +19,11 @@ import { isPermissionRefusal } from '../api/apiError'
 import { fmtCurrency, fmtDateFields, fmtNumber, fmtPercent, fmtTime } from '../i18n/format'
 import { i18nT } from '../i18n/t'
 import { usePersistedBool } from '../hooks/usePersistedBool'
+import { useViewerIsNotOwner } from '../hooks/sharedCrew/useSharedCrew'
 import Clickable from './Clickable'
 import ErrorNotice from './ErrorNotice'
 import Modal from './Modal'
+import { Btn } from './ui'
 
 // The usage view model is owned by `api/client.ts` next to the wire payload it
 // is normalized from, so this panel and the credits pill cannot drift apart.
@@ -290,13 +292,43 @@ function BonusCredits({ grants }: { grants: KiroBonusCreditGrant[] }) {
   )
 }
 
+/** Under a named Kiro account, for a Shared Crew teammate: the account is the
+ *  Crew's sign-in, the same for every viewer, not the teammate's own. A failed
+ *  owner check says so with a retry; `handoff` is the host's draft decision. */
+export function CrewAccountNote({ handoff = false, onClose }: { handoff?: boolean; onClose?: () => void }) {
+  const { notOwner, failed, retry } = useViewerIsNotOwner()
+  if (failed) {
+    return (
+      <ErrorNotice
+        className="mt-2 w-full text-left"
+        impact="minor"
+        message={i18nT('components.kiroAccountModal.owner_check_failed')}
+        askAgent={handoff}
+        onHandoff={handoff ? onClose : undefined}
+        testId="kiro-account-owner-check-error"
+        actions={(
+          <Btn type="button" onClick={() => { void retry() }}>
+            {i18nT('components.agentImportFlow.try_again')}
+          </Btn>
+        )}
+      />
+    )
+  }
+  if (!notOwner) return null
+  return (
+    <p className="mt-2 text-[12px] text-muted" data-testid="kiro-account-crew-account">
+      {i18nT('components.kiroAccountModal.crew_runs_on_account')}
+    </p>
+  )
+}
+
 /** The name a reading carries (its email, else its account), or `''` with no reading. */
 export function accountIdentityName(usage: KiroAccountUsage): string {
   const reading = isUsageReading(usage) ? usage : undefined
   return reading?.email || reading?.account || ''
 }
 
-export function AccountIdentity({ usage }: { usage: KiroAccountUsage }) {
+export function AccountIdentity({ usage, handoff, onClose }: { usage: KiroAccountUsage; handoff?: boolean; onClose?: () => void }) {
   const [emailHidden, setEmailHidden] = usePersistedBool(KIRO_ACCOUNT_EMAIL_HIDDEN_KEY, true)
   const toggleEmailVisibility = () => setEmailHidden(!emailHidden)
 
@@ -359,6 +391,7 @@ export function AccountIdentity({ usage }: { usage: KiroAccountUsage }) {
                 {i18nT('app.signed_in_with', { provider })}
               </div>
             )}
+            <CrewAccountNote handoff={handoff} onClose={onClose} />
           </>
         )}
       </div>
@@ -918,7 +951,7 @@ export default function KiroAccountModal({ open, onClose, usage }: KiroAccountMo
       maxWidth={460}
     >
       <div className="flex flex-col gap-4">
-        <AccountIdentity usage={usage} />
+        <AccountIdentity usage={usage} handoff onClose={onClose} />
         <CreditUsage usage={usage} onClose={onClose} />
         <div className="flex flex-wrap items-center gap-x-4 gap-y-2">
           <SignInSettingsLink onClose={onClose} usage={usage} />

@@ -6365,7 +6365,9 @@
       "switch_in_settings": "Cambiar de cuenta en Configuración",
       "bots_sign_in_in_settings": "Inicio de sesión en Kiro para los Bots en Configuración",
       "kiro_account_in_settings": "Cuenta de Kiro en Configuración",
-      "credit_usage_not_ready": "Tu saldo aún no está listo."
+      "credit_usage_not_ready": "Tu saldo aún no está listo.",
+      "crew_runs_on_account": "Esta Crew funciona con esta cuenta de Kiro para todas las personas que la usan.",
+      "owner_check_failed": "No se pudo confirmar que esta es tu Crew, así que puede que esta cuenta de Kiro no sea la tuya."
     },
     "agentDropdownList": {
       "active_in_this_session": "Activo en esta sesión",
@@ -12051,6 +12053,12 @@
       "restored_last": "Borrador recuperado.",
       "restored_one": "Borrador recuperado. Queda {{count}} borrador guardado.",
       "restored_other": "Borrador recuperado. Quedan {{count}} borradores guardados.",
+      "restored_dropped_one": "Borrador recuperado sin {{files}}, que ya no se encuentra.",
+      "restored_dropped_many": "Borrador recuperado sin {{files}}, que ya no se encuentran.",
+      "restored_dropped_other": "Borrador recuperado sin {{files}}, que ya no se encuentran.",
+      "restored_nothing_dropped_one": "{{files}} ya no se encuentra, así que se quitó este borrador guardado.",
+      "restored_nothing_dropped_many": "{{files}} ya no se encuentran, así que se quitó este borrador guardado.",
+      "restored_nothing_dropped_other": "{{files}} ya no se encuentran, así que se quitó este borrador guardado.",
       "save_failed": "No se pudo guardar el borrador: el almacenamiento del navegador está lleno o no está disponible. Tu borrador sigue en el cuadro de texto.",
       "shortcut_label": "Guardar el borrador aparte o recuperarlo en un cuadro de texto vacío",
       "stashed_many": "Borrador guardado aparte. Hay {{count}} borradores guardados; pulsa {{chord}} con el cuadro de texto vacío para elegir uno.",

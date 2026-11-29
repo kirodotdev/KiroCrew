@@ -2207,6 +2207,41 @@ None`) have no spawned root and are never tree-drained. Out of scope, settled by
 the design that landed the drain: a descendant that `setsid`s out of the POSIX
 group, and a kill-on-close Job Object.
 
+**A stop's SIGKILL is audited as what the kill call did.** When a live root
+outlasts the 5-second SIGTERM wait, `stop_app_backend` calls
+`platform_compat.kill_process_tree(root, SIGKILL)` and writes its
+`app_backend_stop` row as soon as that call returns or raises, before any later
+wait: `sigkill_escalation` when it returned, `sigkill_root_gone` on
+`ProcessLookupError` (the root exited between the wait and the kill), and
+`sigkill_failed` with the error text on any other `OSError`, such as an
+access-denied refusal or a timed-out `taskkill`. After either of the first two
+the stop goes on as one whose root ended. A failed kill is then judged by
+whether the root exits within one second, because `taskkill /T` can end the
+root and still fail on one descendant, and a timed-out call may already have
+landed:
+
+- **The root is still running.** A WARNING says the kill was refused and the
+  backend may still be running, no `Stopped app` line is logged, and the stop
+  returns False.
+- **The root exited.** A WARNING says it exited after a SIGKILL that reported an
+  error, and `_drain_exited_root_tree` drains what it left. An ordinary stop logs
+  a positive survivor and reports the stop as done either way. The ceiling stop
+  (next paragraph) refuses on a positive survivor (`rejected_descendant_serving`)
+  and otherwise, as after any live-root stop it makes, refuses while the port
+  still answers its health path.
+
+After a failed kill only the ceiling stop gets its tracking record back: the
+stop the health watch makes when the app's trust ceiling is closed
+(`apps/backend_runtime/supervision.py`, the one caller passing
+`_retry_if_serving`), while its backend may still be running and the next sweep
+retries it. Every other stop (disable, trust withdrawal, uninstall, update and
+gateway shutdown among them) still drops the record, because that pop ends the
+health watch (§17): a kept record would let the watch re-register the app's MCP
+servers, and the next start would hand the surviving process back as the app's
+backend. For those stops the `sigkill_failed` row and the warning are what show
+a backend survived, with the port re-check that disable, trust withdrawal and
+uninstall run. Both points were settled by the maintainer decision on #42377.
+
 Writers: `apps/backend_runtime/termination.py` (`_drain_exited_root_tree`,
 `_signal_backend_tree`, `stop_app_backend`, `_terminate_retired_spawn`),
 `apps/backend.py::_start_app_backend_body` (identity capture),
@@ -5929,7 +5964,8 @@ the frame, the capability, the fetch or the invocation contract is its own. The 
   window navigates in-app through `useGuardedLeave`, so a host page holding work is
   asked first and a refusal opens nothing. An app's page, and a core pop-out page
   (Projects, Channels), registers no such guard, so while one is on screen
-  (`appRouteOf` with `hasPopoutPage`) a page entry's click is not held unless its
+  (`appRouteOf` with `usePopoutPageCheck`, which also counts an adopted former
+  built-in's legacy route, §33) a page entry's click is not held unless its
   destination is popped out, and a pop-out that closed while the question was open
   sends the choice to the browser. The mint admission above applies to frame entries
   only: an app page is an ordinary component in the dashboard's tree with the
@@ -9486,9 +9522,24 @@ through `useInstalledAppsWhen(true)`, which asks for it when nothing cached it,
 shows the skeleton until an answer is in, renders the adopted copy when the list
 names one for the route, shows an `ErrorNotice` (agent hand-off) with a Retry when
 the list never loaded, and redirects to `/chat` as before only once a loaded list
-names no adopted app for the route. A pop-out
-is offered only for a route with a compiled page (`appRouteOf` with
-`hasBuiltinComponent`), so such an app's rail row shows no pop-out control. The
+names no adopted app for the route. Such a
+legacy route also keeps its pop-out window. `popoutPageCheck`
+(`pages/corePopoutPages.tsx`) adds to `hasPopoutPage` (a compiled page or a core
+pop-out page) every route `adoptedLegacyNav` admits from the `['apps']` list, the
+match `BuiltinAppRoute` renders by, so the route comes from the gateway's adoption
+row, never from a table of app ids in core. The rail row's action (`usePopoutPageCheck`, which reads
+the list the shell's read cached and never fetches it) offers the pop-out at that
+route, and `AppPopoutFrame` mounts `BuiltinAppRoute` for it, which renders the
+adopted copy as above; the window's pinned navigator keeps the app's sub-paths in
+the window with the same judge. A route the registry and the core pages do not
+answer is judged by the window's own list, as the `/apps/<name>` arm is: the loading
+line until it answers, an `ErrorNotice` (agent hand-off) with a Retry when it never
+loaded, and the not-found notice only once a loaded list names no adopted app for
+it. A record that is not an adopted copy (built-in owned, staged, no `legacyNav`, no
+bundle) adds no route, so a route it names pops out exactly as `hasPopoutPage` judges it.
+Pinned by `corePopoutPages.test.ts` (which also scans the seam's code for every
+pinned app id and legacy route), `AppPopoutFrame.test.tsx` and
+`AppPopoutEntryPoints.test.tsx`. The
 app detail page shows the adoption state (`AppDetailAdoptionNotice`): a blocked or
 retrying move with its remedy, a staged move, or an installed copy that needs a newer
 host. A blocked or retrying move is a persisted failure, so it renders through the

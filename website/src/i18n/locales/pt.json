@@ -6365,7 +6365,9 @@
       "switch_in_settings": "Trocar de conta nas Configurações",
       "bots_sign_in_in_settings": "Login do Kiro dos Bots nas Configurações",
       "kiro_account_in_settings": "Conta Kiro nas Configurações",
-      "credit_usage_not_ready": "Seu saldo ainda não está pronto."
+      "credit_usage_not_ready": "Seu saldo ainda não está pronto.",
+      "crew_runs_on_account": "Esta Crew roda nesta conta Kiro para todas as pessoas que a usam.",
+      "owner_check_failed": "Não foi possível confirmar que esta Crew é sua, então esta conta Kiro pode não ser a sua."
     },
     "agentDropdownList": {
       "active_in_this_session": "Ativo nesta sessão",
@@ -12051,6 +12053,12 @@
       "restored_last": "Rascunho recuperado.",
       "restored_one": "Rascunho recuperado. Resta {{count}} rascunho guardado.",
       "restored_other": "Rascunho recuperado. Restam {{count}} rascunhos guardados.",
+      "restored_dropped_one": "Rascunho recuperado sem {{files}}, que não foi mais encontrado.",
+      "restored_dropped_many": "Rascunho recuperado sem {{files}}, que não foram mais encontrados.",
+      "restored_dropped_other": "Rascunho recuperado sem {{files}}, que não foram mais encontrados.",
+      "restored_nothing_dropped_one": "{{files}} não foi mais encontrado, então este rascunho guardado foi removido.",
+      "restored_nothing_dropped_many": "{{files}} não foram mais encontrados, então este rascunho guardado foi removido.",
+      "restored_nothing_dropped_other": "{{files}} não foram mais encontrados, então este rascunho guardado foi removido.",
       "save_failed": "Não foi possível guardar o rascunho: o armazenamento do navegador está cheio ou indisponível. Seu rascunho continua na caixa de texto.",
       "shortcut_label": "Guardar o rascunho ou recuperá-lo numa caixa de texto vazia",
       "stashed_many": "Rascunho guardado. Há {{count}} rascunhos guardados; pressione {{chord}} com a caixa de texto vazia para escolher um.",

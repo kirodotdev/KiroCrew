@@ -17,7 +17,7 @@ from redaction_structured_cases import assert_linear_work
 from kiro_crew.default_ignorable import DEFAULT_IGNORABLE
 from kiro_crew.security import StreamRedactor, redact
 from kiro_crew.security.redaction_structured import charsets, known_key
-from kiro_crew.security.redaction_structured.compat import ends_word
+from kiro_crew.security.redaction_structured.compat import closer_end, ends_word
 from kiro_crew.security.redaction_structured.engine import redact_hits
 from kiro_crew.security.redaction_structured.table import TABLE
 from kiro_crew.testing.synthetic_credentials import SAMPLE_AWS_SECRET
@@ -332,18 +332,23 @@ _WIDE_SLASH_CLOSER = f"<password>{PW}<\uff0fpassword>"
 
 
 @pytest.mark.parametrize("size", [1, 2, 3])
-def test_the_stream_matches_batch_for_a_full_width_slash_closing_tag(size: int) -> None:
+def test_a_full_width_slash_closing_tag_value_is_masked_alike_in_stream_and_batch(
+    size: int,
+) -> None:
     text = _WIDE_SLASH_CLOSER
+    out = redact(text)
+    assert out == f"<password>{TAG}<\uff0fpassword>"
     r = StreamRedactor()
-    out = "".join(r.feed(text[i : i + size]) for i in range(0, len(text), size)) + r.flush()
-    assert out == redact(text)
+    assert "".join(r.feed(text[i : i + size]) for i in range(0, len(text), size)) + r.flush() == out
 
 
-def test_the_stream_matches_batch_for_a_full_width_slash_closing_tag_cut_after_the_value() -> None:
+def test_a_full_width_slash_closing_tag_value_is_masked_in_a_stream_cut_after_the_value() -> None:
     text = _WIDE_SLASH_CLOSER
     cut = text.index(PW) + len(PW)
+    # A stream cut inside that closer is held, so the closer goes out with the value.
+    assert closer_end(text, cut) == len(text)
     r = StreamRedactor()
-    assert r.feed(text[:cut]) + r.feed(text[cut:]) + r.flush() == redact(text)
+    assert r.feed(text[:cut]) + r.feed(text[cut:]) + r.flush() == f"<password>{TAG}<\uff0fpassword>"
 
 
 def test_merging_the_cjk_pass_costs_linear_work() -> None:
