@@ -157,6 +157,15 @@ _ENV_PI_MCP_HANDOFF = "KIROCREW_PI_MCP_HANDOFF"
 # alone, so the file is ciphertext to every other session that can read the leaf.
 _ENV_PI_MCP_KEY = "KIROCREW_PI_MCP_KEY"
 
+# How long a session's first run waits for the handed-off servers to list their
+# tools, in ms (the gate extension's ``before_agent_start``), on top of pi's own
+# ten-second first-prompt hold. pi applies a cancel sent during that hook only once
+# the run starts, so the wait stays under the client's cancel grace
+# (``client_timeouts._CANCEL_GRACE_SECS``, 10 s): a Stop pressed while the extension
+# waits is still acknowledged in time. The extension caps any value at 8 s.
+_ENV_PI_MCP_WAIT_MS = "KIROCREW_PI_MCP_WAIT_MS"
+PI_MCP_STARTUP_WAIT_MS = 8_000
+
 # The handoff file's marker, beside the session nonce it is bound to.
 _PI_MCP_HANDOFF_MARKER = "kiro-crew-mcp"
 
@@ -176,7 +185,7 @@ _PI_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 # digest over the raw bytes would read every Windows install as tampered and refuse
 # every pi session there. ``.gitattributes`` pins the checkout LF as well; the
 # normalization here is what keeps the property from resting on a repo-config line.
-PI_GATE_EXTENSION_SHA256 = "72cc30da2b2e3d5f5bc49a32dfacfab4882e1ade235a7fbad9833f86258d3a1c"
+PI_GATE_EXTENSION_SHA256 = "72c8e039a66789b9475c47392f9f1b59df6ed64c5bd4cd0013328e7e49a64436"
 
 _pi_acp_argv_cache: tuple[list[str] | None, str] | object = launch_mod._UNRESOLVED
 
@@ -1132,8 +1141,10 @@ class PiLaunch(ProcessAdapter):
             env.pop(REGISTRATION_ENV, None)
             if receipt is not None:
                 env[REGISTRATION_ENV] = str(receipt)
+            env.pop(_ENV_PI_MCP_WAIT_MS, None)
             if self._mcp_handoff:
                 env[_ENV_PI_MCP_HANDOFF] = self._mcp_handoff
                 env[_ENV_PI_MCP_KEY] = self._mcp_key.hex()
+                env[_ENV_PI_MCP_WAIT_MS] = str(PI_MCP_STARTUP_WAIT_MS)
             if self._steer is not None:
                 env.update(self._steer.env())
