@@ -847,6 +847,8 @@ def _memory_dream(args: argparse.Namespace) -> None:
         print(f"  [{p.get('kind')}] {safe_terminal_line(keys)}  (run {p.get('run')})")
         if p.get("changes"):
             print(f"    would change: {safe_terminal_line(', '.join(map(str, p['changes'])))}")
+        if p.get("kind") == memory_dream.KIND_MISLABELED:
+            print("    would relabel: source user_explicit -> consolidation, applies on_topic")
         if p.get("text"):
             print(f"    merged: {safe_terminal_line(str(p['text']))}")
     run = listing["last_run"]
