@@ -1225,7 +1225,13 @@ Wired sites:
   as needed, and sends that sign-in's `profileArn`. Each call's `connectedCount` is `RelayClient.connected_people()`:
   the distinct relayed callers with a WebSocket open on a serving connection, so
   one person on two tabs counts once. It is display-only, so a count that cannot
-  be read is sent as 0 and never fails the renewal. A refusal's status text and
+  be read is sent as 0 and never fails the renewal. Each call's
+  `relay.connectionStatus` is `RelayClient.relay_connected()`; the call before the
+  dial sends `NOT_CONNECTED`, so a connection reaching `ready` calls
+  `HostTokenSource.relay_ready()`, and the lease client renews at once (a hold
+  still applying) when the last call it sent said `NOT_CONNECTED`. Teammates'
+  Crew lists read the control plane's copy, so without it a started host reads
+  as reconnecting until the next renewal, about a minute. A refusal's status text and
   log line end with the service's own `message` (`lease.py::refusal_message`):
   whitespace collapsed, credentials redacted, at most 200 characters, and dropped
   whole when it holds an ARN (`arn:`, spaces allowed before the colon), twelve
