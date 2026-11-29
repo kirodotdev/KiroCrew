@@ -1282,7 +1282,10 @@ def _program_class(argv: list[str], fleet: list[str]) -> str:
     if not fleet:
         return "unknown"
     program = _program_path(argv)
-    if not program:
+    # A relative program, such as the bare ``python3`` a PATH lookup leaves in argv,
+    # would resolve against the PROBE's working directory rather than the scanned
+    # process's, so it says nothing about where that process runs.
+    if not program or not os.path.isabs(program):
         return "unknown"
     try:
         literal = _norm_path(program)
