@@ -165,6 +165,15 @@ def gateway_id(*, create: bool = True) -> str:
         return _IN_MEMORY_ID
 
 
+def cached_gateway_id() -> str:
+    """The id :func:`gateway_id` already resolved for this data home, or ``""``.
+
+    A memory read and no file access, so an event-loop caller can answer without
+    waiting for a worker thread that may never come free.
+    """
+    return _CACHED_IDS.get(str(config_dir() / GATEWAY_ID_FILE), "")
+
+
 def _install_fresh_id(path: Path) -> None:
     """Write a fresh id to *path*, replacing whatever is there.
 
