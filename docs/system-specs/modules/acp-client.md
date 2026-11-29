@@ -6400,8 +6400,12 @@ a host signed in only to kiro-cli keeps the relay, and the dashboard asks the
 owner to sign in once (`crew_sign_in_moves_to_bundle`, `GET /api/kas-bundle`
 `sign_in_moves_to_engine`, the chat's `KiroSignInPrompt`). A saved
 `agent.kas_bundle` of either value turns the rule off. Two kinds of host,
-told apart by the data-home marker `kas_engine_ran` (written after the first
-engine start that succeeded, `remember_engine_ran`): on a FIRST SWITCH (the
+told apart by the marker `kas/engine-ran` (written by the gateway after the first
+engine start that succeeded, `remember_engine_ran`, inside the sign-in store's
+`kas` directory, which every sandbox mode masks and the file tools refuse, so
+sandboxed code cannot choose the host's kind; a linked `kas` directory is not
+trusted, and the data-home-root `kas_engine_ran` an older build wrote is ignored,
+so such a host counts as a first switch until its next engine start): on a FIRST SWITCH (the
 default moved the host and the engine never ran there) a start that cannot build
 its plan (`kas_build_default.build_default_plan`) or whose engine dies or leaves
 `initialize` unanswered (`runtime_spawn_entry._fell_back_from_preview_bundle`)
