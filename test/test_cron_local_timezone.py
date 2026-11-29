@@ -276,6 +276,52 @@ class TestTheHostZoneSnapshot:
         assert host_timezone.detect_host_timezone() == "Asia/Tokyo"
         assert calls == ["reload"]
 
+    @pytest.mark.parametrize("tz", ["CET-1CEST", "CET-1CEST,M3.5.0,M10.5.0/3"])
+    def test_an_unloadable_tz_falls_through_to_the_registry_zone(
+        self, tz, monkeypatch, caplog
+    ) -> None:
+        """A POSIX rule the C runtime accepts but zoneinfo cannot load is skipped
+        like an empty TZ, and the warning names TZ and its value once."""
+        fake = types.SimpleNamespace(get_localzone_name=lambda: "America/New_York")
+        monkeypatch.setenv("TZ", tz)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(host_timezone.Path, "is_symlink", lambda self: False)
+        monkeypatch.setitem(sys.modules, "tzlocal", fake)
+        host_timezone.freeze_host_timezone(None)
+        with caplog.at_level(logging.INFO, logger="kiro_crew.host_timezone"):
+            assert host_timezone.detect_host_timezone() == "America/New_York"
+            assert host_timezone.refresh_host_timezone() == "America/New_York"
+        from kiro_crew.cron_service.schedule import resolve_timezone_name
+
+        assert resolve_timezone_name("local") == "America/New_York"
+        warnings = [r.getMessage() for r in caplog.records if r.levelno == logging.WARNING]
+        assert warnings == [
+            f"TZ={tz!r} is not an IANA time zone name; "
+            "using the system time zone America/New_York instead"
+        ]
+        assert not [r for r in caplog.records if "Could not detect" in r.getMessage()]
+
+    @pytest.mark.parametrize("tz", ["UTC", "EST5EDT", "Europe/London", ":America/Chicago"])
+    def test_a_loadable_tz_still_wins(self, tz, monkeypatch) -> None:
+        fake = types.SimpleNamespace(get_localzone_name=lambda: "America/New_York")
+        monkeypatch.setenv("TZ", tz)
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setitem(sys.modules, "tzlocal", fake)
+        assert host_timezone.detect_host_timezone() == tz.lstrip(":")
+
+    def test_an_unloadable_tz_with_no_system_zone_detects_none(self, monkeypatch, caplog) -> None:
+        fake = types.SimpleNamespace(get_localzone_name=lambda: "")
+        monkeypatch.setenv("TZ", "CET-1CEST")
+        monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+        monkeypatch.setattr(host_timezone.Path, "is_symlink", lambda self: False)
+        monkeypatch.setitem(sys.modules, "tzlocal", fake)
+        host_timezone.freeze_host_timezone(None)
+        with caplog.at_level(logging.INFO, logger="kiro_crew.host_timezone"):
+            assert host_timezone.refresh_host_timezone() == ""
+        records = [r for r in caplog.records if r.name == "kiro_crew.host_timezone"]
+        assert [r.levelno for r in records] == [logging.INFO]
+        assert "Could not detect" in records[0].getMessage()
+
 
 def _write_store(path, version, jobs) -> None:
     document = {"jobs": jobs} if version is None else {"version": version, "jobs": jobs}
