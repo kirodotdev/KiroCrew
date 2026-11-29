@@ -327,8 +327,10 @@ def _pi_manifest(pi_bin: str) -> dict | None:
     directories above it. On Windows the bin is a ``pi.cmd`` shim: a global one
     sits in the npm prefix, with the package under that directory's
     ``node_modules``, and a project-local one sits in ``node_modules/.bin``,
-    beside the package. Only a manifest carrying one of pi's own package names
-    counts. Anything else (a wrapper script, a standalone build) answers ``None``.
+    beside the package. A Volta shim runs the package Volta keeps beside its
+    ``bin`` folder (:func:`~kiro_crew.acp.launch._volta_package_manifests`). Only
+    a manifest carrying one of pi's own package names counts. Anything else (a
+    wrapper script, a standalone build) answers ``None``.
 
     Blocking (reads files); callers run it off the loop.
     """
@@ -342,6 +344,8 @@ def _pi_manifest(pi_bin: str) -> dict | None:
     candidates = [
         root / name / "package.json" for root in shim_roots for name in _PI_NPM_PACKAGE_NAMES
     ]
+    for name in _PI_NPM_PACKAGE_NAMES:
+        candidates += launch_mod._volta_package_manifests(pi_bin, name)
     for directory in [here, *here.parents][:_PI_MANIFEST_SEARCH_DEPTH]:
         candidates.append(directory / "package.json")
     for manifest in candidates:
