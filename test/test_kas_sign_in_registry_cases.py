@@ -207,7 +207,10 @@ async def test_a_sign_in_and_registry_case(name, tmp_path, monkeypatch):
     assert (reg.resolve(pid, "kirocrew-core") is not None) is case.registry_mode
 
     # What the engine answered for this case, read by the start's own wait.
-    monkeypatch.setattr(session_handle_mcp, "GOVERNED_SETTLE_SECS", 0.05)
+    if not case.registry_mode:
+        # Undeclared, the settle only delays the "could not read" verdict: expire it
+        # at once. Declared, it is the real wait a start with nothing named takes.
+        monkeypatch.setattr(session_handle_mcp, "GOVERNED_SETTLE_SECS", 0)
     handle = bare_session_handle(runtime=None)
     handle._session_id = _SID
     handle._mcp_report = McpSessionReport(folded_on_arrival=True)
