@@ -2550,9 +2550,15 @@ bounded by git's own per-call timeout and `prepare` never raises. Each channel h
 ONE bind task at a time, shielded from its caller: a caller that times out (the
 core's hook timeout) or is cancelled leaves it running and the next caller joins
 it. A bind that
-ends on a git error is retried by later calls, three binds at most; reasons that
-describe the project or host (no project, not a repository, sensitive path, no
-sandbox) are not retried. Filesystem probes on the event loop's behalf run on
+ends on a git error is retried by later calls, three binds at most, and so is a
+destination an earlier failed create left behind that is still held open (the
+route's 409 `worktree_leftover`, judged before the registered-worktree adoption,
+since a registration that survived the failed create would otherwise hand the
+channel that half-built tree); the create runs under the route's own
+per-repository lock (`git_ops.repo_lock`), since a create can now remove a
+recorded leftover at the derived path and must not run beside a dashboard
+create for the same repository; reasons that describe the project or host (no
+project, not a repository, sensitive path, no sandbox) are not retried. Filesystem probes on the event loop's behalf run on
 worker threads.
 
 **Gate.** Every bind and refresh first asks the core's one gate,

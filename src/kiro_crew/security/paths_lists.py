@@ -1139,6 +1139,20 @@ _WRITE_PROTECTED_HOME_PATHS += [
 
 
 _WRITE_PROTECTED_HOME_PATHS += [
+    # Worktree leftover receipts (``dashboard/handlers/worktree_leftovers``): a
+    # receipt authorizes the next worktree create for its branch to delete the
+    # directory at the derived path, so an agent that could write one could have
+    # the gateway delete the user's own folder. Readable (a path, a branch and an
+    # inode, no secret); there is no legitimate agent WRITE, the gateway writes it
+    # directly from its own cleanup. The directory is also mounted read-only in
+    # the sandbox (``sandbox._CREW_READONLY_LEAVES``); this entry covers the
+    # file-edit tool on a host with no OS sandbox.
+    f"{prefix}/worktree-leftovers"
+    for prefix in _CREW_HOME_PREFIXES
+]
+
+
+_WRITE_PROTECTED_HOME_PATHS += [
     # The redaction allow-list (``redaction-allow/hosts.json``,
     # ``security.redaction_allow``): the hosts a reader allowed long-query and
     # base64 links for. An agent that could write it could allow the host it

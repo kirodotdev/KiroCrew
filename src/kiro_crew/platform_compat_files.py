@@ -163,12 +163,15 @@ _SYS_STATX_BY_MACHINE: dict[str, int] = {
     "riscv64": 291,
 }
 _AT_FDCWD = -100
+_AT_SYMLINK_NOFOLLOW = 0x100
 _AT_EMPTY_PATH = 0x1000
 _STATX_INO = 0x100
+_STATX_BTIME = 0x800
 _STATX_MNT_ID = 0x1000
 #: ``struct statx`` is 256 bytes; the fields read are ``stx_mask`` (u32 at 0),
-#: ``stx_ino`` (u64 at 32), ``stx_dev_major`` / ``stx_dev_minor`` (u32 at 136 and
-#: 140) and ``stx_mnt_id`` (u64 at 144).
+#: ``stx_ino`` (u64 at 32), ``stx_btime`` (``statx_timestamp``: i64 seconds at
+#: 80, u32 nanoseconds at 88), ``stx_dev_major`` / ``stx_dev_minor`` (u32 at 136
+#: and 140) and ``stx_mnt_id`` (u64 at 144).
 _STATX_SIZE = 256
 #: Set once a kernel answered without ``STATX_MNT_ID`` (before Linux 5.8): the
 #: field never appears on that kernel, so later calls skip the syscall.
@@ -253,6 +256,53 @@ def mount_identity(path: str, *, dir_fd: int | None = None) -> tuple[int, int, i
     dev_major, dev_minor = struct.unpack_from("<II", buf.raw, 136)
     (mnt_id,) = struct.unpack_from("<Q", buf.raw, 144)
     return mnt_id, dev_major, dev_minor, ino
+
+
+def birth_time(
+    info: os.stat_result, *, path: str | None = None, dir_fd: int | None = None
+) -> float | None:
+    """When the file of *info* was created, in seconds, or None where no platform says.
+
+    ``os.stat`` reports it as ``st_birthtime`` on macOS, the BSDs and Windows
+    (Python 3.12; earlier Windows builds carry it in ``st_ctime``). Linux keeps it
+    out of ``stat`` but hands it out through ``statx(STATX_BTIME)`` on the
+    filesystems that record it (ext4, xfs, btrfs, tmpfs), so on Linux *path* or
+    *dir_fd* names the file again: *path* is read without following a final
+    symlink, as ``os.lstat`` does, and *dir_fd* alone names the descriptor itself
+    (``AT_EMPTY_PATH``). A filesystem without a birth time answers None.
+    """
+    born = getattr(info, "st_birthtime", None)
+    if born is not None:
+        return float(born)
+    if IS_WINDOWS:
+        return float(info.st_ctime)
+    if not IS_LINUX or (path is None and dir_fd is None):
+        return None
+    call = _statx_call()
+    if call is None:
+        return None
+    buf = ctypes.create_string_buffer(_STATX_SIZE)
+    if path is None:
+        fd, name, flags = dir_fd, b"", _AT_EMPTY_PATH
+    else:
+        fd, name, flags = (
+            (_AT_FDCWD if dir_fd is None else dir_fd),
+            os.fsencode(path),
+            _AT_SYMLINK_NOFOLLOW,
+        )
+    if call(fd, name, flags, _STATX_INO | _STATX_BTIME, buf):
+        return None
+    (mask,) = struct.unpack_from("<I", buf.raw, 0)
+    if not mask & _STATX_BTIME:
+        return None
+    # *path* is resolved again here, so the answer is tied back to *info* by
+    # inode: a directory renamed in between would otherwise lend its birth time
+    # to another's device and inode.
+    (ino,) = struct.unpack_from("<Q", buf.raw, 32)
+    if mask & _STATX_INO and ino != info.st_ino:
+        return None
+    sec, nsec = struct.unpack_from("<qI", buf.raw, 80)
+    return sec + nsec / 1e9
 
 
 # ── macOS TCC-protected home subdirectories ──
