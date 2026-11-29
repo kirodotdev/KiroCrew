@@ -5825,8 +5825,8 @@ at most five seconds, as the start did before
   `{"mcp_server": name}` (reply `mcp_server_state`; the route reads only the
   report of the session the key names, `agent_sdk.mcp_problems.mcp_server_state`).
   It answers the moment the server is connected, at once for a state that will
-  not change by waiting (failed, needs a sign-in, switched off, left out by a
-  registry), at once for a name no report holds, and after
+  not change by waiting (failed, needs a sign-in, switched off, held back for a
+  `secret://` env reference, left out by a registry), at once for a name no report holds, and after
   `MCP_SERVER_WAIT_SECS` (90 s) otherwise. A name no report holds is never
   called missing: some hosts report none of their servers, so the answer sends
   the model to its tool list. The

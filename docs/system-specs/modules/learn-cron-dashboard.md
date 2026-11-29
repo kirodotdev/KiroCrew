@@ -4420,8 +4420,11 @@ Contract:
   calling session's MCP servers. Request `{"mcp_server": "<name>"}` (trimmed, cut
   to 128 characters; an empty or non-string value is ignored). The reply adds
   `{"mcp_server_state": "<state>"}`: `connected`, `connecting`, `failed`,
-  `needs_sign_in`, `disabled`, `registry_dropped`, or `unknown` for a name no
-  report holds and for a session that keeps no report. `unknown` may carry
+  `needs_sign_in`, `disabled`, `secret_withheld`, `registry_dropped`, or
+  `unknown` for a name no report holds and for a session that keeps no report.
+  `secret_withheld` is a `disabled` server whose mute is the spec rebuild's, held
+  back for a `secret://` env reference nothing would resolve; its switches read
+  on, so the answer names that cause and Share as the fix, never switching it on. `unknown` may carry
   `mcp_server_names`, at most 32 names the caller may have meant, with
   `mcp_server_names_more` counting the rest, and `mcp_reports_left_out` when
   the session's report left server reports out at its bound (the server asked
