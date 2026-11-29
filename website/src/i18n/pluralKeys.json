@@ -584,6 +584,8 @@
   "components.promptStash.stashed",
   "components.promptStash.stashed_touch",
   "components.promptStash.restored",
+  "components.promptStash.restored_dropped",
+  "components.promptStash.restored_nothing_dropped",
   "components.promptStash.menu_restore_desc",
   "components.promptStash.clear_others",
   "components.promptStash.clear_others_confirm",

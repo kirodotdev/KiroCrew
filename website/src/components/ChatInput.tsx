@@ -188,7 +188,7 @@ function ChatInput({
   pendingFiles = [],
   pendingDirs = [],
   resizedInfo,
-  onRemoveFile: onRemoveFileProp,
+  onRemoveFile: onRemoveFileProp, onPendingFilesChange: onPendingFilesChangeProp,
   onRemoveDir,
   attachmentAnnouncement,
   pendingSessions = [],
@@ -722,8 +722,8 @@ function ChatInput({
     // A typing lock keeps another collaborator's draft read-only until the
     // lease ends, so the stash must neither clear nor replace it.
     inert: disabled || optimizing || voiceRecording || voiceTranscribing || typingLocked,
-    attachmentCount: pendingFiles.length + pendingSessions.length
-      + (pendingQuote ? 1 : 0) + (uploading || holdSend ? 1 : 0) + (knowledgeChip ? 1 : 0),
+    attachmentCount: pendingSessions.length + (pendingQuote ? 1 : 0) + (uploading || holdSend ? 1 : 0) + (knowledgeChip ? 1 : 0),
+    pendingFiles, onPendingFilesChange: onPendingFilesChangeProp ?? mention?.onPendingFilesChange,
     rowsInOverflow: stashRowsInOverflow, menuGlyph: stashMenuGlyph, trackSendRef: promptStashTrackSendRef,
   })
   // A file-tree row dropped here goes to the host's "Add to chat" handler;
