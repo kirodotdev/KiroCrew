@@ -309,6 +309,23 @@ def _register_config_watch(
         if change.touched("auto_update"):
             state.push_refresh("config")
 
+    sidebar_view_keys = (
+        "dashboard.folder_sort",
+        "dashboard.session_sort",
+        "dashboard.show_unread_dot",
+        "dashboard.recent_tint_count",
+        "dashboard.expand_linked_items",
+        "dashboard.unfiled_sessions_above_folders",
+    )
+
+    def _push_sidebar_view(change: ConfigChange) -> None:
+        # The sidebar's folder and session order, unread dot, recency tint, linked-items
+        # strip and unfiled-sessions placement (and the folder pickers) read the saved
+        # values off the shared config query. A value set from the CLI, $EDITOR, a change
+        # card or another dashboard reaches every open one only through a refresh frame.
+        if change.touched(*sidebar_view_keys):
+            state.push_refresh("config")
+
     async def _sync_stale_wake(change: ConfigChange) -> None:
         # The `dashboard_stale_wake` preview's one cron job exists only while the
         # preview is on, from whichever writer flipped it (dashboard, CLI, $EDITOR).
@@ -505,6 +522,9 @@ def _register_config_watch(
             name="dashboard.channels_enabled",
         ),
         live.subscribe("auto_update", callback=_push_auto_update, name="auto_update"),
+        live.subscribe(
+            *sidebar_view_keys, callback=_push_sidebar_view, name="dashboard.sidebar_view"
+        ),
         # Slack's live voice state follows the file, so a CLI or hand edit of
         # voice_reply (enabled above all) reaches a running gateway.
         live.subscribe("voice_reply", callback=_apply_voice_reply, name="voice_reply"),
