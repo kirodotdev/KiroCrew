@@ -255,6 +255,7 @@ def _expand_env_placeholders(
     notes: _RewritePassNotes | None = None,
     source: Mapping[str, str] | None = None,
     server: str | None = None,
+    logged: set[tuple[str | None, str]] | None = None,
 ) -> str:
     """Resolve ``${VAR}`` / ``${env:VAR}`` from *source* (default: the filtered
     :func:`_placeholder_source_env` view), leaving an unresolved reference as a
@@ -266,6 +267,9 @@ def _expand_env_placeholders(
     Encountering any reference marks the pass uncacheable via *notes* (see
     ``_RewritePassNotes.env_placeholder_seen``) — the environment is not a
     fingerprinted input, so a resolved value must never be served from cache.
+
+    A miss whose ``(server, name)`` is already in *logged* is not logged again;
+    a logged one is added to it.
     """
     env_view = _placeholder_source_env() if source is None else source
 
@@ -275,6 +279,10 @@ def _expand_env_placeholders(
             notes.env_placeholder_seen = True
         resolved = _placeholder_value(env_view, name)
         if resolved is None:
+            if logged is not None:
+                if (server, name) in logged:
+                    return f"${{{name}}}"
+                logged.add((server, name))
             key = _placeholder_key(name)
             if key in os.environ or key in _configured_agent_env():
                 logger.warning(
@@ -299,6 +307,7 @@ def _expand_env_map(
     *,
     notes: _RewritePassNotes | None = None,
     server: str | None = None,
+    logged: set[tuple[str | None, str]] | None = None,
 ) -> dict[str, Any]:
     """Expand placeholders in string values only; non-str values pass through
     (both readers ``str()``-coerce them identically, keeping the PoolKey hash
@@ -306,7 +315,7 @@ def _expand_env_map(
     source = _placeholder_source_env()
     return {
         k: (
-            _expand_env_placeholders(v, notes=notes, source=source, server=server)
+            _expand_env_placeholders(v, notes=notes, source=source, server=server, logged=logged)
             if isinstance(v, str)
             else v
         )

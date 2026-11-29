@@ -79,6 +79,9 @@ class _RewritePassNotes:
     # existed: caching would let the same file, restored with the same size and
     # mtime, match a fingerprint whose outputs lack its overlay.
     source_deleted_mid_pass: bool = False
+    # ``(server, placeholder)`` misses already logged, so a pass that expands one
+    # env twice (the launch-approval hash, then the sidecar) reports each once.
+    placeholder_misses_logged: set[tuple[str | None, str]] = field(default_factory=set)
 
 
 # Separator inside a stored which-probe key (bare command NUL search-path).
