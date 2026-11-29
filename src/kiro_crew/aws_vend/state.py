@@ -3,15 +3,16 @@
 Four tables, each bounded:
 
 * **bearers**: the bearer a spawn carries, kept as a digest, with the spawn's
-  driver and its config file. A bearer names a process, not a session.
+  driver, its config file and the session the access tool last answered there.
+  A bearer names a process, not a session.
 * **asks**: one per call of the access tool that reached the hold, with the
   identity the gateway resolved for it. Only a call the hold saw can be approved.
 * **approvals**: one per approval the gate wrote for such a call. Single use,
-  bound to the call's arguments and to the identity the person was shown.
-* **confirms**: the identities a person confirmed, per session. A confirm also
-  remembers the session's own transport object, so a hand-out can check that the
-  session is still on the process that asks, and is the only session there. It
-  goes with that object: nothing else ends it early.
+  bound to the call's arguments and to the identity the hold resolved for it.
+* **confirms**: the identities a person confirmed, each with the session the
+  yes was given in. A confirm covers every chat of this gateway. It is matched
+  on the account and role a request resolves to, never on a profile name or a
+  session, and nothing ends it before the gateway stops.
 
 Nothing here holds a credential.
 """
@@ -52,6 +53,8 @@ class _Bearer:
     digest: bytes
     host: "weakref.ReferenceType[Any]"
     config_path: str
+    #: The session the access tool last answered on this spawn, for the record.
+    session_key: str = ""
 
 
 @dataclass(frozen=True)
@@ -79,19 +82,12 @@ class Approval:
     expires_at: float
 
 
-@dataclass(frozen=True)
-class Confirm:
-    session_key: str
-    profile: str
-    key: IdentityKey
-    owner: "weakref.ReferenceType[Any] | None"
-
-
 _lock = threading.Lock()
 _bearers: dict[bytes, _Bearer] = {}
 _asks: dict[str, Ask] = {}
 _approvals: list[Approval] = []
-_confirms: dict[tuple[str, str], Confirm] = {}
+#: Each confirmed identity, and the session a person confirmed it in.
+_confirms: dict[IdentityKey, str] = {}
 
 
 def reset() -> None:
@@ -225,6 +221,23 @@ def config_path_for(host: Any) -> str:
     return ""
 
 
+def note_session(host: Any, session_key: str) -> None:
+    """Remember that the access tool answered *session_key* on *host*'s spawn."""
+    with _lock:
+        for bearer in _bearers.values():
+            if bearer.host() is host:
+                bearer.session_key = session_key
+
+
+def session_on(host: Any) -> str:
+    """The session the access tool last answered on *host*'s spawn, or ``""``."""
+    with _lock:
+        for bearer in _bearers.values():
+            if bearer.host() is host:
+                return bearer.session_key
+    return ""
+
+
 # --- asks --------------------------------------------------------------------
 
 
@@ -355,64 +368,34 @@ def take_approval(session_key: str, args: Any) -> Approval | None:
 # --- confirms ----------------------------------------------------------------
 
 
-def confirm(approval: Approval) -> None:
-    """Record that a person confirmed this identity for this session ("once")."""
-    with _lock:
-        key = (approval.session_key, approval.profile)
-        if key not in _confirms and len(_confirms) >= _MAX_CONFIRMS:
-            _confirms.pop(next(iter(_confirms)))
-        _confirms[key] = Confirm(
-            approval.session_key, approval.profile, approval.key, approval.owner
-        )
+def confirm(key: IdentityKey, session_key: str) -> str:
+    """Record a yes for *key*, given in *session_key*; the session of an earlier yes, or ``""``.
 
-
-def _session_on(confirm_: Confirm, host: Any) -> bool:
-    """Whether the session a confirm was given in is still on *host*'s process.
-
-    The owner is the session's transport object as the gate saw it: the per-chat
-    client itself, or a session handle on a runtime. A pooled process that was
-    handed to another session carries the same bearer, so the session is looked
-    up here, when a hand-out is asked for, never kept with the bearer.
+    The first yes for an identity is a person's, on the card that showed it. It
+    stays the one on record: a later call rides on it and adds nothing.
     """
-    owner = confirm_.owner() if confirm_.owner is not None else None
-    if owner is None:
-        return False
-    if getattr(owner, "_session_key", None) != confirm_.session_key:
-        return False
-    runtime = getattr(owner, "_runtime", None)
-    if runtime is None:
-        return owner is host
-    if runtime is not host:
-        return False
-    queues = getattr(runtime, "_session_queues", None)
-    return isinstance(queues, dict) and getattr(owner, "_session_id", None) in queues
+    with _lock:
+        earlier = _confirms.get(key, "")
+        if not earlier:
+            if len(_confirms) >= _MAX_CONFIRMS:
+                _confirms.pop(next(iter(_confirms)))
+            _confirms[key] = session_key
+        return earlier
+
+
+def confirmed_in(key: IdentityKey | None) -> str:
+    """The session a person confirmed *key* in, or ``""`` when nobody confirmed it."""
+    with _lock:
+        return _confirms.get(key, "") if key is not None else ""
 
 
 def chat_shared(host: Any) -> bool:
     """Whether chat runtime sharing placed *host*'s process, so several chats may be on it.
 
     One process has one environment and so one bearer: a request cannot say
-    which of its chats asks. Nothing is confirmed or handed out on such a process.
+    which of its chats asks, so its record could not name the chat. Nothing is
+    confirmed or handed out on such a process.
     """
     from kiro_crew.runtime_ownership import RUNTIME_OWNERSHIP
 
     return RUNTIME_OWNERSHIP.placed_by_sharing(host)
-
-
-def _confirms_on(host: Any, profile: str) -> list[Confirm]:
-    """The confirms for *profile* whose session is on *host* now. Drops dead ones."""
-    with _lock:
-        for key, entry in list(_confirms.items()):
-            if entry.owner is None or entry.owner() is None:
-                _confirms.pop(key, None)
-        entries = [entry for entry in _confirms.values() if entry.profile == profile]
-    return [entry for entry in entries if _session_on(entry, host)]
-
-
-def confirm_for(host: Any, profile: str) -> Confirm | None:
-    """The confirm that lets *host*'s process use *profile* now, or ``None``.
-
-    The confirming session must still be on the process. Every session on a
-    chat's own process shares it: its sub-agents and its workflow steps.
-    """
-    return next(iter(_confirms_on(host, profile)), None)

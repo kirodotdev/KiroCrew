@@ -10,9 +10,10 @@ Part 2 leaves a first-use card waiting in each of the three card stores (a
 chat, the background registry, a channel) and then switches YOLO on, and Trust
 on for all chats, through the real mode handler. Every card is still waiting.
 
-Both parts bite. Each caller test also runs with the hold removed, and the rung
-then approves the call. Each sweep test also holds an unmarked card, and the
-sweep answers that one.
+Both parts bite. Each caller test also runs with the hold removed, and with the
+real hold after a person said yes to the identity in another chat: the rung then
+approves the call. Each sweep test also holds an unmarked card, and the sweep
+answers that one.
 
 Fakes only: no harness, no AWS call, a data home per test.
 """
@@ -38,7 +39,8 @@ from chat_mode_security_helpers import state_fixture  # noqa: F401 - fixture
 
 import kiro_crew.slack.gateway  # noqa: F401  (binds sel before any patch; see deny_notice)
 from kiro_crew import person_ask, tool_permission
-from kiro_crew.aws_vend import hold
+from kiro_crew.aws_vend import hold, state
+from kiro_crew.aws_vend.identity import IdentityKey
 from kiro_crew.dashboard import chat_handlers, chat_runner
 from kiro_crew.providers.base import EVENT_COMPLETE, LLMEvent
 
@@ -50,16 +52,27 @@ pytestmark = [
 ]
 
 
-@pytest.fixture(params=[True, False], ids=["held", "hold-removed"])
-def held(request, monkeypatch) -> bool:
-    """Run a caller with the hold, and once more without it: the rung must then approve."""
-    if not request.param:
+#: The identity the fake host setup resolves the default request to.
+KEY = IdentityKey(ACCOUNT, "role", ROLE, "aws")
+EARLIER_CHAT = "dashboard:made-up-earlier-chat"
+
+
+@pytest.fixture(params=["held", "hold-removed", "after-a-yes"])
+def held(request, monkeypatch, temp_data_home) -> bool:
+    """Run a caller with the hold, and twice more with the hold out of the way.
+
+    Once with the hold removed, and once with the real hold after a person said
+    yes to the identity in another chat: the rung must then approve.
+    """
+    if request.param == "hold-removed":
 
         async def _never(event: Any) -> str:
             return ""
 
         monkeypatch.setattr(hold, "first_use", _never)
-    return request.param
+    elif request.param == "after-a-yes":
+        state.confirm(KEY, EARLIER_CHAT)
+    return request.param == "held"
 
 
 def _shows_identity(text: str) -> None:
@@ -201,14 +214,23 @@ async def test_a_scheduled_run_is_refused_at_once(policy_name):
 
 
 @pytest.mark.asyncio
-async def test_an_auto_job_with_nobody_to_ask_approves_once_the_hold_is_removed(monkeypatch):
-    """The bite for the scheduled run: without the hold, ``auto`` answers the call itself."""
+@pytest.mark.parametrize("why", ["hold-removed", "after-a-yes"])
+async def test_an_auto_job_with_nobody_to_ask_approves_once_the_hold_is_out_of_the_way(
+    monkeypatch, why
+):
+    """The bite for the scheduled run: without the hold, ``auto`` answers the call itself.
+
+    So does the real hold once a person said yes to the identity in another chat.
+    """
     from kiro_crew.llm_helpers import ToolApprovalPolicy, _resolve_permission
 
     async def _never(event: Any) -> str:
         return ""
 
-    monkeypatch.setattr(hold, "first_use", _never)
+    if why == "hold-removed":
+        monkeypatch.setattr(hold, "first_use", _never)
+    else:
+        state.confirm(KEY, EARLIER_CHAT)
     provider = _provider()
 
     with patch("kiro_crew.permission_floor.refusal_for", return_value=None):

@@ -43,6 +43,7 @@ from kiro_crew.aws_vend import (
     resolve,
     state,
 )
+from kiro_crew.aws_vend.identity import IdentityKey
 from kiro_crew.mediated_request_capability import ApprovalMint
 
 pytestmark = [
@@ -51,8 +52,10 @@ pytestmark = [
 ]
 
 SESSION = "dashboard:made-up-slot"
+OTHER_SESSION = "dashboard:made-up-second-slot"
 TASK = "list the made-up buckets"
 ARGS = {"profile": "", "task": TASK}
+KEY = IdentityKey(ACCOUNT, "role", ROLE, "aws")
 
 
 @pytest.fixture(autouse=True)
@@ -65,9 +68,10 @@ def audit(_floor_monkeypatch) -> MagicMock:
     return log
 
 
-def _client(tmp_path, *, wired: bool = True) -> tuple[AcpClient, list]:
+def _client(tmp_path, *, wired: bool = True, session: str = SESSION) -> tuple[AcpClient, list]:
     """A per-chat client whose answers are recorded instead of written to a harness."""
-    client = AcpClient(work_dir=tmp_path, session_key=SESSION)
+    tmp_path.mkdir(exist_ok=True)
+    client = AcpClient(work_dir=tmp_path, session_key=session)
     sent: list = []
 
     async def _send(request_id, payload, **recheck):
@@ -81,7 +85,7 @@ def _client(tmp_path, *, wired: bool = True) -> tuple[AcpClient, list]:
         (tmp_path / "scratch").mkdir()
         config = str(tmp_path / "scratch" / helper.CONFIG_DIR_NAME / helper.CONFIG_NAME)
         assert helper.write_config(config, "/made-up/helper.py", "/made-up/h.sock")
-        assert state.register_bearer("made-up-bearer-for-tests", client, config)
+        assert state.register_bearer(f"made-up-bearer-for-{session}", client, config)
     return client, sent
 
 
@@ -213,7 +217,7 @@ async def test_the_answer_carries_only_a_plain_profile_region(
     else:
         assert "AWS_DEFAULT_REGION=" not in answer["text"]
     assert f"  {prefix}\n" in answer["text"]
-    assert state.confirm_for(client, "work") is not None
+    assert state.confirmed_in(KEY) == SESSION
 
 
 @pytest.mark.asyncio
@@ -307,7 +311,74 @@ async def test_a_persons_yes_is_recorded_and_confirms_the_identity(fake_aws, tmp
     assert "AWS_CONFIG_FILE=" in text and "AWS_SHARED_CREDENTIALS_FILE=" in text
     assert "AWS_PROFILE=default AWS_DEFAULT_PROFILE=default" in text
     assert not any(secret in text for secret in SECRET_TEXTS)
-    assert state.confirm_for(client, "") is not None
+    assert "every chat until Kiro Crew restarts" in text
+    assert state.confirmed_in(KEY) == SESSION
+
+
+async def _first_chat_confirmed(tmp_path) -> AcpClient:
+    """One chat in which a person said yes to the default setup's identity."""
+    first, _sent = _client(tmp_path / "first")
+    await _held_and_approved(first)
+    assert (await access.answer(SESSION, ARGS))["ok"] is True
+    return first
+
+
+@pytest.mark.asyncio
+async def test_after_a_yes_another_chats_call_is_not_held_and_its_record_names_the_yes(
+    fake_aws, tmp_path, audit
+):
+    """The second chat's call is an ordinary one: its approval mode answers it."""
+    await _first_chat_confirmed(tmp_path)
+    second, _sent = _client(tmp_path / "second", session=OTHER_SESSION)
+    event, options = event_from_wire(with_options=True, call_id="call-2")
+
+    assert await person_ask.needs_person(event) == ""
+    assert await person_ask.held_phrases(event) == []
+    _ask(second, event, options)
+    assert await second.approve_tool(42) is True
+    answer = await access.answer(OTHER_SESSION, ARGS)
+
+    assert answer["ok"] is True
+    # The prefix is the second chat's own, and the record says whose yes it rode on.
+    assert state.config_path_for(second) in answer["text"]
+    row = audit.log_api_access.call_args.kwargs
+    assert (row["caller"], row["outcome"]) == (OTHER_SESSION, "ok")
+    assert f"confirmed_in={SESSION}" in row["resources"]
+    assert state.session_on(second) == OTHER_SESSION
+    assert state.confirmed_in(KEY) == SESSION
+
+
+@pytest.mark.asyncio
+async def test_after_a_yes_a_call_for_another_identity_is_held_again(fake_aws, tmp_path):
+    """A yes covers the account and role the person was shown, not a profile name."""
+    await _first_chat_confirmed(tmp_path)
+    fake_aws.identities["other-role"] = (ACCOUNT, role_arn(role="another-role"))
+
+    other_role = event_from_wire(profile="other-role", call_id="call-2")
+    assert await person_ask.needs_person(other_role) == hold.TERM
+    assert await person_ask.needs_person(event_from_wire(profile="missing", call_id="call-3"))
+    fake_aws.identities[""] = (OTHER_ACCOUNT, role_arn(account=OTHER_ACCOUNT))
+    repointed = event_from_wire(call_id="call-4")
+    assert await person_ask.needs_person(repointed) == hold.TERM
+    assert f"Account: {OTHER_ACCOUNT}" in repointed.tool_input
+
+
+@pytest.mark.asyncio
+async def test_a_call_let_through_then_repointed_before_the_tool_runs_confirms_nothing(
+    fake_aws, tmp_path
+):
+    """An approval mode's yes never confirms an identity no person was shown."""
+    first = await _first_chat_confirmed(tmp_path)
+    event, options = event_from_wire(with_options=True, call_id="call-2")
+    assert await person_ask.needs_person(event) == ""
+    _ask(first, event, options)
+    assert await first.approve_tool(42) is True
+    fake_aws.identities[""] = (OTHER_ACCOUNT, role_arn(account=OTHER_ACCOUNT))
+
+    answer = await access.answer(SESSION, ARGS)
+
+    assert answer["code"] == "identity_changed"
+    assert state._confirms == {KEY: SESSION}
 
 
 @pytest.mark.asyncio
@@ -337,7 +408,7 @@ async def test_an_approval_nobody_asked_the_hold_about_records_nothing(fake_aws,
 
     assert len(sent) == 1  # the harness was told yes
     assert answer == {"ok": False, "reason": access.NO_APPROVAL, "code": "no_approval"}
-    assert state.confirm_for(client, "") is None
+    assert state._confirms == {}
 
 
 @pytest.mark.asyncio
@@ -370,7 +441,7 @@ async def test_the_approval_binds_the_arguments_the_person_saw(fake_aws, tmp_pat
     assert (await access.answer(SESSION, {"profile": "work", "task": TASK}))["ok"] is False
     assert (await access.answer(SESSION, {"profile": "", "task": "another"}))["ok"] is False
     assert (await access.answer("another-session", ARGS))["ok"] is False
-    assert state.confirm_for(client, "") is None and state.confirm_for(client, "work") is None
+    assert state._confirms == {}
 
 
 @pytest.mark.asyncio
@@ -483,7 +554,7 @@ async def test_a_yes_on_a_request_that_did_not_resolve_names_the_owners_step(fak
 
     assert answer["code"] == "not_resolved"
     assert resolve.OWNER_STEP in answer["reason"]
-    assert state.confirm_for(client, "missing") is None
+    assert state._confirms == {}
 
 
 @pytest.mark.asyncio
@@ -530,7 +601,7 @@ async def test_a_profile_repointed_between_the_yes_and_the_tool_confirms_nothing
 
     assert answer["code"] == "identity_changed"
     assert OTHER_ACCOUNT not in answer["reason"] and ACCOUNT not in answer["reason"]
-    assert state.confirm_for(client, "") is None
+    assert state._confirms == {}
 
 
 @pytest.mark.asyncio
@@ -541,7 +612,7 @@ async def test_a_chat_with_no_hand_out_confirms_nothing(fake_aws, tmp_path):
     answer = await access.answer(SESSION, ARGS)
 
     assert answer == {"ok": False, "reason": access.NO_HANDOUT, "code": "no_handout"}
-    assert state.confirm_for(client, "") is None
+    assert state._confirms == {}
 
 
 @pytest.mark.asyncio
@@ -565,7 +636,7 @@ async def test_a_named_profile_gets_a_prefix_that_names_it_and_no_file_is_writte
     )
     assert (open(config, encoding="utf-8").read(), os.stat(config).st_mtime_ns) == before
     assert os.listdir(folder) == [helper.CONFIG_NAME]
-    assert state.confirm_for(client, "work") is not None and state.confirm_for(client, "") is None
+    assert state.confirmed_in(KEY) == SESSION
 
 
 @pytest.mark.asyncio
