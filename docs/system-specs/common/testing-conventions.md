@@ -1169,7 +1169,11 @@ over budget.
   defect.** A facade's `TYPE_CHECKING` manifest compared with its owners' imports
   (`test_updates_handlers_facade.py`), or a doc that must be reachable from its
   directory's index (`scripts/docs_lint.py`): when two changes leave the merged tree
-  inconsistent, the tree is wrong. Fix the tree; do not loosen the check.
+  inconsistent, the tree is wrong. Fix the tree; do not loosen the check. A change
+  that adds or edits such a check (a baseline, an allowlist, a declared-sites list, a
+  facade name list, a route label list) rebases onto the latest `main` and lets CI run
+  again right before it merges: two changes that are each green can be red together,
+  and git sees no conflict (#41913, #41830, #43931).
 - **A check that arrives with a snapshot of the live tree regenerates it on current
   `main` right before it merges.** A baseline generated from what is registered or
   present today (`.github/route-access-baseline.txt`) is stale the moment another
