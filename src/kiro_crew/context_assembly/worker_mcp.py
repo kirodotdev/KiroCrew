@@ -132,7 +132,14 @@ def render(servers: tuple[tuple[str, str], ...], *, bot: bool) -> str:
     if not servers:
         return ""
     nonce = secrets.token_hex(4)
-    lines = [f"{name}: {desc}" if desc else name for name, desc in servers[:ROW_CAP]]
+    from kiro_crew.context_assembly.markers import _neutralize_context_payload
+
+    # Each row also gets the scrub every untrusted payload ahead of the request
+    # gets: the allowlist keeps brackets out, not a dashed turn fence.
+    lines = [
+        _neutralize_context_payload(f"{name}: {desc}" if desc else name)
+        for name, desc in servers[:ROW_CAP]
+    ]
     if len(servers) > ROW_CAP:
         lines.append(f"(and {len(servers) - ROW_CAP} more)")
     who = "Your worker" if bot else "A `kirocrew-worker` you dispatch"
