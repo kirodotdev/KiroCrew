@@ -93,6 +93,7 @@ from kiro_crew.context_assembly.agent_spec import (  # noqa: F401
     _read_include_crew_context,
     _read_prompt_file,
     steering_target_admissible,
+    steering_target_refusal,
 )
 from kiro_crew.context_assembly.budget import (  # noqa: F401
     _COMPRESSED_HISTORY_CAP,

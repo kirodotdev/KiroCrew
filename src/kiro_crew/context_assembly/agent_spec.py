@@ -70,17 +70,28 @@ def steering_target_admissible(resolved: Path, base: Path | None = None) -> bool
     document must not be left out of a session for that spelling alone. The
     ``is_file`` and sensitivity checks read *resolved* as given.
     """
+    return steering_target_refusal(resolved, base) is None
+
+
+def steering_target_refusal(resolved: Path, base: Path | None = None) -> str | None:
+    """Why :func:`steering_target_admissible` refuses *resolved*, or ``None`` if it admits it.
+
+    The first test that fails, as a word a log line can carry without the path:
+    ``outside_base``, ``not_a_file`` or ``sensitive``.
+    """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
     from kiro_crew.platform_compat_links import strip_extended_length_prefix
 
     base_resolved = strip_extended_length_prefix(str((base or Path.home()).resolve()))
     if not base_resolved.endswith(os.sep):
         base_resolved += os.sep  # a filesystem root already ends in one
-    return (
-        strip_extended_length_prefix(str(resolved)).startswith(base_resolved)
-        and resolved.is_file()
-        and not ctx.is_sensitive_path(str(resolved))
-    )
+    if not strip_extended_length_prefix(str(resolved)).startswith(base_resolved):
+        return "outside_base"
+    if not resolved.is_file():
+        return "not_a_file"
+    if ctx.is_sensitive_path(str(resolved)):
+        return "sensitive"
+    return None
 
 
 #: The project half of the resources kiro-cli adds to an agent's own while a
@@ -270,7 +281,11 @@ def steering_resource_documents(
             try:
                 resolved = p.resolve()
                 plain = strip_extended_length_prefix(resolved)
-                if plain in seen or not steering_target_admissible(resolved, base=anchor):
+                if plain in seen:
+                    continue
+                refusal = steering_target_refusal(resolved, base=anchor)
+                if refusal is not None:
+                    logger.debug("steering document not admitted: reason=%s", refusal)
                     continue
                 body = every_session_body(ctx.safe_read_file(str(p)))
             except Exception as exc:

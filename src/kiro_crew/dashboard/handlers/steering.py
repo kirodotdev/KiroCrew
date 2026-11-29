@@ -49,7 +49,7 @@ from kiro_crew.atomic_write import (
     open_access_control_source,
     pinned_parent_replace_supported,
 )
-from kiro_crew.context import steering_target_admissible
+from kiro_crew.context import steering_target_admissible, steering_target_refusal
 from kiro_crew.dashboard.handlers.prompts_paths import _is_path_too_long_error
 from kiro_crew.dashboard.state import DashboardState
 from kiro_crew.executors import discovery_executor
@@ -414,7 +414,9 @@ def list_steering_blocking(project_dir: Path | None = None) -> dict[str, Any]:
                 # refuses to resolve for write (see resolve_steering_file),
                 # so the entry is not editable.
                 link_base = _link_trust_base(source, root, base_resolved)
-                if not steering_target_admissible(resolved, link_base):
+                refusal = steering_target_refusal(resolved, link_base)
+                if refusal is not None:
+                    logger.debug("steering document not admitted: reason=%s", refusal)
                     # kiro-cli follows a leaf link wherever it points, so a
                     # target outside the link trust base still loads. List the
                     # name so the tab does not under-report, but never open,

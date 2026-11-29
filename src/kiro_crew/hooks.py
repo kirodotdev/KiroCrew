@@ -185,6 +185,7 @@ from kiro_crew.hook_runtime.pinned_writes import (  # noqa: F401
 )
 from kiro_crew.hook_runtime.safe_reads import (  # noqa: F401
     PathDecline,
+    _note_validated_read_refusal,
     safe_copy_file_nolink,
     safe_file_identity,
     safe_read_file,
@@ -337,6 +338,10 @@ logger = logging.getLogger(__name__)
 #: noisily. Lives on the facade because owner functions run on these globals, so a
 #: set defined in the owner would be written to a namespace nothing else reads.
 _lane_dispatch_tasks: set[asyncio.Task] = set()
+
+#: The reasons ``safe_read_file_bytes_nolink`` has already logged a refusal for, so
+#: each is written once per process (``_note_validated_read_refusal``).
+_VALIDATED_READ_REFUSALS_LOGGED: set[str] = set()
 
 
 # ── Hook Results ──
