@@ -28,6 +28,7 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew.browser_harness import ops
 from kiro_crew.browser_harness.relay import CdpRelay
@@ -70,29 +71,30 @@ v.addEventListener('ended', () => {{
 
 
 async def _run(binary: str, profile: Path) -> dict[str, Any]:
-    proc = await asyncio.create_subprocess_exec(
-        binary,
-        "--headless=new",
-        "--no-first-run",
-        "--disable-gpu",
-        "--no-sandbox",
-        "--autoplay-policy=no-user-gesture-required",
-        "--remote-debugging-port=0",
-        f"--user-data-dir={profile}",
-        "about:blank",
-        stdout=asyncio.subprocess.DEVNULL,
-        stderr=asyncio.subprocess.PIPE,
-        # Per-user browser state outside --user-data-dir stays in the test's own
-        # directory; the singleton socket needs a short TMPDIR.
-        cwd=str(profile.parent),
-        env={
-            **os.environ,
-            "HOME": str(profile.parent / "home"),
-            "XDG_CACHE_HOME": str(profile.parent / "cache"),
-            "XDG_CONFIG_HOME": str(profile.parent / "config"),
-            "TMPDIR": os.environ.get("KIROCREW_TEST_SHORT_TMP_ROOT") or tempfile.gettempdir(),
-        },
-    )
+    with unblocked_signals():
+        proc = await asyncio.create_subprocess_exec(
+            binary,
+            "--headless=new",
+            "--no-first-run",
+            "--disable-gpu",
+            "--no-sandbox",
+            "--autoplay-policy=no-user-gesture-required",
+            "--remote-debugging-port=0",
+            f"--user-data-dir={profile}",
+            "about:blank",
+            stdout=asyncio.subprocess.DEVNULL,
+            stderr=asyncio.subprocess.PIPE,
+            # Per-user browser state outside --user-data-dir stays in the test's own
+            # directory; the singleton socket needs a short TMPDIR.
+            cwd=str(profile.parent),
+            env={
+                **os.environ,
+                "HOME": str(profile.parent / "home"),
+                "XDG_CACHE_HOME": str(profile.parent / "cache"),
+                "XDG_CONFIG_HOME": str(profile.parent / "config"),
+                "TMPDIR": os.environ.get("KIROCREW_TEST_SHORT_TMP_ROOT") or tempfile.gettempdir(),
+            },
+        )
     relay = CdpRelay()
     drain: asyncio.Task[bytes] | None = None
     try:

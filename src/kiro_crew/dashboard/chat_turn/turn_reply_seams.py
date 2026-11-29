@@ -271,6 +271,7 @@ def _stamp_abnormal_turn_footer(turn) -> tuple[bool, tuple[TurnUsage, int] | Non
             turn._turn_elapsed_ms,
             model=turn._turn_model,
             ttft_ms=_ttft_visible.ms,
+            first_event_ms=turn._first_event.ms,
             cache_rewrite=turn._turn_cache_rewrite,
             cache_likely=turn._turn_cache_likely,
         )
@@ -303,6 +304,7 @@ def _attach_abnormal_turn_stats(
     *,
     model: str | None = None,
     ttft_ms: int = 0,
+    first_event_ms: int = 0,
     cache_rewrite: bool = False,
     cache_likely: bool = False,
 ) -> bool:
@@ -321,7 +323,8 @@ def _attach_abnormal_turn_stats(
     ``ttft_ms`` and ``cache_rewrite`` are the served model, the first-output
     latency and the prompt-cache rewrite flag EVENT_COMPLETE already read, when
     it did: a cut after the completion keeps the footer the completion would
-    have written, all three included. A turn the seam bills itself reads the
+    have written, all three included, with ``first_event_ms`` beside
+    ``ttft_ms``. A turn the seam bills itself reads the
     model here and, as before, records no ``ttft_ms``; it was never judged
     against the previous turn's cache, so it carries no rewrite flag either.
     ``cache_likely``, the estimated flag, is carried the same way as ``cache_rewrite``.
@@ -357,6 +360,8 @@ def _attach_abnormal_turn_stats(
             return False
         if ttft_ms > 0:
             stats["ttft_ms"] = int(ttft_ms)
+        if first_event_ms > 0:
+            stats["first_event_ms"] = int(first_event_ms)
         row.setdefault("meta", {})["turn_stats"] = stats
         # Imported here: this body runs on the chat runner module's globals.
         from kiro_crew.dashboard.engine_subagent_record import attach_engine_record

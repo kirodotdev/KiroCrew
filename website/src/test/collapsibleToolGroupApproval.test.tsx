@@ -153,6 +153,24 @@ describe('CollapsibleToolGroup batch multi-select (Req 4.1-4.4)', () => {
     expect(screen.getByText('cmd-charlie')).toBeInTheDocument()
   })
 
+  it('never batches a first-use AWS card: the row shows one input whole and decides that one request', async () => {
+    const onApprove = vi.fn(() => Promise.resolve())
+    const onApproveBatch = vi.fn(() => Promise.resolve())
+    const aws = { tool_input: 'Account: 000000000000\nRole: MadeUpVerifyRole', aws_first_use: '1' }
+    renderWithProviders(
+      <CollapsibleToolGroup count={2} hasPermission autoExpand isRunning pendingPermCount={2}
+        permissionMeta={aws} permissionMetas={[{ tool_input: 'cmd-alpha' }, aws]}
+        onApprove={onApprove} onApproveBatch={onApproveBatch}>
+        <div>zzq-child</div>
+      </CollapsibleToolGroup>,
+    )
+    expect(screen.queryByText(T('approve_all', { count: 2 }))).not.toBeInTheDocument()
+    expect(screen.getByText(/Account: 000000000000/)).toHaveTextContent('Role: MadeUpVerifyRole')
+    fireEvent.click(screen.getByText(T('approve')))
+    await waitFor(() => expect(onApprove).toHaveBeenCalled())
+    expect(onApproveBatch).not.toHaveBeenCalled()
+  })
+
   it('renders a placeholder row for a pending call with no derivable command, so N rows == N approvals', () => {
     renderWithProviders(
       <CollapsibleToolGroup count={3} hasPermission autoExpand isRunning pendingPermCount={3}

@@ -6367,7 +6367,8 @@
       "kiro_account_in_settings": "Compte Kiro dans les Paramètres",
       "credit_usage_not_ready": "Ton solde n’est pas encore prêt.",
       "crew_runs_on_account": "Cette Crew fonctionne avec ce compte Kiro pour toutes les personnes qui l’utilisent.",
-      "owner_check_failed": "Impossible de confirmer que cette Crew est la tienne, donc ce compte Kiro n’est peut-être pas le tien."
+      "owner_check_failed": "Impossible de confirmer que cette Crew est la tienne, donc ce compte Kiro n’est peut-être pas le tien.",
+      "teammate_name_failed": "Impossible de charger ton nom sur cette Crew, donc ton icône de compte n’affiche pas d’initiales."
     },
     "agentDropdownList": {
       "active_in_this_session": "Actif dans cette session",
@@ -14588,6 +14589,7 @@
         "harness_api_retry_server_error": "erreur du serveur",
         "harness_api_retry_cloud_credential_error": "erreur d'identifiants cloud",
         "harness_api_retry_status": "HTTP {{status}}",
+        "first_event_wait": "Le modèle n’a rien renvoyé pendant {{seconds}} s après l’envoi du message.",
         "crew_name_undispatchable": "Le nom de crew de ce fil ne peut pas être utilisé. Renomme ou recrée le Bot.",
         "code_channel_worktree_not_ready": "Le worktree de ce canal de code n’est pas encore prêt, le message n’a donc pas été exécuté. Renvoie-le dans un instant.",
         "remote_crew_read_only": "Ce chat s’est exécuté sur une crew distante et il est maintenant en lecture seule. Ouvre la session de la crew pour continuer.",

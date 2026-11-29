@@ -6538,7 +6538,8 @@
       "kiro_account_in_settings": "Аккаунт Kiro в настройках",
       "credit_usage_not_ready": "Баланс пока не готов.",
       "crew_runs_on_account": "Этот Crew работает на этом аккаунте Kiro для всех, кто им пользуется.",
-      "owner_check_failed": "Не удалось подтвердить, что это твой Crew, поэтому этот аккаунт Kiro может быть не твоим."
+      "owner_check_failed": "Не удалось подтвердить, что это твой Crew, поэтому этот аккаунт Kiro может быть не твоим.",
+      "teammate_name_failed": "Не удалось загрузить твоё имя в этом Crew, поэтому на значке аккаунта нет инициалов."
     },
     "agentDropdownList": {
       "active_in_this_session": "Активен в этой сессии",
@@ -14937,6 +14938,7 @@
         "harness_api_retry_server_error": "ошибка сервера",
         "harness_api_retry_cloud_credential_error": "ошибка облачных учётных данных",
         "harness_api_retry_status": "HTTP {{status}}",
+        "first_event_wait": "Модель ничего не присылала {{seconds}} с после отправки сообщения.",
         "crew_name_undispatchable": "Имя команды этой ветки нельзя использовать. Переименуй или создай Bot заново.",
         "code_channel_worktree_not_ready": "Worktree этого кодового канала ещё не готов, поэтому сообщение не выполнено. Отправь его снова через минуту.",
         "remote_crew_read_only": "Этот чат выполнялся на удалённой команде и теперь доступен только для чтения. Открой собственную сессию команды, чтобы продолжить.",

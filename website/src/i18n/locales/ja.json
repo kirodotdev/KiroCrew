@@ -6497,7 +6497,8 @@
       "kiro_account_in_settings": "設定の Kiro アカウント",
       "credit_usage_not_ready": "残高はまだ準備できていません。",
       "crew_runs_on_account": "この Crew は、使っている全員に共通で、この Kiro アカウントで動いています。",
-      "owner_check_failed": "これがあなたの Crew か確認できなかったため、この Kiro アカウントはあなた自身のものではない可能性があります。"
+      "owner_check_failed": "これがあなたの Crew か確認できなかったため、この Kiro アカウントはあなた自身のものではない可能性があります。",
+      "teammate_name_failed": "この Crew でのあなたの名前を読み込めなかったため、アカウントアイコンにイニシャルが表示されません。"
     },
     "artifactChatPanel": {
       "agent_chat": "エージェントチャット",
@@ -13890,6 +13891,7 @@
         "harness_api_retry_server_error": "サーバーエラー",
         "harness_api_retry_cloud_credential_error": "クラウド認証情報エラー",
         "harness_api_retry_status": "HTTP {{status}}",
+        "first_event_wait": "メッセージの送信後 {{seconds}} 秒間、モデルから何も返ってきませんでした。",
         "crew_name_undispatchable": "このスレッドのクルー名は使用できません。Bot の名前を変更するか、作り直してください。",
         "code_channel_worktree_not_ready": "このコードチャンネルの worktree はまだ準備できていないため、メッセージは実行されませんでした。少し待ってからもう一度送信してください。",
         "remote_crew_read_only": "このチャットはリモートのクルーで実行されたため、現在は読み取り専用です。続けるにはクルー自身のセッションを開いてください。",

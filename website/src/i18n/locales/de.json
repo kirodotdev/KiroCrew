@@ -6196,7 +6196,8 @@
       "kiro_account_in_settings": "Kiro-Konto in den Einstellungen",
       "credit_usage_not_ready": "Dein Guthaben ist noch nicht bereit.",
       "crew_runs_on_account": "Diese Crew läuft für alle, die sie nutzen, über dieses Kiro-Konto.",
-      "owner_check_failed": "Es ließ sich nicht bestätigen, dass das deine Crew ist, daher ist dieses Kiro-Konto vielleicht nicht dein eigenes."
+      "owner_check_failed": "Es ließ sich nicht bestätigen, dass das deine Crew ist, daher ist dieses Kiro-Konto vielleicht nicht dein eigenes.",
+      "teammate_name_failed": "Dein Name in dieser Crew ließ sich nicht laden, daher zeigt dein Kontosymbol keine Initialen."
     },
     "agentDropdownList": {
       "active_in_this_session": "In dieser Sitzung aktiv",
@@ -14239,6 +14240,7 @@
         "harness_api_retry_server_error": "Serverfehler",
         "harness_api_retry_cloud_credential_error": "Fehler bei Cloud-Anmeldedaten",
         "harness_api_retry_status": "HTTP {{status}}",
+        "first_event_wait": "Das Modell hat {{seconds}} s lang nach dem Senden der Nachricht nichts zurückgeschickt.",
         "crew_name_undispatchable": "Der Crew-Name dieses Threads kann nicht verwendet werden. Benenne den Bot um oder erstelle ihn neu.",
         "code_channel_worktree_not_ready": "Der Worktree dieses Code-Kanals ist noch nicht bereit, deshalb wurde die Nachricht nicht ausgeführt. Sende sie gleich noch einmal.",
         "remote_crew_read_only": "Dieser Chat lief auf einer entfernten Crew und ist jetzt schreibgeschützt. Öffne die eigene Sitzung der Crew, um weiterzumachen.",

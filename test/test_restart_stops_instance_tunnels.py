@@ -34,6 +34,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 from closed_peer_helpers import refused_peer_connects  # noqa: F401
+from spawn_test_helpers import unblocked_signals
 
 from kiro_crew import platform_compat, pre_exec_stops
 from kiro_crew.dashboard.handlers import updates
@@ -580,9 +581,10 @@ def _child_tunnel_factory(cwd):
         proc: asyncio.subprocess.Process | None = None
 
         async def start(self):
-            self.proc = await asyncio.create_subprocess_exec(
-                sys.executable, "-c", "import time; time.sleep(300)", cwd=str(cwd)
-            )
+            with unblocked_signals():
+                self.proc = await asyncio.create_subprocess_exec(
+                    sys.executable, "-c", "import time; time.sleep(300)", cwd=str(cwd)
+                )
             self.pid = self.proc.pid
             return await super().start()
 

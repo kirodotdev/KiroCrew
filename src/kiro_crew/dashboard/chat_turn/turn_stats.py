@@ -241,6 +241,7 @@ def _attach_turn_stats(
     retries: int = 0,
     cache_rewrite: bool = False,
     cache_likely: bool = False,
+    first_event_ms: int = 0,
 ) -> bool:
     """Attach per-turn stats to the turn's last reply row.
 
@@ -261,6 +262,9 @@ def _attach_turn_stats(
     is the whole of what can be said truthfully. ``ttft_ms`` is the turn's
     dispatch to first broadcast output latency (``_FirstVisibleClock``; queue
     wait excluded), stored so it is readable without telemetry on.
+    ``first_event_ms`` is the prompt stream's open to its first event of any
+    kind (a tool call counts), so a slow ``ttft_ms`` can be split into the
+    wait before the prompt went out and the wait for the model.
     Zero/empty fields are omitted so the frontend renders only what the
     provider actually reported.
 
@@ -287,6 +291,8 @@ def _attach_turn_stats(
         return False
     if ttft_ms > 0:
         stats["ttft_ms"] = int(ttft_ms)
+    if first_event_ms > 0:
+        stats["first_event_ms"] = int(first_event_ms)
     if retries > 0:
         stats["retries"] = int(retries)
     row = _completed_reply_row(slot, turn_boundary, turn_start_mid)
@@ -314,6 +320,8 @@ class _FirstVisibleClock:
     redactors can withhold a whole first chunk until a later chunk or a flush,
     so the receipt time would understate what the user waited. ``t0`` None
     (a synthetic or nested prompt) never measures, leaving ``ms`` at 0.
+    The runner starts a second one at the prompt stream's open and stops it at
+    the stream's first event, for ``first_event_ms``.
     ``clock`` must be the same clock ``t0`` was read from.
     """
 
