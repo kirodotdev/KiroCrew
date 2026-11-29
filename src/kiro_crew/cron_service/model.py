@@ -211,6 +211,10 @@ class CronJob:
     # script's Skip(), so its history row is marked idle and the Logs tab can
     # hide it. Reset at the start of every run.
     idle_run: bool = False
+    # Runtime-only (never serialized): the end of what THIS script run printed,
+    # already redacted, so its history row's trace shows it whatever the run's
+    # outcome. Reset at the start of every run.
+    run_output: str = ""
     last_result: str | None = None
     # Epoch at which ``last_result`` was produced, written by
     # :meth:`set_run_result` and PERSISTED. Carries the run's identity for

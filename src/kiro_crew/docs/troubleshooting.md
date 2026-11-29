@@ -37,7 +37,9 @@ percent-encoded and IDNA spellings. A login joined into a longer name by `-`, `_
 or `.`, a login written escaped or percent-encoded, a profile folder named
 differently from the login, a name the machine had before, the domain after a
 short name, a name followed by `-`, `_` or a digit, or a less common spelling of
-the name can remain, so look through the zip before you attach it.
+the name can remain, so look through the zip before you attach it. Where your login
+still ends a longer name (`dev-<login>`), the command and the issue text say how
+many such occurrences remain and in which files.
 It then prints a GitHub new-issue link on the bug-report form; drag the
 zip into that issue. The link fills in the version and the release channel from
 the build's own release record. When the build cannot prove its channel, the
@@ -190,12 +192,36 @@ A copied value does not follow later changes on the host:
 - Copy `SSH_AUTH_SOCK` only when the agent socket has a fixed path. Agent sessions
   find a socket at `/tmp/ssh-*/agent.*`, `/run/user/<uid>/ssh-agent.socket` or
   `/run/user/<uid>/keyring/ssh` themselves, so the warning does not name one
-  there. On macOS the warning
+  there. OpenSSH 10.1 and later put `ssh-agent`'s socket under `~/.ssh/agent/`
+  instead of `/tmp/ssh-*/`, where that search does not look. On macOS the warning
   does not name `SSH_AUTH_SOCK`, because sessions find launchd's agent socket
   themselves and its path changes at each boot.
 
 MCP servers that Kiro Crew's shared MCP gateway runs for every session do not
 receive `SSH_AUTH_SOCK` wherever it is set: it is removed from their environment.
+
+### ssh says `Permission denied (publickey)` in a Pi session
+
+Pi, and the other harnesses that depend on Kiro Crew's OS sandbox to hide your
+credential files, start with `~/.ssh` (all but `known_hosts`) and some of the
+data home's directories hidden, `~/.kiro/crew/run/` among them, because it holds
+the gateway's credential. Under `agent.sandbox="strict"` every agent sees
+`~/.ssh` that way. On Linux, a socket, or a symlink to one, placed inside one of
+those directories does not exist in the session, even though `SSH_AUTH_SOCK`
+still names it. ssh then finds no agent and reports
+`Permission denied (publickey)`, which looks like an expired key; in the
+session, `ssh-add -l` cannot connect to the agent.
+
+Point `SSH_AUTH_SOCK` at a socket outside those directories. On Linux that can
+be a systemd user agent's `/run/user/<uid>/ssh-agent.socket`, or one you start
+yourself, such as `ssh-agent -a /run/user/<uid>/my-agent.sock`. The socket
+`ssh-agent` creates by default depends on the OpenSSH version. Before 10.1 it is
+`/tmp/ssh-*/agent.*`, which works. From 10.1 it is under `~/.ssh/agent/`, which
+these harnesses hide, so start the agent on an explicit path as above or with
+`ssh-agent -T`, which puts the socket back in `/tmp`. A symlink works when it and
+the socket it points to are both outside the hidden directories. These
+harnesses, and every agent under `strict`, receive `SSH_AUTH_SOCK` only once you
+allow it in Settings → Security → SSH agent.
 
 ### Agent config missing or stale
 
@@ -624,6 +650,10 @@ still uses it as its temp directory, as its working directory or through an open
 file, and the gateway log names it and that process in a WARNING line on every
 hourly sweep that keeps it:
 `agent-scratch: keeping '<name>': its owners are dead, but live pid <pid> still uses it`.
+A Codex runtime's private database directory goes sooner: when Kiro Crew stops
+that runtime and finds none of its processes left, it deletes the directory at
+once with the same checks, and leaves anything it cannot delete to the hourly
+sweep.
 
 A directory that holds a git repository (a clone, a workspace of checkouts, a
 bare repository) is never deleted this way, because nothing outside the agent

@@ -161,6 +161,14 @@ owner-only and denies app callers, like the member route. Root is
 `not_root_session`, and the panel drops the Overview segment for it (mirroring
 `created_by` and `parent`) and opens on Questions.
 
+Before any write, `instance._refuse_linked_session_dir` refuses a session page
+directory reached through a link or junction: the `lstat` walk of
+`refuse_linked_parent`, then the resolved directory must sit directly under the
+resolved `session-dashboards/` root with its own name. That compare folds Windows'
+`\\?\` prefix off both sides (`strip_extended_length_prefix`), since a resolve
+racing a concurrent first save can keep it on one side only; the fold is lexical,
+so a link to another folder still resolves elsewhere and is refused.
+
 The dashboard MCP tools (`/api/agent-panel/dashboard/*`) accept a caller bound to
 no crew when it is a root session writing its own page: `_resolve_publishing_crew`
 with `root_session=True` returns the caller's own session store key after every
@@ -557,7 +565,7 @@ caps.
 
 ```
 kirocrew artifact list [--tag T] [--kind K] [--q SUBSTR]
-kirocrew artifact show <slug> [--version N] [--meta | --docx FILE]
+kirocrew artifact show <slug> [--version N] [--meta | --docx FILE | --xlsx FILE]
 kirocrew artifact save --name N [--slug S] [--kind K] [--content C | --content-file F] [--tags A,B] [--description D]
 kirocrew artifact update <slug> [--content C | --content-file F] [--name N] [--description D] [--tags A,B]
 kirocrew artifact versions <slug>
@@ -565,6 +573,8 @@ kirocrew artifact delete <slug>
 ```
 
 `show --docx FILE` writes a markdown or text artifact to a new Word file, one paragraph per source line. An empty name or a sensitive path is refused before any request; an existing file is refused when the write begins, after the artifact is fetched. The file is created owner-only where the filesystem keeps modes (a FAT or exFAT drive keeps its own). Only headings are styled; lists, tables, quotes and inline marks stay as typed text. Over 20,000 lines or 1,000,000 characters it writes nothing, and a failed write, flush or close removes the file it created.
+
+`show --xlsx FILE` writes the pipe tables of a markdown or text artifact to a new workbook, one sheet per table, named after the heading above it (cut to 31 characters, the characters a sheet name cannot hold replaced by a space, `Table N` when there is none or the heading is `History`, a number added when the name is taken in any case). Every cell is stored as text, so a cell that starts with `=`, `+`, `-` or `@` is never a formula and `007` keeps its zeros; the rest of the artifact is not written. It shares the path, kind and create rules of `--docx`. An artifact with no table, over 50 tables, 65,536 cells or 1,000,000 characters, or with a cell over 32,767 characters, writes nothing.
 
 The CLI proxies through the gateway HTTP API (matches `kirocrew learn`).
 `show --version N` takes N of 1 or more; a lower value or a non-number exits 2
@@ -584,6 +594,7 @@ with a message before any request, and a given N always reads that version.
 | `GET` | `/api/artifacts/session-docs` | Virtual, read-only list of non-code documents produced across chat sessions (the "All" firehose). `?session=<slot>` scopes to one session. Creates nothing; each entry carries `saved` (pinned) + `slug`. Registered before the `/{slug}` dynamic route |
 | `POST` | `/api/artifacts/materialize` | Turn a recorded chat document into a real, pinned file-backed artifact — body `{path}`. The path MUST be a document recorded in chat `file_changes` (authorization allowlist); the read goes through `hooks.safe_read_file_bytes` (is_sensitive_path + `O_NOFOLLOW` + `MAX_FILE_BYTES` cap). Idempotent by `source_path` |
 | `GET` | `/api/artifacts/{slug}/versions` | `{slug, versions: [int]}` |
+| `GET` | `/api/artifacts/{slug}/docx` | A `markdown` or `text` artifact as a Word file attachment (`artifact_docx.build`), the live text or `?version=N`; the text is the detail route's redacted text. Coded errors: `bad_version` and `bad_slug` and `unsupported_kind` 400, `not_found` 404, `too_large` 413, `read_failed` 500. The redaction and the build run off the event loop. Same headers as `/api/artifact-downloads/{id}` |
 | `GET` | `/api/artifacts/{slug}/versions/{n}` | Specific version content |
 | `POST` | `/api/artifacts/{slug}/settle` | Resolve a just-created blank document the user is leaving, under the store's lock — body `{untitled_name, draft}`; returns `{outcome: "kept" \| "saved" \| "deleted"}` |
 | `GET` | `/api/artifacts/{slug}/events` | `{slug, events}`, the lifecycle event log |
@@ -2006,6 +2017,17 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   selection that mixes kinds has no shared controls and gets no toolbar; it still
   moves, deletes and copies as one. Resize handles and connect dots stay with a
   single shape.
+- **A text box is as tall as its text.** Its height grows as text wraps or lines
+  are added and shrinks as text goes, so its handles set only its width; the
+  selection ring, hit area, connectors and toolbar follow the fitted height.
+  The file's stored height is a hint (JSON Canvas requires one on every node):
+  the editor measures the real height once the canvas is laid out
+  (`textFit.ts`; a canvas mounted hidden, such as a background tab, shows stored
+  heights until it is shown) and shows it without an edit, so opening a canvas
+  never autosaves or adds an undo step. A box is written at its fitted height
+  when it is next edited, and an edit leaves every box it did not touch at its
+  stored height. Shapes and stickies keep their
+  fixed size. The backend still reads the stored height.
 - **Zoom is one menu.** Its trigger shows the zoom; zoom in, zoom out, 100% and
   fit are its items, as in FigJam's corner control.
 - **Read-only where a save could do harm.** A past version opens pan-and-zoom
@@ -2107,6 +2129,11 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   loaded companion's extra credential/cookie regexes apply to the audit trail.
 - **Atomic writes** — `_write_text()` writes to a `.tmp` sibling and renames,
   so a crash mid-write cannot corrupt `current.html` or `meta.json`.
+  The by-name (Windows) branch renames through `atomic_write.replace_with_retry`,
+  so a scanner or reader briefly holding the destination is waited out; a
+  `PermissionError` that outlasts the retry is raised as `ArtifactFileHeldError`
+  (an `ArtifactError` that is still a `PermissionError`, so `get`'s token
+  fallback on `OSError` keeps serving the artifact) and the staging file is removed. The pinned POSIX `dir_fd` branch renames once.
   Cleanup of a leftover legacy staging file is best-effort: an `OSError` is logged
   at debug level and does not fail a save whose replacement already published.
 - **Tolerant load** — `ArtifactStore._read_meta_file()` hands the parsed file to
@@ -2139,7 +2166,21 @@ two shapes by id. `jsonCanvas.ts` reads and writes the format:
   and `window.open`, into a `kirocrew-dashboard:open` message, and
   `useFrameLinkBridge` opens an `http(s)` URL, or a dashboard path resolved
   against its origin, only on a real click in
-  that frame, once per click, with no dialog. A page of this dashboard that
+  that frame, once per click, with no dialog. A host may claim a link first
+  (`useFrameLinkBridge`'s `claim`, default none), before the in-app and
+  new-tab opens below. A Bot's Dashboard tab on the Bots page claims through
+  `useDashboardPanelLinkOpener` (`pages/members/dashboardPanelLinks.ts`): a
+  same-origin `/artifacts/<slug>` whose slug the library holds opens in the
+  Bot's side panel (`openArtifactInPanel`); a same-origin absolute path inside
+  the Bot's workspace (the panel's Workspace root, the slot's `project`), with
+  no `.`, `..` or empty segment and no query or fragment, opens through the
+  panel's `openFile(path)`, the same viewer a chat file link opens (the
+  workspace check is lexical, on whole segments, in the page); a path on
+  the workspace's first segment that fails that check, or an unknown slug,
+  opens nothing and shows the panel's notice. It claims nothing else (a
+  staged-dashboard reference and a deeper `/artifacts/...` route included) and
+  nothing on a click that asked for a new tab; a path needs the full tie
+  (`tiedToFrame`). Nothing goes back to the frame. A page of this dashboard that
   `utils/internalNav.ts` accepts (an explicit list of destinations, each with
   the query parameters it may carry, on the dashboard's own origin or the exact
   origin of `dashboard.url` or the tunnel) opens in place through the main
@@ -2796,8 +2837,20 @@ hand-off asks about it before navigating. If the create then fails, the
 discarded draft is already gone. If the user starts editing while the create is
 in flight, the hand-off is abandoned. In a popout the guard is skipped: `sendNav` forwards the
 intent to a main window and the popout stays on the artifact, so no draft is
-lost. The sidebar check covers send-to-session only, not Back or the other
-`sendNav` exits. A failed create shows as an `ErrorNotice` on the
+lost. The exits wired to the shell's leave guard (the global sidebar, the
+command palette, in-app links, the browser's Back button, the other `sendNav`
+exits; opening another artifact is one of them) ask about the sidebar's and the
+popover's drafts the same way: the guard refuses the exit and shows the same
+prompt, and after a discard the user repeats it. A click outside the popover
+closes it first, so only an exit that leaves it open (the palette, a keyboard
+shortcut, Back) asks about its text. The page's own Back button does not ask
+the shell and still drops a sidebar draft without asking. The selection
+composer's draft is not asked about: it waits under its artifact's key. The
+comments sidebar on the generic, canvas and remote detail pages, and the
+generic page's thread popover, are keyed per artifact, so a box left open on
+one artifact never shows on, or posts to, the next one, even when that artifact
+is already cached and the page skips its loading state. The remote page only
+remounts its sidebar; it does not ask. A failed create shows as an `ErrorNotice` on the
 page, since the menu has already closed. From a popout, a hand-off to the session
 the main window already shows on `/chat` is appended to that live composer
 (the intent's `prefill.append`, staged by `applyNavIntentInMain` in

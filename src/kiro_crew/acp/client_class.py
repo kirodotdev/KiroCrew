@@ -1012,6 +1012,12 @@ class AcpClient:
         """
         return getattr(self, "_member_dispatch_mounted", None)
 
+    @property
+    def loads_project_memory(self) -> bool:
+        """Whether this session's harness loads the project's own memory files: not
+        known here, so False (the claude client overrides it)."""
+        return False
+
     # What a backend whose session contract lives in a client class of its own
     # (``client_claude``, ``client_goose``, ``client_opencode``) adds to a session. Each
     # hook here is the behaviour every other backend keeps; that class overrides it. A
@@ -1380,6 +1386,10 @@ class AcpClient:
     def take_batch_refusal(self, request_id: str | int) -> str | None:
         """The batch write guard's reason for refusing *request_id*, taken once."""
         return batch_guard.take_refusal(self, request_id)
+
+    def take_floor_refusal(self, request_id: str | int) -> str | None:
+        """The security floor's reason for refusing *request_id*, taken once."""
+        return batch_guard.take_refusal(self, request_id, store=batch_guard.FLOOR_REFUSALS)
 
     _note_pi_gate_denied = _client_permissions._note_pi_gate_denied
     reject_tool = _client_permissions.reject_tool

@@ -254,6 +254,7 @@ def steering_resources_part(
     context_groups: frozenset[str] | None,
     project: str | None = None,
     steering_off: Collection[str] = frozenset(),
+    loads_project_memory: bool = False,
 ) -> str:
     """The agent config's ``file://`` steering text for this session, or ``""``.
 
@@ -272,9 +273,13 @@ def steering_resources_part(
     *project* is the session's project: relative entries anchor there, as
     kiro-cli anchors them at its working directory, and it adds the project's
     steering and ``AGENTS.md`` that kiro-cli inherits. A harness that reads that
-    ``AGENTS.md`` itself from its working directory (Codex, OpenCode, Pi) does not get it from
-    this load. *steering_off* holds the resolved paths this chat switched off;
-    only a harness whose capability record says it honours the switch
+    ``AGENTS.md`` itself does not get it from this load
+    (:func:`~kiro_crew.context_assembly.agent_spec.harness_reads_agents_md`): Codex,
+    OpenCode and Pi from their working directory, and Claude Code when
+    *loads_project_memory* (the live provider's record that this session loads the
+    project's memory files) holds and the project's ``CLAUDE.md`` imports or links to
+    it. *steering_off* holds the resolved paths this chat switched off; only a harness
+    whose capability record says it honours the switch
     (``SessionCapabilities.honors_chat_steering_off``, Claude Code today) leaves
     them out, and a chat with none takes exactly the old call.
     """
@@ -288,7 +293,9 @@ def steering_resources_part(
         return ""
     if not _group_included(context_groups, CONTEXT_GROUP_PROJECT):
         return ""
-    reads_agents_md = ctx.acp_driver.reads_project_agents_md(provider_type)
+    reads_agents_md = _agent_spec.harness_reads_agents_md(
+        provider_type, project, loads_project_memory=loads_project_memory
+    )
     if steering_off and steering_off_honoured(provider_type):
         return ctx._load_steering_resources(
             project, steering_off, harness_reads_agents_md=reads_agents_md

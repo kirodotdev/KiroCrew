@@ -91,6 +91,20 @@ with Playwright's own message naming the exact `apt-get install` line. The
 one-time host setup: on a fresh Linux host run
 `sudo npx playwright install --with-deps chromium` once, alongside `npm ci`.
 
+## A package with its own lockfile needs its own install
+
+`npm --prefix website run test:electron` runs `npm test` in `website/electron`,
+which locks its own dependencies in `website/electron/package-lock.json`, and its
+specs `require("electron")`. `npm ci` in `website/` does not install that folder.
+CI's Electron jobs run `npm ci` there before `npm test`, so a floor carrying only
+the npm script fails every fresh worktree with `Cannot find module 'electron'`.
+
+`setup[]` therefore runs that install, from the lockfile and with CI's
+`ELECTRON_SKIP_BINARY_DOWNLOAD=1`, but only when `website/electron` has no
+`node_modules` yet. `npm ci` deletes an existing `node_modules` first, and a
+developer's own install there is something they rely on (constraint 2), so it is
+left alone.
+
 ## For a pinned external tool, run it ephemerally rather than installing it
 
 `uv tool run --from "cfn-lint==1.22.3" cfn-lint …` fetches CI's exact version,
@@ -143,7 +157,7 @@ compare against a base when `I18N_BASE_REF` is set.
 
 Worse still, an *unresolvable* base fails **open** if the substitution is inlined.
 The profile resolves it first and short-circuits — `BASE="$(git merge-base HEAD
-origin/main)" && BRAND_BASE_REF="$BASE" …` — which returns nonzero when the base
+refs/remotes/origin/main)" && BRAND_BASE_REF="$BASE" …` — which returns nonzero when the base
 cannot be resolved instead of silently reporting nothing.
 
 When adding any gate: supply its base ref, make an unresolvable base fail closed,
@@ -184,7 +198,11 @@ so with one xdist worker per core, starving every other session on a shared box.
 `scripts/run_scoped_tests.py` therefore never escalates to a full suite on its
 own. For the surface it is asked about it runs the union of: test files in the
 diff; `test_<module>.py` / `test_<module>_*.py` (vitest: `<Stem>.*.test.ts`) for
-each changed module; test files that textually reference a changed file; and,
+each changed module; test files that textually reference a changed file; backend
+test files that reference a facade offering names from a changed module (an import
+flake8 keeps although unused or one listed in `__all__`, an owner-keyed name table
+such as `_EXPORTS_BY_OWNER`, or a mirror or compose facade over it) and name one of
+them; and,
 when the OTHER surface changed, the cross-surface set `ci-surface-tests.py`
 computes for CI (its `--summary` flag prints the current size). From the backend
 union it then subtracts the `test/` files this platform does not collect
@@ -211,6 +229,11 @@ through xdist's own knob keeps those and adds the gate's cap on top. A human who
 wants the machine saturated runs a bare `python -m pytest` and gets the budget's
 default.
 `scripts/local-gate.py` is the same selection for both surfaces in one command.
+Its `--tree-scans` flag adds a pre-push tier: when the diff touches `src/`, every
+backend test that scans the whole source tree (a ratchet or import-boundary guard,
+found by `run_scoped_tests.tree_scan_targets` from how the test reads the tree) runs
+too, because such a guard fails on files it never names. It costs a few minutes,
+so run it before a push rather than on every inner-loop pass.
 `scripts/leaf_test_scope.py` is unchanged in contract: CI consumes its verdict to
 skip the matrix, so it must stay SOUND and its escalations still mean "CI runs
 the full suite" — which is exactly where the full suite belongs.

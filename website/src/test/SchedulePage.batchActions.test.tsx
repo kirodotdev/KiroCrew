@@ -176,6 +176,42 @@ describe('SchedulePage batch actions', () => {
     expect(api.runCron).toHaveBeenCalledWith('a')
   })
 
+  /** Cancel the open confirm dialog and run the focus restore Radix schedules
+   *  one macrotask after its content unmounts. The restore is what the hand-back
+   *  to the trigger has to survive, so the timers are faked from the click on
+   *  and run to the end here, with nothing awaited in between. */
+  function cancelDialogAndSettleFocus(dialog: HTMLElement) {
+    vi.useFakeTimers()
+    try {
+      fireEvent.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+      expect(screen.queryByRole('dialog')).not.toBeInTheDocument()
+      act(() => { vi.runOnlyPendingTimers() })
+    } finally {
+      vi.useRealTimers()
+    }
+  }
+
+  it('returns focus to Actions after the delete confirm when a click alone opened the menu', async () => {
+    await renderChecked(['Alpha job'])
+    const trigger = screen.getByLabelText('Actions for the checked jobs')
+    // No pointer or key event: `detail: 0` is the click a screen reader sends.
+    fireEvent.click(trigger, { detail: 0 })
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Delete 1 selected$/ }))
+
+    cancelDialogAndSettleFocus(await screen.findByRole('dialog'))
+    expect(document.activeElement).toBe(trigger)
+  })
+
+  it('returns focus to Actions after the Run now confirm, on a keyboard-opened menu', async () => {
+    await renderChecked(['Alpha job'])
+    const trigger = screen.getByLabelText('Actions for the checked jobs')
+    openMenu()
+    fireEvent.click(await screen.findByRole('menuitem', { name: /^Run Now/ }))
+
+    cancelDialogAndSettleFocus(await screen.findByRole('dialog'))
+    expect(document.activeElement).toBe(trigger)
+  })
+
   it('lists at most five skipped jobs in the Run now confirm, then the rest as a count', async () => {
     const { api } = await import('../api/client')
     const paused = Array.from({ length: 7 }, (_, i) => mkJob({ id: `p${i}`, name: `Paused ${i}`, enabled: false }))

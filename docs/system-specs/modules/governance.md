@@ -595,7 +595,10 @@ in an oss build). One fetch is the Kiro control plane's
   registered harness and a deny of `kas` has no effect. `app_use` (`<app>@<version>`)
   lands in `app_versions` as written and in `apps` by app name; only a deny of every
   version (`<app>@*`, or a bare name) takes the app away. `script_hook` lands in
-  `capabilities.script_hooks` (its `events` list). `skill`, `mcp` and `subagent` also
+  `capabilities.script_hooks` (its `events` list). `embedding_model_use` lands in
+  `memory.embedding_sources` over the closed list `bundled` / `custom` / `ollama`
+  with no floor; its LTS baseline is `bundled`, and a deny alone narrows that
+  baseline. `skill`, `mcp` and `subagent` also
   land in the one `capabilities.extension_install` gate, by kind (`skill:`, `mcp:`,
   `agent:`): a scope-less allow, or an `allow all` / `allow builtin` copied onto them,
   grants install of that kind (D13); an `mcp` grant installs a whole server only
@@ -613,7 +616,10 @@ in an oss build). One fetch is the Kiro control plane's
   scoped grant, trust sweep or `tool_permission` grant answers it, on the dashboard,
   Slack, messaging, channel, headless, cron and task-decomposition paths alike; a
   surface with nobody to ask refuses it. A KAS request with no tool id under such a
-  policy is treated the same way. A rule on a meta-capability
+  policy is treated the same way. KAS's consent block names no capability, so it
+  holds any KAS request: one for another tool (a skill load's `disclose_context`, a
+  power or context tool) that carries it reaches the card the same way; the
+  `unattended_web_tools` record covers the two web terms only. A rule on a meta-capability
   (`all`, `builtin`, `filesystem`) reaches the managed capabilities beneath it in
   `acp/kas_permissions.py` `META_CAPABILITY_EXPANSION`; a deny on `all` reaches
   every managed capability, the stricter reading. An
@@ -4683,6 +4689,31 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   withholds both, since it names `kirocrew-core`'s `delete_message`. A pattern that
   names one tool keeps an exact grant of another (`read_private` keeps
   `@server/other_tool`).
+- `platform/operator_deny_grants.py` — `sibling_tool_grants`: when only the
+  operator's `hooks.auto_deny_tools` withholds a plain `@server` grant (the ceiling
+  and profiles permit it, `hooks.confirm_tools` does not name it), the `allowedTools`
+  writers (`mcp_sources.sync_shared_server_refs`, which grants the user's own
+  `mcp.json` servers, and `auto_approve._apply_allowed_tools_ceiling` and
+  `auto_approve.final_ceiling_pass`, which a rebuild of an existing spec meets, for the
+  spec on disk; `kas_agents._ceiling_permitted` for the KAS projection) put back one exact
+  `@server/<tool>` grant for each tool the probe cache lists
+  (`kas_hook_mcp.cached_mcp_tool_names`) that the filter's own predicate permits.
+  A tool any deny pattern can name stays without a grant and is refused at the
+  gate; a tool the cache does not list, a cached name with any character outside
+  `A-Z a-z 0-9 _ . -` (a glob, brace or backslash escape kiro-cli would read, `/`,
+  whitespace), and a wildcard grant get none, so they ask. Never wider than the
+  `@server` grant it replaces. Without it, `["@playwright/browser_tabs"]` made
+  every other playwright tool ask on each call. The probe cache is in memory and the
+  spec is built at boot, before the first probe, so a server found with no list is
+  remembered and `ensure_agent_materialized` rebuilds the spec at the next start
+  once it has one (`newly_listed`); the KAS projection reads the rebuilt spec. A
+  `@server` grant the spec held only in its own `allowedTools` is gone from the list
+  that rebuild reads, so its other tools still ask after a cold boot (deferred,
+  [#44187](https://github.com/kirodotdev/KiroCrew/issues/44187)). The
+  `mcp_auto_approve_withheld` record each of them emits names the exact grants put
+  back (`stand_in_note`), so the trail matches what was written. The other
+  `allowedTools` writers (`mcp_agent_sync`, app agents, doctor's auto-fix) still drop
+  the whole server.
 - `platform/governance_profiles.py` — `ProfileStore` (hot-reload),
   `resolve_active_scope`, `governance_permits`, `governance_floor_ordinal`,
   `GOVERNANCE_ERROR_REASON` (the eval-error marker consumers match on),
@@ -4694,6 +4725,11 @@ carve-out stay as code. It expects `CONTRACT_VERSION == 1` (pinned pre-launch).
   both-directions audit), driven from `platform/bootstrap.py::bootstrap_context`
   at each process boot. Runtime ceiling installs deliberately leave the registry
   unchanged until the next start.
+- `embedding_source_governance.py` — the `memory.embedding_sources` scope:
+  `source_permitted` and `egress_permitted`, both `True` on `oss` before any
+  policy read. Asked by `embeddings_model.resolve_custom_model`,
+  `embeddings_ollama.resolve_ollama_settings`, the embedder factory and its cached
+  re-check in `embeddings_shared`, and the dashboard model apply and status routes.
 - `acp_backends.py` — the selectable registry the scope narrows:
   `GOVERNANCE_FLOOR_BACKEND`, `POLICY_ID_BY_BACKEND`, the baseline/effective
   split (`registered_backends` / `selectable_backends`) and

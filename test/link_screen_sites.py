@@ -124,6 +124,7 @@ DECLARED_SITES = frozenset(
         ("apps/manager_tree.py", "_remove_any_shape"),
         ("apps/manager_tree.py", "_remove_unpinned_tree"),
         ("apps/manager_tree.py", "gateway_data_dir_obstruction"),
+        ("apps/manager_uninstall.py", "_rmtree_app_dir"),
         ("apps/manager_uninstall.py", "uninstall_app"),
         ("apps/plugin_import.py", "_convert_skills"),
         ("apps/plugin_import.py", "_copy_tree_without_links"),
@@ -185,7 +186,7 @@ DECLARED_SITES = frozenset(
         ("dashboard/handlers/themes.py", "_list_themes_sync"),
         ("dashboard/handlers/themes.py", "_resolve_local_source"),
         ("dashboard/side_readonly_spec.py", "_is_published_readonly_spec"),
-        ("dashboard/theme_validate.py", "_validate_theme_dir"),
+        ("dashboard/theme_validate.py", "_check_theme_dir"),
         ("deploy/__init__.py", "_register_core_skills"),
         ("diagnostics.py", "_usable_dir"),
         ("embeddings_model.py", "_model_file_stamp_unaliased"),
@@ -309,6 +310,7 @@ DECLARED_SITES = frozenset(
         ("staging.py", "staging_dir"),
         ("ui_prefs.py", "_read_raw"),
         ("work_root.py", "sweep_work_root"),
+        ("workspace_cli_settings.py", "_exclude_from_git"),
         ("workspace_cli_settings.py", "workspace_cli_settings_lock"),
     }
 )

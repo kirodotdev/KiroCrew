@@ -31,6 +31,7 @@
         "member_acp_backend": "kas",
         "acp_failover": {},
         "kas_bundle": false,
+        "kas_api_key_sign_in": false,
         "kas_persist_mcp_sign_in": true,
         "kas_repair_kiro_cli_extract": true,
         "kas_refuse_plain_http_mcp_headers": false,
@@ -461,7 +462,22 @@
       "sensitive": false,
       "tags": [],
       "label": "KAS: run Kiro Crew's own engine bundle",
-      "help": "When true, the 'kas' backend spawns the @kiro/agent build that 'kirocrew kas install' laid down under the data home (engines/kas/) with its own Node runtime, instead of reaching the engine through kiro-cli's ACP relay. kiro-cli is not needed on this route, and the engine always takes its credential from Kiro Crew's own sign-in (the dashboard's Sign in), never from kiro-cli's store. With nothing installed the gateway installs the pinned engine at the first spawn. With false, KAS still takes this route when kiro-cli's relay cannot run on the host (no kiro-cli, or one that is not signed in). When unset, a packaged build (desktop app, wheel or image, not a source checkout) prefers the built-in engine: KAS runs on it once Kiro Crew's own sign-in is usable, and a host signed in only to kiro-cli keeps kiro-cli until then (acp.kas_build_default). If that first move to the engine fails, the chat runs on kiro-cli. A saved value always wins, and save() leaves the key off disk until it is set. This dataclass default stays false so the committed config-schema snapshot is the same for every build.",
+      "help": "When true, the 'kas' backend spawns the @kiro/agent build that 'kirocrew kas install' laid down under the data home (engines/kas/) with its own Node runtime, instead of reaching the engine through kiro-cli's ACP relay. kiro-cli is not needed on this route, and the engine takes its credential from Kiro Crew's own sign-in (the dashboard's Sign in), never from kiro-cli's store, unless agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing installed the gateway installs the pinned engine at the first spawn. With false, KAS still takes this route when kiro-cli's relay cannot run on the host (no kiro-cli, or one that is not signed in). When unset, a packaged build (desktop app, wheel or image, not a source checkout) prefers the built-in engine: KAS runs on it once Kiro Crew's own sign-in is usable, and a host signed in only to kiro-cli keeps kiro-cli until then (acp.kas_build_default). If that first move to the engine fails, the chat runs on kiro-cli. A saved value always wins, and save() leaves the key off disk until it is set. This dataclass default stays false so the committed config-schema snapshot is the same for every build.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false,
+      "requiresRestart": true
+    },
+    {
+      "path": "agent.kas_api_key_sign_in",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
+      "help": "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the key set in the gateway's environment or in the data home's .env is handed to the engine, as kiro-cli's relay is handed it. For hosts that cannot finish a browser sign-in, such as CI and test machines. A stored Kiro Crew sign-in, even an expired one, still wins over the key (remove it with 'kirocrew kas logout'), and with false a key in the environment has no effect on this route. The agent's own commands can read the key on this route, as on the 'kiro' backend. kirocrew doctor names the key as the sign-in in use; 'kirocrew kas whoami', the dashboard's sign-in card, model picker and credit usage still report no sign-in.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false,
@@ -1338,7 +1354,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Session Sharing",
-      "help": "Subagents reuse a shared ACP runtime instead of spawning a fresh backend process per subagent. Reduces startup from ~3-5s to ~200ms and memory from about 0.55 GB to near-zero per subagent. Default ON for the eligible backends (kiro-cli and codex); every other ACP backend ignores it and runs a dedicated process per subagent. Set false to opt an eligible backend back onto per-subagent processes.",
+      "help": "Subagents reuse a shared ACP runtime instead of spawning a fresh backend process per subagent. Reduces startup from ~3-5s to ~200ms and memory from about 0.55 GB to near-zero per subagent. Default ON for the eligible backends (kiro-cli, codex and KAS; on KAS only when the chat's own process can close a session and keep its record, runs engine 0.66.104 or newer, and serves no other chat; the agent steps of a workflow run started from a KAS chat share that chat's process the same way); every other ACP backend ignores it and runs a dedicated process per subagent. Set false to opt an eligible backend back onto per-subagent processes.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": true
@@ -2217,7 +2233,7 @@
       "sensitive": false,
       "tags": [],
       "label": "SubAgent Spawn Stagger (seconds)",
-      "help": "Delay between successive subagent spawns (initial fill and queued drain) to bound cold-start CPU/memory spikes. Starts stay serialized; the interval only decides how fast a wide fan-out fills. Raise it if this host or the model provider is the bottleneck -- a spawn still has to leave spawn_min_memory_gb free after its start and clear the host budget, and the adaptive controller cuts the cap when admitted work fails (timeouts, slow starts, fd or process exhaustion), so this is a smoothing interval rather than the memory guard.",
+      "help": "Delay between successive subagent spawns (initial fill and queued drain) to bound cold-start CPU/memory spikes. Starts stay serialized; the interval only decides how fast a wide fan-out fills. Only a start that launches its own process waits on it or resets it: one that shares its parent's runtime starts at once. Raise it if this host or the model provider is the bottleneck -- a spawn still has to leave spawn_min_memory_gb free after its start and clear the host budget, and the adaptive controller cuts the cap when admitted work fails (timeouts, slow starts, fd or process exhaustion), so this is a smoothing interval rather than the memory guard.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 0.25
@@ -3186,11 +3202,11 @@
         "lesson_fold": "enforce",
         "rule_authority_order": "enforce",
         "member_lesson_dedup": "off",
-        "relevance_rule": "off",
+        "relevance_rule": "enforce",
         "dream": "off",
         "inject_memory": true,
         "inject_lessons": true,
-        "inject_lessons_per_turn": false,
+        "inject_lessons_per_turn": "off",
         "inject_activity": true,
         "startup_recall_timeout_secs": 1.0,
         "migrated": false,
@@ -3813,7 +3829,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Lesson Origin Gate",
-      "help": "Whether a lesson learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run) may become a standing rule. 'off' (default) keeps today's prompt and writes. 'shadow' writes every lesson as before and only counts, within fixed size caps, what the gate would demote. 'enforce' stores such a lesson as an on_topic finding instead, and gives an agent-triggered learn_add its own source. A span with a message from you keeps its tiers; judging each lesson by your own words is memory.lesson_tier_policy. Stored lessons are never changed.",
+      "help": "Whether a lesson learned from turns no person sent (another session's message, an auto-nudge, a cron or heartbeat run) may become a standing rule. 'off' (default) keeps today's prompt and writes. 'shadow' writes every lesson as before and only counts, within fixed size caps, what the gate would demote. 'enforce' stores such a lesson as an on_topic finding instead, and gives an agent-triggered learn_add its own source. A span with a message from you keeps its tiers; judging each lesson by your own words is memory.lesson_tier_policy. Stored lessons are never changed. Whether a kirocrew learn add run counts as an agent's is decided by a best-effort check, not a boundary; on Windows it reads only the environment Kiro Crew gives an agent's processes.",
       "hasChildren": false,
       "enumValues": [
         "off",
@@ -3919,14 +3935,13 @@
       "sensitive": false,
       "tags": [],
       "label": "Relevance Rule",
-      "help": "Which word matches let past findings, task facts and the activity block (projects, history) into a new session. 'off' (default) keeps today's blocks. 'shadow' keeps today's blocks and only records, in the injection receipt and within fixed size caps, which rows the new rule would add or drop. 'enforce' counts only words of 3 or more letters or digits and two-character pairs of Chinese or Japanese text, and admits a task fact only with the evidence the private store already asks for. The rule block is unchanged and no stored row is changed.",
+      "help": "Which word matches let past findings, task facts and the activity block (projects, history) into a new session. 'enforce' (default) counts only words of 3 or more letters or digits and two-character pairs of Chinese, Japanese or Korean text, and admits a task fact only with the evidence the private store already asks for. 'off' restores the old blocks, where any shared word counts, even one of 1 or 2 letters. A stored 'shadow' reads as 'enforce'. The rule block is unchanged and no stored row is changed.",
       "hasChildren": false,
       "enumValues": [
         "off",
-        "shadow",
         "enforce"
       ],
-      "defaultValue": "off"
+      "defaultValue": "enforce"
     },
     {
       "path": "memory.dream",
@@ -3976,16 +3991,20 @@
     {
       "path": "memory.inject_lessons_per_turn",
       "kind": "core",
-      "type": "boolean",
+      "type": "string",
       "required": false,
       "deprecated": false,
       "sensitive": false,
       "tags": [],
       "label": "Lessons Per Message",
-      "help": "On each follow-up message, add up to three stored lessons that match it and have not been shown in the session yet. The session-start block holds only what fits its budget; this adds the rest as the topic reaches them. Requires inject_lessons.",
+      "help": "On each follow-up message, add up to three stored lessons that match it and have not been shown in the session yet. The session-start block holds only what fits its budget; this adds the rest as the topic reaches them. 'off' (default) adds nothing. 'shadow' adds nothing either and records, in the local injection receipts, which lessons 'enforce' would add. 'enforce' adds them. A stored true reads as 'enforce' and false as 'off'. Requires inject_lessons.",
       "hasChildren": false,
-      "enumValues": null,
-      "defaultValue": false
+      "enumValues": [
+        "off",
+        "shadow",
+        "enforce"
+      ],
+      "defaultValue": "off"
     },
     {
       "path": "memory.inject_activity",
@@ -5859,7 +5878,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Project AWS Profiles",
-      "help": "Binds an AWS named profile to a project directory, so the agent in a session working there starts with AWS_PROFILE and AWS_DEFAULT_PROFILE set to it and an AWS command reaches the intended account without --profile. Keys are absolute directory paths, values are profile names from your own AWS config (IAM or SSO), e.g. {\"/home/me/src/billing\": \"billing-prod\", \"/home/me/src/sandbox\": \"dev\"}. A session whose working directory is a key or lies under one gets that profile; when several keys contain it the deepest wins, and a sibling whose name merely starts the same (/a/proj and /a/project2) does not match. A directory under no key keeps the default credential chain. A profile a caller sets itself (a scheduled job's env, a workflow) wins over this map. A profile name must be 1 to 128 letters, digits, '_', '.', '+' or '-', not starting with '-'; an entry that breaks that rule or has a relative key is refused when saved and ignored with a warning if a hand edit puts it in config.json. Only the profile NAME is stored and passed on: no credential is read or copied, and the binding is never taken from a file inside the project. This picks the account a command goes to by default; it is not isolation, and the agent can still name another profile. Takes effect for sessions started after the change; a running session keeps the environment it started with.",
+      "help": "Binds an AWS named profile to a project directory, so the agent in a session working there starts with AWS_PROFILE and AWS_DEFAULT_PROFILE set to it. This sets a profile NAME, not a credential: an AWS command reaches that account only where the session can read the AWS files that define the profile, and where they are hidden from it the command fails with a profile that could not be found. Keys are absolute directory paths, values are profile names from your own AWS config (IAM or SSO), e.g. {\"/home/me/src/billing\": \"billing-prod\", \"/home/me/src/sandbox\": \"dev\"}. A session whose working directory is a key or lies under one gets that profile; when several keys contain it the deepest wins, and a sibling whose name merely starts the same (/a/proj and /a/project2) does not match. A directory under no key keeps the default credential chain. A profile a caller sets itself (a scheduled job's env, a workflow) wins over this map. A profile name must be 1 to 128 letters, digits, '_', '.', '+' or '-', not starting with '-'; an entry that breaks that rule or has a relative key is refused when saved and ignored with a warning if a hand edit puts it in config.json. Only the profile NAME is stored and passed on: no credential is read or copied, and the binding is never taken from a file inside the project. This picks the account a command goes to by default; it is not isolation, and the agent can still name another profile. Takes effect for sessions started after the change; a running session keeps the environment it started with.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {}
@@ -6034,7 +6053,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Max Backends",
-      "help": "Max concurrent pooled MCP backends before the pool refuses a new one. Must be >= the number of distinct (agent x server) backends that can be live at once: each agent keeps its own backend per server, so N concurrent agents with ~S servers each need N*S slots. Bounded by design: idle backends drain after idle_timeout_secs, so steady-state RAM tracks real concurrency, not this ceiling.",
+      "help": "Max concurrent pooled MCP backends before the pool refuses a new one. The broker raises it to the number of stub_servers when that is higher, so every stubbed server can hold one backend; a lower value does not cap the pool below that. Must be >= the number of distinct (agent x server) backends that can be live at once: each agent keeps its own backend per server, so N concurrent agents with ~S servers each need N*S slots. Bounded by design: idle backends drain after idle_timeout_secs, so steady-state RAM tracks real concurrency, not this ceiling.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 64,
@@ -6109,7 +6128,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Initialize Timeout",
-      "help": "Seconds a freshly spawned backend has to answer its first MCP initialize once the session sends it. A backend that stays silent is failed and reaped so its slot frees; the broker holds the spawn permit for this same window. Raise it for servers whose startup is legitimately slow (large runtimes, remote resolution). The effective deadline is floored at 30 seconds (a cold-start floor): a configured value below it is lifted, a value above it is used as is.",
+      "help": "Seconds a freshly spawned backend has to answer its first MCP initialize once the session sends it. A backend that stays silent is failed and reaped so its slot frees; the broker waits at most 30 seconds of it on the spawn permit, and a backend whose handshake fails keeps the permit up to 30 more while it exits. Raise it for servers whose startup is legitimately slow (large runtimes, remote resolution). The effective deadline is floored at 90 seconds (a cold-start floor, the time a chat waits for a starting server): a configured value below it is lifted, a value above it is used as is.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": 10,
@@ -6256,7 +6275,7 @@
       "sensitive": false,
       "tags": [],
       "label": "Working Folder Answers",
-      "help": "Per server, whether it reads the folder it starts in: uses_cwd (it does, so each chat launches its own) or not_used (it can start in one folder for all chats). A routed server runs in one fixed folder outside the project, shared by every chat, so MCP Management routes a server only after it is answered not_used, and a server answered uses_cwd is never routed. Kiro Crew's own servers are not asked: they never read the folder. A server missing here is unanswered. Written by MCP Management.",
+      "help": "Per server, whether it reads the folder it starts in: uses_cwd (it does, so each chat launches its own) or not_used (it can start in one folder for all chats). A routed server runs in one fixed folder outside the project, shared by every chat, so MCP Management routes a server only after it is answered not_used, and a server answered uses_cwd is never routed. Kiro Crew's own servers, and those the edition lists, are not asked: they never read the folder. A server seen asking a chat for its roots keeps one copy per chat and is not asked, unless it is answered not_used, uses a secret:// reference, or the edition lists it; then the usual rules apply. A server missing here is unanswered. Written by MCP Management.",
       "hasChildren": true,
       "enumValues": null,
       "defaultValue": {},
@@ -8648,7 +8667,7 @@
         "slack"
       ],
       "label": "Conductor Threads",
-      "help": "Let the owner turn one Slack thread into a Conductor thread: the thread's own session may hand work to worker sessions, as a code channel's does, without the code-channel scopes. Only turns the owner drove, only workers it created itself, one level deep, filed beside it, never above its approval mode. By default only the owner's DM with the app and private channels; see thread_conductor_public_channels. Off by default. Turning it on also shows the thread's worker approval cards, its Stop button (`!stop`) and its restart resume in Slack, all owner-only. A missing, unreadable or malformed value reads as off. Takes effect on the next call; no restart.",
+      "help": "Let the owner turn one Slack thread into a Conductor thread: the thread's own session may hand work to worker sessions, as a code channel's does, without the code-channel scopes. Only turns the owner drove, only workers it created itself, one level deep, filed beside it, never above its approval mode. By default only the owner's DM with the app and private channels; see thread_conductor_public_channels. Off by default. Turning it on also shows the thread's worker approval cards, its Stop button (`!stop`) and its restart resume in Slack. The cards and the resume are owner-only; the shared user who started the thread may also stop it. A missing, unreadable or malformed value reads as off. Takes effect on the next call; no restart.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -11076,6 +11095,7 @@
         "instance_label": "",
         "language": "",
         "recent_tint_count": 0,
+        "warm_task_brief_away_minutes": 30,
         "show_unread_dot": true,
         "expand_linked_items": false,
         "command_bar_enabled": true,
@@ -11682,6 +11702,20 @@
       "tags": [],
       "label": "Feature preview: crew_oauth",
       "help": "Turn on the 'crew_oauth' feature preview.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": false
+    },
+    {
+      "path": "dashboard.feature_previews.crew_reply_status",
+      "kind": "core",
+      "type": "boolean",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Feature preview: crew_reply_status",
+      "help": "Turn on the 'crew_reply_status' feature preview.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": false
@@ -12852,6 +12886,20 @@
       "defaultValue": 0
     },
     {
+      "path": "dashboard.warm_task_brief_away_minutes",
+      "kind": "core",
+      "type": "integer",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Since You Left Away Time (minutes)",
+      "help": "Minutes a crewmate thread or Crew Mode chat must be off screen before coming back to it posts a \"Since you left\" brief (30-1440). Takes effect on the next return; no restart.",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": 30
+    },
+    {
       "path": "dashboard.show_unread_dot",
       "kind": "core",
       "type": "boolean",
@@ -13940,6 +13988,20 @@
       "tags": [],
       "label": "Agent",
       "help": "Agent override for this channel (empty = default).",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": ""
+    },
+    {
+      "path": "slack_channels.*.bot",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "Channel Bot",
+      "help": "Crew Bot (a config.agents key) whose own chat answers every thread in this channel (empty = none). Set with !channel bot <name>.",
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""

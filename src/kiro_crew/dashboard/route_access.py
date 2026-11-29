@@ -56,6 +56,9 @@ class RouteAccess:
 # Who may call a route is decided by its handler; the comment beside an entry only
 # records it.
 ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
+    # Strict internal path: the ``app_store_search`` tool's read leg, called with the
+    # internal secret; a loopback cookie also reaches it (apps/routes_registry.py).
+    ("GET", "/api/app-store/search"): RouteAccess("app_store.search", UNSTABLE),
     # App token, owner dashboard or internal caller may read (apps/browser_sites_routes.py).
     ("GET", "/api/apps/{name}/browser-sites"): RouteAccess("apps.browser_sites.read", UNSTABLE),
     # Owner dashboard only: 403 for an app token and an internal caller.
@@ -115,10 +118,19 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("POST", "/api/managed-environments/{sandbox_id}/ssh-session"): RouteAccess(
         "managed_environments.ssh_session.start", UNSTABLE
     ),
-    # Stop, resume or delete one environment this Crew made.
+    # Add one environment another client made, after a fresh List for this sign-in shows it.
+    ("POST", "/api/managed-environments/{sandbox_id}/adopt"): RouteAccess(
+        "managed_environments.adopt", UNSTABLE
+    ),
+    # Stop or resume one environment this Crew made or the person added; delete one it made.
     ("POST", "/api/managed-environments/{sandbox_id}/{action}"): RouteAccess(
         "managed_environments.change", UNSTABLE
     ),
+    # Owner gate on every verb (handlers/ssh_auth_sock_consent.py), verbs from its audit
+    # operation names; the GET writes nothing but a refused caller's audit row.
+    ("GET", "/api/ssh-agent/consent"): RouteAccess("ssh_agent.consent.read", UNSTABLE),
+    ("POST", "/api/ssh-agent/consent"): RouteAccess("ssh_agent.consent.grant", UNSTABLE),
+    ("DELETE", "/api/ssh-agent/consent"): RouteAccess("ssh_agent.consent.revoke", UNSTABLE),
     # Owner dashboard only (handlers/tailnet_mobile.py _guard); removes only the listed
     # phone-access keys from config.local.json.
     ("POST", "/api/tailnet/mobile/clear-overrides"): RouteAccess(
@@ -126,6 +138,9 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     # Gateway auth middleware: 403 without a token (tips.api_tips_exploratory); reads only.
     ("GET", "/api/tips/exploratory"): RouteAccess("tips.exploratory.read", UNSTABLE),
+    # Gateway auth middleware, as the artifact detail route (artifacts_parts/library_reads.py);
+    # builds a Word file from one artifact's shown text, writes nothing.
+    ("GET", "/api/artifacts/{slug}/docx"): RouteAccess("artifacts.export_docx", UNSTABLE),
     # Owner dashboard or Shared Crew teammate only: 404 for an app token, 403 for an
     # internal caller (dashboard/handlers/member_held_limits.py).
     ("GET", "/api/members/{slug}/held-limits"): RouteAccess("members.held_limits.read", UNSTABLE),
@@ -156,6 +171,21 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ("GET", "/v1/conversations/{conversation_id}"): RouteAccess(
         "crew_api.conversations.resolve", PREVIEW
     ),
+    ("POST", "/v1/conversations/{conversation_id}"): RouteAccess(
+        "crew_api.conversations.update", PREVIEW
+    ),
+    ("DELETE", "/v1/conversations/{conversation_id}"): RouteAccess(
+        "crew_api.conversations.delete", PREVIEW
+    ),
+    # The two paged reads (crew_api_conversation_lists), behind the same two checks.
+    # Contract test: test_crew_api_conversation_routes.py.
+    ("GET", "/v1/conversations"): RouteAccess("crew_api.conversations.list.resolve", PREVIEW),
+    ("GET", "/v1/conversations/{conversation_id}/items"): RouteAccess(
+        "crew_api.conversations.items.resolve", PREVIEW
+    ),
+    # One conversation's event stream (crew_api_events), behind the same two checks.
+    # Contract test: test_crew_api_events.py.
+    ("GET", "/v1/crew/events"): RouteAccess("crew_api.events.resolve", PREVIEW),
     # Connected computers, this computer's own side (feature preview). Owner dashboard
     # only (connected_computers/local_routes.py `_owner`); the action names are the
     # handlers' own audit operation names.

@@ -446,13 +446,19 @@ members are the `claude` `acp_backend` (its provider label is `claude_code`),
 `codex`, `opencode` and `pi`. No other harness gets the load. On `codex`, `opencode`
 and `pi` the load leaves out the project's `AGENTS.md`, because each reads that file
 from its working directory
-(`ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD`). `claude_code.py`, `codex.py` and `opencode.py` give `withheld`
+(`ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD`). On `claude` it leaves the file out only
+while the session loads the project's memory files (its envelope sent no
+`settingSources`) and the project's `CLAUDE.md` or `.claude/CLAUDE.md` links to it or
+directly `@`-imports it. `claude_code.py`, `codex.py` and `opencode.py` give `withheld`
 the shared reason `RESOURCES_NO_READER` (`providers/mirrors/base.py`), which opens
 with this page's class name, `no-reader`; `goose.py`'s reason says no channel is
 advertised for them. A new session of a custom agent on a backend whose mirror
 rules `resources` `withheld` or `no-channel` gets one notice row naming the spec's
 `file://` entries (`spec_steering_read_nowhere` in
-`src/kiro_crew/agent_sdk/spec_hooks.py`). The default agent gets no row. On
+`src/kiro_crew/agent_sdk/spec_hooks.py`) that match at least one file, anchored as
+kiro-cli anchors them (`entries_matching_a_file` in `src/kiro_crew/steering_plan.py`):
+an entry matching nothing loads nothing anywhere, so no row names it. The default
+agent gets no row. On
 `claude` and `codex` Crew's load sends its steering, and on the other harnesses
 folder steering or member essentials can carry it. Injecting a custom agent's
 steering is a separate, open decision. The ruling stays
@@ -813,7 +819,7 @@ health; saving a tool edit refreshes it.
 
 | Field | Type | Effect |
 |---|---|---|
-| `mcpServers` | object | Name → server entry. The keys become the roster's server chips (`_mcp_server_names`). A local entry may carry `command`, `args`, `type`, `env`, `timeout`, `disabled`, `disabledTools` and `autoApprove`, and Kiro Crew's own opt-in `x-kirocrew-session-label` (a per-session `KIROCREW_SESSION_LABEL` for a server Crew does not own; the App Kit manifest reference documents it). On KAS, a server a global MCP config switches off (`disabled: true` in `~/.kiro/settings/mcp.json`, which is where the MCP Servers switch writes) is not started even when its entry here says `disabled: false`; when `tools` names it, the new chat's notice names it and says how to turn it back on. |
+| `mcpServers` | object | Name → server entry. The keys become the roster's server chips (`_mcp_server_names`). A local entry may carry `command`, `args`, `type`, `env`, `timeout`, `disabled`, `disabledTools` and `autoApprove`, and Kiro Crew's own opt-in `x-kirocrew-session-label` (a per-session `KIROCREW_SESSION_LABEL` for a server Crew does not own; the App Kit manifest reference documents it). On the default agent, `x-kirocrew-copied: true` marks an entry Kiro Crew copied from `~/.kiro/settings/mcp.json`: the next rebuild removes it once no MCP config declares that server, and deleting the key keeps it. On KAS, a server a global MCP config switches off (`disabled: true` in `~/.kiro/settings/mcp.json`, which is where the MCP Servers switch writes) is not started even when its entry here says `disabled: false`; when `tools` names it, the new chat's notice names it and says how to turn it back on. |
 | `includeMcpJson` | bool | Whether the backend also loads its global `mcp.json`. Crew's own generated specs pin `false` (shipped in `defaults.json` and re-pinned by `_refresh_dynamic_fields`), so for those a spec's own `mcpServers` is the complete set. Absent from an agent file, kiro-cli reads it as `false` (`#[serde(default)]` on a `bool`; only its built-in default agent sets `true`), and so does KAS's tool filter, so Crew synthesizes no default. On the Kiro CLI harness Crew's MCP rewriter still pools a stubbed global `mcp.json` server into an agent unless the spec states `false`, so there an absent flag behaves as `true`, but only for a server the agent's `tools` names (`*`, `@server` or `@server/tool`); any other is left to kiro-cli's own merge, which loads it only for `true` and applies `tools` itself. The exception is a server whose env holds a `secret://` reference: that merge would start it with the literal reference, so the agent gets a stub that starts nothing and offers no tools in its place. kiro-cli also takes the `useLegacyMcpJson` spelling. On KAS only `false` travels, because there `true` mounts every MCP tool on top of `tools`, while on kiro-cli it only lets `tools` name the `mcp.json` servers. The global and workspace `mcp.json` servers a KAS agent does not declare, or declares but an MCP config scope switches off, are excluded as `@server` unless the spec states `true` under either spelling (Kiro Crew's own and the mandatory servers excepted), because KAS would otherwise start them for `tools: ["*"]`. Crew carries that opt-in to the exclusion itself, so a `tools` ref still reaches its server. Agent files that already existed when Kiro Crew first ran a KAS session with this rule, and state neither key, keep KAS's earlier behaviour; Kiro Crew records them once in its data home and never edits the files. |
 | `includePowers` | bool | Whether the backend also unions in its Powers tools. Same shape and same absent-default rule as `includeMcpJson`, but either bool travels. It widens which tools are VISIBLE, not which are auto-approved: a tool it reveals still has no `permissions` rule, so KAS resolves the call to `ask`. |
 
@@ -1207,7 +1213,7 @@ not resurrected on the next boot.
 | `kirocrew-security-conductor.json` | generated; your `allowedTools` entries are carried forward | every gateway start |
 | `kirocrew-knowledge.json` | generated | every gateway start, and before every knowledge worker spawn when the file is not the template (any other content is rewritten) |
 | `kirocrew-research.json` | generated from the template and `agent.json`; NOT derived from `kirocrew.json`, so servers, app registrations and the model added there stay off it | every gateway start |
-| `kirocrew-dashboard-manager.json` | generated | every gateway start (the subagent a Bot hands page work to) |
+| `kirocrew-dashboard-manager.json` | generated | every gateway start (a page-work subagent; no Bot prompt routes to it, because the gateway refuses a subagent's dashboard calls with `no_dashboard_slot`, so a Bot changes its page in its own thread) |
 | `kirocrew-mate-conductor.json` | generated into `~/.kiro/mates/agents/`, not here, so kiro-cli does not list it; an earlier build's copy here is removed at start; (the default template under its own name, with only Crew's own platform MCP servers, `includeMcpJson` off, the default built-ins, and no sub-agent, `task_run` or `workflow_run`; your own servers reach a Bot's worker, never this chat; with the `bot_chat_app_tools` feature preview on, a Bot's chat also gets the servers an enabled app offers in `contributes.botChatServers` once you approve the app's `tools` scope and tick that Bot, added per session and never written to this file) | every gateway start (what a Bot's own chat runs on) |
 | `kirocrew-mate-worker.json` | generated into `~/.kiro/mates/agents/`, not here, so kiro-cli does not list it; an earlier build's copy here is removed at start; (the default template under its own name) | every gateway start (what a Bot's worker sessions run on; on KAS the Bot's own `~/.kiro/mates/agents/<id>.json` adds its `prompt`, servers, skills and those servers' approvals at session start, under the governance ceiling) |
 | `kirocrew-heartbeat.json` | DERIVED from `kirocrew.json` (its `kirocrew-core` entry, `autoApprove` included) | every gateway start, and re-checked before every heartbeat session |
@@ -1534,9 +1540,18 @@ turn the edition's server off, as your edition documents, to run yours in its
 place. An entry for the same program with other `args` is not reported: the
 edition's `args` choose its tools.
 
+A crew's private copy of `kirocrew.json` (a fork) gains no edition ref. A copy made
+before the edition supplied a server lists it in `mcpServers` after the next rebuild,
+but the fork refresh adds no MCP ref to its `tools`, so its sessions cannot call that
+server. `kirocrew doctor` names each such fork, the missing `@<server>` ref and the
+fix: add the ref to the fork's `tools` in its file, or, for a fork that follows its
+parent through saved abilities, save the `inherit` operation for that ref through
+the crew's capability route instead of editing the file.
+
 
 What you may safely hand-edit: a spec you authored yourself; a conductor spec's
-`allowedTools`; and in any other owned or app-generated field, nothing — change
+`allowedTools`; a fork's `tools` while it does not follow its parent through saved
+abilities; and in any other owned or app-generated field, nothing — change
 `~/.kiro/crew/agent.json` or the Template pane instead.
 
 ## Markdown form and the Template pane

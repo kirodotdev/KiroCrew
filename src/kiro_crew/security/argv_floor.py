@@ -235,6 +235,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _OWN_HOST_RESOLVE_LOCK,
         _OWN_HOST_RESOLVE_NEXT_TRY,
         _OWN_HOST_RESOLVE_STAMP,
+        _OWN_HOST_SETTLED,
         _fcntl,
         _glob_matches,
         _host_is_self,
@@ -245,6 +246,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _hosts_file_warm_worker,
         _HostsKey,
         _kernel_says_own_address,
+        _netlink_publish_waited,
         _note_netlink_result,
         _own_host_names,
         _own_host_seed,
@@ -259,6 +261,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolved_host_verdict,
         _schedule_hosts_file_warm,
         _struct,
+        _unlisted_ip_is_self,
         _unverifiable_hosts_file,
         _warm_hosts_file_cache,
         warm_own_host_names,
@@ -272,6 +275,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _PYTHON_BODY_NODE_CAP,
         _PYTHON_INERT_CALL_NAMES,
         _PYTHON_INERT_CTORS,
+        _PYTHON_INERT_OPTIONS,
         _PYTHON_WRITE_METHODS,
         _RAW_ASSIGNMENT_RE,
         _SELF_CLOUD_DESTRUCTIVE_VERBS,
@@ -467,7 +471,9 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
     from kiro_crew.security.self_kill_windows import _windows_self_kill  # noqa: F401
     from kiro_crew.security.shell_commands import (  # noqa: F401
         _double_quoted_substitution_bodies,
+        _double_quoted_substitution_spans,
         _heredoc_body_substitutions,
+        _is_message_line,
         _proven_body_spans,
         _without_quoted_heredoc_text,
         heredoc_text_spans,
@@ -516,6 +522,7 @@ if TYPE_CHECKING:  # names it serves from outside its owners, from their homes
         _substitution_depth_delta,
         _xargs_here_string_rebuild,
     )
+    from kiro_crew.security.shell_normalizer_walk import _BACKTICK_BODY_ESCAPE_RE  # noqa: F401
     from kiro_crew.security.vocabulary import (  # noqa: F401
         _KILL_BY_NAME_PROGRAMS,
         _SELF_NAME_RE,

@@ -28,6 +28,7 @@ from typing import Any, Awaitable, Callable
 
 from kiro_crew import name_grant, redaction_seams
 from kiro_crew.acp.types import (
+    EVENT_AGENT_SWITCHED,
     EVENT_COMPACTION_STATUS,
     EVENT_COMPLETE,
     EVENT_PERMISSION_REQUEST,
@@ -58,6 +59,7 @@ from kiro_crew.constants import (
 )
 from kiro_crew.deny_notice import steer_refusal_notice
 from kiro_crew.executors import run_in_tool_gate_pool
+from kiro_crew.messaging import session_trust
 from kiro_crew.messaging.alternation_echo import could_be_echo, drop_echo, echo_prefix_len, is_echo
 from kiro_crew.messaging.directive_tracker import DirectiveTracker
 from kiro_crew.messaging.driver_quoted_markers import QuotedDirectiveFilter
@@ -87,6 +89,9 @@ from kiro_crew.messaging.renderer import (
     trusted_mcp_identity,
 )
 from kiro_crew.messaging.script_hooks import ScriptHookTurn, with_hook_context
+from kiro_crew.messaging.steer_ack import STEER_MARKER_RE as _STEER_MARKER_RE
+from kiro_crew.messaging.steer_ack import STEER_PREFIX as _STEER_PREFIX
+from kiro_crew.messaging.steer_ack import balanced_close, strip_steering_acks
 from kiro_crew.messaging.tool_hooks import ChannelTurnHooks
 from kiro_crew.monitoring.completion import (
     MonitorCompletionHook,
@@ -268,13 +273,9 @@ def empty_turn_notice(
     return EMPTY_TURN_NOTICE_AFTER_WORK if productive else EMPTY_TURN_NOTICE
 
 
-# kiro-cli embeds this protocol frame in ordinary agent_message_chunk text when
-# it folds a mid-turn steer. It is transport metadata, not assistant speech.
-_STEER_PREFIX = "[STEERING"
-_STEER_MARKER_RE = re.compile(
-    r"^\[STEERING\s+steer-[0-9a-f-]+(?:\s*:\s*(.*?))?\]$",
-    re.IGNORECASE | re.DOTALL,
-)
+# kiro-cli embeds the ``[STEERING steer-<id>: …]`` frame (``messaging.steer_ack``)
+# in ordinary agent_message_chunk text when it folds a mid-turn steer. It is
+# transport metadata, not assistant speech.
 _MAX_STEER_MARKER_CHARS = 16_384
 #: Prefix closure of the same grammar :data:`_STEER_MARKER_RE` completes, reused
 #: from ``constants`` rather than respelled: it answers "could this unterminated
@@ -445,6 +446,20 @@ class _SteeringMarkerFilter:
                     self._buffer = ""
                 break
 
+            balanced = balanced_close(self._buffer, 0)
+            if balanced >= 0:
+                close = balanced
+            elif (
+                not final
+                and len(self._buffer) <= _MAX_STEER_MARKER_CHARS
+                and _STEER_TAIL_PREFIX_RE.match(self._buffer) is not None
+            ):
+                # The first "]" can close a link inside the summary while the
+                # frame's own "]" is still to come. Hold, as for an unclosed
+                # frame. A frame that never balances ends at that first "]" at
+                # flush or past the bound, as strip_steering_markers ends it.
+                break
+
             candidate = self._buffer[: close + 1]
             match = _STEER_MARKER_RE.match(candidate)
             if match is None:
@@ -465,30 +480,13 @@ class _SteeringMarkerFilter:
         return 0
 
 
-_STEER_PREFIX_SEARCH = re.compile(re.escape(_STEER_PREFIX), re.IGNORECASE)
-
-
 def strip_steering_markers(text: str) -> str:
     """Remove every complete ``[STEERING steer-…]`` frame from a finished text.
 
     Unlike the stream filter, the text is whole: an unclosed ``[STEER…`` tail is
     never a frame cut by a later chunk, so it is the answer's own text and stays.
     """
-    out: list[str] = []
-    pos = 0
-    # A search, not ``text.upper().find``: upper-casing can change the length
-    # (``ß`` -> ``SS``), which would shift every index after it.
-    while (hit := _STEER_PREFIX_SEARCH.search(text, pos)) is not None:
-        start = hit.start()
-        close = text.find("]", start)
-        if close >= 0 and _STEER_MARKER_RE.match(text[start : close + 1]):
-            out.append(text[pos:start])
-            pos = close + 1
-        else:
-            out.append(text[pos : start + 1])
-            pos = start + 1
-    out.append(text[pos:])
-    return "".join(out)
+    return strip_steering_acks(text)
 
 
 def sanitize_channel_replay_text(text: str) -> str:
@@ -567,6 +565,11 @@ class TurnDriver:
         permission request in this turn is auto-approved immediately (no
         buttons, no wait). Injected by the caller to honor per-session Trust /
         global YOLO without the driver depending on any channel module.
+    auto_approve_sender:
+        Optional sync predicate ``(permission_event) -> bool``, asked after
+        ``auto_approve_session``. For a grant that covers the turn sender's own
+        calls only: it receives the EVENT so the caller can refuse a helper
+        agent's call, which arrives on the same stream.
     directive_consumer:
         Optional async callback ``(kind, args) -> None``. When set, the driver
         decodes session-directive markers from genuine directive-tool results
@@ -616,6 +619,7 @@ class TurnDriver:
         decider: ApprovalDecider | None = None,
         auto_approve_tool: AutoApprovePredicate | None = None,
         auto_approve_session: Callable[[], bool] | None = None,
+        auto_approve_sender: AutoApprovePredicate | None = None,
         deny_all_tools: bool = False,
         tool_gate: Callable[[Any], str] | None = None,
         directive_consumer: DirectiveConsumer | None = None,
@@ -650,6 +654,7 @@ class TurnDriver:
         self.decider = decider
         self.auto_approve_tool = auto_approve_tool
         self.auto_approve_session = auto_approve_session
+        self.auto_approve_sender = auto_approve_sender
         self.deny_all_tools = deny_all_tools
         # Audit identity ONLY — injected by the caller (which owns the session
         # key and agent name) so the driver's security-decision audit rows are
@@ -1205,6 +1210,10 @@ class TurnDriver:
                         )
                     )
                 await hooks.on_tool_result(event)
+            elif kind == EVENT_AGENT_SWITCHED:
+                # The harness switched this session's agent in place: a grant a
+                # sender made for their own turns named the agent before it.
+                self._end_sender_grants("agent_switched")
             elif kind == EVENT_PERMISSION_REQUEST:
                 # Untrusted sender: no tool runs, full stop. This precedes even
                 # the PreToolUse gate's auto_approve branch and the
@@ -1402,6 +1411,8 @@ class TurnDriver:
                     _auto_reason = "hook_auto_approve"
                 elif self.auto_approve_session is not None and self.auto_approve_session():
                     _auto_reason = "session_trust"
+                elif self.auto_approve_sender is not None and self.auto_approve_sender(event):
+                    _auto_reason = "sender_trust"
                 if _auto_reason:
                     approval_sent = await self.provider.approve_tool(event.request_id)
                     sel().log_api_access(
@@ -1591,6 +1602,21 @@ class TurnDriver:
             # it abandoned, or one that ended on a refusal or an error.
             await hooks.stop(accumulated)
         return accumulated
+
+    def _end_sender_grants(self, reason: str) -> None:
+        """Drop the grants senders made for their own turns on this session, audited."""
+        _lost = session_trust.trusted_senders(self.audit_session_key)
+        if session_trust.drop_trusted_senders(self.audit_session_key):
+            sel().log_api_access(
+                caller="turn_driver",
+                operation="sender_trust",
+                outcome="allowed",
+                source="messaging",
+                resources=(
+                    f"session={self.audit_session_key} senders={','.join(_lost)} "
+                    f"mode=normal reason={reason}"
+                ),
+            )
 
     async def _steer_deny_cause(self, event: Any) -> None:
         """Explain a host-caused denial to the model before the reject goes out.

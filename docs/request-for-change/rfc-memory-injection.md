@@ -24,7 +24,10 @@ superseded-by: []
   rollback. Once that landed, the owner removed `shadow` from those three flags
   ahead of the 30-day retirement in P6: each takes `off` or `enforce`, a stored
   `shadow` reads as `enforce`, and `kirocrew memory shadow report` no longer
-  lists them. The other stages stay default off and are not decided. Checked at `0c5d8bd5f3`.
+  lists them. On 2026-11-26 the owner did the same for R2
+  (`memory.relevance_rule`) in one step, also before the bar: default
+  `enforce`, `shadow` removed, a stored `shadow` reads as `enforce`, `off` stays
+  the rollback. The other stages stay default off and are not decided. Checked at `0c5d8bd5f3`.
 - Author: iamwhatever
 - Created: 2026-11-09
 - Code is cited by symbol and file at `79bff1f741`; the docs lint keeps line
@@ -178,8 +181,12 @@ Write-side facts that matter for later sections:
 | Findings | same ranking | `_LESSON_EXPERIENCE_CAP` (5%) | any shared stemmed `\w+` word, no length floor | `any_lesson_overlap`, `_lesson_words` (`lessons.py`) |
 | Preferences | all `pref.*` rows | `_PREFS_STARTUP_CAP = 12_700` | none | `get_preferences_context` (`vector_memory_runtime/semantic.py`) |
 | Task facts, default (V1) | hybrid rank | `_SEMANTIC_MEMORY_CAP` (7.7%) | none | `get_semantic_context` (`semantic.py`) |
-| Task facts, private (V2) | candidates with evidence | same | `relevance_evidence`, cosine floors 0.62 / 0.57 | `semantic_candidates_v2` (`semantic.py`); `relevance_evidence`, `SHORT_COSINE_FLOOR`, `LONG_COSINE_FLOOR` (`memory_v2.py`) |
-| Episodic | vector search | `_EPISODIC_INJECT_CAP = 3_000` | cosine 0.55 (0.42 for long text) | `_EPISODIC_RELEVANCE_THRESHOLD` (`vector_memory_runtime/episodic_search.py`) |
+| Task facts, private (V2) | candidates with evidence | same | `relevance_evidence`, cosine floors 0.62 / 0.57 (0.55 / 0.57 for an instructed query) | `semantic_candidates_v2` (`semantic.py`); `relevance_evidence`, `SHORT_COSINE_FLOOR`, `LONG_COSINE_FLOOR`, `INSTRUCTED_SHORT_COSINE_FLOOR`, `INSTRUCTED_LONG_COSINE_FLOOR` (`memory_v2.py`) |
+| Episodic | vector search | `_EPISODIC_INJECT_CAP = 3_000` | cosine 0.55 (0.42 for long text); 0.515 (0.375) for an instructed query | `_EPISODIC_RELEVANCE_THRESHOLD`, `_EPISODIC_INSTRUCTED_RELEVANCE_THRESHOLD` (`vector_memory_runtime/episodic_search.py`) |
+
+An instructed query is one embedded with the model's query instruction, which
+the bundled Qwen3 model and `ollama:qwen3-embedding*` get
+(`embedding.query_is_instructed`); other models use the plain floors.
 
 Ranking inputs differ by store. The default store passes a query vector to the
 rule block only when the activity block already ranked against the first
@@ -322,7 +329,8 @@ and is never folded into another row.
   This is the shipped `split_cjk_word` rule, reused unchanged.
 - Admission needs at least one shared significant token.
 - For task facts, both stores use the V2 gate: a row must carry
-  `relevance_evidence` (lexical token or cosine above the 0.62 / 0.57 floors).
+  `relevance_evidence` (lexical token or cosine above the 0.62 / 0.57 floors,
+  0.55 / 0.57 for an instructed query).
 
 **P5 Budget model.** Each block is one row of one table (section 4.3, Select).
 A block declares its cap, its admission gate, its order, and the line it prints
@@ -344,7 +352,7 @@ standing rule applies whatever the topic.
   existing row, so no rollback needs a data migration.
 - A flag is retired when its `enforce` has been the default for 30 days with no
   rollback: one follow-up pull request deletes the flag, its `off` and `shadow`
-  code and its receipt fields. R1, R4 and kind routing are the exception the
+  code and its receipt fields. R1, R2, R4 and kind routing are the exception the
   Status line records: their `shadow` code went early, by the owner's decision,
   and their `off` stays as the rollback.
 
@@ -490,16 +498,17 @@ Each stage is one pull request, independently shippable and abandonable.
 
 **Signed scope.** A maintainer has signed R1 only (authority order, flag
 `memory.rule_authority_order`, shadow first). On 2026-11-20 the owner made R1
-and R4 default `enforce` on early shadow data, before the bar in section 5.2. R3's quote check and
+and R4 default `enforce` on early shadow data, before the bar in section 5.2, and
+R2 on 2026-11-26. R3's quote check and
 tier policy wait for shadow counts of how many would-be demotions the user
-repeats. R0a, R2 and R4 to R6 are proposals; each needs its own sign-off.
+repeats. R0a and R4 to R6 are proposals; each needs its own sign-off.
 
 | # | Stage | Flag (default `off`) | Shadow signal | Pass metric | Rollback |
 |---|---|---|---|---|---|
 | R0 | Receipt fields and caps | none (fields written only under a stage's `shadow`) | n/a | receipts stay under every cap in a test that writes past them; off-mode lines unchanged byte for byte | revert the PR |
 | R0a | Admit: provenance and origin gate | provenance: none (additive metadata, always on); gate: `memory.lesson_origin_gate` | per day: passes, passes with no person-sent turn, lessons read, rule-tier lessons, would-be demotions, for consolidation and `learn_add` apart; shadow also keeps the would-be demoted lesson keys | re-teach rate of demoted rows <= control; zero demotions in a span with a person-sent turn; zero L1 rows from a person's own turn demoted | provenance: revert the PR (old rows stay valid); gate: flag off, rows already written `on_topic` stay findings and stay retrievable |
 | R1 | Select: authority order | `memory.rule_authority_order` (default `enforce` since 2026-11-20) | ids that enter and leave the rule block | L1 coverage up; miss rate of dropped L3 rows <= control | flag off |
-| R2 | Select: shared matcher | `memory.relevance_rule` | rows admitted only under the old gate | miss rate <= control | flag off |
+| R2 | Select: shared matcher | `memory.relevance_rule` (default `enforce` since 2026-11-26) | rows admitted only under the old gate | miss rate <= control | flag off |
 | R3 | Admit: tier policy | `memory.lesson_tier_policy` | new keys that would be stored `on_topic`; quote check pass and fail counts | re-teach rate of would-be `on_topic` rows <= control | flag off; rows already written keep their tier and stay retrievable through findings and recall |
 | R4 | Identify: render fold | `memory.lesson_fold` (default `enforce` since 2026-11-20) | (leader, folded) id pairs | no L1 folded; miss rate <= control | flag off |
 | R5 | Identify: private write and backfill | `memory.member_lesson_dedup` | would-be merges; default store 0.85-0.95 merge count | miss rate <= control; zero L1 merges | flag off; revert retired rows from revisions |

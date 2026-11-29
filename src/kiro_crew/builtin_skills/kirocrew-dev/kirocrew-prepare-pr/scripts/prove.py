@@ -58,20 +58,27 @@ import tempfile
 from pathlib import Path
 from typing import Any, Optional
 
-# argv[0] resolution and the batch-launcher guard every git call applies, from
-# _tool_argv.py beside this script, by path and without writing bytecode.
-_SPEC = importlib.util.spec_from_file_location(
-    "_prepare_pr_prove_tool_argv",
-    os.path.join(os.path.dirname(os.path.abspath(__file__)), "_tool_argv.py"),
-)
-if _SPEC is None or _SPEC.loader is None:  # pragma: no cover - defensive
-    raise ImportError("cannot import kirocrew-prepare-pr sibling _tool_argv.py")
-_tool_argv = importlib.util.module_from_spec(_SPEC)
-_WRITES_BYTECODE, sys.dont_write_bytecode = sys.dont_write_bytecode, True
-try:
-    _SPEC.loader.exec_module(_tool_argv)
-finally:
-    sys.dont_write_bytecode = _WRITES_BYTECODE
+
+def _sibling(filename: str, name: str) -> Any:
+    """``filename`` beside this script, loaded by path and without writing bytecode."""
+    spec = importlib.util.spec_from_file_location(
+        name, os.path.join(os.path.dirname(os.path.abspath(__file__)), filename)
+    )
+    if spec is None or spec.loader is None:  # pragma: no cover - defensive
+        raise ImportError("cannot import kirocrew-prepare-pr sibling " + filename)
+    module = importlib.util.module_from_spec(spec)
+    writes_bytecode, sys.dont_write_bytecode = sys.dont_write_bytecode, True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = writes_bytecode
+    return module
+
+
+# argv[0] resolution and the batch-launcher guard every git call applies.
+_tool_argv = _sibling("_tool_argv.py", "_prepare_pr_prove_tool_argv")
+# How --base is read, the same in every prepare-pr script.
+_base_ref = _sibling("_base_ref.py", "_prepare_pr_prove_base_ref")
 
 # Emitted into the temp dir and put on PYTHONPATH so pytest reports its own
 # counts.  Reading pytest's report objects is both safer and more precise than
@@ -147,7 +154,9 @@ EXIT_ENV = 2
 # The REMOTE base, deliberately.  A local `main` that has fallen behind makes the
 # diff include hunks already upstream; reverting those can turn some other
 # commit's test red and report this change PROVEN on evidence it did not earn.
-DEFAULT_BASE = "origin/main"
+# Spelled in full because git reads a short `origin/main` as a local branch of
+# that name first, when one exists.
+DEFAULT_BASE = "refs/remotes/origin/main"
 
 # Per-run wall-clock ceiling.  A proof is meant to cost seconds over one or two
 # files; a run that reaches this bound is reported as an environment fault
@@ -556,12 +565,26 @@ def dirty_among(changed: list[str], repo: Path) -> list[str]:
     return [ln[3:].strip() for ln in out.splitlines() if ln.strip()]
 
 
+def resolve_base(repo: Path, base: str) -> str:
+    """The ref ``--base`` diffs against: a branch name means its ``origin`` copy.
+
+    Read by ``_base_ref.base_revision``, as every prepare-pr script reads its base. A
+    local ``main`` in a long-lived clone can sit weeks behind its remote; diffing against
+    it sweeps every commit main gained since into the change under proof, and the
+    baseline then runs tests the change never touched. A local branch with an ``origin``
+    copy is still reachable by its full name, ``refs/heads/<name>``, for a stacked base
+    not pushed yet.
+    """
+    return _base_ref.base_revision(base, lambda args: _git(args, repo).returncode)
+
+
 def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
     """Run the proof on *commit* and return a result record; see module docstring for exits.
 
     *commit* is diffed against the merge base and checked out in the throwaway
     worktree, so a HEAD that moves during the run changes nothing here.
     """
+    base = resolve_base(repo, base)
     # "--" is required: without it a base like "--octopus" is parsed as a git
     # option, merge-base returns HEAD, and the empty diff that follows reports
     # NOTHING_TO_PROVE for a change that has plenty to prove.
@@ -724,7 +747,11 @@ def prove(repo: Path, base: str, per_hunk: bool, commit: str = "HEAD") -> dict:
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     ap.add_argument(
-        "--base", default=DEFAULT_BASE, help=f"base ref to diff against (default: {DEFAULT_BASE})"
+        "--base",
+        default=DEFAULT_BASE,
+        help="base to diff against; a branch name reads its origin copy when there is one "
+        "and origin/<name> always does, as in the other prepare-pr scripts; "
+        f"refs/heads/<name> names the local branch (default: {DEFAULT_BASE})",
     )
     ap.add_argument(
         "--per-hunk",

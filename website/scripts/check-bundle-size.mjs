@@ -53,8 +53,17 @@ export const DEFAULT_BUDGET_BYTES = 500 * KB
  * Lowered on main @ c31700d145 plus the change that loads the xterm terminal
  * (CliPanel) on demand: 11 chunks, 9,478,468 B (main alone 9,830,620 B).
  * Ceiling = 9,478,468 B * 1.05, rounded up to whole KB.
+ *
+ * Lowered on main @ f9a384458e plus the change that keeps the whole lucide icon
+ * set out of the first load (host code imports each icon's own module, and the
+ * app-sdk registry loads with the first app bundle): 11 chunks, 9,011,554 B
+ * (main alone 9,514,980 B). Ceiling = 9,011,554 B * 1.05, rounded up to whole KB.
+ *
+ * Lowered on main @ b3decb4fbc plus the change that loads KaTeX on demand (the
+ * first message that holds math fetches it): 11 chunks, 8,758,427 B (main alone
+ * 9,017,692 B). Ceiling = 8,758,427 B * 1.05, rounded up to whole KB.
  */
-export const FIRST_LOAD_BUDGET_BYTES = 9720 * KB
+export const FIRST_LOAD_BUDGET_BYTES = 8981 * KB
 
 /**
  * Explicit ceilings for the chunks that are already known-large, keyed by
@@ -104,10 +113,6 @@ export const CHUNK_BUDGETS = {
   // The oniguruma regex engine WASM payload backing those grammars
   // (PR #4072); a single prebuilt binary, loaded on demand.
   wasm: 640 * KB, // measured 608 KB
-
-  // Markdown/math/syntax rendering stack (katex, highlight.js, remark/rehype)
-  // -- one deliberate `codeSplitting` group, see vite.config.ts.
-  'vendor-markdown': 712 * KB, // measured 678 KB
 
   // Mermaid's own prebuilt internal chunk; the name comes from mermaid's build,
   // so it is stable for the pinned mermaid version but changes on upgrade. When
@@ -165,7 +170,11 @@ export const CHUNK_BUDGETS = {
   // Lowered on main @ 55e47ba417, same 5% rule: PackAvatar now loads the Lottie
   // player (lottie-web, ~170 KB) on demand, taking the chunk from 3,301,397 B
   // to 3,129,668 B (bundle-report.json sizes, which this gate checks).
-  'first-load-shared': 3210 * KB, // measured 3,129,668 B
+  //
+  // Lowered on main @ f9a384458e, same 5% rule: the lucide icon namespace left
+  // the first load (scripts/lib/lucideDeepImports.mjs), taking the chunk from
+  // 3,144,631 B to 2,641,273 B.
+  'first-load-shared': 2709 * KB, // measured 2,641,273 B
   // The dashboard's own first-load code, cut by import depth into four parts of
   // near-equal size; `main` is the top part, holding the entry. Because the cut
   // is by size, growth anywhere in it raises all four by about a quarter each.
@@ -183,8 +192,10 @@ export const CHUNK_BUDGETS = {
   // `first-load-2` re-measured on an analyze build of main @ c71731b56d, same
   // 5% rule (#39726): it was 1,940 B over its 1179 KB ceiling after first-load
   // growth spread across many features; the other parts were still under.
+  // Re-measured over main @ 5bfaa5f4a9 with 2% headroom, not 5%: moving the status-row checks
+  // into `lib/` shifted the size cut, +18,077 B here while the four parts grew 280 B together.
   'first-load-1': 1164 * KB, // measured 1,134,732 B
-  'first-load-2': 1240 * KB, // measured 1,209,236 B
+  'first-load-2': 1273 * KB, // measured 1,277,803 B
   //
   // `main` re-measured on an analyze build of main @ d95060b87c, same 5% rule
   // (#43195): it was 338 B over its 1410 KB ceiling, its headroom spent by

@@ -75,6 +75,7 @@ from kiro_crew.session_allocation_parts.cold_start_reads import (
     _crew_oauth_bridges_chat,
     _held_to_parent_denies,
     _is_crewmate_worker_key,
+    _session_masks_need_cold_start,
     _worker_tool_limited_servers,
 )
 from kiro_crew.session_allocation_parts.errors import (
@@ -84,6 +85,7 @@ from kiro_crew.session_allocation_parts.errors import (
     SpeculativeResumeRefused,
 )
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
+from kiro_crew.session_allocation_parts.pool_claim import _revalidated_pin
 from kiro_crew.session_lifecycle import adopt_parked_queue, allocation_identity
 from kiro_crew.start_priority import (
     START_QUEUE_COLD_START,
@@ -1149,6 +1151,9 @@ async def _get_or_create_impl(
         # A pooled child's batch was built with no session key, so it holds none of
         # the denies of the agents above this run. Cold-starting projects them.
         pool_decision = "bypass_parent_denies"
+    elif await asyncio.to_thread(_session_masks_need_cold_start, key):
+        # A pooled process cannot acquire this session's masks after its spawn.
+        pool_decision = "bypass_session_masks"
     else:
         pool_decision = ""
 
@@ -1216,8 +1221,12 @@ async def _get_or_create_impl(
                     # until the pool agent matches: filesystem work, off the
                     # loop like the config load above.
                     if not pool_model:
+                        # A spec spelling its model "" pins nothing, exactly as one
+                        # with no model key: the warm process runs the backend
+                        # default, and the requested model is switched onto it.
                         pool_model = (
                             await asyncio.to_thread(owner._resolve_agent_model, claim_pool_agent)
+                            or model_scope.DEFAULT_MODEL
                             if claim_pool_agent
                             else None
                         )
@@ -1255,7 +1264,9 @@ async def _get_or_create_impl(
                     if pool_model and _foreign_scope:
                         # Harness ownership and account entitlement are
                         # separate decisions. A foreign pin inherits this
-                        # harness's current pooled model.
+                        # harness's current pooled model, and the warm process's
+                        # own startup refusal is not about this pin.
+                        cast(Any, provider).client.model_pin_refused = ""
                         self._deps.logger.info(
                             "Pool post-claim: model %s belongs to another harness, "
                             "not %s; leaving the claimed process on %s",
@@ -1264,6 +1275,9 @@ async def _get_or_create_impl(
                             pool_model,
                         )
                     elif pool_model and switch_model != comparable_pool:
+                        # This claim decides the model afresh, so the warm
+                        # process's refusal of its own pin does not describe it.
+                        cast(Any, provider).client.model_pin_refused = ""
                         _send_model = switch_model
                         if advertised and self._deps.model_is_unusable(switch_model, advertised):
                             # A literal miss can be a stale `<namespace>::`
@@ -1278,12 +1292,20 @@ async def _get_or_create_impl(
                                 switch_model, advertised, provider
                             )
                         if not _send_model:
+                            # The pooled snapshot is one answer from the startup
+                            # race; refuse only if a fresh answer also lacks the
+                            # pin, as the cold-start withhold does.
+                            _send_model = await _revalidated_pin(provider, switch_model, self._deps)
+                        if not _send_model:
                             self._deps.logger.warning(
                                 "Pool post-claim: model %s is not available to this "
                                 "account; leaving the claimed process on %s",
                                 switch_model,
                                 pool_model,
                             )
+                            # The same record a cold start's withhold leaves, so
+                            # a caller that named this model learns it never ran.
+                            cast(Any, provider).client.model_pin_refused = switch_model
                         elif _model_is_a_launch_argument(provider):
                             # The harness takes its model only at launch, so a
                             # switch would relaunch the claimed process: the

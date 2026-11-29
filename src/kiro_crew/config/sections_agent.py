@@ -327,8 +327,9 @@ class AgentConfig:
             "'kirocrew kas install' laid down under the data home (engines/kas/) "
             "with its own Node runtime, instead of reaching the engine through "
             "kiro-cli's ACP relay. kiro-cli is not needed on this route, and the "
-            "engine always takes its credential from Kiro Crew's own sign-in "
-            "(the dashboard's Sign in), never from kiro-cli's store. With nothing "
+            "engine takes its credential from Kiro Crew's own sign-in (the "
+            "dashboard's Sign in), never from kiro-cli's store, unless "
+            "agent.kas_api_key_sign_in hands it KIRO_API_KEY. With nothing "
             "installed the gateway installs the pinned engine at the first spawn. "
             "With false, KAS still takes this route when kiro-cli's relay cannot "
             "run on the host (no kiro-cli, or one that is not signed in). "
@@ -342,6 +343,26 @@ class AgentConfig:
             "is the same for every build.",
             # The running KAS runtime keeps its process across the switch, so
             # sessions move routes only once that process is replaced.
+            restart=True,
+        ),
+    )
+    kas_api_key_sign_in: bool = field(
+        default=False,
+        metadata=_meta(
+            "KAS: sign in with KIRO_API_KEY on Kiro Crew's own engine",
+            "When true, Kiro Crew's own engine bundle (see agent.kas_bundle) signs in "
+            "with KIRO_API_KEY when Kiro Crew's own sign-in holds no identity: the "
+            "key set in the gateway's environment or in the data home's .env is "
+            "handed to the engine, as kiro-cli's relay is handed it. For hosts that "
+            "cannot finish a browser sign-in, such as CI and test machines. A "
+            "stored Kiro Crew sign-in, even an expired one, still wins over the key "
+            "(remove it with 'kirocrew kas logout'), and with false a key in the "
+            "environment has no effect on this route. The agent's own commands can "
+            "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
+            "names the key as the sign-in in use; 'kirocrew kas whoami', the "
+            "dashboard's sign-in card, model picker and credit usage still report "
+            "no sign-in.",
+            # A running KAS process keeps the environment it started with.
             restart=True,
         ),
     )
@@ -942,9 +963,13 @@ class AgentConfig:
             "Subagents reuse a shared ACP runtime instead of spawning a fresh "
             "backend process per subagent. Reduces startup from ~3-5s to ~200ms "
             "and memory from about 0.55 GB to near-zero per subagent. Default ON for the "
-            "eligible backends (kiro-cli and codex); every other ACP backend "
-            "ignores it and runs a dedicated process per subagent. Set false to "
-            "opt an eligible backend back onto per-subagent processes.",
+            "eligible backends (kiro-cli, codex and KAS; on KAS only when the "
+            "chat's own process can close a session and keep its record, runs "
+            "engine 0.66.104 or newer, and serves no other chat; the agent steps of a "
+            "workflow run started from a KAS chat share that chat's process the same "
+            "way); every other ACP "
+            "backend ignores it and runs a dedicated process per subagent. Set "
+            "false to opt an eligible backend back onto per-subagent processes.",
         ),
     )
     chat_runtime_sharing_max_sessions: int = field(
@@ -1687,7 +1712,8 @@ class AgentConfig:
             "Delay between successive subagent spawns (initial fill and queued "
             "drain) to bound cold-start CPU/memory spikes. Starts stay "
             "serialized; the interval only decides how fast a wide fan-out "
-            "fills. Raise it if this "
+            "fills. Only a start that launches its own process waits on it or "
+            "resets it: one that shares its parent's runtime starts at once. Raise it if this "
             "host or the model provider is the bottleneck -- a spawn still has "
             "to leave spawn_min_memory_gb free after its start and clear the host "
             "budget, and the adaptive "

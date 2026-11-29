@@ -34,27 +34,20 @@ import {
   setTerminalCloseFailed, useTerminalCloseFailed,
   type TermTab,
 } from '../hooks/useBottomTerminal'
+import { OWNS_SCROLL_X_PROPS } from '../hooks/useTrackpadSwipe'
 
 import { i18nT } from '../i18n/t'
 import { uiLocation } from '../uiLocations/uiLocation'
 import { useGuideRevealScope } from '../guide/GuideRevealScope'
 import { isMac } from '../utils/platform'
 import { TERMINAL_TAB_COMMAND_EVENT, type TerminalTabCommand } from '../lib/panelToggleShortcuts'
+import { whenIdle as whenIdleWithin } from '../lib/whenIdle'
 
 /** Longest a phone waits for an idle moment to build a restored terminal. */
 const PREWARM_IDLE_TIMEOUT_MS = 4000
 
 /** Run `fn` at an idle moment (at most PREWARM_IDLE_TIMEOUT_MS away); returns the cancel. */
-function whenIdle(fn: () => void): () => void {
-  const w = window as Window & { requestIdleCallback?: (cb: () => void, o?: { timeout: number }) => number; cancelIdleCallback?: (h: number) => void }
-  if (w.requestIdleCallback && w.cancelIdleCallback) {
-    const h = w.requestIdleCallback(fn, { timeout: PREWARM_IDLE_TIMEOUT_MS })
-    const cancel = w.cancelIdleCallback
-    return () => cancel(h)
-  }
-  const t = window.setTimeout(fn, PREWARM_IDLE_TIMEOUT_MS)
-  return () => window.clearTimeout(t)
-}
+const whenIdle = (fn: () => void) => whenIdleWithin(fn, PREWARM_IDLE_TIMEOUT_MS)
 /** Latest: open the terminal even if the slide never reports completion. */
 const SETTLE_CEILING_MS = 700
 
@@ -272,7 +265,7 @@ function TabChip({ tab, active, closing = false, hintId, closeActions, onSelect,
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => { e.stopPropagation(); clearPriorActive(); if (!closing) onClose() }}
                 disabled={closing}
-                className={`shrink-0 -ml-0.5 flex items-center justify-center w-[18px] h-[18px] rounded-full transition-all bg-transparent border-none cursor-pointer text-muted hover:text-text hover:bg-bg-hover ${active || closing ? 'opacity-70' : 'opacity-0 group-hover:opacity-70 [@media(hover:none)]:opacity-70'}`}
+                className={`shrink-0 -ml-0.5 flex items-center justify-center w-[18px] h-[18px] rounded-full transition-all bg-transparent border-none cursor-pointer text-muted hover:text-text hover:bg-bg-hover ${active || closing ? 'opacity-70' : 'opacity-0 group-hover:opacity-70 focus-visible:opacity-70 [@media(hover:none)]:opacity-70'}`}
                 title={closing ? t('components.bottomTerminalPanel.closing_terminal') : t('components.bottomTerminalPanel.close_terminal')}
                 aria-label={closing ? t('components.bottomTerminalPanel.closing_terminal') : t('components.bottomTerminalPanel.close_terminal')}
               >
@@ -589,7 +582,7 @@ export function TerminalTabsView({ variant, deferOpen = false }: { variant: 'doc
         {/* Wrapper for the edge cues: the fades anchor to this non-scrolling
             parent, not the scrolled Reorder.Group. min-w-0 lets the scroller
             shrink below its content like the group did. */}
-        <div className="relative min-w-0 flex items-center">
+        <div className="relative min-w-0 flex items-center" {...OWNS_SCROLL_X_PROPS}>
         <Reorder.Group
           ref={attachScroller}
           axis="x"

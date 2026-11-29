@@ -30,6 +30,7 @@ from kiro_crew.dashboard import channel_handoff as ch
 from kiro_crew.hook_runtime.hook_types import HookResult
 from kiro_crew.slack import events as ev
 from kiro_crew.slack import midturn
+from kiro_crew.slack.shared_channel_agent import OTHER_WORD_TEXT
 
 #: The ⏳ the thread's own Slack queue puts on a queued message (``slack/events.py``).
 _QUEUE_REACTION = "hourglass_flowing_sand"
@@ -1096,8 +1097,8 @@ class TestLinkedThread:
     @pytest.mark.parametrize(
         ("text", "runs", "refusal"),
         [
-            ("!queue !ta kirocrew", "!ta kirocrew", "⛔ Owner-only command."),
-            ("!steer !yolo", "!yolo", "⛔ Owner-only command."),
+            ("!queue !ta kirocrew", "!ta kirocrew", OTHER_WORD_TEXT),
+            ("!steer !yolo", "!yolo", OTHER_WORD_TEXT),
             ("!queue !dashboard", "!dashboard", "⛔ Not authorized."),
         ],
     )

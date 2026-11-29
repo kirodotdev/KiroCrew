@@ -141,6 +141,20 @@ def _fresh_released_sessions_warning(_floor_monkeypatch):
 
 
 @per_test_guard
+def _fresh_orphan_scan_skip_warning(_floor_monkeypatch):
+    """Start every test with the skipped-orphan-scan line not yet given.
+
+    ``_our_orphan_pids`` says once per process that the Windows orphan scan does not
+    run, so a test that reaches it with ``IS_WINDOWS`` set would otherwise silence it
+    for every later test on the same worker. Set through the facade, which writes the
+    value into the owner that reads it.
+    """
+    session_pid = sys.modules.get("kiro_crew.session_pid")
+    if session_pid is not None:
+        _floor_monkeypatch.setattr(session_pid, "_orphan_scan_skip_logged", False)
+
+
+@per_test_guard
 def _fresh_harness_floor_warnings():
     """Clear the bad ``agent.harness_sandbox`` warn-once set before and after each test.
 
@@ -356,6 +370,20 @@ def _forget_observed_people():
     people = sys.modules.get("kiro_crew.shared_crew.people")
     if people is not None:
         people.reset_for_tests()
+    yield
+
+
+@per_test_guard
+def _forget_usage_account():
+    """Forget the signed-in account ``/api/sessions/usage`` tags its answer with.
+
+    Production never clears these module globals, so a test whose fake service
+    reports an identity left an ``account`` key in a later test's answer.
+    """
+    sessions = sys.modules.get("kiro_crew.dashboard.handlers.sessions")
+    if sessions is not None:
+        sessions._usage_account_fp = ""
+        sessions._usage_account_tag = ""
     yield
 
 
@@ -1112,23 +1140,6 @@ def _isolate_context_store_caches(_floor_monkeypatch):
 
 
 @per_test_guard
-def _isolate_kas_approve_for_me():
-    """Drop the approve-for-me owner check and engine answer a test left behind.
-
-    A gateway boot registers an owner check bound to its own ``DashboardState``
-    and may cache the engine's answer; both are process state. Only a module
-    already imported can hold them, so a run that never imports it pays nothing.
-    """
-    module = sys.modules.get("kiro_crew.acp.kas_approve_for_me")
-    if module is not None:
-        module.reset_owner_check()
-    yield
-    module = sys.modules.get("kiro_crew.acp.kas_approve_for_me")
-    if module is not None:
-        module.reset_owner_check()
-
-
-@per_test_guard
 def _isolate_member_identity_cache(_floor_monkeypatch):
     """Give each test an empty cache of passed member-database identity checks.
 
@@ -1379,30 +1390,6 @@ def _reset_persisted_truncation_reports():
         reported = getattr(module, "_PERSISTED_TRUNCATION_REPORTED", None)
         if reported is not None:
             reported.clear()
-
-    clear()
-    try:
-        yield
-    finally:
-        clear()
-
-
-@per_test_guard
-def _reset_kas_parent_notes():
-    """Start each test with no noted sub-agent run parents.
-
-    Every manager run notes the session that started it, keyed by run key. Tests
-    reuse run keys, so a parent one test noted would join the next test's run and
-    hold it to an unrelated agent's denies. The directory noted for a parent goes
-    with it: it would anchor the next test's limits in a folder of this one.
-    """
-
-    def clear():
-        module = sys.modules.get("kiro_crew.acp.kas_parent_limits")
-        if module is not None:
-            module._NOTED.clear()
-            module._NOTED_DIRS.clear()
-            module._INCOMPLETE.clear()
 
     clear()
     try:

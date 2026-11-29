@@ -79,6 +79,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # and the install error, so a mirror credential in a URL is never logged.
         # It is not an agent-output egress path.
         "sdk_extras.py",
+        "browser_harness/install.py",  # pip's log text via _redact_pip_output; not agent egress
         # Pure helper: `_run_apply_child` redacts the tail of the boot-time
         # `kirocrew update` child's output before it is stored as the armed update's
         # `pending_apply_error`. It emits nothing itself; the dashboard status route
@@ -337,6 +338,9 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # dashboard/handlers/workflows.py, the registered sink for this surface,
         # and that handler is the previewer's sole caller.
         "workflows/preview.py",
+        # Audit-side log hygiene, same shape: audit_decision scrubs a refusal's
+        # detail before the clip and the ssh_auth_sock_forward_consent SEL row.
+        "ssh_auth_sock_consent.py",
         # Audit-side log hygiene: log_decline scrubs the model-authored tool
         # title before writing the shared auto_approve_declined SEL row. The
         # audit log is a gate-side record, not an output bound for a human or
@@ -807,6 +811,8 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "dashboard/session_control_parts/target_authorization.py",
         "dashboard/session_control_parts/model_switch.py",
         "dashboard/session_control_parts/session_create.py",
+        # The create verb's model-pin refusal, moved verbatim out of session_create.py.
+        "dashboard/session_control_parts/session_create_pins.py",
         # The runner's own stream loop scrubs a tool call's id before the id keys a row;
         # the rows reach the browser through the dashboard's sinks.
         "dashboard/chat_runner.py",
@@ -1107,6 +1113,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # is checked for stale entries too.
         # `app_tools.py` relays an app's answer to a declared agent tool and redacts it
         # before returning it, the same classification as its sibling domains.
+        "mcp_tools/app_store.py",
         "mcp_tools/app_tools.py",
         "mcp_tools/artifacts.py",
         "mcp_tools/control.py",

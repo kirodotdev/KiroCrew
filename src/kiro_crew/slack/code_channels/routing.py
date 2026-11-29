@@ -71,14 +71,11 @@ from kiro_crew.slack.code_channels.store import (
     StoreWriteError,
     store,
 )
+from kiro_crew.slack.shared_access import NOT_AUTHORIZED_TEXT
 
 logger = logging.getLogger(__name__)
 
 _MENTION = re.compile(r"<@([UW][A-Z0-9]+)(?:\|[^>]*)?>")
-
-NOT_AUTHORIZED_TEXT = (
-    "⛔ You are not authorized to use this bot. Ask the owner to add you to the allowlist."
-)
 
 
 class Gate(enum.Enum):
@@ -173,7 +170,7 @@ def channel_and_origin_permit(cfg: Any, channel: str, origin_channel: str) -> bo
     """Both the code channel and its origin admit the channel's turns.
 
     The origin's rule is inherited; the code channel's own activation (set with
-    ``/kirocrew channel`` or ``slack.channels.<id>``) applies on top of it, so an
+    ``/kirocrew channels`` or ``slack.channels.<id>``) applies on top of it, so an
     operator who puts the code channel itself in review mode or turns the bot
     off there is obeyed too.
     """
@@ -462,8 +459,12 @@ async def _inbound_gate(
         return DROP
     if not authorized:
         _audit(sender_id, "slack.code_channel.message", "denied", resources, "unauthorized sender")
+        from kiro_crew.slack.code_channels import surface
+
         try:
-            await _slack(orch).post_ephemeral(channel, sender_id, NOT_AUTHORIZED_TEXT)
+            await _slack(orch).post_ephemeral(
+                channel, sender_id, NOT_AUTHORIZED_TEXT.format(owner=surface.owner_name())
+            )
         except Exception:
             logger.debug("code channel: ephemeral rejection failed", exc_info=True)
         return DROP

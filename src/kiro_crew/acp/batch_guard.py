@@ -1281,16 +1281,24 @@ def update_text(update: Any) -> str:
 
 
 #: Refusal reasons a transport keeps for the caller of ``approve_tool`` to read.
-#: An entry is taken once; a caller that never asks leaves at most this many.
+#: An entry is taken once; a caller that never asks leaves at most this many per store.
 MAX_KEPT_REFUSALS = 64
 
+#: (transport attribute, transport read method) per refuser. Separate stores keep a
+#: floor refusal from being read as a guard refusal by consumers that settle by cause.
+BATCH_REFUSALS = ("_batch_refusals", "take_batch_refusal")
+FLOOR_REFUSALS = ("_floor_refusals", "take_floor_refusal")
 
-def _keep_refusal(transport: Any, request_id: Any, reason: str) -> None:
-    kept = getattr(transport, "_batch_refusals", None)
+
+def keep_refusal(
+    transport: Any, request_id: Any, reason: str, *, store: tuple[str, str] = BATCH_REFUSALS
+) -> None:
+    attr = store[0]
+    kept = getattr(transport, attr, None)
     if not isinstance(kept, dict):
         kept = {}
         try:
-            transport._batch_refusals = kept
+            setattr(transport, attr, kept)
         except Exception:
             return
     key = _refusal_key(request_id)
@@ -1298,6 +1306,9 @@ def _keep_refusal(transport: Any, request_id: Any, reason: str) -> None:
         return
     while len(kept) >= MAX_KEPT_REFUSALS:
         kept.pop(next(iter(kept)))
+        logger.debug(
+            "dropped the oldest kept refusal reason in %s (cap %d)", attr, MAX_KEPT_REFUSALS
+        )
     kept[key] = reason
 
 
@@ -1308,22 +1319,26 @@ def _refusal_key(request_id: Any) -> str:
     return liveness_key(str(request_id))
 
 
-def take_refusal(transport: Any, request_id: Any) -> str | None:
-    """The guard's reason for refusing *request_id* on *transport*, taken once.
+def take_refusal(
+    transport: Any, request_id: Any, *, store: tuple[str, str] = BATCH_REFUSALS
+) -> str | None:
+    """The reason kept in *store* for refusing *request_id* on *transport*, taken once.
 
     ``approve_tool`` answers a guard refusal with ``False``, as it answers a
     security-floor refusal; a caller that settles requests by cause
-    (``tool_permission``) reads the reason here to tell the two apart."""
-    kept = getattr(transport, "_batch_refusals", None)
+    (``tool_permission``) reads the guard's store here to tell the two apart."""
+    kept = getattr(transport, store[0], None)
     if not isinstance(kept, dict):
         return None
     reason = kept.pop(_refusal_key(request_id), None)
     return reason if isinstance(reason, str) else None
 
 
-def take_client_refusal(client: Any, request_id: Any) -> str | None:
-    """This guard's reason for the approval of *request_id* ``client`` just refused,
-    taken once, or ``None``.
+def take_client_refusal(
+    client: Any, request_id: Any, *, store: tuple[str, str] = BATCH_REFUSALS
+) -> str | None:
+    """The reason kept in *store* for the approval of *request_id* ``client`` just
+    refused, taken once, or ``None``.
 
     The single owner of asking a client for its kept reason: a provider that wraps
     the transport forwards ``take_batch_refusal`` to the transport holding the
@@ -1331,7 +1346,7 @@ def take_client_refusal(client: Any, request_id: Any) -> str | None:
     is read as nothing. Both the audit consumers (through :func:`refusal_outcome`)
     and ``tool_permission`` call this rather than repeat the steps.
     """
-    take = getattr(client, "take_batch_refusal", None)
+    take = getattr(client, store[1], None)
     if take is None:
         return None
     reason = take(request_id)
@@ -1548,7 +1563,7 @@ async def screen_approval(transport: Any, event: Any) -> str | None:
         raise
     except Exception:
         logger.debug("batch guard: notice steer failed; the reject still runs", exc_info=True)
-    _keep_refusal(transport, getattr(event, "request_id", ""), reason)
+    keep_refusal(transport, getattr(event, "request_id", ""), reason)
     # A refused call never runs, and its own terminal update may never arrive:
     # settle it here, so the write the model resends alone starts a new batch.
     window.settled(call_id)

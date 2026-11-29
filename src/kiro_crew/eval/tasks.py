@@ -16,7 +16,7 @@ arm's gateway is stopped only after the final check has run, so a server the
 agent started is still alive while it is judged.
 
 POSIX only in this version: the home check reads the password database and the
-cases build with ``sh``. Windows is refused at preflight.
+cases build with ``sh``. Windows is refused at preflight and by ``--check``.
 """
 
 from __future__ import annotations
@@ -38,6 +38,7 @@ from typing import Any, Callable
 from kiro_crew import platform_compat
 from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.eval.arms import ARMS, Arm, ArmOutcome, Caps, NotBuiltArm, operator_kiro_cli
+from kiro_crew.user_json import loads_user_json
 
 #: Per-tier limits and weekly runs per case (§3.1): timeout, credit and USD caps, k.
 TIERS: dict[str, dict[str, float]] = {
@@ -134,7 +135,7 @@ class Case:
 def load_case(path: Path) -> Case:
     """Read and check ``path/case.json`` and the files the runner needs beside it."""
     try:
-        data = json.loads((path / "case.json").read_text(encoding="utf-8"))
+        data = loads_user_json((path / "case.json").read_text(encoding="utf-8"))
     except (OSError, ValueError) as exc:
         raise CaseError(f"{path.name}: unreadable case.json: {exc}") from None
     if not isinstance(data, dict):
@@ -362,10 +363,18 @@ def check_cases(cases: list[Case]) -> list[str]:
 
 
 # ---------- preflight ----------
+def platform_refusal() -> str:
+    """Why this platform cannot run the suite, ``--check`` included; empty on POSIX."""
+    if os.name != "posix":
+        return "kirocrew eval run --suite tasks runs on Linux and macOS only"
+    return ""
+
+
 def preflight(arms: list[Arm], env: dict[str, str]) -> list[str]:
     """Every reason the batch must not start (§4.1, §10); empty when it may."""
-    if os.name != "posix":
-        return ["kirocrew eval run --suite tasks runs on Linux and macOS only"]
+    refusal = platform_refusal()
+    if refusal:
+        return [refusal]
     if any(arm.operator_credentials for arm in arms):
         return _operator_refusals(arms, env)
     reasons = list(_home_refusals())
@@ -456,14 +465,23 @@ class RunDirs:
     out: Path = field(init=False)
 
     def __post_init__(self) -> None:
+        from kiro_crew.config.paths import isolated_agents_dir
         from kiro_crew.owner_only_files import mkdirs_owner_only
 
-        for name in ("home", "crew", "kiro", "tmp", "out"):
+        for name in ("home", "crew", "tmp", "out"):
             path = self.root / name
             if path.exists():
                 raise FileExistsError(path)  # a run directory is always fresh
             mkdirs_owner_only(path)
             setattr(self, name, path)
+        # KIRO_HOME is the one place under the data home whose agents dir the
+        # gateway counts as its own. Anywhere else, a gateway running from a
+        # linked git worktree refuses to write its agent specs, and every
+        # conductor chat is refused for want of its agent. ``settings/`` exists
+        # up front, as for a pod: a sandboxed kiro-cli locks a file there and
+        # does not create the folder itself.
+        self.kiro = isolated_agents_dir(self.crew).parent
+        mkdirs_owner_only(self.kiro / "settings")
         self.repo = self.root / "repo"
         self.origin = self.root / "origin.git"
 

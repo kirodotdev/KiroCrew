@@ -336,8 +336,14 @@ always has. Every token this gateway mints carries the signed marker
 sessions carry no family, and revoking it answers `400 legacy_link` pointing at
 plain `kirocrew logout` instead of reporting them revoked. A session token with
 no `family` claim answers the same: after an upgrade, one rotated from a chain
-minted before families carries the marker, but its chain would mint the next
-session. The route's
+minted before families carries the marker but no family. Such a chain does not
+rotate: every chain the exchange mints carries its link's nonce as `family`, so
+a chain without one predates families. It may be one an app token opened when
+app exchanges were given a chain, whose rotations drop the `app` claim, leaving
+nothing that tells it from an owner's chain. `validate_refresh_token` refuses
+it (`PRE_FAMILY_CHAIN_REASON`), so a browser that signed in before the upgrade
+signs in again once its current session ends
+(`test_a_chain_minted_before_families_does_not_rotate`). The route's
 `revoke_token_family` records `family:<id>` in `RevokedNonceStore` until
 `MAX_REFRESH_TTL_SECS` plus an hour from now. `validate_token` refuses a link or session of
 that family or descended from it on both paths, and `validate_refresh_token`
@@ -709,10 +715,13 @@ is re-pinned only to a verified peer and otherwise stays unbound, so it keeps
 roaming after a gateway restart empties the in-memory bindings
 (`test_local_session_cookie_first_use_stays_unbound`).
 
-A Public route served through the owner gate (`/v1/models`, `/v1/responses`, `/v1/responses/{response_id}`, `/v1/responses/{response_id}/input_items`, `/v1/conversations`, `/v1/conversations/{conversation_id}`, `/v1/crew/capabilities`, `/v1/crew/info`) registers through
+A Public route served through the owner gate (`/v1/models`, `/v1/responses`, `/v1/responses/{response_id}`, `/v1/responses/{response_id}/input_items`, `/v1/conversations`, `/v1/conversations/{conversation_id}`, `/v1/conversations/{conversation_id}/items`, `/v1/crew/events`, `/v1/crew/capabilities`, `/v1/crew/info`) registers through
 `crew_api_owner.owner_route`, the gate the Owner tier uses. `crew_api_auth.OWNER_ONLY_PUBLIC_ROUTES`
 maps each such path to its audit operation; the route passes that
-operation to `owner_route`, and the app-scope refusal reads the same map. The map is keyed
+operation to `owner_route`, and the app-scope refusal reads the same map. The map names a
+path once, and every method of a path it names is refused to an app: the list, the update
+and the delete of a conversation share their paths with the create and the read, and name
+their own audit operations in the handlers' modules. The map is keyed
 by route pattern, so the app-scope refusal looks up the pattern the request matched
 (`crew_api_scopes.route_key`) as well as the path: an installed app's token on
 `/v1/responses/resp_<id>` is the same `403 owner_only`, and a path that matched no route is
@@ -1843,6 +1852,7 @@ Note: Loopback is accepted by `origin.check_origin()`'s no-Origin CSRF branch, s
 - Name: `mc_refresh_{port}` (e.g. `mc_refresh_5476`)
 - Value: the refresh token string
 - Attributes: `HttpOnly`, `SameSite=Lax`, `Path=/api/auth` (sent to both `/api/auth/refresh` and `/api/auth/logout`)
+- Behind a prefix-stripping reverse proxy (the dashboard built with `KIROCREW_BASE_PATH=/kirocrew`, the proxy stripping `/kirocrew`), the path is `<prefix>/api/auth`, where the prefix is the path of `dashboard.url` (`urls.dashboard_path_prefix`), the public URL the operator sets. No path, `/`, an invalid URL, or a path with an empty, `.`/`..` or non-unreserved segment keeps `/api/auth`. A prefix at or under `/api/auth` keeps `/api/auth` too (`refresh_cookie_path`): the browser already sends a cookie at that path to the prefix's refresh and logout routes, so the cookie has one path. Every writer and clearer takes the path from `refresh_tokens.refresh_cookie_path`: the `?token=` exchange's mint and its `no_refresh` clear, `/api/auth/refresh`, `/api/auth/logout`, and the other-port cookie cleanup (`refresh_tokens.foreign_port_cookies`) at both of its call sites. The path always ends in `/api/auth`, never `/`. The API-only server does not hold `dashboard.url` and keeps `/api/auth`
 - `Secure`: conditional on `is_https_request(request)`, same rule as the access cookie
 - `max_age`: remaining seconds from the refresh `session_exp`, bounded by refresh-token validation (`test_tr_u_04_session_exp_within_max`).
 

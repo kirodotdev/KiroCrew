@@ -484,6 +484,20 @@ lands at the end: a tail row streaming, and the host's chrome below the rows
 watches, so the working footer mounting under a reply that went quiet carries a
 followed reader down to it instead of leaving them its height short of the end).
 
+**A nested pane that tails appended text follows on its own latch.** The expanded
+reasoning trace (`ThinkingBlock`, capped at 360px) and a subagent card's output pane
+(`ActivityViewer`'s `SubagentPane`) scroll inside the row, so the transcript's follow
+never sees them; `lib/tailFollow.ts` decides theirs. Any upward scroll releases
+it, however small (a fraction of a pixel included) and even inside the `TAIL_SLACK_PX`
+at-end slack, since a touchpad steps a few px per event and a slack-only test
+re-pinned a reader scrolling up on every chunk. The one upward move that keeps it is
+the engine's clamp: the box got shorter and the landing is flush at its new end.
+Positions are held to the scroll range, so Safari's elastic overscroll settling back
+is not an upward move. A downward return into the slack re-arms it. The reasoning trace also releases on an
+upward wheel over a box that can scroll, before its scroll event lands, so a chunk
+committing in between cannot cancel the wheel's scroll. Collapsing and reopening the
+trace re-arms it.
+
 **Re-entering a Bot's chat lands on the last message the reader saw.** The
 persisted reading position above answers a reader who left mid-transcript and is
 cleared at the bottom on purpose, so on its own the common Bot return -- caught
@@ -824,7 +838,7 @@ order, and pins that no owner imports the facade:
 | `laneRows.tsx` | how a lane draws its rows: `renderSessionRow` (each row behind its window stub, stamped in paint order and clamped at `SIDEBAR_DISPLACEMENT_WINDOW`), the dormant section and its hover hold, the Older Sessions hint that ends a lane, and the crew groups |
 | `folderBlocks.tsx` | the tree's folder blocks: the folder header row and its hover cluster, the shared dropdown/context action renderer used by tree and board headers, the body with the pinned conductor card and the sorted and dormant rows, the hidden-folder reveal, and the folder-scoped create-failure notice |
 | `listLanes.tsx`, `boardLane.tsx`, `columnDragFeedback.ts` | the conductor, flat and tree lanes, with the drag overlay and the chat-area drop targets the flat and tree lanes share (the open chat, or each Split View pane; the conductor lane has no drag and drop), and the tree lane's two orders for the ungrouped bucket (below the folders, filling the lane, or above them with a lane tail filling the space below; `dashboard.unfiled_sessions_above_folders`, see config.md "Unfiled sessions above folders"); the tag-column board with its column headers, filter popover, card drop, column folder blocks (and the same two orders for a column's unfiled cards) and unfile strip; and what a column reorder shows while a header grip is dragged: the whole column is the drag image, the dragged column dims, and the column under the pointer draws an accent bar on the side the dragged column takes on release (data attributes on the columns rather than shell state, because `dragover` repeats many times a second) |
-| `SidebarHeader.tsx`, `SearchDock.tsx` | the header (list menu and split New button); the dock over the lanes: its field (the search row's lane toggle and sort and filter menu, with the filter and sort label tables) and its shelf (the active filter chips and the list-level notices) |
+| `SidebarHeader.tsx`, `SearchDock.tsx` | the header (list menu and split New button); the dock over the lanes: its field (the search row's lane toggle and sort and filter menu, with the filter and sort label tables; the lane toggle's icon crossfades between lanes and takes no pointer events, so the hover target is the button that carries the `title` tooltip, as on the funnel) and its shelf (the active filter chips and the list-level notices) |
 | `HistoryPane.tsx`, `folderModal.tsx` | the Older Sessions splitter, footer and pane; the one folder create / settings modal |
 | `sessionCleanup.tsx`, `bulkModelSwitch.tsx`, `resumeAll.tsx` | the cleanup panel (`useSessionCleanup`: window, dry-run preview, archive write), the model switch panel (`useBulkModelSwitch`: pick, roster, skip-running, an effort level for the same switch (disabled until a model that uses effort is picked), the line naming the sessions already on the pick (on the model, or on the model and the effort while an effort is picked), switch write, a partial failure's notice, which names the failed sessions, with the Switch button reading as their retry while it would resend exactly that request, and, after a switch that skipped busy sessions or deferred an effort to the next start, one line per outcome naming its sessions, each session in one line only (a deferred session is not also listed as switched, and the already-on-the-pick line is hidden), plus one line under the busy one naming the busy sessions that are idle now, have no running or queued sub-agents, and that Switch would move without stopping a reply, with Cancel reading Close), and the Resume-all row the dock's shelf leads with (`useResumeAll`: the interrupted idle count read from the rows' own `interrupted` and `interrupted_stale` fields (a turn cut short over a week ago is left out), the one `POST /api/chat/slots/resume-all` write, which answers at once while the gateway runs the resumes, the confirmation above `RESUME_ALL_CONFIRM_ABOVE` sessions, the pending state until the run's `resume_all_done` frame, during which the sessions it counted read "Waiting to resume" on their own rows (`lib/resumeAllWaiting.ts`, read by `interruptedRowLabel.ts`), the outcome line it then shows for a few seconds; `renderResumeAllRow`) |
 | `chrome.tsx` | the sidebar's shared drawing atoms, used by the row and the render owners: the open-in-tab click predicate, the open chat row's side-panel re-click (`reclickTogglesPanel` and `reclickDoubleClick`, re-exported from `lib/reclickPanelToggle.ts`) and its tooltip (`reclickPanelTitle`, naming the live side-panel shortcut), `DisclosureChevron` (the sidebar's one disclosure grammar), the folder and divider chrome (the pinned-section divider, the folder body geometry and the text-control classes), and `dateSegment`, the date-segment label the flat lane and the Older Sessions pane head their groups with |
@@ -849,7 +863,7 @@ order, and pins that no owner imports the facade:
 | `creators.ts`, `creatorFilterMenu.tsx`, `CreatorFilter.tsx` | the Shared Crew **Started by** filter: the vocabulary (You, People, Unattributed, with counts) and its predicate over each row's `attribution`; the filter menu section and the chip with its matching and hidden line; the remembered per-Crew selection, whether the section shows at all (`showsTeamAttribution`), and the capabilities, mode and People read notices at the top of the list (see shared-crew.md, Session list query) |
 | `scrollPeek.ts`, `ScrollPeekLayer.tsx` | the scroll peek: which clipped titles in view to show in full while the lane is scrolled, its on / follow-the-rows / off lifecycle, the floating click-through layer that draws them over the rows (rows keep `sidebarWidth`) and its 120ms fade in and out (instant under reduced motion), and the `fullTitlesOnScroll` setting read |
 | `dnd/` | collision geometry (`collision.ts`), drop targets and drag previews (`targets.tsx`), and the drag lifecycle with its folder writes and undo offers (`useSidebarDrag.ts`) |
-| `folderConductor.ts`, `codeChannelCrew.ts`, `needsMeCard.ts`, `needsMeCardSetting.ts`, `searchHits.tsx`, `cardLines.ts`, `connectedChannelLinks.ts`, `unreadFolderFloat.ts`, `interruptedRowLabel.ts`, `stickyCollapse.ts`, `collapseFloor.ts` | the folder's derived conductor; a code channel's workers folded under its conductor; the needs-me hover card's data and its setting; a row's search snippet and the results line; the title and preview line counts; the connected-channel marks; the unread-folders-first folder order; the interrupted row's label; and the folder collapse that keeps a pinned header and the lane's scroll floor in place |
+| `folderConductor.ts`, `codeChannelCrew.ts`, `needsMeCard.ts`, `needsMeCardSetting.ts`, `searchHits.tsx`, `cardLines.ts`, `connectedChannelLinks.ts`, `unreadFolderFloat.ts`, `interruptedRowLabel.ts`, `stickyCollapse.ts`, `collapseFloor.ts` | the folder's derived conductor; a code channel's workers folded under its conductor; the needs-me hover card's data and its setting; a row's search snippet and the results line; the title and preview line counts, and whether a card shows its agent name (`showAgentNameOnCards`, on by default, any stored non-boolean reads as on; off drops the name and hides the separator the line's first remaining item opens with; the rest of that line (time, tags, channel and state marks) floats, at its own width, to the right of the title row while the title keeps at least half the row, else the title sits under it and the line keeps its row, and when the line is wider than the row its text items (creator, answered-by, tags, search folder) ellipsize first, then the participant chips drop whole from the end ("+N" first, at least one stays), so nothing is cut mid-glyph and the time stays whole unless the markers, one chip, the time and their gaps are wider than the row; a crewmate's thread and a crew root keep their line as is, and a row being renamed, a runs-elsewhere, Members-page, code-channel, conductor-lane or folder-conductor row, and a row showing its linked-items count keep that line on its own row, without the name, so their chips and controls keep their width and the hover actions stay clear of the count); the connected-channel marks; the unread-folders-first folder order; the interrupted row's label; and the folder collapse that keeps a pinned header and the lane's scroll floor in place |
 
 Board folder headers open the same actions from right-click as from their ⋯
 button. `boardLane.tsx` wraps only the header in a context-menu trigger, leaving
@@ -2555,10 +2569,12 @@ no longer destroy older turns.
   empty-window merge, which cannot delete a key, writes the cleared values (`0`
   and `null`). Every restore path calls
   `_reconcile_local_turn_marker` once its window is loaded: a copy with no row of
-  its identity anywhere on disk is re-appended, and unless the tail already shows
-  the interruption or ends in the user's own Stop card, one `error` row
+  its identity anywhere on disk is re-appended, and unless the newest turn already
+  ends in an error row or in the user's own Stop card, one `error` row
   (`meta.kind = "gateway_restart_interruption"`) lands past the window boundary
-  so the next save writes it. A second restart before that save re-decides from
+  so the next save writes it. An unanswered opener gets the row too: it proves
+  the interruption to `is_turn_interrupted`, but a chat cut after a tool call
+  showed the person no reply and no error. A second restart before that save re-decides from
   the same bytes, so rows do not accumulate. A turn's exit clears the marker,
   except when the gateway is going away (a signal shutdown, or the `close_all()`
   final drain of an in-app restart) and the turn has not landed: that marker is
@@ -3196,7 +3212,12 @@ that set, is charged as `empty reply`.
 Private V2 extraction retains its per-store `memory-consolidation:` session and
 cleanup path: once `remove` retires the runtime, the session's mapping, its Crew
 transcript and the conversation's backend record (`cleanup_session`) are deleted;
-a `remove` that raises keeps all three. Acquisition timing includes startup and semaphore acquisition;
+a `remove` that raises keeps all three. One `_consolidate` pass keeps that session
+for all of its member calls (the extraction, then the kind labels or the lesson
+quotes; `begin_member_consolidation_pass`): each later call on the same store
+starts on a fresh conversation of the same runtime (`new_conversation`), and the
+pass's `finally` retires it once. A call on another store, a failed call, or a
+provider without `new_conversation` retires its own runtime as before. Acquisition timing includes startup and semaphore acquisition;
 it is not a measurement of queue wait alone.
 
 **Row counts off the loop.** `maybe_consolidate(key)` runs on the event loop
@@ -4049,8 +4070,8 @@ Contract:
   `store_image_file` copies each one, its bare path line becomes
   `![image](<stored copy>)`, and its `image_location_note` is dropped, since that
   note holds only until the turn's temp cleanup. A picture that cannot be kept
-  leaves both lines as written, and nothing the user typed is copied. Feishu passes
-  its pictures. A Slack message routed to a linked dashboard slot is stored the same
+  leaves both lines as written, and nothing the user typed is copied. Feishu and
+  Teams pass their pictures. A Slack message routed to a linked dashboard slot is stored the same
   way before the hand-off, through `ConversationLog.store_ingested_images(key,
   content, images)` (the slot saves its own window, so this is the store without the
   append); see [slack-gateway](slack-gateway.md). Telegram calls the same method

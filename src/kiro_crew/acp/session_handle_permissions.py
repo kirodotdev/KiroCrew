@@ -175,6 +175,14 @@ async def approve_tool(
         await asyncio.to_thread(
             permission_floor.audit_refusal, gate_event, reason, request_id=request_id
         )
+        # Redacted and clipped: the reason can quote the agent's own path or command,
+        # and a consumer that never takes it leaves it held for the transport's life.
+        batch_guard.keep_refusal(
+            self,
+            request_id,
+            permission_floor.loggable_reason(reason),
+            store=batch_guard.FLOOR_REFUSALS,
+        )
         if gate_event is None:
             await self.reject_tool(request_id)
         else:

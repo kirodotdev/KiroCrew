@@ -210,6 +210,8 @@ The dashboard and Slack `cron list` command show the next scheduled run time for
 
 Jobs with `silent: true` suppress auto-delivery to Slack and dashboard. The agent decides when to notify using the `send_message` MCP tool. Useful for monitoring jobs that should only alert when something changes.
 
+A command job delivers what it printed when it exits 0 with output: a notification in the bell and, when the job has a `channel_type`/`target_id` destination, a message there, to the one set when the run started. It does not post into the chat that scheduled it, because a message there would start an agent turn and a command job runs no model. A job whose only destination is a Slack channel set with `--channel` gets the bell notification only for now. A command that prints nothing delivers nothing, and `silent: true` keeps its output in the job's last result only.
+
 ## Stateless Cron (Ephemeral Sessions)
 
 By default, each agent cron reuses the same session across runs — context accumulates and the agent can reference previous results. For polling or scanner-style jobs where context accumulation causes OOM or LLM slowdown, set `persistent_session: false`:
@@ -312,6 +314,8 @@ To avoid traffic spikes from thousands of users' jobs all firing at the same ins
 | Daily/weekly (every ≥24h, or daily cron like `0 9 * * *`) | 0–59 minutes |
 | Sub-hourly (every <1h, or `*/5 * * * *`) | None |
 | One-shot (`at`) | None |
+
+While a job waits out this delay, the Schedule page shows it as **Waiting**, with the time it starts by, not as Running: the run is held for the job and nothing has run yet. Its history gets a row when the run ends. Cancel stops the run before it starts.
 
 ### Opting out: strict schedule
 

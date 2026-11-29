@@ -337,6 +337,7 @@
   "pages.overview.memoryTab.session",
   "pages.overview.memoryTab.consolidated_count",
   "pages.overview.portabilityTab.import_complete_restart_gateway",
+  "pages.overview.skillsTab.budget_startup_index",
   "pages.overview.skillsTab.loaded_by_agents",
   "pages.schedulePage.backing_off_after_n_failures",
   "pages.schedulePage.cronFolders.batch_move_failed",
@@ -473,12 +474,7 @@
   "pages.settings.securityPanel.rules_count",
   "pages.settings.securityPanel.rules_matched",
   "pages.schedulePage.delete_n_selected_jobs",
-  "pages.overview.vectorMemoryCard.showing_entries",
-  "pages.overview.vectorMemoryCard.showing_events",
-  "pages.overview.vectorMemoryCard.showing_events_filtered",
   "apps.issueRadar.views.settings.repoSettings.first_issue_friendly_count",
-  "pages.overview.vectorMemoryCard.showing_semantic",
-  "pages.overview.vectorMemoryCard.showing_semantic_filtered",
   "milestone.chats_opened.tier",
   "milestone.streak_best.tier",
   "milestones.indicator_label_streak",
@@ -537,7 +533,6 @@
   "apps.codeReviewSage.components.runProgress.reviewed_of",
   "apps.codeReviewSage.components.runProgress.failed_count",
   "apps.codeReviewSage.components.runProgress.cancelled_count",
-  "pages.overviewPage.memory_summary_kept",
   "pages.overviewPage.today_messages",
   "pages.overviewPage.today_sessions",
   "pages.overviewPage.today_tokens",
@@ -612,5 +607,6 @@
   "pages.appsPage.blanket_bot_chat_stop_failed",
   "components.chatHistorySearch.image_count",
   "components.chatHistorySearch.file_count",
-  "pages.chat.subagentProgressBar.older_runs_not_shown"
+  "pages.chat.subagentProgressBar.older_runs_not_shown",
+  "memoryPage.strength_rate_outrank"
 ]

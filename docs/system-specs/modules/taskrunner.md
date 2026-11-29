@@ -712,7 +712,7 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 
 `task_executor.execute_single_task()` evaluates task-level approval before agent execution.
 
-- With an `on_approval` callback, either `requires_approval` or `force_approval` prompts the owning surface; a denial pauses the project for editing.
+- With an `on_approval` callback, either `requires_approval` or `force_approval` prompts the owning surface; a denial pauses the project for editing, and `_try_replan` plans nothing for a `paused` run.
 - `on_approval` is called as `on_approval(task)`. Before the call the executor sets `task.run_task_id` to its run's `task_id`, so a gate can name which run it holds: up to three runs execute at once and their task indexes overlap.
 - Without that callback, `requires_approval` logs a warning and continues, while `force_approval` fails closed and prevents replanning around the gate: it fails the run, and `_try_replan` plans nothing for a run that is already `failed`.
 - `cli_server.py` constructs the standalone `kirocrew run TASK.md` runner without an approval callback. Use `force_approval`, not `requires_approval`, for an action that must not execute unattended.
@@ -721,6 +721,11 @@ A graceful gateway stop or restart ends active runs the same way a crash does. `
 ## Parallel Execution
 
 Parallel groups are throttled to prevent resource exhaustion from simultaneous kiro-cli cold starts. Each kiro-cli cold start spawns MCP server child processes, so concurrent tasks multiply startup pressure.
+
+A parsed plan (LLM or YAML) goes through `task_planner.normalize_cross_group_deps`: a
+step that depends on any member of an earlier wave also gets that wave's other members
+whose index is below its own, and keeps every dependency it declared. A wave member at
+or after the step's own index is never added (pinned by `test/test_plan_mode.py`).
 
 Every resolved task in a parallel group is dispatched at once and an
 `asyncio.Semaphore` caps how many run simultaneously, so a slot freed by a
@@ -732,6 +737,8 @@ sem = asyncio.Semaphore(max_parallel_steps)
 
 async def _run_bounded(t: Task) -> bool:
     async with sem:
+        if run.status != "running":  # a sibling paused or failed the run
+            return False
         return await self._execute_single_task(run, t, history_key, session_key=...)
 
 results = await asyncio.gather(
@@ -945,7 +952,7 @@ A partial example; each run also carries `name`, `auto_approve`,
 
 `task_models.py` owns retry, recovery, replan, total-task, timeout, token-budget, progress-file, and session-prefix constants; `TaskRunner` owns the persistence filename (`_RUNS_FILE`); the concurrent-run fallback (`_MAX_CONCURRENT_TASKS`) lives in `taskrunner_parts/run_lifecycle.py` and the parallel-step fallback (`_MAX_PARALLEL_TASKS`) in `taskrunner_parts/run_inputs.py`, both still importable from `kiro_crew.taskrunner`. `task_executor.execute_task()`, `TaskRunner._try_replan()`, `TaskRunner._watchdog_loop()`, and `task_executor.run_tests()` consume those bounds. `test_scenarios_v2_logic.py` pins retry exhaustion and `test_taskrunner_planning.py::test_replan_blocked_by_step_limit` pins the total-task boundary, so documentation names the enforcement seams instead of copying tunables.
 
-The global timeout and the watchdog's stall bounds compare a run's AGE, not two wall-clock readings. `started_at` and `last_task_time` stay wall-clock for display and `runs.json`; `_MonotonicAge` keeps a monotonic reading of each. The one for `started_at` is taken where the run is stamped (a new run, a restart, a retry) and shared by `_execute_tasks` and `_watchdog_loop`, so the executor and the watchdog cannot disagree, and a wall-clock step neither times out or stall-cancels a healthy run nor spares one past its bound. The age is awake time, like the steps' own `asyncio` deadlines: `time.monotonic()` stops while the host is suspended on Linux and macOS, so a suspend there is neither timeout nor stall time, and it keeps counting on Windows. `test_taskrunner_run_steps.py::TestGlobalTimeoutClock` and `TestWatchdog::test_watchdog_measures_stalls_on_the_monotonic_clock` pin the step cases; a suspend on Linux or macOS reads as their forward step, the wall clock moving while the monotonic clock does not.
+The global timeout and the watchdog's stall bounds compare a run's AGE, not two wall-clock readings. `started_at` and `last_task_time` stay wall-clock for display and `runs.json`; `_MonotonicAge` keeps an awake-clock reading (`platform_compat.awake_now()`) of each. The one for `started_at` is taken where the run is stamped (a new run, a restart, a retry) and shared by `_execute_tasks` and `_watchdog_loop`, so the executor and the watchdog cannot disagree, and a wall-clock step neither times out or stall-cancels a healthy run nor spares one past its bound. The age is awake time: the awake clock stands still while the host is suspended, so a suspend is neither timeout nor stall time on Linux, macOS or Windows. The steps' own `asyncio` deadlines stay on the event loop's clock, `time.monotonic()`, which counts a sleep on Windows through Python 3.12. `test_taskrunner_run_steps.py::TestGlobalTimeoutClock` and `TestWatchdog::test_watchdog_measures_stalls_on_the_monotonic_clock` pin the step cases; a suspend on Linux or macOS reads as their forward step, the wall clock moving while the awake clock does not, and their `windows_sleep` rows pin a Windows sleep, where the wall clock and `time.monotonic()` both move while the awake clock does not.
 
 ## Declared step status
 
@@ -978,7 +985,8 @@ directory: a sensitive path (`~/.aws/credentials` in a work directory that is th
 home directory), a hardlinked inode, or a FIFO or other non-regular file is refused
 without being read or opened for blocking, and that refusal (`could not be read
 safely`) fails the step too. Any other status, or none,
-lets the step go on to verification and review unchanged. The file is read as
+lets the step go on to verification and review unchanged, unless its reply ends with
+an `[OPTIONS:]` ask (below). The file is read as
 found: a file an earlier run left in the same work directory counts.
 
 A failure the step declared is not retried and not re-planned around. It also
@@ -988,6 +996,29 @@ dependents never start and the DAG does not continue on the data the step said
 is incomplete. The usual `Error: Task N/M failed` notice and failure lesson follow. A
 resume (`execute_plan`) runs the step again. Pinned by
 `test/test_taskrunner_status_file.py`.
+
+A step whose final reply ends with a complete `[OPTIONS: ...]` trailer (the shared
+`messaging.renderer.split_options_trailer` parse) asked the user to choose, and no one
+reads a step's turn live, so it has not finished. `task_executor.execute_task` reads the
+result right after the declared status file, before verification, so a test command
+never runs for it, and this covers the review-rejected retry too: the step returns to
+`PENDING` with `task.error` = `Waiting on input: <question>` (the reply's last paragraph
+and its choices) plus "Edit this step with your answer, then Resume.", which the Task
+Runner page shows on the step; a `running` run turns `paused` with the question in
+`run.error` (`kirocrew run` prints it and exits 1); and a `Task N needs input` notice
+names the question. No failure notice or lesson follows, and the
+workflow service is told the step failed, as for a denied approval. `_try_replan` plans
+nothing for a `paused` run (a denied approval's pause included), so the steps after it
+never start, and a sibling still queued behind `taskrunner.max_parallel_steps`, or still
+waiting for its runner-lane slot, does not start once the run has left `running`
+(paused, or failed by a declared status file): the run is checked again when the slot
+is granted, the sibling's admitted row is cancelled, and it stays `PENDING`. The step's
+edits are not committed for it: they go with the worktree when the run ends, unless a
+sibling in the same wave passes and commits the worktree. A step with a `status_file`
+that asks instead of writing it fails the run through that check, which reads first.
+Resume runs the step again from its description, so the person edits it with the answer
+first. Only the trailer is read: a step that says in prose that it is blocked still
+passes. Pinned by `test/test_taskrunner_planning.py` and `test/test_taskrunner_taskq.py`.
 
 ## Test verification
 
@@ -1059,6 +1090,7 @@ Notifications with a run are prefixed with `[run.name]`, falling back to the spe
 | Plan ready | Plan ready | Step list |
 | Task passed | Done: Task N/M | Title + bounded result preview |
 | Task failed | Error: Task N/M failed | Title + error |
+| Step asked the user | Task N needs input | Title + the question + "Edit this step with your answer, then Resume." |
 | Task completed | Task completed | Steps passed/failed, elapsed, tokens, work dir, full step list |
 | Task error | Error: Task error | Exception message |
 | Stall warning | Warning: Task may be stalled | Minutes since last activity |

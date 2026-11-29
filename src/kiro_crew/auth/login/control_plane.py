@@ -62,9 +62,9 @@ _DEFAULT_CPS_REGION = "us-east-1"
 #: The Regions a Crew may name for the built-in lease service (``tunnel.relay_lease_region``).
 CONTROL_PLANE_REGIONS = tuple(sorted(_CPS_ENDPOINTS))
 
-# A Kiro profile ARN; group 1 is the region.
+# A Kiro profile ARN; group 1 is the region, group 2 the AWS account.
 _PROFILE_ARN_RE = re.compile(
-    r"arn:[-a-z0-9]{1,63}:codewhisperer:([-a-z0-9]{1,63}):\d{12}:profile/[A-Za-z0-9]{1,64}"
+    r"arn:[-a-z0-9]{1,63}:codewhisperer:([-a-z0-9]{1,63}):(\d{12}):profile/[A-Za-z0-9]{1,64}"
 )
 
 
@@ -117,6 +117,18 @@ def profile_region(profile_arn: str) -> str:
     if match is None:
         raise ControlPlaneError("the signed-in profile is not a Kiro profile ARN")
     return match.group(1)
+
+
+def profile_location(profile_arn: str | None) -> dict[str, str] | None:
+    """The Region and AWS account a Kiro profile ARN lives in, or ``None``.
+
+    ``{"region": ..., "account": ...}`` for a well-formed profile ARN; ``None`` for
+    anything else, so a caller that only displays it never has to catch.
+    """
+    match = _PROFILE_ARN_RE.fullmatch(profile_arn or "")
+    if match is None:
+        return None
+    return {"region": match.group(1), "account": match.group(2)}
 
 
 def cps_headers(target: str, access_token: str, *, token_type: str = "") -> dict[str, str]:

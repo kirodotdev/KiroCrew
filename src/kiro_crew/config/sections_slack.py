@@ -458,7 +458,9 @@ class SlackConfig:
             "never above its approval mode. By default only the owner's DM with the "
             "app and private channels; see thread_conductor_public_channels. Off by "
             "default. Turning it on also shows the thread's worker approval cards, "
-            "its Stop button (`!stop`) and its restart resume in Slack, all owner-only. "
+            "its Stop button (`!stop`) and its restart resume in Slack. The cards and "
+            "the resume are owner-only; the shared user who started the thread may "
+            "also stop it. "
             "A missing, unreadable or malformed value reads as off. Takes effect on "
             "the next call; no restart.",
             tags=["slack"],
@@ -560,6 +562,14 @@ class ChannelConfig:
         default="",
         metadata=_meta("Agent", "Agent override for this channel (empty = default)."),
     )
+    bot: str = field(
+        default="",
+        metadata=_meta(
+            "Channel Bot",
+            "Crew Bot (a config.agents key) whose own chat answers every thread in this "
+            "channel (empty = none). Set with !channel bot <name>.",
+        ),
+    )
     thread_follow: bool = field(
         default=True,
         metadata=_meta(
@@ -592,6 +602,7 @@ class ChannelConfig:
         return cls(
             activation=activation,
             agent=agent,
+            bot=section.get("bot"),
             thread_follow=section.get("thread_follow"),
             # A mark that names another agent is stale (the agent was changed by
             # another writer since): the agent is the owner's, so the mark is dropped.

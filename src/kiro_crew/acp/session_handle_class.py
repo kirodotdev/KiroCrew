@@ -193,6 +193,7 @@ class AcpSessionHandle:
     _native_child_of = _sh_claude_children._native_child_of
     _reset_claude_child_turn = _sh_claude_children._reset_claude_child_turn
     _claude_child_events = _sh_claude_children._claude_child_events
+    _child_session_call_marks = _sh_claude_children._child_session_call_marks
     _note_native_child_request = _sh_claude_children._note_native_child_request
     native_child_requests = _sh_claude_children.native_child_requests
     cancel_native_child = _sh_claude_children.cancel_native_child
@@ -269,6 +270,10 @@ class AcpSessionHandle:
     def take_batch_refusal(self, request_id: str | int) -> str | None:
         """The batch write guard's reason for refusing *request_id*, taken once."""
         return batch_guard.take_refusal(self, request_id)
+
+    def take_floor_refusal(self, request_id: str | int) -> str | None:
+        """The security floor's reason for refusing *request_id*, taken once."""
+        return batch_guard.take_refusal(self, request_id, store=batch_guard.FLOOR_REFUSALS)
 
     _restore_withdrawn = _sh_permissions._restore_withdrawn
     reject_tool = _sh_permissions.reject_tool

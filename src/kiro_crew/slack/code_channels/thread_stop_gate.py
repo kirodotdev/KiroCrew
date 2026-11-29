@@ -1,9 +1,10 @@
 """``!stop`` in a Conductor thread (RFC part D): decided before the code-channel gate.
 
 A Conductor thread needs no code-channel scope, so :func:`.routing.inbound_gate`
-asks this module first. Only the thread's Stop is decided here; the thread's other
-messages take the linked-thread route. Kept out of ``routing`` (its line cap) and
-reading ``routing`` lazily, so the names tests patch there stay the ones used.
+asks this module first. Only the thread's Stop is decided here, the owner's or the
+thread's opener's; the thread's other messages take the linked-thread route. Kept
+out of ``routing`` (its line cap) and reading ``routing`` lazily, so the names tests
+patch there stay the ones used.
 """
 
 from __future__ import annotations
@@ -52,20 +53,22 @@ def is_stop_text(text: str) -> bool:
 
 
 def is_owner_stop(channel: str, event: dict[str, Any], text: str, sender_id: str) -> bool:
-    """Whether *event* is the owner's pure ``!stop`` in a live Conductor thread.
+    """Whether *event* is the owner's, or the thread's live opener's, pure ``!stop`` in a
+    live Conductor thread.
 
     The inbound route lets it past the activation and mention drops (a channel in
     review or off mode can still hold a thread, and Stop only removes work), so
     :func:`decide` sees it. Anyone else's, and any other message, is not exempt.
     """
     from kiro_crew.slack.code_channels import binding as _binding
+    from kiro_crew.slack.code_channels.shared_refusal import opener_admitted
     from kiro_crew.slack.handler import is_owner
 
     thread = binding_of(channel, event)
     return (
         thread is not None
         and is_stop_text(text)
-        and is_owner(sender_id)
+        and (is_owner(sender_id) or opener_admitted(thread, sender_id))
         # Only what :func:`decide` acts on: else it would pass the message on, and a
         # channel in off mode would be answered.
         and acts_on(thread, _binding.live_config())
@@ -95,10 +98,13 @@ async def decide(
 ) -> Any:
     """``!stop`` in a Conductor thread stops its conductor and its workers; PASS for anything else.
 
-    Owner only, by identity: another member, a shared user or the allow-list
-    gets nothing stopped (and the word reaches no other Stop). With the switch
-    off it stops only a conductor still running, as a code channel's Stop does,
-    so turning the switch off never strands a running turn.
+    The owner or the thread's opener (``opener_admitted``, asked now, so a removed
+    opener is refused), by identity: another member, another shared user or the
+    allow-list gets nothing stopped (and the word reaches no other Stop). Either
+    person's Stop is the same Stop, of the conductor's turn whoever started it and of
+    every recorded worker. With the switch off it stops only a conductor still
+    running, as a code channel's Stop does, so turning the switch off never strands
+    a running turn.
     """
     from kiro_crew.slack.code_channels import routing
 
@@ -108,13 +114,14 @@ async def decide(
         return routing.PASS
     channel = binding.channel_id
     resources = f"channel={channel} thread={binding.anchor_ts}"
+    from kiro_crew.slack.code_channels.shared_refusal import opener_admitted
     from kiro_crew.slack.handler import is_owner
 
-    if not is_owner(sender_id):
+    if not (is_owner(sender_id) or opener_admitted(binding, sender_id)):
         routing._audit(sender_id, OPERATION, "denied", resources, "unauthorized sender")
         return routing.DROP
-    # No channel-activation check (review or off): Stop only removes work, so the owner's
-    # Stop is admitted whatever the channel's activation, even where a thread started.
+    # No channel-activation check (review or off): Stop only removes work, so the Stop is
+    # admitted whatever the channel's activation, even where a thread started.
     routing._audit(sender_id, OPERATION, "allowed", resources)
     # First, before any await: a board write the thread admitted before this press
     # writes nothing more. Under the thread's own key, not the channel's (it holds

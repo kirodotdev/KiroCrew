@@ -1353,6 +1353,16 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   `safe_context_call`, so an older companion's `AttributeError`, or any other
   raise, answers `False`, and `PlatformCompositionError` propagates out of
   `ensure`.
+- `SandboxPolicy.session_masks(identity: SpawnIdentity) -> SessionMasks`: asked by
+  the agent launch tail (`acp/launch.py::resolve_session_masks`) once per spawn, off
+  the event loop, with `SpawnIdentity.session_key` naming the session the process is
+  started for (empty for a pooled or background runtime). Its hidden directories must
+  exist before spawning and join the harness's mask. All paths and containment checks
+  use canonical spellings; its existing read-only directories become live read-only
+  windows strictly inside its own mask, never inside a harness mask. ADD-only and
+  fail-closed, including a wrap that returns unwrapped argv; the contract is in
+  [security](security.md) ("Per-session masks"). Default `SessionMasks()`; a
+  companion without the method asks for nothing.
 - `SlackEnterpriseGate.heartbeat_safe_tools() -> frozenset[str]` — consulted by
   `slack/gateway_runtime/tool_policy.py::_is_heartbeat_safe_tool` after the core
   branches, matched only as the exact trusted `@server/tool` identity. Default
@@ -1682,6 +1692,24 @@ is byte-identical) with no `CONTRACT_VERSION` bump.
   list of the spawns that add it, so it never counts the server where a spawn
   does not add it. Read through `getattr`, so an edition provider that predates
   it names none. Default `()`. v1 addition, no `CONTRACT_VERSION` bump.
+- `McpToolingProvider.launch_token_normalizer(token: str) -> str` — WIRED:
+  `mcp_gateway.launch_approval_normalize.normalized_command_hash` maps each
+  argument of an MCP launch through it (the command stays literal in the
+  digest, so a changed program is still refused), in the gateway's rewrite pass
+  (`LaunchApprovals.admit`) and the operator's approval writer
+  (`launch_approval.approve`), so an approved launch whose only change is a
+  folded version folder keeps its approval (security.md). `hashing.hash_command`
+  never calls it, so the pool key, the broker stub and gatewayd's check stay
+  literal. A launch whose arguments it leaves unchanged, a call that raises or returns a
+  non-string, and a provider without the method (read through `getattr`) fold
+  nothing. Default returns the token unchanged. v1 addition, no
+  `CONTRACT_VERSION` bump.
+- `McpToolingProvider.folder_free_mcp_servers() -> FrozenSet[str]` — WIRED:
+  `mcp_gateway.folder_use` reads it through `getattr`, so MCP Management shares a
+  listed server with the page-wide switch like Kiro Crew's own instead of keeping
+  it in each chat until the person turns its Share switch on (spec:
+  `mcp-shareability.md`, "Folder use gates routing"). Default empty set; no
+  `CONTRACT_VERSION` bump.
 - `McpToolingProvider.extra_mcp_scopes() -> List[McpScope]` — provider-specific
   GLOBAL MCP config scopes. `/api/mcp/apply` and the MCP uninstall path write
   each returned scope's `global_json` (and strip its `agent_mcp_file`) IN

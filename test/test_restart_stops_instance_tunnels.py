@@ -106,6 +106,36 @@ class TestTheSeam:
         await run_pre_exec_stops()
 
     @pytest.mark.asyncio
+    async def test_a_run_logs_its_stops_sorted_and_each_one_that_finished(self, caplog):
+        cancelled = asyncio.Event()
+        register_pre_exec_stop("Sleep inhibitor", _recorder([], "sleep"))
+        register_pre_exec_stop("Hung", _hang(cancelled))
+        register_pre_exec_stop("Browser Harness", _recorder([], "browser"))
+
+        with caplog.at_level(logging.DEBUG, logger="kiro_crew.pre_exec_stops"):
+            await run_pre_exec_stops(
+                timeout=0.05, occasion="exit"  # flake-ok: the hung stop's timeout is the subject
+            )
+
+        records = [r for r in caplog.records if r.name == "kiro_crew.pre_exec_stops"]
+        assert [r.getMessage() for r in records if r.levelno == logging.INFO] == [
+            "pre-exec stops before exit: running 3: Browser Harness, Hung, Sleep inhibitor"
+        ]
+        finished = sorted(
+            r.getMessage().split(" finished in ")[0] for r in records if r.levelno == logging.DEBUG
+        )
+        assert finished == ["Browser Harness stop before exit", "Sleep inhibitor stop before exit"]
+
+    @pytest.mark.asyncio
+    async def test_an_empty_run_still_logs_its_count(self, caplog):
+        with caplog.at_level(logging.INFO, logger="kiro_crew.pre_exec_stops"):
+            await run_pre_exec_stops()
+
+        assert [r.getMessage() for r in caplog.records if r.name == "kiro_crew.pre_exec_stops"] == [
+            "pre-exec stops before restart: running 0: "
+        ]
+
+    @pytest.mark.asyncio
     async def test_a_registered_stop_runs_until_it_is_unregistered(self):
         seen: list[str] = []
         unregister = register_pre_exec_stop("A", _recorder(seen, "A"))

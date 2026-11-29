@@ -54,6 +54,7 @@ from kiro_crew.sandbox_plan import scrub_prefixes as _agent_scrub_prefixes
 from kiro_crew.sandbox_seals import (
     SandboxCeilingUnsealable,
     _materialize_kiro_mcp_registry,
+    _materialize_mate_ledger,
     _materialize_sealable_ceilings,
     _refuse_linked_models_leaf,
     _resolved_kiro_mcp_registry_targets,
@@ -89,6 +90,7 @@ from kiro_crew.sandbox_tiers import (
     _relocated_policy_cache_dirs,
     _resolved_install_root_targets,
     _resolved_kiro_agents_targets,
+    _resolved_mate_ledger_targets,
     _sandbox_policy,
     configured_readonly_layer,
 )
@@ -388,6 +390,7 @@ def _plan_cwd(request: sandbox_plan.SandboxRequest, host_paths: list[str]) -> st
         *request.extra_hidden_dirs,
         *request.extra_visible_dirs,
         *request.extra_private_dirs,
+        *request.extra_readonly_windows,
         *request.extra_expose_files,
         *host_paths,
     )
@@ -515,6 +518,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         for entry in (os.path.dirname(name), *_resolution_entries(name))
         if os.path.lexists(entry)
     )
+    mate_ledger_targets = tuple(_resolved_mate_ledger_targets())
     install_root_targets = tuple(_resolved_install_root_targets())
     # A renamed parent carries a seal away on both backends, so every entry resolving a
     # seal steps on is guarded, and so are the parents of its own spelling, which keep a
@@ -526,6 +530,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         for target in (
             *voice_runtime_parents,
             *kiro_cli_targets,
+            *mate_ledger_targets,
             *(os.path.join(home, rel) for rel in (*_CREW_READONLY_TARGETS, *app_readonly)),
             *relocated_crew_readonly,
             *install_root_targets,
@@ -708,11 +713,12 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         *voice_runtime_ancestor_guards,
         *kiro_agents_targets,
         *project_targets,
+        *mate_ledger_targets,
         *install_root_targets,
         *readonly_ancestor_guards,
         *project_ancestor_guards,
     ]
-    return sandbox_plan.PlanHost(
+    host = sandbox_plan.PlanHost(
         home=home,
         cwd=_plan_cwd(request, host_paths),
         tier_dirs=tier_dirs,
@@ -736,6 +742,7 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
         voice_runtime_ancestor_guards=voice_runtime_ancestor_guards,
         kiro_agents_targets=kiro_agents_targets,
         project_mcp_targets=project_targets,
+        mate_ledger_targets=mate_ledger_targets,
         install_root_targets=install_root_targets,
         readonly_ancestor_guards=readonly_ancestor_guards,
         project_ancestor_guards=project_ancestor_guards,
@@ -768,6 +775,21 @@ def _live_plan_host(request: sandbox_plan.SandboxRequest) -> sandbox_plan.PlanHo
             _runtime_dir_is_durable(sandbox_plan.user_runtime_root(uid)) if namespace else False
         ),
     )
+    # Call-time import, so the facade's census of this module's names is unchanged.
+    import dataclasses
+
+    caps = sandbox_plan.CAPABILITIES[request.backend]
+    sources = sandbox_plan._mask_sources(sandbox_plan._tier_dirs(request, host, caps), host)
+    return dataclasses.replace(
+        host,
+        mask_target_spellings=tuple(
+            dict.fromkeys(
+                resolved
+                for source in sources
+                if os.path.exists(source) and (resolved := os.path.realpath(source)) != source
+            )
+        ),
+    )
 
 
 def _spawn_plan(
@@ -783,6 +805,7 @@ def _spawn_plan(
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     extra_expose_files: tuple[str, ...] = (),
     fail_closed_file_masks: tuple[tuple[str, int, int], ...] = (),
@@ -810,6 +833,7 @@ def _spawn_plan(
         extra_visible_dirs=tuple(extra_visible_dirs),
         extra_private_dirs=tuple(extra_private_dirs),
         extra_private_dir_ids=tuple(extra_private_dir_ids),
+        extra_readonly_windows=tuple(extra_readonly_windows),
         extra_writable_dirs=tuple(extra_writable_dirs),
         extra_expose_files=tuple(extra_expose_files),
         fail_closed_file_masks=tuple(fail_closed_file_masks),
@@ -837,6 +861,7 @@ def _build_launcher_script(
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     extra_expose_files: tuple[str, ...] = (),
     fail_closed_file_masks: tuple[tuple[str, int, int], ...] = (),
@@ -867,6 +892,7 @@ def _build_launcher_script(
             extra_visible_dirs=extra_visible_dirs,
             extra_private_dirs=extra_private_dirs,
             extra_private_dir_ids=extra_private_dir_ids,
+            extra_readonly_windows=extra_readonly_windows,
             extra_writable_dirs=extra_writable_dirs,
             extra_expose_files=extra_expose_files,
             fail_closed_file_masks=fail_closed_file_masks,
@@ -887,6 +913,7 @@ def _build_seatbelt_profile(
     extra_hidden_dirs: tuple[str, ...] = (),
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     extra_expose_files: tuple[str, ...] = (),
     project_folder: str = "",
@@ -904,6 +931,7 @@ def _build_seatbelt_profile(
             extra_hidden_dirs=extra_hidden_dirs,
             extra_visible_dirs=extra_visible_dirs,
             extra_private_dirs=extra_private_dirs,
+            extra_readonly_windows=extra_readonly_windows,
             extra_writable_dirs=extra_writable_dirs,
             extra_expose_files=extra_expose_files,
             project_folder=project_folder,
@@ -924,6 +952,7 @@ def namespace_argv(
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     extra_expose_files: tuple[str, ...] = (),
     exec_cwd: str = "",
@@ -952,6 +981,8 @@ def namespace_argv(
     _materialize_sealable_ceilings(_required_targets)
     # kiro-cli's MCP registry the same way, but best-effort: never a refusal.
     _materialize_kiro_mcp_registry()
+    # The Bot-move ledger (a moved Bot's held limits) refuses like the ceilings.
+    _materialize_mate_ledger(_required_targets)
     # The mask loop has the same guard (``isdir``), so the on-demand hidden
     # directories get the same treatment for the same reason.
     _materialize_maskable_dirs(_required_targets)
@@ -1093,6 +1124,7 @@ def namespace_argv(
         extra_visible_dirs=extra_visible_dirs,
         extra_private_dirs=extra_private_dirs,
         extra_private_dir_ids=extra_private_dir_ids,
+        extra_readonly_windows=extra_readonly_windows,
         extra_writable_dirs=extra_writable_dirs,
         extra_expose_files=extra_expose_files,
         required_mask_targets=tuple(_required_targets),
@@ -1163,6 +1195,7 @@ def sandbox_exec_argv(
     extra_visible_dirs: tuple[str, ...] = (),
     extra_private_dirs: tuple[str, ...] = (),
     extra_private_dir_ids: tuple[tuple[str, int, int], ...] = (),
+    extra_readonly_windows: tuple[str, ...] = (),
     extra_writable_dirs: tuple[str, ...] = (),
     extra_expose_files: tuple[str, ...] = (),
     project_folder: str = "",
@@ -1300,6 +1333,7 @@ def sandbox_exec_argv(
         extra_hidden_dirs=extra_hidden_dirs + tuple(m.path for m in alias_masks),
         extra_visible_dirs=extra_visible_dirs,
         extra_private_dirs=extra_private_dirs,
+        extra_readonly_windows=extra_readonly_windows,
         extra_writable_dirs=extra_writable_dirs,
         extra_expose_files=extra_expose_files,
         project_folder=project_folder,

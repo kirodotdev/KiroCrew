@@ -46,10 +46,15 @@ LESSON_FOLD_MODES = ("off", "enforce")
 #: ``memory.rule_authority_order`` values; :mod:`kiro_crew.memory_rule_authority` says what each does.
 RULE_AUTHORITY_ORDER_MODES = ("off", "enforce")
 #: ``memory.relevance_rule`` values; :mod:`kiro_crew.memory_relevance_rule` says what each does.
-RELEVANCE_RULE_MODES = ("off", "shadow", "enforce")
+#: Any other stored value, ``shadow`` included, reads as the default (``relevance_rule_mode_from``).
+RELEVANCE_RULE_MODES = ("off", "enforce")
 
 #: ``memory.member_lesson_dedup`` values; :mod:`kiro_crew.memory_lesson_dedup` says what each does.
 MEMBER_LESSON_DEDUP_MODES = ("off", "shadow", "enforce")
+
+#: ``memory.inject_lessons_per_turn`` values. ``shadow`` sends nothing and records
+#: what ``enforce`` would send (``context_assembly.store_admission.turn_lessons_block``).
+INJECT_LESSONS_PER_TURN_MODES = ("off", "shadow", "enforce")
 
 #: ``memory.dream`` values; :mod:`kiro_crew.memory_dream` says what each does.
 DREAM_MODES = ("off", "propose")
@@ -552,7 +557,9 @@ class MemoryConfig:
             "finding instead, and gives an agent-triggered learn_add its own source. "
             "A span with a message from you keeps its tiers; judging each lesson by "
             "your own words is memory.lesson_tier_policy. Stored lessons are never "
-            "changed.",
+            "changed. Whether a kirocrew learn add run counts as an agent's is "
+            "decided by a best-effort check, not a boundary; on Windows it reads "
+            "only the environment Kiro Crew gives an agent's processes.",
             enum=list(LESSON_ORIGIN_GATE_MODES),
         ),
     )
@@ -633,18 +640,17 @@ class MemoryConfig:
         ),
     )
     relevance_rule: str = field(
-        default="off",
+        default="enforce",
         metadata=_meta(
             "Relevance Rule",
             "Which word matches let past findings, task facts and the activity "
-            "block (projects, history) into a new session. 'off' (default) keeps "
-            "today's blocks. 'shadow' keeps today's blocks and only records, in "
-            "the injection receipt and within fixed size caps, which rows the new "
-            "rule would add or drop. 'enforce' counts only words of 3 or more "
-            "letters or digits and two-character pairs of Chinese or Japanese "
-            "text, and admits a task fact only with the evidence the private "
-            "store already asks for. The rule block is unchanged and no stored "
-            "row is changed.",
+            "block (projects, history) into a new session. 'enforce' (default) "
+            "counts only words of 3 or more letters or digits and two-character "
+            "pairs of Chinese, Japanese or Korean text, and admits a task fact "
+            "only with the evidence the private store already asks for. 'off' "
+            "restores the old blocks, where any shared word counts, even one of 1 "
+            "or 2 letters. A stored 'shadow' reads as 'enforce'. The rule block is "
+            "unchanged and no stored row is changed.",
             enum=list(RELEVANCE_RULE_MODES),
         ),
     )
@@ -677,14 +683,18 @@ class MemoryConfig:
             "Inject the learned-corrections and user-profile blocks into " "new-session context.",
         ),
     )
-    inject_lessons_per_turn: bool = field(
-        default=False,
+    inject_lessons_per_turn: str = field(
+        default="off",
         metadata=_meta(
             "Lessons Per Message",
             "On each follow-up message, add up to three stored lessons that match it "
             "and have not been shown in the session yet. The session-start block "
             "holds only what fits its budget; this adds the rest as the topic "
-            "reaches them. Requires inject_lessons.",
+            "reaches them. 'off' (default) adds nothing. 'shadow' adds nothing "
+            "either and records, in the local injection receipts, which lessons "
+            "'enforce' would add. 'enforce' adds them. A stored true reads as "
+            "'enforce' and false as 'off'. Requires inject_lessons.",
+            enum=list(INJECT_LESSONS_PER_TURN_MODES),
         ),
     )
     inject_activity: bool = field(
@@ -825,10 +835,28 @@ def member_lesson_dedup_mode_from(raw: object) -> str:
 
 
 def relevance_rule_mode_from(raw: object) -> str:
-    """A stored ``memory.relevance_rule``, or the field default for anything unknown."""
+    """A stored ``memory.relevance_rule``, or the field default for anything unknown.
+
+    ``shadow`` is not one of its modes, so a stored one reads as the default.
+    """
     if isinstance(raw, str) and raw in RELEVANCE_RULE_MODES:
         return raw
     return str(field_default(MemoryConfig, "relevance_rule"))
+
+
+def inject_lessons_per_turn_mode_from(raw: object) -> str:
+    """A stored ``memory.inject_lessons_per_turn``, or the field default for anything unknown.
+
+    The setting was a boolean before it had a shadow mode, so a stored ``true``
+    reads as ``enforce`` and ``false`` as ``off``.
+    """
+    if raw is True:
+        return "enforce"
+    if raw is False:
+        return "off"
+    if isinstance(raw, str) and raw in INJECT_LESSONS_PER_TURN_MODES:
+        return raw
+    return str(field_default(MemoryConfig, "inject_lessons_per_turn"))
 
 
 def dream_mode_from(raw: object) -> str:

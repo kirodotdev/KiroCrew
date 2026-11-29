@@ -12,7 +12,9 @@ import os
 import threading
 import weakref
 from collections import deque
+from collections.abc import Hashable, Mapping
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Callable
 
 from aiohttp import web
@@ -248,6 +250,9 @@ class DashboardState:
     _published_slot_keys: "frozenset[str]" = frozenset()
     # Whether a slot-set shrink still owes the Older Sessions listing a ``history`` refresh.
     _listing_refresh_owed: bool = False
+    # Each agents folder's signature as the last turn end saw it (dashboard/agent_folders.py).
+    # Replaced, never mutated, so the class default is never shared state.
+    _agent_folder_signatures: "Mapping[tuple[str, str], Hashable]" = MappingProxyType({})
 
     _slots_broadcast_last: float = 0.0
 
@@ -759,7 +764,8 @@ class DashboardState:
         self.restore_front_keys: list[str] = []
         # Return-triggered warm task briefs: when each thread was last on screen
         # in an owner view (wall time, this process only), a read-saving "not
-        # eligible before" cache, and the live tasks. The claim and the durable
+        # eligible before" cache (it holds each thread's away anchor), and the
+        # live tasks. The claim and the durable
         # away fallback live in the transcript.
         self._warm_task_brief_last_seen: dict[str, float] = {}
         self._warm_task_brief_not_before: dict[str, float] = {}

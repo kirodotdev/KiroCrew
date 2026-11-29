@@ -59,7 +59,7 @@ intra-package imports per module, so the direction cannot drift:
 ```
 __init__, validate, dsl, schema, events, registry, store,
 agent_exec, agent_pool, preview, budget_watch   (leaves: no sibling imports, or __init__ only)
-library                         (definition persistence; may import store)
+library                         (definition persistence; may import store, validate)
 update_from_run                 (run-to-revision update; may import library, validate, registry;
                                  handed the service, never imports it)
     ↑
@@ -1271,10 +1271,40 @@ same revision rather than silently accepting both and losing one writer's source
 and stops a removal and an update from interleaving so that neither undoes the
 other.
 
+Built-in workflows are a read-only tier shipped as package data in
+`src/kiro_crew/builtin_workflows/` (`setup.cfg` `package_data`). Each
+`<slug>.py` whose name is a slug and whose source passes `validate` reads as a
+record with id `builtin:<slug>`, `builtin: true`, and a `revision` made from the
+first 7 hex digits of its source hash, so a run or a copy that records
+`builtin:<slug>@<revision>` names the exact source. The directory is read on every
+read, like the folder; a missing directory reads as no built-ins, and an
+unreadable or invalid file is skipped with a warning. `list`, `get`, `search`,
+`has_live` and `lineage_candidates` merge the tier with the folder. A built-in's
+id and slug reach the built-in before any tombstone or folder record, so no user
+entry shadows one; slug allocation counts them as taken, so a save or rename gets
+a numbered slug and an `exact_slug` save is refused. A folder record that already
+holds a built-in's slug keeps working by its id, its slug listed in
+`shadowed_refs`. `update` and `remove` on a built-in raise
+`BuiltinWorkflowError` ("save a copy"); the service answers `builtin: true`, the
+PATCH and DELETE routes answer 409 `workflow_definition_builtin`, and a
+`workflow.update` card is refused as `builtin`. A folder record's own `builtin`
+field is dropped on read, so only the package tier is built in. The first
+built-in, `ci-red-triage`, is read-only by instruction (every node prompt
+carries the read-only charter and marks CI text as untrusted data; the nodes run
+with the default agent's tools under the usual sandbox and permission gate): a collect node lists the red checks, a
+pipeline classifies each (`pr`, `main`, `flake`, `infra`, `timeout`) and looks
+for an open fix PR when the cause is `main`, and the script maps each cause to an
+action; a node that fails drops only its own check, listed in `dropped`. A run
+of a built-in is already reusable, so promoting it is refused like any saved
+run; a copy is saved from the source. A built-in keeps only its current
+revision, so lineage to a revision an upgrade replaced no longer resolves.
+
 The library reads every `*.json` file in its folder and keys each record by its
 `id` field, not by its file name, so a copied or restored record file is a live,
 runnable definition under whatever name it has, unless a removed record holds its
-id and slug (below).
+id and slug (below). A file saved as UTF-8 with a byte-order mark reads like one
+without it; a UTF-16 or UTF-32 file is skipped like any unreadable file, and its
+warning names the encoding and says to re-save it as UTF-8.
 
 Removal is a tombstone, not a file delete. `remove(ref)` sets `removed_at` on the
 record and keeps every revision on disk as stored, without re-running the
@@ -1608,7 +1638,11 @@ never spawns `kiro-cli` in tests. Two production adapters:
   restarts at `:0`), released with `cleanup=True` afterwards. A `session=<key>`
   call reuses the named session, which persists so a stateful chain keeps its
   history. Each step runs through `llm_helpers.stream_and_collect` with
-  `AUTO_APPROVE` and `max_turns=_MAX_TURNS_PER_STEP`. A turn that ends `cancelled`
+  `AUTO_APPROVE` and `max_turns=_MAX_TURNS_PER_STEP`. Both executors hand it the
+  step session's `channel_spec_hooks.SessionSpecGate`, which asks the step agent's
+  own spec `preToolUse` hooks first on each permission request of a session that
+  reports Crew firing them, so their exit 2 refuses the call before the automatic
+  approval. A turn that ends `cancelled`
   or `error: cancel unacked` (a gateway stop or session reset cancelled it; a run
   cancel or step timeout cancels the task instead) raises `WorkflowStepInterrupted`
   through `StepStopWatch`, in both executors, so its cut-off text never becomes the
@@ -1686,6 +1720,25 @@ never spawns `kiro-cli` in tests. Two production adapters:
   (`shutdown`) releases then `destroy()`s each session: `release(cleanup=True)`
   alone would not reap a `wf-pool:` key (its file-cleanup branch only fires for
   `subagent:` keys), leaking a warm `kiro-cli` process across runs.
+
+  **On the launching chat's KAS process** (`workflows/shared_nodes.py`). Both
+  executors acquire a step's session through `acquire_step_session`: when
+  `shared_host` names a runtime, the session opens there through
+  `SessionManager.open_task_session(runtime=...)` (registered like a task-run step,
+  its provider carrying the step key so its per-turn tenancy claim binds it), and a
+  model the step or run names is applied per session (`apply_configured_model`).
+  `shared_host` answers the launching chat's runtime only when `agent.session_sharing`
+  is on, the chat's provider is live and `is_session_sharing_eligible` (on KAS,
+  `runtime_hosts_subagents`), the runtime is KAS, the step names no effort, backend
+  or `session=`, the run carries no `extra_env`, member context or non-persistent
+  memory mode, the agent has no configured session effort, the step's `cwd` is unset
+  or the chat's folder, the chat's process carries no AWS profile the step would not,
+  and fewer than `KAS_SHARED_NODES_PER_PARENT` (8) steps sit on it. Otherwise, and
+  whenever the shared open raises or `open_task_session` takes its own dedicated
+  path, the step gets the `get_or_create` start above with every argument it had.
+  A shared step's session is always destroyed at its end on the cold path, and at
+  `shutdown` on the pool. Covered by `test/test_workflows_shared_nodes.py` and the
+  opt-in live lane `test/test_workflows_shared_nodes_real.py`.
 
   `_MAX_TURNS_PER_STEP` is imported from `agent_exec` rather than duplicated, so
   one edit retunes both paths; `test_workflows_agent_pool.py` pins them equal.

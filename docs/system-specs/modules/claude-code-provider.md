@@ -137,7 +137,10 @@ recovers a lost session; if the fresh process fails too, the give-up line shows
 the provider's own remedy. See the Lost backend session entry in
 [error handling](../common/error-handling.md). The trigger is the provider's
 `errorKind`, not a harness check, so any backend that emits that kind is
-recycled the same way.
+recycled the same way. Likewise a session the adapter does not hold is
+answered on newer releases (verified on 0.107.0) with the ACP SDK's `-32002`
+`Resource not found` and a `data.sessionId`, not "Session not found" text;
+Crew reads that frame structurally and takes the same lost-session recovery.
 
 ### Overloaded answers
 
@@ -790,7 +793,15 @@ the full `mcpServers` array: `send_message`, `cron_add`, `spawn_run` and the spe
 servers. A cron job on such a project delivers its result. The cost is that
 project-scope config does not load on this path either: its `settings.json` env and
 plugins, and its `CLAUDE.md` memory files, which the SDK loads only with the
-`project` source. The runtime warning names the same list.
+`project` source. The runtime warning names the same list. Crew's steering load
+therefore keeps its `AGENTS.md` copy on this path even when the project's `CLAUDE.md`
+imports that file. `_claude_session_meta` records, as it builds each envelope,
+whether it carried `settingSources` (`_claude_project_memory_loaded`, cleared before
+the next envelope and at `_reset_state`); `ClaudeAcpClient.loads_project_memory`
+answers True only for an envelope that carried none, and `AcpProvider` passes that to
+context assembly, which then leaves out an `AGENTS.md` the project's `CLAUDE.md`
+links to or directly imports
+([memory-skills-hooks](memory-skills-hooks.md), the steering-resources paragraph).
 
 What the project tiers REFUSE is carried, not dropped. Leaving a tier out must drop its
 allows, never its restrictions, so `_project_settings_restrictions` reads the
@@ -1004,7 +1015,16 @@ stamped with an Agent call that has no link, still yields an activity event that
 it as a child's, with no title and nothing stored. A session directive is refused
 from any call an activity event names, with or without a card (`_native_child_tc` on
 the dashboard, as the messaging driver's own set), so no child can act on the
-parent's chat. The ids outlive
+parent's chat. A call can be named a child's first on a `tool_call_update`: the
+adapter emits a call eagerly, naming no parent, when Claude Code asks permission for
+it before the spawning Agent call has streamed, and the streamed `tool_use` then
+stamps the parent on an update or routes the update to the child's session. Both
+transports mark the call on that update, ahead of the frame's own events, so a
+result on the same frame finds the mark (`client_native_children._late_child_mark`,
+`session_handle_claude_children._child_session_call_marks`). A call may be marked
+again on each later update, which is harmless: every reader of the mark is
+idempotent. A permission request the adapter sends before the parent is known
+still reads as the parent's: nothing on that request names the child. The ids outlive
 the turn, because a background child keeps running after the turn that started it;
 a later turn that reads one of its frames lists it again. The parent is the boundary,
 as for a kiro-cli child: a `spawn_continue` or `POST /api/spawn` resume naming a child

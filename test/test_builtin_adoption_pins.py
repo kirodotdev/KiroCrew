@@ -208,11 +208,11 @@ _SHIPPED_PINS = [
     {
         "name": "pptx-maker",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-pptx-maker",
-        "commit": "b5b54b0a0574af13f208df8a6424a3dc4d114485",
-        "version": "0.3.5",
-        "treeSha256": "d279ec97d4350d6c5ec92afa82859a99b53a12c232ad226dee4c731a65af1aca",
-        "archiveSha256": "d30a4ed14f1ab2e65c08bd1b62a288093b1aae24ed98103e4e1a1851a653a378",
-        "minAppSdkLevel": 14,
+        "commit": "f2b6ed42e1b344b4cad43780c75b8fa05afac00e",
+        "version": "0.3.6",
+        "treeSha256": "34dd003f415949f96d70a697231ed53d22a87152b9d4c8b03ee12271f4291b80",
+        "archiveSha256": "64855155051d5b27a71dbcef864bb6e83ffdb591621e97e4d5e6993d04e58f2d",
+        "minAppSdkLevel": 20,
         "legacyNav": {"route": "/pptx-maker", "icon": "Presentation"},
     },
     {
@@ -288,11 +288,11 @@ _SHIPPED_PINS = [
     {
         "name": "meetings",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-meetings",
-        "commit": "a1e710690930abc025f051a97e20fe9db502d7f7",
-        "version": "0.1.3",
-        "treeSha256": "3bb25cb8eb58fbc0373c5c5a61df768cdf43c0ebfef0c6f6444b181003b202e4",
-        "archiveSha256": "7514bb05c9924e2610cba97ac8b12bf46a7d85ec9b5534a15bc9421482fce30c",
-        "minAppSdkLevel": 7,
+        "commit": "8de3b7b631ce9221aa6b2e745029513425f818dd",
+        "version": "0.1.4",
+        "treeSha256": "8a0ed67bccc9624e874569c90f545189afc1ca83a9e6e9f7792c2ef766af5a9e",
+        "archiveSha256": "5082d2fcab5db742973aad3e8c5ecf27db8c69ac74a8e75f50048601a3246ab6",
+        "minAppSdkLevel": 14,
         "legacyNav": {"route": "/meetings", "icon": "CalendarClock"},
     },
     {
@@ -900,6 +900,11 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"backend/_host.py": "def f(ctx):\n    return ctx.webhook_source.refusal()\n"},
             {"ctx.webhook_source": 7},
         ),
+        (
+            {},
+            {"backend/engine.py": "def f(ctx):\n    return ctx.verified_download\n"},
+            {"ctx.verified_download": 20},
+        ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),
         (
@@ -981,6 +986,34 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
         ({}, {"backend/routes.py": "def canonical_file_path(p):\n    return p\n"}, {}),
         (
             {},
+            {
+                "backend/_host.py": "from kiro_crew.apps import backend_sdk as sdk\n",
+                "backend/run.py": "out = await sdk.run_sandboxed_async(argv, max_output_bytes=9)\n",
+            },
+            {
+                "kiro_crew.apps.backend_sdk": 7,
+                "kiro_crew.apps.backend_sdk.max_output_bytes": 17,
+            },
+        ),
+        ({}, {"backend/runtime.py": "def run(cmd, max_output_bytes=None):\n    pass\n"}, {}),
+        (
+            {},
+            {
+                "backend/_host.py": (
+                    "def audit_or_refuse(ctx):\n"
+                    "    return getattr(ctx.audit, 'record_or_raise', None)\n"
+                )
+            },
+            {"ctx.audit.record_or_raise": 17},
+        ),
+        (
+            {},
+            {"backend/hooks.py": "def f(ctx):\n    ctx.audit.record_or_raise('git', 'invoked')\n"},
+            {"ctx.audit.record_or_raise": 17},
+        ),
+        ({}, {"tests/fakehost.py": "ctx.audit.record_or_raise('git', 'invoked')\n"}, {}),
+        (
+            {},
             {"tests/fakehost.py": "from kiro_crew.apps.backend_sdk import canonical_file_path\n"},
             {},
         ),
@@ -1027,6 +1060,41 @@ def test_the_pin_tool_holds_a_later_backend_sdk_name_at_its_own_level(monkeypatc
         refusal = tool._sdk_level_refusal(NAME, level - 1, uses)
         assert refusal is not None
         assert f"--min-sdk-level {level}" in refusal and seam in refusal
+        assert tool._sdk_level_refusal(NAME, level, uses) is None
+
+
+def test_the_pin_tool_holds_a_later_keyword_and_audit_method_at_their_level(monkeypatch, tmp_path):
+    from builtin_adoption_helpers import repository_manifest, write_tree
+
+    from kiro_crew.apps import audit_sdk, backend_sdk
+
+    tool = _pin_tool(monkeypatch)
+    cases = [
+        (
+            f"kw-{keyword}",
+            "from kiro_crew.apps import backend_sdk\n"
+            f"backend_sdk.run_sandboxed_async(['x'], {keyword}=1)\n",
+            f"{backend_sdk.__name__}.{keyword}",
+            level,
+        )
+        for keyword, level in sorted(backend_sdk._KEYWORD_LEVELS.items())
+    ] + [
+        (
+            f"method-{method}",
+            f"def f(ctx):\n    ctx.audit.{method}('op', 'ok')\n",
+            f"ctx.audit.{method}",
+            level,
+        )
+        for method, level in sorted(audit_sdk.METHOD_LEVELS.items())
+    ]
+    assert cases
+    for label, source, seam, level in cases:
+        tree = write_tree(tmp_path / label, repository_manifest(), {"backend/_host.py": source})
+        uses = tool._seam_level_uses(tree)
+        assert uses[seam] == level > backend_sdk.BACKEND_SDK_LEVEL, label
+        assert level <= backend_sdk.SDK_LEVEL, label
+        refusal = tool._sdk_level_refusal(NAME, level - 1, uses)
+        assert refusal is not None and f"--min-sdk-level {level}" in refusal and seam in refusal
         assert tool._sdk_level_refusal(NAME, level, uses) is None
 
 

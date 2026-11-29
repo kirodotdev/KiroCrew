@@ -273,7 +273,7 @@ full suites are CI's job and the Phase 3 poll is the authority on them.
      that applies to this diff.
 
 2. **Local review — one read-only, model-pinned subagent per profile
-   reviewer**, briefed by `local_review.py --base origin/<base>` from CI's own
+   reviewer**, briefed by `local_review.py --base refs/remotes/origin/<base>` from CI's own
    workflows. Read `references/local-review.md` before you dispatch them: the
    launch batch, exit 40, model fallback and the read-only charter. On exit 40, brief
    from `references/fallback-charters.md`.
@@ -298,7 +298,7 @@ the commands in `references/cancel-runs.md`.
 flake ledger, and rerun at most once, only what failed; never re-push an
 identical tree. Read `references/rerun-red.md` first.
 
-1. **Push only the reviewed commit.** Require a clean index/worktree and fail closed unless `[ "$(git rev-parse HEAD)" = "$REVIEWED_SHA" ]`; any intervening mutation returns to Phase 2. Run the post-squash guard (`single_commit` only): `python3 $SKILL_DIR/scripts/push_guard.py --base <base> --require-single-on-base` — **0** safe, **40** do NOT push (read each diff; name yours after `--`; it also checks `prepare-pr-sweep.md`, read stderr), **41** follow the remedy, **2** env.
+1. **Push only the reviewed commit.** Require a clean index/worktree and fail closed unless `[ "$(git rev-parse HEAD)" = "$REVIEWED_SHA" ]`; any intervening mutation returns to Phase 2. Run the post-squash guard (`single_commit` only): `python3 $SKILL_DIR/scripts/push_guard.py --base <base> --require-single-on-base` — **0** safe, **40** do NOT push (read each diff; name yours after `--`; it also checks `prepare-pr-sweep.md`, read stderr), **41** follow the remedy, **2** env. A base that moved on while the commit was reviewed is not a refusal: the guard checks the commit still merges into the fresh base, so push it as reviewed, with no rebase and no new review round; only a conflict refuses.
 
    **SHA-pinned force-with-lease.** Record `LEASE_SHA=$(git rev-parse origin/<branch>)` at iteration start, BEFORE Phase 1's fetch. **First push (no `origin/<branch>`): skip the clobber check and `git push origin <branch>`.** Otherwise check the pre-squash HEAD: `git merge-base --is-ancestor origin/<branch> HEAD` — if it fails, a maintainer commit is on the remote that local history never had; STOP, re-sync, re-include it. Do not re-run that check after the squash. Then `git push --force-with-lease=<branch>:$LEASE_SHA origin <branch>`.
 

@@ -45,7 +45,8 @@ import SpecHooksRunNowhereNotice, {
   projectHookFilesNoticeDismissed,
   specHooksRunNowhereDismissed,
 } from '../pages/chat/SpecHooksNotice'
-import { SystemNoticeRow, isSystemNoticeRow } from '../pages/chat/CompactionCard'
+import { SystemNoticeRow } from '../pages/chat/CompactionCard'
+import { isSystemNoticeRow } from '../lib/systemNotice'
 import { replyShowsFooter, replyTurnStats } from '../pages/chat/replyFooter'
 import { toolRailColor } from '../utils/toolRailColor'
 import SkillLoadCard, { isSkillLoadRow } from '../pages/chat/SkillLoadCard'
@@ -59,7 +60,7 @@ import { warmBriefBodyOf } from '../components/chat/WarmBriefCard'
 import { grillRowId } from '../components/chat/GrillCard'
 import { grillKeysSentAfter } from './protocol/grillMarker'
 import { ToolDetails } from '../pages/chat/ToolDetails'
-import { isSubagentCompletionMessage } from '../pages/chat/subagentCompletion'
+import { isSubagentCompletionMessage } from '../lib/subagentCompletion'
 import { REASONING_ROLES, stripAppEnvelope } from '../pages/chat/groupDisplayItems'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import MessageErrorBoundary from '../components/MessageErrorBoundary'
@@ -595,6 +596,10 @@ export interface AssistantBubbleOptions {
   /** Who the reply's offscreen speaker heading names (a crewmate's chat: the
    *  crewmate). Absent: the product name, as on the main chat. */
   speakerName?: string
+  /** The selection toolbar's Quote hint, for a host whose `ctx.onQuote` fills
+   *  a composer other than the main chat's (the Side Chat). Absent: the
+   *  main-chat hint. */
+  quoteHint?: string
 }
 
 /**
@@ -664,6 +669,7 @@ export function renderAssistantBubble(
       onArtifactOpen={ctx.onArtifactOpen}
       onQuote={ctx.onQuote}
       onAsk={ctx.onAsk}
+      quoteHint={opts.quoteHint}
       // Session routing, from the host or absent. `MarkdownRenderer` gates on
       // (`onSessionOpen` AND `sessions`), so a host that wires neither keeps the
       // plain navigating link it has today.

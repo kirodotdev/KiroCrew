@@ -30,6 +30,7 @@ from kiro_crew.acp import session_provider_keepalive as _sp_keepalive
 from kiro_crew.acp import session_provider_mcp_reinject as _sp_mcp_reinject
 from kiro_crew.acp import session_provider_native_children as _sp_children
 from kiro_crew.acp import session_provider_new_conversation as _sp_new_conversation
+from kiro_crew.acp import session_provider_permissions as _sp_permissions
 from kiro_crew.acp import session_provider_shared as _sp_shared
 from kiro_crew.acp import stale_compaction
 from kiro_crew.acp.client import (
@@ -72,8 +73,10 @@ from kiro_crew.acp.types import (
     ACP_BACKENDS_MEMBER_TOOL_LIMITS,
     STOP_REASON_CANCEL_UNACKED,
     STOP_REASON_END_TURN,
+    JsonRpcMessage,
 )
 from kiro_crew.agent_sdk import host_auth
+from kiro_crew.agent_sdk.capabilities import capabilities_for
 from kiro_crew.agent_sdk.steer_origin import STEER_ORIGIN_USER
 from kiro_crew.agent_sdk.tool_gate import ADAPTER_EXPOSED_CREDENTIAL_LEAVES
 from kiro_crew.constants import COMPACT_WAIT_TIMEOUT_SECS
@@ -95,7 +98,6 @@ from kiro_crew.session_token_sig import (  # noqa: F401 - session_provider_claim
 )
 from kiro_crew.tracing import turn_anomalies
 from kiro_crew.tracing import turns as trace_turns
-from kiro_crew.trust_patterns import GrantDeadline
 
 logger = logging.getLogger(__name__)
 
@@ -155,6 +157,9 @@ class AcpSessionProvider(LLMProvider):
     _kas_unconfirmed_runtime: Any = None
     #: Saved on an unconfirmed KAS close: the session_id to retry the remote close for.
     _kas_unconfirmed_session_id: str | None = None
+    #: The chat's consent hook (``set_mcp_consent_hook``), installed again on the
+    #: runtime after an MCP re-injection reload. None: no chat follows.
+    _mcp_consent_hook: Callable[[dict[str, str]], bool] | None = None
 
     # Applying a dashboard MCP config change to this live session by re-sending
     # its projection: ``kiro_crew.acp.session_provider_mcp_reinject``.
@@ -248,6 +253,9 @@ class AcpSessionProvider(LLMProvider):
         # Set by a dashboard MCP write on a re-injecting host; applied at the
         # next turn boundary (``apply_pending_mcp_reinjection``).
         self._mcp_reinject_pending: bool = False
+        # A shared KAS sub-agent's tenancy from its bind to its shutdown
+        # (``hold_shared_session``); None otherwise.
+        self._session_claim: str | None = None
 
     # ── LLMProvider interface ──
 
@@ -315,7 +323,9 @@ class AcpSessionProvider(LLMProvider):
         because a turn is what a signal destroys and because a claim paired inside
         one function cannot outlive it -- an object-lifetime claim would leak on
         any path that drops a provider without shutting it down, and a leaked
-        claim refuses that pid's kills for the life of the gateway.
+        claim refuses that pid's kills for the life of the gateway. A child on a
+        KAS parent also holds :meth:`hold_shared_session` from its bind, which
+        only its shutdown releases.
 
         Returns None for an owning provider, which already holds a lease for its
         whole session: a second claim would defend a process that is defended, and
@@ -406,6 +416,12 @@ class AcpSessionProvider(LLMProvider):
             )
         except Exception:
             logger.debug("_end_shared_turn: orphaned runtime teardown failed", exc_info=True)
+
+    # A shared KAS sub-agent's hold on its parent's process, and an owner's close of
+    # its own session on a process its refused kill left alive
+    # (``acp/session_provider_shared.py``).
+    hold_shared_session = _sp_shared.hold_shared_session
+    _close_own_session_left_on_process = _sp_shared.close_own_session_left_on_process
 
     @property
     def close_leaves_mcp_servers(self) -> bool:
@@ -566,6 +582,33 @@ class AcpSessionProvider(LLMProvider):
         """See LLMProvider. Installed on the runtime for this provider's current session."""
         self._runtime.set_mcp_sign_in_ended_hook(self._handle.session_id, hook)
 
+    def set_mcp_consent_hook(self, hook: Callable[[dict[str, str]], bool]) -> None:
+        """See LLMProvider. Kept here, so an MCP re-injection reload installs it again."""
+        self._mcp_consent_hook = hook
+        self._install_mcp_consent_hook()
+
+    def _install_mcp_consent_hook(self) -> None:
+        """Offer the current session's consent frames to the chat while no turn reads them.
+
+        A frame a turn would read goes on the queue as before. Any other takes the
+        dispatch loop's own checks (``_accept_oauth_request``): one they drop is
+        handled and not queued; one they pass goes to the chat's hook.
+        """
+        hook = self._mcp_consent_hook
+        if hook is None:
+            return
+        handle = self._handle
+
+        def deliver(frame: JsonRpcMessage) -> bool:
+            if handle.is_turn_active:
+                return False
+            accepted = handle._accept_oauth_request(frame)
+            if accepted is None:
+                return True
+            return hook(accepted) is True
+
+        self._runtime.set_mcp_consent_hook(handle.session_id, deliver)
+
     def mcp_sign_in_ended(self, server_name: str) -> bool:
         """See LLMProvider. The runtime holds a sign-in's slot until its attempt ends.
 
@@ -667,12 +710,20 @@ class AcpSessionProvider(LLMProvider):
                 killed = True
             except Exception:
                 logger.debug("AcpSessionProvider.shutdown: runtime kill failed", exc_info=True)
-            # The kill returning is not evidence the app servers under it are gone:
-            # a descendant that left the process group survives it. Only a whole
-            # tree confirmed dead settles the close (``_sp_shared.teardown_confirmed``).
-            sid = getattr(self._handle, "session_id", None)
-            if not (killed and _sp_shared.teardown_confirmed(self._runtime, sid, killed=True)):
-                _sp_shared.note_unconfirmed_teardown(self, self._runtime, sid)
+            closed = False
+            try:
+                closed = await self._close_own_session_left_on_process()
+            finally:
+                # The kill returning is not evidence the app servers under it are
+                # gone: a descendant that left the process group survives it. Only a
+                # whole tree confirmed dead settles the close
+                # (``_sp_shared.teardown_confirmed``), or, on a process a refused kill
+                # left alive, the host's answer to the close sent above.
+                sid = getattr(self._handle, "session_id", None)
+                if not closed and not (
+                    killed and _sp_shared.teardown_confirmed(self._runtime, sid, killed=True)
+                ):
+                    _sp_shared.note_unconfirmed_teardown(self, self._runtime, sid)
         else:
             # Session-sharing subagent: the runtime is SHARED with co-tenant
             # sessions (parent + sibling subagents), so we must NOT kill it.
@@ -703,27 +754,45 @@ class AcpSessionProvider(LLMProvider):
             # Before the first await, so a sharing decision made meanwhile sees it.
             self._runtime.subagent_departed = True
             try:
-                if self._handle.is_turn_active and not self.turn_survives_disconnect:
-                    try:
-                        await asyncio.wait_for(self._handle.cancel(), timeout=5.0)
-                    except Exception:
-                        logger.debug(
-                            "AcpSessionProvider.shutdown: session cancel failed", exc_info=True
-                        )
-            finally:
-                destroyed = False
                 try:
-                    await self._handle.destroy()
-                    destroyed = True
-                except Exception:
-                    logger.debug("AcpSessionProvider.shutdown: destroy failed", exc_info=True)
-                # Same judge as every other teardown branch (``teardown_confirmed``).
-                sub_sid = getattr(self._handle, "session_id", None)
-                if not (
-                    destroyed
-                    and _sp_shared.teardown_confirmed(self._runtime, sub_sid, killed=False)
-                ):
-                    _sp_shared.note_unconfirmed_teardown(self, self._runtime, sub_sid)
+                    if self._handle.is_turn_active and not self.turn_survives_disconnect:
+                        try:
+                            await asyncio.wait_for(self._handle.cancel(), timeout=5.0)
+                        except Exception:
+                            logger.debug(
+                                "AcpSessionProvider.shutdown: session cancel failed", exc_info=True
+                            )
+                finally:
+                    destroyed = False
+                    try:
+                        if (
+                            getattr(self._handle, "keep_transcript", False) is True
+                            and self._runtime.can_release() is True
+                        ):
+                            # A host whose teardown verb deletes the record (KAS) but
+                            # that can free a session and keep it: the record is
+                            # ``spawn_continue``'s resume material, so the session is
+                            # closed instead, and the tombstone pruner deletes the
+                            # record with the run folder.
+                            with self._runtime.keep_record_on_teardown(self._handle.session_id):
+                                await self._handle.destroy()
+                        else:
+                            await self._handle.destroy()
+                        destroyed = True
+                    except Exception:
+                        logger.debug("AcpSessionProvider.shutdown: destroy failed", exc_info=True)
+                    # Same judge as every other teardown branch (``teardown_confirmed``).
+                    sub_sid = getattr(self._handle, "session_id", None)
+                    if not (
+                        destroyed
+                        and _sp_shared.teardown_confirmed(self._runtime, sub_sid, killed=False)
+                    ):
+                        _sp_shared.note_unconfirmed_teardown(self, self._runtime, sub_sid)
+            finally:
+                # After the close, so the last party off an orphaned process ends it
+                # only once this session has left it (``hold_shared_session``).
+                claim, self._session_claim = getattr(self, "_session_claim", None), None
+                await self._end_shared_turn(claim)
             # destroy() deletes the shared-subagent session transcript
             # (~/.kiro/sessions/cli/{sid}.json+.jsonl); no separate cleanup call
             # needed. cleanup_session() below remains for the LLMProvider API.
@@ -867,7 +936,12 @@ class AcpSessionProvider(LLMProvider):
                     trace_turns.traced(
                         self,
                         self.essential_delivery.stream(
-                            message, send, lambda: self.context_incarnation
+                            message,
+                            send,
+                            lambda: self.context_incarnation,
+                            cancel_keeps_history=lambda: capabilities_for(
+                                self.backend
+                            ).keeps_history_on_cancel,
                         ),
                     ),
                 )
@@ -1141,58 +1215,18 @@ class AcpSessionProvider(LLMProvider):
         except AcpRuntimeError as exc:
             raise AcpError(str(exc)) from exc
 
-    async def approve_tool(
-        self,
-        request_id: str | int,
-        option_id: str | None = None,
-        *,
-        always: bool = False,
-        deadline: GrantDeadline | None = None,
-        withdraw_if: Callable[[], bool] | None = None,
-        deny_waivers: frozenset[str] = frozenset(),
-    ) -> bool:
-        """Approve a pending tool permission request. Accepts an explicit
-        option_id (signature parity with AcpClient.approve_tool); falls back to
-        allow_always/allow_once from `always`. A ``deadline`` is passed on to
-        the handle, which raises ``GrantEnded`` rather than send once it passes.
-        *withdraw_if* and *deny_waivers* are the handle's (see
-        AcpSessionHandle.approve_tool)."""
-        resolved = option_id or ("allow_always" if always else "allow_once")
-        withdrawal: dict[str, Any] = {}
-        if withdraw_if is not None:
-            withdrawal["withdraw_if"] = withdraw_if
-        if deny_waivers:
-            withdrawal["deny_waivers"] = deny_waivers
-        if deadline is None:
-            return await self._guarded(
-                self._handle.approve_tool(request_id, option_id=resolved, **withdrawal)
-            )
-        return await self._guarded(
-            self._handle.approve_tool(
-                request_id, option_id=resolved, deadline=deadline, **withdrawal
-            )
-        )
-
-    def take_batch_refusal(self, request_id: str | int) -> str | None:
-        """The handle's batch-guard refusal reason for *request_id*, taken once."""
-        return self._handle.take_batch_refusal(request_id)
-
-    async def reject_tool(self, request_id: str | int, reason: str = "") -> None:
-        """Reject a pending tool permission request.
-
-        *reason* is what the person typed with the rejection, passed on only when
-        given (see ``AcpSessionHandle.reject_tool``).
-        """
-        if reason:
-            await self._guarded(self._handle.reject_tool(request_id, reason=reason))
-        else:
-            await self._guarded(self._handle.reject_tool(request_id))
+    # Permission answers and kept refusal reasons: ``kiro_crew.acp.session_provider_permissions``.
+    approve_tool = _sp_permissions.approve_tool
+    take_batch_refusal = _sp_permissions.take_batch_refusal
+    take_floor_refusal = _sp_permissions.take_floor_refusal
+    reject_tool = _sp_permissions.reject_tool
 
     async def cancel(self, *, wait_ack_timeout: float = 0.0) -> CancelOutcome:
         """Cancel the current turn."""
         if not self._handle.is_turn_active:
             return "no_turn"
-        self.essential_delivery.invalidate()
+        if not capabilities_for(self.backend).keeps_history_on_cancel:
+            self.essential_delivery.invalidate()
         try:
             await self._handle.cancel(grace_secs=wait_ack_timeout)
             if wait_ack_timeout > 0:
@@ -1700,6 +1734,11 @@ class AcpSessionProvider(LLMProvider):
         """The model a non-strict push was refused on — see the handle's field."""
         return self._handle.model_pin_refused
 
+    @model_pin_refused.setter
+    def model_pin_refused(self, value: str) -> None:
+        """Record a refusal decided above the handle (AcpClient-compatible attribute)."""
+        self._handle.model_pin_refused = value
+
     @property
     def model_pin_partial(self) -> str:
         """The bare model a pair pin landed as — see the handle's field."""
@@ -1774,6 +1813,14 @@ class AcpSessionProvider(LLMProvider):
     def available_models(self) -> list[dict[str, str]]:
         """Models advertised by the backend."""
         return self._handle.available_models
+
+    async def refresh_available_models(self) -> list[dict[str, str]]:
+        """A fresh advertised-model answer for this session (AcpClient-compatible).
+
+        Forced, as :meth:`set_model`'s revalidation is: it is asked before a
+        named model is refused, so a recent failed probe is not replayed.
+        """
+        return await self._guarded(self._handle.refresh_available_models(force=True))
 
     async def maybe_refresh_available_models(self, catalog_ids: list[str]) -> list[dict[str, str]]:
         """Revalidate the advertised-model snapshot on the read path.

@@ -142,7 +142,7 @@ Switches that change what is written or injected:
 | `memory.lesson_fold: "enforce"` (default) | Unchanged | A rule that repeats another one takes no room in the rule block; the block says how many were folded, `learn_list` shows all, and rules you taught are never folded (`"off"` keeps every copy) |
 | `memory.rule_authority_order: "enforce"` (default) | Unchanged | Rules saved as yours (`learn_add`, dashboard, CLI) come first in the rule block, then inferred rules (`"off"` keeps the old order) |
 | `memory.member_lesson_dedup: "enforce"` | A private store skips a lesson that copies a stored one, and retires a new near-copy before a dashboard turn sees it (turning it off restores them); lessons you taught are never folded (`"shadow"` only counts; default `"off"` does neither) | Unchanged |
-| `memory.relevance_rule: "enforce"` | Unchanged | Past findings, task facts and project and history sections join a new session only when they share a word of 3 or more letters, or a two-character Chinese or Japanese pair, with your first message; a fact also needs the private store's evidence check. The rule block is unchanged (`"shadow"` only records what would change; default `"off"` does neither) |
+| `memory.relevance_rule: "enforce"` (default) | Unchanged | Past findings, task facts and project and history sections join a new session only when they share a word of 3 or more letters, or a two-character Chinese, Japanese or Korean pair, with your first message; a fact also needs the private store's evidence check. The rule block is unchanged (`"off"` lets any shared word in, even a short one) |
 | `memory.dream: "propose"` | While no chat runs, an offline pass lists copies, near-copies, work status and old untagged rules it would clean up; read the list with `kirocrew memory dream list`. Nothing is applied, and lessons you taught are never proposed for change | Unchanged |
 | `memory.inject_memory: false` | Unchanged | Stored memory block withheld |
 | `memory.inject_lessons: false` | Unchanged | Lessons and user-profile blocks withheld |
@@ -183,6 +183,16 @@ partway through a UTC day, the report excludes that day from counters, samples
 and session starts and reports the next UTC midnight as `window_start`. This
 conservatively undercounts readiness by at most one day, avoiding counters that
 mix policy versions. A start exactly at UTC midnight keeps that day.
+
+`memory.inject_lessons_per_turn` adds lessons rather than dropping them, so its
+row reads the other way round. Seen is the follow-up turns it checked and changed
+is the lessons `enforce` would have added. Its miss is a would-add lesson that
+the same session later recalled or re-taught: a lesson `off` held back that the
+session needed. Its control is a hashed sample of the session-start lessons,
+scored the same way. It passes when at least one would-add lesson was needed and
+its rate is no lower than the control's. A line under the table counts the
+would-add lessons by tier and source, including `legacy` rows labelled
+`user_explicit`.
 
 ## Memory Modes
 
@@ -246,7 +256,7 @@ Just tell it naturally:
 - "Prefer ruff over flake8 for linting"
 
 Kiro Crew saves these via the `learn_add` MCP tool. View them with `learn_list`
-or in the Lessons table of the Memory page (**Settings → Overview → Memory**).
+or in the Lessons table of the Memory page (**Settings → Memory**).
 
 To change whether a saved lesson applies in every session (`always`) or only
 when the task is about it (`on_topic`), ask Kiro Crew: the `learn_update` tool
@@ -342,7 +352,7 @@ Kiro Crew automatically consolidates conversations into memory:
 - **Daily history + lessons**: after 3 hours idle per session (`memory.history_idle_hours`)
 
 No manual action needed — it happens in the background. The manual trigger
-(**Summarize now** on the Memory page, **Settings → Overview → Memory**, or `POST /api/memory/consolidate`) refuses
+(**Summarize now** on the Memory page, **Settings → Memory**, or `POST /api/memory/consolidate`) refuses
 an Incognito or Temporary session with a 403 no matter which session triggers it,
 and the background paths skip those sessions — including a Slack or Telegram
 thread marked `!incognito` / `!temporary`, whose mode is recorded in the thread's
@@ -406,5 +416,5 @@ answering and grading may take. Nothing runs until you start the planned run.
 
 ## Editing Memory
 
-- **Dashboard**: **Settings → Overview → Memory**, then edit preferences.md or projects.md
+- **Dashboard**: **Settings → Memory**, then edit preferences.md or projects.md
 - **Chat**: ask Kiro Crew to remember or correct a fact through its memory tools

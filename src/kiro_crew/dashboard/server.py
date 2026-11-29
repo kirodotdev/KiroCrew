@@ -97,6 +97,7 @@ from kiro_crew.dashboard.handlers.artifacts import (  # noqa: F401
     api_artifact_delete,
     api_artifact_delete_comment,
     api_artifact_detail,
+    api_artifact_docx,
     api_artifact_edit_comment,
     api_artifact_events,
     api_artifact_folder_create,
@@ -1617,8 +1618,7 @@ async def start_dashboard(
     async def _refresh_meta_stamp() -> None:
         try:
             async with handlers._get_config_lock():
-                if await asyncio.to_thread(refresh_config_meta_stamp):
-                    logger.info("config.json meta stamp refreshed to the running version")
+                await asyncio.to_thread(refresh_config_meta_stamp)  # logs its own rewrite
         except Exception:
             logger.debug("config meta stamp refresh failed", exc_info=True)
 

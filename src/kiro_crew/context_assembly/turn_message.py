@@ -25,6 +25,7 @@ import logging
 from collections.abc import Callable, Collection
 from typing import TYPE_CHECKING, Any
 
+from kiro_crew.context_assembly import aws_access as _aws_access
 from kiro_crew.context_assembly import inclusion as _inclusion
 from kiro_crew.context_assembly import markers as _markers
 from kiro_crew.context_assembly import mcp_servers as _mcp_servers
@@ -105,6 +106,7 @@ def build_message(
     steering_off: frozenset[str] | None = None,
     skill_bodies_session: str | None = None,
     skill_trigger_text: str | None = None,
+    trigger_skills: tuple[str, ...] | None = None,
     template_dir: str | None = None,
     directive_user_origin: bool = False,
     conversation_reset: bool = False,
@@ -149,6 +151,11 @@ def build_message(
     *text*: the person's own request without the context the caller prefixed,
     or ``""`` for a turn whose text the person did not write, which then
     matches and selects no skill. ``None`` keeps *text*.
+
+    Pass *trigger_skills*, a worker session's conductor-chosen list
+    (:mod:`kiro_crew.worker_trigger_skills`), to run trigger matching for that
+    worker over those keys only, within the session's own scope. ``None`` keeps
+    the default matching.
 
     Pass *template_dir* to name the directory whose ``.kiro/agents`` holds the
     agent's template when the turn has no *project*. It is used only to find
@@ -224,13 +231,18 @@ def build_message(
 
         steering_off = steering_off_for(session_key)
     native_documents: dict[str, str] = {}
+    provider_native_documents: dict[str, str] | None = None
     native_launch_sources: Collection[str] = ()
     # None = no session evidence; build_session_context then falls back to
     # the configured member backend's capability.
     member_dispatch_mounted: bool | None = None
     context_provider = context_provider_of(context_provider)
+    # Whether this session's harness loads the project's memory files: the steering
+    # load then leaves out an AGENTS.md they import. No provider, no evidence.
+    loads_project_memory = False
     if context_provider is not None:
         member_dispatch_mounted = context_provider.member_dispatch_mounted
+        loads_project_memory = bool(context_provider.loads_project_memory)
         candidate_delivery = context_provider.essential_delivery
         if isinstance(candidate_delivery, EssentialDelivery):
             delivery = candidate_delivery
@@ -321,7 +333,18 @@ def build_message(
     if execution_context is not None:
         _private_template = execution_context.template_id
     _native_envelopes: list[str] = []
+    _briefing: list[str] = []
     _essentials = ""
+    # What the engine already holds, for the essentials' native form. A warm
+    # turn, after a compaction too, reads the launch record: the engine loads
+    # those sources on every request. A resume keeps complete text.
+    essentials_native = native_documents
+    if _private_owner and not is_new_session and delivery and context_provider:
+        essentials_native = (
+            provider_native_documents
+            if provider_native_documents is not None
+            else context_provider.native_context_documents
+        )
     if _private_owner:
         if hook_result.action == ctx.HOOK_MODIFY:
             _trigger_text = hook_result.text
@@ -338,7 +361,7 @@ def build_message(
             workspace=workspace,
             blocks_reads=blocks_reads,
             context_groups=store_groups,
-            native_documents=native_documents,
+            native_documents=essentials_native,
             native_envelope_out=_native_envelopes,
             execution_template=agent or "kirocrew",
             member_template=_private_template,
@@ -350,6 +373,7 @@ def build_message(
             desk_withheld=ctx._desk_withheld(execution_context, desk_member),
             provider_type=provider_type,
             dispatch_mounted=member_dispatch_mounted,
+            briefing_out=_briefing,
         )
     if _essentials and not is_new_session:
         parts.append(_essentials)
@@ -479,6 +503,7 @@ def build_message(
                 member_dispatch_mounted=member_dispatch_mounted,
                 served_model=served_model,
                 native_documents=native_documents,
+                loads_project_memory=loads_project_memory,
             )
         if session_ctx:
             # Scrub forgeable boundary markers from the UNTRUSTED content in
@@ -540,13 +565,13 @@ def build_message(
                     "skills index were injected at the original session start "
                     "and sit in the restored conversation history above, which "
                     "may have been compacted. The critical rules and date/identity "
-                    "follow, and the standing lessons and steering, when there "
-                    "are any, are re-sent after them.]\n"
+                    "follow, and the owner's preferences, standing lessons and "
+                    "steering, when there are any, are re-sent after them.]\n"
                     + _resume_rules
                     + session_ctx
                     + _resume_member
                 )
-                # Lessons and steering carry rules the user set, and a compacted
+                # Preferences, lessons and steering carry rules the user set, and a compacted
                 # restored transcript may have lost them: re-send them under the
                 # post-compaction gates, which keep them out of minimal turns.
                 # The post-compaction parts carry both when they are re-sent.
@@ -876,6 +901,14 @@ def build_message(
         )
     ):
         parts.append(_mcp_block)
+    # What works for AWS in this chat, once per context window, so the model does
+    # not reach for a profile flag after a failed lookup.
+    if not minimal_context and (
+        _aws_block := _aws_access.turn_block(
+            self, session_key, agent, rebuilt=is_new_session or needs_reinjection
+        )
+    ):
+        parts.append(_aws_block)
 
     # Reset the per-session skill-body record on any turn that owns the one-shot
     # window-rebuild flag (fresh session or first turn after a compaction), match
@@ -900,7 +933,11 @@ def build_message(
     # means the person wrote nothing this turn, so Kiro Crew's own words
     # ("do NOT restart from scratch") cannot load a skill.
     trigger_text = text if skill_trigger_text is None else skill_trigger_text
-    if not is_custom and not minimal_context and trigger_text:
+    from kiro_crew import worker_trigger_skills
+
+    # A worker's conductor-chosen list turns matching on for it, over those keys only.
+    listed = worker_trigger_skills.listed_for(agent, trigger_skills)
+    if (not is_custom or listed is not None) and not minimal_context and trigger_text:
         # A skill for a feature the backend did not mount describes tools the turn
         # cannot call. Same per-session reading as the prompt's Computer Use block.
         # A fresh session re-takes it here, since a prompt without the block's
@@ -949,15 +986,29 @@ def build_message(
                 loop=self._decisions_loop,
                 history_source=prior_turns,
                 unusable=unusable,
+                only=listed,
             )
 
-        triggered = self.skills.get_triggered_skills(
-            trigger_text, project_dir=project, select=select, unusable=unusable
-        )
         # The agent's spec is found where its template lives (template_dir for
         # a sub-agent with no project); its mapping only narrows the triggered
         # set, which, like scoped_skills, reads from *project* alone.
         template_root = project or template_dir
+        if listed is not None:
+            # The list lives on a line the worker can write, so it is held to the
+            # session's own scope, as skill_search reads it, before the match and
+            # its audit row.
+            listed = worker_trigger_skills.in_session_scope(
+                self.skills,
+                listed,
+                session_key=session_key or "",
+                agent=agent or "",
+                project_dir=project,
+                scope_root=template_root,
+                provider_type=provider_type,
+            )
+        triggered = self.skills.get_triggered_skills(
+            trigger_text, project_dir=project, select=select, unusable=unusable, only=listed
+        )
         mapped: list[str] = []
         if triggered:
             from kiro_crew.agent_discovery import SkillScopeResolutionError
@@ -1272,8 +1323,11 @@ def build_message(
             force=lifecycle is not ctx.MemberLifecycle.WARM,
             incarnation=context_provider.context_incarnation,
             native_envelope=(
-                _native_envelopes[0].translate(ctx._MULTIBYTE_TABLE) if native_documents else None
+                _native_envelopes[0].translate(ctx._MULTIBYTE_TABLE) if essentials_native else None
             ),
+            # The briefing changes far more often than the rest; acknowledged
+            # apart, an edit re-sends it alone.
+            volatile=_briefing[0].translate(ctx._MULTIBYTE_TABLE) if _briefing else "",
         )
     _bound_slots: set[str] = set()
     if (

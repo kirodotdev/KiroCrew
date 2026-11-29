@@ -604,6 +604,7 @@ def _persist_channel_config(
     channel_id: str,
     activation: str | None = None,
     agent: str | None = None,
+    bot: str | None = None,
 ) -> None:
     """Update a single channel's config in config.json (merge, not overwrite)."""
     path = config_path()
@@ -635,6 +636,8 @@ def _persist_channel_config(
             # This writer is the owner's: the agent stops being one a shared user
             # set (``slack/shared_channel_agent.py``).
             ch.pop("shared_agent", None)
+        if bot is not None:
+            ch["bot"] = bot
         return data
 
     try:
@@ -784,11 +787,66 @@ async def route_linked_thread(
     admit: Callable[[], Awaitable[bool]] | None = None,
     had_voice_input: bool | None = None,
 ) -> LinkedRoute:
+    """:func:`_route_linked_thread`, after a channel's Bot or Conductor claims the thread.
+
+    In a channel with a Channel Bot or Channel Conductor
+    (:mod:`kiro_crew.slack.channel_handler`), the handler chat is first pointed at
+    this thread, under the channel's lock so a second thread cannot move it before
+    this message's turn has started. Interaction answers are claimed too, including
+    routes pinned to the handler chat. Commands and routes pinned to any other slot
+    (or no slot) keep their own routing.
+    """
+    from kiro_crew.slack import channel_handler
+
+    kwargs: dict[str, Any] = {
+        "target_slot": target_slot,
+        "route_pinned": route_pinned,
+        "user_meta": user_meta,
+        "turn_context": turn_context,
+        "interpret_commands": interpret_commands,
+        "admit": admit,
+        "had_voice_input": had_voice_input,
+    }
+    args = (text, session_key, user_id, channel, slack, reply_ts)
+    if route_pinned and (
+        target_slot is None
+        or target_slot is not channel_handler.handler_slot(_dashboard_state, channel)
+    ):
+        return await _route_linked_thread(*args, **kwargs)
+    if not await channel_handler.may_claim(
+        channel, text, commands=interpret_commands, session_key=session_key, reply_ts=reply_ts
+    ):
+        if interpret_commands and await channel_handler.refuse_modifier(
+            user_id, channel, text, slack, reply_ts
+        ):
+            return LinkedRoute.REFUSED
+        return await _route_linked_thread(*args, **kwargs)
+    async with channel_handler.lock(channel):
+        if await channel_handler.claim(user_id, channel, slack, reply_ts):
+            return LinkedRoute.REFUSED
+        return await _route_linked_thread(*args, **kwargs)
+
+
+async def _route_linked_thread(
+    text: str,
+    session_key: str,
+    user_id: str,
+    channel: str,
+    slack: SlackClientOps,
+    reply_ts: str,
+    target_slot: Any | None = None,
+    route_pinned: bool = False,
+    user_meta: dict[str, Any] | None = None,
+    turn_context: str | None = None,
+    interpret_commands: bool = True,
+    admit: Callable[[], Awaitable[bool]] | None = None,
+    had_voice_input: bool | None = None,
+) -> LinkedRoute:
     """Route a Slack message to a linked dashboard slot, if one is linked.
 
     Shared by the native ``handle_message`` path and the messaging-transport
     ``handle_message_transport`` path so a thread linked via
-    ``/kirocrew link-to-dashboard`` behaves identically on both.
+    ``!link-to-dashboard`` behaves identically on both.
 
     Returns :attr:`LinkedRoute.ROUTED` when the message was run or queued on
     the linked slot, and :attr:`LinkedRoute.REFUSED` when it was answered
@@ -965,7 +1023,7 @@ async def route_linked_thread(
                 interpret_commands=interpret_commands,
             ):
                 return LinkedRoute.REFUSED
-            return await route_linked_thread(
+            return await _route_linked_thread(
                 text,
                 session_key,
                 user_id,
@@ -1058,7 +1116,7 @@ async def route_linked_thread(
             ):
                 return LinkedRoute.REFUSED
             return LinkedRoute.UNROUTED
-        return await route_linked_thread(
+        return await _route_linked_thread(
             text,
             session_key,
             user_id,
@@ -1194,11 +1252,11 @@ async def route_linked_thread(
     # Conductor mode "Pause all" holds this session: the message queues as it does
     # behind a running turn, and Resume all (or its own Continue) runs it.
     _starts = not _linked_slot.running and not crew_pause.holds_slot(_linked_slot)
+    _seated: dict[str, Any] | None = None
     if turn_context:
         from kiro_crew.context import _neutralize_structural_markers
 
         _safe_context = _neutralize_structural_markers(turn_context)
-        _seated: dict[str, Any] | None = None
         if _starts and hasattr(_linked_slot, "append_pending_context"):
             try:
                 from kiro_crew.dashboard.chat_handlers import _build_pending_context_entry
@@ -1221,6 +1279,13 @@ async def route_linked_thread(
                 logger.debug("action context not queued as pending context", exc_info=True)
         if _seated is None:
             _queued_text = f"{text}\n\n{_safe_context}"
+    elif _starts and interpret_commands and not _unmentioned.startswith("/"):
+        # A typed reply that starts a turn the model answers: the thread's opener, if
+        # one was left unanswered, rides that turn. A queued reply and a ``/`` command
+        # leave it for the next reply.
+        from kiro_crew.slack.thread_opener import seat_opener
+
+        _seated = seat_opener(_linked_slot, channel, reply_ts, user_id)
     if _starts:
         from kiro_crew.dashboard.chat import _run_chat
 
@@ -1253,7 +1318,7 @@ async def route_linked_thread(
             note_turn_requester(_chat_task, user_id)
         _dashboard_state._background_tasks.add(_chat_task)  # type: ignore[attr-defined]
         _chat_task.add_done_callback(_dashboard_state._background_tasks.discard)  # type: ignore[attr-defined]
-        if turn_context and _seated is not None:
+        if _seated is not None:
             # The context belongs to THIS turn: one that ends before taking it
             # (a Stop during admission, a command label, a refusal) must not
             # leave it for whichever turn runs next.

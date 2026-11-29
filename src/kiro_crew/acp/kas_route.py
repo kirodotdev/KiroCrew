@@ -70,6 +70,7 @@ __all__ = [
     "KasRoute",
     "build_default_selects_bundle",
     "bundle_route_lacks_sign_in",
+    "crew_sign_in_lapsed",
     "crew_sign_in_moves_to_bundle",
     "crew_sign_in_starts_spawn",
     "kiro_cli_signed_out",
@@ -668,21 +669,52 @@ def bundle_route_lacks_sign_in(
     *,
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
+    pin: str = "",
 ) -> bool:
     """Whether the next KAS spawn takes the bundle route with no usable Crew sign-in.
 
     That chat cannot start: the bundle runs no kiro-cli, so Kiro Crew's own
-    sign-in is the only one it takes. False whenever that cannot be worked out
-    (an unreadable store, a failed route check), so a guess never asks anyone to
-    sign in. Blocking (vault, kiro-cli store and config reads); never raises.
+    sign-in is the only one it takes. False in KAS machine mode, where the host's
+    token file is the engine's sign-in, and whenever the answer cannot be worked
+    out (an unreadable store, a failed route check), so a guess never asks anyone
+    to sign in. *pin* is a Bot's own pin, as :func:`resolve_kas_route` takes it.
+    Blocking (vault, kiro-cli store and config reads); never raises.
     """
     try:
+        from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+
+        if configured_machine_auth() is not None:
+            return False
         try:
             if _crew_holds_usable_sign_in():
                 return False
         except sign_in.SignInError:
             pass  # no usable sign-in: the route decides
-        return resolve_kas_route(environ=environ, home=home).bundle
+        return resolve_kas_route(environ=environ, home=home, pin=pin).bundle
+    except Exception:  # noqa: BLE001 - unknown answers False, never a prompt
+        return False
+
+
+def crew_sign_in_lapsed() -> bool:
+    """Whether the stored Kiro Crew sign-in a KAS spawn takes does not resolve.
+
+    A stored entry makes every KAS spawn Crew-owned, on the relay too
+    (``auth.bridge.vault_holds_identity``), so one that lapsed (expired with nothing
+    to renew it, or a renewal Kiro refused once it expired) stops it, and so does one
+    that cannot be read: the spawn takes it and fails on it. False in KAS machine
+    mode and on a workload-identity host, whose spawns never take it, and on any
+    other failure. Blocking (config and vault reads); never raises.
+    """
+    try:
+        from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+        from kiro_crew.auth.bridge import vault_holds_identity
+
+        if configured_machine_auth() is not None or not vault_holds_identity(warn=False):
+            return False
+        try:
+            return not _crew_holds_usable_sign_in()
+        except sign_in.SignInError:
+            return True
     except Exception:  # noqa: BLE001 - unknown answers False, never a prompt
         return False
 

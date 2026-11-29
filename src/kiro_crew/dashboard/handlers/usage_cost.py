@@ -65,14 +65,27 @@ _COMPACTION_DROP_PCT = 1.0
 
 
 def _purpose_of(obj: dict[str, Any], slot: str) -> str:
-    """What a turn was for: ``helper``, ``automation``, ``turn`` or ``unknown``.
+    """What a turn was for: a helper kind, ``automation``, ``turn`` or ``unknown``.
 
     The session key decides everything but the helper case, as it does for the
     channel: a historical row's ``surface`` can be wrong but non-empty, so only
     the ``bg:`` prefix, which only the background-call writers produce, is read
-    from it.
+    from it. A ``bg:`` row is a helper whatever its slot, so the prefix is read
+    before the slot is. The task after the prefix names the kind: a title is
+    ``helper_title`` (``chat_title``, or a messaging ``<source>_auto_title``), a
+    sidebar summary is ``helper_summary``, memory upkeep is ``helper_memory``,
+    and every other helper call, and every row written before these task names
+    were stamped, stays ``helper``.
     """
-    if str(obj.get("surface") or "").startswith(_BACKGROUND_CALL_SURFACE_PREFIX):
+    surface = str(obj.get("surface") or "")
+    if surface.startswith(_BACKGROUND_CALL_SURFACE_PREFIX):
+        task = surface[len(_BACKGROUND_CALL_SURFACE_PREFIX) :]
+        if task == "chat_title" or task.endswith("auto_title"):
+            return "helper_title"
+        if task == "session_summary":
+            return "helper_summary"
+        if task in ("consolidation", "skill_dedupe", "skill_merge"):
+            return "helper_memory"
         return "helper"
     if not slot:
         return "unknown"
@@ -257,6 +270,12 @@ def cost_breakdown(
         # footnote for money with no row.
         if slot and not is_session_slot(slot):
             continue
+        # The app that owns the session, stamped at write time from `slot._app`.
+        # Read per row and grouped here, over every row in the window, so an
+        # app's total does not depend on its sessions surviving the
+        # `_COST_TOP_CONVOS` cut below.
+        app_raw = obj.get("app")
+        app = app_raw if isinstance(app_raw, str) else ""
 
         if ts_epoch < cutoff:
             prev_tot["credits"] += credits
@@ -264,7 +283,7 @@ def cost_breakdown(
             prev_model[model] = prev_model.get(model, 0.0) + credits
             ch = telemetry_channel_of(slot or None)
             prev_channel[ch] = prev_channel.get(ch, 0.0) + credits
-            cat = session_category(slot)
+            cat = session_category(slot, app)
             prev_category[cat] = prev_category.get(cat, 0.0) + credits
             purpose = _purpose_of(obj, slot)
             prev_purpose[purpose] = prev_purpose.get(purpose, 0.0) + credits
@@ -278,7 +297,7 @@ def cost_breakdown(
         for bucket, name in (
             (by_model, model),
             (by_channel, telemetry_channel_of(slot or None)),
-            (by_category, session_category(slot)),
+            (by_category, session_category(slot, app)),
             (by_purpose, _purpose_of(obj, slot)),
         ):
             e = bucket.setdefault(name, {"name": name, "credits": 0.0, "turns": 0})
@@ -303,8 +322,11 @@ def cost_breakdown(
                     "last_ts": ts_epoch,
                     "_occ": [],
                     "transcript": "",
+                    "app": "",
                 },
             )
+            if app:
+                c["app"] = app
             if obj.get("transcript"):
                 c["transcript"] = str(obj["transcript"])
             c["credits"] = float(c["credits"]) + credits
@@ -408,7 +430,7 @@ def cost_breakdown(
                 # only a dashboard session has a route to open. Deriving either
                 # from the key shape in the frontend would put a second,
                 # drifting copy of session-key knowledge there.
-                "category": session_category(c["slot"]),
+                "category": session_category(c["slot"], c["app"]),
                 # The unollapsed label underneath the category, so a `bg` row
                 # still says whether it was a subagent, a cron or the heartbeat
                 # instead of becoming an anonymous lump.

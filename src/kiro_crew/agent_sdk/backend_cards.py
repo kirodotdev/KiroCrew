@@ -603,7 +603,8 @@ OFF_CARD_SETS: Mapping[str, str] = {
     ),
     "ACP_BACKENDS_NATIVE_PROJECT_AGENTS_MD": (
         "who reads the project's AGENTS.md on a harness Crew loads steering for: the "
-        "harness from its working directory, or Crew's load. The file arrives either "
+        "harness from its working directory, or Crew's load (on claude, Claude Code "
+        "itself when the project's CLAUDE.md imports it). The file arrives either "
         "way, so a reader choosing a harness loses nothing; a wrong membership sends "
         "it twice or not at all, which is a defect"
     ),

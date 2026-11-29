@@ -38,7 +38,7 @@ from kiro_crew.dashboard.origin import (
     is_proxied_request,
     mark_audit_claimed,
 )
-from kiro_crew.dashboard.refresh_tokens import (
+from kiro_crew.dashboard.refresh_tokens import (  # noqa: F401  # REFRESH_COOKIE_PATH: re-export
     MAX_REFRESH_TTL_SECS,
     REFRESH_COOKIE_PATH,
     bind_chain_peer,
@@ -46,6 +46,7 @@ from kiro_crew.dashboard.refresh_tokens import (
     foreign_port_cookies,
     generate_refresh_token,
     refresh_cookie_name,
+    refresh_cookie_path,
 )
 
 # Canonical revocation-generation definitions live in revocation_gen so the
@@ -1478,10 +1479,12 @@ def token_auth_middleware(
             # co-existing gateways keep their sessions until accumulation
             # genuinely threatens overflow. This page request only carries
             # other-port ACCESS cookies (path "/"); other-port refresh cookies
-            # (path "/api/auth") are trimmed on the next refresh call.
+            # (path "<prefix>/api/auth") are trimmed on the next refresh call.
             if cookie_jar_needs_pruning(request.cookies):
                 for _stale_name, _stale_path in foreign_port_cookies(
-                    request.cookies, _cookie_port_from_host(request, port)
+                    request.cookies,
+                    _cookie_port_from_host(request, port),
+                    refresh_cookie_path(request),
                 ):
                     resp.set_cookie(_stale_name, "", max_age=0, path=_stale_path)
 
@@ -1526,7 +1529,7 @@ def token_auth_middleware(
                     refresh_cookie_name(_cookie_port_from_host(request, port)),
                     "",
                     max_age=0,
-                    path=REFRESH_COOKIE_PATH,
+                    path=refresh_cookie_path(request),
                 )
             elif not app_name and not credential_family_refusal(_family, _ancestors):
                 # An app session gets no chain either: a rotation mints a plain
@@ -1602,7 +1605,7 @@ def token_auth_middleware(
                             httponly=True,
                             samesite="Lax",
                             secure=is_https_request(request),
-                            path=REFRESH_COOKIE_PATH,
+                            path=refresh_cookie_path(request),
                             max_age=min(refresh_remaining, MAX_REFRESH_TTL_SECS),
                         )
                         # Audit the initial-mint event so forensics can trace any
@@ -1640,9 +1643,11 @@ def token_auth_middleware(
 
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.dashboard.token_auth_app_scope import (  # noqa: F401
+        _APP_ID_PREFIXES,
         _APP_PERMS_PRIME_MARGIN,
         _APP_PERMS_TTL,
         _APP_TOKEN_IMPLICIT_ALLOW,
+        _URL_PATH_SEP,
         EXACT_API_ENTRY_MARK,
         RESERVED_APP_PATH_SEGMENTS,
         _api_pattern_matches,
@@ -1653,6 +1658,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _app_perms_denied,
         _app_perms_lock,
         _disabled_facts_locked,
+        _path_names_one_app,
         _read_grant_facts,
         _scope_refusal,
         app_token_path_allowed,
@@ -1688,6 +1694,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.dashboard.token_auth_paths import (  # noqa: F401
         _403_HTML,
+        _403_SCRIPT,
+        _403_SCRIPT_HASH,
         _APP_WINDOW_EXCLUDED_PATHS,
         _APPS_SPA_EXCLUDED_RE,
         _BYPASS_EXACT_METHODS,
@@ -1705,6 +1713,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         SPA_FALLBACK_EXCLUDED_PREFIXES,
         TEAMS_WEBHOOK_PATH,
         UPDATE_REVALIDATE_PATH,
+        _403_csp,
         _credential_fingerprint,
         is_csrf_exempt,
         register_app_window_paths,

@@ -61,6 +61,7 @@ export function ParticipantChips({ participants, dropped = 0, excludeId = '', te
       title={label}
       className="inline-flex items-center gap-px shrink-0 font-normal"
       data-testid={testId}
+      data-participant-chips
     >
       {shown.map(p => (
         <span key={p.id} role="img" aria-label={nameOf(p)} title={participantTitle(p)} className={`${CHIP_CLS} text-text`}>

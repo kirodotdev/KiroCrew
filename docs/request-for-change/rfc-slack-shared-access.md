@@ -28,8 +28,9 @@ dependency:
   and connected tools, the owner's other conversations and saved memory, and what
   Kiro remembers. The settings page says so before the switch can be turned on,
   keeps saying it while it is on, and turning it on needs an explicit confirm.
-- `slack.allowed_users`, `!allowlist` and `/kirocrew @user` stay inert. Turning the
-  switch on never admits a stale allowlist entry.
+- `slack.allowed_users` stays inert. Turning the switch on never admits a stale
+  allowlist entry. (`!allowlist` and `/kirocrew @user`, which only refused, were
+  removed later: issue #44121.)
 
 ## Why not Shared Crew
 
@@ -85,9 +86,10 @@ owner's:
 | Control | Why |
 |---|---|
 | The switch and the list (dashboard, loopback, never an app token or internal caller) | Only the owner grants access |
-| YOLO, approval-mode changes; answering (Trust included) another person's prompt, except Approve / Reject in a code channel the shared user opened (below) | Each widens what runs without the owner. Trust on a prompt their own turn posted is the shared user's (amended 2026-11-25, at the owner's request): it widens only the session they are already driving, the same per-session grant the owner's click makes |
+| YOLO, approval-mode changes; answering (Trust included) another person's prompt, except Approve / Reject in a code channel the shared user opened (below) | Each widens what runs without the owner. Trust on a prompt their own turn posted is the shared user's (amended 2026-11-25, at the owner's request; narrowed 2026-11-26): on a native or transport card it trusts the presser's own turns in that thread and nothing else, the grant their `!trust` makes. The owner's turns, another shared user's turns and helper agents still ask, and no approval policy is written. In a thread that runs another session (a dashboard chat's or a cron's), where `!trust` is refused, the press approves the one tool. On a linked dashboard slot's card it is still that chat's per-session Trust, the grant the owner's click makes: the chat's session has no per-sender check |
 | `!dashboard` and other dashboard links | A link is full dashboard access |
-| Every other `!` command (`!channel`, `!agent`, `!ta`, ...), `/kirocrew`, except `!channel agent <Bot>\|off` on a channel whose agent is unset or was set by a shared user | Channel activation, agent overrides and settings. A shared user may put a channel on a Crew Bot or take it off (amended 2026-11-26, at the owner's request): only a Bot the owner made, never over an agent the owner set, not in a DM with the bot or a code channel, and no new Bot while a dashboard chat is linked to a thread there. New threads in that channel then run as that Bot for everyone, with its template's tools, workspace and memory; approvals do not change |
+| `!trust` for anyone's turns but the sender's own | The owner's `!trust` puts the whole thread's session on Trust. A shared user's `!trust` (amended 2026-11-26, at the owner's request) covers only the turns that person sends in that thread, on the session that is running when they type it: not the owner's turns, not another shared user's, not sub-agents, and no approval-policy write. The owner's `!trust off` ends it |
+| Every other `!` command (`!channel`, `!agent`, `!ta`, ...; not `!trust`, above), `/kirocrew`, except `!channel agent <Bot>\|off` on a channel whose agent is unset or was set by a shared user | Channel activation, agent overrides and settings. A shared user may put a channel on a Crew Bot or take it off (amended 2026-11-26, at the owner's request): only a Bot the owner made, never over an agent the owner set, not in a DM with the bot or a code channel, and no new Bot while a dashboard chat is linked to a thread there. New threads in that channel then run as that Bot for everyone, with its template's tools, workspace and memory; approvals do not change |
 | A message starting with `/`; `!temporary` / `!incognito` | The agent harness's own commands (`/agent`, `/model`, `/tools trust-all`) and keeping a turn out of the owner's record |
 | The Home tab, the `sessions` list, and the `spawn list` and `status` keywords | They list every session or subagent, or count the host's |
 | `run` and natural-language cron keywords | Scheduling and task runs |
@@ -244,6 +246,6 @@ the existing denial rows otherwise). Switch and list writes are
 
 ## Not a goal
 
-- Removing the inert `slack.allowed_users`, `!allowlist` and `/kirocrew @user`
-  surface, so that only one list of Slack users remains. That is a separate
-  take-away change, with its own reader sweep.
+- Removing the inert `slack.allowed_users` surface, so that only one list of Slack
+  users remains. That is a separate take-away change, with its own reader sweep.
+  (Issue #44121 removed `!allowlist` and `/kirocrew @user`, which only refused.)
