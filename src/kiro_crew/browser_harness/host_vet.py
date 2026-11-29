@@ -1,0 +1,102 @@
+"""The URL gate's second pass: a host NAME the gate admitted must not resolve inward.
+
+``url_gate`` judges a host by how it is written, so an IP literal in any encoding is
+caught, but a DNS name is admitted by spelling alone, and a public name can point
+at a loopback, private or link-local address. This module resolves such a name once
+and reports whether any address it answers with is not public, by the one owner of
+the address rules (``link_unfurl.address_is_not_public``). A host with a public and
+a private answer is refused: the browser may pick either.
+
+Only a name ``url_gate.target_is_public`` admitted is resolved, so an operator-listed
+loopback origin (``localhost:5173``, ``127.0.0.1:5173``) is never looked up and keeps
+working. An IP literal needs no lookup: the gate already judged it.
+
+A name that does not resolve here is not refused: the browser's own lookup most
+likely fails the same way, and a host whose DNS only works through a proxy keeps
+working. ``http_get`` makes its own connection, so it pins the connection to the
+addresses this lookup approved (``helper_worker._local_http_get``), and an
+unresolved name gets no direct connection there at all.
+
+shortcut: a name that answers this lookup with a public address and the browser's
+own lookup moments later with a private one (DNS rebinding) is not seen for a
+browser navigation, which Chrome connects itself; closing it needs the committed
+document's remote address from CDP, which reports a proxy's address instead of the
+site's and would refuse every page behind a local or corporate proxy.
+
+Gateway-side only: the shim keeps importing ``url_gate`` alone.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import socket
+import time
+from collections.abc import Awaitable, Callable, Sequence
+from typing import NamedTuple
+
+from kiro_crew.browser_harness import url_gate
+from kiro_crew.link_unfurl import address_is_not_public
+
+#: Longest one lookup may take before the name counts as unresolved.
+RESOLVE_TIMEOUT_S = 2.0
+#: How long one answer is reused. The page-read gate runs before every op, so
+#: without it each op on a page would cost a DNS round trip.
+CACHE_TTL_S = 30.0
+#: Most hosts remembered; past it the cache starts over.
+CACHE_MAX = 256
+
+
+class HostCheck(NamedTuple):
+    """What resolving a URL's host name found.
+
+    ``inward`` is True when any address is not public (refuse). ``addresses`` are the
+    resolved addresses, empty when the name did not resolve.
+    """
+
+    inward: bool
+    addresses: tuple[str, ...]
+
+
+async def _getaddrinfo(host: str) -> Sequence[str]:
+    infos = await asyncio.get_running_loop().getaddrinfo(host, None, type=socket.SOCK_STREAM)
+    return [str(info[4][0]) for info in infos]
+
+
+#: The resolver; tests replace it.
+resolve: Callable[[str], Awaitable[Sequence[str]]] = _getaddrinfo
+#: host -> (when it was resolved, the addresses).
+_cache: dict[str, tuple[float, tuple[str, ...]]] = {}
+
+
+async def _lookup(host: str, now: Callable[[], float] = time.monotonic) -> tuple[str, ...]:
+    """Every address *host* resolves to, deduplicated, or ``()`` when it does not resolve."""
+    stamp = now()
+    hit = _cache.get(host)
+    if hit is not None and stamp - hit[0] < CACHE_TTL_S:
+        return hit[1]
+    try:
+        answers = await asyncio.wait_for(resolve(host), RESOLVE_TIMEOUT_S)
+    except (OSError, UnicodeError, ValueError, asyncio.TimeoutError):
+        return ()  # not cached: the next op asks again
+    addresses = tuple(dict.fromkeys(str(a) for a in answers))
+    if addresses:
+        if len(_cache) >= CACHE_MAX:
+            _cache.clear()
+        _cache[host] = (stamp, addresses)
+    return addresses
+
+
+async def check_url(url: str) -> HostCheck | None:
+    """Resolve *url*'s host when the gate admitted it by name; ``None`` when it did not.
+
+    ``None`` means there is no name to judge: an IP literal (already judged), a URL
+    the gate refuses, or an operator-listed loopback origin.
+    """
+    host = url_gate.public_dns_name(url)
+    if host is None:
+        return None
+    addresses = await _lookup(host)
+    return HostCheck(any(address_is_not_public(a) for a in addresses), addresses)
+
+
+__all__ = ["HostCheck", "check_url"]

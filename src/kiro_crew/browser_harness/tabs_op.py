@@ -19,17 +19,19 @@ async def run(ctx: _ops.OpContext, args: dict[str, Any]) -> dict[str, Any]:
     owned = set(ctx.agent_targets())
     if action == "list":
         tabs = await ctx.helper("list_tabs")
-        mine = [
-            {
-                "target_id": t.get("target_id") or t.get("targetId"),
-                "url": t.get("url"),
-                "title": t.get("title"),
-            }
-            for t in (tabs if isinstance(tabs, list) else [])
-            if isinstance(t, dict)
-            and (t.get("target_id") or t.get("targetId")) in owned
-            and (t.get("url") == "about:blank" or ctx.url_allowed(str(t.get("url") or "")))
-        ]
+        mine = []
+        for t in tabs if isinstance(tabs, list) else []:
+            if not isinstance(t, dict) or (t.get("target_id") or t.get("targetId")) not in owned:
+                continue
+            url = t.get("url")
+            if url == "about:blank" or await _ops.url_passes(ctx, str(url or "")):
+                mine.append(
+                    {
+                        "target_id": t.get("target_id") or t.get("targetId"),
+                        "url": url,
+                        "title": t.get("title"),
+                    }
+                )
         return {"ok": True, "tabs": mine}
     if action == "switch":
         target = args.get("target_id")

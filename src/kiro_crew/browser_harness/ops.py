@@ -181,6 +181,10 @@ async def _no_sleep(_seconds: float) -> None:  # pragma: no cover - replaced by 
     return None
 
 
+async def _no_host_check(_url: str) -> None:
+    return None
+
+
 #: Ops that accept ``target`` -- the element described in words -- in place of a
 #: ``ref``. Only the optional ``browser.step`` decision hook (``browser_harness.decide``)
 #: can resolve one; without it such a call is refused with ``needs_ref``.
@@ -227,6 +231,9 @@ class OpContext:
     #: predicate the shim applies before the op (``browser_harness.url_gate``), plus
     #: the origins only the gateway knows it serves under.
     url_allowed: Callable[[str], bool] = lambda _url: True
+    #: The gate's second pass on a host NAME it admitted (``host_vet.check_url``): a
+    #: ``HostCheck`` whose ``inward`` refuses the URL, or ``None`` (nothing to judge).
+    check_host: Callable[[str], Awaitable[Any]] = _no_host_check
     #: The app's approved ``browserSites`` when the session is an app's own, so an
     #: app browser recipe judges them again inside its click call; empty otherwise.
     sites: tuple[str, ...] = ()
@@ -374,8 +381,16 @@ def _frame_document_url(url: str) -> bool:
     return url in ("about:blank", "about:srcdoc")
 
 
-def _frame_url_allowed(ctx: OpContext, url: str) -> bool:
-    return bool(url) and (_frame_document_url(url) or ctx.url_allowed(url))
+async def _frame_url_allowed(ctx: OpContext, url: str) -> bool:
+    return bool(url) and (_frame_document_url(url) or await url_passes(ctx, url))
+
+
+async def url_passes(ctx: OpContext, url: str) -> bool:
+    """The navigate gate on *url*, then its second pass: the name must not resolve inward."""
+    if not ctx.url_allowed(url):
+        return False
+    check = await ctx.check_host(url)
+    return check is None or not check.inward
 
 
 async def _refuse_current_url(ctx: OpContext) -> dict[str, Any] | None:
@@ -729,7 +744,7 @@ async def _refuse_committed_url(ctx: OpContext, url: str) -> dict[str, Any] | No
     browser. The tab is moved to ``about:blank`` so the landed page is not left in
     front of the live view or the next op, and the refusal names the host.
     """
-    if ctx.url_allowed(url):
+    if await url_passes(ctx, url):
         return None
     try:
         await ctx.helper("goto", url="about:blank")
@@ -807,11 +822,12 @@ async def _with_frames(ctx: OpContext, nodes: list[Any]) -> list[Any]:
         slot = int(n["slot"])
         frame_id = ids[slot] if slot < len(ids) and slot < FRAME_READ_CAP else ""
         read = None
-        if frames is not None and frame_id and _frame_url_allowed(ctx, await frames.url(frame_id)):
+        here = await frames.url(frame_id) if frames is not None and frame_id else ""
+        if frames is not None and await _frame_url_allowed(ctx, here):
             read = await frames.outline(frame_id, budget)
             # A frame that navigated during the read is judged again; a refused
             # landing drops what was read.
-            if read is not None and not _frame_url_allowed(ctx, await frames.url(frame_id)):
+            if read is not None and not await _frame_url_allowed(ctx, await frames.url(frame_id)):
                 read = None
         head = {k: v for k, v in n.items() if k != "slot"}
         if read is None:
