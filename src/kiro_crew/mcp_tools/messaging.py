@@ -564,7 +564,7 @@ def _describe_channel_skip(reason: str) -> str:
 
     ``channel_upload_unsupported`` gets no remedy either, for the neighbouring
     reason: it fires for any channel with no document verb wired, and that set
-    spans both capabilities. Teams, Webex, WhatsApp and Weixin would honour an
+    spans both capabilities. Teams, Webex and WhatsApp would honour an
     inline reference (``files_outbound=True``) but iMessage declares
     ``files_outbound=False``, so its renderer leaves the reference in the text as
     literal markup. The reason string cannot tell those cases apart, and
