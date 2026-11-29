@@ -181,6 +181,17 @@ def test_no_proxy_gets_loopback_once_in_both_spellings():
     assert env["NO_PROXY"] == env["no_proxy"] == "corp.example,localhost,127.0.0.1"
 
 
+def test_an_engine_gets_the_loopback_bypass_only_where_the_site_is_served():
+    from kiro_crew.acp.harness.kas import KasHarness
+
+    env = {"NO_PROXY": "corp.example"}
+    KasHarness().apply_spawn_env(env)
+    assert env["NO_PROXY"] == "corp.example" and "no_proxy" not in env
+    reg.set_listening(True)
+    KasHarness().apply_spawn_env(env)
+    assert env["NO_PROXY"] == env["no_proxy"] == "corp.example,127.0.0.1,localhost"
+
+
 # ── the loopback site, end to end (Linux: the peer lookup is live) ──
 
 _ECHO_SERVER = textwrap.dedent("""

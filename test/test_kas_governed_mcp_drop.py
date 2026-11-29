@@ -363,9 +363,7 @@ class TestRegistryFilteredSnapshot:
         assert ready.filtered == {}
 
     @pytest.mark.asyncio
-    async def test_governed_starts_at_once_when_the_catalog_lacks_the_pointers(
-        self, monkeypatch
-    ):
+    async def test_governed_starts_at_once_when_the_catalog_lacks_the_pointers(self, monkeypatch):
         monkeypatch.setattr(session_handle_mcp, "GOVERNED_SETTLE_SECS", FALLBACK_TIMEOUT_SECS)
         msg = _filtered(*_REQUIRED, key="unresolvedRegistryServers")
         msg.params["registryServers"] = [{"name": "github", "enabled": True}]

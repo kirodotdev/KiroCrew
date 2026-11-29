@@ -3982,8 +3982,9 @@ the launch's stub flags), which names that one connection and leaves the token's
 binding alone. A child whose reader has ended is dropped with a 404. Anything else
 is 403. `host_is_registry_governed` is true while the listener is held. It refuses
 chat runtime sharing (`mcp_registry_governed`) and sub-agent sharing on a KAS host,
-so the one-session rule holds. `apply_spawn_env` adds the loopback names to the
-engine's `NO_PROXY`. The user guide's KAS section names the catalog entries and what
+so the one-session rule holds. While it is held, `apply_spawn_env` adds the loopback
+names to the engine's `NO_PROXY`; on any other host the engine's environment is
+untouched. The user guide's KAS section names the catalog entries and what
 the peer rule does and does not admit.
 
 ### KAS engine features (`acp/kas_engine_features.py`)
