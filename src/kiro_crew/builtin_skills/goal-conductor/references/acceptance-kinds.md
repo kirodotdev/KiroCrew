@@ -40,7 +40,17 @@ the same object: write one of those, exactly; there is nothing else to look up.
   dispatch. `repo` must be absolute: a relative one is `refused`, and the
   `accept_eval` tool screens the path as it screens a `file` path. Use this
   instead of asking the worker for a hand-over file: it checks the commit, not
-  a report's existence. It does not look at the working tree.
+  a report's existence. A pass's evidence also lists the files the branch
+  changes since it left `base` (`git diff --name-only <base>...<branch>`) and the
+  untracked paths in the working tree (`git ls-files --others
+  --exclude-standard --directory`), each list cut to fit the evidence cap with
+  `+N more`. The evaluator never runs `git status`, which can run the repo's
+  own clean filters. The lists are evidence, not the verdict: read them
+  instead of re-checking the commit with git yourself, and steer the worker
+  when they show a file the item should not commit (build output such as
+  `__pycache__/`) or a new file it left untracked. A tracked file edited but
+  not committed shows in neither list; the worker's rule to stage the files it
+  names is what covers that.
 - **`file`**: a path existing. The evidence names its size and modification
   time. A path alone also passes an empty stub or a file left from an earlier
   round, so pin what the work must produce: `"min_bytes": <n>` (a regular file
