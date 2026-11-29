@@ -865,6 +865,7 @@ async def _run_inner_impl(
         # prompt was built on. A continuation prompt carries no such line.
         from kiro_crew.llm_helpers import ActiveModelLine
         from kiro_crew.messaging.alternation_echo import drop_echo
+        from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt
 
         _active_line = ActiveModelLine(full_message, client)
         msg = full_message
@@ -914,7 +915,15 @@ async def _run_inner_impl(
                 _refused_turn: LLMEvent | None = None
                 # The completion that ends this prompt, if the stream sent one.
                 _ended: LLMEvent | None = None
-                _prompt = _active_line.current() if msg is full_message else msg
+                # Any other prompt is one this run wrote (a stall nudge, a refused-turn
+                # resume, a Stop hook's reason, a continue). It quotes model-written
+                # text such as a call's title, so it goes out as injected context and
+                # a picture it names stays a path (``kiro_crew.prompt_segments``).
+                _prompt = (
+                    _active_line.current()
+                    if msg is full_message
+                    else SegmentedPrompt([(SOURCE_INJECTED, msg)])
+                )
                 _prompt_text_start = len(result_text)
                 # Each prompt's opening alternation placeholder is dropped (``drop_echo``).
                 stream = drop_echo(
