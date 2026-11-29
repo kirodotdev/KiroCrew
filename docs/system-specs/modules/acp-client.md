@@ -3898,7 +3898,14 @@ and strips the client's `env` and `headers`. The catalog entry is a loopback
 `create_session` and `load_session` record the marked elements per engine pid and
 session token (`register`) before the request goes out, since the engine connects
 while it serves it; handle teardown drops them (`forget`, beside
-`forget_agent_binding`), and a dead pid is pruned on the next lookup. The site
+`forget_agent_binding`), and a dead pid is pruned on the next lookup. `register` is
+handed the pid the gateway started and keeps the record under the engine's own pid
+(`loopback_peer.engine_pid`): the one `node` process at or below it, found by a walk
+that stops at every `node` process. That passes Crew's Linux sandbox launcher,
+kiro-cli on the relay and a host's kiro-cli shims, and never names a process the
+engine started. Where the walk finds none or several, or the host lists neither
+another process's children nor its executable (Windows, a kernel without the
+per-task `children` files), the started pid stands and only it is served. The site
 attests every request by its TCP peer (`acp/loopback_peer.py`: `/proc` on Linux,
 `lsof` on macOS, `GetExtendedTcpTable` on Windows, only over the recorded pids, exact
 pid match), serves only a pid that hosts exactly one recorded session (`resolve`),

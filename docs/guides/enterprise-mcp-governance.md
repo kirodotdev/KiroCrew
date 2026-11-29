@@ -439,7 +439,7 @@ and decides who is calling from the TCP peer:
 
 | A request from | Answer |
 |---|---|
-| a KAS engine process this gateway spawned, hosting exactly one session | served: the site runs that session's own stdio launch, session token included, one child per MCP session |
+| the KAS engine process of a chat this gateway started, hosting exactly one session. The engine is found below Kiro Crew's sandbox launcher and below kiro-cli too | served: the site runs that session's own stdio launch, session token included, one child per MCP session |
 | the same engine once it hosts a second session | 403 on every request, open MCP sessions included |
 | any other local process (another app, a shell or tool the engine spawned, which has its own pid) | 403 |
 | anything relayed by a local proxy or tunnel (its peer is the relay) | 403 |
@@ -454,9 +454,14 @@ in `NO_PROXY`. A host counts as governed once a KAS status frame reports
 
 What this does not cover:
 
-- the kiro-cli relay route: its engine (0.66.62 in kiro-cli 2.34) ignores the
-  session-level marker, so it keeps the limitation tracked as
-  [kirodotdev/Kiro#12231](https://github.com/kirodotdev/Kiro/issues/12231);
+- a kiro-cli whose engine is older than 0.66.117. kiro-cli 2.34 relays engine
+  0.66.62, which ignores the session-level marker, so it keeps the limitation
+  tracked as [kirodotdev/Kiro#12231](https://github.com/kirodotdev/Kiro/issues/12231).
+  kiro-cli 3.6.2 and 3.7.1 unpack engines 0.66.127-hotfix.1 and 0.66.145, which
+  read it: their sessions are marked, and the site finds the engine below
+  kiro-cli;
+- the kiro-cli relay on Windows: the engine runs below kiro-cli there and is
+  not looked for, so it is answered 403;
 - a second gateway on the same machine: only one can hold the port;
 - a process running as the same OS user that can read the engine's memory or
   inject into it. That is the same boundary the session token in the engine's

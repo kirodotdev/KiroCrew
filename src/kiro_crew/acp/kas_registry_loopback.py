@@ -24,7 +24,8 @@ hosts exactly one session (:mod:`kiro_crew.acp.loopback_peer`). It then runs the
 very stdio launch, session token included, that the element named. This module
 holds that table.
 
-Pure bookkeeping, no I/O except the liveness probe of a recorded pid.
+Pure bookkeeping, no I/O except the liveness probe of a recorded pid and the
+walk that finds a runtime's engine when a session is recorded.
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from dataclasses import dataclass
 from typing import Any
 
 from kiro_crew.acp.kas_agents_mcp_servers import MANAGED_MCP_SERVER_NAMES
+from kiro_crew.acp.loopback_peer import engine_pid
 from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 
 logger = logging.getLogger(__name__)
@@ -121,7 +123,11 @@ _GOVERNED = threading.Event()
 
 
 def register(pid: int | None, elements: Iterable[Any], cwd: str) -> int:
-    """Record the marked control-plane elements one session sends from engine *pid*.
+    """Record the marked control-plane elements one session sends to the runtime at *pid*.
+
+    *pid* is the process the gateway started. The record is kept under that
+    runtime's engine pid (:func:`kiro_crew.acp.loopback_peer.engine_pid`), which
+    is another process under the sandbox launcher and on the kiro-cli relay.
 
     Called before the ``session/new`` or ``session/load`` request goes out, since
     the engine resolves the catalog entry while it serves that request. Only a
@@ -154,8 +160,9 @@ def register(pid: int | None, elements: Iterable[Any], cwd: str) -> int:
         )
     if not launches:
         return 0
+    engine = engine_pid(pid)
     with _LOCK:
-        _TABLE.setdefault(pid, {})[token] = launches
+        _TABLE.setdefault(engine, {})[token] = launches
     return len(launches)
 
 

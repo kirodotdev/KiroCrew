@@ -8,10 +8,13 @@ loopback site end to end against a stdio MCP child.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import shutil
 import socket
 import struct
+import subprocess
 import sys
 import textwrap
 
@@ -261,3 +264,212 @@ async def test_site_serves_the_attested_session_and_refuses_the_rest():
             await site._drop(key)
         await server.close()
         await asyncio.sleep(0)
+
+
+# ── the engine below the recorded pid (sandbox launcher, kiro-cli relay) ──
+
+_LINUX_ONLY = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="live /proc walk")
+
+# What a process named `node` runs here: say its pid, then wait for stdin to close.
+_SAY_PID_AND_WAIT = "echo $$; read line"
+
+
+def _node_stand_in(tmp_path) -> str:
+    """A copy of the shell called ``node``: a real process under the engine's executable name."""
+    path = tmp_path / "node"
+    shutil.copy(os.path.realpath("/bin/sh"), path)
+    return str(path)
+
+
+def _under_sh(argv: list[str], wrappers: int) -> list[str]:
+    """*argv* below *wrappers* shells that each fork it and wait, as a launcher does."""
+    for _ in range(wrappers):
+        argv = ["/bin/sh", "-c", '"$@"; exit $?', "sh", *argv]
+    return argv
+
+
+@contextlib.contextmanager
+def _tree(argv: list[str], cwd):
+    proc = subprocess.Popen(argv, cwd=cwd, stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    try:
+        yield proc
+    finally:
+        proc.stdin.close()  # every stand-in below it reads this pipe, so all of them end
+        proc.wait(timeout=30)
+        proc.stdout.close()
+
+
+@_LINUX_ONLY
+@pytest.mark.parametrize("wrappers", [0, 1, 2, 4])
+def test_engine_pid_is_the_node_process_below_the_recorded_pid(tmp_path, wrappers):
+    node = _node_stand_in(tmp_path)
+    with _tree(_under_sh([node, "-c", _SAY_PID_AND_WAIT], wrappers), tmp_path) as proc:
+        engine = int(proc.stdout.readline())
+        assert (engine == proc.pid) is (wrappers == 0)
+        assert loopback_peer.engine_pid(proc.pid) == engine
+
+
+@_LINUX_ONLY
+def test_engine_pid_never_names_a_process_the_engine_started(tmp_path):
+    node = _node_stand_in(tmp_path)
+    # launcher -> node (the engine) -> node (something the engine started).
+    inner = f"echo $$; '{node}' -c '{_SAY_PID_AND_WAIT}'; exit $?"
+    with _tree(_under_sh([node, "-c", inner], 1), tmp_path) as proc:
+        engine, child = int(proc.stdout.readline()), int(proc.stdout.readline())
+        assert engine != child
+        assert loopback_peer.engine_pid(proc.pid) == engine
+        assert loopback_peer.engine_pid(engine) == engine
+
+
+@_LINUX_ONLY
+def test_engine_pid_keeps_the_recorded_pid_unless_exactly_one_engine_is_below(tmp_path):
+    node = _node_stand_in(tmp_path)
+    # No node process below this one.
+    assert loopback_peer.engine_pid(os.getpid()) == os.getpid()
+    # Two side by side: neither is named.
+    one = f"'{node}' -c '{_SAY_PID_AND_WAIT}' <&0 &"
+    with _tree(["/bin/sh", "-c", f"{one} {one} wait"], tmp_path) as proc:
+        assert int(proc.stdout.readline()) != int(proc.stdout.readline())
+        assert loopback_peer.engine_pid(proc.pid) == proc.pid
+
+
+def test_engine_pid_keeps_the_recorded_pid_where_the_host_cannot_look_below(monkeypatch):
+    from kiro_crew import platform_compat
+
+    # Windows: no executable path and no child list for another process.
+    monkeypatch.setattr(platform_compat, "process_executable_path", lambda pid: None)
+    monkeypatch.setattr(
+        platform_compat, "_direct_child_pids_for_identity_walk", lambda pid, proc_root: None
+    )
+    assert loopback_peer.engine_pid(4242) == 4242
+
+
+# The caller: `below` levels of engine above it, then one initialize POST. It says
+# "ready" once it runs and posts when a line arrives, so the test registers in between.
+_CALLER = textwrap.dedent("""
+    import subprocess, sys, urllib.error, urllib.request
+    url, below = sys.argv[1], int(sys.argv[2])
+    if below:
+        sys.exit(subprocess.call([sys.executable, __file__, url, str(below - 1)]))
+    print("ready", flush=True)
+    sys.stdin.readline()
+    body = b'{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}'
+    request = urllib.request.Request(url, data=body, headers={"Content-Type": "application/json"})
+    opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+    try:
+        with opener.open(request, timeout=60) as resp:
+            print(resp.status, " ".join(resp.read().decode().split()), flush=True)
+    except urllib.error.HTTPError as exc:
+        print(exc.code, flush=True)
+    """)
+
+# Answers initialize with the session token it was started with.
+_TOKEN_SERVER = textwrap.dedent("""
+    import json, os, sys
+    for line in sys.stdin:
+        msg = json.loads(line)
+        if "id" in msg:
+            info = {"name": os.environ.get("KIROCREW_STUB_SESSION_TOKEN", ""), "version": "1"}
+            result = {"protocolVersion": "2025-03-26", "capabilities": {}, "serverInfo": info}
+            print(json.dumps({"jsonrpc": "2.0", "id": msg["id"], "result": result}), flush=True)
+    """)
+
+
+class _Callers:
+    """Caller processes started below shells, against one loopback site."""
+
+    def __init__(self, tmp_path, url: str) -> None:
+        self.tmp_path, self.url, self.procs = tmp_path, url, []
+        (tmp_path / "caller.py").write_text(_CALLER, encoding="utf-8")
+
+    async def start(self, wrappers: int, below: int = 0):
+        """A caller *wrappers* shells below the returned process, *below* engines above it."""
+        argv = [sys.executable, str(self.tmp_path / "caller.py"), self.url, str(below)]
+        proc = await asyncio.create_subprocess_exec(
+            *_under_sh(argv, wrappers),
+            cwd=self.tmp_path,
+            stdin=asyncio.subprocess.PIPE,
+            stdout=asyncio.subprocess.PIPE,
+        )
+        self.procs.append(proc)
+        assert (await asyncio.wait_for(proc.stdout.readline(), 60)).strip() == b"ready"
+        return proc
+
+    def register(self, proc, token: str) -> None:
+        element = _element(token=token)
+        element["args"] = ["-c", _TOKEN_SERVER]
+        marked = reg.mark_control_plane_pointers([element])
+        assert reg.register(proc.pid, marked, str(self.tmp_path)) == 1
+
+    async def answer(self, proc) -> str:
+        """What the site answered the caller: ``"403"``, or ``"200 <body>"``."""
+        proc.stdin.write(b"go\n")
+        await proc.stdin.drain()
+        return (await asyncio.wait_for(proc.stdout.readline(), 60)).decode().strip()
+
+
+@contextlib.asynccontextmanager
+async def _site_and_callers(tmp_path, monkeypatch):
+    """A loopback site, and callers whose engine stand-in is this Python executable."""
+    from aiohttp.test_utils import TestServer
+
+    from kiro_crew.dashboard import registry_loopback_site as site
+
+    python = os.path.basename(os.readlink("/proc/self/exe"))
+    monkeypatch.setattr(loopback_peer, "ENGINE_EXE_NAMES", frozenset({python}))
+    server = TestServer(site.build_app(), host="127.0.0.1")
+    await server.start_server()
+    callers = _Callers(tmp_path, f"http://127.0.0.1:{server.port}/mcp/kirocrew-core")
+    try:
+        yield callers
+    finally:
+        for proc in callers.procs:
+            if proc.returncode is None:
+                proc.stdin.close()
+                await asyncio.wait_for(proc.wait(), 60)
+        for key in list(site._BRIDGES):
+            await site._drop(key)
+        await server.close()
+
+
+@_LINUX_ONLY
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("wrappers", "below", "served"),
+    [
+        (0, 0, True),  # the engine is the process Crew started
+        (1, 0, True),  # sandbox launcher -> engine, or kiro-cli -> engine
+        (2, 0, True),  # sandbox launcher -> kiro-cli -> engine
+        (4, 0, True),  # the same below a host's own kiro-cli shims
+        (0, 1, False),  # a child of the engine
+        (1, 1, False),  # a child of the engine, below a launcher
+        (2, 2, False),  # a grandchild of the engine, below two
+    ],
+)
+async def test_site_serves_the_engine_below_the_recorded_pid_only(
+    tmp_path, monkeypatch, wrappers, below, served
+):
+    async with _site_and_callers(tmp_path, monkeypatch) as callers:
+        proc = await callers.start(wrappers, below)
+        callers.register(proc, "tok-tree")
+        answer = await callers.answer(proc)
+        if served:
+            assert answer.startswith("200 ") and '"name": "tok-tree"' in answer
+        else:
+            assert answer == "403"
+
+
+@_LINUX_ONLY
+@pytest.mark.asyncio
+async def test_site_keeps_each_runtime_to_its_own_session(tmp_path, monkeypatch):
+    async with _site_and_callers(tmp_path, monkeypatch) as callers:
+        first = await callers.start(wrappers=2)
+        second = await callers.start(wrappers=1)
+        outsider = await callers.start(wrappers=1)
+        callers.register(first, "tok-first")
+        callers.register(second, "tok-second")
+        # Another chat's engine gets its own chat, never this one's.
+        assert '"name": "tok-second"' in await callers.answer(second)
+        assert '"name": "tok-first"' in await callers.answer(first)
+        # A process tree nobody registered is refused.
+        assert await callers.answer(outsider) == "403"
