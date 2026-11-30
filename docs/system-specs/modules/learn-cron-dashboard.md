@@ -7597,11 +7597,43 @@ removal is the only path that drops an entry, so concurrent self-arms cannot dro
 bounded by the loops armed and not yet removed. The fire-time check applies to
 EVERY dashboard loop — prompt loops too, not only the structured/gated ones the
 completion hook covers — and a refusal is SEL-audited (`monitor_fire` /
-`denied`) so an armed-but-never-fired loop has a recorded reason. What the
-record does NOT do is authenticate the loop's PAYLOAD: the store is
-agent-writable for every loop, so any loop's `message` can be rewritten
-out-of-band — a pre-existing property of the store, tracked as its own design
-question, not a property of the self-arm exception.
+`denied`) so an armed-but-never-fired loop has a recorded reason. The loop's
+PAYLOAD is authenticated separately, for every loop: the store stays
+agent-writable, and `LoopStore.write_state` records the SHA-256 of each committed
+row (`store.row_digest`, canonical JSON of the row as it reads back) in
+`.vault/autonudge-row-digests.json`, which no sandboxed process can read or
+write. The record is written before the rename as the union of the old and new
+rows, so a crash leaves a record that verifies either store, and a record that
+cannot be written refuses the save; after the commit the newest commit compacts
+it to its own rows. `_load()` arms only a row whose digest is recorded. Any other
+row (a `message`, `slot_key`, `self_armed` or `monitor` changed outside the
+gateway, or a row added by hand) loads STOPPED with `stopped_reason`
+`unverified_row`, whatever reason it stored (a stored pause or finish is part of
+what changed), a warning and an SEL `monitor_load` / `denied` audit. It is never
+deleted. A loop is revived only by a resume through the dashboard route:
+`update(active=True)` declines it unless `fresh_run`, which only `PATCH
+/api/autonudge/{loop_id}` passes (the owner's Play, or an installed app on its
+own slot), so an in-process app reconciler's revival or an agent's
+`monitor_update` leaves it stopped, and a directive re-arm does not displace it
+(an unknown reason is evidence). A later stop of a held loop (a pause or any
+other stop) keeps `unverified_row`, so the hold lasts until the owner's resume.
+The resume saves it and so records its digest.
+A structured watch, which that route does not resume, is held the way the other
+watches stopped at startup are: terminal, outcome `blocked`, reason
+`unverified_row`, replacing whatever outcome it stored (a record this build
+cannot read keeps the `blocked` verdict the loader already gives it). The
+owner's `POST /api/monitors/{id}/restart` re-arms it and its save records the
+digest; because `blocked` is an outcome a re-arm may replace, a re-arm from its
+own session may replace it with that session's new watch, never reviving the
+changed one. No record at all is the first start on a build that keeps
+one: the current rows are adopted once and the record is written then. An
+unreadable or malformed record reads as empty, so every row loads stopped. A
+build without the record does not update it, so after a downgrade and a fresh
+upgrade every row the older build rewrote loads stopped too; that cannot be told
+apart from a change made outside the gateway. `scripts/sync-to-remote.sh` copies
+the record with the store (or, when the local machine keeps none, removes the
+remote's so its next start adopts the copied rows), so loops moved to another
+host keep running.
 **Which turns count as "the session's own":** the directive consumer supplies
 `initiator_slot_key` for exactly two producers, each named explicitly — a turn
 a HUMAN started in this session (`producer_is_user_facing`, the same
