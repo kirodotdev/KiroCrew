@@ -1837,7 +1837,7 @@ host, parser-differential and non-HTTP forms are refused. A host NAME the gate
 admits is then resolved in the gateway (`browser_harness/host_vet.py`: one lookup,
 5 s timeout, answers reused for 30 s) and refused when any address it answers with
 is loopback, unspecified, link-local or one of the few cloud metadata addresses
-outside those ranges (AWS and GCP over IPv6, Alibaba Cloud) (`host_vet.answer_is_inward`, which also
+outside those ranges (AWS and GCP over IPv6, Alibaba Cloud) (`host_vet._answer_is_inward`, which also
 judges the IPv4 inside a `::ffff:0:0/96` or `64:ff9b::/96` answer), before the
 request (`url_blocked`) and on every landing, frame read, `tabs list` and named `js`
 target (`ops.url_passes`). That keeps a page from steering the agent onto this
@@ -1846,7 +1846,9 @@ benchmark `198.18.0.0/15` and NAT64 answers are admitted: a fake-ip TUN proxy
 (Clash, Surge, sing-box) answers every name from `198.18.0.0/15`, DNS64 answers
 `64:ff9b::/96`, and intranet, VPN and Tailscale names answer private addresses, so
 refusing them refused almost every site on such networks. A literal private IP in
-the URL is still refused by the spelling gate. A name that does not resolve there (or not
+the URL is still refused by the spelling gate, but that is a check on how the URL
+is written: a name that answers the same private address opens, so neither check
+is an intranet fence. A name that does not resolve there (or not
 within the timeout) is admitted, as before the lookup existed, and its page is
 judged once it loads: the relay enables `Network` on its own session of each agent
 tab and keeps, per host, the remote address of the tab's last document response

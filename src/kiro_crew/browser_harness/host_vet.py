@@ -4,7 +4,7 @@
 caught, but a DNS name is admitted by spelling alone, and a public name can point
 at this computer or the cloud metadata service. This module resolves such a name
 once and reports whether any address it answers with is inward
-(:func:`answer_is_inward`): loopback, unspecified or link-local, also when an IPv4
+(:func:`_answer_is_inward`): loopback, unspecified or link-local, also when an IPv4
 one is carried in an IPv4-mapped (``::ffff:0:0/96``) or NAT64 (``64:ff9b::/96``)
 address. A host with one such answer among others is refused: the browser may pick
 either.
@@ -75,7 +75,7 @@ _METADATA = frozenset(
 )
 
 
-def answer_is_inward(address: str) -> bool:
+def _answer_is_inward(address: str) -> bool:
     """Whether a DNS answer or remote *address* points at this computer or link-local.
 
     Loopback, unspecified (``0.0.0.0/8``, ``::``) and link-local (``169.254.0.0/16``,
@@ -103,7 +103,7 @@ def answer_is_inward(address: str) -> bool:
 class HostCheck(NamedTuple):
     """What resolving a URL's host name found.
 
-    ``inward`` is True when any address is inward (:func:`answer_is_inward`; refuse). ``addresses`` are the
+    ``inward`` is True when any address is inward (:func:`_answer_is_inward`; refuse). ``addresses`` are the
     resolved addresses, empty when the name did not resolve.
     """
 
@@ -152,7 +152,7 @@ async def check_url(url: str) -> HostCheck | None:
     if host is None:
         return None
     addresses = await _lookup(host)
-    return HostCheck(any(answer_is_inward(a) for a in addresses), addresses)
+    return HostCheck(any(_answer_is_inward(a) for a in addresses), addresses)
 
 
 def _port(parts: object) -> int:
@@ -165,7 +165,7 @@ def _port(parts: object) -> int:
 def remote_is_inward(url: str, remote: tuple[str, int] | None) -> bool:
     """Whether a document for *url*'s host came from an inward address.
 
-    Judged by the same rule as DNS answers (:func:`answer_is_inward`), so a page
+    Judged by the same rule as DNS answers (:func:`_answer_is_inward`), so a page
     admitted by its answers is not blanked by its landing.
 
     *remote* is ``(remote address, remote port)`` of the tab's last document response
@@ -180,7 +180,7 @@ def remote_is_inward(url: str, remote: tuple[str, int] | None) -> bool:
         same_port = _port(urlsplit(url)) == remote_port
     except ValueError:
         return False
-    return bool(same_port and address) and answer_is_inward(address)
+    return bool(same_port and address) and _answer_is_inward(address)
 
 
 async def landing_inward(
@@ -199,4 +199,4 @@ async def landing_inward(
     return remote_is_inward(url, await remote_of(host))
 
 
-__all__ = ["HostCheck", "answer_is_inward", "check_url", "landing_inward", "remote_is_inward"]
+__all__ = ["HostCheck", "check_url", "landing_inward", "remote_is_inward"]
