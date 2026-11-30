@@ -93,7 +93,7 @@ from aiohttp import web
 from kiro_crew import browser_host_trust
 from kiro_crew.apps import browser_sites
 from kiro_crew.apps.browser_sites import app_browser_sites, browser_call_url, url_matches
-from kiro_crew.browser_harness import host_vet
+from kiro_crew.browser_harness import host_vet, live_hub_views
 from kiro_crew.browser_harness import ops as harness_ops
 from kiro_crew.browser_harness import run_budget, session_contexts
 from kiro_crew.browser_harness import sign_in as browser_sign_in
@@ -296,6 +296,10 @@ async def _close_tabs_of(state: Any, key: str) -> None:
                 # A chat reopened on this key (a resume) since the close: the tabs
                 # under the key are its own now.
                 return
+            # The second views of its tabs (``live_hub_views``) end with it.
+            views = live_hub_views.views_of(hub, key)
+            for view in views:
+                await live_hub_views.stop_view(hub, view)
             await browser_windows.close_window(key)
             # The chat ended: its ``browser.run`` budget starts again. An idle or
             # ended-run close keeps it.
@@ -304,6 +308,8 @@ async def _close_tabs_of(state: Any, key: str) -> None:
                 # Not reopened during the awaits above: a resumed chat's turn opens
                 # its session before it waits for the lock, so keep that one.
                 hub.forget(key)
+                for view in views:
+                    hub.forget(view)
     except Exception:  # noqa: BLE001 - best effort beside a close that already committed
         logger.debug("browser: closing the tabs of %s failed", key, exc_info=True)
 
