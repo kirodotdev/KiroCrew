@@ -667,3 +667,20 @@ def test_the_point_of_use_check_holds_a_cron_to_the_slot_it_created():
     assert sic.rebound_refusal(pinned, "dashboard:s", own) is None
     assert sic.rebound_refusal(pinned, "dashboard:s", other) is not None
     assert sic.rebound_refusal(pinned, "dashboard:s") is not None  # no slot: fail closed
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_a_sandboxed_cron_honours_the_session_control_switch(tmp_path, method, path, body):
+    state = _state_with_cron_slots(tmp_path)
+    before = set(state._slots)
+    with _placed(False), patch.object(sic, "session_control_enabled", lambda: False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k="cron-own"),
+            body,
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert (status, data.get("code")) == (403, "session_control_disabled")
+    assert set(state._slots) == before

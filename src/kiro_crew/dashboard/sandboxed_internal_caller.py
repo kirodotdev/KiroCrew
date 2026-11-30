@@ -28,7 +28,10 @@ from aiohttp import web
 
 from kiro_crew.dashboard import token_auth_sessionless as _sessionless
 from kiro_crew.dashboard.chat_utils import effective_session_key
-from kiro_crew.dashboard.session_control_parts.caller_access import _created_by_other
+from kiro_crew.dashboard.session_control_parts.caller_access import (
+    _created_by_other,
+    session_control_enabled,
+)
 from kiro_crew.executors import local_auth_executor
 from kiro_crew.sel import sel
 
@@ -129,7 +132,17 @@ async def own_slot_route_refusal(
         request[OWN_SESSION_KEY] = session
         return None
     if slot is not None and session.startswith("cron:") and not _created_by_other(slot, session):
-        # A script cron's own slots are the ones it opened (``cron_creator_admission``).
+        # A script cron's own slots are the ones it opened (``cron_creator_admission``),
+        # and acting on them is session control, so the operator's switch applies.
+        if not await asyncio.to_thread(session_control_enabled):
+            _audit(request, session, "session control is disabled in config")
+            return web.json_response(
+                {
+                    "error": "session control is disabled in config (agent.session_control)",
+                    "code": "session_control_disabled",
+                },
+                status=403,
+            )
         request[OWN_SESSION_KEY] = effective_session_key(slot)
         request[OWN_CREATOR_KEY] = session
         return None
