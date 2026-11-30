@@ -213,6 +213,26 @@ _STRUCTURAL_MARKER_RES: tuple[re.Pattern[str], ...] = (
     # checklist, with its own payload scrubbed first.
     re.compile(r"\[\s*INTERRUPTED\s*TURN\s*[-]{1,2}", re.IGNORECASE),
     re.compile(r"\[\s*END\s*INTERRUPTED\s*TURN\s*\]", re.IGNORECASE),
+    # The tool-names block (``tool_names.py``), which tells the model how to load
+    # and call a tool. The genuine block rides the session-context tail, so
+    # ``build_message`` scrubs around its exact text (``_neutralize_context_payload``
+    # *keep*). Prompts, skills and memory name the opener mid-line ("load it as
+    # the `[TOOL NAMES]` block says"), so the opener matches only where it opens
+    # or ends a line, as a frame does; the closer matches anywhere.
+    # shortcut: a forged opener with text on both sides of it on one line is left;
+    # widen only if one is seen.
+    # A line break is any of ``\n \r \x85 U+2028 U+2029``; markdown list, quote and
+    # emphasis marks may sit between it and the marker (``- [TOOL NAMES]``,
+    # ``**[TOOL NAMES]**``). A backtick may not: a code span is a mention.
+    re.compile(
+        r"(?<![^\n\r\x85\u2028\u2029])[-*+>#_~| \t\x0b\x0c]{0,16}\[\s*TOOL\s*NAMES\s*\]",
+        re.IGNORECASE,
+    ),
+    re.compile(
+        r"\[\s*TOOL\s*NAMES\s*\][-*_~| \t\x0b\x0c]{0,16}(?![^\n\r\x85\u2028\u2029])",
+        re.IGNORECASE,
+    ),
+    re.compile(r"\[\s*END\s*OF\s*TOOL\s*NAMES\s*\]", re.IGNORECASE),
     # KAS's mid-turn steer frame (``agent_sdk/steer_origin.py``), which presents
     # the text after it as a new message from the user. Crew never mints it: KAS
     # writes the genuine one downstream of every Crew scrub, so a copy reaching
@@ -750,15 +770,21 @@ def _neutralize_dashed_turn_fences(text: str) -> str:
     return _apply_marker_spans(text, _marker_spans(text, _DASHED_TURN_FENCE_RES))
 
 
-def _neutralize_context_payload(text: str) -> str:
+def _neutralize_context_payload(text: str, *, keep: str = "") -> str:
     """Scrub one untrusted payload ``build_message`` places ahead of the request.
 
     The primary bracket boundaries plus the dashed turn fences. Used for the
     session-context tail, conversation replay, channel and thread history and the
     request-prefix channel (which carries a cron job's previous-run result).
+
+    *keep* is a trusted block the gateway minted inside *text* (the session
+    context's ``[TOOL NAMES]`` block): each exact copy stays as it is and the text
+    around it is scrubbed. A planted exact copy says only what the real one says.
     """
     from kiro_crew import context as ctx  # circular import: the facade imports this owner
 
+    if keep and keep in text:
+        return keep.join(_neutralize_context_payload(part) for part in text.split(keep))
     return ctx._neutralize_structural_markers(_neutralize_dashed_turn_fences(text))
 
 

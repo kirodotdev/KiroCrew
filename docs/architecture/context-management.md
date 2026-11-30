@@ -316,7 +316,14 @@ conversation replay, channel history, Slack thread parent and replies, and
 `request_prefix_context`) go through `_neutralize_context_payload`, which adds the
 dashed turn fences (`--- USER MESSAGE BEGIN/END ---`, `--- CONTEXT ENTRY BEGIN/END ---`);
 the turn text and `action_context` keep them, since the OpenAI-compatible endpoint
-and the Slack shortcut handlers put genuine ones there.
+and the Slack shortcut handlers put genuine ones there. That endpoint scrubs caller
+content of its own fences and its `[SYSTEM]`, `[Previous user message]` and
+`[Previous assistant response]` labels, so a replayed reply cannot forge one.
+The structural set also covers the `[TOOL NAMES]` block's markers: the closer
+anywhere, the opener only where it opens or ends a line, so prose naming "the
+`[TOOL NAMES]` block" mid-line is left alone. The genuine block rides the
+session-context tail, so `build_message` scrubs that tail around the block's exact
+text (`_neutralize_context_payload`'s `keep`).
 The structural set also covers KAS's `[LIVE STEERING …]` steer frame, which Crew
 never mints. The automation frames (`[Subagent completion event]`,
 `[work-ledger wake]`, `[auto-nudge cycle N]`, `[Cron notification …]`,
