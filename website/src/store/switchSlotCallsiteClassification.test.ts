@@ -133,6 +133,34 @@ describe('switchSlot call-site classification ratchet (#6372)', () => {
     expect(actual).toEqual(expected)
   })
 
+  // PICK (`pick: true`) is a third decision, beside GESTURE: the person asked
+  // for this session by a link or from another window, which no move count
+  // records when it is already active, so `noLaterPick` counts it in
+  // `pickedOpens`. It is not a gesture, so it reads no cron note. A new site
+  // that opens a session the person asked for from outside this window's own
+  // gestures is classified here as well.
+  it('marks pick exactly on the opens a person asks for by a link or from another window', () => {
+    const seen: Record<string, number> = {}
+    for (const file of walk(SRC)) {
+      const lines = readFileSync(file, 'utf-8').split('\n')
+      let picks = 0
+      for (let i = 0; i < lines.length; i++) {
+        const trimmed = lines[i].trimStart()
+        if (trimmed.startsWith('*') || trimmed.startsWith('//')) continue
+        for (let idx = lines[i].indexOf('dispatch(switchSlot('); idx !== -1; idx = lines[i].indexOf('dispatch(switchSlot(', idx + 1)) {
+          const window = [lines[i].slice(idx), lines[i + 1] ?? '', lines[i + 2] ?? ''].join('\n').slice(0, 260)
+          if (window.includes('pick: true')) picks++
+        }
+      }
+      if (picks > 0) seen['src/' + file.slice(SRC.length + 1).replaceAll('\\', '/')] = picks
+    }
+    expect(seen).toEqual({
+      'src/lib/crewDeepLink.ts': 1,
+      'src/shell/appShell.tsx': 1,
+      'src/shell/nav/openInAppPath.ts': 1,
+    })
+  })
+
   // The ratchet above counts `dispatch(switchSlot(` sites, so a hand-off that
   // opens the session a `/to-chat` route created by navigating alone
   // (`navigate('/chat?slot=' + key)`) has no site to count and slips past it.

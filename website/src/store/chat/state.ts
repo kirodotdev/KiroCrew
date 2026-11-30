@@ -238,6 +238,12 @@ export interface ChatState {
    *  answered. Also kept apart from `activeSlotMoves`: such a move is a
    *  request the user made earlier, so it does not undo a later click. */
   activeSlotRequestMoves?: number
+  /** Counts the opens the person asked for that no move count records when
+   *  they start: a switch marked `pick` (see `SwitchSlotArg`), a session asked
+   *  for by a link or from another window, the active one included; and a
+   *  foreground create they started, whatever it settles to. The chat page's
+   *  own create (`automatic`) does not count. `noLaterPick` reads it. */
+  pickedOpens?: number
   /** Counts the creates, forks and resumes started in this window, so each
    *  request's origin (`captureForkOrigin`) records how many started before
    *  it. */
@@ -808,6 +814,7 @@ export const initialState: ChatState = {
   activeSlotMoves: 0,
   activeSlotAutoMoves: 0,
   activeSlotRequestMoves: 0,
+  pickedOpens: 0,
   requestSeq: 0,
   requestBurst: 0,
   activatedRequestSeq: 0,
