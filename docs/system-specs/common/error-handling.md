@@ -365,10 +365,13 @@ Notable terminal (non-retryable) classes:
   through Bedrock and words a spent allowance in Anthropic's terms, not AWS's: the
   window-named limits (`monthly`/`daily`/`weekly`, plus the rolling `session` limit
   and its `5-hour`/`five-hour` spelling), Kiro's `overage limit` (the cap on paid
-  overage; "overage" alone is not a limit), and the named exceptions
-  (`MonthlyLimitError`, `FreeTierLimitExceeded`). The window must be one of those
-  NAMED spellings, not any word before "limit", so a genuine "hit your rate limit"
-  stays a retryable throttle. The formatter quotes the provider's own sentence
+  overage; "overage" alone is not a limit), Codex's `hit your usage limit` (its
+  `usageLimitExceeded` refusal, which names the allowance itself rather than a
+  window; `reached your usage limit` reads the same, "approaching your usage
+  limit" does not), and the named exceptions (`MonthlyLimitError`,
+  `FreeTierLimitExceeded`). The window must be one of those NAMED spellings, not
+  any word before "limit", so a genuine "hit your rate limit" stays a retryable
+  throttle. The formatter quotes the provider's own sentence
   verbatim (`_provider_detail`), so the reset time Anthropic appends ("· resets
   5:50pm", "It resets Monday at 9am") reaches the user unparaphrased; the
   sentence's own trailing request id, in any spelling the suffix reader takes
