@@ -249,6 +249,9 @@ jobs:
               - 'packaging/desktop-bytecode.sh'
               # Run by build_backend to make bin/ console scripts relocatable.
               - 'packaging/relocate_posix_scripts.py'
+              # Run by build_backend to write the bundle's Python notices.
+              - 'packaging/python_notices.py'
+              - 'packaging/python-licenses/**'
               - 'scripts/stamp-distribution.sh'
               # The smoke install itself: a change to it must run it once.
               - 'scripts/smoke-linux-packages.sh'

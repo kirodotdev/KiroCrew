@@ -56,6 +56,11 @@ under the GNU General Public License v3 with the GCC Runtime Library
 Exception 3.1. Their notices and license texts are under "Vendored
 Libraries" in THIRD-PARTY-NOTICES.
 
+Desktop releases also bundle a Python runtime and the Python packages the
+backend installs into it. THIRD-PARTY-NOTICES.txt at the root of each bundled
+backend lists every one of them with the license files that ship with it, or
+with its license text when its package ships none.
+
 The computer-use feature can run the open-source cua-driver by Cua AI, Inc.
 (https://github.com/trycua/cua, MIT License, Copyright (c) 2025 Cua AI, Inc.),
 pinned to release 0.47.8. It is not bundled or redistributed: when the owner

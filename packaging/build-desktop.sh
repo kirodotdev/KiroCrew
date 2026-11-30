@@ -670,6 +670,10 @@ LAUNCH
 
   # After pruning, so it validates what actually ships.
   stdlib_probe_gate "$out"
+  # After pruning too: the notices name only license files that ship, and a
+  # distribution with no license text fails the build.
+  "$out/bin/python3.12" -B -I "$ROOT/packaging/python_notices.py" \
+    --extra-licenses "$ROOT/packaging/python-licenses" --output "$out/THIRD-PARTY-NOTICES.txt"
 
   # Ship hash-based bytecode beside the sources, never TIMESTAMP bytecode.
   #
@@ -819,6 +823,9 @@ build_backend_windows() {
 
   # After pruning, so it validates what actually ships.
   stdlib_probe_gate "$out"
+  # The same notices as build_backend writes, after the prune for the same reason.
+  "$out/python.exe" -B -I "$ROOT/packaging/python_notices.py" \
+    --extra-licenses "$ROOT/packaging/python-licenses" --output "$out/THIRD-PARTY-NOTICES.txt"
 
   # Trace the real gateway import after the final prune and ship hash-based
   # (UNCHECKED) pycs for exactly that closure. Windows can consume these beside
