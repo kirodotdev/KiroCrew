@@ -510,10 +510,19 @@ def test_engine_pid_keeps_the_recorded_pid_unless_exactly_one_engine_is_below(tm
     node = _node_stand_in(tmp_path)
     # No node process below this one.
     assert loopback_peer.engine_pid(os.getpid()) == os.getpid()
-    # Two side by side: neither is named.
-    one = f"'{node}' -c '{_SAY_PID_AND_WAIT}' <&0 &"
-    with _tree(["/bin/sh", "-c", f"{one} {one} wait"], tmp_path) as proc:
-        assert int(proc.stdout.readline()) != int(proc.stdout.readline())
+    from kiro_crew import platform_compat
+
+    # Two side by side: neither is named. A shell without job control gives a
+    # background job /dev/null for stdin even past a `<&0`, so `read` would end at
+    # once and a stand-in could exit before the walk reads it. Each one reads a copy
+    # of the pipe taken before the first fork and stays up until `_tree` closes it.
+    one = f"'{node}' -c '{_SAY_PID_AND_WAIT}' <&3 &"
+    with _tree(["/bin/sh", "-c", f"exec 3<&0; {one} {one} wait"], tmp_path) as proc:
+        first, second = int(proc.stdout.readline()), int(proc.stdout.readline())
+        assert first != second
+        for pid in (first, second):
+            exe = platform_compat.process_executable_path(pid) or ""
+            assert os.path.basename(exe) == "node"
         assert loopback_peer.engine_pid(proc.pid) == proc.pid
 
 
