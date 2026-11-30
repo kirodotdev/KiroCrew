@@ -23,6 +23,7 @@ writes it; replace with a CloudConfig read API when Kiro publishes one.
 
 from __future__ import annotations
 
+import glob
 import json
 import logging
 import time
@@ -118,5 +119,7 @@ def replica_skill_roots() -> list[tuple[str, Path]]:
 
 
 def replica_skill_globs() -> list[str]:
-    """The ``SKILL.md`` globs of :func:`replica_skill_roots`."""
-    return [str(tree / "*" / "SKILL.md") for _source, tree in replica_skill_roots()]
+    """The ``SKILL.md`` globs of :func:`replica_skill_roots`, each root escaped."""
+    return [
+        str(Path(glob.escape(str(tree))) / "*" / "SKILL.md") for _s, tree in replica_skill_roots()
+    ]

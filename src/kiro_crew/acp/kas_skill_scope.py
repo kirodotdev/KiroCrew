@@ -8,8 +8,9 @@ session loads only the skills its spec maps (or the inherited trees, served by C
 (:mod:`kiro_crew.kiro_cloud_skills`) and the workspace's ``.kiro/skills`` on top of
 the injected agent's ``resources`` (measured on kiro-cli 2.35.1: a spec mapping 3
 skills ran with 45 on KAS and with 3 through Crew's v2 path). A replica skill is
-offered wherever no rule narrows the catalog and to an agent whose own ``permissions``
-allow it by name; a mapped scope does not take it in, and it is never copied.
+offered wherever no rule narrows the catalog, where a default-tree scope is held to
+the trees Crew admits, and to an agent whose own ``permissions`` allow it by name; a
+mapped scope does not take it in, and it is never copied.
 
 The ``customAgents`` wire has no field that turns that off, but its ``permissions``
 does reach the catalog: KAS drops every skill the policy denies under the ``skill``
@@ -80,7 +81,8 @@ _PATTERN_CHARS = frozenset("*?[]{}")
 
 
 def _skill_name(path: Path) -> str | None:
-    """The skill's frontmatter ``name``, else its directory's name. KAS has no such
+    """The skill's frontmatter ``name`` as KAS reads it (:func:`_kas_reading`), else
+    as Crew's own reader reads it, else its directory's name. KAS has no such
     fallback and drops a skill without a name; :func:`refused_skill_copies` gives
     that skill a copy KAS loads."""
     from kiro_crew.frontmatter import SKILL_LOADER, parse_frontmatter
@@ -93,7 +95,9 @@ def _skill_name(path: Path) -> str | None:
         return None
     # ``utf-8-sig``, as every SKILL.md reader decodes: a BOM would hide the fence.
     head = raw.decode("utf-8-sig", errors="replace")
-    name = (parse_frontmatter(head, SKILL_LOADER).get("name") or "").strip()
+    name = (_kas_reading(head).name or "").strip()
+    if not name:
+        name = (parse_frontmatter(head, SKILL_LOADER).get("name") or "").strip()
     if not name:
         name = path.parent.name if path.name == "SKILL.md" else path.stem
     return name or None
@@ -127,16 +131,21 @@ def skill_names(globs: list[str]) -> set[str]:
 
 
 def _default_tree_globs(work_dir: str | Path | None) -> list[str]:
-    """The skill trees KAS loads for every session, whatever the agent maps:
-    ``~/.kiro/skills``, Kiro cloud's replica (:mod:`kiro_crew.kiro_cloud_skills`)
-    and the workspace's ``.kiro/skills``."""
+    """The skill trees KAS loads for every session, whatever the agent maps, as far
+    as Crew admits them: ``~/.kiro/skills``, Kiro cloud's replica
+    (:mod:`kiro_crew.kiro_cloud_skills`) and, only for a project trust admits, the
+    workspace's ``.kiro/skills`` (KAS loads that one either way). Each root is
+    escaped, so a folder name holding ``[`` matches itself."""
     from kiro_crew.config import paths
     from kiro_crew.kiro_cloud_skills import replica_skill_globs
     from kiro_crew.skills import project_skill_tree_present
 
-    globs = [str(paths.kiro_home() / "skills" / "*" / "SKILL.md"), *replica_skill_globs()]
+    def tree(root: Path) -> str:
+        return str(Path(glob.escape(str(root))) / "*" / "SKILL.md")
+
+    globs = [tree(paths.kiro_home() / "skills"), *replica_skill_globs()]
     if work_dir and project_skill_tree_present(work_dir):
-        globs.append(str(Path(work_dir) / ".kiro" / "skills" / "*" / "SKILL.md"))
+        globs.append(tree(Path(work_dir) / ".kiro" / "skills"))
     return globs
 
 
@@ -147,7 +156,8 @@ _NO_SAFE_WALK = "this platform cannot walk a project tree without following link
 class WorkspaceSkillCensusIncomplete(RuntimeError):
     """The workspace's skills could not all be named, so a deny list built from them
     would leave the rest offered. :func:`skill_scope_rules` lets it propagate so the
-    caller denies every skill instead."""
+    caller denies every skill instead, except where it narrows a default-tree scope
+    (:func:`_unadmitted_workspace_skills`) or keeps that scope's no rule."""
 
 
 def _workspace_skill_files(root: Path) -> list[tuple[str, Path]]:
@@ -289,6 +299,20 @@ def _workspace_skill_names(work_dir: str | Path | None) -> set[str]:
     return set(got)
 
 
+def _unadmitted_workspace_skills(work_dir: str | Path | None) -> bool:
+    """Whether KAS may load a skill from *work_dir*'s ``.kiro/skills`` that Crew's
+    project trust has not admitted: the census names one, or cannot tell. KAS loads
+    no workspace skill whose name is not literal, so the census's filter hides none."""
+    from kiro_crew.skills import project_skill_tree_present
+
+    if project_skill_tree_present(work_dir):
+        return False
+    try:
+        return bool(_workspace_skill_names(work_dir))
+    except WorkspaceSkillCensusIncomplete:
+        return True
+
+
 def _census(work_dir: str | Path | None) -> frozenset[str]:
     """The names KAS may give the skills in *work_dir*'s ``.kiro/skills``, trusted or not.
 
@@ -400,11 +424,12 @@ def scope_globs(
     agents_dir: Path,
     work_dir: str | Path | None,
 ) -> list[str] | None:
-    """The skill globs this session loads on kiro-cli, or ``None`` when KAS needs no rule.
+    """The skill globs this session loads on kiro-cli, or ``None`` for the default trees.
 
     ``None`` is the whole catalog (an unmapped template in ``WHOLE_CATALOG_TEMPLATES``:
     ``kirocrew``, ``kirocrew-worker`` and the crewmate's conductor and worker)
-    or a scope that is exactly the default trees KAS loads by itself.
+    or a scope that is exactly the default trees KAS loads by itself, as Crew admits
+    them (:func:`skill_scope_rules`).
 
     The scope is read from *spec*, the spec this session is projected with, and
     from nothing else. Never re-resolved by name: a checkout spec that shadows a
@@ -506,26 +531,38 @@ def skill_scope_rules(
     """The ``permissions`` rules that hold a KAS session to the skills *globs* match.
 
     ``None`` (:func:`scope_globs`: a whole-catalog template, or a scope that is the
-    default trees KAS already loads) adds nothing. An empty scope denies every skill.
-    *also_allowed* are names in scope that *globs* do not show: the copies
+    default trees KAS already loads) adds nothing, unless the session's workspace
+    holds skills trust has not admitted (:func:`_unadmitted_workspace_skills`): the
+    scope is then the default trees as Crew admits them, except past the exclude
+    bound on a platform that cannot walk the tree. An empty scope denies every
+    skill. *also_allowed* are names in scope that *globs* do not show: the copies
     :func:`refused_skill_copies` made. *session_dir* is the ``cwd`` the session
     is created with, whose ``.kiro/skills`` KAS loads; *work_dir* when ``None``. A
     sub-agent on its parent's runtime may run in another checkout than the
     runtime's *work_dir*.
     """
+    default_trees = globs is None
     if globs is None:
-        return []
+        if not _unadmitted_workspace_skills(session_dir or work_dir):
+            return []
+        globs = _default_tree_globs(session_dir or work_dir)
     names = sorted(n for n in skill_names(globs) | also_allowed if _literal(n))
     if not names:
         return [{"capability": SKILL_CAPABILITY, "effect": "deny"}]
     if len(names) <= _MAX_PATTERNS_PER_RULE:
         return [{"capability": SKILL_CAPABILITY, "exclude": names, "effect": "deny"}]
     in_scope = set(names)
+    try:
+        workspace = _workspace_skill_names(session_dir or work_dir)
+    except WorkspaceSkillCensusIncomplete as exc:
+        # Past the exclude bound a platform that cannot walk the tree could hold it
+        # back only by denying every skill; the default trees keep no rule there.
+        if default_trees and str(exc) == _NO_SAFE_WALK:
+            return []
+        raise
     # Only literal names become ``match`` entries: KAS reads them as globs, so a
     # name like ``*`` would deny the in-scope skills too. Such a skill stays offered.
-    loaded = skill_names(_default_tree_globs(work_dir)) | _workspace_skill_names(
-        session_dir or work_dir
-    )
+    loaded = skill_names(_default_tree_globs(work_dir)) | workspace
     outside = sorted(n for n in loaded if n not in in_scope and _literal(n))
     logger.info(
         "KAS skill scope maps %d skills, over the %d an exclude list may hold; "
@@ -734,7 +771,9 @@ def _kas_reading(text: str) -> _KasReading:
         else:
             # JavaScript's ``trim`` strips a U+FEFF that ``str.strip`` keeps.
             return _KasReading(None, body, unclosed, True, None)
-    except (ValueError, TypeError, RecursionError, yaml.YAMLError):
+    # PyYAML's constructors raise LookupError or AttributeError on a bad explicit
+    # tag (``!!int ""``, ``!!bool maybe``, ``!!timestamp x``).
+    except (ValueError, TypeError, LookupError, AttributeError, RecursionError, yaml.YAMLError):
         return _KasReading(None, body, unclosed, True, None)
     if not isinstance(data, dict) or not data:
         return _KasReading(None, body, unclosed, False, None)
