@@ -590,11 +590,21 @@ def build_pooled_agent_fn(
         # leg and the unpooled leg both allocate a child session.
         step_effort_kwargs(opts)
         backend_kwargs = step_backend_kwargs(opts)
+        # Warm workers run the default harness, and their sessions follow
+        # agent.subagent_memory, so a ``memory=True`` step gets a session of its own.
+        unpooled = opts.get("session") is not None or backend_kwargs or opts.get("memory") is True
+        # A ``wf-pool:`` worker key is stateless, so the pooled leg always
+        # cold-starts and never claims a warm-pool process (session_parts/policy.py);
+        # a ``backend=`` step cold-starts too (``bypass_backend_override``). Only
+        # the rest of the unpooled leg (``unpooled`` above, or the identity overflow
+        # below) can claim one, so only it is vetted as the pool's agent.
         step_cwd = await vet_step_spawn(
             session_key=session_key,
             agent=opts.get("agent") or default_agent,
             cwd=opts.get("cwd"),
             app=app,
+            sessions=sessions,
+            can_claim_pool=bool(unpooled and not backend_kwargs),
         )
         if step_cwd != opts.get("cwd"):
             # Launch in the RESOLVED directory and key the warm sub-pool on it, so
@@ -602,16 +612,22 @@ def build_pooled_agent_fn(
             opts = {**opts, "cwd": step_cwd}
         opts_token = _STEP_OPTS.set(opts)
         try:
-            # Warm workers run the default harness, and their sessions follow
-            # agent.subagent_memory, so a ``memory=True`` step gets a session of its own.
-            if opts.get("session") is not None or backend_kwargs or opts.get("memory") is True:
+            if unpooled:
                 return await _run_unpooled(prompt, opts, backend_kwargs)
             target = _pool_for(
                 opts.get("agent"), opts.get("model"), opts.get("cwd"), opts.get("effort")
             )
-            if target is None:
-                return await _run_unpooled(prompt, opts, backend_kwargs)
-            return await target.send(prompt)
+            if target is not None:
+                return await target.send(prompt)
+            # Identity overflow: the step runs unpooled and can claim a warm process.
+            await vet_step_spawn(
+                session_key=session_key,
+                agent=opts.get("agent") or default_agent,
+                cwd=None,
+                app=app,
+                sessions=sessions,
+            )
+            return await _run_unpooled(prompt, opts, backend_kwargs)
         finally:
             _STEP_OPTS.reset(opts_token)
 
