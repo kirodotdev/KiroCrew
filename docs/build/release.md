@@ -362,6 +362,7 @@ Release-adjacent, deliberately outside the release path:
 | `docker-smoke.yml` | PR gate on the container contract (amd64, load-to-daemon, no push). |
 | `pages.yml` | Deploys the marketing site in `site/` to GitHub Pages on `main`, path-scoped to `site/**`. |
 | `ship-report.yml` | Daily (3am PDT) merged-PR summary to Slack. Not a release step. |
+| `kas-al2-build.yml` | Manual dispatch only. Builds the Amazon Linux 2 KAS pieces (`packaging/kas-al2/`: Node and onnxruntime, linux-x64 and linux-arm64), runs their `verify` checks on amazonlinux:2 and amazonlinux:2023, and uploads the outputs, sha256 files, provenance and wall times as run artifacts. No credentials and no upload. |
 | `build-ffmpeg-decoder.yml` | Builds the minimal audio-only ffmpeg decoder the desktop app ships, per platform; manual dispatch publishes it as its own GitHub release, which the desktop build pins by size and SHA-256. Cut once per ffmpeg bump, never on a schedule. |
 
 ## Where artifacts land
