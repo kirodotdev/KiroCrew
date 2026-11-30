@@ -882,7 +882,10 @@ Turning selection off on them is safe.
 - **It counts the tests a Windows shard retry turned green.** A test that
   fails and passes its one retry leaves its shard green, so after the ledger
   read `scripts/ci_shard_retry_ledger.py` reads the `windows-shard-retry-<group>`
-  records of the last seven days that no pass has read, oldest first. It makes
+  records of the last seven days that no pass has read, oldest first, and then
+  those that failed to read before. A record set aside as not from a
+  `pull_request` run is never asked about again, and one that fails on three
+  passes is given up on and listed as such until it ages out. It makes
   at most 40 requests of its own, beside the ledger read's 700, and only when
   the pool holds the same reserve beyond them. Each row is kept in
   `retries.jsonl` for seven days with the run's pull request and head commit,

@@ -184,7 +184,7 @@ def _pass(api: Api, out: Path, low: str | None = None, today: datetime = TODAY) 
 
 
 def _kept(out: Path) -> list[dict[str, Any]]:
-    rows, bad = retries.kept_rows(out / retries.RETRIES_NAME, "0000-00-00")
+    rows, _marks, bad = retries.kept_rows(out / retries.RETRIES_NAME, "0000-00-00")
     assert bad == 0
     return rows
 
@@ -544,7 +544,7 @@ def test_a_record_archive_damaged_anywhere_never_ends_the_pass(tmp_path: Path) -
         assert (runs == [12]) == any(line.startswith(f"artifact {first} ") for line in unread)
         said.update(line.split(": ", 1)[1] for line in unread)
     # Among the damages, compressed data that does not inflate (`zlib.error`).
-    assert "NoBundle: unreadable archive: error" in said
+    assert any(line.startswith("NoBundle: unreadable archive: error ") for line in said)
 
 
 def test_a_listing_that_is_not_json_is_unread(tmp_path: Path) -> None:
@@ -621,6 +621,109 @@ def test_a_pass_that_read_something_or_tried_nothing_is_not_loud(
         monkeypatch.setattr(retries, "MAX_CALLS", len(retries.GROUPS))
     section = _pass(api, tmp_path / "out", low="the pool is low" if night == "low pool" else None)
     assert "**Every" not in section and "::warning::" not in capsys.readouterr().out
+
+
+# -- What a pass tried is settled: no record is paid for every night ----------------------
+
+
+def _marks(out: Path) -> dict[int, dict[str, Any]]:
+    _rows, marks, bad = retries.kept_rows(out / retries.RETRIES_NAME, "0000-00-00")
+    assert bad == 0
+    return marks
+
+
+def _runs_asked(api: Api) -> list[str]:
+    return [url for url in api.sent if re.search(r"/actions/runs/\d+$", url)]
+
+
+def test_a_record_set_aside_as_not_a_pull_request_run_is_not_asked_about_again(
+    tmp_path: Path,
+) -> None:
+    api = Api()
+    pushed = api.upload(_run(12, pull=2, event="push"), 3, _record(tmp_path, (FLAKY, True)))
+    section = _pass(api, tmp_path / "out")
+    assert _marks(tmp_path / "out")[pushed]["state"] == retries.SKIPPED
+    assert (
+        "Set aside, not from a pull_request run of .github/workflows/ci.yml: 1 records." in section
+    )
+    api.sent.clear()
+    _pass(api, tmp_path / "out")
+    assert _runs_asked(api) == [] and api.downloads() == []
+
+
+def test_a_record_that_keeps_failing_is_given_up_after_max_tries(tmp_path: Path) -> None:
+    api = Api()
+    failing = api.upload(_run(11, pull=1), 3, (500, {}, b""))
+    for tries in range(1, retries.MAX_TRIES + 1):
+        section = _pass(api, tmp_path / "out")
+        last = ", given up" if tries == retries.MAX_TRIES else ""
+        assert (
+            f"- artifact {failing} (run 11): NoBundle: HTTP 500 for the archive "
+            f"(try {tries} of {retries.MAX_TRIES}{last})"
+        ) in section
+    assert f"#### Given up after {retries.MAX_TRIES} failed reads" in section
+    assert f"- artifact {failing} (run 11): NoBundle: HTTP 500 for the archive" in section
+    api.sent.clear()
+    section = _pass(api, tmp_path / "out")
+    assert api.downloads() == [] and _runs_asked(api) == []
+    assert "Unread records" not in section and "#### Given up" in section
+
+
+def test_a_record_no_pass_has_tried_is_read_before_one_that_failed_before(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = Api()
+    older = api.upload(_run(11, pull=1), 3, (500, {}, b""), TODAY - timedelta(hours=2))
+    _pass(api, tmp_path / "out")
+    assert _marks(tmp_path / "out")[older]["tries"] == 1
+    api.upload(_run(12, pull=2), 3, _record(tmp_path, (FLAKY, True)), TODAY)
+    # Room for the listings and one record: its run and its archive.
+    monkeypatch.setattr(retries, "MAX_CALLS", len(retries.GROUPS) + 2)
+    section = _pass(api, tmp_path / "out")
+    assert [row["run"] for row in _kept(tmp_path / "out")] == [12]
+    assert f"- artifact {older} (run 11): this pass made its {retries.MAX_CALLS} calls" in section
+    assert _marks(tmp_path / "out")[older]["tries"] == 1
+
+
+def test_a_record_that_failed_and_then_reads_keeps_its_rows_and_loses_its_mark(
+    tmp_path: Path,
+) -> None:
+    api = Api()
+    flaky = api.upload(_run(11, pull=1), 3, (500, {}, b""))
+    _pass(api, tmp_path / "out")
+    assert _marks(tmp_path / "out")[flaky]["state"] == retries.FAILED
+    api.archives[flaky] = _record(tmp_path, (FLAKY, True))
+    _pass(api, tmp_path / "out")
+    assert [row["artifact"] for row in _kept(tmp_path / "out")] == [flaky]
+    assert _marks(tmp_path / "out") == {}
+
+
+def test_marks_age_out_with_the_window(tmp_path: Path) -> None:
+    api = Api()
+    early = TODAY - timedelta(days=retries.WINDOW_DAYS - 1)
+    old = api.upload(_run(11, pull=1), 3, (500, {}, b""), early)
+    recent = api.upload(_run(12, pull=2), 3, (500, {}, b""), TODAY)
+    _pass(api, tmp_path / "out")
+    assert set(_marks(tmp_path / "out")) == {old, recent}
+    _pass(api, tmp_path / "out", today=TODAY + timedelta(days=2))
+    assert set(_marks(tmp_path / "out")) == {recent}
+
+
+def test_an_error_text_from_the_boundary_cannot_add_markup(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+
+    def loud_error(*_args: Any) -> Any:
+        raise AttributeError("`x`|@team\n# heading [link](https://example.invalid)")
+
+    monkeypatch.setattr(retries, "_pull", loud_error)
+    section = _pass(api, tmp_path / "out")
+    (line,) = [line for line in section.splitlines() if line.startswith("- artifact ")]
+    assert "AttributeError: " in line
+    assert "@" not in line and "`" not in line and "|" not in line and "[" not in line
+    assert "\n# heading" not in section
 
 
 @pytest.mark.parametrize(

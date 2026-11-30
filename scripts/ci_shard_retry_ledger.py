@@ -20,12 +20,15 @@ requests shows it. A pass:
    head commit, laid out as a flaky-test case a person can post, and lists every
    record it could not read as unread, never as no retry.
 
-It reads the oldest unread record first, so a busy day is read before it
-expires. It spends at most `MAX_CALLS` requests and starts only when the hour's
-pool holds the night's reserve beyond them; a record past either is unread
-tonight and read by a later pass. A rate limit ends its reads the same way. It
-never fails the night: what it could not read is said in its section, and the
-rows kept so far stay.
+It reads the oldest record no pass has tried first, so a busy day is read
+before it expires, and then the ones that failed before. What a pass tried and
+kept no rows for is settled by a mark in `retries.jsonl`: one set aside as not a
+`pull_request` run is never asked about again, and one that fails `MAX_TRIES`
+passes is given up on and listed as such until it ages out. It spends at most
+`MAX_CALLS` requests and starts only when the hour's pool holds the night's
+reserve beyond them; a record past either is unread tonight and read by a later
+pass. A rate limit ends its reads the same way. It never fails the night: what
+it could not read is said in its section, and the rows kept so far stay.
 
 Trust: a record is uploaded by the pull request's own run, so its rows are
 evidence for a person, as the ledger's are. The run, its pull request and its
@@ -40,6 +43,7 @@ is kept cut to length, and `retries.jsonl` stays under `MAX_FILE_BYTES`.
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections import Counter
 from collections.abc import Callable, Mapping
@@ -81,6 +85,25 @@ MAX_SHARD_CHARS = 40
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_CASES = 20
 MAX_UNREAD_SHOWN = 30
+# Passes a record may fail to read before it is given up on: a server error clears in
+# a pass or two, bytes that do not read never do. A record no pass has tried is read
+# before one that failed, and a given-up one ages out with the window.
+MAX_TRIES = 3
+# A mark settles an artifact a pass tried and kept no rows for: `skipped` (not a
+# `pull_request` run of `ci.yml`, never read again) or `failed` (tried `tries` times).
+MARK = "mark"
+SKIPPED, FAILED = "skipped", "failed"
+_MARK_FIELDS = {
+    "kind": str,
+    "artifact": int,
+    "run": int,
+    "created": str,
+    "state": str,
+    "tries": int,
+    "why": str,
+}
+# An error's text in the summary: no character that is markup in a list item.
+_NOT_PLAIN = re.compile(r"[^\w .,;:/#()'=-]")
 
 # Why the pool is too low for the reads to start, None when it is not.
 Pool = Callable[[], "str | None"]
@@ -108,6 +131,8 @@ class Read:
     # rate limit is not an error and is not counted.
     record_errors: Counter[str] = field(default_factory=Counter)
     listing_errors: Counter[str] = field(default_factory=Counter)
+    # Every mark after the pass, by artifact id: the restored ones, updated.
+    marks: dict[int, dict[str, Any]] = field(default_factory=dict)
 
 
 class _Spent(Exception):
@@ -228,33 +253,72 @@ def _pull(run: dict[str, Any]) -> str:
     return f"{fork}:{run.get('head_branch') or '?'}"
 
 
-def kept_rows(path: Path, oldest: str) -> tuple[list[dict[str, Any]], int]:
-    """The rows kept in `path` from `oldest` on, and how many lines were not rows."""
+def _fits(one: object, fields: dict[str, type]) -> bool:
+    return isinstance(one, dict) and all(
+        isinstance(one.get(key), kind) for key, kind in fields.items()
+    )
+
+
+def kept_rows(
+    path: Path, oldest: str
+) -> tuple[list[dict[str, Any]], dict[int, dict[str, Any]], int]:
+    """The rows and the marks kept in `path` from `oldest` on, and how many lines were neither."""
     try:
         text = path.read_text(encoding="utf-8")
     except OSError:
-        return [], 0
-    rows, bad = [], 0
+        return [], {}, 0
+    rows, marks, bad = [], {}, 0
     for line in text.splitlines():
         try:
             one = json.loads(line)
         except (ValueError, RecursionError):
             bad += 1
             continue
-        if not isinstance(one, dict) or not all(
-            isinstance(one.get(key), kind) for key, kind in _ROW_FIELDS.items()
-        ):
+        if _fits(one, _MARK_FIELDS) and one["kind"] == MARK and one["state"] in (SKIPPED, FAILED):
+            if one["created"][:10] >= oldest:
+                marks[one["artifact"]] = one
+        elif _fits(one, _ROW_FIELDS) and "kind" not in one:
+            if one["created"][:10] >= oldest:
+                rows.append(one)
+        else:
             bad += 1
-            continue
-        if one["created"][:10] >= oldest:
-            rows.append(one)
-    return rows, bad
+    return rows, marks, bad
 
 
-def read(get: step.Get, repo: str, token: str, known: set[int], oldest: str) -> Read:
-    """The records no pass has read yet, oldest first, within `MAX_CALLS`."""
+def _mark(artifact: dict[str, Any], state: str, tries: int, why: str) -> dict[str, Any]:
+    return {
+        "kind": MARK,
+        "artifact": artifact["id"],
+        "run": artifact["workflow_run"]["id"],
+        "created": artifact["created_at"],
+        "state": state,
+        "tries": tries,
+        "why": why,
+    }
+
+
+def _settled(mark: dict[str, Any]) -> bool:
+    return mark["state"] == SKIPPED or mark["tries"] >= MAX_TRIES
+
+
+def plain(text: object) -> str:
+    """An error's text for the summary, which a record can reach through the boundary."""
+    return _NOT_PLAIN.sub("?", str(text))[:200]
+
+
+def read(
+    get: step.Get,
+    repo: str,
+    token: str,
+    known: set[int],
+    oldest: str,
+    marks: dict[int, dict[str, Any]] | None = None,
+) -> Read:
+    """The records no pass has settled, within `MAX_CALLS`: first those no pass has tried,
+    then those that failed before, each oldest first."""
     reader = _Reader(get, repo, token)
-    done = Read()
+    done = Read(marks=dict(marks or {}))
+    known = known | {artifact for artifact, mark in done.marks.items() if _settled(mark)}
     unread = done.unread
     artifacts: list[dict[str, Any]] = []
     ended = ""
@@ -267,14 +331,17 @@ def read(get: step.Get, repo: str, token: str, known: set[int], oldest: str) -> 
         except step.RateLimited as limited:
             ended = f"GitHub refused a request for a {limited}"
         except Exception as error:  # noqa: BLE001 -- no listing ends the pass (module docstring)
-            unread.append(f"the `{name}` listing: {type(error).__name__}: {error}")
+            unread.append(f"the `{name}` listing: {type(error).__name__}: {plain(error)}")
             done.listing_errors[type(error).__name__] += 1
             continue
         if ended:
             unread.append(f"the `{name}` listing and every group after it: {ended}")
             break
     runs: dict[int, Any] = {}
-    for artifact in sorted(artifacts, key=lambda a: (a["created_at"], a["id"])):
+    tried_before = set(done.marks)
+    for artifact in sorted(
+        artifacts, key=lambda a: (a["id"] in tried_before, a["created_at"], a["id"])
+    ):
         what = f"artifact {artifact['id']} (run {artifact['workflow_run']['id']})"
         if ended:
             unread.append(f"{what}: {ended}")
@@ -284,9 +351,12 @@ def read(get: step.Get, repo: str, token: str, known: set[int], oldest: str) -> 
             if run_id not in runs:
                 runs[run_id] = reader.json(f"actions/runs/{run_id}")
             if not _pull_request_run(runs[run_id], repo):
+                why = f"not a {EVENT} run of {WORKFLOW_PATH}"
+                done.marks[artifact["id"]] = _mark(artifact, SKIPPED, 1, why)
                 continue
             done.fresh += reader.rows(artifact, runs[run_id])
             done.records += 1
+            done.marks.pop(artifact["id"], None)
         except _Spent:
             ended = f"this pass made its {MAX_CALLS} calls"
             unread.append(f"{what}: {ended}")
@@ -296,7 +366,11 @@ def read(get: step.Get, repo: str, token: str, known: set[int], oldest: str) -> 
         except Exception as error:  # noqa: BLE001 -- no record ends the pass (module docstring)
             # A record is a pull request's own upload, so the boundary is the record, not
             # a list of what reading one may raise: whatever it is, the record is unread.
-            unread.append(f"{what}: {type(error).__name__}: {error}")
+            why = f"{type(error).__name__}: {plain(error)}"
+            tries = (done.marks.get(artifact["id"]) or {}).get("tries", 0) + 1
+            done.marks[artifact["id"]] = _mark(artifact, FAILED, tries, why)
+            last = ", given up" if tries >= MAX_TRIES else ""
+            unread.append(f"{what}: {why} (try {tries} of {MAX_TRIES}{last})")
             done.record_errors[type(error).__name__] += 1
     done.calls = reader.calls
     return done
@@ -349,8 +423,14 @@ def _unrelated(heads: list[set[str]]) -> bool:
     return any(not (one & other) for at, one in enumerate(heads) for other in heads[at + 1 :])
 
 
-def section(rows: list[dict[str, Any]], unread: list[str], status: str) -> str:
-    """The summary's section: the status line, each case, and the unread records."""
+def section(
+    rows: list[dict[str, Any]],
+    unread: list[str],
+    status: str,
+    marks: dict[int, dict[str, Any]] | None = None,
+) -> str:
+    """The summary's section: the status line, each case, the unread records, and the
+    records given up on."""
     found = cases(rows)
     lines = [
         "### Shard retries: tests retried green on two or more pull requests",
@@ -398,6 +478,20 @@ def section(rows: list[dict[str, Any]], unread: list[str], status: str) -> str:
         if len(unread) > MAX_UNREAD_SHOWN:
             lines.append(f"- and {len(unread) - MAX_UNREAD_SHOWN} more")
         lines.append("")
+    held = sorted((marks or {}).values(), key=lambda mark: (mark["created"], mark["artifact"]))
+    given_up = [mark for mark in held if mark["state"] == FAILED and _settled(mark)]
+    if given_up:
+        lines += [f"#### Given up after {MAX_TRIES} failed reads", ""]
+        lines += [
+            f"- artifact {mark['artifact']} (run {mark['run']}): {plain(mark['why'])}"
+            for mark in given_up[:MAX_UNREAD_SHOWN]
+        ]
+        if len(given_up) > MAX_UNREAD_SHOWN:
+            lines.append(f"- and {len(given_up) - MAX_UNREAD_SHOWN} more")
+        lines.append("")
+    skipped = sum(1 for mark in held if mark["state"] == SKIPPED)
+    if skipped:
+        lines += [f"Set aside, not from a {EVENT} run of {WORKFLOW_PATH}: {skipped} records.", ""]
     return "\n".join(lines)
 
 
@@ -416,13 +510,13 @@ def night_pass(
     repo, token = env.get("GITHUB_REPOSITORY", ""), env.get("GH_TOKEN", "")
     oldest = (today - timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%d")
     path = out / RETRIES_NAME
-    rows, bad = kept_rows(path, oldest)
+    rows, marks, bad = kept_rows(path, oldest)
     low = pool()
-    done = Read()
+    done = Read(marks=dict(marks))
     if low:
         status = f"No retry record was read tonight: {low}."
     else:
-        done = read(get, repo, token, {one["artifact"] for one in rows}, oldest)
+        done = read(get, repo, token, {one["artifact"] for one in rows}, oldest, marks)
         status = (
             f"Read {done.records} new retry records ({len(done.fresh)} rows) in {done.calls} "
             f"calls; {len(rows) + len(done.fresh)} rows kept from {oldest} on."
@@ -434,7 +528,9 @@ def night_pass(
     if bad:
         status += f" {bad} restored lines were not retry rows and were dropped."
     rows = sorted(rows + done.fresh, key=lambda one: (one["created"], one["artifact"]))
-    lines = [json.dumps(one, sort_keys=True) + "\n" for one in rows]
+    held = sorted(done.marks.values(), key=lambda mark: (mark["created"], mark["artifact"]))
+    kept = sorted(rows + held, key=lambda one: (one["created"], one["artifact"]))
+    lines = [json.dumps(one, sort_keys=True) + "\n" for one in kept]
     size, cut = sum(len(line.encode("utf-8")) for line in lines), 0
     while cut < len(lines) and size > MAX_FILE_BYTES:
         size -= len(lines[cut].encode("utf-8"))
@@ -444,4 +540,10 @@ def night_pass(
     # Bytes, not text: a text write on Windows turns each newline into two bytes,
     # and the cap counts the bytes the file holds.
     path.write_bytes("".join(lines[cut:]).encode("utf-8"))
-    return section(rows[cut:], done.unread, status)
+    left = kept[cut:]
+    return section(
+        [one for one in left if "kind" not in one],
+        done.unread,
+        status,
+        {one["artifact"]: one for one in left if one.get("kind") == MARK},
+    )
