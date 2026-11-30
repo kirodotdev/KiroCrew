@@ -15,6 +15,18 @@ export type ProjectHooksMeta = {
   kind?: unknown
   project_hooks?: unknown
   project_hooks_folder?: unknown
+  /** Which part of the folder's choice the card reads back: `harness` for the
+   *  opencode / MiMo project-config row, otherwise the KAS folder-hooks default. */
+  project_hooks_tier?: unknown
+  /** The one gated harness (`opencode` / `mimocode`) a harness-tier row speaks for,
+   *  so its read-back reports that backend alone when a folder holds both. */
+  project_hooks_backend?: unknown
+  /** The digest of the config this card showed, sent back on Turn on so a mid-air edit
+   *  re-asks instead of being approved unseen. */
+  project_hooks_digest?: unknown
+  /** Non-empty when the config cannot be vouched for at all: the card shows the reason
+   *  and omits Turn on. */
+  project_hooks_blocked?: unknown
   project_hooks_commands?: unknown
   /** The gateway's own notice text for the state a successful click leads to. */
   project_hooks_saved_text?: unknown

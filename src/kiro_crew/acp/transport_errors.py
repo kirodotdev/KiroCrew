@@ -451,6 +451,18 @@ class AcpToolGateUnroutable(AcpError):  # noqa: N818
     """
 
 
+class AcpHeldProjectConfig(AcpError):  # noqa: N818
+    """A held opencode / MiMo folder whose project config would run code is not started.
+
+    Non-retryable, and a DISTINCT type from the transport errors around it: the refusal
+    is a configuration fact (the folder is held and has a code dir), so a respawn reaches
+    the same ``resolve_spawn`` decision and refuses identically -- paying a second sandbox
+    preflight, version probe, digest and git scan to report the same thing. ``ensure_ready``
+    gives it its own arm (like :class:`AcpNoModelProvider`) so the refused start runs once,
+    not twice. Carries the user-worded reason the dashboard card / channel reply shows.
+    """
+
+
 class PiGateExtensionTampered(AcpError):  # noqa: N818
     """The shipped gate extension's bytes do not match the digest this build pinned.
 

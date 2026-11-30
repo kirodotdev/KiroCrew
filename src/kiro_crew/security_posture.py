@@ -112,6 +112,10 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         # The no-tools notice row's agent name, redacted before the row is handed to
         # `append_and_surface`; the transcript broadcast is the registered sink.
         "dashboard/agent_no_tools_notice.py",
+        # The held opencode / MiMo Code project-config row's text and command rows,
+        # redacted before the row is handed to `append_and_surface`; the transcript
+        # broadcast is the registered sink.
+        "dashboard/harness_project_config_notice.py",
         # Pure derivation: `shape_snapshot` runs the page's `page_safe_for` on each
         # bound field value before a widget block reads it, `redact_via_context` on
         # each string before the sanitizer seam, and `page_safe_for` again on the

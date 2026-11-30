@@ -314,6 +314,7 @@ def test_the_spawn_env_strips_the_unseen_overrides_and_pins_the_import_switch() 
         "MIMOCODE_EXPERIMENTAL_CRON": "false",
         "MIMOCODE_DISABLE_CRON": "1",
         "MIMOCODE_CODEX_MODE": "false",
+        "MIMOCODE_DISABLE_PROJECT_CONFIG": "1",
         "MIMOCODE_CONFIG_CONTENT": '{"permission":"ask"}',
     }
 

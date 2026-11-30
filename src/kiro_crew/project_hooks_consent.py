@@ -14,6 +14,11 @@ hook files: both are commands from a cloned folder. They run only when
    only. When kiro-cli later drops it, the hooks stop again.
 3. Otherwise off, which is every folder today.
 
+The same ``on`` is also what lets an opencode / MiMo Code session load the folder's
+own project config (``opencode.json(c)`` / ``.opencode`` and the MiMo equivalents),
+bound to a digest of those files per backend (:func:`harness_project_consented`).
+kiro-cli's trust never counts there.
+
 The record is ``project_hooks_consent.json`` on the keystone floor
 (``config.loader_locations.project_hooks_consent_path``): neither the agent's file
 tools nor its sandboxed shell can write it. The writers are the owner-gated
@@ -47,6 +52,15 @@ _MAX_FOLDERS = 1000
 
 _LOCK = threading.Lock()
 
+#: The same owner ``on`` also lets an opencode / MiMo Code session load the folder's
+#: own project config (``opencode.json(c)`` / ``.opencode`` and the MiMo equivalents),
+#: bound to a digest of those files per backend
+#: (:func:`harness_project_consented`). kiro-cli's trust never counts there.
+_HARNESS_PRINTS_KEY = "harness_project_fingerprints"
+#: The backend ids a harness-project digest may be stored under. Any other key makes
+#: the whole record unreadable (hold everything), so a typo cannot pass as consent.
+_HARNESS_BACKENDS = frozenset({"opencode", "mimocode"})
+
 
 class StoreUnreadable(OSError):
     """The record exists but cannot be read, so no writer may rewrite it."""
@@ -79,6 +93,25 @@ class StoreFull(Exception):
 
 class HooksChanged(Exception):
     """A Turn on was refused: the folder's hooks changed after the row it came from was drawn."""
+
+
+class HarnessConfigChanged(Exception):
+    """A harness ``on`` was refused: the config changed since the card was shown.
+
+    The owner approved what a notice displayed, but the bytes on disk now digest to
+    something else (an edit landed between the notice and the click). The caller re-shows
+    the current config and asks again, so nothing is approved unseen.
+    """
+
+
+class HarnessConfigBlocked(Exception):
+    """A harness ``on`` was refused: the config cannot be vouched for at all.
+
+    The folder's config is un-vouchable (too many files, or a file that is not a regular
+    file, is too large, or is unreadable), so no ``on`` can cover it. Distinct from
+    :class:`HarnessConfigChanged` so the owner is told the real reason ("cannot approve:
+    ...") instead of a false "config changed".
+    """
 
 
 def folder_key(folder: str | os.PathLike[str] | None) -> str | None:
@@ -137,6 +170,14 @@ def _load() -> dict[str, Any]:
         isinstance(k, str) and _is_fingerprint(v) for k, v in prints.items()
     ):
         raise StoreUnreadable("project-hooks consent store has an unknown fingerprint entry")
+    harness = doc.get(_HARNESS_PRINTS_KEY, {})
+    if not isinstance(harness, dict) or not all(
+        isinstance(k, str)
+        and isinstance(v, dict)
+        and all(b in _HARNESS_BACKENDS and _is_fingerprint(d) for b, d in v.items())
+        for k, v in harness.items()
+    ):
+        raise StoreUnreadable("project-hooks consent store has an unknown harness config entry")
     return doc
 
 
@@ -766,12 +807,115 @@ def _overwrite(fd: int, data: bytes) -> None:
     os.fsync(fd)
 
 
-def set_choice(folder: str | os.PathLike[str], enabled: bool, shown: str | None = None) -> str:
+def _harness_project_prints(key: str, only: str | None = None) -> dict[str, str]:
+    """The digest of each gated harness's project config *key* holds now.
+
+    Keyed by backend id (``opencode`` / ``mimocode``); a backend with no project config
+    in the folder gets no entry, so no ``on`` covers an absent layer. A backend whose
+    config cannot be fully vouched for (:func:`project_config_blocked` -- too many
+    files, or a file that is not a regular file, is too large, or is unreadable) ALSO
+    gets no entry, so the owner's ``on`` records no consent for bytes Crew never saw and
+    the folder stays held. ``only`` restricts the result to ONE backend, so a card that
+    showed just that backend's files records just its digest (the caller merges it, so a
+    sibling backend's earlier ``on`` is kept). Imported lazily: the gate pulls in the ACP
+    harness backend ids, and this module is read on paths (the dashboard consent handler)
+    that must not drag that in at import time.
+    """
+    from kiro_crew.agent_sdk.project_config_gate import (
+        DISABLE_ENV_VAR,
+        project_config_blocked,
+        project_config_digest,
+    )
+
+    prints: dict[str, str] = {}
+    for backend in DISABLE_ENV_VAR:
+        if only is not None and backend != only:
+            continue
+        try:
+            if project_config_blocked(key, backend):
+                continue  # not vouchable: refuse to record consent for it
+            digest = project_config_digest(key, backend)
+        except Exception:  # noqa: BLE001 - a digest failure must not fail the save
+            logger.debug("could not digest %s project config under %s", backend, key)
+            continue
+        if digest is not None:
+            prints[backend] = digest
+    return prints
+
+
+def harness_project_consented(
+    folder: str | os.PathLike[str] | None, backend: str, digest: str
+) -> bool:
+    """Whether the owner's ``on`` for *folder* covers *backend*'s project config *digest*.
+
+    Harness consent is its OWN record, independent of the shared KAS folder flag: the
+    owner's ``on`` for this backend is the recorded digest for it, nothing else. So a
+    harness ``on`` neither needs nor flips the KAS ``folders`` choice -- a folder that
+    kiro-cli trusts keeps its KAS hooks, and the KAS card keeps its own state. Only the
+    owner's own Crew choice counts, never kiro-cli's trust: that trust was given to
+    kiro-cli, not to a cloned repo's opencode / MiMo Code plugins. Fails closed: an
+    unreadable record, no recorded digest, or an ``on`` given to other bytes answers
+    False.
+    """
+    key = folder_key(folder)
+    if key is None:
+        return False
+    try:
+        with _LOCK:
+            doc = _load()
+    except StoreUnreadable:
+        logger.warning(
+            "project-hooks consent store is unreadable; harness project config stays off"
+        )
+        return False
+    return bool(digest) and doc.get(_HARNESS_PRINTS_KEY, {}).get(key, {}).get(backend) == digest
+
+
+def set_choice(
+    folder: str | os.PathLike[str],
+    enabled: bool,
+    shown: str | None = None,
+    *,
+    tier: str | None = None,
+    backend: str | None = None,
+    expect_digest: str | None = None,
+) -> str:
     """Record the owner's ``on``/``off`` for *folder*; returns its key.
 
-    *shown* is the :attr:`FolderGateState.fingerprint` of the scan the row was drawn
-    from: an ``on`` whose folder's hooks changed since raises :class:`HooksChanged`
-    and saves nothing. ``None`` turns on the folder's current hooks.
+    *shown* is the KAS hooks fingerprint (:attr:`FolderGateState.fingerprint`) the row was
+    drawn from: a KAS ``on`` whose hooks changed since raises :class:`HooksChanged` and
+    saves nothing (``None`` turns on the folder's current hooks). It is the KAS-tier
+    analogue of *expect_digest* below.
+
+    An ``on`` records the fingerprints of the tiers *tier* selects (an ``off`` drops
+    them), so the owner approves only the code the card they clicked actually showed:
+
+    * ``tier=None`` -- both tiers, today's behaviour. An old client that sends no tier
+      keeps covering a folder's KAS hooks AND its harness project config in one choice.
+    * ``tier="kas"`` -- only the KAS folder-hooks fingerprint
+      (:func:`hooks_fingerprint`).
+    * ``tier="harness"`` -- the opencode / MiMo project-config fingerprints
+      (:func:`harness_project_consented`). With *backend* also set, ONLY that backend's
+      digest is recorded (a sibling backend's earlier ``on`` is kept), so a card that
+      showed one backend's files does not approve the other's; without it, both.
+
+    With *expect_digest* on a harness+backend call, the ``on`` is recorded only when the
+    config scanned NOW digests to that value; otherwise it raises
+    :class:`HarnessConfigChanged` and records nothing, so an edit between the notice and
+    the owner's click re-asks rather than being approved unseen.
+
+    The two tiers are recorded independently: a ``tier="harness"`` call touches only the
+    harness fingerprints, never the KAS ``folders`` flag or its hook fingerprint, so a
+    folder kiro-cli trusts keeps its KAS hooks and a KAS turn-off does not drop a harness
+    ``on``. A no-tier call still writes both.
+
+    Additive on purpose (keyword-only, defaulting to the old all-tiers behaviour), so
+    every caller that shares this writer keeps compiling and behaving as before until it
+    opts into a tier (the dashboard PUT sends one; a no-tier caller keeps all-tiers).
+    Each
+    tier still gates on its OWN fingerprint, so setting the shared folder choice ``on``
+    for one tier does not let the other load: the other's fingerprint is absent and its
+    consent check fails closed.
 
     Raises ``ValueError`` for a folder that is not a directory, :class:`StoreFull`,
     and ``OSError`` (:class:`StoreUnreadable` included) when the record cannot be read.
@@ -779,26 +923,72 @@ def set_choice(folder: str | os.PathLike[str], enabled: bool, shown: str | None 
     key = folder_key(folder)
     if key is None:
         raise ValueError("folder is not an existing directory")
+    do_kas = tier in (None, "kas")
+    do_harness = tier in (None, "harness")
+    # A harness-tier card speaks for ONE backend and shows only its files, so with a
+    # backend named it records just that backend's digest and leaves a sibling backend's
+    # own ``on`` in place. A no-backend harness call, and every no-tier call, covers all
+    # gated backends (an old client that sends no tier).
+    one_backend = backend if tier == "harness" else None
     with _LOCK:
         doc = _load()
         folders = dict(doc.get("folders", {}))
-        if key not in folders and len(folders) >= _MAX_FOLDERS:
-            # Never evict: a dropped Crew turn-off would hand the folder back to
-            # kiro-cli's trust and start its hooks again.
-            raise StoreFull("the project-hooks record holds the most folders it can")
-        folders[key] = ON if enabled else OFF
-        doc["folders"] = folders
-        # The "on" covers the hooks the folder holds now (:func:`hooks_fingerprint`).
         prints = dict(doc.get("hook_fingerprints", {}))
-        if enabled:
-            # An incomplete scan is fingerprinted with its marker: the folder then
-            # reads as on but blocked until its files read again (and ask again).
-            prints[key] = hooks_fingerprint(key)
-            if shown is not None and shown != prints[key]:
-                raise HooksChanged("the folder's hooks changed after the row was drawn")
-        else:
-            prints.pop(key, None)
+        harness = dict(doc.get(_HARNESS_PRINTS_KEY, {}))
+        if do_kas:
+            # The KAS folder choice and its hook fingerprint. A harness-tier call does
+            # NOT touch these, so a folder kiro-cli trusts keeps its KAS hooks and the
+            # KAS card keeps its own state (no shared-flag coupling).
+            if key not in folders and len(folders) >= _MAX_FOLDERS:
+                # Never evict: a dropped Crew turn-off would hand the folder back to
+                # kiro-cli's trust and start its hooks again.
+                raise StoreFull("the project-hooks record holds the most folders it can")
+            folders[key] = ON if enabled else OFF
+            if enabled:
+                # An incomplete scan is fingerprinted with its marker: the folder then
+                # reads as on but blocked until its files read again (and ask again).
+                prints[key] = hooks_fingerprint(key)
+                if shown is not None and shown != prints[key]:
+                    raise HooksChanged("the folder's hooks changed after the row was drawn")
+            else:
+                prints.pop(key, None)
+        if do_harness:
+            if enabled:
+                if key not in harness and len(harness) >= _MAX_FOLDERS:
+                    raise StoreFull("the project-hooks record holds the most folders it can")
+                if one_backend is not None:
+                    from kiro_crew.agent_sdk.project_config_gate import project_config_blocked
+
+                    reason = project_config_blocked(key, one_backend)
+                    if reason:
+                        # Un-vouchable: no ``on`` can cover it. Say so plainly rather than
+                        # letting the empty print below read as a (false) "config changed".
+                        raise HarnessConfigBlocked(f"cannot approve: {reason}")
+                    new = _harness_project_prints(key, only=one_backend)
+                    if expect_digest is not None and new.get(one_backend) != expect_digest:
+                        # The bytes changed (or became un-vouchable) since the card was
+                        # shown: approve nothing, ask again. No partial write -- we raise
+                        # before mutating the stored harness dict.
+                        raise HarnessConfigChanged(
+                            "the project config changed since it was shown; re-check it"
+                        )
+                    merged = dict(harness.get(key, {}))
+                    merged.update(new)
+                    harness[key] = merged
+                else:
+                    harness[key] = _harness_project_prints(key)
+            elif one_backend is not None:
+                cur = dict(harness.get(key, {}))
+                cur.pop(one_backend, None)
+                if cur:
+                    harness[key] = cur
+                else:
+                    harness.pop(key, None)
+            else:
+                harness.pop(key, None)
+        doc["folders"] = folders
         doc["hook_fingerprints"] = prints
+        doc[_HARNESS_PRINTS_KEY] = harness
         _write(doc)
     return key
 

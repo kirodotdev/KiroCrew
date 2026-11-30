@@ -37,6 +37,7 @@ from collections import Counter
 from pathlib import Path, PurePosixPath
 from typing import Any, Collection, NamedTuple
 
+import kiro_crew.agent_sdk.project_config_gate as project_config_gate
 from kiro_crew import acp_tool_gate, platform_compat
 from kiro_crew.acp import launch as launch_mod
 from kiro_crew.acp.harness.base import ProcessAdapter, ProcessSession, SpawnContext, SpawnPlan
@@ -49,6 +50,7 @@ from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
 from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_MIMOCODE, launch_for
 from kiro_crew.sandbox import scrub_agent_subprocess_env, wrap_argv, wrap_argv_async
+from kiro_crew.terminal_safe import safe_terminal_line
 
 # The client's logger name: these lines have always been filed under it.
 logger = logging.getLogger("kiro_crew.acp.client")
@@ -109,6 +111,12 @@ _MIMOCODE_PINNED_ENV = (
     ("MIMOCODE_EXPERIMENTAL_CRON", "false"),
     ("MIMOCODE_DISABLE_CRON", "1"),
     ("MIMOCODE_CODEX_MODE", "false"),
+    # Hold the checkout's OWN project config (``mimocode.json`` / ``.mimocode`` plugins
+    # and MCP servers), which the harness runs in-process during config resolution.
+    # Pinned on by default on every child; dropped only for a folder the owner turned
+    # on for this backend (:func:`_apply_mimocode_env` ``disable_project_config``).
+    # Crew's own ``MIMOCODE_CONFIG_CONTENT`` seed and inline MCP array are unaffected.
+    (project_config_gate.ENV_MIMOCODE_DISABLE_PROJECT_CONFIG, "1"),
 )
 # Variables whose presence refuses the session, with the reason each one does.
 _MIMOCODE_REFUSED_ENV = (
@@ -122,12 +130,19 @@ _MIMOCODE_REFUSED_ENV = (
 _MIMOCODE_HOSTED_KEY_ENV = ("XIAOMI_API_KEY", "MIMOCODE_AUTH_CONTENT")
 
 
-def _apply_mimocode_env(env: dict[str, str]) -> None:
-    """Strip and pin this harness's variables on a child environment, in place."""
+def _apply_mimocode_env(env: dict[str, str], *, disable_project_config: bool = True) -> None:
+    """Strip and pin this harness's variables on a child environment, in place.
+
+    *disable_project_config* drops the project-config hold flag for a folder the owner
+    turned on (so its ``mimocode.json`` / ``.mimocode`` loads as today); it stays on by
+    default, and on the version probe, which loads no project config either way.
+    """
     for name in _MIMOCODE_STRIPPED_ENV:
         env.pop(name, None)
     for name, value in _MIMOCODE_PINNED_ENV:
         env[name] = value
+    if not disable_project_config:
+        env.pop(project_config_gate.ENV_MIMOCODE_DISABLE_PROJECT_CONFIG, None)
 
 
 def _mimocode_refused_env_issue(env: dict[str, str]) -> str:
@@ -678,7 +693,11 @@ def _mimocode_hosted_credential_present(env: dict[str, str]) -> bool:
 
 
 def _verify_mimocode_routing(
-    session: ProcessSession, backend: str, argv: list[str], config_content: str
+    session: ProcessSession,
+    backend: str,
+    argv: list[str],
+    config_content: str,
+    disable_project_config: bool = True,
 ) -> tuple[str, str]:
     """Read the harness's OWN resolved permission back, and report any issue.
 
@@ -711,7 +730,11 @@ def _verify_mimocode_routing(
     refused = _mimocode_refused_env_issue(env)
     if refused:
         return refused, _MIMOCODE_REFUSED_ENV_REMEDY
-    _apply_mimocode_env(env)
+    # The read-back must see what the SESSION will see: with the project config layer
+    # held, its own config resolution would otherwise RUN the project's plugins and
+    # mount its MCP servers, the execution the hold exists to stop, a moment before the
+    # held spawn that will not.
+    _apply_mimocode_env(env, disable_project_config=disable_project_config)
     env[_ENV_MIMOCODE_CONFIG_CONTENT] = config_content
     try:
         # In its own process group, so a timeout ends everything the probe started.
@@ -966,6 +989,9 @@ class MimoCodeLaunch(ProcessAdapter):
         super().__init__()
         # The routing seed the read-back verified, carried to the child's environment.
         self._config_content = ""
+        # Whether the project-directory config layer is held this session (default on
+        # until the owner turns the folder on for MiMo Code); decided in resolve_spawn.
+        self._disable_project_config = True
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
         """Refuse or mask first, then resolve the binary, warm MCP, establish the routing."""
@@ -1037,6 +1063,47 @@ class MimoCodeLaunch(ProcessAdapter):
         self._config_content = _mimocode_routing_config(
             self.backend, getattr(session, "_session_harness_deny_rules", ())
         )
+        # Hold the checkout's own project config when the folder HAS such config the
+        # owner has not turned on, bound to its current bytes. A folder with none is NOT
+        # held (the flag also skips the harness's own AGENTS.md discovery; review 5 §4).
+        # OFF-LOOP: reads disk.
+        self._disable_project_config = await asyncio.to_thread(
+            project_config_gate.project_config_held,
+            session._spawn_work_dir,
+            self.backend,
+        )
+        if self._disable_project_config:
+            # A held folder whose config would RUN code (.mimocode/plugin(s)/tool(s)) is
+            # NOT started until the owner's yes, exactly as opencode: the flag cannot stop
+            # on-disk plugin discovery, and a sandbox mask over the code dirs hid the
+            # repo's OWN tracked files from the agent's git -- so there is no mask. Raising
+            # refuses the spawn on every surface (dashboard card / cron / channel / task).
+            # A config-only held folder starts with the flag holding its config / MCP
+            # layer. MiMo's AGENTS.md rides Crew's own steering. OFF-LOOP: it reads disk.
+            if await asyncio.to_thread(
+                project_config_gate.project_config_requires_consent_to_spawn,
+                session._spawn_work_dir,
+                self.backend,
+            ):
+                held = await asyncio.to_thread(
+                    project_config_gate.folder_hold, session._spawn_work_dir, self.backend
+                )
+                raise project_config_gate.ProjectConfigConsentRequired(
+                    held.folder if held is not None else str(session._spawn_work_dir),
+                    self.backend,
+                    work_dir=str(session._spawn_work_dir),
+                )
+            held = await asyncio.to_thread(
+                project_config_gate.folder_hold, session._spawn_work_dir, self.backend
+            )
+            if held is not None:
+                logger.warning(
+                    "MiMo Code: this folder's own project config (%s) is off this session "
+                    "and not loaded; turn it on from the dashboard's project-config card "
+                    "for %s",
+                    safe_terminal_line(held.named_paths()),
+                    safe_terminal_line(held.folder),
+                )
         # Wrapped in the SAME sandbox, with the SAME credential mask, as the session
         # spawn. The read-back runs the harness's own binary, and this harness
         # resolves its configuration by reading the work dir -- which can load a
@@ -1058,6 +1125,7 @@ class MimoCodeLaunch(ProcessAdapter):
                 self.backend,
                 readback_argv,
                 self._config_content,
+                self._disable_project_config,
             )
         finally:
             # wrap_argv leaves a launcher/profile file the child consumes at exec.
@@ -1138,8 +1206,9 @@ class MimoCodeLaunch(ProcessAdapter):
         The merge in :func:`_mimocode_routing_config` already preserved every key the
         operator set, and this value is the one the host gate depends on. The
         variables the read-back cannot see are stripped and pinned here too, the
-        same way they were for the read-back's child.
+        same way they were for the read-back's child -- the project-config hold
+        included, the same value the read-back verified against.
         """
-        _apply_mimocode_env(env)
+        _apply_mimocode_env(env, disable_project_config=self._disable_project_config)
         if self._config_content:
             env[_ENV_MIMOCODE_CONFIG_CONTENT] = self._config_content

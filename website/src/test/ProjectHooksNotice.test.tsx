@@ -12,6 +12,7 @@ vi.mock('../api/client', () => ({
 
 import { ApiError } from '../api/apiError'
 import ProjectHooksNotice from '../pages/chat/ProjectHooksNotice'
+import { ApiError } from '../api/apiError'
 import { isNewestProjectHooksRow, isProjectHooksNotice } from '../pages/chat/projectHooksNoticeMatch'
 import type { ChatMessage } from '../types'
 
@@ -66,7 +67,7 @@ describe('ProjectHooksNotice', () => {
     render(<ProjectHooksNotice message={message} askAgent={false} />)
     await waitFor(() => expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn off'))
     expect(document.body.textContent).toContain('running because you turned them on')
-    expect(getProjectHooksConsent).toHaveBeenCalledWith('/work/repo')
+    expect(getProjectHooksConsent.mock.calls[0][0]).toBe('/work/repo')
   })
 
   it('offers only Turn off on a blocked row, even after a read-back', async () => {
@@ -167,7 +168,7 @@ describe('ProjectHooksNotice', () => {
     render(<ProjectHooksNotice message={row('kiro_cli')} askAgent={false} />)
     fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
     await waitFor(() => expect(screen.getByTestId('project-hooks-notice-saved')).toBeTruthy())
-    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', false)
+    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', false, 'kas', {})
   })
 
   it('says the new state next to Saved after a successful Turn on', async () => {
@@ -184,7 +185,7 @@ describe('ProjectHooksNotice', () => {
     const undo = screen.getByTestId('project-hooks-notice-toggle')
     expect(undo.textContent).toBe('Turn off')
     fireEvent.click(undo)
-    await waitFor(() => expect(setProjectHooksConsent).toHaveBeenLastCalledWith('/work/repo', false))
+    await waitFor(() => expect(setProjectHooksConsent).toHaveBeenLastCalledWith('/work/repo', false, 'kas', {}))
     // Back to the row's own state: its own text, and Turn on again.
     await waitFor(() =>
       expect(document.body.textContent).not.toContain('running because you turned them on'),
@@ -200,7 +201,7 @@ describe('ProjectHooksNotice', () => {
     await waitFor(() => expect(screen.getByTestId('project-hooks-notice-error').textContent).toContain('Reload the page'))
     expect(screen.getByTestId('project-hooks-notice-error').textContent).not.toContain('refused')
     expect(screen.getByTestId('project-hooks-notice-error-details').textContent).toContain('refused')
-    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true)
+    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, 'kas', {})
   })
 
   it('turns on only the hooks its row was drawn from, and says so when they changed', async () => {
@@ -279,7 +280,7 @@ describe('ProjectHooksNotice', () => {
     getProjectHooksConsent.mockResolvedValue({ state: 'off', enabled: false, blocked: false })
     fireEvent.click(within(screen.getByTestId('project-hooks-notice-blocked')).getByTestId('project-hooks-notice-toggle'))
     await waitFor(() => expect(screen.getByText('OFF-TEXT-FROM-GATEWAY')).toBeTruthy())
-    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', false)
+    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', false, 'kas', {})
     expect(screen.queryByRole('alert')).toBeNull()
     expect(screen.getByTestId('project-hooks-notice-toggle').textContent).toBe('Turn on')
   })
@@ -292,10 +293,60 @@ describe('ProjectHooksNotice', () => {
     render(<ProjectHooksNotice message={r} askAgent={false} />)
     await waitFor(() => expect(getProjectHooksConsent).toHaveBeenCalled())
     fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
-    await waitFor(() => expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, 'chat-7'))
+    await waitFor(() =>
+      expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, 'kas', { chat: 'chat-7' }),
+    )
   })
 
-  it('opens the hook commands from a control inside the card, beside Turn on', () => {
+  it('tells the owner to start a new chat when the config changed under the card', async () => {
+    // A 409 `project_hooks_config_changed`: the bytes moved between the card and the
+    // click. Reloading re-shows the same stale card, so the copy must say to start a new
+    // chat in this folder, never "Reload the page".
+    setProjectHooksConsent.mockImplementation(async () => {
+      throw new ApiError(409, 'config changed', JSON.stringify({ code: 'project_hooks_config_changed' }))
+    })
+    render(<ProjectHooksNotice message={row('off')} askAgent={false} />)
+    fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
+    await waitFor(() =>
+      expect(screen.getByTestId('project-hooks-notice-error').textContent).toContain('new chat in this folder'),
+    )
+    expect(screen.getByTestId('project-hooks-notice-error').textContent).not.toContain('Reload the page')
+  })
+
+  it('says it cannot approve a blocked config, not that the config changed', async () => {
+    setProjectHooksConsent.mockImplementation(async () => {
+      throw new ApiError(409, 'blocked', JSON.stringify({ code: 'project_hooks_config_blocked' }))
+    })
+    render(<ProjectHooksNotice message={row('off')} askAgent={false} />)
+    fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
+    await waitFor(() =>
+      expect(screen.getByTestId('project-hooks-notice-error').textContent).toContain('cannot approve'),
+    )
+    const text = screen.getByTestId('project-hooks-notice-error').textContent ?? ''
+    expect(text).not.toContain('Reload the page')
+    expect(text).not.toContain('changed since this card')
+  })
+
+  it('a harness card sends its tier, backend and the digest as a one-entry prints map', async () => {
+    setProjectHooksConsent.mockResolvedValue({ ok: true, enabled: true })
+    const message = row('off')
+    const digest = 'a'.repeat(64)
+    Object.assign(message.meta as Record<string, unknown>, {
+      project_hooks_tier: 'harness',
+      project_hooks_backend: 'opencode',
+      project_hooks_digest: digest,
+    })
+    render(<ProjectHooksNotice message={message} askAgent={false} />)
+    fireEvent.click(screen.getByTestId('project-hooks-notice-toggle'))
+    await waitFor(() => expect(screen.getByTestId('project-hooks-notice-saved')).toBeTruthy())
+    expect(setProjectHooksConsent).toHaveBeenCalledWith('/work/repo', true, 'harness', {
+      backend: 'opencode',
+      prints: { opencode: digest },
+    })
+  })
+
+  it('lists each hook event and command, read-only, behind Show commands', async () => {
+    getProjectHooksConsent.mockResolvedValue({ state: 'unset', enabled: false })
     render(<ProjectHooksNotice message={row('off')} askAgent={false} />)
     const card = screen.getByTestId('notice-card')
     const show = within(card).getByTestId('project-hooks-notice-show-commands')
@@ -308,5 +359,7 @@ describe('ProjectHooksNotice', () => {
     expect(list.textContent).toContain('echo guard')
     expect(list.querySelectorAll('li')).toHaveLength(1)
     expect(show.getAttribute('aria-expanded')).toBe('true')
+    // Let the mount read-back settle inside act() so it does not warn after the test.
+    await waitFor(() => expect(getProjectHooksConsent).toHaveBeenCalled())
   })
 })

@@ -972,6 +972,55 @@ async def test_writer_records_the_owner_choice(layout):
     assert bad.status == 400
 
 
+@pytest.mark.asyncio
+async def test_writer_refuses_an_unknown_tier_with_400(layout):
+    """A tier this gateway does not know is a client/gateway mismatch -- refuse it, do
+    not silently fall through to the all-tiers behaviour an ABSENT tier keeps."""
+    from kiro_crew.dashboard.handlers.project_hooks_consent import api_project_hooks_consent_put
+
+    _home, _user, checkout = layout
+    resp = await api_project_hooks_consent_put(
+        _request(body={"folder": str(checkout), "enabled": True, "tier": "bogus"})
+    )
+    assert resp.status == 400
+    assert consent.crew_choice(checkout) is None  # nothing recorded
+    # Absent tier still records (all tiers), so a no-tier client is unchanged.
+    ok = await api_project_hooks_consent_put(
+        _request(body={"folder": str(checkout), "enabled": True})
+    )
+    assert ok.status == 200
+
+
+@pytest.mark.asyncio
+async def test_writer_reads_the_harness_digest_from_prints(layout, monkeypatch):
+    """A harness Turn on carries the config digest in ``prints`` ({backend: digest}); the
+    handler feeds that one backend's digest to ``set_choice`` as ``expect_digest``."""
+    from kiro_crew.dashboard.handlers import project_hooks_consent as handler
+
+    _home, _user, checkout = layout
+    captured: dict = {}
+
+    def fake(folder, enabled, *, tier=None, backend=None, expect_digest=None):
+        captured.update(tier=tier, backend=backend, expect_digest=expect_digest)
+        return "key"
+
+    monkeypatch.setattr(handler.project_hooks_consent, "set_choice", fake)
+    digest = "a" * 64
+    resp = await handler.api_project_hooks_consent_put(
+        _request(
+            body={
+                "folder": str(checkout),
+                "enabled": True,
+                "tier": "harness",
+                "backend": "opencode",
+                "prints": {"opencode": digest},
+            }
+        )
+    )
+    assert resp.status == 200
+    assert captured == {"tier": "harness", "backend": "opencode", "expect_digest": digest}
+
+
 def test_notice_command_rows_redact_before_they_cut():
     # A credential crossing the cut must not survive as an unredacted fragment. A
     # GitHub token, not an AWS key ID: the structured detectors keep key IDs readable.
