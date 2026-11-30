@@ -191,7 +191,7 @@ Errors. The response body is [Error](schemas.md#error); its `error.code` field h
 |---|---|---|
 | 400 | `invalid_request`, `unsupported_parameter`, `unsupported_tool_type` | 400: invalid_request, unsupported_parameter, unsupported_tool_type. For embed-credential endpoints: no quota headers. |
 | 401 | `invalid_token`, `stale_session_reauth` | 401: invalid_token, stale_session_reauth. For the Owner tier: no quota headers. |
-| 403 | `owner_only` | 403: owner_only. A delegated credential, an embed credential, a local app token and a dashboard session that is not the owner's all get this on the Owner tier; /v1 does not hide routes behind 404. |
+| 403 | `owner_only`, `approval_requires_dashboard` | 403: owner_only, approval_requires_dashboard. owner_only: a caller that is not the host owner. approval_requires_dashboard: allow on a security-rule override card; deny works here |
 | 404 | `not_found`, `model_not_found` | 404: not_found, model_not_found. For embed-credential endpoints: no quota headers. |
 | 409 | `approval_already_resolved` | approval_already_resolved: the approval was already answered, has expired, or its request is gone |
 | 500 | `internal_error` | 500: internal_error. For embed-credential endpoints: no quota headers. |

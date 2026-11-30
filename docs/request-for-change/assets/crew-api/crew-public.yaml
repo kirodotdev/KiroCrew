@@ -846,7 +846,7 @@ paths:
         null: a conversation is given no title. `crew.model` is the model its latest turn named, and is absent
         before the first turn ends. `crew.status` is running while a turn runs in the conversation and idle otherwise;
         needs_approval is not reported yet, and a turn that waits for an approval reads running. `crew.latest_seq`
-        is absent: the event stream is not served yet. (2) A conversation whose retention is over, and an id that
+        is absent. (2) A conversation whose retention is over, and an id that
         names none, are the same 404 not_found.'
     post:
       operationId: post_v1_conversations_conversation_id
@@ -1141,7 +1141,9 @@ paths:
       - src/kiro_crew/dashboard/handlers/members_roster.py:331 (api_members)
       x-crew-coverage: done
       description: 'Lists only what the current credential can use: for a delegated credential, the template id
-        of the app''s capability bundle, <client_id>/<bundle.agent.id>, plus the grant''s bots; for the owner, everything.'
+        of the app''s capability bundle, <client_id>/<bundle.agent.id>, plus the grant''s bots; for the owner, everything.
+        Served so far: the owner gets every Bot and agent template a turn can name; an app credential gets an
+        empty list, because no route lets an app run a Bot or an agent yet.'
   /v1/crew/capabilities:
     get:
       operationId: get_v1_crew_capabilities
