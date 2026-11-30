@@ -86,8 +86,8 @@ from kiro_crew.dashboard.transcript_binding import (
     live_model_outranks_disk,
     seed_autocompact_from_disk,
     seed_project_from_disk,
+    seed_surfaced_unit,
     seed_turn_timeout_from_disk,
-    seed_workspace_and_store,
 )
 from kiro_crew.history import HUMAN_TURN_META_KEY, carry_provenance, is_incognito_transcript
 from kiro_crew.history_projection import METADATA_LINE_CORRUPT
@@ -632,7 +632,7 @@ def surface_channel_session(
         mv._restore_source_links_off(slot, meta)
     else:
         mv._mark_source_links_off_unread(slot)
-    seed_workspace_and_store(slot, meta, held)
+    seed_surfaced_unit(slot, meta, held)
     seed_project_from_disk(state, slot, meta.get("project") or "", meta.get("project_picked"))
     if meta.get("channel_folder_filed"):
         slot._channel_folder_filed = True
