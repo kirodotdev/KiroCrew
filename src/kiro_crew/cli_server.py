@@ -225,9 +225,10 @@ async def _repair_launchd_launcher() -> None:
     if not _should_reconcile_launchd_launcher():
         return
     try:
-        await asyncio.to_thread(
-            svc_macos.ensure_live_program, restore_missing=_launchd_launcher_restore_allowed()
-        )
+        restore_allowed = _launchd_launcher_restore_allowed()
+        await asyncio.to_thread(svc_macos.ensure_live_program, restore_missing=restore_allowed)
+        if restore_allowed and await asyncio.to_thread(svc_macos.adopt_app_launch):
+            await asyncio.to_thread(svc_macos.restart_into_app_launch)
     except OSError as exc:
         logging.getLogger(__name__).warning(
             "Could not restore the launchd live-gateway launcher: %s", exc

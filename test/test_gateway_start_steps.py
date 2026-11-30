@@ -216,8 +216,29 @@ def test_the_desktop_bundle_only_repoints_the_launchd_launcher(monkeypatch) -> N
     monkeypatch.setattr(
         svc_macos, "ensure_live_program", lambda **kw: calls.append((kw, on_event_loop()))
     )
+    monkeypatch.setattr(
+        svc_macos, "adopt_app_launch", lambda: calls.append(("adopt", on_event_loop())) or True
+    )
     asyncio.run(cli_server._repair_launchd_launcher())
     assert calls == [({"restore_missing": False}, False)]
+
+
+@pytest.mark.parametrize(
+    ("adopted", "expected"),
+    [
+        (True, ["ensure", "adopt", "restart"]),
+        (False, ["ensure", "adopt"]),
+    ],
+)
+def test_a_launcher_moved_onto_the_app_restarts_the_job(monkeypatch, adopted, expected) -> None:
+    calls: list[str] = []
+    monkeypatch.setattr(cli_server, "_should_reconcile_launchd_launcher", lambda: True)
+    monkeypatch.setattr(cli_server, "_launchd_launcher_restore_allowed", lambda: True)
+    monkeypatch.setattr(svc_macos, "ensure_live_program", lambda **kw: calls.append("ensure"))
+    monkeypatch.setattr(svc_macos, "adopt_app_launch", lambda: calls.append("adopt") or adopted)
+    monkeypatch.setattr(svc_macos, "restart_into_app_launch", lambda: calls.append("restart"))
+    asyncio.run(cli_server._repair_launchd_launcher())
+    assert calls == expected
 
 
 def test_no_launcher_is_repaired_where_the_gateway_may_not(monkeypatch) -> None:
