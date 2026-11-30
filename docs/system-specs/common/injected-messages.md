@@ -655,10 +655,11 @@ steer → reject:
   truth.
 - The webhook agent turn (`dashboard/handlers/hooks.py`) has no person
   attached, so every deny is the host's. The cause follows the SEL `error` code
-  the deny records (`_WEBHOOK_DENY_NOTICE`): a hook `deny` — `policy`, with the
-  hook's reason; the gate raising — `hook_error`; no hook gate, a verdict that
-  would ask a person, a subagent request without verifiable context, and a
-  withheld name grant — `surface_policy`; an auto-approve whose audit fails —
+  the deny records (`_WEBHOOK_DENY_NOTICE`): a hook `deny` and the agent spec's
+  own PreToolUse hook refusing (`spec_hook`) — `policy`, with the hook's reason;
+  the gate raising — `hook_error`; no hook gate, a verdict that would ask a
+  person, a subagent request without verifiable context, and a withheld name
+  grant — `surface_policy`; an auto-approve whose audit fails —
   `audit_unavailable`.
 - The code-review-sage reviewer pool (`sage_lib/review_pool.py`): the
   permission floor's refusal — `policy`, with its reason. The standalone
