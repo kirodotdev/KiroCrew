@@ -941,6 +941,10 @@ async def _run_chat(
     # completion (marked by ``_queue_recovery``), not runner-written text such as
     # a continuation or a retry prompt. Only the queue drain sets it.
     _replays_completion: bool = False,
+    # The drained recovery replays a person's request: the sender line its first
+    # attempt stamped, kept out of the requeued text. Only the queue drain sets
+    # it, from an entry key ``_queue_recovery`` wrote.
+    _recovery_sender: str = "",
     # The drained entry is a steer that may already have been delivered
     # (``STEER_POSSIBLY_DELIVERED_META``): the model input, and only it, is led
     # by ``STEER_POSSIBLY_DELIVERED_NOTE``.
@@ -1075,6 +1079,7 @@ async def _run_chat(
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
+        _recovery_sender=_recovery_sender,
         _steer_possibly_delivered=_steer_possibly_delivered,
         _responsive_human=_responsive_human,
         _responsive_protected=_responsive_protected,

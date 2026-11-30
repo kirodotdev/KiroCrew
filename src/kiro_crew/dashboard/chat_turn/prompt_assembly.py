@@ -820,17 +820,58 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             failures = slot._pending_subagent_failures[:]
             slot._pending_subagent_failures.clear()
             turn._drained_subagent_notices = failures
-            fresh = [notice for notice in failures if notice not in message]
+            # A requeued message carries a notice as the sender-tag scrub left it.
+            from kiro_crew.context_assembly.markers import neutralize_sender_tag
+
+            fresh = [
+                notice
+                for notice in failures
+                if notice not in message and neutralize_sender_tag(notice) not in message
+            ]
             if fresh:
                 message = "\n\n".join(fresh) + "\n\n" + message
                 turn.message = message
                 _carries_other_text = True
-        # Shared Crew: tell the agent who sent this message (prompt only).
-        from kiro_crew.shared_crew.attribution import sender_line
+        # Shared Crew: tell the agent who sent this message (prompt only). On a
+        # Crew others can write in, or a turn with a sender line, the text put
+        # before the typed text so far (a cancelled turn's request, notices) loses
+        # any look-alike sender tag first, so only this one reads as a tag;
+        # build_message scrubs the typed text itself (``sender_tags``). On a shared
+        # Crew the owner is named too, so an unnamed message never stands for the
+        # owner's. Read once; it also gates the note below, which says why no
+        # writer is passed.
+        from kiro_crew.context_assembly.markers import neutralize_sender_tag
+        from kiro_crew.shared_crew.attribution import others_wrote, sender_line
+        from kiro_crew.shared_crew.contracts import Principal
+        from kiro_crew.shared_crew.memory_changes import crew_is_shared
 
-        _sender = sender_line(
-            slot, _current_replay_message, owner_id=str(getattr(state, "owner_id", "") or "")
+        _crew_shared = crew_is_shared(state, Principal.unknown())
+        # A retry of a person's request is an inject row with no author of its own:
+        # it carries the line its first attempt stamped, which ``_queue_recovery``
+        # took out of the requeued text (``turn._recovery_sender``).
+        _sender = (
+            sender_line(
+                slot,
+                _current_replay_message,
+                owner_id=str(getattr(state, "owner_id", "") or ""),
+                shared=_crew_shared,
+            )
+            or turn._recovery_sender
         )
+        turn._sender_stamp = _sender
+        # A session someone else wrote in is scrubbed even when the Crew's mode
+        # reads personal (it forgets who came in when the gateway restarts) and
+        # the turn has no line of its own (a Resume).
+        _sender_tags = (
+            _crew_shared
+            or bool(_sender)
+            or others_wrote(slot, owner_id=str(getattr(state, "owner_id", "") or ""))
+        )
+        turn._sender_tags = _sender_tags
+        _prefix_len = len(message) - _core_msg_len
+        if _sender_tags and _prefix_len > 0:
+            message = neutralize_sender_tag(message[:_prefix_len]) + message[_prefix_len:]
+            turn.message = message
         if _sender:
             message = _sender + message
             turn.message = message
@@ -843,9 +884,14 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         drop_session_notes_out_of_reach(state, slot)
         _turn_context = take_turn_context(state, slot, transcript_identity=_turn_identity)
         _ctx_prefix = _turn_context.prefix
+        _ctx_prefix_without_cards = _turn_context.prefix_without_cards
+        if _sender_tags:
+            # Queued context can hold a teammate's words (a note, a merge card).
+            _ctx_prefix = neutralize_sender_tag(_ctx_prefix)
+            _ctx_prefix_without_cards = neutralize_sender_tag(_ctx_prefix_without_cards)
         turn._drained_merge_contexts = _turn_context.consumed
         slot._inflight_merge_contexts = turn._drained_merge_contexts
-        _message_without_merge_cards = _turn_context.prefix_without_cards + message
+        _message_without_merge_cards = _ctx_prefix_without_cards + message
         turn._message_without_merge_cards = _message_without_merge_cards
         if _ctx_prefix:
             message = _ctx_prefix + message
@@ -1112,12 +1158,12 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
         # the gateway drives) says nothing. "Shared" is the answer memory
         # notices use. No writer is passed: a stored row's author is the public
         # label with no provenance, which would read the owner as a network person.
-        _shared_crew = False
-        if turn._directive_user_origin and not _is_synthetic and not turn._turn_actor:
-            from kiro_crew.shared_crew.contracts import Principal
-            from kiro_crew.shared_crew.memory_changes import crew_is_shared
-
-            _shared_crew = crew_is_shared(state, Principal.unknown())
+        _shared_crew = bool(
+            _crew_shared
+            and turn._directive_user_origin
+            and not _is_synthetic
+            and not turn._turn_actor
+        )
         # The budgets that cut a block record the cut as they write its notice;
         # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
         # It opens around the build alone, so only THIS turn's composition lands in
@@ -1173,6 +1219,7 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 # Passed only when set, so a Crew one person uses builds its
                 # message with exactly the arguments it always did.
                 **({"shared_crew": True} if _shared_crew else {}),
+                **({"sender_tags": True} if _sender_tags else {}),
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)
