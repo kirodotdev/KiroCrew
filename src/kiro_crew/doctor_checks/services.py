@@ -572,6 +572,28 @@ def _bundle_version_alignment() -> str:
     return _format_version_line({"version": running}, selected, None)
 
 
+def _doctor_remote_access_hint(port: int) -> None:
+    """Print how to reach the dashboard from a laptop, on an SSH or Session Manager shell.
+
+    The lines are the dashboard boot line's (``remote_tunnel_lines``).
+    """
+    from kiro_crew.dashboard import urls
+
+    is_ssh = urls.is_ssh_session()
+    if not is_ssh and not urls.is_ssm_session():
+        return
+    server = urls.ssh_server_address() if is_ssh else None
+    print("\n  💡 Remote access: Run on your LOCAL machine:")
+    for line in urls.remote_tunnel_lines(
+        port,
+        server=server,
+        hostname=cli_doctor.machine_hostname() if server is None else None,
+        session_manager=not is_ssh,
+    ):
+        print(f"     {line}")
+    print("     Then run: kirocrew token")
+
+
 def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str]) -> None:
     """The ``Connectivity`` rows after the kiro-cli one: is the gateway up, and does
     it enforce token auth off loopback."""
@@ -579,7 +601,6 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
     # Check if gateway is running — connect to 127.0.0.1 (loopback)
     # to avoid DNS resolution issues with the configured hostname.
     # Any HTTP response (even 401/403 from token auth) means the gateway is up.
-    is_remote = bool(os.environ.get("SSH_CONNECTION") or os.environ.get("SSH_CLIENT"))
 
     if _port:
         gateway_up = False
@@ -616,12 +637,7 @@ def _doctor_gateway_reachability(dashboard: DashboardBinding, issues: list[str])
         if gateway_up:
             _doctor_running_version(_port, issues)
 
-        # SSH tunnel hint for remote hosts
-        if is_remote:
-            mh = cli_doctor.machine_hostname() or "this-host"
-            print("\n  💡 Remote access: Run on your LOCAL machine:")
-            print(f"     ssh -NL {_port}:localhost:{_port} {mh}")
-            print("     Then run: kirocrew token")
+        _doctor_remote_access_hint(_port)
 
     # Verify token auth is enforced on non-loopback (security check)
     if _port and not _local:
