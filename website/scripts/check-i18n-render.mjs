@@ -918,7 +918,6 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
    * added the route" from "this branch only added the registry entry".
    */
   const unresolved = new Set()
-  let pseudoSeen = false
 
   try {
     for (const locale of locales) {
@@ -1020,6 +1019,18 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
               + 'the wrong shape for this surface (see lib/boot-api.mjs for the two shapes that '
               + 'error-boundary the whole shell). Re-run with --verbose to see the page errors.')
           }
+          if (locale.mode === 'pseudo' && !(await assertPseudoActive(page, surface))) {
+            out(`[i18n-render] [${label}] ${surface.url} rendered without the ${locale.code} catalog; loading it once more`)
+            pageErrors.length = 0
+            await page.goto(base + surface.url, { waitUntil: 'domcontentloaded' })
+            if (!(await assertPseudoActive(page, surface))) {
+              die(`[${label}] ${surface.url} rendered without the ${locale.code} catalog twice, so its findings `
+                + 'would be English no diff wrote. Either this is not a DEV build '
+                + '(node scripts/check-i18n-render.mjs --build), or the catalog chunk outlasted '
+                + 'CATALOG_LOAD_TIMEOUT_MS (src/i18n/index.ts) on both loads. Re-run with --verbose '
+                + 'to see the page console.')
+            }
+          }
           // Shell text does not prove a fetched panel is ready. App Details
           // resolves several requests before mounting its manifest; comparing a
           // loading frame with a populated frame invents a branch regression.
@@ -1054,10 +1065,6 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
               + 'lib/i18n-surfaces.mjs with a comment saying why.')
           }
           await page.addScriptTag({ content: scanScript })
-
-          if (locale.mode === 'pseudo' && !pseudoSeen) {
-            pseudoSeen = await assertPseudoActive(page, surface)
-          }
           const findings = await page.evaluate(
             o => window.__I18N_SCAN.scanDocument(o),
             { mode: locale.mode, minLetters: 1, dnt: locale.mode === 'real' ? dnt : [] },
@@ -1082,11 +1089,6 @@ async function sweep(browser, dist, { scanScript, dnt, surfaces, locales, label 
     srv.close()
   }
 
-  if (locales.some(l => l.mode === 'pseudo') && !pseudoSeen) {
-    die(`[${label}] the en-XA catalog never rendered — this build is not a DEV build, so the `
-      + 'text assertions would have passed against English.\n'
-      + '    node scripts/check-i18n-render.mjs --build')
-  }
   // DNT is not asserted here — see the `LOCALES` docstring in
   // `lib/i18n-surfaces.mjs`. It cannot run under the pseudolocale (every term
   // renders accented by design), and with no real locale in the list there is
@@ -1150,6 +1152,11 @@ async function waitForSurfaceQuiet(page, net, surface, label) {
  * bundle renders plain English, every string is un-accented but also outside any
  * `[` … `]` unit... and the scan happily reports whatever English text it finds as
  * leaks, or — if the ledger was recorded the same way — reports nothing at all.
+ *
+ * Asked on EVERY surface, not once per run: each surface is a fresh page load, and
+ * the app renders English whenever the catalog chunk outlasts its bounded load
+ * wait (`CATALOG_LOAD_TIMEOUT_MS`), so one slow load on a busy runner would charge
+ * that surface's whole app shell as a `[vs-base]` regression.
  */
 async function assertPseudoActive(page, surface) {
   try {
