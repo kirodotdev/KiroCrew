@@ -291,7 +291,23 @@ on a name a Bot shares still runs the template, unless that name is the Bot's
 own file. The four routes that take an
 agent name from an app answer the request itself with the 404 an app gets for
 anything it may not reach (`slot_ownership.app_names_bot`; request contract in
-[learn-cron-dashboard](learn-cron-dashboard.md) → Chat). A person's own
+[learn-cron-dashboard](learn-cron-dashboard.md) → Chat). Each judges an app's
+agent by one rule, `slot_ownership.app_agent_refusal`, which `POST /api/chat/slots`,
+the agent switch, `app_names_bot` and `ctx.chat_slots.open(agent=)` share: bindings
+that run as a Bot's own are `BOT_IDENTITY_DENIED`, and a config that cannot say
+whether they do is `AGENT_CHECK_UNAVAILABLE`. That second answer covers no config
+loaded, and a load that could not read the rows that name the Bots
+(`bot_rows_unreadable`: `config.json` or `config.local.json` present but unparseable
+and loaded as defaults, `_base_unreadable` / `_overlay_unreadable`, or this read
+discarding the `agents` section). Defaults hold no Bot rows, so judging on them would
+read any Bot's name as an agent nothing knows; where the loader serves the endorsed
+copy of an unparseable file (the sealed hosts), the read succeeds and the agent is
+judged on that copy. A load or resolution that raises refuses an app's agent the same
+way on each of them. Each refusal writes one app-isolation denial row. A caller
+with no app is not judged by this rule, so the owner's choice is unchanged. Turn
+admission keeps judging the turn's own bindings: on such a config they carry no Bot
+row and no Bot store, so the turn does not run as the Bot, and a Bot's own file is
+still caught by `is_mate_owned_agent`, which reads no config. A person's own
 session, and a Bot's thread an app reaches through `sessionApproval` with the
 `memberThreads` scope, are not the app's sessions and are not judged here.
 

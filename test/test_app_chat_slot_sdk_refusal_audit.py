@@ -19,13 +19,13 @@ from typing import Any
 import pytest
 
 from kiro_crew.apps.chat_slot_sdk import (
-    AGENT_UNCHECKED_DENIED,
     STALE_SLOT_DENIED,
     ChatSlotRefused,
     ChatSlotSDK,
 )
 from kiro_crew.dashboard import chat_handlers
 from kiro_crew.dashboard.slot_ownership import (
+    AGENT_CHECK_UNAVAILABLE,
     APP_ISOLATION_SOURCE,
     BOT_IDENTITY_DENIED,
     SESSION_CONTROL_DENIED,
@@ -115,7 +115,9 @@ def agent(monkeypatch):
 
     monkeypatch.setattr(chat_handlers, "_resolved_birth_bindings", _resolve)
     monkeypatch.setattr(chat_handlers, "KiroCrewConfig", SimpleNamespace(load=lambda: object()))
-    monkeypatch.setattr(chat_handlers, "selects_bot_identity", lambda b: bool(b.bot))
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.slot_ownership.selects_bot_identity", lambda b: bool(b.bot)
+    )
     monkeypatch.setattr(chat_handlers, "_workspace_name_for_dir", lambda cfg, d: "team")
     return seen
 
@@ -131,7 +133,7 @@ def test_an_agent_that_cannot_be_checked_writes_one_denial_row(log, agent):
     agent["error"] = OSError("config unreadable")
     with pytest.raises(ChatSlotRefused):
         _run(ChatSlotSDK(APP).open(_State(), KEY, agent="reviewer"))
-    assert _denials(log) == [_isolation("chat_slot_create", AGENT_UNCHECKED_DENIED)]
+    assert _denials(log) == [_isolation("chat_slot_create", AGENT_CHECK_UNAVAILABLE)]
 
 
 def test_an_allowed_agent_on_open_writes_no_denial_row(log, agent):

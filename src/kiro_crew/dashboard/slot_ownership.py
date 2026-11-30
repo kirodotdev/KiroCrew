@@ -60,6 +60,7 @@ from kiro_crew import mate_worker
 from kiro_crew import members as members_mod
 from kiro_crew.apps import permissions as app_permissions
 from kiro_crew.config.loader import KiroCrewConfig, resolve_agent_bindings
+from kiro_crew.config.resolution import DEGRADED_WHOLE_CONFIG
 from kiro_crew.dashboard.chat_utils import (
     _history_key_for,
     effective_session_key,
@@ -197,6 +198,11 @@ def slot_route_policy(method: str, canonical: str) -> SlotRoutePolicy | None:
 
 #: Why an app's request or turn that would run its session as a Bot is refused.
 BOT_IDENTITY_DENIED = "an app's session cannot run as a Bot"
+#: The refusal when an app's agent choice cannot be judged: the config that names the
+#: Bots was not read whole (:func:`bot_rows_unreadable`), or did not load at all.
+AGENT_CHECK_UNAVAILABLE = "app's agent choice could not be checked"
+#: The config sections whose loss hides a Bot's ``config.agents`` row.
+_BOT_ROW_SECTIONS = frozenset({"agents", DEGRADED_WHOLE_CONFIG})
 
 
 def slot_not_found() -> web.Response:
@@ -233,6 +239,45 @@ def selects_bot_identity(bindings: Any) -> bool:
     return store != DEFAULT_MEMORY_STORE or bindings.kiro_agent == MATE_CONDUCTOR_AGENT
 
 
+def bot_rows_unreadable(cfg: Any) -> bool:
+    """Whether the load that built *cfg* could not read the rows that name the Bots.
+
+    A Bot is a ``config.agents`` row. When ``config.json`` or ``config.local.json`` is
+    present but unparseable and loads as defaults (``_base_unreadable``,
+    ``_overlay_unreadable``; on a host where the loader serves the endorsed copy the
+    read succeeds and neither is set), or this read discarded the ``agents`` section,
+    that row is missing, and a Bot's name resolves as an agent nothing knows, which
+    :func:`selects_bot_identity` answers as no Bot. The per-read section marker is
+    asked, not the process-wide one, so a repaired file is judged again on its next
+    load. Strict ``is True`` reads, so a stand-in object answers False.
+    """
+    if getattr(cfg, "_base_unreadable", False) is True:
+        return True
+    if getattr(cfg, "_overlay_unreadable", False) is True:
+        return True
+    degraded = getattr(cfg, "_read_degraded_sections", None)
+    if not isinstance(degraded, (set, frozenset)):
+        degraded = getattr(cfg, "degraded_sections", None)
+    return isinstance(degraded, (set, frozenset)) and bool(degraded & _BOT_ROW_SECTIONS)
+
+
+def app_agent_refusal(cfg: Any, bindings: Any) -> str:
+    """Why an app may not run its session on *bindings* resolved from *cfg*, or ``""``.
+
+    The one rule every path that lets an app name its session's agent asks: bindings
+    that run as a Bot's own (:func:`selects_bot_identity`) are
+    :data:`BOT_IDENTITY_DENIED`, and a config that could not say whether they do (none
+    loaded, or :func:`bot_rows_unreadable`) is :data:`AGENT_CHECK_UNAVAILABLE`, because a
+    defaults-only answer is no evidence the agent is not a Bot. A caller with no app
+    does not ask it, so the owner's own choice is unchanged.
+    """
+    if bindings is not None and selects_bot_identity(bindings):
+        return BOT_IDENTITY_DENIED
+    if cfg is None or bot_rows_unreadable(cfg):
+        return AGENT_CHECK_UNAVAILABLE
+    return ""
+
+
 async def app_names_bot(
     request_app: str, agent: object, agent_kind: object, operation: str, slot_key: str
 ) -> bool:
@@ -245,28 +290,31 @@ async def app_names_bot(
     it may not reach. Turn admission
     (``chat_turn.app_agent_binding.app_session_selects_bot``) refuses the same
     selection whichever route stamped it; this answers the request itself. A
-    dashboard caller (no app) and an empty name are never refused, and a
-    selection that cannot be resolved here is left to turn admission.
+    dashboard caller (no app) and an empty name are never refused. An app's name is
+    refused as :data:`AGENT_CHECK_UNAVAILABLE` when the config load or the resolution
+    raises, or the config loaded without the rows that name the Bots
+    (:func:`app_agent_refusal`), since resolving on its defaults would answer "no
+    Bot" for any name.
     """
     if not request_app or not isinstance(agent, str) or not agent:
         return False
 
-    def _selects_bot() -> bool:
+    def _refusal() -> str:
         kind = str(agent_kind) if agent_kind in ("member", "template") else ""
-        return selects_bot_identity(
-            resolve_agent_bindings(
-                KiroCrewConfig.load(), agent, validate_memory_files=False, selection_kind=kind
-            )
+        cfg = KiroCrewConfig.load()
+        bindings = resolve_agent_bindings(
+            cfg, agent, validate_memory_files=False, selection_kind=kind
         )
+        return app_agent_refusal(cfg, bindings)
 
     try:
-        selects_bot = await asyncio.to_thread(_selects_bot)
-    except Exception:  # noqa: BLE001 - turn admission still refuses the turn
+        refusal = await asyncio.to_thread(_refusal)
+    except Exception:  # noqa: BLE001 - an agent nobody could check is not admitted
         logger.warning("could not resolve the agent an app named for its session", exc_info=True)
-        return False
-    if selects_bot:
-        _record_isolation_denial(request_app, operation, f"slot={slot_key}", BOT_IDENTITY_DENIED)
-    return selects_bot
+        refusal = AGENT_CHECK_UNAVAILABLE
+    if refusal:
+        _record_isolation_denial(request_app, operation, f"slot={slot_key}", refusal)
+    return bool(refusal)
 
 
 def _record_isolation_denial(caller: str, operation: str, resources: str, reason: str) -> None:

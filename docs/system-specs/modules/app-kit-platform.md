@@ -11569,10 +11569,15 @@ resolved off the event loop before that last lookup by
 project's scope, re-read once after a snapshot rescan); one whose bindings run the session
 as a Bot's own (`selects_bot_identity`) raises `ChatSlotRefused` with
 `BOT_IDENTITY_DENIED`, audited by `audit_app_slot_denial` under the app as the route's
-app refusal is, and creates nothing. Unlike the route, which skips its checks when the
-config cannot be loaded, a load or resolution that raises refuses the agent, since the
-Bot check could not be asked, with one `chat_slot_create` denial row
-(`AGENT_UNCHECKED_DENIED`) through the same writer. An agent that resolves to none is stamped as named, as the
+app refusal is, and creates nothing. The judgment is the route's own rule for an app,
+`slot_ownership.app_agent_refusal` ([crew-mode](crew-mode.md)), so an agent the config
+cannot judge is refused too, with one `chat_slot_create` denial row
+(`AGENT_CHECK_UNAVAILABLE`) through the same writer. That fails closed exactly when the
+config load raises, the resolution raises, or the load could not read the rows that name
+the Bots (`bot_rows_unreadable`: `config.json` or `config.local.json` present but
+unparseable and loaded as defaults, or the `agents` section discarded on this read).
+Where the loader serves the endorsed copy of an unparseable file, the read succeeds and
+the agent is judged on that copy. An agent that resolves to none is stamped as named, as the
 route stores it. With no `workspace` the agent's bound workspace
 (`_workspace_name_for_dir`) is stamped, the one the route derives; a named `workspace` is
 stamped as named, as `POST /api/chat/slots/{slot}/workspace` lets an app set on its own

@@ -19,8 +19,9 @@ from typing import Any
 
 import pytest
 
-from kiro_crew.apps.chat_slot_sdk import AGENT_UNCHECKED_DENIED, ChatSlotRefused, ChatSlotSDK
-from kiro_crew.dashboard import chat_handlers
+from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused, ChatSlotSDK
+from kiro_crew.dashboard import chat_handlers, slot_ownership
+from kiro_crew.dashboard.slot_ownership import AGENT_CHECK_UNAVAILABLE
 
 APP = "slot-probe"
 KEY = f"{APP}-job-1"
@@ -69,7 +70,7 @@ def resolution(monkeypatch):
 
     monkeypatch.setattr(chat_handlers, "_resolved_birth_bindings", _resolve)
     monkeypatch.setattr(chat_handlers, "KiroCrewConfig", SimpleNamespace(load=lambda: cfg))
-    monkeypatch.setattr(chat_handlers, "selects_bot_identity", lambda b: bool(b.bot))
+    monkeypatch.setattr(slot_ownership, "selects_bot_identity", lambda b: bool(b.bot))
     monkeypatch.setattr(
         chat_handlers, "_workspace_name_for_dir", lambda c, d: "team" if d == "/ws/team" else ""
     )
@@ -132,7 +133,7 @@ def test_an_agent_that_cannot_be_resolved_is_refused_and_creates_nothing(monkeyp
     with pytest.raises(ChatSlotRefused, match="could not be checked"):
         _run(ChatSlotSDK(APP).open(state, KEY, agent="reviewer"))
     assert state.created == []
-    assert resolution["denials"] == [(APP, "chat_slot_create", KEY, AGENT_UNCHECKED_DENIED)]
+    assert resolution["denials"] == [(APP, "chat_slot_create", KEY, AGENT_CHECK_UNAVAILABLE)]
 
 
 def test_an_unresolved_agent_is_stamped_as_named_like_the_route_stores_it(resolution):
@@ -204,3 +205,103 @@ def test_a_member_pick_is_never_rescanned(monkeypatch):
         chat_handlers._resolved_birth_bindings(object(), "m", project_dir=None, agent_kind="member")
     )
     assert calls == ["member"]
+
+
+# ── a config that could not name the Bots ──────────────────────────────────
+
+
+@pytest.fixture
+def config_home(tmp_path, monkeypatch):
+    """The loader's paths in ``tmp_path``, with no endorsed copy served for a bad read.
+
+    As on a host where the sandbox does not seal the config files (Windows), an
+    unparseable file loads as defaults and the load says so.
+    """
+    from kiro_crew.config import loader, loosening_provenance
+
+    monkeypatch.setattr(loader, "config_path", lambda: tmp_path / "config.json")
+    monkeypatch.setattr(loader, "config_local_path", lambda: tmp_path / "config.local.json")
+    monkeypatch.setattr(loader, "config_dir", lambda: tmp_path)
+    monkeypatch.setattr(loosening_provenance, "enforcement_active", lambda: False)
+    return tmp_path
+
+
+def _loaded(monkeypatch, home, *, base: str, overlay: str | None = None):
+    """The real loader's build of *base* (and *overlay*), handed to the seam's config read."""
+    from kiro_crew.config import loader
+
+    (home / "config.json").write_text(base, encoding="utf-8")
+    if overlay is not None:
+        (home / "config.local.json").write_text(overlay, encoding="utf-8")
+    cfg = loader.build_config(loader.read_config_document())
+    monkeypatch.setattr(chat_handlers, "KiroCrewConfig", SimpleNamespace(load=lambda: cfg))
+    return cfg
+
+
+BOT_ROWS = '{"agents": {"bots-own": {"kiro_agent": "kirocrew"}}}'
+
+
+@pytest.mark.parametrize(
+    ("base", "overlay", "flag"),
+    [
+        ("{not json", None, "_base_unreadable"),
+        (BOT_ROWS, "{not json", "_overlay_unreadable"),
+    ],
+)
+def test_an_agent_on_a_config_that_could_not_be_read_is_refused_with_one_row(
+    monkeypatch, resolution, config_home, base, overlay, flag
+):
+    """A defaults-only answer is no evidence the named agent is not a Bot."""
+    cfg = _loaded(monkeypatch, config_home, base=base, overlay=overlay)
+    assert getattr(cfg, flag) is True
+    state = _State()
+    with pytest.raises(ChatSlotRefused, match="could not be checked"):
+        _run(ChatSlotSDK(APP).open(state, KEY, agent="bots-own"))
+    assert state.created == []
+    assert resolution["denials"] == [(APP, "chat_slot_create", KEY, AGENT_CHECK_UNAVAILABLE)]
+
+
+def test_an_agent_on_a_config_read_whole_is_judged_as_before(monkeypatch, resolution, config_home):
+    cfg = _loaded(monkeypatch, config_home, base="{}")
+    assert slot_ownership.bot_rows_unreadable(cfg) is False
+    state = _State()
+    slot, created = _run(ChatSlotSDK(APP).open(state, KEY, agent="reviewer"))
+    assert created and slot.agent == "reviewer"
+    assert resolution["denials"] == []
+
+
+@pytest.mark.parametrize(
+    ("loaded", "unreadable"),
+    [
+        (SimpleNamespace(), False),
+        (SimpleNamespace(_base_unreadable=True), True),
+        (SimpleNamespace(_overlay_unreadable=True), True),
+        (SimpleNamespace(_read_degraded_sections=frozenset({"agents"})), True),
+        (SimpleNamespace(_read_degraded_sections=frozenset({"*"})), True),
+        (SimpleNamespace(_read_degraded_sections=frozenset({"knowledge"})), False),
+        # The per-read marker wins over the process-wide one a repaired file left.
+        (
+            SimpleNamespace(
+                _read_degraded_sections=frozenset(), degraded_sections=frozenset({"*"})
+            ),
+            False,
+        ),
+        (SimpleNamespace(degraded_sections=frozenset({"agents"})), True),
+        (SimpleNamespace(_base_unreadable="yes"), False),
+    ],
+)
+def test_the_bot_rows_are_unreadable_exactly_when_the_load_says_so(loaded, unreadable):
+    assert slot_ownership.bot_rows_unreadable(loaded) is unreadable
+
+
+def test_the_one_rule_refuses_a_bot_before_an_unreadable_config_and_no_config_at_all(
+    monkeypatch,
+):
+    monkeypatch.setattr(slot_ownership, "selects_bot_identity", lambda b: bool(b.bot))
+    bot, plain = SimpleNamespace(bot=True), SimpleNamespace(bot=False)
+    broken = SimpleNamespace(_base_unreadable=True)
+    rule = slot_ownership.app_agent_refusal
+    assert rule(broken, bot) == slot_ownership.BOT_IDENTITY_DENIED
+    assert rule(broken, plain) == AGENT_CHECK_UNAVAILABLE
+    assert rule(None, plain) == AGENT_CHECK_UNAVAILABLE
+    assert rule(SimpleNamespace(), plain) == ""

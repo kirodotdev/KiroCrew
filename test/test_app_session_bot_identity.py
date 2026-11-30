@@ -480,3 +480,89 @@ def test_a_record_on_a_bots_own_file_is_a_bots_own(monkeypatch):
         assert slot_ownership.selects_bot_identity(bound), kind
     plain = ExecutionContext(None, MemoryStoreRef("default"), "template", APP_AGENT)
     assert not is_bot_own_execution(plain)
+
+
+# ── a config that could not name the Bots ──────────────────────────────────
+
+
+def _break_base_config(monkeypatch) -> None:
+    """``config.json`` is present but unparseable and no endorsed copy is served, as on a
+    host the sandbox does not seal (Windows): the next load builds defaults, so the Bots'
+    rows are gone, and says so (``_base_unreadable``)."""
+    from kiro_crew.config import loader, loosening_provenance
+
+    monkeypatch.setattr(loosening_provenance, "enforcement_active", lambda: False)
+    loader.config_path().write_text("{not json", encoding="utf-8")
+    assert KiroCrewConfig.load()._base_unreadable is True
+
+
+def _sel_rows(monkeypatch) -> list[dict]:
+    """The SEL rows the app-isolation writer records, captured."""
+    rows: list[dict] = []
+    recorder = SimpleNamespace(log_api_access=lambda **row: rows.append(row))
+    monkeypatch.setattr(slot_ownership, "sel", lambda: recorder)
+    return rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("route", "operation"),
+    [
+        ("slot_create", "chat_slot_create"),
+        ("slot_agent", "chat.slot_agent"),
+        ("chat_send_new_slot", "chat_send"),
+    ],
+)
+async def test_an_app_naming_a_bot_on_an_unreadable_config_is_refused_with_one_row(
+    tmp_path, monkeypatch, route, operation
+):
+    """Defaults have no Bot rows, so a Bot's name would read as an unknown agent."""
+    await asyncio.to_thread(_add_bots, monkeypatch)
+    state = _turn_state(tmp_path, monkeypatch)
+    slot = state.get_or_create_slot("shop-1", app=APP)
+    await asyncio.to_thread(_break_base_config, monkeypatch)
+    rows = _sel_rows(monkeypatch)
+    async with _client(state) as client:
+        response = await _finished(_send(client, route, PRIVATE_BOT), "the request's response")
+        text = await response.text()
+    await _finished(drain_background_tasks(state), "the background tasks draining")
+
+    assert response.status == 404, text
+    assert json.loads(text)["code"] == "slot_not_found"
+    assert "shop-new" not in state._slots
+    assert not slot.agent
+    denied = [(row["operation"], row["error"]) for row in rows if row.get("outcome") == "denied"]
+    assert denied == [(operation, slot_ownership.AGENT_CHECK_UNAVAILABLE)]
+
+
+@pytest.mark.asyncio
+async def test_the_owner_still_opens_a_session_on_an_unreadable_config(tmp_path, monkeypatch):
+    """The owner's own choice is not judged by the app rule, so nothing changes for it."""
+    await asyncio.to_thread(_add_bots, monkeypatch)
+    state = _turn_state(tmp_path, monkeypatch)
+    await asyncio.to_thread(_break_base_config, monkeypatch)
+    rows = _sel_rows(monkeypatch)
+    async with _client(state) as client:
+        response = await _finished(
+            client.post("/api/chat/slots", json={"name": "mine", "agent": PRIVATE_BOT}),
+            "the request's response",
+        )
+        assert response.status == 200, await response.text()
+    assert "mine" in state._slots
+    assert not [row for row in rows if row.get("error") == slot_ownership.AGENT_CHECK_UNAVAILABLE]
+
+
+@pytest.mark.asyncio
+async def test_an_app_name_whose_resolution_raises_is_refused_with_one_row(monkeypatch):
+    """An agent nobody could check is not admitted on the send and completion paths."""
+    rows = _sel_rows(monkeypatch)
+
+    def _raise(*_args, **_kwargs):
+        raise OSError("the config could not be read")
+
+    monkeypatch.setattr(slot_ownership, "resolve_agent_bindings", _raise)
+
+    assert await slot_ownership.app_names_bot(APP, PRIVATE_BOT, "", "chat_send", "shop-1")
+    assert not await slot_ownership.app_names_bot("", PRIVATE_BOT, "", "chat_send", "mine")
+    denied = [(row["operation"], row["error"]) for row in rows if row.get("outcome") == "denied"]
+    assert denied == [("chat_send", slot_ownership.AGENT_CHECK_UNAVAILABLE)]

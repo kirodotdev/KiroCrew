@@ -17,8 +17,8 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_handlers import (
         _CREATABLE_MODES,
         _DEFERRED_PLAIN_CREATE_KNOWN_KEYS,
+        AGENT_CHECK_UNAVAILABLE,
         ARTIFACT_SLUG_RE,
-        BOT_IDENTITY_DENIED,
         DashboardState,
         KiroCrewConfig,
         MemoryStartupUnavailable,
@@ -43,6 +43,7 @@ if TYPE_CHECKING:
         _tag_vocabulary,
         _unhide_folder,
         _workspace_name_for_dir,
+        app_agent_refusal,
         audit_app_slot_denial,
         create_session_folder,
         cron_creator_admission,
@@ -72,7 +73,6 @@ if TYPE_CHECKING:
         save_slot_off_loop,
         schedule_eager_spawn,
         sel,
-        selects_bot_identity,
         slot_history_key,
         slot_not_found,
         tags_write_lock,
@@ -290,25 +290,21 @@ async def _resolved_birth_bindings(
     """
     from kiro_crew.config.loader_snapshots import rescan_before_refusal
 
-    scope = project_dir or None
-    bindings = await asyncio.to_thread(
-        resolve_agent_bindings,
-        cfg,
-        agent,
-        project_dir=scope,
-        validate_memory_files=False,
-        selection_kind=agent_kind,
-    )
-    if agent_kind != "member" and not bindings.requested_resolved and await rescan_before_refusal():
+    rescanned = False
+    while True:
         bindings = await asyncio.to_thread(
             resolve_agent_bindings,
             cfg,
             agent,
-            project_dir=scope,
+            project_dir=project_dir or None,
             validate_memory_files=False,
             selection_kind=agent_kind,
         )
-    return bindings
+        if rescanned or agent_kind == "member" or bindings.requested_resolved:
+            return bindings
+        if not await rescan_before_refusal():
+            return bindings
+        rescanned = True
 
 
 async def _birth_project(request: web.Request, raw: Any) -> tuple[str, web.Response | None]:
@@ -614,6 +610,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     # agent keeps the slot honest, and a caller that requires a specific binding
     # (an app panel verifying the returned agent) can see the mismatch instead of
     # discovering it turns later.
+    if cfg is None and agent and request_app:
+        # No config loaded: whether an app's agent is a Bot's own cannot be asked.
+        audit_app_slot_denial(
+            request_app, "chat_slot_create", str(name or ""), AGENT_CHECK_UNAVAILABLE
+        )
+        return slot_not_found()
     if cfg is not None and agent:
         resolving_key = _normalize_slot_key(str(name)) if name else ""
         resolving_slot = state._slots.get(resolving_key) if resolving_key else None
@@ -637,12 +639,10 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 cfg, agent, project_dir=carried_project or birth_project, agent_kind=agent_kind
             )
             workspace = _workspace_name_for_dir(cfg, bindings.workspace_dir)
-            if request_app and selects_bot_identity(bindings):
-                # Owning a session is not being given a Bot (``app_names_bot``): an
-                # app names an agent of its own. Refused before the slot is made.
-                audit_app_slot_denial(
-                    request_app, "chat_slot_create", str(name or ""), BOT_IDENTITY_DENIED
-                )
+            if request_app and (bot_reason := app_agent_refusal(cfg, bindings)):
+                # Owning a session is not being given a Bot (``app_names_bot``), judged
+                # on a config that names the Bots. Refused before the slot is made.
+                audit_app_slot_denial(request_app, "chat_slot_create", str(name or ""), bot_reason)
                 return slot_not_found()
             if agent_kind and not bindings.requested_resolved:
                 # A stated namespace never falls back to whoever answers by
@@ -672,6 +672,11 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 )
         except Exception:
             logger.warning("Failed to resolve bindings for slot create", exc_info=True)
+            if request_app:  # an app's agent that could not be judged is not "no Bot"
+                audit_app_slot_denial(
+                    request_app, "chat_slot_create", str(name or ""), AGENT_CHECK_UNAVAILABLE
+                )
+                return slot_not_found()
         if resolving_key and (
             state._slots.get(resolving_key) is not resolving_slot
             or (

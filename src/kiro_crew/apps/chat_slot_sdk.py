@@ -72,8 +72,8 @@ QUEUED_TEXT_WITHHELD = "[unavailable: redaction is not available]"
 
 #: The app-isolation denial reasons the level-23 refusals record with no host route
 #: wording to reuse: the seam's own checks, written through the host's writer
-#: (``slot_ownership.audit_app_slot_denial``).
-AGENT_UNCHECKED_DENIED = "app's agent choice could not be checked"
+#: (``slot_ownership.audit_app_slot_denial``). An agent that cannot be judged records
+#: the host's own ``slot_ownership.AGENT_CHECK_UNAVAILABLE``, as the new-chat route does.
 LEGACY_KEY_DENIED = "a legacy slot key opens only a slot the app already holds"
 STALE_SLOT_DENIED = "app's slot object is not the live slot under its key"
 
@@ -442,8 +442,9 @@ class ChatSlotSDK:
         (``slot_create._resolved_birth_bindings``, in the judged *project*'s scope),
         off the event loop and before the last lookup: one that would run the session
         as a Bot's own (``selects_bot_identity``) raises :class:`ChatSlotRefused`, is
-        audited under this app, and creates nothing, and so does a resolution that
-        cannot run (an unreadable config), since the refusal could not be asked. An
+        audited under this app, and creates nothing, and so does an agent the config
+        cannot judge: a load or resolution that raises, or a load that could not read
+        the rows naming the Bots (see :meth:`_judged_agent`). An
         agent nothing answers to is stamped as named, as the route stores it. With no
         *workspace*, the agent's bound workspace is stamped, the one the route derives;
         a *workspace* is stamped as named, as ``POST /api/chat/slots/{slot}/workspace``
@@ -520,23 +521,33 @@ class ChatSlotSDK:
         )
 
     async def _judged_agent(self, key: str, agent: str, project: str) -> str:
-        """The workspace *agent* is bound to, or :class:`ChatSlotRefused` for a Bot's own.
+        """The workspace *agent* is bound to, or :class:`ChatSlotRefused`.
 
-        Fails closed: a config that cannot be read or a resolution that raises refuses
-        the agent, because whether it is a Bot's own could not be asked.
+        Judged by the rule the new-chat route applies to an app
+        (``slot_ownership.app_agent_refusal``): an agent whose bindings run as a Bot's
+        own is refused, and so is one the config cannot judge. That last case fails
+        closed exactly when the config load raises, the resolution raises, or the
+        load could not read the rows that name the Bots (``config.json`` or
+        ``config.local.json`` present but unparseable and loaded as defaults, or its
+        ``agents`` section discarded on this read: ``bot_rows_unreadable``). Where the
+        loader serves the endorsed copy of an unparseable file, the read succeeds and
+        the agent is judged on that copy. Each refusal writes one denial row.
         """
         handlers = "kiro_crew.dashboard.chat_handlers"
+        unavailable = str(_host(handlers, "AGENT_CHECK_UNAVAILABLE"))
         try:
             cfg = await asyncio.to_thread(_host(handlers, "KiroCrewConfig").load)
             resolve = _host(handlers, "_resolved_birth_bindings")
             bindings = await resolve(cfg, agent, project_dir=project or None)
         except Exception as exc:  # noqa: BLE001 - an unchecked agent is refused
             logger.warning("%s: could not resolve agent %r", self._app, agent, exc_info=True)
-            self._audit_denial("chat_slot_create", key, AGENT_UNCHECKED_DENIED)
+            self._audit_denial("chat_slot_create", key, unavailable)
             raise ChatSlotRefused(f"agent {agent!r} could not be checked") from exc
-        if _host(handlers, "selects_bot_identity")(bindings):
-            reason = str(_host(handlers, "BOT_IDENTITY_DENIED"))
+        reason = str(_host(handlers, "app_agent_refusal")(cfg, bindings) or "")
+        if reason:
             self._audit_denial("chat_slot_create", key, reason)
+            if reason == unavailable:
+                raise ChatSlotRefused(f"agent {agent!r} could not be checked")
             raise ChatSlotRefused(reason)
         if not getattr(bindings, "requested_resolved", True):
             logger.info("%s: agent %r resolves to no agent yet; stamped as named", self._app, agent)
