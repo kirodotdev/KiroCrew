@@ -290,6 +290,78 @@ describe('TerminalCompletion', () => {
     expect(screen.queryByTestId('terminal-completion')).not.toBeInTheDocument()
   })
 
+  describe('a word typed while the previous word is still being listed', () => {
+    /**
+     * The listing for `cd x` is held open by hand, Backspace makes a new (empty)
+     * word whose request waits out the debounce, and the first reply is settled
+     * either inside that window or before the keystroke. Fake timers only order
+     * the steps. Resolves with the tokens that were requested.
+     */
+    async function typeAhead(firstReply: unknown, settleBeforeKeystroke = false) {
+      const calls: string[] = []
+      let answerFirst: (v: unknown) => void = () => {}
+      vi.stubGlobal('fetch', vi.fn().mockImplementation((_url: string, init: { body: string }) => {
+        const token = JSON.parse(init.body).token as string
+        calls.push(token)
+        if (calls.length === 1) return new Promise(res => { answerFirst = res })
+        return Promise.resolve({
+          ok: true,
+          json: async () => ({ entries: [{ name: 'docs', dir: true }], prefix: token, dir: '/work', truncated: false }),
+        })
+      }))
+      const typed = `${PROMPT}cd x`
+      const h = makeTerm(typed, typed.length)
+      renderCompletion(h.term)
+      await trigger(h)
+      const settle = async () => {
+        answerFirst(firstReply)
+        for (let i = 0; i < 3; i += 1) await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      }
+      if (settleBeforeKeystroke) await settle()
+      const erased = `${PROMPT}cd `
+      h.setLine(erased)
+      h.setCursor(erased.length)
+      await act(async () => { h.moveCursor() })
+      if (!settleBeforeKeystroke) await settle()
+      // Past the debounce: whatever was pending for the new word fires now.
+      await act(async () => { await vi.advanceTimersByTimeAsync(300) })
+      for (let i = 0; i < 3; i += 1) await act(async () => { await vi.advanceTimersByTimeAsync(1) })
+      return calls
+    }
+    const entriesReply = {
+      ok: true,
+      json: async () => ({ entries: [{ name: 'xdir', dir: true }], prefix: 'x', dir: '/work', truncated: false }),
+    }
+    const emptyReply = {
+      ok: true,
+      json: async () => ({ entries: [], prefix: 'x', dir: '/work', truncated: false }),
+    }
+
+    it('still requests the new word when the previous listing comes back empty', async () => {
+      const calls = await typeAhead(emptyReply)
+      expect(calls).toEqual(['x', ''])
+      expect(screen.getByTestId('terminal-completion')).toBeInTheDocument()
+    })
+
+    it('still requests the new word when the previous listing fails', async () => {
+      const calls = await typeAhead({ ok: false, status: 500, json: async () => ({}) })
+      expect(calls).toEqual(['x', ''])
+      expect(screen.getByTestId('terminal-completion')).toBeInTheDocument()
+    })
+
+    it('requests the new word when the previous listing had entries (control)', async () => {
+      const calls = await typeAhead(entriesReply)
+      expect(calls).toEqual(['x', ''])
+      expect(screen.getByTestId('terminal-completion')).toBeInTheDocument()
+    })
+
+    it('requests the new word when the empty listing landed before the keystroke (control)', async () => {
+      const calls = await typeAhead(emptyReply, true)
+      expect(calls).toEqual(['x', ''])
+      expect(screen.getByTestId('terminal-completion')).toBeInTheDocument()
+    })
+  })
+
   it('is dormant while the pane is hidden', async () => {
     const fetchMock = mockComplete([{ name: 'docs', dir: true }])
     vi.stubGlobal('fetch', fetchMock)
