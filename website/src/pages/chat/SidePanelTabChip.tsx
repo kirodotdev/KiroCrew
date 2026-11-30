@@ -3,7 +3,8 @@
  *
  * `TabChip` (glyph, label, badge, close control and middle-click close),
  * `DraggableTabItem` (a reorderable chip with its press-and-hold drag and its
- * close menu). `SidePanel.tsx` lays out the strip and renders these chips;
+ * close menu), `DraggablePinnedChip` (a pinned view's chip, reorderable among
+ * the pinned views). `SidePanel.tsx` lays out the strip and renders these chips;
  * this module never imports it.
  */
 import TabCloseMenu, { openTabCloseMenu } from '../../components/TabCloseMenu'
@@ -69,6 +70,35 @@ function DraggableTabItem({ tab, active, separator, instantLayout, onSelect, onC
       <TabChip chipId={tab.id} tab={tab} active={active} onSelect={onSelect} onClose={onCloseDirect} />
     </Reorder.Item>
     </TabCloseMenu>
+  )
+}
+
+/** One reorderable chip in the pinned block (Changes / Artifacts / Files).
+ *
+ *  The dynamic chip's drag, so a mouse or pen drags on press and a touch after
+ *  a hold, without its close menu: a pinned view cannot be closed, so a hold
+ *  lifted in place does nothing. The value is the view's id, which is what
+ *  the stored order (`pinnedViewOrder.ts`) holds. */
+function DraggablePinnedChip({ tab, active, instantLayout, onSelect }: {
+  tab: PanelTab
+  active: boolean
+  /** Skip the layout spring while the panel is being resized, as the dynamic chips do. */
+  instantLayout: boolean
+  onSelect: () => void
+}) {
+  const { itemProps, dragging } = useLongPressReorder()
+  return (
+    <Reorder.Item
+      as="div"
+      value={tab.id}
+      {...itemProps}
+      data-testid={`side-panel-pinned-chip-${tab.id}`}
+      data-dragging={dragging ? 'true' : undefined}
+      className={`relative shrink-0 rounded-t-md rounded-b-none ${dragging ? 'ring-1 ring-accent' : ''}`}
+      transition={instantLayout ? { duration: 0 } : { type: 'spring', stiffness: 700, damping: 45 }}
+    >
+      <TabChip chipId={tab.id} tab={tab} active={active} closable={false} pinned onSelect={onSelect} onClose={() => {}} />
+    </Reorder.Item>
   )
 }
 
@@ -183,4 +213,4 @@ function TabChip({ chipId, tab, active, onSelect, onClose, closable = true, pinn
 }
 
 // The strip in `SidePanel.tsx` renders these.
-export { DraggableTabItem, TabChip }
+export { DraggablePinnedChip, DraggableTabItem, TabChip }

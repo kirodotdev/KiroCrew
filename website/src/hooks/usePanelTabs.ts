@@ -54,13 +54,15 @@ export type TabKind = ViewKind | 'file' | 'diff' | 'wtdiff' | 'artifact' | 'term
 
 /** The PERMANENT pinned block: these views are ALWAYS present — pinned to the
  *  front, non-closable, and absent from the + menu — regardless of whether they
- *  currently have content. Order here = strip order.
+ *  currently have content. Order here = the default strip order; a drag
+ *  among them stores the person's own (`pages/chat/pinnedViewOrder.ts`).
  *
  *  `syncPinned` below is PARAMETERISED and would drop a view left out of the set
  *  it is handed, so the FUNCTION reads as content-gated on its own. It is not:
- *  the one production caller — `usePinnedViews`'s `syncPinned(PINNED_VIEWS, …)`,
- *  unconditional in an effect keyed only on the callback and on Pin Summary —
- *  always passes this whole list, so no pinned view is ever removed. Pin Summary
+ *  the one production caller — `usePinnedViews`'s `syncPinned(order, …)`,
+ *  unconditional in an effect keyed only on the callback, the dragged order and
+ *  Pin Summary — always passes this whole list (in the person's order, which
+ *  `resolvePinnedViewOrder` keeps complete), so no pinned view is ever removed. Pin Summary
  *  only adds Summary ahead of the block. Pinned at the render level by
  *  `sidePanelPinnedAlwaysPresent.test.tsx`. A host that cannot feed a pinned
  *  view (`SidePanel.hiddenViews`, the Members page and `changes`) hides it at
@@ -679,16 +681,21 @@ function upsertInBucket(b: Bucket, tab: PanelTab, replaceId?: string): Bucket {
  *  fresh browser, a reload or a reopened tab.
  *
  *  "Nobody has picked one" is read from the stored strip, not a new store: no
- *  focus at all, or focus still on the first pinned view (Changes, which
- *  `syncPinned` writes on its own) with the focus history never having left it
+ *  focus at all, or focus still on the first pinned view, which `syncPinned`
+ *  writes on its own (Changes, or the view the person dragged first; a strip
+ *  written before the drag keeps Changes), with the focus history never having left it
  *  and no tab asked for in this page session (`tabChoices`: a PR chip opening
  *  Changes is such an ask). Any other stored focus is kept. */
 export function offerPanelView(slotKey: string | null, kind: ViewKind): void {
   const key = bucketKey(slotKey)
   mutateSlot(key, b => {
     const has = b.tabs.some(t => t.id === kind)
+    // Either first view can be the written focus: the block's first now, or
+    // Changes in a strip whose focus was written before the person reordered.
+    const firstPinned = b.tabs.find(t => (PINNED_VIEWS as string[]).includes(t.id))?.id
+    const writtenFocus = b.activeId === PINNED_VIEWS[0] || b.activeId === firstPinned
     const unpicked = b.activeId === null
-      || (b.activeId === PINNED_VIEWS[0] && !tabChoices.get(key)
+      || (writtenFocus && !tabChoices.get(key)
         && (b.recent ?? []).every(id => id === b.activeId))
     if (has && !(unpicked && b.activeId !== kind)) return b
     const tabs = has ? b.tabs : [...b.tabs, { id: kind, kind, title: viewTitle(kind) }]
@@ -1172,7 +1179,8 @@ export function usePanelTabs(
 
   /** Reconcile the pinned views (Changes / Artifacts / Files) to exactly the
    *  ``available`` set: its members are kept (or created), pinned to the FRONT in
-   *  PINNED_VIEWS order; a pinned view left OUT of it is removed. ``leading``
+   *  ``available``'s order, which is the person's dragged order
+   *  (`pinnedViewOrder.ts`); a pinned view left OUT of it is removed. ``leading``
    *  views are pinned AHEAD of that block (Summary, while Pin Summary is on);
    *  one that leaves the list stays in the strip as an ordinary tab. Dynamic
    *  tabs (documents / terminal / other views) keep their order after the pinned
@@ -1185,7 +1193,8 @@ export function usePanelTabs(
    *  shipped app. See PINNED_VIEWS above. */
   const syncPinned = useCallback((available: ViewKind[], leading: readonly ViewKind[] = []) => {
     update(b => {
-      const desired = [...leading, ...PINNED_VIEWS.filter(k => available.includes(k))]
+      const block = available.filter((k, i) => PINNED_VIEWS.includes(k) && !leading.includes(k) && available.indexOf(k) === i)
+      const desired = [...leading, ...block]
       const dynamic = b.tabs.filter(t => !(PINNED_VIEWS as string[]).includes(t.id) && !(leading as readonly string[]).includes(t.id))
       const pinned = desired.map(
         k => b.tabs.find(t => t.id === k) ?? { id: k, kind: k, title: viewTitle(k) },
