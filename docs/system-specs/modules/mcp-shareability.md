@@ -94,7 +94,14 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   any mixed case keeps the question and approval behaviour from before roots
   observations were used. `folder_use.roots_keeps_per_chat` decides this once
   from the same value-free declaration scan for the row, single-form toggle and
-  rewriter. Its sources are:
+  rewriter. The observation is read by name across every launch that name has
+  run (`HazardLedger.as_dict`, like every dashboard hazard read), so a server
+  whose command or args changed after it asked stays per chat. Hazards only
+  demote; on a shared backend a later launch's roots request alone moves nothing
+  to a private one before the next rewrite (`hazards.retreat_codes`, below); and
+  the gateway start admits a changed launch with no step. A launch-bound
+  `not_used` answer (below) goes stale when the launch changes, so it is given
+  again. Its sources are:
   - all agent declarations, including admitted crewmates and their service specs;
     any `secret://` env reference disagrees with running without the gateway;
   - the settings `mcp.json` declaration, with the same vault-reference rule;
@@ -240,9 +247,9 @@ the one per-caller hook on the forward path):
   the gateway asks for it on an internal stub first.
 - Kiro Crew's own servers (`supports_caller_identity`) are never adjusted.
 
-shortcut: a `roots_requested` row recorded by an older build keeps a server per
-chat until its launch changes or the row is cleared, because a server kept per
-chat never reaches a shared backend that could retract it.
+shortcut: a `roots_requested` row keeps a server per chat whatever launch its
+name runs later, until one of the folder-use sources above disagrees, because a
+server kept per chat never reaches a shared backend that could retract it.
 
 ## Serialized co-tenancy
 
