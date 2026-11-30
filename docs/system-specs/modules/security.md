@@ -488,8 +488,12 @@ hold and approval card as any other unapproved server. No unreadable-file notice
 is shown for a file whose names were recovered. When no names can be read, the
 file is held whole (`check_folder`, `project_hold`): a Claude Code session runs
 with `strictMcpConfig`, and a kiro-cli or KAS chat shows one notice naming the file
-and asking the person to fix or delete it, then start a new chat. A failed names
-read never prevents a session from starting. The hold covers every session the
+and asking the person to fix or delete it, then start a new chat. A `.mcp.json`
+reached through `/proc/` or `/dev/fd/`, which Claude Code reads in its own process
+as another file, is held whole the same way without being read, and so is a Claude
+Code session folder written or linked that way
+(`project_mcp_approvals.resolves_per_process`). A failed names read never
+prevents a session from starting. The hold covers every session the
 gateway opens in a folder, including model-entitlement probes and session restores.
 A probe uses its request's folder and carries the same refusal stubs or Claude Code
 inline project-server restrictions as a chat. The same unreadable-file limitations
