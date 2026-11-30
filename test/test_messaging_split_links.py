@@ -48,6 +48,7 @@ def test_no_budget_offset_tears_a_link(link, head, entry):
     "marked,moves",
     [
         pytest.param("see [label te|xt", True, id="label-open"),
+        pytest.param("see [REDACTED: cred|ential] x", True, id="credential-placeholder"),
         pytest.param("see [label]|(https://e.com) x", True, id="between-label-and-url"),
         pytest.param("see [w](https://e.com/a_(b)|) x", True, id="paren-pair-closed-link-open"),
         pytest.param("see [label](https://e.com)| x", False, id="link-closed"),
