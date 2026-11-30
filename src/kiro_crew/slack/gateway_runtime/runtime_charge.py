@@ -269,8 +269,9 @@ async def _inject_with_retry(
     Cancels any orphaned prompt between attempts so the next
     retry doesn't hit 'Prompt already in progress'. A live backend
     that lost the parent's session is answered once by a reset and a
-    fresh claim, which re-loads the same backend id; the caller's
-    single ``release(parent_key)`` balances against that claim. A
+    fresh claim, which re-loads the same backend id as the same agent
+    (the claim carries the ended session's ``allocation_identity``); the
+    caller's single ``release(parent_key)`` balances against that claim. A
     ``cron:`` parent is given up on instead: its key is stateless, so
     the fresh claim would start a session holding none of the run.
 
@@ -287,9 +288,11 @@ async def _inject_with_retry(
     turn). Every refusal of the call, a retried attempt's included, leads the
     reply.
     """
+    from kiro_crew.agent_sdk.spec_hooks import live_session_entry
     from kiro_crew.channel_spec_hooks import SessionSpecGate
     from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
     from kiro_crew.session_directive import strip_quoted_markers
+    from kiro_crew.session_lifecycle import allocation_identity
 
     refusals: list[str] = []
     _refuse_person_only = person_only_directive_refuser(parent_key, refusals)
@@ -419,8 +422,20 @@ async def _inject_with_retry(
                 # so it gets an attempt of its own: the first attempt ended
                 # without landing, and what it received inline is revoked now.
                 settle_turn(self.sessions, parent_key)
+                # The fresh claim carries the identity of the session the reset
+                # ends, as every other successor does: a later claim takes a live
+                # session as it is, so a default-agent restart would answer the
+                # thread's follow-ups as the wrong agent. Strings only: the claim
+                # reads each as a name, a path or a policy.
+                ended = live_session_entry(self.sessions, parent_key)
+                identity: dict[str, Any] = {}
+                if ended is not None:
+                    fields = allocation_identity(self.sessions, parent_key, ended)
+                    identity = {k: v for k, v in fields.items() if isinstance(v, str) and v}
                 await self.sessions.reset(parent_key)
-                client, _is_new, _resumed = await self.sessions.get_or_create(parent_key)
+                client, _is_new, _resumed = await self.sessions.get_or_create(
+                    parent_key, **identity
+                )
                 if delivery is not None:
                     full_msg = delivery.get("full_msg")
                     if isinstance(full_msg, str) and getattr(
