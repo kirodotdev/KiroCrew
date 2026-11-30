@@ -7227,6 +7227,12 @@ its own. `POST /api/chat/slots` and the auto-create on `POST /api/chat` accept
   `on_startup` runs later, so it reaches no create path through this seam. With no
   builtin registering one, the seam adds nothing to `""`. The mode-switch
   (`chat_folders._VALID_MODES`) and fork-override allowlists stay narrower on purpose.
+- **A deleted copy's mode comes from its pin row.** Once a release deletes a built-in's
+  wheel copy, its `seams.py` goes with it, so the same one-time load registers the mode
+  the row froze (`deletedCopy.workerSlotModes`, § 33 "The row carries the copy's worker
+  slot mode"): a host adopted at a pin whose page still creates its worker slots under
+  that mode keeps creating them, and the resume and the session lists keep treating the
+  mode as a built-in's worker mode, exactly as while the copy shipped.
 - **An installed app declares it instead.** `permissions.hiddenSessions: true` (the
   literal `true`) lets `POST /api/chat/slots` also accept a mode equal to the creating
   app's own id: the app token's app, or on the owner's own request the page's
@@ -7270,7 +7276,7 @@ directory only the `/design-critique` row of `apps/builtinRegistry.ts` imports f
 and the app's backend and frontend tests live in its own directories.
 
 Writers: `apps/seams.py`, `apps/builtins/design_critique/seams.py`.
-Tests: `test/test_app_seams.py`,
+Tests: `test/test_app_seams.py`, `test/test_builtin_adoption_worker_slot_modes.py`,
 `apps/builtins/design_critique/tests/test_worker_slot_mode.py`,
 `apps/builtins/design_critique/tests/test_unreadable_routes_skipped.py`.
 
@@ -9214,10 +9220,33 @@ auto-approve strip as any other. A spelling names a directory whether or not it 
 where the module may have added it only once it did. Pinned by
 `test/test_builtin_adoption_placeholder_spellings.py`.
 
+**The row carries the copy's worker slot mode.** Of the seams a copy's `seams.py`
+registers (§ 30, row 5 below), one is data, not code: the worker slot mode its page
+creates throwaway slots under (§ 23a). A host adopted at a pin whose page still sends
+that mode would otherwise get `400 invalid_mode` from `POST /api/chat/slots` once the
+module is gone. So the freeze reads each `register_worker_slot_mode` call from the
+source, never importing it (`builtin_adoption_baseline.copy_worker_slot_modes`: a string
+literal, or a name the module binds to one at its top level), into
+`deletedCopy.workerSlotModes`; a call it cannot resolve, or a mode that is not the copy's
+own manifest name, fails the freeze. The loader holds the key to exactly the row's own
+name (`builtin_adoption_pins.worker_slot_modes_error`), so a row opens no other app's
+mode; any other value drops the row. With no wheel copy, `seams._load_builtin_seams`
+registers it last (`_register_frozen_worker_slot_modes`), which never raises and is
+skipped for a package whose `app.json` still ships, so `chat_handlers._CREATABLE_MODES`,
+`hidden_sessions.resume_keeps_mode` and `listed_surface` read it as they read the
+shipped seam. A provider seam is code and is never frozen, so the key carries row 5 only
+for a copy whose `seams.py` registers its mode alone, which
+`test_no_shipped_seams_module_registers_a_worker_mode_beside_a_provider` holds for every
+shipped copy. It grants nothing: the mode only keeps a chat the app's page itself
+creates off the sidebar, as the shipped seam did. Pinned by
+`test/test_builtin_adoption_worker_slot_modes.py`.
+
 Every other core path that reads the wheel copy to decide a limit or a grant finds
 none. The table names each, what it does then, and which way it fails. Rows 1 to 4, 7
 and 9 are handled by the frozen copy above, so they block no deletion whose row carries
-it. Rows 5 and 6 are open blockers for deleting the copies of the apps they name; row 6
+it. Row 5 is handled the same way for a copy that registers a worker slot mode alone
+("The row carries the copy's worker slot mode" above). Rows 5 (for a provider seam) and 6
+are open blockers for deleting the copies of the apps they name; row 6
 fails OPEN, so dev-fleet's copy must not be deleted before it is fixed. Row 8 follows
 from rows 1 and 7: an app they alone held back now adopts once its row carries the
 frozen copy, so its App Store install never reaches row 8's dead end. Row 10 blocks
@@ -9228,9 +9257,10 @@ line, the pinned apps that supply its input, from the wheel copy as these reader
 it (through `freeze_deleted_copy` for the frozen ones) or, for rows 1 to 4 and 9
 (`wheel_copy_limit_sources.FROZEN`), from the row's frozen copy, and compares the derived
 set with that list exactly. Deleting a copy that supplies rows 1 to 4 or 9 passes only
-when its row carries the frozen input, and its line stays; deleting one that supplies
-row 5 or 6 fails CI until that limit has a non-wheel source and that PR removes the
-app's line; a copy that starts supplying a limit adds one. Because the apps are named, a
+when its row carries the frozen input, and its line stays, as does a row-5 line whose
+row carries the copy's `workerSlotModes`; deleting one that supplies row 5 through a
+provider, or row 6, fails CI until that limit has a non-wheel source and that PR removes
+the app's line; a copy that starts supplying a limit adds one. Because the apps are named, a
 deletion cannot pass by another copy gaining the same key, and two deletions for the
 same limit edit different lines, so they merge into the right set or conflict as text
 instead of turning `main` red. Rows 7, 8 and 10 are not in that list: row 7 is the
@@ -9243,7 +9273,7 @@ frozen-copy tests above; row 8 reads no wheel file; row 10 is no limit.
 | 2 | the own-server grant (`builtin_adoption_gate.adopted_app_own_mcp_servers`, with the wheel agent map `execution.builtin_app_agents`) | **handled**: the frozen `mcpServers` and `agentNames` keep the grant the copy gave; a row without them grants nothing, so an adopted app's calls to its own servers ask and an unattended run is refused when its card expires | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 3 | the `agentTools` ceiling (`app_agent_tools._adopted_first_party_apps`, `_within_wheel_copy`) | **handled**: the frozen `agentTools` is the ceiling and stays in the deny universe; a row without it lists nothing, and a call is refused as `unknown_tool` (`dashboard/handlers/app_agent_tools.py`, `mcp_tools/app_tools.py`) | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
 | 4 | the gate's `app-own-tools` row (`own_agent_tools.gate_grants`: the wheel agent map and the wheel `agentTools`) | **handled** through rows 2 and 3; a row without their frozen inputs approves nothing, so the app's own agent's calls to its own tools ask | fail-closed only past the frozen copy | none once the deletion PR freezes the copy |
-| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py` only) | design-critique's worker slot mode leaves `chat_handlers._CREATABLE_MODES` (read once at import): unless the app may hide sessions (section 23a), `POST /api/chat/slots` refuses the mode and a send that recreates the slot drops it to `""`; a pinned tree that declares `permissions.hiddenSessions` keeps it on both. aws-control's `crew_runtime`, `aws_account_policy` and `transfer_staging` answer None, so their core callers degrade or refuse | breaks (fail-closed) | design-critique, aws-control |
+| 5 | the built-in seam providers (`seams._load_builtin_seams` imports `builtins/<package>/seams.py` only) | a worker slot mode is **handled**: the row's frozen `workerSlotModes` is registered in its place ("The row carries the copy's worker slot mode" above), so design-critique's stays in `chat_handlers._CREATABLE_MODES`; a row without it leaves the mode out, so unless the app may hide sessions (section 23a) `POST /api/chat/slots` refuses it and a send that recreates the slot drops it to `""`. A provider is not: aws-control's `crew_runtime`, `aws_account_policy` and `transfer_staging` answer None, so their core callers degrade or refuse | fail-closed only past the frozen mode (worker slot mode); breaks, fail-closed (providers) | aws-control; design-critique none once the deletion PR freezes the copy |
 | 6 | the built-in host grants (`builtin_host_grants.builtin_host_grants` imports `builtins/<package>/host_grants.py` only) | dev-fleet's two pod-token mint routes leave `kiro_relay.limits`' relay credential set, so a relayed caller is **no longer refused** there; its five `/pod/*` routes leave the strict internal set and refuse the internal-secret caller; its BUILD rlimit, `KIROCREW_DEVFLEET_*` forwarding and `dev_fleet` config key go | **fail-open** (relay refusal); fail-closed (strict paths) | dev-fleet |
 | 7 | the record's `app.json` copy and approved grants, which `register_builtin_apps` rewrites from the wheel at every start | **handled**: both stay as the host's last release left them, so E9 and the swap read the row's `deletedCopy` instead (`builtin_adoption_baseline.no_copy_baseline`, "The row freezes the deleted copy for E9" above): the host adopts with the grants the last copy's registration would have stored; a row without one vouches for nothing, so any declared grant is `permission_widening` | fail-closed only past the frozen copy | none once the deletion PR freezes the copy (`adoption_pin.py freeze`) |
 | 8 | not a wheel read: `registry_pipeline/install._adoption_pending` with `builtin_adoption.pending_install_refusal` | when STAGE is refused (rows 1 and 7), the builtin-owned record runs no code and an App Store install is refused `adoption_pending` with a message saying the app "stays a built-in app", which no longer holds: a dead end | fail-closed, no way out | the apps of rows 1 and 7 |
@@ -9624,7 +9654,7 @@ Writers: `apps/builtin_adoption.py`, `apps/builtin_adoption_apply.py`,
 `apps/builtin_adoption_baseline.py`, `apps/builtin_adoption_checks.py`, `apps/builtin_adoption_mcp.py`,
 `apps/builtin_adoption_fetch.py`, `apps/builtin_adoption_pins.py`, `apps/builtin_adoption_state.py`,
 `apps/builtin_adoption_markers.py`, `apps/builtin_adoption_gate.py`, `apps/manager_adopt.py`,
-`apps/agent_config_writer.py`, `apps/app_agent_tools.py` (agent tools through adoption), `apps/routes_listing.py` (the released 404), `apps/adoption-pins.json`, `testing/harness.py`,
+`apps/agent_config_writer.py`, `apps/app_agent_tools.py` (agent tools through adoption), `apps/routes_listing.py` (the released 404), `apps/seams.py` (a frozen worker slot mode), `apps/adoption-pins.json`, `testing/harness.py`,
 `scripts/adoption_pin.py`. Tests: `test/test_builtin_adoption_*.py`,
 `test/integration/test_builtin_adoption_boot.py`. The rows the
 dashboard reads are pinned end to end: `test_builtin_adoption_dashboard_rows.py` builds

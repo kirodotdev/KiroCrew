@@ -27,7 +27,11 @@ from typing import Any
 import kiro_crew.apps.builtins as builtins_pkg
 from kiro_crew.apps import agent_readonly_dirs, builtin_host_grants, credential_masks, seams
 from kiro_crew.apps.builtin_adoption_baseline import freeze_deleted_copy
-from kiro_crew.apps.builtin_adoption_pins import DELETED_COPY_KEY, parse_adoption_pins
+from kiro_crew.apps.builtin_adoption_pins import (
+    DELETED_COPY_KEY,
+    WORKER_SLOT_MODES_KEY,
+    parse_adoption_pins,
+)
 
 _BUILTINS = Path(builtins_pkg.__file__).resolve().parent
 _PINS = _BUILTINS.parent / "adoption-pins.json"
@@ -40,6 +44,9 @@ HOST_GRANTS = "the relay credential refusal and strict internal paths (host_gran
 DECLARED_DIRS = "the built-in credential masks and agent read-only dirs (§ 33 row 9)"
 
 #: The limits whose input a pin row's ``deletedCopy`` carries once the copy is deleted.
+#: :data:`SEAMS` is carried in part only: a row carries the copy's worker slot mode
+#: (``workerSlotModes``), never a provider, so a deleted copy keeps it only when the mode
+#: was all its seams module registered (:func:`mixed_seam_apps` holds that).
 FROZEN = frozenset({MCP_SERVERS, AGENT_TOOLS, DECLARED_DIRS})
 
 #: The one seam a built-in provides that is no limit (§ 33 row 10).
@@ -60,33 +67,52 @@ def _host_grant_apps() -> set[str]:
     }
 
 
-def _registers_a_limit(path: Path) -> bool:
-    """Whether the ``seams.py`` at *path* registers any seam but :data:`_NOT_A_LIMIT`.
+def _registrations(path: Path) -> tuple[bool, bool]:
+    """``(a worker slot mode, a provider)``: what the ``seams.py`` at *path* registers.
 
-    A registration this cannot resolve to a seam name counts, so it holds the copy.
+    A provider is any seam but :data:`_NOT_A_LIMIT`, and a registration this cannot
+    resolve to a seam name counts as one, so it holds the copy.
     """
+    mode = provider = False
     for node in ast.walk(ast.parse(path.read_text(encoding="utf-8"))):
         if not isinstance(node, ast.Call) or not isinstance(node.func, ast.Attribute):
             continue
         if node.func.attr == "register_worker_slot_mode":
-            return True
-        if node.func.attr != "register":
-            continue
-        first = node.args[0] if node.args else None
-        seam = getattr(seams, first.attr, None) if isinstance(first, ast.Attribute) else None
-        if seam not in _NOT_A_LIMIT:
-            return True
-    return False
+            mode = True
+        elif node.func.attr == "register":
+            first = node.args[0] if node.args else None
+            seam = getattr(seams, first.attr, None) if isinstance(first, ast.Attribute) else None
+            provider = provider or seam not in _NOT_A_LIMIT
+    return mode, provider
+
+
+def _registers_a_limit(path: Path) -> bool:
+    """Whether the ``seams.py`` at *path* registers any seam but :data:`_NOT_A_LIMIT`."""
+    return any(_registrations(path))
+
+
+def _seam_files() -> dict[str, Path]:
+    """The ``seams.py`` of each package ``seams._load_builtin_seams`` imports, by app name."""
+    found = {}
+    for package in builtins_pkg.BUILTIN_NAMES:
+        path = _BUILTINS / package / f"{seams.BUILTIN_SEAMS_MODULE}.py"
+        if path.is_file():
+            found[package.replace("_", "-")] = path
+    return found
 
 
 def _seam_apps() -> set[str]:
     """The pinned packages ``seams._load_builtin_seams`` imports a limit from."""
-    found = set()
-    for package in builtins_pkg.BUILTIN_NAMES:
-        path = _BUILTINS / package / f"{seams.BUILTIN_SEAMS_MODULE}.py"
-        if path.is_file() and _registers_a_limit(path):
-            found.add(package.replace("_", "-"))
-    return found
+    return {app for app, path in _seam_files().items() if _registers_a_limit(path)}
+
+
+def mixed_seam_apps() -> frozenset[str]:
+    """The apps whose seams module registers a worker slot mode beside a provider.
+
+    A pin row carries only the mode, so such an app's frozen row would keep it in
+    :data:`SEAMS` while its provider went with the copy.
+    """
+    return frozenset(app for app, path in _seam_files().items() if all(_registrations(path)))
 
 
 def _shipped_rows() -> dict[str, dict[str, Any]]:
@@ -106,7 +132,8 @@ def limit_sources() -> dict[str, frozenset[str]]:
 
     An app whose wheel copy ships supplies what ``freeze_deleted_copy`` reads from that
     copy, the readers' own inputs; one whose copy is gone supplies only a limit in
-    :data:`FROZEN`, and only when its row's ``deletedCopy`` carries that input.
+    :data:`FROZEN`, and only when its row's ``deletedCopy`` carries that input, or
+    :data:`SEAMS` when the row carries its worker slot mode.
     """
     rows = _shipped_rows()
     pinned = frozenset(rows)
@@ -126,7 +153,7 @@ def limit_sources() -> dict[str, frozenset[str]]:
     return {
         MCP_SERVERS: declaring("mcpServers"),
         AGENT_TOOLS: declaring("agentTools"),
-        SEAMS: frozenset(_seam_apps() & pinned),
+        SEAMS: frozenset(_seam_apps() & pinned) | declaring(WORKER_SLOT_MODES_KEY),
         HOST_GRANTS: frozenset(_host_grant_apps() & pinned),
         DECLARED_DIRS: declaring(credential_masks.MANIFEST_KEY, agent_readonly_dirs.MANIFEST_KEY),
     }

@@ -71,6 +71,12 @@ DELETED_COPY_LIMIT_KEYS = frozenset(
 #: a tree adopted at a pin whose agents still name them keeps registering once the module
 #: is gone (``builtin_adoption_baseline.no_copy_placeholder_values``).
 PLACEHOLDER_SPELLINGS_KEY = "placeholderSpellings"
+#: The optional key of a :data:`DELETED_COPY_KEY` object that carries the one built-in
+#: seam a row can stand for (app-kit-platform.md § 33 row 5): the worker slot mode the
+#: copy's ``seams`` module registered, always ``[<the row's name>]``, so a host whose page
+#: creates its worker slots under that mode keeps creating them once the module is gone
+#: (``seams._register_frozen_worker_slot_modes``).
+WORKER_SLOT_MODES_KEY = "workerSlotModes"
 #: An agent-template placeholder, as ``bridges_agents`` matches one.
 PLACEHOLDER_RE = re.compile(r"\{[A-Z][A-Z0-9_]*\}")
 #: ``agent_template_values.HOST_PLACEHOLDERS``, restated because this module loads while
@@ -163,6 +169,11 @@ def _row_error(row: Any, *, harness: bool = False) -> str:
     name = row["name"]
     if not isinstance(name, str) or app_name_error(name) is not None:
         return "name is not an admissible app name"
+    frozen = row.get(DELETED_COPY_KEY)
+    if isinstance(frozen, dict) and WORKER_SLOT_MODES_KEY in frozen:
+        error = worker_slot_modes_error(frozen[WORKER_SLOT_MODES_KEY], name)
+        if error:
+            return f"{DELETED_COPY_KEY}.{WORKER_SLOT_MODES_KEY}: {error}"
     repository = row["repository"]
     if (
         not isinstance(repository, str)
@@ -210,11 +221,13 @@ def deleted_copy_error(value: Any) -> str:
     ``permissions`` is the deleted copy's own ``permissions`` object and ``grants`` maps
     a grant family to the entries the copy declared in it. Of
     :data:`DELETED_COPY_LIMIT_KEYS`, ``mcpServers`` and ``agentTools`` are objects and the
-    rest are lists of names or entries, and :data:`PLACEHOLDER_SPELLINGS_KEY` is held to
-    :func:`placeholder_spellings_error`. Only the shape is checked here; what the object
-    must equal is ``adoption_pin.py verify``'s.
+    rest are lists of names or entries, :data:`PLACEHOLDER_SPELLINGS_KEY` is held to
+    :func:`placeholder_spellings_error`, and :data:`WORKER_SLOT_MODES_KEY` is a list of
+    names here and the row's own name alone in the row (:func:`worker_slot_modes_error`).
+    Only the shape is checked here; what the object must equal is ``adoption_pin.py
+    verify``'s.
     """
-    optional = DELETED_COPY_LIMIT_KEYS | {PLACEHOLDER_SPELLINGS_KEY}
+    optional = DELETED_COPY_LIMIT_KEYS | {PLACEHOLDER_SPELLINGS_KEY, WORKER_SLOT_MODES_KEY}
     if not isinstance(value, dict) or not (
         _DELETED_COPY_KEYS <= set(value) <= _DELETED_COPY_KEYS | optional
     ):
@@ -234,7 +247,7 @@ def deleted_copy_error(value: Any) -> str:
         for family, entries in grants.items()
     ):
         return f"{DELETED_COPY_KEY}.grants is not a map of grant families to entry lists"
-    for key in sorted(DELETED_COPY_LIMIT_KEYS & set(value)):
+    for key in sorted((DELETED_COPY_LIMIT_KEYS | {WORKER_SLOT_MODES_KEY}) & set(value)):
         frozen = value[key]
         if key in ("mcpServers", "agentTools"):
             if (
@@ -245,6 +258,19 @@ def deleted_copy_error(value: Any) -> str:
                 return f"{DELETED_COPY_KEY}.{key} is not a non-empty object"
         elif not frozen or not _is_string_list(frozen):
             return f"{DELETED_COPY_KEY}.{key} is not a non-empty list of strings"
+    return ""
+
+
+def worker_slot_modes_error(value: Any, name: str) -> str:
+    """Why *value* is not app *name*'s :data:`WORKER_SLOT_MODES_KEY` list, or ``""``.
+
+    Exactly ``[name]``: a copy registers its own manifest name as the mode of its worker
+    slots (``seams.register_worker_slot_mode``), so a row carries that mode and no other
+    app's, and never opens a mode the chat create paths would refuse otherwise for a
+    name it does not own.
+    """
+    if value != [name]:
+        return f"is not [{name!r}], the row's own name"
     return ""
 
 
@@ -305,7 +331,8 @@ def _frozen_document(text: str) -> dict[str, Any]:
 def frozen_limit_input(pin: AdoptionPin | None, key: str) -> Any:
     """The input *key* of a limit that *pin*'s row froze from its deleted copy, or None.
 
-    *key* is one of :data:`DELETED_COPY_LIMIT_KEYS` or :data:`PLACEHOLDER_SPELLINGS_KEY`;
+    *key* is one of :data:`DELETED_COPY_LIMIT_KEYS`, :data:`PLACEHOLDER_SPELLINGS_KEY` or
+    :data:`WORKER_SLOT_MODES_KEY`;
     a copy that declared nothing under it left it out, and so does a row with no
     ``deletedCopy``. No check that the copy is gone: the caller asks only for a name
     whose wheel copy its own scan of the shipped copies did not find

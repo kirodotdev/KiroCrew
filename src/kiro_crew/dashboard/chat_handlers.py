@@ -923,9 +923,10 @@ _UNOWED_WINDOW_ROLES = _TRANSIENT_ROLES - {"permission", "elicitation", "chunk",
 # Modes a slot may be CREATED with. A deliberate superset of the mode-SWITCH
 # allowlist (chat_folders._VALID_MODES) and the fork override allowlist
 # (chat_fork): beyond "", each entry is an app-worker mode a shipped built-in app
-# registers for itself (apps/seams.py worker_slot_modes) and assigns at birth to the
-# throwaway worker slots it opens — the custom mode keeps them off the chat sidebar,
-# which renders only plain "" slots (chat/page/pageEnvironment.ts filteredSlots).
+# registers for itself, or its pin row froze once its copy was deleted (apps/seams.py
+# worker_slot_modes), and that the app assigns at birth to the throwaway worker slots
+# it opens; the custom mode keeps them off the chat sidebar, which renders only plain
+# "" slots (chat/page/pageEnvironment.ts filteredSlots).
 # Switching an existing session INTO an app-worker mode, or forking one with it as an
 # override, is not a real flow, so those two allowlists deliberately stay narrower — do
 # not "sync" them to this one.
