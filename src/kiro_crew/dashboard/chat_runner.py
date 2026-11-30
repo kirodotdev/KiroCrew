@@ -53,6 +53,7 @@ from kiro_crew.acp.client import (
     model_is_unusable,
     resolve_pin_spelling,
 )
+from kiro_crew.acp.runtime import AcpRequestTimeout
 from kiro_crew.acp.types import (
     EVENT_AGENT_SWITCHED,
     EVENT_CLEAR_STATUS,
@@ -148,6 +149,7 @@ from kiro_crew.dashboard.chat_turn.acp_recovery import (  # noqa: F401
     _on_acp_transient_exhausted,
     _on_acp_transient_retry,
     _on_process_died,
+    _timeout_joins_transient_ladder,
 )
 from kiro_crew.dashboard.chat_turn.agent_started import (  # noqa: F401
     _ask_the_owed_cancel_answered,
@@ -1412,7 +1414,11 @@ async def _run_chat(
         await _on_process_died(turn, exc)
     except PromptBusyExhaustedError:
         await _on_prompt_busy(turn)
-    except AcpError as exc:
+    except (AcpError, AcpRequestTimeout) as exc:
+        # ``AcpRequestTimeout`` (an ``AcpRuntimeError``, no ``AcpError``) is caught
+        # by name so a transient control-plane timeout can walk the pre-token
+        # rungs below; ``_timeout_joins_transient_ladder`` says which ones may.
+        #
         # The exception CLASS is logged alongside the message because the
         # session-health scanner keys its prompt_stuck signal off this line, and
         # the message text is not a reliable carrier: _format_acp_error
@@ -1452,7 +1458,12 @@ async def _run_chat(
             or acp_error_is_pipe_death(exc)
         )
 
-        if _agent_started:
+        if isinstance(exc, AcpRequestTimeout) and not _timeout_joins_transient_ladder(turn, exc):
+            # A timeout with a counter and card of its own (a session start that
+            # never answered, MCP servers not ready), one ruled not transient, or
+            # one after output streamed: the generic arm's row.
+            await _on_error(turn, exc)
+        elif _agent_started:
             # Every arm below retries, rebuilds or replays the prompt a turn
             # sent; a turn the agent started sent none, so its error is shown.
             await _on_acp_error_card(turn, exc)

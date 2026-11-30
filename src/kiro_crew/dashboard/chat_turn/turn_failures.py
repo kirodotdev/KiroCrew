@@ -758,10 +758,12 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
         logger.exception("Dashboard chat error in slot %s", slot.key)
     _crew_log_error = type(exc).__name__
     turn._crew_log_error = _crew_log_error
-    # A prompt timeout from the shared runtime (AcpRequestTimeout) and any
-    # other non-AcpError end land here: keep what streamed as the
-    # interrupted reply, with its footer and usage row, like every other
-    # abnormal end. Guarded so a failure here can never cost the error card.
+    # A control-plane timeout the shared runtime raised after output streamed
+    # (AcpRequestTimeout; one before any output walks the AcpError ladder,
+    # see acp_recovery._timeout_joins_transient_ladder) and any other
+    # non-AcpError end land here: keep what streamed as the interrupted
+    # reply, with its footer and usage row, like every other abnormal end.
+    # Guarded so a failure here can never cost the error card.
     try:
         await _persist_partial_reply(turn, "error: terminal")
     except Exception:
@@ -835,9 +837,9 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     # Bound to this exact row object: a window rebuilt from disk holds new ones.
     slot._unsent_resends = None if _unsent is None else (_err_row, *_unsent)
     # Ring the dead-turn bell for a GENUINE runtime death that lands here -- a
-    # shared-runtime prompt timeout / session-start timeout (AcpRequestTimeout /
-    # AcpSessionStartTimeout, which descend from AcpRuntimeError, not AcpError,
-    # so they skip the arms above) or a plain terminal Exception. NOT for a
+    # shared-runtime session-start timeout (AcpSessionStartTimeout, which the
+    # AcpError arm hands here for its own counter and card), a tagged or
+    # post-output AcpRequestTimeout, or a plain terminal Exception. NOT for a
     # deterministic config refusal: a memory-unavailable end and a
     # capability/session-start refusal (`_err_meta["code"]`) carry their own
     # guided-fix card and a retry repeats them unchanged, so they are not the
@@ -846,18 +848,18 @@ async def _on_error(turn: _ChatTurn, exc) -> None:
     if _host_refusal is not None or not (isinstance(_err_meta, dict) and _err_meta.get("code")):
         turn.died_notice = "chat_stopped_error"
     # The SIBLING of the tagged-start report in the AcpError branch (_on_acp_error_card).
-    # A session start on the SHARED runtime raises AcpRequestTimeout /
-    # AcpSessionStartTimeout, which descend from AcpRuntimeError and not from
-    # AcpError, so they land here -- and a member slot is exactly the
-    # population that runs there. Reporting only in the AcpError branch would
+    # A session start on the SHARED runtime raises AcpSessionStartTimeout,
+    # which the AcpError arm routes here by its ``session_start_failed`` tag
+    # (acp_recovery._timeout_joins_transient_ladder) -- and a member slot is
+    # exactly the population that runs there. Reporting only in the AcpError branch would
     # leave the loops this bound exists for never backing off.
     _note_cycle_start_failure(slot.key, exc, self_wake=turn._wake_cycle is not None)
     # The SIBLING of the failed-cycle report in the AcpError branch (_on_acp_error_card),
     # for the same reason the start-failure report is duplicated here: a
     # cycle that reached a session and dispatched but then died does not
-    # always raise an AcpError. A prompt timeout (AcpRequestTimeout) and a
-    # wedged session (AcpSessionStartTimeout) descend from AcpRuntimeError,
-    # not AcpError, so they land in THIS arm, and an exhausted retry or a
+    # always raise an AcpError. A tagged or post-output control-plane timeout
+    # (AcpRequestTimeout) and a wedged session (AcpSessionStartTimeout)
+    # are routed to THIS arm by the AcpError arm, and an exhausted retry or a
     # plain Exception does too. Charging the streak only in the AcpError
     # branch would leave a loop failing this way firing cycle after cycle
     # that only fails the same way -- the exact waste this bound ends. The

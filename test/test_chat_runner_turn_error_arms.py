@@ -29,6 +29,8 @@ import pytest
 from turn_harness import Do, Raise, SlotSpec, Step, TurnContext, TurnRecord, TurnScript, run_turn
 
 from kiro_crew import runtime_death
+from kiro_crew.acp.runtime import AcpSessionStartTimeout
+from kiro_crew.acp.session_handle import AcpRequestTimeout, AcpRuntimeError, AcpRuntimeOverloaded
 from kiro_crew.acp.transport_errors import AcpAuthRequired, AcpError, AcpProcessDied
 from kiro_crew.acp.types import EVENT_TEXT_CHUNK, AcpEvent
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -45,13 +47,24 @@ from kiro_crew.dashboard.chat_utils import (
     TRANSIENT_NOTICE_RETRYING,
     TRANSIENT_RETRY_KIND,
 )
-from kiro_crew.dashboard.chat_utils_injected_rows import KIRO_CLI_SIGN_IN_KIND
+from kiro_crew.dashboard.chat_utils_injected_rows import (
+    KIRO_CLI_SIGN_IN_KIND,
+    SESSION_START_FAILED_KIND,
+)
+from kiro_crew.dashboard.gateway_notice import (
+    GATEWAY_NOTICE_META_KEY,
+    GATEWAY_NOTICE_TOOLS_NOT_READY,
+)
 from kiro_crew.dashboard.recovery_replays import ReplayFamily
 from kiro_crew.llm_helpers import TRANSIENT_RETRIES, PromptBusyExhaustedError
 from kiro_crew.recovery.ladder import SESSION_RECOVERY_MAX_ATTEMPTS
 from kiro_crew.session_allocation import SessionClosingError
 
 _REPLY = AcpEvent(kind=EVENT_TEXT_CHUNK, text="the reply")
+#: A control-plane request the shared runtime was slow to answer while the
+#: session was being set up: no prompt was sent, so nothing was attempted.
+_SET_MODE_TIMED_OUT = "Request session/set_mode timed out after 90s"
+_HOST_REQUEST_TIMED_OUT = "Request _kiro/mcp/resetServer timed out after 30s"
 _CLAUDE_START_FAILED = (
     "JSON-RPC error: {'code': -32603, 'message': 'Internal error', "
     "'data': {'details': 'Claude Code process exited with code 1'}}"
@@ -120,6 +133,9 @@ class _Arm:
     #: A card the arm shows verbatim from a named constant.
     card_text: str = ""
     notice: str = ""
+    #: The gateway-notice token the last error row carries, for a card the
+    #: dashboard words itself.
+    notice_token: str = ""
     #: ``None``: no hand-off; ``True``: the message requeued verbatim; ``False``: a
     #: continuation requeued in its place.
     requeued: bool | None = None
@@ -304,7 +320,79 @@ _ARMS: dict[str, _Arm] = {
         breaker_charged=True,
         label=("RuntimeError",),
     ),
+    # A control-plane timeout while the session starts (``session/set_mode``):
+    # the runtime was slow, no prompt went out, so it walks the pre-token
+    # transient ladder like an ``AcpError`` with ``transient=True``.
+    "control-plane-timeout-under-budget": _Arm(
+        allocation_error=lambda: AcpRequestTimeout(_SET_MODE_TIMED_OUT),
+        rows=[_RETRY],
+        notice=TRANSIENT_NOTICE_RETRYING,
+        requeued=True,
+        label=None,
+        after={"_transient_5xx_retries": 1},
+    ),
+    # Spent: the real fallback swap runs with the default chain and, with no
+    # session to move, falls through to the card.
+    "control-plane-timeout-exhausted": _Arm(
+        allocation_error=lambda: AcpRequestTimeout(_SET_MODE_TIMED_OUT),
+        seed={"_transient_5xx_retries": TRANSIENT_RETRIES},
+        rows=[_PLAIN],
+        card=_SET_MODE_TIMED_OUT,
+        label=None,
+        after={"_prestream_exhausted_cycles": 1},
+    ),
+    # The two tagged timeouts keep their own counters and cards.
+    "session-start-timeout-keeps-its-card": _Arm(
+        allocation_error=lambda: AcpSessionStartTimeout(
+            "Request session/new timed out after 90s", collector=None
+        ),
+        rows=[("error", SESSION_START_FAILED_KIND)],
+        card="session/new timed out",
+        breaker_charged=True,
+        label=None,
+    ),
+    "mcp-readiness-timeout-keeps-its-card": _Arm(
+        allocation_error=lambda: _mcp_readiness_timeout(),
+        rows=[_PLAIN],
+        card="tools were not ready",
+        notice_token=GATEWAY_NOTICE_TOOLS_NOT_READY,
+        breaker_charged=True,
+        label=None,
+    ),
+    # A timeout its raise site ruled not transient, and a runtime refusal that
+    # is no timeout at all: a plain error row each, no retry.
+    "non-transient-runtime-timeout": _Arm(
+        allocation_error=lambda: AcpRuntimeOverloaded("Request initialize timed out after 30s"),
+        rows=[_PLAIN],
+        card="initialize timed out",
+        breaker_charged=True,
+        label=None,
+    ),
+    "runtime-refusal": _Arm(
+        allocation_error=lambda: AcpRuntimeError("Agent mode 'x' is not available"),
+        rows=[_PLAIN],
+        card="is not available",
+        breaker_charged=True,
+        label=None,
+    ),
+    # A control-plane timeout raised after output streamed (a mid-turn host
+    # request; the session-start requests cannot time out here) keeps the
+    # generic arm's handling: the partial reply is kept, the turn ends on a
+    # plain row.
+    "control-plane-timeout-after-text": _Arm(
+        events=lambda: [_REPLY, Raise(AcpRequestTimeout(_HOST_REQUEST_TIMED_OUT))],
+        rows=[("assistant", None), _PLAIN],
+        card=_HOST_REQUEST_TIMED_OUT,
+        breaker_charged=True,
+        label=("AcpRequestTimeout",),
+    ),
 }
+
+
+def _mcp_readiness_timeout() -> AcpRequestTimeout:
+    exc = AcpRequestTimeout("Crew's tools were not ready in time")
+    exc.mcp_readiness_timeout = True
+    return exc
 
 
 async def _run_arm(arm: _Arm, latch: _SignInLatch) -> tuple[TurnRecord, Any]:
@@ -353,6 +441,8 @@ class TestEachErrorArm:
             assert record.rows("error")[-1]["content"] == arm.card_text
         if arm.notice:
             assert record.rows("error")[-1]["meta"][TRANSIENT_NOTICE_META_KEY] == arm.notice
+        if arm.notice_token:
+            assert record.rows("error")[-1]["meta"][GATEWAY_NOTICE_META_KEY] == arm.notice_token
         if arm.requeued is None:
             assert record.successors == ()
         else:
@@ -403,6 +493,53 @@ class TestArmSpecifics:
         [successor] = record.successors
         assert successor.at > 0
         assert record.calls("stream") and record.calls("stream")[0].at == 0.0
+
+    @pytest.mark.asyncio
+    async def test_turn_error_arm_control_plane_timeout_lands_when_the_next_attempt_answers(
+        self, fresh_runtime_deaths: None
+    ) -> None:
+        seen: dict[str, Any] = {}
+
+        def _setup(ctx: TurnContext) -> None:
+            seen["slot"] = ctx.slot
+
+        # The retry the first turn queued, run as the slot's next turn: the
+        # runtime answers this time.
+        retry = TurnScript(
+            events=[_REPLY], user_row=False, run_kwargs={"_synthetic_recovery_turn": True}
+        )
+        record = await run_turn(
+            TurnScript(
+                allocation_error=AcpRequestTimeout(_SET_MODE_TIMED_OUT),
+                setup=_setup,
+                then=retry,
+            )
+        )
+
+        [successor] = record.successors
+        assert successor.args[0] == "hello"
+        assert record.then is not None
+        # The transcript is the slot's: the retry's rows follow the first turn's.
+        retry_rows = record.then.history_rows[len(record.history_rows) :]
+        assert [row["content"] for row in retry_rows if row["role"] == "assistant"] == ["the reply"]
+        assert [row for row in retry_rows if row["role"] == "error"] == []
+        # A landed turn hands the whole ladder back.
+        assert seen["slot"]._transient_5xx_retries == 0
+
+    @pytest.mark.asyncio
+    async def test_turn_error_arm_spent_timeout_ladder_with_a_fallback_chain_ends_on_the_card(
+        self, fresh_runtime_deaths: None, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        # A failed start never had a session to move onto a candidate, so the
+        # swap walks no chain; and the swap takes the switch lock the cold start
+        # held, so the turn must reach its card instead of its ceiling.
+        monkeypatch.setattr(chat_runner, "_agent_fallback_chain", lambda: ("fallback-model",))
+
+        record, slot = await _run_arm(_ARMS["control-plane-timeout-exhausted"], _SignInLatch())
+
+        # A turn wedged on the lock runs to its ceiling and writes no card at all.
+        assert _SET_MODE_TIMED_OUT in record.rows("error")[-1]["content"]
+        assert record.successors == ()
 
     @pytest.mark.asyncio
     async def test_turn_error_arm_closing_session_mid_stream_saves_no_partial_reply(

@@ -45,6 +45,7 @@ from kiro_crew.llm_helpers import (
     acp_error_is_pipe_death,
     acp_error_is_server_error,
     acp_error_is_throttle,
+    acp_error_is_transient,
     acp_error_needs_fresh_credentials,
     connection_retry_delay,
     credential_give_up_text,
@@ -801,6 +802,30 @@ async def _on_acp_image_unsupported(turn: _ChatTurn, exc, _image_replay_owed) ->
             stop_gen=_image_stop_gen,
             session_stop_gen=_image_session_stop_gen,
         )
+
+
+def _timeout_joins_transient_ladder(turn: _ChatTurn, exc: BaseException) -> bool:
+    """Whether a control-plane timeout (``AcpRequestTimeout``) walks the pre-token ladder.
+
+    The timeout family descends from ``AcpRuntimeError``, not ``AcpError``, so the
+    turn's ``except`` chain names it to reach the same transient rungs an
+    ``AcpError`` with ``transient=True`` takes. It joins them only when the
+    retry is safe and nothing else owns the failure: the raise site left it
+    transient (``AcpRuntimeOverloaded`` did not), the turn is not one the agent
+    started (that turn sent no prompt to re-send), no output streamed yet, and
+    it carries neither tag with a counter and card of its own -- a session start
+    that never answered (``session_start_failed``: the Continue endpoint's streak
+    and the session-start card) or Crew's own MCP servers missing the readiness
+    deadline (``mcp_readiness_timeout``: the tools-not-ready card). Every other
+    timeout keeps the generic arm's row (``_on_error``), as before.
+    """
+    return (
+        acp_error_is_transient(exc)
+        and not turn._agent_started
+        and not turn._turn_emitted
+        and getattr(exc, "session_start_failed", False) is not True
+        and getattr(exc, "mcp_readiness_timeout", False) is not True
+    )
 
 
 async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:

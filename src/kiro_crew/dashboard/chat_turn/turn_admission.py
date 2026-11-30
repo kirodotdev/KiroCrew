@@ -475,10 +475,12 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
     # read, or a SessionManager call that takes no lock another turn holds
     # while wanting this one. Lock order: this task holds no slot lock,
     # so a switch handler holding ``slot._lock`` and waiting here cannot
-    # be waited on in turn. Exits between acquire and release (a binding
-    # that changed during preparation, a provider that failed to start,
-    # cancellation) reach _run_chat's finally, which releases first
-    # thing, in _turn_record_outcome (chat_turn/queue_cycle.py).
+    # be waited on in turn. A provider that failed to start releases it in
+    # the claim loop's failure branch below, before the error reaches
+    # _run_chat's except arms (one of which may take this lock). Every other
+    # exit between acquire and release (a binding that changed during
+    # preparation, cancellation) reaches _run_chat's finally, which releases
+    # first thing, in _turn_record_outcome (chat_turn/queue_cycle.py).
     _dispatch_lock = slot_switch_session_lock(session_key)
     turn._dispatch_lock = _dispatch_lock
     await _dispatch_lock.acquire()
@@ -1199,6 +1201,12 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             _release_dispatch_lock(turn)
             _wait_if_busy = True
         except BaseException as exc:
+            # A start that failed registered nothing, so the lock has nothing
+            # left to make atomic: release it here, not in _run_chat's finally,
+            # because the except arm that handles this failure may take the
+            # same non-reentrant lock (the fallback swap of a spent transient
+            # ladder) and would otherwise wait on itself until the turn ceiling.
+            _release_dispatch_lock(turn)
             # A start that failed builds nothing: drop the memory read early for it.
             discard_memory_prefetch(slot.workspace or None, memory_store, message)
             shown = await offer_cards_for_refused_start(state, slot, session_key, exc)

@@ -96,6 +96,27 @@ one is invalid on its own terms, so the retry ladder must be skipped rather than
 walked. `AcpRequestTimeout` subclasses its base so existing
 `except AcpRuntimeError` handlers keep catching it.
 
+**A control-plane timeout on a dashboard turn walks the pre-token transient
+ladder.** `AcpRequestTimeout.transient` is `True` (a slow `session/set_mode`
+on a loaded host dispatched no prompt, so nothing was attempted), but the type is
+no `AcpError`, so `chat_runner._run_chat` catches it by name beside `AcpError`
+and `acp_recovery._timeout_joins_transient_ladder` decides which arm it takes.
+It joins the same rungs an `AcpError` with `transient=True` takes (the
+`TRANSIENT_RETRIES` count, the connection window, the fallback swap, then the
+error card) only when the raise site left it transient (`AcpRuntimeOverloaded`
+did not), the turn is not one the agent started (it has a prompt to re-send),
+no output streamed yet, and it carries neither tag with a counter and card of
+its own: `session_start_failed` (the Continue endpoint's streak, the
+session-start card) and `mcp_readiness_timeout` (the tools-not-ready card).
+Every other timeout, a timeout after the first token included, keeps the generic
+arm's plain error row (`turn_failures._on_error`). A start that failed releases
+the admission lock (`slot_switch_session_lock`) in the claim loop's failure
+branch, before the error reaches the except arms, because the spent ladder's
+fallback swap takes that same lock; with no session to move, the swap walks no
+candidate and the turn ends on the error card. Two consecutive spent ladders
+count toward the poisoned-conversation probe like any other pre-stream transient
+exhaustion. `test_chat_runner_turn_error_arms.py` pins each arm.
+
 **A retry DROPPED after its backoff hands back everything it counted before it.**
 A spent one-shot silently disarms the next real recovery; a counted attempt
 shortens the next ladder and inflates its backoff seed, both for a retry that
