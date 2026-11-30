@@ -4966,6 +4966,31 @@ Three worked examples:
   its spelling: it freezes the stdlib `time.time`, and a new test freezes the
   module-under-test's own clock binding instead (D2).
 
+### Two reapers for one asyncio child
+
+An asyncio child (`asyncio.create_subprocess_exec`) is reaped by the loop's child
+watcher, which calls `waitpid` for it. Anything else in the process that calls
+`waitpid` on the same pid races that watcher. The usual one is hidden:
+`Process.kill()`, `.terminate()` and `.send_signal()` go through
+`subprocess.Popen.send_signal`, which **polls first** (bpo-38630), and that poll is a
+`waitpid(pid, WNOHANG)`. Send it just after another signal killed the child, and it can
+collect the exit before the watcher. The watcher then logs `Unknown child process pid N,
+will report returncode 255` and the caller reads `255` instead of `-SIGKILL`.
+
+`test_update_boot_apply.py::test_the_apply_child_is_stopped_whatever_it_inherited[interrupt-ignored-under-background-job]`
+read `assert 255 == -9` on four macOS PRs with four bases (November 2026).
+`platform_compat.kill_and_reap` sent the group SIGKILL and then `proc.kill()`; the
+second call's poll won the reap now and then. The fix is in the shared helper: the
+pid-scoped `kill()` runs only when the tree kill was skipped or failed.
+
+- After a signal that already ended an asyncio child (a group kill that succeeded),
+  do not call `proc.kill()` / `.terminate()` / `.send_signal()` on it. Await
+  `proc.wait()` or `proc.communicate()` and let the watcher reap.
+- Never `os.waitpid` a pid an asyncio `Process` or a `Popen` owns. Its owner reaps it.
+- When a test reads `returncode 255` with that warning in its captured log, look for
+  the second reaper. A retry or a wider `assert rc in (...)` hides a lost exit status
+  in product code.
+
 ### Proving a determinism fix
 
 A test is proven by running it many ways, and a FIX by making the failure condition
