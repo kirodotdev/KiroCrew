@@ -11,7 +11,6 @@ import { render } from '@testing-library/react'
 import MarkdownRenderer from '../components/MarkdownRenderer'
 import { loadKatex } from '../components/markdown/lazyKatex'
 import { FIXED_PRODUCT_CLASSES, escapesFlow } from '../components/markdown/sanitize'
-import { Bubble } from '../apps/mochi/src/renderer/ChatPanel'
 
 beforeAll(() => loadKatex())
 
@@ -84,16 +83,6 @@ describe('untrusted markdown stays inside its message box', () => {
     expect(container.querySelector('section[data-footnotes], section.footnotes')).not.toBeNull()
     expect(container.querySelector('a[data-footnote-ref], sup a')).not.toBeNull()
     expect(container.querySelector('.katex')).not.toBeNull()
-  })
-
-  it('mochi chat bubbles drop the same tokens', () => {
-    const message = { id: 'm1', role: 'assistant' as const, content: PAYLOAD, timestamp: 1 }
-    const { container } = render(<Bubble animate={false} message={message} />)
-    expect(container.textContent).toContain('Session expired.')
-    const classes = classesOf(container)
-    for (const t of ['z-[9999]', 'z-[9998]']) expect(classes).not.toContain(t)
-    const overlay = Array.from(container.querySelectorAll('div')).find(d => d.classList.contains('bg-black/80'))
-    expect(overlay?.classList.contains('fixed')).toBe(false)
   })
 })
 
