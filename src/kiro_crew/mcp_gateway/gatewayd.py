@@ -167,6 +167,7 @@ from kiro_crew.mcp_gateway.daemon.connection import (  # noqa: F401
     _JSONRPC_METHOD_NOT_FOUND,
     REGISTERED_CAPABILITIES,
     _admission,
+    _attest_control_plane,
     _await_declaring_agent,
     _barred,
     _confined,

@@ -707,34 +707,68 @@ async def test_with_a_confined_runtime_an_unconfined_stub_is_served_as_before(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("attested", [True, False], ids=["attested", "not-attested"])
-async def test_a_confined_runtimes_control_plane_is_served_only_when_its_backend_attests(
-    daemon, monkeypatch, attested
+@pytest.mark.parametrize(
+    ("target", "backend", "outcome"),
+    [(True, True, "served"), (False, True, "refused"), (True, False, "dropped")],
+    ids=["attested", "target-not-attested", "backend-not-attested"],
+)
+async def test_a_confined_runtimes_control_plane_is_served_only_when_attested(
+    daemon, monkeypatch, target, backend, outcome
 ) -> None:
     """Kiro Crew's own control plane stays on the gateway for a confined chat, as its
-    stub keeps it (``stub._attested_control_plane``). The exemption is the backend's
-    spawn-time attestation, so a reserved name whose backend is not the control plane
-    is dropped before ``ready`` and reaches nothing."""
+    stub keeps it (``stub._attested_control_plane``). The reserved name is not enough:
+    the target the daemon resolves must pass the control-plane check before anything
+    is started, or the Register is refused, and a backend that does not attest is
+    dropped before ``ready``."""
     from kiro_crew.mcp_gateway.daemon.control_plane import CONTROL_PLANE_BACKENDS
 
+    checked: list[str] = []
+
+    def _check(server_name, command, args, **_kw):
+        checked.append(server_name)
+        return target
+
+    monkeypatch.setattr(gw, "_spawns_own_control_plane", _check)
     assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
-    daemon.backend.control_plane = attested
+    daemon.backend.control_plane = backend
     register = _register(TOKEN)
     register["server_name"] = "kirocrew-core"
     assert register["server_name"] in CONTROL_PLANE_BACKENDS
     _not_the_owner(monkeypatch)
 
     reader, writer, reply = await daemon.send(register)
+
+    assert checked == ["kirocrew-core"]
+    if outcome == "refused":
+        _assert_refused(reply, daemon)
+        return
     assert reply["type"] == "registered", reply
     writer.write(b'{"type":"ensure_backend"}\n')
     await writer.drain()
-
-    if not attested:
+    if outcome == "dropped":
         await _closed(reader)
         daemon.backend.forward_from_stub.assert_not_awaited()
         return
     assert json.loads(await finished(reader.readline(), "ready"))["type"] == "ready"
     await _a_call_is_forwarded(daemon, writer)
+
+
+@pytest.mark.asyncio
+async def test_a_reserved_name_is_not_checked_for_an_unconfined_caller(daemon, monkeypatch) -> None:
+    """The control-plane check runs only for a confined caller: every other Register
+    is served as on main, with no target resolved for it."""
+
+    def _check(*_a, **_kw):
+        raise AssertionError("an unconfined caller's target was checked")
+
+    monkeypatch.setattr(gw, "_spawns_own_control_plane", _check)
+    register = _register(TOKEN)
+    register["server_name"] = "kirocrew-core"
+    _not_the_owner(monkeypatch)
+
+    _r, _w, reply = await daemon.send(register)
+
+    assert reply["type"] == "registered", reply
 
 
 @pytest.mark.asyncio

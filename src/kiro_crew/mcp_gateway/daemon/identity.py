@@ -88,6 +88,7 @@ class _StubConn:
         "resource_holder",
         "bound_agents",
         "attested_pids",
+        "control_plane_target",
     )
 
     def __init__(
@@ -150,6 +151,10 @@ class _StubConn:
         #: factor :func:`_token_agents` is asked with again when a binding
         #: arrives after this connection registered (:func:`_refresh_bound_agents`).
         self.attested_pids: tuple[int, ...] = ()
+        #: Whether the target the daemon resolves for this connection passed the
+        #: control-plane check before any spawn (``connection._attest_control_plane``):
+        #: the one target a confined caller may start.
+        self.control_plane_target = False
 
 
 #: Live stub connections indexed by every ancestor PID of the kiro-cli

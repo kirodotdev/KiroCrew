@@ -233,37 +233,66 @@ def _confined(conn: _StubConn) -> bool:
     return facade._caller_confined(conn.stub_session_token, conn.attested_pids, conn.pid_start_ids)
 
 
-def _barred(conn: _StubConn, backend: Optional[Backend], pool_key: PoolKey) -> bool:
+def _barred(conn: _StubConn, backend: Optional[Backend]) -> bool:
     """Whether *conn* is inside a confined runtime and not reaching Kiro Crew's control plane.
 
     The control plane runs outside every chat's sandbox by design, and a confined
     session keeps it on the gateway (``stub._attested_control_plane``): run in the
-    chat, it would lose the gateway credential the sandbox hides. The exemption is
-    the backend's own spawn-time attestation (``Backend.control_plane``), never the
-    reserved name: with no backend acquired yet a reserved name is only left to the
-    check that follows the acquisition, and no frame is forwarded before it.
+    chat, it would lose the gateway credential the sandbox hides. With a backend,
+    the exemption is that backend's own spawn-time attestation
+    (``Backend.control_plane``); with none acquired yet, it is the attestation of
+    the target the daemon resolved for it (:func:`_attest_control_plane`), so no
+    other target is ever started for a confined caller. Never the reserved name.
     """
     if not _confined(conn):
         return False
     if backend is not None:
         return getattr(backend, "control_plane", False) is not True
-    return pool_key.server_name not in CONTROL_PLANE_BACKENDS
+    return not conn.control_plane_target
 
 
-def _admission(
-    conn: _StubConn, backend: Optional[Backend], pool_key: PoolKey
-) -> Callable[[], bool]:
+async def _attest_control_plane(
+    conn: _StubConn, pool_key: PoolKey, resolver: TargetResolver
+) -> None:
+    """Record whether *conn*'s target is Kiro Crew's own control plane, before any spawn.
+
+    The check a spawn makes (``control_plane._spawns_own_control_plane``), asked of
+    the target the daemon resolves for *pool_key*, so a reserved name whose target
+    is anything else is refused before it can start a process. Asked only for a
+    confined caller with no backend yet; off the loop, since it reads config and
+    the filesystem. Anything unresolvable is not the control plane.
+    """
+    if conn.control_plane_target or pool_key.server_name not in CONTROL_PLANE_BACKENDS:
+        return
+    try:
+        target = await facade._resolve_target_off_loop(resolver)
+        if target is None:
+            return
+        command, args, env, work_dir = target
+        conn.control_plane_target = await asyncio.to_thread(
+            facade._spawns_own_control_plane,
+            pool_key.server_name,
+            command,
+            list(args),
+            env=env,
+            work_dir=work_dir,
+        )
+    except Exception:  # noqa: BLE001 -- not attested: the confined side
+        logger.debug("control-plane attestation failed for %s", conn.stub_uuid, exc_info=True)
+
+
+def _admission(conn: _StubConn, backend: Optional[Backend]) -> Callable[[], bool]:
     """The write-time check a forward hands *backend* (``forward_from_stub(admitted=...)``)."""
-    return lambda: not _barred(conn, backend, pool_key)
+    return lambda: not _barred(conn, backend)
 
 
-def _drop_if_confined(conn: _StubConn, backend: Optional[Backend], pool_key: PoolKey) -> bool:
+def _drop_if_confined(conn: _StubConn, backend: Optional[Backend]) -> bool:
     """True, logged and audited, when *conn* is barred (:func:`_barred`).
 
     The caller returns, and the connection's teardown releases whatever backend
     it attached.
     """
-    if not _barred(conn, backend, pool_key):
+    if not _barred(conn, backend):
         return False
     logger.warning("stub %s is inside a confined runtime; dropping conn", conn.stub_uuid)
     facade._audit_peer_denied(f"stub {conn.stub_uuid}: inside a confined runtime")
@@ -522,7 +551,9 @@ async def _handle_connection(
         return
 
     conn = await _resolve_register_identity(register, writer, stub_uuid, pool_key)
-    if _barred(conn, None, pool_key):
+    if _confined(conn):
+        await _attest_control_plane(conn, pool_key, resolver)
+    if _barred(conn, None):
         # Served from inside a runtime its owner said is fenced tighter than any
         # backend this daemon starts: refused with a fallback class, so the stub
         # runs the server per chat inside its own sandbox.
@@ -728,7 +759,9 @@ async def _handle_connection(
             # nothing more is forwarded for it. Asked again after every await
             # below that can let such a claim land, before ``ready`` and before
             # each forward.
-            if _drop_if_confined(conn, backend, pool_key):
+            if backend is None and _confined(conn):
+                await _attest_control_plane(conn, pool_key, resolver)
+            if _drop_if_confined(conn, backend):
                 return
             # Claim-push pickup: a concurrent ``claim`` connection may have
             # re-targeted this connection's identity via ``conn.caller``.
@@ -860,7 +893,7 @@ async def _handle_connection(
                     # OTEL metric: acquire-only duration (captured above, before
                     # attach_stub + create_task overhead).
                     _emit_backend_acquire_metric(_acquire_ms, warm=not _was_spawned)
-                if _drop_if_confined(conn, backend, pool_key):
+                if _drop_if_confined(conn, backend):
                     return
                 await _write_json_line(writer, {"type": "ready"})
                 continue
@@ -972,7 +1005,7 @@ async def _handle_connection(
                         f"bound to owner port {backend.owner_port}, "
                         f"which is now {facade._OWNER_PORT}"
                     )
-                if _drop_if_confined(conn, backend, pool_key):
+                if _drop_if_confined(conn, backend):
                     return
                 if _should_leave_unshareable(backend, stub_uuid, msg):
                     # The server sent a request no single chat owns. This
@@ -991,11 +1024,11 @@ async def _handle_connection(
                     msg,
                     caller=forward_caller,
                     tenant_nonce=conn.tenant_nonce,
-                    admitted=_admission(conn, backend, pool_key),
+                    admitted=_admission(conn, backend),
                 )
             except ForwardWithdrawn:
                 # Never written: confinement landed while the call waited.
-                _drop_if_confined(conn, backend, pool_key)
+                _drop_if_confined(conn, backend)
                 return
             except BackendGone as exc:
                 # Transparent respawn: a shared backend dying must NOT brick
@@ -1074,7 +1107,7 @@ async def _handle_connection(
                 backend = replacement
                 # The respawn awaited; a confining frame may have landed. Asked
                 # before either forward to the replacement below.
-                if _drop_if_confined(conn, replacement, pool_key):
+                if _drop_if_confined(conn, replacement):
                     return
                 if agent_rebind_initialize:
                     # This frame is the session's own ``initialize`` and the
@@ -1090,10 +1123,10 @@ async def _handle_connection(
                             msg,
                             caller=forward_caller,
                             tenant_nonce=conn.tenant_nonce,
-                            admitted=_admission(conn, replacement, pool_key),
+                            admitted=_admission(conn, replacement),
                         )
                     except ForwardWithdrawn:
-                        _drop_if_confined(conn, replacement, pool_key)
+                        _drop_if_confined(conn, replacement)
                         return
                     continue
                 # A request the old backend is known never to have received is
@@ -1121,10 +1154,10 @@ async def _handle_connection(
                             msg,
                             caller=_caller_for_backend(replacement, caller, conn),
                             tenant_nonce=conn.tenant_nonce,
-                            admitted=_admission(conn, replacement, pool_key),
+                            admitted=_admission(conn, replacement),
                         )
                     except ForwardWithdrawn:
-                        _drop_if_confined(conn, replacement, pool_key)
+                        _drop_if_confined(conn, replacement)
                         return
                     except BackendGone as again:
                         await _write_json_line(

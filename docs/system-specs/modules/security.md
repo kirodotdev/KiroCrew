@@ -266,7 +266,8 @@ stub, gatewayd takes the mark only from its owner and never lets a later
 claim clear it, and every Register from under that runtime or carrying that
 session's token is refused with a fallback class, so the server runs per chat
 inside the runtime's sandbox. Kiro Crew's own control plane stays on the gateway,
-exempted by its backend's spawn-time attestation, never by its reserved name.
+exempted only when its target passes the control-plane check before anything is
+started and its backend attests at spawn, never by its reserved name.
 A caller outside every confined runtime is served
 as before; a process that leaves that tree (a double fork) and presents no token
 is one of them. The orderings and residuals are in the
