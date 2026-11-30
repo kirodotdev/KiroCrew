@@ -951,7 +951,13 @@ class ChatSlotSDK:
 
         *max_runtime_secs* bounds the loop: 1 up to the owner's
         ``monitoring.max_runtime_secs`` ceiling, which is also the default, so an
-        app loop always ends. Out of range is ``(None, <reason>, 400)``.
+        app loop always ends, ``max_cycles=0`` included. Out of range is
+        ``(None, <reason>, 400)``.
+
+        The arm commits only while *slot* is still the live slot under its key, in
+        the mode it was authorized in and not closing: the chokepoint hands the
+        service its own admission check, asked under the service's lock as the arm
+        commits, so an app passes none of its own.
         """
         self._require_live(state, slot)
         limits = _host("kiro_crew.monitoring.limits", "runtime_ceiling_secs")

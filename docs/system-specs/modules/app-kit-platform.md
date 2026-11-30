@@ -11727,7 +11727,15 @@ under the lock it holds and raises on a failed write, answers `True`. `arm_nudge
 `authorize_and_add_nudge` with `source="app:<ctx.name>"`, so the ownership checks,
 message limits, sensitive stop-sentinel refusal and audit row are the ones
 `POST /api/autonudge` applies; with AutoNudge not running it answers
-`(None, reason, 503)`.
+`(None, reason, 503)`. The chokepoint hands the service its own dashboard admission check
+(`_dashboard_admission`), which the service asks under its lock as the arm commits: the
+armed slot must still be the live slot under its key, in the mode it was authorized in,
+not closing and not refused as a loop host. That is the check a former built-in passed
+by hand (`admission_check=lambda: state.get_slot(slot.key) is slot`) and more (level 23
+records it and `test_app_chat_slot_sdk_nudge_admission.py` pins it), so `arm_nudge` takes
+no admission callable of its own. `max_cycles=0` arms a loop with no cycle cap, and its
+runtime stays bounded by `max_runtime_secs`: an app loop with no runtime bound waits on
+the owner's ruling on unbounded app loops.
 
 **The gateway functions are read when a method runs** (`importlib`), so a context
 built before the dashboard is ready works once it is, and a test that replaces one at
@@ -11760,7 +11768,8 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_co
 `test/test_app_chat_slot_sdk_legacy_keys.py`,
 `test/test_app_chat_slot_sdk_set_model.py`,
 `test/test_app_chat_slot_sdk_revoke_trust.py`,
-`test/test_app_chat_slot_sdk_close_hooks.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_close_hooks.py`,
+`test/test_app_chat_slot_sdk_nudge_admission.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)
