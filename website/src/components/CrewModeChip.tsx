@@ -61,7 +61,7 @@ export function CrewModeChip({ onTurnOn, pressed = false, onTurnOff, disabled = 
       title={hint}
       disabled={disabled || (pressed && !onTurnOff)}
       onClick={click}
-      className={`crew-chip inline-flex items-center gap-1.5 rounded-lg border px-3 py-1 text-[12px] font-semibold transition-colors cursor-pointer text-muted hover:text-text ${state}`}
+      className={`crew-chip inline-flex items-center gap-1.5 rounded-lg border border-transparent px-3 py-1 text-[12px] font-semibold transition-colors cursor-pointer text-muted hover:text-text ${state}`}
     >
       {/* Off is grey like the composer's other chips; only on wears the accent. */}
       <Zap size={13} aria-hidden="true" fill={pressed ? 'currentColor' : 'none'} className={`inline-block shrink-0 ${pressed ? 'conductor-mode-accent' : ''}`} />
