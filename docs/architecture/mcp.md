@@ -5357,7 +5357,13 @@ carries `base_build_digest` (the committed index's `build_digest`) and its own
 
 The marker: `npm run build` runs the generator first with
 `--auto-out node_modules/.cache/kc-ui-auto/ui-index.auto.json --sites-out
-node_modules/.cache/kc-ui-auto/sites.json`. `sites.json`
+node_modules/.cache/kc-ui-auto/sites.json`. Every other build that loads the
+plugin writes its own first too: `npm run analyze`, `npm run bench:render:build`,
+the bundle-size build in CI and the prepare-pr profile, and
+`scripts/capture-overview-builtin-suppression.mjs` run `npm run gen:ui:auto`,
+which writes the same two files and sends the index to a scratch file beside
+them, never the committed one, and the i18n render gate
+(`scripts/check-i18n-render.mjs`) writes one for each tree it builds. `sites.json`
 (`autoStampManifest`) lists, per source file, the sha256 of the exact text the
 generator scanned and, per guidable site, the offset right after its tag name,
 the end of its opening tag, its tag and its site id. The `kirocrew-ui-auto-stamp`

@@ -5303,6 +5303,15 @@ jobs:
         working-directory: website
         run: npm ci --no-audit --no-fund
 
+      # The build below loads the auto stamp plugin, which stamps from the
+      # manifest `npm run build` writes as its first step. This is not
+      # `npm run build`, so it writes its own: without one the plugin stamps
+      # nothing, and the gates would measure a bundle without the stamps and the
+      # auto tier the shipped one carries.
+      - name: Write the auto stamp manifest
+        working-directory: website
+        run: npm run gen:ui:auto
+
       - name: Build in analyze mode
         working-directory: website
         # `--mode analyze` activates the kirocrew-bundle-report plugin (see

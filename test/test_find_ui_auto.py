@@ -29,8 +29,12 @@ _WEBSITE = Path(__file__).resolve().parents[1] / "website"
 # 10x the worst of five local gen-ui-index.mjs runs (8.6 s).
 UI_GENERATOR_CEILING_SECS = 90
 
-# Twice the generator's ceiling, so a stuck generator fails by name first.
-pytestmark = pytest.mark.timeout(2 * UI_GENERATOR_CEILING_SECS)
+# Twice the generator's ceiling, so a stuck generator fails by name first. One
+# worker for the module, so its one generator child runs once, not once per worker.
+pytestmark = [
+    pytest.mark.timeout(2 * UI_GENERATOR_CEILING_SECS),
+    pytest.mark.xdist_group(name="node_probe_find_ui_auto"),
+]
 
 
 @pytest.fixture(autouse=True)
@@ -326,15 +330,13 @@ def test_the_committed_index_carries_no_auto_tier() -> None:
     assert "auto_controls" not in real["coverage"]
 
 
-@pytest.fixture(scope="module")
-def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
-    """(index, auto tier) the real generator writes into a scratch dir.
+def _generator(*args: str) -> subprocess.CompletedProcess[str]:
+    """Run the real generator from website/ with ``args``.
 
-    ``--out`` keeps the committed index untouched (its freshness is
-    ``gen:ui --check``'s job). Needs node and ``website/node_modules``: without
-    them it skips, except where ``KIROCREW_UI_GENERATOR_REQUIRED`` is set (the
-    CI frontend-ratchets job, which has both), where a skip would hide a broken
-    toolchain and so fails instead.
+    Needs node and ``website/node_modules``: without them it skips, except
+    where ``KIROCREW_UI_GENERATOR_REQUIRED`` is set (the CI frontend-ratchets
+    job, which has both), where a skip would hide a broken toolchain and so
+    fails instead.
     """
     node = shutil.which("node")
     if not node or not (_WEBSITE / "node_modules" / "vite").is_dir():
@@ -342,10 +344,8 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
         if os.environ.get("KIROCREW_UI_GENERATOR_REQUIRED"):
             pytest.fail(reason + "; KIROCREW_UI_GENERATOR_REQUIRED is set")
         pytest.skip(reason)
-    out = tmp_path_factory.mktemp("ui-auto")
-    index, auto = out / "ui-index.generated.json", out / "ui-index.auto.json"
-    r = subprocess.run(
-        [node, "scripts/gen-ui-index.mjs", "--out", str(index), "--auto-out", str(auto)],
+    return subprocess.run(
+        [node, "scripts/gen-ui-index.mjs", *args],
         cwd=_WEBSITE,
         capture_output=True,
         text=True,
@@ -353,8 +353,37 @@ def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
         timeout=UI_GENERATOR_CEILING_SECS,
         env={**os.environ, "NO_COLOR": "1"},
     )
+
+
+@pytest.fixture(scope="module")
+def built(tmp_path_factory: pytest.TempPathFactory) -> tuple[Path, Path]:
+    """(index, auto tier) the real generator writes into a scratch dir.
+
+    ``--out`` keeps the committed index untouched (its freshness is
+    ``gen:ui --check``'s job). All three outputs go into a directory that does
+    not exist yet, the way ``npm run gen:ui:auto`` meets its cache straight
+    after ``npm ci``.
+    """
+    cache = tmp_path_factory.mktemp("ui-auto") / "node_modules" / ".cache" / "kc-ui-auto"
+    index, auto = cache / "ui-index.generated.json", cache / "ui-index.auto.json"
+    r = _generator(
+        "--out", str(index), "--auto-out", str(auto), "--sites-out", str(cache / "sites.json")
+    )
     assert r.returncode == 0, r.stderr[-4000:]
     return index, auto
+
+
+def test_the_generator_creates_the_directory_of_every_file_it_writes(
+    built: tuple[Path, Path],
+) -> None:
+    """`npm run gen:ui:auto` writes all three outputs into a cache directory a
+    fresh checkout does not have yet: CI's bundle-size job runs it straight
+    after `npm ci`. So `--out` creates its directory, as `--auto-out` and
+    `--sites-out` do, instead of failing with ENOENT before the build starts.
+    """
+    cache = built[0].parent
+    names = ("ui-index.generated.json", "ui-index.auto.json", "sites.json")
+    assert [name for name in names if not (cache / name).is_file()] == []
 
 
 def test_the_generated_auto_tier_is_well_formed(built: tuple[Path, Path]) -> None:

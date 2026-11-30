@@ -121,7 +121,8 @@ Both obvious alternatives fail one of the three constraints:
 They are not always the same check, and the difference is usually invisible from
 the script name. The `Bundle Size Gate` is the live example: `npm run build`
 deliberately writes no `dist/bundle-report.json`, so CI runs
-`vite build --mode analyze` FIRST and only then `scripts/check-bundle-size.mjs`.
+`npm run gen:ui:auto` (the auto stamp manifest the build reads), then
+`vite build --mode analyze`, and only then `scripts/check-bundle-size.mjs`.
 Reproduce the gate with `npm run build` alone and the checker exits 2 on a missing
 report — a floor entry built from the convenience script would be enforced in
 appearance only, which is strictly worse than a missing gate because nobody goes

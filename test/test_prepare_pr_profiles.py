@@ -841,9 +841,11 @@ def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_p
     manifest away from its own build, or write a fresh one first.
 
     The gate must also leave what the earlier build made in working order: a
-    source-tree gateway serves `website/dist` live, and an unstamped bundle there
-    refuses every auto guide. So after the gate, passing or failing, the manifest is
-    still there and `website/dist` holds no unstamped build.
+    source-tree gateway serves `website/dist` live. An analyze build published there
+    replaces the whole tree: an unstamped one refuses every auto guide, and a stamped
+    one still drops the files only `npm run build` writes, such as
+    `vendor/kirocrew-app-sdk.d.ts`. So after the gate, passing or failing, the
+    manifest is still there and `website/dist` is unchanged.
 
     The fake `node` fails the analyze build on the manifest planted here, writes its
     build (a stamp marker and a report) into the `--outDir` it is given, and writes a
@@ -945,6 +947,7 @@ def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_p
             control.returncode == 1
         ), f"{gate_name}: the fake build must fail on the planted manifest"
         calls.unlink()
+        before = served_files(served)
 
         result = run(["bash", "-c", gate], passing)
 
@@ -958,9 +961,9 @@ def test_bundle_size_gate_ignores_the_stamp_manifest_an_earlier_build_left(tmp_p
         assert (
             manifest.is_file()
         ), f"{gate_name}: the gate lost the stamp manifest the earlier build left"
-        assert (served / "stamp").read_text(
-            encoding="utf-8"
-        ) == "stamped\n", f"{gate_name}: the gate left an unstamped build in the served dist"
+        assert (
+            served_files(served) == before
+        ), f"{gate_name}: the gate wrote its analyze build into the served dist"
 
         failing = gate_root / "failing"
         website, manifest, served = plant(failing)
