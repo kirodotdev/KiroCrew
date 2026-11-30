@@ -702,7 +702,7 @@ _GOLDEN: dict[str, tuple[str, list[tuple[str, int]]]] = {
         ],
     ),
     "hook_modify_with_quick_prompt": (
-        "ecdb5cf044733c3c507bea731b0cab4717d5c179097b154ed15199acb1380ad5",
+        "ffba6d926c1b1e22a65df8a9a2a2af49dbcd63e31b497da939c97da4637cef7d",
         [
             ("unclassified", 19),
             ("reply_format_rules", 1282),

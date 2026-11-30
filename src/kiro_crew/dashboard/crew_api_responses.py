@@ -52,8 +52,9 @@ from kiro_crew.dashboard.chat_handlers import (
     stop_slot_turn,
     write_sse_or_abort,
 )
+from kiro_crew.dashboard.chat_regenerate import PERSON_REQUEST_META_KEY
 from kiro_crew.dashboard.chat_runner import _run_chat
-from kiro_crew.dashboard.chat_utils import _sync_dashboard_slots
+from kiro_crew.dashboard.chat_utils import TEXT_INJECTED_META_KEY, _sync_dashboard_slots
 from kiro_crew.dashboard.crew_api_approvals import (
     ApprovalIndex,
     gateway_approval_index,
@@ -119,6 +120,7 @@ from kiro_crew.dashboard.turn_dispatch import (
     native_cancel_ack_timeout_secs,
     spawn_guarded_turn,
 )
+from kiro_crew.prompt_segments import SegmentedPrompt
 from kiro_crew.sel import sel
 from kiro_crew.shared_crew.admission_gate import actor_budget
 from kiro_crew.shared_crew.turn_gate import initiated_by
@@ -1214,7 +1216,20 @@ async def _run(
         # session may have been closed meanwhile.
         if state._slots.get(slot.key) is not slot or slot.is_closing:
             raise Refusal(500, "internal_error", "the turn could not be run")
-        slot.append("user", prompt, "msg msg-u")
+        # History lists this session once the request returns, and its answer can be
+        # regenerated from there. A row that holds the earlier conversation is marked,
+        # so that regenerate sends its text as context, and keeps the person's
+        # authority over session directives the turn below runs with.
+        slot.append(
+            "user",
+            prompt,
+            "msg msg-u",
+            meta=(
+                {TEXT_INJECTED_META_KEY: True, PERSON_REQUEST_META_KEY: True}
+                if isinstance(prompt, SegmentedPrompt)
+                else None
+            ),
+        )
         with slot.pending_consumer():
             # The turn is charged to its caller: fair admission judges it inside
             # ``_run_chat``, and an unnamed person's turn would go to a shared budget.
