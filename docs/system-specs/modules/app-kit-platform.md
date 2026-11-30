@@ -11674,7 +11674,14 @@ unattended-turn cap, as for an app's own `/api/chat` turn; inert while a person 
 the slot), started by `turn_dispatch.spawn_guarded_turn`, the start `/api/chat` uses
 (the session's own ceiling, the state's background tasks, a failure card the dashboard
 shows, and the hand-off of a queue that a turn the cap abandoned before it started
-leaves behind), records it as `slot.task`, and pushes the slot list. `user_origin` defaults to
+leaves behind), records it as `slot.task`, and pushes the slot list. A turn the cap gave up
+on (`BackgroundTurnAbandoned`) gets the gateway's never-started card from that start's
+`finish_turn_task`, tokenized `background_turn_abandoned` with its `waited_minutes`, so
+the dashboard renders it in the reader's language with nothing the app writes; this is
+the localization token a former built-in added by hand to a no-permit card of its own
+(level 23 records it, `test_app_chat_slot_sdk_notice_token.py` pins it). An app is
+handed no notice token to stamp on a row itself: a row carrying one renders as the
+gateway's own status copy. `user_origin` defaults to
 `False` and `typed` to `True`, the answers a template-composed turn must not claim
 against. On a running slot it queues: `queue_append` with the caller's `meta` merged
 with `containment_meta`, the `turnActor: "app"` stamp the drain reads the actor from
@@ -11769,7 +11776,8 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_co
 `test/test_app_chat_slot_sdk_set_model.py`,
 `test/test_app_chat_slot_sdk_revoke_trust.py`,
 `test/test_app_chat_slot_sdk_close_hooks.py`,
-`test/test_app_chat_slot_sdk_nudge_admission.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_nudge_admission.py`,
+`test/test_app_chat_slot_sdk_notice_token.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)
