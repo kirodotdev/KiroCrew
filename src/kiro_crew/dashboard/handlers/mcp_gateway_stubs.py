@@ -741,6 +741,9 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
     # taken afterwards. Keep an early roots guard to avoid rebuilding refused
     # launches, then refresh and recheck that scan if the stub resolves a launch.
     declarations = await asyncio.to_thread(_folder_declarations)
+    # Read with the scan the write is bound to, like the roots facts: the
+    # rewriter keeps these names per chat on every start.
+    labelled = declarations.labelled_among(names)
     gw_cfg = (await asyncio.to_thread(KiroCrewConfig.load)).mcp_gateway
     folder_free = await asyncio.to_thread(folder_use.edition_folder_free)
     asked_roots = await asyncio.to_thread(folder_use.roots_requesting, gw_cfg.socket_path)
@@ -772,9 +775,31 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             )
         return None
 
-    roots_refusal = _roots_refusal()
-    if roots_refusal is not None:
-        return roots_refusal
+    def _label_refusal() -> web.Response | None:
+        # The rewriter keeps an opted-in server per chat on every start, so an
+        # override recorded here would approve a launch that is never shared.
+        if not stub or resolve_eligibility or not labelled:
+            return None
+        return _label_response()
+
+    def _label_response() -> web.Response:
+        _log_stub_rejection("session_label")
+        return web.json_response(
+            {
+                "error": (
+                    "this server opts into the per-session label, so each chat "
+                    "runs its own copy and it is never shared. Nothing was changed."
+                ),
+                "code": "session_label",
+            },
+            status=409,
+        )
+
+    # The label first: it keeps the server per chat whatever the folder
+    # answer, so the roots refusal's folder question could not help.
+    refusal = _label_refusal() or _roots_refusal()
+    if refusal is not None:
+        return refusal
     launches: dict[str, list[Any]] = {}
     if stub:
         try:
@@ -790,9 +815,10 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                 status=503,
             )
         declarations = await asyncio.to_thread(_folder_declarations)
-        roots_refusal = _roots_refusal()
-        if roots_refusal is not None:
-            return roots_refusal
+        labelled = declarations.labelled_among(names)
+        refusal = _label_refusal() or _roots_refusal()
+        if refusal is not None:
+            return refusal
         over_cap = [n for n in names if n in getattr(launches, "over_cap", ())]
         if over_cap:
             return _launch_over_cap_response(over_cap)
@@ -1007,6 +1033,9 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
             # answered ``not_used``.
             if declarations.folder_users((name,), folder_free, answers, bindings):
                 return False
+            # And a server that opted into the per-session label, on every start.
+            if declarations.labelled_among((name,)):
+                return False
             return not declarations.per_chat((name,), asked_roots, folder_free, answers, bindings)
 
         def _mutate(data: dict) -> dict | None:
@@ -1038,6 +1067,13 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                 return data
             written = list(names)
             if stub:
+                # Peeled before the folder filter, so a labelled server is
+                # reported for the label rather than as an unanswered folder.
+                label_skipped = [n for n in written if n in labelled]
+                if label_skipped and not resolve_eligibility:
+                    refused["code"] = "session_label"
+                    return None
+                written = [n for n in written if n not in labelled]
                 # Routing runs the server in one fixed folder outside the
                 # project, so only a server the operator said does not use the
                 # folder is routed. Read here, under the lock, from the same deep
@@ -1069,7 +1105,8 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                     return None
                 written = [n for n in written if n not in unconfirmed]
                 resolved["cwd_skipped"] = [
-                    {"name": n, "reason": "cwd_unconfirmed"} for n in unconfirmed
+                    *({"name": n, "reason": "session_label"} for n in label_skipped),
+                    *({"name": n, "reason": "cwd_unconfirmed"} for n in unconfirmed),
                 ]
             if resolve_eligibility and stub:
                 # Effective value, so the overlay's `enabled` wins the same way the
@@ -1201,6 +1238,9 @@ async def api_mcp_gateway_set_stub(request: web.Request) -> web.Response:
                 },
                 status=409,
             )
+        if refused.get("code") == "session_label":
+            await _restore_revoked()
+            return _label_response()
         if refused.get("code") == "cwd_unconfirmed":
             await _restore_revoked()
             _log_stub_rejection("cwd_unconfirmed")

@@ -730,6 +730,12 @@ describe('the launch a share approves', () => {
     ['a server marked while sharing is off', server({ stub: true, in_allowlist: true }), 'why_stub_off'],
     ['a credential vendor', server({ name: 'creds-agent', can_stub: false, denylisted: true }), 'why_credentials'],
     ['a server with no stdio pipe', server({ can_stub: false, transport: 'http' }), 'why_no_stdio'],
+    ["a server that asks for the chat's session label", server({ can_stub: false, session_label: true }), 'why_session_label'],
+    [
+      'a server that opts into the label and also asks for roots',
+      server({ can_stub: false, cwd_roots: true, session_label: true }),
+      'why_session_label',
+    ],
     [
       'a server whose env keeps it per chat',
       server({ stub: true, in_allowlist: true, pooling_blocked_by_env: true }),

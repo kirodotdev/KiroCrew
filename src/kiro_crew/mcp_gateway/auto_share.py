@@ -31,6 +31,11 @@ Left per chat, with no step for the person:
 * a server a crewmate file declares with a ``secret://`` env reference
   (``FolderDeclarations.mate_vault``); the gateway start does not admit its
   launch either (``LaunchApprovals.auto_withheld``);
+* a server that opted into the per-session label (``x-kirocrew-session-label``,
+  ``FolderDeclarations.labelled_among``): a shared backend could carry no chat's
+  label, so the rewriter keeps it per chat too, whatever this pass recorded
+  before the opt-in was declared; one with a vault reference keeps its usual
+  routing, since the label is withheld from such an entry anyway;
 * every server, when one declaration source could not be read.
 
 A server that asks a chat for its roots is kept per chat by the rewriter
@@ -86,10 +91,15 @@ def candidates(declarations: Any, gateway: Any) -> list[str]:
             *declarations.mate_vault,
         ]
     )
+    # A server that opted into the per-session label is never pooled: the label
+    # is baked into the process at start, and a shared backend serves many chats.
+    # One predicate with the rewriter's census, so the two cannot drift apart.
+    labelled = declarations.labelled_among(declarations.stdio)
     return sorted(
         name
         for name in declarations.stdio
         if name not in on
+        and name not in labelled
         and not ({name, mcp_server_alias(name)} & (off | kept))
         and not is_unpoolable(name)
         # Kiro Crew's own servers follow their roster and leader
