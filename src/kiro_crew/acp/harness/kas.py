@@ -1175,7 +1175,7 @@ class KasHarness(MembershipHarness):
             withheld: kas_agents_mod.WithheldOut = {}
             prompt_unread: list[Path] = []
             scope_rules, skill_copies = _skill_scope(
-                agent, spec, prompt_dir, work_dir, spec_notices
+                agent, spec, prompt_dir, work_dir, spec_notices, session_dir=session_cwd
             )
             projected = spec
             if skill_copies:
