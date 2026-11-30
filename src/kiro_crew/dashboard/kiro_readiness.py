@@ -310,12 +310,14 @@ def turn_gate_target(state: object, slot_key: object) -> tuple[bool, str | None]
         return False, None
 
 
-def _provider_runtime(provider: object) -> object:
+def provider_runtime(provider: object) -> object:
     """The ACP runtime a live session's provider runs on, or ``None``.
 
     The session map holds the ``AcpProvider`` wrapper; the runtime lives on the
     ``AcpSessionProvider`` it exposes as ``client``. A bare session provider
-    carries the runtime itself. Any other shape reads no runtime.
+    carries the runtime itself. Any other shape reads no runtime. Public because
+    the Computer Use inline-image facts (``handlers/computer_use_inline``) read the
+    same runtime.
     """
     inner = provider
     if getattr(provider, "_runtime", None) is None:
@@ -331,7 +333,7 @@ def live_turn_backend(state: object, session_key: str | None) -> str | None:
         if sessions is None or session_key is None:
             return None
         provider = sessions.get_provider(session_key)
-        backend = getattr(_provider_runtime(provider), "acp_backend", None)
+        backend = getattr(provider_runtime(provider), "acp_backend", None)
         return backend if isinstance(backend, str) else None
     except Exception as exc:  # noqa: BLE001 - unreadable reads as no live session
         logger.debug("Kiro readiness: live session backend unreadable (%s)", type(exc).__name__)
@@ -362,7 +364,7 @@ def live_machine_auth(state: object, session_key: str | None) -> object:
             return None
         from kiro_crew.agent_sdk.kas_machine import runs_machine_auth
 
-        runtime = _provider_runtime(sessions.get_provider(session_key))
+        runtime = provider_runtime(sessions.get_provider(session_key))
         machine = getattr(runtime, "_kas_machine_auth", None)
         return machine if runs_machine_auth(runtime) else None
     except Exception as exc:  # noqa: BLE001 - unreadable reads as callback mode
@@ -382,7 +384,7 @@ def live_key_sign_in(state: object, session_key: str | None) -> bool | None:
             return None
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
-        runtime = _provider_runtime(sessions.get_provider(session_key))
+        runtime = provider_runtime(sessions.get_provider(session_key))
         if (
             getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS
             and getattr(runtime, "_kas_engine_bundle", False) is True
@@ -430,7 +432,7 @@ def live_turn_route(state: object, session_key: str | None) -> bool | None:
             return None
         from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
-        runtime = _provider_runtime(provider)
+        runtime = provider_runtime(provider)
         on_kas = getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS
         if on_kas and _workload_active():
             # On a workload host every KAS runtime, relay included, asks Crew for

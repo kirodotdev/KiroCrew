@@ -8,14 +8,14 @@ that choice: there is no spawn node for the spawn audit to account for, no
 optional dependency to degrade around (Pillow is declared in neither
 ``setup.cfg`` nor ``pyproject.toml``), and no 204ms process launch per capture.
 
-Why the image is a PATH and never bytes. The MCP transport
-(``validation.build_tool_response``) emits ``{"content":[{"type":"text",...}]}``
-and cannot express an image block, so a relayed screenshot would have to be
-base64 in text — measured at ~41,000 tokens for a single raw window PNG. The
-compressed file goes to disk and only its path is relayed, which the model reads
-with ``fs_read`` if and only if the accessibility tree was insufficient. At
-1280px/q0.55 a real window encodes to ~24KB (~8,300 tokens if read at all), and
-the image is corroboration rather than the primary channel.
+Why the image is a PATH by default. A raw window PNG measured ~41,000 tokens, and
+an image a model is shown is sent again on every later turn. The compressed file
+goes to disk and its path is relayed; the model looks at it only when the
+accessibility tree was insufficient, by reading the file with ``fs_read`` or by
+asking ``computer_get_state`` for ``inline: true``, which attaches these same
+compressed bytes as an image block (``inline_image``). At 1280px/q0.55 a real window
+encodes to ~24KB (~8,300 tokens if looked at at all), and the image is
+corroboration rather than the primary channel.
 
 Size reporting comes from :func:`macos_ffi.jpeg_dimensions` — the ENCODED
 dimensions, parsed back out of the JPEG. ``CGImageGetWidth`` on the *input* image
