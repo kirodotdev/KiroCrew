@@ -935,9 +935,13 @@ def test_the_groups_and_the_window_are_the_windows_shards_upload() -> None:
         for step_ in job.get("steps", [])
         if str((step_.get("with") or {}).get("name", "")).startswith(retries.ARTIFACT)
     ]
-    assert len(uploads) == 1
-    job, upload = uploads[0]
-    assert upload["name"] == retries.ARTIFACT + "${{ matrix.group }}"
-    assert tuple(job["strategy"]["matrix"]["group"]) == retries.GROUPS
-    assert upload["path"].endswith("/" + record.NAME)
-    assert upload["retention-days"] == retries.WINDOW_DAYS
+    # Whatever jobs upload the record, each upload holds the contract the reader reads,
+    # and together their groups are the reader's: each group once, none missing.
+    assert uploads, f"no job of ci.yml uploads a {retries.ARTIFACT}<group> artifact"
+    groups: list[int] = []
+    for job, upload in uploads:
+        assert upload["name"] == retries.ARTIFACT + "${{ matrix.group }}"
+        assert upload["path"].endswith("/" + record.NAME)
+        assert upload["retention-days"] == retries.WINDOW_DAYS
+        groups += job["strategy"]["matrix"]["group"]
+    assert sorted(groups) == sorted(set(groups)) == sorted(retries.GROUPS)
