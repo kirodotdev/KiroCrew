@@ -10,6 +10,11 @@ runtime is gone, and during a turn report them once, ending them only when
 
 from __future__ import annotations
 
+import os
+import select
+import signal
+import subprocess
+import sys
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -20,6 +25,7 @@ from kiro_crew import platform_compat_proctable as proctable
 from kiro_crew import session_cleanup_leftovers as leftovers_mod
 from kiro_crew import session_pid
 from kiro_crew.session_pid_rss import Leftover, SessionLeftovers
+from kiro_crew.testing.wait import wait_until
 
 
 def _write_stat(root, pid: int, ppid: int, pgrp: int, sid: int, state: str = "S") -> None:
@@ -244,6 +250,173 @@ class TestRssTickLeftovers:
         assert leftovers_mod.end_mid_turn_enabled(on) is True
         assert leftovers_mod.end_mid_turn_enabled(stray) is False
         assert leftovers_mod.end_mid_turn_enabled(SimpleNamespace()) is False
+
+
+#: A job a shell left behind: a process group of its own, still in the root's session.
+_LEFT_JOB = (
+    "import os, sys, time\n"
+    "os.setpgid(0, 0)\n"
+    "sys.stdout.write('ready\\n')\n"
+    "sys.stdout.flush()\n"
+    "time.sleep(300)\n"
+)
+
+#: The shell: starts the job, reports its pid once it is in its own group, and exits,
+#: so the job is reparented away from the root's tree.
+_JOB_LAUNCHER = (
+    "import subprocess, sys\n"
+    "job = subprocess.Popen([sys.executable, '-c', {job!r}], stdout=subprocess.PIPE)\n"
+    "if job.stdout.readline():\n"
+    "    print(job.pid, flush=True)\n"
+)
+
+#: The runtime root: runs the shell to its end, reports the job's pid, then waits;
+#: with *ignore_term* it ignores SIGTERM, so only the SIGKILL round ends it.
+_RUNTIME_ROOT = (
+    "import signal, subprocess, sys, time\n"
+    "out = subprocess.run([sys.executable, '-c', {launcher!r}], stdout=subprocess.PIPE).stdout\n"
+    "if {ignore_term!r}:\n"
+    "    signal.signal(signal.SIGTERM, signal.SIG_IGN)\n"
+    "print(out.decode().strip(), flush=True)\n"
+    "time.sleep(300)\n"
+)
+
+
+def _still_running(pid: int, start: str | None) -> bool:
+    """Whether *pid* is still the process *start* names and is not a zombie."""
+    if start is None or platform_compat.get_process_start_id(pid) != start:
+        return False
+    try:
+        with open(f"/proc/{pid}/stat", encoding="utf-8") as stat:
+            state = stat.read().rsplit(")", 1)[1].split()[0]
+    except (OSError, IndexError):
+        return False
+    return state != "Z"
+
+
+def _killed_whole_session(sid: int) -> bool:
+    """SIGKILL every running member of the test's own session *sid*; True once none is left.
+
+    Every process the test started, reported or not, is in that session, and a member
+    forked after one pass is killed by the next.
+    """
+    members = platform_compat.linux_session_members(sid) or {}
+    for pid in members:
+        try:
+            os.kill(pid, signal.SIGKILL)
+        except OSError:
+            pass
+    return not members
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pinned terminator is Linux-only")
+@pytest.mark.parametrize("ignore_term", [False, True])
+def test_the_sync_provider_kill_ends_a_job_left_in_the_runtimes_session(
+    monkeypatch, tmp_path, ignore_term
+) -> None:
+    """The forced teardown ends what the root's shell left in its session, as the async ones do.
+
+    The job left the root's group and was reparented, so neither the group signal nor
+    the descendant sweep reaches it; only the session leftovers read before the kill do.
+    A root that ignores SIGTERM is ended by the SIGKILL round, and its leftovers too.
+    """
+    monkeypatch.setattr("kiro_crew.session_pid._PROVIDER_TERM_GRACE_SECONDS", 0.5)
+    source = _RUNTIME_ROOT.format(
+        launcher=_JOB_LAUNCHER.format(job=_LEFT_JOB), ignore_term=ignore_term
+    )
+    root = subprocess.Popen(
+        [sys.executable, "-c", source],
+        start_new_session=True,
+        stdout=subprocess.PIPE,
+        cwd=tmp_path,
+    )
+    try:
+        assert root.stdout is not None
+        readable, _, _ = select.select([root.stdout], [], [], 30)
+        assert readable, "the runtime root did not report its job within 30 s"
+        reported = root.stdout.readline().strip()
+        assert reported, "the runtime root never reported its job"
+        job = int(reported)
+        job_start = platform_compat.get_process_start_id(job)
+        assert os.getsid(job) == root.pid and os.getpgid(job) == job
+        client = SimpleNamespace(
+            _pid=root.pid,
+            _child_pids={},
+            _start_time=platform_compat.get_process_start_id(root.pid),
+        )
+        session_pid._sync_kill_provider(SimpleNamespace(_client=client))
+
+        root.wait(timeout=10)
+        wait_until(
+            lambda: not _still_running(job, job_start),
+            describe=lambda: f"the job {job} left in the runtime's session kept running",
+        )
+    finally:
+        try:
+            wait_until(
+                lambda: _killed_whole_session(root.pid),
+                describe=lambda: f"processes of the test's session {root.pid} kept running",
+            )
+        finally:
+            if root.poll() is None:
+                root.kill()
+            root.wait(timeout=10)
+
+
+def test_the_sync_provider_kill_reads_no_leftovers_off_a_root_of_another_identity(
+    monkeypatch,
+) -> None:
+    """A reading that names another process than the recorded root is not acted on."""
+    from kiro_crew import session_pid_provider_kill as provider_kill
+
+    pc = session_pid.platform_compat
+    monkeypatch.setattr(pc, "IS_LINUX", True)
+    monkeypatch.setattr(session_pid, "find_session_leftovers", lambda pid: _FOUND)
+    assert provider_kill._read_provider_leftovers(4242, "other") is None
+    assert provider_kill._read_provider_leftovers(4242, "s4242") is _FOUND
+    assert provider_kill._read_provider_leftovers(4242, None) is _FOUND
+    monkeypatch.setattr(pc, "IS_LINUX", False)
+    assert provider_kill._read_provider_leftovers(4242, "s4242") is None
+
+
+@pytest.mark.parametrize(
+    "root_start, exited, signalled",
+    [("s4242", False, False), ("s4242", True, True), (None, True, True)],
+)
+def test_the_sync_provider_kill_ends_leftovers_only_once_the_root_is_gone(
+    monkeypatch, root_start, exited, signalled
+) -> None:
+    """A running root keeps its leftovers; an exited one, zombie or reaped, does not."""
+    from kiro_crew import session_pid_provider_kill as provider_kill
+
+    pc = session_pid.platform_compat
+    terminate = MagicMock(return_value=1)
+    monkeypatch.setattr(session_pid, "_PROVIDER_TERM_GRACE_SECONDS", 0.0)
+    monkeypatch.setattr(session_pid, "_pid_exited_but_unreaped", lambda pid: exited)
+    monkeypatch.setattr(pc, "IS_LINUX", True)
+    monkeypatch.setattr(pc, "get_process_start_id", lambda pid: root_start)
+    monkeypatch.setattr(pc, "linux_session_members", lambda sid: {5000: 1})
+    monkeypatch.setattr(pc, "terminate_pids_pinned", terminate)
+    provider_kill._end_provider_leftovers(4242, _FOUND)
+    if signalled:
+        terminate.assert_called_once_with([(5000, "s5000")], protected_pids=(4242,))
+    else:
+        terminate.assert_not_called()
+
+
+def test_a_failed_leftover_read_or_end_never_fails_the_teardown(monkeypatch) -> None:
+    from kiro_crew import session_pid_provider_kill as provider_kill
+
+    def _boom(*args, **kwargs):
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(session_pid.platform_compat, "IS_LINUX", True)
+    monkeypatch.setattr(session_pid, "_pid_exited_but_unreaped", lambda pid: True)
+    monkeypatch.setattr(session_pid, "find_session_leftovers", _boom)
+    monkeypatch.setattr(session_pid, "end_session_leftovers", _boom)
+    assert provider_kill._read_provider_leftovers(4242, "s4242") is None
+    provider_kill._end_provider_leftovers(4242, _FOUND)
+    provider_kill._end_provider_leftovers(4242, None)
 
 
 def test_the_setting_ships_off() -> None:
