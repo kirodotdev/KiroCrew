@@ -12,8 +12,13 @@ server per session. Two readings decide which failures qualify:
 :func:`is_recoverable_auth_failure`, an error that reads as a missing or rejected
 credential, which a later credential can cure; and :func:`is_start_timeout_failure`,
 a start that ran out of time (a slow credential or cache warm-up), which a later
-attempt can finish. Any other start failure (a bad command, a crash, a protocol
-error) is left alone: re-running it costs a process spawn and cannot succeed. A
+attempt can finish. A failure the session never saw start qualifies too, whatever
+its error: KAS keeps one binding per identical declaration and hands a later session
+the one that already failed, and a launcher entry is the same declaration in every
+chat of its agent (``kas_env_launch.SHARED_SESSION``), so nothing started it for this
+session (``session_handle_mcp._note_mcp_sign_in_status``). Any other start failure
+(a bad command, a crash, a protocol error) is left alone: re-running it costs a
+process spawn and cannot succeed. A
 kiro-cli session is not re-attempted: that engine exposes no client request that
 re-initializes one server, so the session's MCP report names a credential failure
 for a restart instead.

@@ -10,7 +10,7 @@ and a patch of the method on the class or on an instance reaches every caller.
 
 Instance fields written: ``_mcp_launches``, ``_mcp_network_servers``, ``_mcp_network_urls``,
 ``_mcp_reattempt_counts``, ``_mcp_reattempt_dropped``, ``_mcp_reattempt_waiting``,
-``_mcp_sign_in_completed``,
+``_mcp_seen_starting``, ``_mcp_sign_in_completed``,
 ``_mcp_sign_in_ask``, ``_mcp_sign_in_asked``, ``_mcp_sign_in_dropped``, ``_mcp_sign_in_needed``,
 ``_mcp_sign_in_probed``, ``_mcp_sign_in_probes``, ``_mcp_sign_in_spent``,
 ``_mcp_sign_in_wanted``, ``_oauth_emitted_servers``, ``_pending_oauth_requests``.
@@ -1031,7 +1031,8 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
     the dispatch loop, so a completion that would take it past
     ``BUCKET_CAP`` is dropped rather than held. Every dropped entry is
     counted and the count is logged when it changes, so a server that is
-    never offered a sign-in, or whose completion is never yielded, is named
+    never offered a sign-in, whose completion is never yielded, or that is
+    never re-attempted because the names seen starting are full, is named
     as such.
     """
     if not msg.is_method(METHOD_KAS_MCP_STATUS) or not self._owns_mcp_frame(msg):
@@ -1049,6 +1050,12 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
             dropped += 1
             continue
         present.add(name)
+        # A first entry that is already ``failed`` is one this session never saw
+        # start: the engine handed it a binding that failed in another session.
+        room = len(self._mcp_seen_starting) < BUCKET_CAP
+        inherited = server.get("status") == "failed" and name not in self._mcp_seen_starting
+        if server.get("status") in ("connecting", "connected") and room:
+            self._mcp_seen_starting.add(name)
         if server.get("failedAuthorization") is True or (
             server.get("status") == "failed"
             and (is_refused_sign_in(server.get("errorMessage")) or name in self._mcp_sign_in_probed)
@@ -1097,6 +1104,10 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
                 self._mcp_reattempt_waiting.add(name)
             elif is_sse_fallback_failure(error):
                 self._probe_mcp_sign_in(name)
+            elif inherited and room:
+                self._mcp_reattempt_waiting.add(name)
+            elif inherited:
+                dropped += 1
     self._mcp_sign_in_needed &= present
     self._mcp_sign_in_wanted &= self._mcp_sign_in_needed
     self._mcp_reattempt_waiting &= present
@@ -1107,14 +1118,16 @@ def _note_mcp_sign_in_status(self: AcpSessionHandle, msg: JsonRpcMessage, *, off
         if dropped:
             logger.warning(
                 "MCP sign-in tracking skipped %d status entr%s on session %s "
-                "(over %d servers, a name over %d characters, or %d "
-                "completions still to yield); those servers are not offered "
-                "a sign-in or their completion is not yielded",
+                "(over %d servers, a name over %d characters, %d completions "
+                "still to yield, or a failed server not among the first %d seen "
+                "starting); those servers are not offered a sign-in or a "
+                "re-attempt, or their completion is not yielded",
                 dropped,
                 "y" if dropped == 1 else "ies",
                 self._session_id,
-                BUCKET_CAP,
+                STATUS_CAP,
                 NAME_CAP,
+                BUCKET_CAP,
                 BUCKET_CAP,
             )
     if offer:

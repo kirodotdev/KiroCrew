@@ -122,6 +122,7 @@ def _handle(begun: list, accept: bool = True) -> AcpSessionHandle:
     handle._mcp_reattempt_waiting = set()
     handle._mcp_reattempt_counts = {}
     handle._mcp_reattempt_dropped = set()
+    handle._mcp_seen_starting = set()
     handle._mcp_sign_in_probes = {}
     handle._mcp_sign_in_probed = set()
     handle._mcp_sign_in_spent = set()
@@ -192,11 +193,54 @@ def test_a_refused_start_spends_no_attempt():
 
 
 def test_a_non_credential_failure_is_never_re_attempted():
+    # The engine lists a server it starts for this session ``connecting`` first.
     begun: list = []
     handle = _handle(begun)
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
     handle._note_mcp_sign_in_status(_status(_failed(error="spawn uvx ENOENT")), offer=False)
     handle._reattempt_failed_mcp_servers()
     assert begun == [] and handle._mcp_reattempt_waiting == set()
+
+
+def test_a_failure_kept_from_another_session_is_re_attempted():
+    """A server whose first entry in this session is already ``failed`` is re-attempted.
+
+    KAS keeps one binding per identical declaration and never starts a failed one
+    again, and a launcher entry is the same declaration in every chat of its agent
+    (``kas_env_launch.SHARED_SESSION``). So one failed start on a shared engine
+    reaches every later chat as ``failed`` before this session ever saw it
+    ``connecting`` (measured on the bundled 0.66.117 engine): nothing started it
+    for this session, and its launch may start now.
+    """
+    begun: list = []
+    handle = _handle(begun)
+    handle._note_mcp_sign_in_status(
+        _status(_failed(error="Connection closed"), {"name": "ok", "status": "connected"}),
+        offer=False,
+    )
+    assert handle._mcp_reattempt_waiting == {"aws"}
+    handle._reattempt_failed_mcp_servers()
+    assert begun == [("s1", "aws")]
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connecting"}), offer=False)
+    handle._note_mcp_sign_in_status(_status({"name": "aws", "status": "connected"}), offer=False)
+    assert handle._mcp_reattempt_waiting == set()
+    assert handle._mcp_sign_in_completed == {"aws"}
+
+
+def test_a_kept_failure_past_a_full_set_of_names_seen_starting_is_counted_and_logged(caplog):
+    begun: list = []
+    handle = _handle(begun)
+    started = [{"name": f"s{i}", "status": "connected"} for i in range(BUCKET_CAP)]
+    handle._note_mcp_sign_in_status(_status(*started), offer=False)
+    with caplog.at_level("WARNING", logger="kiro_crew.acp.session_handle"):
+        for _ in range(2):
+            handle._note_mcp_sign_in_status(
+                _status(*started, _failed(error="Connection closed")), offer=False
+            )
+    assert handle._mcp_reattempt_waiting == set()
+    assert handle._mcp_sign_in_dropped == 1
+    warnings = [r for r in caplog.records if "skipped 1 status entry" in r.getMessage()]
+    assert len(warnings) == 1
 
 
 def test_an_oauth_failure_goes_to_the_sign_in_not_the_re_attempt():
