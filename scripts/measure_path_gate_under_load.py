@@ -31,7 +31,9 @@ The arms, by the DEBUG line each one logs:
 ``load_arm``     a child took the request and was not in the filesystem when
                  the budget ran out; not charged, up to three per prefix per 10 s
 ``clamped``      the budget or grace was cut short by the allowance
-``charged``      the "stalled mount?" warning: a prefix cooldown opened
+``charged``      the cooldown warning: a prefix cooldown opened, for a miss
+                 blocked in the filesystem or one under load after the
+                 prefix's uncharged probes were used up
 ``cooldown``     a refusal under an open cooldown ("timed out under")
 
 HOW TO RUN
@@ -63,9 +65,9 @@ from collections import Counter
 _ARMS = {
     "allowance": "cumulative wait allowance exhausted",
     "lease": "resolver pool was saturated",
-    "load_arm": "timed out under load",
+    "load_arm": "timed out under load; prefix not charged",
     "clamped": "clamped by the calling thread",
-    "charged": "stalled mount?",
+    "charged": "refusing paths under the stalled prefix",
 }
 
 
