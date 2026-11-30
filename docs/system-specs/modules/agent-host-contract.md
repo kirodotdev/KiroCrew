@@ -131,7 +131,18 @@ the start check of a host that does not resolve the spec itself
 (`kas_agents.refuse_held_spec`; the other readers of `kas_agents.load_agent_spec` keep
 their answer) and kiro-cli's launch check, for the authored name or a skill view, refuse
 it. The error names each held file and the pin commands, and shows no
-chooser card. KAS takes
+chooser card. A spec file that is there but cannot be read (a permission, a hold past
+the retry) or does not parse fails the start on both Kiro hosts with
+`cannot start agent '<name>' on <Kiro Agent|Kiro CLI>: <read error>. <remedy>`
+(`acp/spec_read_remedy`): fix the permissions or close the holder; fix the contents;
+for `kirocrew.json`, delete it and restart, or, when the shared-home guard would refuse
+the rebuild (`shared_home._damaged_spec_declined_hint`), remove the `kirocrew*.json`
+files the guard names (from a linked git worktree, which the guard refuses even an empty
+home: run from a main clone or a regular install). KAS raises it from the projection read (`kas_agents.AgentSpecFileError`);
+kiro-cli loads the file itself, so its launch judges only `kirocrew.json`, and only on
+what kiro-cli fails on too (a plain read, strict JSON, an object; a link or a file over
+the hook read cap is left to kiro-cli). A failed directory scan keeps its plain error.
+Neither rewrites the file. KAS takes
 the pinned file's projection over the wire. kiro-cli resolves a name it is handed itself, so for a contested
 name it is handed only a skill view built from the pinned file (`acp/skill_projection`);
 handing it the authored name of a contested agent is refused

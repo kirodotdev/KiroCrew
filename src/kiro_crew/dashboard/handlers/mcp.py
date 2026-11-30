@@ -973,7 +973,9 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
 
         async with _get_config_lock():
             try:
-                await asyncio.to_thread(lambda: _sync_mcp_to_agent(name, False, remove=True))
+                dropped = await asyncio.to_thread(
+                    lambda: _sync_mcp_to_agent(name, False, remove=True)
+                )
             except SharedAgentHomeRefused:
                 # Ownership flipped after the preflight: another process claimed
                 # the specs between that check and this write. Answered as the
@@ -986,7 +988,7 @@ async def api_mcp_remove(request: web.Request) -> web.Response:
 
     _mark_live_sessions(request)
     await _forget_owner_servers([name])
-    return web.json_response({"ok": True, "name": name, "removed": removed})
+    return web.json_response({"ok": True, "name": name, "removed": removed or bool(dropped)})
 
 
 # ---------------------------------------------------------------------------

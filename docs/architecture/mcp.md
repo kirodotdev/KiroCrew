@@ -74,9 +74,10 @@ evidence that the core reads that file.
 The existing `~/.kiro/agents/kirocrew.json` is the merge **base** when one
 exists and `clean=False`, so any server the user already customized survives
 (`autoApprove` edits, hand-edits, servers added with `kiro-cli mcp add --agent
-kirocrew`), except an entry Kiro Crew copied from the Kiro global, which leaves
-with its source (*A server renamed or removed in the Kiro global* below; deleting
-its `x-kirocrew-copied` key keeps it). Onto that base:
+kirocrew`), except an entry Kiro Crew copied from the Kiro global or the
+`~/.kiro/crew/mcp.json` store, which leaves with its source (*A server renamed or
+removed in the Kiro global* below; deleting its `x-kirocrew-copied` key keeps it).
+Onto that base:
 
 1. **App-contributed servers** (`_collect_app_mcp_servers()`), keyed
    `{app}:{server}`, are assigned first so an app's namespaced entry outranks a
@@ -146,6 +147,7 @@ its `x-kirocrew-copied` key keeps it). Onto that base:
    global's value for a key the store leaves out. On an edition-supplied name
    the store's `env` is merged over the `env` the edition ships instead of
    replacing it, so the store's keys win and the edition's other keys stay.
+   A name the spec lacks is added stamped `x-kirocrew-copied` (below).
    The spec then carries exactly those two sets: a key the store set on an
    earlier build but leaves out of its `env` now is removed, and a key the
    edition ships stays; to turn one off, set it to another value in the store.
@@ -167,8 +169,13 @@ overwritten by a stale global entry.
 every entry the previous rebuild wrote, so a copy would otherwise outlive the name
 it was copied from. An entry Kiro Crew creates in the spec from
 `~/.kiro/settings/mcp.json` -- step 2 adding an absent name, or the dashboard's
-switch-on copying a server the spec lacks (`mcp_agent_sync`) -- is stamped
-`x-kirocrew-copied` (`mcp_provenance.COPIED_KEY`). After step 4, a stamped entry is
+switch-on copying a server the spec lacks (`mcp_agent_sync`) -- or from the
+`~/.kiro/crew/mcp.json` store (step 4 adding a name the spec lacks) is stamped
+`x-kirocrew-copied` (`mcp_provenance.COPIED_KEY`), so a store server renamed or
+removed by hand leaves too. Step 4 updating an entry the spec already holds keeps
+its stamp as it is: one the user wrote stays theirs. `POST /api/mcp/remove` drops
+the name from the spec even when no source file still holds it (an unstamped copy
+an older build made, say), and answers `removed: true` for that too. After step 4, a stamped entry is
 removed, with every ref to it (a dropped grant goes to SEL as
 `mcp_auto_approve_revoked`), when no scope global and no `~/.kiro/crew/mcp.json`
 entry launches a server (a `command`, a `url` or a registry pointer; a toggle stub

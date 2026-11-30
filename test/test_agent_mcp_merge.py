@@ -775,3 +775,35 @@ class TestAServerTheGlobalDropsLeavesTheSpec:
         assert "@foo-bar/destroy" not in after["allowedTools"]
         assert "@foo-bar" not in after["allowedTools"]
         assert "@foo/bar" not in after["allowedTools"]
+
+    def test_a_server_renamed_in_the_crew_store_leaves_and_a_hand_added_one_stays(
+        self, tmp_path: Path
+    ) -> None:
+        # The Kiro Crew store (<data home>/mcp.json) is a source like the Kiro global.
+        from kiro_crew.agent import AGENT_FILENAME
+
+        cfg_dir = _bundled_defaults(tmp_path)
+        cmd = _make_exec(tmp_path, "srv")
+        store = tmp_path / "kirocrew_home" / "mcp.json"
+        store.parent.mkdir(parents=True)
+
+        def rebuild(store_servers: dict) -> dict:
+            store.write_text(json.dumps({"mcpServers": store_servers}), encoding="utf-8")
+            return _run_install_mcp_merge(tmp_path, cfg_dir, cc_servers={}, kiro_servers={})[
+                "mcpServers"
+            ]
+
+        assert "old-name" in rebuild({"old-name": {"command": cmd}})
+        spec_path = tmp_path / "kiro_agents" / AGENT_FILENAME
+        spec = json.loads(spec_path.read_text(encoding="utf-8"))
+        spec["mcpServers"]["mine"] = {"command": cmd}
+        spec_path.write_text(json.dumps(spec), encoding="utf-8")
+
+        renamed = rebuild({"new-name": {"command": cmd}})
+        assert "new-name" in renamed
+        assert "old-name" not in renamed
+        assert "mine" in renamed
+
+        removed = rebuild({})
+        assert "new-name" not in removed
+        assert "mine" in removed

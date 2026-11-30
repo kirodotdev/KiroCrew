@@ -295,7 +295,7 @@ async def _builtin_stays_on(name: str) -> bool:
     )
 
 
-def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> None:
+def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> bool:
     """Serialize the kirocrew.json read-modify-write with bridges' app-MCP
     registration. Both do a FULL RMW of the same file; bridges holds `_mcp_lock`
     while this dashboard path held only the in-process `_get_config_lock` — a
@@ -308,7 +308,7 @@ def _sync_mcp_to_agent(name: str, enabled: bool, *, remove: bool = False) -> Non
     from kiro_crew.dashboard.handlers.agents import _installed_agent_config
 
     with _mcp_lock(target=_installed_agent_config()):
-        _sync_mcp_to_agent_unlocked(name, enabled, remove=remove)
+        return _sync_mcp_to_agent_unlocked(name, enabled, remove=remove)
 
 
 def _is_page_placeholder(name: str, spec: Any) -> bool:
@@ -329,8 +329,11 @@ def _is_page_placeholder(name: str, spec: Any) -> bool:
     )
 
 
-def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = False) -> None:
-    """Sync MCP server state to kirocrew.json mcpServers (not tools/allowedTools)."""
+def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = False) -> bool:
+    """Sync MCP server state to kirocrew.json mcpServers (not tools/allowedTools).
+
+    Returns whether a remove dropped an entry from the spec.
+    """
     from kiro_crew.atomic_write import read_bytes_with_retry
     from kiro_crew.dashboard.handlers.agents import (  # noqa: F811 circular: agents imports mcp
         _installed_agent_config,
@@ -342,7 +345,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         cfg = loads_mcp_config(read_bytes_with_retry(path).decode("utf-8"))
     except (FileNotFoundError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         logger.warning("Cannot read agent config %s, skipping sync: %s", path, exc)
-        return
+        return False
 
     alias = mcp_server_alias(name)
     if enabled and not remove:
@@ -362,7 +365,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         placeholder = _is_page_placeholder(name, spec)
         if alias not in mcp_servers:
             if not mcp_entry_installs_server(spec):  # a placeholder is nothing to copy
-                return
+                return False
             entry = {k: v for k, v in spec.items() if k != "disabled"}
             # Strip a governed `autoApprove`: a verb it keeps on the copied
             # entry is granted in `allowedTools` (the skill view on kiro-cli,
@@ -424,7 +427,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
                     stale[:] = kept
                     changed = True
         if not changed:
-            return
+            return False
         if not ungoverned:
             # Governed: the ref was mounted in `tools` but auto-approve was
             # WITHHELD from allowedTools (and any stale grant/autoApprove
@@ -471,9 +474,12 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # file cannot stand in: ``includeMcpJson`` is pinned false, so kiro-cli
         # never reads it.
         _mark_agent_entries_disabled(cfg, (alias, name))
+    dropped = False
     if remove:
-        cfg.get("mcpServers", {}).pop(alias, None)
-        cfg.get("mcpServers", {}).pop(name, None)
+        # Popped from the spec even when no source file names it: a server that left
+        # its source while the spec kept it is still one the remove button removes.
+        dropped = cfg.get("mcpServers", {}).pop(alias, None) is not None
+        dropped = cfg.get("mcpServers", {}).pop(name, None) is not None or dropped
     try:
         _atomic_json_write(path, cfg)
     except SharedAgentHomeRefused:
@@ -487,6 +493,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # kiro-cli still loads the old spec. Same reason the read raises.
         logger.warning("Cannot write agent config %s: %s", path, exc)
         raise
+    return dropped
 
 
 def _mark_agent_entries_disabled(cfg: dict, keys: tuple[str, ...]) -> bool:
