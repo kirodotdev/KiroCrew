@@ -10,6 +10,7 @@ from types import SimpleNamespace
 import pytest
 from aiohttp import web
 from aiohttp.test_utils import TestClient, TestServer
+from image_destination_helpers import md_image_dest
 
 from kiro_crew.dashboard import chat_history_search as shs
 from kiro_crew.history import ConversationLog
@@ -152,7 +153,11 @@ def test_kind_files_and_images_filter_by_what_the_row_carries(tmp_path):
     rows = [
         _row(0, "[attached_file 1] /home/u/report.pdf"),
         _row(1, "look", files=[str(cat)]),
-        _row(2, f"drawn ![chart](<{chart.as_posix()}>)", role="assistant"),
+        _row(
+            2,
+            f"drawn ![chart](<{md_image_dest(chart.as_posix(), angle_wrapped=True)}>)",
+            role="assistant",
+        ),
         _row(3, "plain words"),
     ]
     log = _PagedRows(rows)
@@ -265,9 +270,9 @@ def test_a_widget_reply_is_found_by_its_title_and_prose_never_its_body():
 def test_only_a_markdown_widget_body_counts_its_pictures_and_videos(tmp_path):
     quoted, shot = tmp_path / "example.png", tmp_path / "shot.png"
     replies = [
-        f'<mcwidget title="Ex"><pre>![example](<{quoted.as_posix()}>)</pre></mcwidget>',
+        f'<mcwidget title="Ex"><pre>![example](<{md_image_dest(quoted.as_posix(), angle_wrapped=True)}>)</pre></mcwidget>',
         '<mcwidget title="Ex"><pre>![clip](/home/u/clip.mp4)</pre></mcwidget>',
-        f'<mcwidget title="Board">![shot](<{shot.as_posix()}>)</mcwidget>',
+        f'<mcwidget title="Board">![shot](<{md_image_dest(shot.as_posix(), angle_wrapped=True)}>)</mcwidget>',
         '<mcwidget title="Reel">![reel](/home/u/reel.mp4)</mcwidget>',
     ]
     log = _PagedRows([_row(i, text, role="assistant") for i, text in enumerate(replies)])

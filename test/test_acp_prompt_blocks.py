@@ -18,6 +18,7 @@ import re
 from pathlib import Path
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew import hooks, imaging
 from kiro_crew.acp import prompt_blocks
@@ -474,14 +475,19 @@ class TestOnePromptImageRules:
         # reference instead, so the markdown still renders and still says so.
         p = _png(tmp_path)
 
-        blocks = build_prompt_blocks(f"see ![shot]({p}) now", max_image_bytes=10)
+        blocks = build_prompt_blocks(f"see ![shot]({md_image_dest(p)}) now", max_image_bytes=10)
 
-        assert blocks == [{"type": "text", "text": f"see ![shot]({p}) {IMAGE_SIZE_NOTE} now"}]
+        assert blocks == [
+            {"type": "text", "text": f"see ![shot]({md_image_dest(p)}) {IMAGE_SIZE_NOTE} now"}
+        ]
 
-    @pytest.mark.parametrize("template", ["![shot](<{p}>)", '![shot]({p} "the shot")'])
-    def test_the_note_follows_the_other_markdown_destination_forms_too(self, tmp_path, template):
+    @pytest.mark.parametrize("form", ["angle-wrapped", "titled"])
+    def test_the_note_follows_the_other_markdown_destination_forms_too(self, tmp_path, form):
         p = _png(tmp_path)
-        reference = template.format(p=p)
+        reference = {
+            "angle-wrapped": f"![shot](<{md_image_dest(p, angle_wrapped=True)}>)",
+            "titled": f'![shot]({md_image_dest(p)} "the shot")',
+        }[form]
 
         blocks = build_prompt_blocks(f"see {reference} now", max_image_bytes=10)
 
@@ -1188,7 +1194,7 @@ class TestPathsAdjacentToUrls:
     def test_path_inside_markdown_image_syntax(self, tmp_path):
         """The dashboard emits `![image](<path>)`."""
         p = _png(tmp_path)
-        blocks = build_prompt_blocks(f"![image]({p})")
+        blocks = build_prompt_blocks(f"![image]({md_image_dest(p)})")
         assert [b["type"] for b in blocks] == ["text", "image"]
 
 
@@ -1733,7 +1739,7 @@ class TestLiteralTextIsNotAReference:
     )
     def test_the_text_is_kept_and_nothing_is_attached(self, tmp_path, shape):
         p = _png(tmp_path)
-        text = shape.format(p=p, d=p.as_posix())
+        text = shape.format(p=p, d=md_image_dest(p))
 
         blocks = build_prompt_blocks(text)
 
