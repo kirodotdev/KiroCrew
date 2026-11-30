@@ -144,8 +144,11 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
     """Return a bounded snippet around the best user/assistant match of query *needle*.
 
     The anchor is picked by :func:`~kiro_crew.history_search.tiered_first_hit`
-    and the matched substring is delimited with ``<<<...>>>``. Returns "" when no
-    eligible message content contains the needle (e.g. it only matched the title).
+    and the matched substring is delimited with ``<<<...>>>``. Text cut from
+    either side of the match, by the window or by the length cap, is marked with
+    ``…``; a match the cap cuts ends the snippet with its closing ``>>>`` instead.
+    Returns "" when no eligible message content contains the needle (e.g. it only
+    matched the title).
     """
     # A blank needle matches at 0 in every message and would wrap junk in
     # <<<>>>. Upstream already rejects it; guard again since this is callable
@@ -182,11 +185,15 @@ def _extract_history_snippet(messages: list[dict], needle: str) -> str:
     if span:
         s, e = span
         seg = seg[:s] + "<<<" + seg[s:e] + ">>>" + seg[e:]
-    seg = lead + seg + ("…" if end < len(content) else "")
-    result = seg[:_SNIPPET_MAX_LEN]
-    # A long query can make the length cap cut between the markers; re-close
-    # so no "<<<" dangles. Judge by where the markers went, not by searching
-    # the text, which may hold its own "<<<" or ">>>".
-    if span and len(lead) + s + 3 <= _SNIPPET_MAX_LEN < len(lead) + e + 6:
-        result = result[: _SNIPPET_MAX_LEN - 3] + ">>>"
-    return result
+    body = lead + seg
+    result = body + ("…" if end < len(content) else "")
+    if len(result) <= _SNIPPET_MAX_LEN:
+        return result
+    # The length cap cuts text, so one character stays free for the "…" that says
+    # the message goes on. A long query can make the cut land between the markers;
+    # re-close so no "<<<" dangles. Judge by where the markers went, not by
+    # searching the text, which may hold its own "<<<" or ">>>".
+    room = _SNIPPET_MAX_LEN - 1
+    if span and len(lead) + s + 3 <= room < len(lead) + e + 6:
+        return body[: _SNIPPET_MAX_LEN - 3] + ">>>"
+    return body[:room] + "…"
