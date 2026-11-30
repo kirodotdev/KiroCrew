@@ -242,6 +242,18 @@ export function useChatPageSessionController({
     // The composer is the surface's own default focus target.
     if (sessionTabs.tabs.filter(k => k !== key).length < 2) focusComposer()
   }, [sessionTabs, dispatch, activeSlotRef])
+  /**
+   * The strip menu's batch close. It keeps the active tab and the pinned
+   * ones, so the transcript stays put and no switch follows. When the strip
+   * unmounts, focus goes to the composer on the next frame, after the menu
+   * has handed focus back to a trigger that is about to disappear.
+   */
+  const closeOtherSessionTabs = useCallback(() => {
+    const keep = activeSlotRef.current
+    if (!keep) return
+    sessionTabs.closeOtherTabs(keep)
+    if (sessionTabs.tabs.filter(k => k === keep || sessionTabs.pinned.includes(k)).length < 2) focusComposer()
+  }, [sessionTabs, activeSlotRef])
 
   // Handle ?sid= (or legacy ?slot=) query parameter — activate the given session
   // Capture initial ?sid= at mount time before any effect can overwrite it
@@ -1501,6 +1513,7 @@ export function useChatPageSessionController({
   // a tip band or a running-state tick fired.
 
   return {
+    closeOtherSessionTabs,
     closeSessionTab,
     drawerPopRef,
     ensureSlotTab,

@@ -185,7 +185,10 @@ describe('side panel "List all tabs" menu', () => {
     const chipIds = Array.from(document.querySelectorAll('[data-tab-chip-id]')).map(el => el.getAttribute('data-tab-chip-id'))
     expect(rows.map(r => r.getAttribute('data-row-id'))).toEqual(chipIds)
     expect(rows).toHaveLength(5)
-    expect(within(menu).getAllByRole('separator')).toHaveLength(1)
+    // One between the two groups, and one above Close all tabs, which two
+    // file tabs bring.
+    expect(within(menu).getAllByRole('separator')).toHaveLength(2)
+    expect(within(menu).getByRole('menuitem', { name: 'Close all tabs' })).toBeTruthy()
     const checked = rows.filter(r => r.getAttribute('aria-checked') === 'true')
     expect(checked).toHaveLength(1)
     expect(checked[0].textContent).toContain('index.ts')
