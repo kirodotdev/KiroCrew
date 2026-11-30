@@ -2825,7 +2825,13 @@ whether a `_kiro.dev/mcp/*` frame or a `_kiro/mcp/status` snapshot carried the
 report. That is the way a KAS session normally arms it, because KAS reports
 readiness in `_kiro/mcp/status` snapshots; without it every KAS session whose
 agent declares only external servers would wait out the whole ceiling. A
-declared list cut at its cap skips the check. A mode-switched session gets the
+declared list cut at its cap skips the check. On a host with no readiness
+barrier (kiro-cli), the start then also holds for Kiro Crew's own declared
+servers that are still starting (`acp/crew_servers_wait.wait_crew_servers`), at
+most `MCP_SERVER_WAIT_SECS`: the drain can end while `kirocrew-core`, where
+`mcp_server_wait` lives, has not reported, and that turn would have no tool to
+wait with. It holds only once the host has reported some declared server this
+session, and not under a declared registry mode. A mode-switched session gets the
 same check: the switch has already dropped what reported before it was
 requested (`McpSessionReport.forget_reported`). A session with no MCP servers
 at all is the one case that pays the
