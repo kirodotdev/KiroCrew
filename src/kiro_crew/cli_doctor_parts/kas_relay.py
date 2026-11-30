@@ -139,7 +139,7 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
     owner row then names instead.
     """
     from kiro_crew.agent_sdk import backend_install, kas_bundle
-    from kiro_crew.agent_sdk.host_auth import for_terminal
+    from kiro_crew.agent_sdk.host_auth import for_terminal, kas_key_waits_note
 
     installed = kas_bundle.installed_bundle()  # type: ignore[misc]  # checked before kas_bundle
     if installed is None:
@@ -225,15 +225,18 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
     try:
         from kiro_crew.auth.bridge import (
             api_key_sign_in_applies,
+            api_key_waits_on_sign_out,
             describe_vault_identity,
             vault_holds_identity,
         )
 
         key_signs_in = api_key_sign_in_applies(os.environ)
+        key_waits = api_key_waits_on_sign_out(os.environ)
         signed_in = vault_holds_identity()
         identity_line = describe_vault_identity()
     except Exception:
         key_signs_in = False
+        key_waits = False
         signed_in = False
         identity_line = None
     if key_signs_in:
@@ -241,6 +244,9 @@ def _report_kas_bundle(issues: list[str], *, automatic: bool = False) -> None:
         _report_kas_bundle_spec_permissions(installed.version, issues)
         return
     print("  auth owner:  Kiro Crew vault (the only owner on this route)")
+    key_waits_note = kas_key_waits_note(quoted=True) if key_waits else ""
+    if key_waits_note:
+        print(f"               {key_waits_note}")
     if identity_line:
         print(f"  crew vault:  {identity_line}")
     # Ownership and health are separate facts: vault_holds_identity reads only

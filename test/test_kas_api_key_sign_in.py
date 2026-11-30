@@ -13,9 +13,10 @@ from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew.acp import kas_bundle
+from kiro_crew.acp import kas_bundle, kas_route
 from kiro_crew.acp.harness import kas as kas_harness
 from kiro_crew.acp.harness.base import SpawnContext
+from kiro_crew.agent_sdk import host_auth
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 from kiro_crew.auth import bridge
 from kiro_crew.config import loader as loader_mod
@@ -84,9 +85,39 @@ def test_on_with_no_key_anywhere_keeps_the_vault(inputs):
     assert bridge.api_key_sign_in_applies({}) is False
 
 
+def test_the_key_waits_only_while_a_stored_sign_in_keeps_it_out(inputs, monkeypatch):
+    """The other half of the predicate: same opt-in, machine mode and key, with a
+    sign-in stored. A workload identity is not a sign-in a sign-out removes."""
+    environ = {"KIRO_API_KEY": _KEY}
+    assert bridge.api_key_waits_on_sign_out(environ) is False  # empty vault: the key signs in
+    inputs["vault"] = True
+    assert bridge.api_key_waits_on_sign_out(environ) is True
+    assert bridge.api_key_waits_on_sign_out({}) is False  # no key to wait
+    inputs["on"] = False
+    assert bridge.api_key_waits_on_sign_out(environ) is False
+    inputs["on"] = True
+    monkeypatch.setattr("kiro_crew.workload_identity.active", lambda: True)
+    assert bridge.api_key_waits_on_sign_out(environ) is False
+    monkeypatch.setattr("kiro_crew.workload_identity.active", lambda: False)
+    monkeypatch.setattr(
+        "kiro_crew.agent_sdk.kas_machine.configured_machine_auth", lambda: SimpleNamespace()
+    )
+    assert bridge.api_key_waits_on_sign_out(environ) is False
+
+
 def _bundle(tmp_path):
     return SimpleNamespace(
         version="0.66.104", node_version="22", node_bin=tmp_path / "node", acp_server=tmp_path / "s"
+    )
+
+
+def _spawn_context(tmp_path):
+    return SpawnContext(
+        agent="a",
+        work_dir=str(tmp_path),
+        model=None,
+        environ={"KIRO_API_KEY": _KEY},
+        home=tmp_path,
     )
 
 
@@ -98,14 +129,7 @@ async def _bundle_plan(monkeypatch, tmp_path, applies):
     monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
     monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: _bundle(tmp_path))
     monkeypatch.setattr(kas_harness, "api_key_sign_in_applies_off_loop", answer)
-    ctx = SpawnContext(
-        agent="a",
-        work_dir=str(tmp_path),
-        model=None,
-        environ={"KIRO_API_KEY": _KEY},
-        home=tmp_path,
-    )
-    return await kas_harness.KasHarness().resolve_spawn(ctx)
+    return await kas_harness.KasHarness().resolve_spawn(_spawn_context(tmp_path))
 
 
 @pytest.mark.asyncio
@@ -123,6 +147,29 @@ async def test_the_bundle_plan_stays_crew_owned_otherwise(monkeypatch, tmp_path)
     plan = await _bundle_plan(monkeypatch, tmp_path, applies=False)
     assert plan.engine_bundle is True
     assert plan.host_auth is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stored", [True, False])
+async def test_a_sign_in_message_names_the_sign_out_only_where_the_key_waits(
+    inputs, monkeypatch, tmp_path, stored
+):
+    """The opt-in is on and the key is set. With a sign-in stored, the engine is
+    started on it and its sign-in message ends with the sign-out that lets the key
+    in; with none, the key signs in and the message names no sign-out."""
+    inputs["vault"] = stored
+    monkeypatch.delenv("KIROCREW_POD", raising=False)
+    monkeypatch.setattr(kas_route, "_LAST_SPAWN_ROUTE", None)
+    monkeypatch.setattr(kas_harness, "_bundle_route_selected", lambda: True)
+    monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: _bundle(tmp_path))
+    harness = kas_harness.KasHarness()
+    plan = await harness.resolve_spawn(_spawn_context(tmp_path))
+    assert plan.engine_bundle is True
+    assert plan.host_auth is stored  # Crew-owned on the stored sign-in, else the key's
+    assert kas_route.last_spawn_route() == harness.spawn_route
+    message = host_auth.signed_out_message(ACP_BACKEND_KAS, route=harness.spawn_route)
+    assert ("run `kirocrew kas logout`, then `kirocrew restart`." in message) is stored
+    assert _KEY not in message
 
 
 @pytest.mark.parametrize("host_auth, spared", [(True, True), (False, False)])

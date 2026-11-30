@@ -1131,7 +1131,35 @@ def _with_kas_route(backend: str, text: str, *, quoted: bool, route: Any = _LAST
             # one that failed, so both remedies are named.
             return f"{route.describe()}. Run {command} in your terminal, or: {text}"
         return f"{route.describe()}. Run {command} in your terminal, then send your message again."
-    return text if route is None else f"{route.describe()}. {text}"
+    if route is None:
+        return text
+    note = kas_key_waits_note(quoted=quoted) if getattr(route, "key_waits", False) else ""
+    # After the sentence, so the sentence still reads back as its route
+    # (:func:`kas_sentence_route`).
+    return f"{route.describe()}. {text} {note}" if note else f"{route.describe()}. {text}"
+
+
+def kas_key_waits_note(*, quoted: bool, environ: Optional[Mapping[str, str]] = None) -> str:
+    """What to do when a stored Kiro Crew sign-in keeps ``KIRO_API_KEY`` from signing in.
+
+    For a caller that knows it does (``KasRoute.key_waits``,
+    ``auth.bridge.api_key_waits_on_sign_out``): the stored sign-in wins over the
+    key, expired or not, so signing in again is one way out and removing the
+    sign-in is the other. *quoted* wraps the commands in backticks, the message
+    form; the panel renders a remedy as plain text. ``""`` inside a pod, whose
+    own data home and restart the bare commands would miss: they would sign out
+    and restart the host's Kiro Crew. Reads the environment only.
+    """
+    if (os.environ if environ is None else environ).get("KIROCREW_POD") == "1":
+        return ""
+    logout, restart = "kirocrew kas logout", "kirocrew restart"
+    if quoted:
+        logout, restart = f"`{logout}`", f"`{restart}`"
+    return (
+        "KIRO_API_KEY is set and agent.kas_api_key_sign_in is on, but the sign-in stored "
+        "in Kiro Crew is used first, even an expired one. To sign in with the key instead, "
+        f"run {logout}, then {restart}."
+    )
 
 
 def sign_in_remedy(

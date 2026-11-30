@@ -44,7 +44,15 @@
 > callback), Crew answers no credential callback for that process, and the
 > identity sweep counts the key (`receives_kiro_cli_api_key`), so a key change or a
 > later Kiro sign-in retires the process. A stored sign-in still wins, even an
-> expired one, and with the setting off an ambient key keeps being stripped. `kirocrew doctor` names the key as
+> expired one, and with the setting off an ambient key keeps being stripped. While a
+> stored sign-in keeps a set key out (`auth.bridge.api_key_waits_on_sign_out`), the
+> bundle spawn records it on its route (`KasRoute.key_waits`), and a KAS sign-in
+> message for that engine and `kirocrew doctor`'s `auth owner:` row end with the way
+> out (`host_auth.kas_key_waits_note`): `kirocrew kas logout`, then `kirocrew restart`.
+> Not inside a pod, where those commands would act on the host's Kiro Crew. The
+> sentence follows the signed-out sentence, so the row stays a signed-out row; the
+> dashboard draws that row as its sign-in strip, whose title is fixed, so there the
+> sentence is read in the row's text (Slack, the CLI) and on the model-refused error. `kirocrew doctor` names the key as
 > the auth owner then, and the turn-starting readiness gate
 > (`kiro_readiness.kas_crew_signin_ready`) accepts it, from the setting for a cold
 > start and from that process's own launch for a live session the turn keeps. The dashboard reads the

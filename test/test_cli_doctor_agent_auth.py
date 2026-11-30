@@ -679,6 +679,27 @@ class TestDoctorKasBundle:
         assert f"crew vault:  {detail}" in out
         assert kas_bundle.KAS_BUNDLE_SIGN_IN_REMEDY in out
         assert "auth owner:  Kiro Crew vault" in out
+        assert "kirocrew kas logout" not in out
+
+    def test_a_stored_sign_in_that_keeps_the_key_out_names_the_sign_out(
+        self, monkeypatch, capsys, tmp_path
+    ):
+        """``agent.kas_api_key_sign_in`` is on and the key is set, but a stored
+        sign-in owns the route: the row says how to let the key in."""
+        from kiro_crew.agent_sdk import kas_bundle
+
+        installed = self._installed(tmp_path, kas_bundle.KAS_PIN_VERSION)
+        monkeypatch.setattr(kas_bundle, "installed_bundle", lambda: installed)
+        monkeypatch.setattr(kas_bundle, "installed_versions", lambda: [installed.version])
+        monkeypatch.setattr("kiro_crew.auth.bridge.vault_holds_identity", lambda: True)
+        detail = "social/Google, expired, refresh token rejected -> not usable"
+        monkeypatch.setattr("kiro_crew.auth.bridge.describe_vault_identity", lambda: detail)
+        monkeypatch.setattr("kiro_crew.auth.bridge.api_key_waits_on_sign_out", lambda environ: True)
+        monkeypatch.delenv("KIROCREW_POD", raising=False)
+        cli_doctor._doctor_kas([])
+        out = capsys.readouterr().out
+        assert "auth owner:  Kiro Crew vault" in out
+        assert "run `kirocrew kas logout`, then `kirocrew restart`." in out
 
 
 class TestDoctorAgentAuthOnTheBundleRoute:

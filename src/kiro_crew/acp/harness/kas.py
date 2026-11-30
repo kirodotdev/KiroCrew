@@ -72,6 +72,7 @@ from kiro_crew.acp.kas_endpoints import CLOUD_CONFIG_ENDPOINT_ENV
 from kiro_crew.acp.kas_host_auth import (
     answer_get_access_token,
     api_key_sign_in_applies_off_loop,
+    api_key_waits_on_sign_out_off_loop,
     vault_holds_identity_off_loop,
 )
 from kiro_crew.acp.kas_mcp_json_legacy import legacy_mcp_json
@@ -651,6 +652,10 @@ class KasHarness(MembershipHarness):
         from kiro_crew.acp.session_handle import AcpRuntimeError
         from kiro_crew.config.loader import KiroCrewConfig
 
+        # A stored sign-in that wins over a key the operator turned on: recorded
+        # on the route, so a sign-in message for this engine names the sign-out.
+        if await api_key_waits_on_sign_out_off_loop(ctx.environ):
+            route = replace(route, key_waits=True)
         kas_route_mod.note_spawn_route(route)
         self.spawn_route = route
         bundle = await asyncio.to_thread(kas_bundle_mod.installed_bundle)
