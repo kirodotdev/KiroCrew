@@ -979,13 +979,21 @@ is stdio.
   runtimes' grant stores whether they hold a
   grant for the url to set `authGrantPresent`: kiro-cli's cache (a stat of its
   paired grant artifacts) and the KAS grant vault (whether an entry name is
-  listed; see below). A server whose sign-in Crew holds (`crew_oauth.owns`:
-  `dashboard.feature_previews.crew_oauth` on KAS) is the exception: `authGrantPresent` is
+  listed; see below). A server whose sign-in Crew holds (an MCP Servers page
+  server whose Crew grant is held and bridged, `crew_oauth.routed_custom_key`,
+  read under that owner key even when named for a card's slug; else
+  `crew_oauth.owns`: `dashboard.feature_previews.crew_oauth` on KAS) is the
+  exception: `authGrantPresent` is
   Crew's vault (`crew_oauth.holds_grant`) and the row carries `authCrewHeld`,
   so the table drops Sign in again and the KAS caveat, both false there because
-  Crew serves KAS chats through its proxy. A cached Crew answer is not served
-  once custody ends (flag off, or chats leave KAS): the row reads Not verified
-  until the next probe. Three wordings follow, one per answer
+  Crew serves KAS chats through its proxy. The listing reads Crew's custody and
+  grant live, not from the probe cache: custody through the bridge's own
+  routing (`crew_oauth.routed_slug`), and `authGrantPresent` from Crew's vault
+  under the key that routing names (the owner key for an MCP Servers page
+  server, the slug for a card's own row). A deleted grant, a card taking a
+  server over, the flag turned off or chats leaving KAS therefore shows at
+  once; a row Crew no longer serves reads Not verified until the next probe.
+  Three wordings follow, one per answer
   the pair supports:
 
   | Evidence | Badge | Why |

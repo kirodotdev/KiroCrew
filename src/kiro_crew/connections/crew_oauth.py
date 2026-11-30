@@ -506,6 +506,19 @@ def configured_entry_routed(slug: str) -> bool | None:
     return None
 
 
+def routed_custom_key(name: str, url: str, headers: Any, declared_type: str) -> str:
+    """The :func:`custom_key` a chat reaches this owner-added row through, else ``""``. Blocking.
+
+    :func:`routed_slug` for the chat backend over the row's url, headers and
+    type (a legacy SSE server keeps its own path), so the row agrees with the bridge.
+    """
+    from kiro_crew.connections.oauth_clients import provider_for_server
+
+    entry = {"url": url, "headers": headers, "type": declared_type}
+    key = routed_slug(name, entry, provider_for_server)
+    return key if is_custom_key(key) else ""
+
+
 def owns(slug: str) -> bool:
     """Whether Crew's sign-in serves *slug* on this gateway: Connect, status. Blocking."""
     return manages(slug) and configured_entry_routed(slug) is not False
