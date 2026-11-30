@@ -116,6 +116,12 @@ ROUTES: Final[dict[tuple[str, str], RouteAccess]] = {
     ),
     ("POST", "/api/memory/copy-jobs/start"): RouteAccess("memory.copy_jobs.start", UNSTABLE),
     ("POST", "/api/memory/copy-jobs/undo"): RouteAccess("memory.copy_jobs.undo", UNSTABLE),
+    # Owner dashboard only (handlers/browser_live_views.py); returns the slot's tab list.
+    ("POST", "/api/browser/live/views/tabs"): RouteAccess("browser.live.views.list", UNSTABLE),
+    # Owner dashboard only; starts a second live view of one of the slot's own tabs.
+    ("POST", "/api/browser/live/views/open"): RouteAccess("browser.live.views.open", UNSTABLE),
+    # Owner dashboard only; ends a second live view.
+    ("POST", "/api/browser/live/views/close"): RouteAccess("browser.live.views.close", UNSTABLE),
     # Owner gate (handlers/connections_app_manifest.py); writes nothing.
     # Owner dashboard only, lane-checked; removes only a failed launch that left
     # nothing behind (dashboard/handlers_cloud_launch_close.py).
