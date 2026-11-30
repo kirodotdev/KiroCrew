@@ -477,6 +477,9 @@ from conftest_resets_session_search import (  # noqa: E402,F401 -- bound for pyt
 from conftest_resets_shared_crew import (  # noqa: E402,F401 -- bound for pytest and importers
     _reset_ssm_invite_store,
 )
+from conftest_resets_slack_shared_marks import (  # noqa: E402,F401 -- bound for pytest and importers
+    _fresh_shared_session_marks,
+)
 from conftest_resets_slot_save import (  # noqa: E402,F401 -- bound for pytest and importers
     _fresh_text_as_written,
 )
@@ -1779,6 +1782,8 @@ def gateway_posts(request, _floor_monkeypatch):
     have failed (and ``_emit_directive`` would have silently swallowed it). The
     stub returns ``{}``: falsy for ``.get("ok")`` readers and free of
     ``"error"``, it invents no success shape the real ``_post`` never promised.
+    The one exception is ``/api/sessions/history-access``, which answers the
+    ``{"ok": true}`` the gateway gives every unmarked session.
 
     Opting back in stays explicit and layered: a test's own
     ``monkeypatch.setattr(mcp_core, "_post", ...)`` simply replaces this stub
@@ -1823,7 +1828,9 @@ def gateway_posts(request, _floor_monkeypatch):
 
     def _capture(path: str, body: dict | None = None, **kwargs) -> dict:
         posted.append((path, json.loads(json.dumps(body)) if body is not None else None))
-        return {}
+        # The conversation tools read a transcript only on the gateway's own
+        # ``{"ok": true}`` for an unmarked session (dashboard/shared_turn.py).
+        return {"ok": True} if path == "/api/sessions/history-access" else {}
 
     _floor_monkeypatch.setattr(mcp_core, "_post", _capture)
     _floor_monkeypatch.setattr(

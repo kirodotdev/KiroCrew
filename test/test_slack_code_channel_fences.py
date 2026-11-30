@@ -1176,6 +1176,7 @@ async def test_the_linked_route_asks_the_callers_gate_last(admits: bool) -> None
     type(slot).running = PropertyMock(return_value=False)
     type(slot).window_pending = PropertyMock(return_value=False)
     slot.key = "slot1"
+    slot.linked_session_key = ""
     slot._queue = []
     ds = MagicMock()
     ds.get_linked_slot = MagicMock(return_value=slot)
@@ -1320,6 +1321,7 @@ def _real_route_slot(key: str = "slot1") -> Any:
     type(slot).running = PropertyMock(return_value=False)
     slot.window_pending = False
     slot.key = key
+    slot.linked_session_key = ""
     slot._queue = []
     return slot
 

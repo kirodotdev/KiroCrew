@@ -175,6 +175,11 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_post("/api/spawn/{agent_id}/continue", handlers.api_spawn_continue)
     app.router.add_post("/api/spawn/{agent_id}/steer", handlers.api_spawn_steer)
     app.router.add_post("/api/spawn/{agent_id}/release", handlers.api_spawn_release)
+    # The conversation tools' question before a transcript read; a session a Slack
+    # shared user drives is refused it (dashboard/shared_turn.py). MCP-only.
+    from kiro_crew.dashboard.shared_turn import HISTORY_ACCESS_PATH, api_history_access
+
+    app.router.add_post(HISTORY_ACCESS_PATH, api_history_access)
     app.router.add_get("/api/lessons", handlers.api_lessons)
     app.router.add_post("/api/lessons", handlers.api_lessons_create)
     app.router.add_delete("/api/lessons", handlers.api_lessons_delete)
