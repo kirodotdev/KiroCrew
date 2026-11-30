@@ -858,8 +858,9 @@ live one), so a click during the overlap reaches the card sliding in, never
 the one flying out. Under `prefers-reduced-motion`
 (`useReducedMotion`) enter and exit are plain fades (the exit still drops
 pointer events) and neither the slot fill nor the deck/list switch does any
-layout animation. Escape dismisses the topmost card; arrival never moves
-focus.
+layout animation. Escape dismisses the whole stack, so one press clears every
+card off the page controls under it (each note stays unread in the bell);
+arrival never moves focus.
 
 ### Setting
 
