@@ -34,7 +34,7 @@ from kiro_crew.dashboard.chat_utils import (
     history_corpus_unreadable,
     slot_history_key,
 )
-from kiro_crew.dashboard.handlers._shared_route_guards import cron_slot_creator
+from kiro_crew.dashboard.handlers._shared import cron_slot_creator
 from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.mate_folders import inherited_folder
