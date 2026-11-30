@@ -23,9 +23,9 @@ export interface BuiltinAppEntry {
    * page's app identity, and the platform namespaces persisted view state and
    * cached data to it.
    *
-   * Explicit data rather than derived from the route, because the two are not
-   * the same thing: `/worlds` belongs to the app `agent-worlds`, so
-   * `route.slice(1)` would mint `worlds` — not an app, agreed with by nothing
+   * Explicit data rather than derived from the route, because the two need not
+   * be the same thing: a route that differs from its app's name would make
+   * `route.slice(1)` mint a name that is not an app, agreed with by nothing
    * else on the platform. Since the appId becomes a storage-key and query-key
    * prefix, a wrong one is not a cosmetic slip: it is a permanent namespace
    * holding state no other reader can find.
@@ -51,11 +51,10 @@ export interface BuiltinAppEntry {
  * That's it — no App.tsx changes needed.
  *
  * `appId` must be the `name` from that app.json, and
- * `builtinRegistry.identity.test.ts` fails if it is not — including the
- * `/worlds` → `agent-worlds` case, where the route and the app name differ.
+ * `builtinRegistry.identity.test.ts` fails if it is not: the route alone does
+ * not name the app.
  */
 export const BUILTIN_COMPONENT_REGISTRY: Record<string, BuiltinAppEntry> = {
-  '/worlds': { component: lazy(() => import('../pages/WorldsPage')), appId: 'agent-worlds' },
   '/auto-improvement': { component: lazy(() => import('./auto-improvement/AutoImprovementPage')), appId: 'auto-improvement' },
   '/auto-research': { component: lazy(() => import('./auto-research/ResearchLabPage')), appId: 'auto-research' },
   '/aws-control': { component: lazy(() => import('./aws-control/AwsControlPage')), appId: 'aws-control' },

@@ -529,10 +529,10 @@ one is a rule:
   (15 of 22 red from one edit). Install fake timers after the last real-timer wait,
   and restore them in an `afterEach` that runs whether or not the test threw.
 - **A synchronous simulation is CPU time, and a file-wide ceiling does not know
-  that.** `MissionControlSceneCoverage`'s errand tests step the scene frame by frame
-  through its own 1800+-frame idle timer with a full canvas draw per frame — ~8s of
-  pure CPU on an idle laptop and past 15s the moment the host is shared. Nothing in
-  them waits on a timer or a promise, so no `waitFor` change helps: give exactly
+  that.** A test that steps a canvas scene frame by frame through an 1800+-frame
+  idle timer, with a full draw per frame, spends ~8s of pure CPU on an idle laptop
+  and past 15s the moment the host is shared. Nothing in such tests waits on a timer
+  or a promise, so no `waitFor` change helps: give exactly
   those tests an explicit `it(name, { timeout }, fn)` ceiling, say in a comment why
   the work is real and how it is bounded (the frame budgets), and leave the file-wide
   `testTimeout` alone for everything else.

@@ -187,20 +187,6 @@
       "refused_page_title": "{{route}} could not load",
       "retry": "Retry"
     },
-    "agentWorlds": {
-      "manifest": {
-        "description": "Turns your running agents into characters in an animated pixel-art scene, so a glance tells you how busy Kiro Crew is. Each active agent appears as a sprite that reacts as work starts and finishes, across themed scenes from a classic office to a wizard tower or an underwater lab. Pop it out into its own window to keep it on a second screen while you work.",
-        "display_name": "Agent Worlds",
-        "highlight_1": "Live view of which agents are running, as characters rather than a list",
-        "highlight_2": "Themed scenes including Office, Panda Den, Neural Net, Wizard Tower, and Deep Lab",
-        "highlight_3": "Pop out into a separate window for a second monitor; scene choice stays in sync",
-        "highlight_4": "Remembers your chosen scene between visits",
-        "highlight_5": "Purely a visualization — it never changes what your agents do",
-        "page_label": "Worlds",
-        "use_case_1": "Keep an at-a-glance, second-screen view of live agents, crons, and subagents while a crew is working.",
-        "configuration_1": "Enable the app, open Agent Worlds, choose a scene, and optionally pop it out; no credentials or external service are required."
-      }
-    },
     "autoImprovement": {
       "findingDetail": {
         "build": "build",
@@ -6469,19 +6455,6 @@
     "usePanelTabs": {
       "git": "Git"
     },
-    "useSceneInteraction": {
-      "approve": "Approve",
-      "click_for_thread": "click for thread",
-      "close_thread_view": "Close thread view",
-      "couldn_t_load_messages": "Couldn't load messages",
-      "deny": "Deny",
-      "kiro_is_working": "kiro is working…",
-      "loading_thread": "Loading thread…",
-      "needs_approval": "needs approval:",
-      "no_messages_yet": "No messages yet",
-      "open_chat": "Open chat",
-      "waiting_on_approval": "Waiting on approval:"
-    },
     "frameLinkBridge": {
       "openHost": "Open {{host}}"
     },
@@ -12310,20 +12283,6 @@
       "webhook_settings_are_unavailable": "Webhook settings are unavailable",
       "webhooks": "Webhooks",
       "unassigned": "Unassigned"
-    },
-    "worldsPage": {
-      "agent_worlds": "Agent Worlds",
-      "focus_popout": "Focus popout",
-      "playing_in_popout_window": "Playing in popout window",
-      "pop_out_to_separate_window": "Pop out to separate window",
-      "agents_present_one": "{{n}} agent present",
-      "agents_present_other": "{{n}} agents present",
-      "agents_active_one": "{{n}} active",
-      "agents_active_other": "{{n}} active",
-      "slots_open_one": "{{n}} slot open",
-      "slots_open_other": "{{n}} slots open",
-      "summary": "{{present}} · {{active}} · {{open}}",
-      "scene_button": "{{label}} scene: {{desc}}"
     },
     "layoutEditorHarness": {
       "title": "Layout editor harness",

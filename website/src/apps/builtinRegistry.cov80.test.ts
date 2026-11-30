@@ -104,12 +104,13 @@ describe('registerBuiltinComponents', () => {
   })
 
   it('lets the core win a duplicate route, loudly in dev/test', () => {
-    const core = BUILTIN_COMPONENT_REGISTRY['/worlds']
+    const route = CORE_ROUTES[0]
+    const core = BUILTIN_COMPONENT_REGISTRY[route]
     const shadow = lazy(async () => ({ default: Dummy }))
     expect(() =>
-      registerBuiltinComponents({ '/worlds': { component: shadow, appId: 'agent-worlds' } }),
+      registerBuiltinComponents({ [route]: { component: shadow, appId: core.appId } }),
     ).toThrow(/already registered/)
-    expect(getBuiltinApp('/worlds')).toBe(core)
+    expect(getBuiltinApp(route)).toBe(core)
   })
 
   it.each([

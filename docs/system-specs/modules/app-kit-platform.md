@@ -6363,37 +6363,42 @@ Opening a session in the chat stays `useChatLauncher().openChat({ slotKey })`; r
 session's messages, the cron list and the subagent list stay scoped reads
 (`GET /api/chat/slots/<key>`, `GET /api/crons`, `GET /api/spawn`).
 
-Agent Worlds' wheel copy declares what its page calls today (owner ruling of 2026-11-13 on
+Agent Worlds declares what its built-in page called (owner ruling of 2026-11-13 on
 #26967, comment 6841699202: an app gets what its built-in already uses, declared in the
 wheel copy first so adoption is no widening): `=/api/chat`, `/api/chat/slots`,
 `/api/approvals`, `=/api/crons`, `=/api/spawn`, `=/api/config/default-agent` and
 `=/api/dashboard/config`. The two families are bare because their key is a path segment;
-every other entry is exact. The app repository declares the same list. Pinned by
-`test/test_builtin_permission_parity.py`, which registers the real wheel copy and asks
-`permission_refusal` of that list (None), and `test/test_agent_worlds_permission_parity.py`,
-which asks it of the list plus one path and of a bare
-`/api/chat` (`permission_widening`). The built-in page itself is unchanged.
+every other entry is exact. The wheel ships no copy of the app, so its pin row's
+`deletedCopy` freezes that list (§ 33, "A pin row with no wheel copy"), and the app
+repository declares the same list. Pinned by `test/test_agent_worlds_permission_parity.py`,
+which reads the frozen copy from the shipped pin table and asks E9 (`widening_refusal`
+against `deleted_copy_baseline`) of the repository's list (None), of that list plus one
+path and of a bare `/api/chat` (`permission_widening`), and checks that the frozen entries
+reach every path the page calls and none of the paths beside them.
 `AppSdkHostSessions.test.tsx` pins the three answers, each member's own admission, that
 every request the members send is admitted by the documented list, the create without
 `embed_app`, both decide routes, the decide outcomes, the reject-only approval and the
 forged approval.
 
-The wheel pins Agent Worlds (`apps/adoption-pins.json`, § 33) at
-`KiroCrewCaptain/kirocrew-app-agent-worlds` with `minAppSdkLevel` 8, the level of this
-export, which its page calls (`adoption_pin.py` reads only the manifest and Python, so
-on its own it finds the exact `permissions.api` entries at level 7). A host whose record
-is builtin-owned swaps it in place onto that tree at a restart, keeping `data/`,
-`.app_secret`, the approved grants and `enabled`; the rail keeps `/worlds` and the
-`Gamepad2` glyph, the scene a person chose comes back from the same saved-state keys, and
-the wheel copy's `version` is the pinned one (D12). Its repository's `app.json` declares
-the list above and nothing else, so E9 holds nothing back. A fix to the app lands in that
-repository first; a change to the wheel copy needs its `App repo:` line.
+Agent Worlds (`agent-worlds`) ships no wheel copy and keeps only its pin row
+(`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-agent-worlds` with
+`minAppSdkLevel` 8, the level of this export, which its page calls (`adoption_pin.py`
+reads only the manifest and Python, so on its own it finds the exact `permissions.api`
+entries at level 7). A host whose record is still builtin-owned swaps it in place onto
+that tree at a restart, keeping `data/`, `.app_secret`, the approved grants and
+`enabled`; the rail keeps `/worlds` and the `Gamepad2` glyph from the row's `legacyNav`,
+and the scene a person chose comes back from the same saved-state keys. Its
+repository's `app.json` declares the list above and nothing else, so E9 holds nothing
+back. A new session the adopted page starts is a `create` of this export, so it starts
+on the default approval mode, not the person's stored one: the app SDK is an OTHER
+create site (`newChatStartModeCallsites.test.ts`). A fix to the app lands in that
+repository.
 
 Writers: `website/src/app-sdk/hostSessions.ts`, `website/src/app-sdk/index.ts`,
 `website/src/app-sdk/scopedApi.ts` (`permissionDenied`, the one refusal both share),
 `website/src/api/client/approvals.ts` (`decideApprovalPath`, the route both the decide and
 its check read), `website/public/vendor/kirocrew-app-sdk.mjs`,
-`apps/builtins/agent_worlds/app.json`.
+`apps/adoption-pins.json` (Agent Worlds' frozen row).
 
 ## 18k. An app web origin is the app's own origin on the dashboard's port
 
@@ -9086,7 +9091,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third and PPTX Maker the fourth. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth and Agent Worlds the fifth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can.
@@ -9131,8 +9136,8 @@ both paths and compares their grants, `test_a_pin_that_declares_more_than_the_fr
 `test_a_shipped_row_carries_a_deleted_copy_exactly_when_its_wheel_copy_is_gone`,
 `test_a_grant_family_registered_later_is_frozen_with_no_change`,
 `test_a_frozen_copy_stands_for_the_record_registering_that_copy_writes` and the
-`freeze` and `verify` tests). Personal Shopper's, Create Folders From Project's, Meetings'
-and PPTX Maker's rows each carry the copy frozen from the parent of the commit that deleted it.
+`freeze` and `verify` tests). Personal Shopper's, Create Folders From Project's, Meetings',
+PPTX Maker's and Agent Worlds' rows each carry the copy frozen from the parent of the commit that deleted it.
 
 **The row freezes the limit inputs too.** Rows 1 to 4 and 9 of the table below are
 limits whose input only the wheel copy supplied, so with the copy deleted each failed
