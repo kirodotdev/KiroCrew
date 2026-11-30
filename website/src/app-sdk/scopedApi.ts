@@ -390,7 +390,7 @@ const NO_EVENTS: string[] = []
  *  real function keeps that contract honest — React tolerates `undefined` there, so
  *  this is about the contract, not about avoiding a crash. */
 const noopSubscribe = () => () => {}
-/** The host's own toast bus, the same `mc:notify` event AppHost dispatches. */
+/** The host's own toast bus, which AppHost and spec-builder each hand-wrote. */
 const hostNotify = (message: string, opts?: { type?: 'info' | 'success' | 'error' }) => {
   window.dispatchEvent(new CustomEvent('mc:notify', { detail: { message, ...opts } }))
 }

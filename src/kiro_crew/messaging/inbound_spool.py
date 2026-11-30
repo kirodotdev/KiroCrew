@@ -48,8 +48,8 @@ WhatsApp spools DMs only; group routes belong to that re-dispatch design.
 Bounding, in one primitive
 --------------------------
 The tree had no store combining a COUNT cap and an AGE horizon:
-``jsonl_util.rotate_jsonl_at`` gives cap-on-append and the subagent tombstone
-sweep gives an age sweep. This
+``jsonl_util.rotate_jsonl_at`` gives cap-on-append, the spec-builder tombstones
+give slice-on-write, and the subagent tombstone sweep gives an age sweep. This
 module is that combination, because a wedged gateway that crash-loops through
 shutdown would otherwise accumulate a replay storm for the next start:
 
