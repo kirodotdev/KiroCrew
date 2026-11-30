@@ -136,6 +136,11 @@ class HostTokenRetryLater(Exception):
 class HostTokenSource(Protocol):
     """The seam between the relay client and whatever renews the host token."""
 
+    @property
+    def endpoint_id(self) -> str:
+        """The endpoint ID the backend named for this Crew, or ``""`` while none has."""
+        ...
+
     async def current(self) -> HostCredential:
         """The newest host token this source holds, fetching one if it has none."""
         ...
@@ -182,6 +187,10 @@ class UnavailableHostTokenSource:
         "(and tunnel.relay_lease_url for a lease service other than the built-in one) "
         "so the Crew can hold a lease"
     )
+
+    @property
+    def endpoint_id(self) -> str:
+        return ""
 
     async def current(self) -> HostCredential:
         raise HostTokenUnavailable(self.MESSAGE)

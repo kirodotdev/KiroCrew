@@ -231,6 +231,114 @@ async def test_crews_gives_last_seen_in_whole_epoch_seconds(viewer, monkeypatch)
     assert [c["lastSeenAt"] for c in crews] == [1762470000, None]
 
 
+def _own_crew(monkeypatch, provider: Any) -> None:
+    """Install *provider* as the context's tunnel provider for the handler's read."""
+    monkeypatch.setattr(
+        "kiro_crew.platform.context.current_context", lambda: SimpleNamespace(tunnel=provider)
+    )
+
+
+def _listing(monkeypatch, *crews: cps.CrewEndpoint) -> None:
+    async def _list(url, bearer, *, crew_domain, token_type="", profile_arn=""):
+        return cps.CrewList(crews)
+
+    monkeypatch.setattr(cps, "list_crew_endpoints", _list)
+
+
+@pytest.mark.asyncio
+async def test_crews_leaves_out_the_crew_this_dashboard_runs_on(
+    viewer, monkeypatch, caplog
+) -> None:
+    caplog.set_level(logging.INFO)
+    other = dataclasses.replace(CREW, endpoint_id=OTHER, name="Other box")
+    _listing(monkeypatch, CREW, other)
+    _own_crew(monkeypatch, SimpleNamespace(kiro_relay=True, own_endpoint_id=lambda: EP))
+    async with _client() as client:
+        resp = await client.get("/api/relay-viewer/crews")
+        crews = (await resp.json())["crews"]
+    assert [c["endpointId"] for c in crews] == [OTHER]
+    assert "relay viewer: crews -> 1 listed" in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_crews_leaves_out_this_crew_by_endpoint_not_by_name(viewer, monkeypatch) -> None:
+    twin = dataclasses.replace(CREW, endpoint_id=OTHER)
+    _listing(monkeypatch, CREW, twin)
+    _own_crew(monkeypatch, SimpleNamespace(kiro_relay=True, own_endpoint_id=lambda: EP))
+    async with _client() as client:
+        resp = await client.get("/api/relay-viewer/crews")
+        crews = (await resp.json())["crews"]
+    assert [(c["endpointId"], c["name"]) for c in crews] == [(OTHER, "Build box")]
+
+
+@pytest.mark.asyncio
+async def test_crews_is_empty_when_this_crew_was_the_only_one(viewer, monkeypatch) -> None:
+    _own_crew(monkeypatch, SimpleNamespace(kiro_relay=True, own_endpoint_id=lambda: EP))
+    async with _client() as client:
+        resp = await client.get("/api/relay-viewer/crews")
+        body = await resp.json()
+    assert resp.status == 200
+    assert body["crews"] == []
+
+
+@pytest.mark.parametrize(
+    "provider",
+    [
+        pytest.param(SimpleNamespace(kiro_relay=True, own_endpoint_id=lambda: ""), id="no lease"),
+        pytest.param(
+            SimpleNamespace(kiro_relay=True, own_endpoint_id=lambda: "c" * 24), id="another id"
+        ),
+        pytest.param(SimpleNamespace(), id="not the relay"),
+        pytest.param(SimpleNamespace(own_endpoint_id=lambda: EP), id="an edition's own tunnel"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_crews_lists_every_crew_while_this_crews_endpoint_is_unknown(
+    viewer, monkeypatch, provider
+) -> None:
+    _listing(monkeypatch, CREW, dataclasses.replace(CREW, endpoint_id=OTHER))
+    _own_crew(monkeypatch, provider)
+    async with _client() as client:
+        resp = await client.get("/api/relay-viewer/crews")
+        crews = (await resp.json())["crews"]
+    assert [c["endpointId"] for c in crews] == [EP, OTHER]
+
+
+@pytest.mark.asyncio
+async def test_the_notices_still_see_this_crew_so_it_never_reads_as_new(
+    viewer, monkeypatch
+) -> None:
+    own_team = dataclasses.replace(TEAM_CREW, endpoint_id=EP)
+    _listing(monkeypatch, own_team, dataclasses.replace(TEAM_CREW, endpoint_id=OTHER))
+    _own_crew(monkeypatch, SimpleNamespace(kiro_relay=True, own_endpoint_id=lambda: EP))
+    announced: list[tuple[str, ...]] = []
+
+    async def _announce(request, crews):
+        announced.append(tuple(c.endpoint_id for c in crews))
+        return frozenset({OTHER})
+
+    monkeypatch.setattr(rv, "_announce", _announce)
+    async with _client() as client:
+        resp = await client.get("/api/relay-viewer/crews")
+        crews = (await resp.json())["crews"]
+    assert announced == [(EP, OTHER)]
+    assert [(c["endpointId"], c["unseen"]) for c in crews] == [(OTHER, True)]
+
+
+@pytest.mark.asyncio
+async def test_crews_leaves_out_this_crew_through_the_relay_provider(viewer, monkeypatch) -> None:
+    from kiro_crew.relay_client.provider import RelaySettings, RelayTunnelProvider
+
+    _listing(monkeypatch, CREW, dataclasses.replace(CREW, endpoint_id=OTHER))
+    source = SimpleNamespace(endpoint_id=EP)
+    settings = RelaySettings(enabled=True, host_url="", crew_domain="")
+    _own_crew(monkeypatch, RelayTunnelProvider(settings, token_source=source))
+    async with _client() as client:
+        resp = await client.get("/api/relay-viewer/crews")
+        crews = (await resp.json())["crews"]
+    assert [c["endpointId"] for c in crews] == [OTHER]
+
+
 @pytest.mark.asyncio
 async def test_crews_needs_the_owner(viewer) -> None:
     viewer.owner = False

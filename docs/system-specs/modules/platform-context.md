@@ -1209,7 +1209,10 @@ Wired sites:
   `relay_client/lease.py::LeaseHostTokenSource`: it calls `RenewCrewLease` on the
   answer's schedule with the credential `tunnel.relay_lease_credential` points at
   (`secret://NAME` or a file, never the value), and hands each new host token to
-  the client. When it is empty and no edition names the relay, the lease client
+  the client. The source's `endpoint_id` is the endpoint the last answer named
+  (`""` before one, or after a refusal dropped it); the provider and the lazy
+  wrapper read it as `own_endpoint_id()` so the relay viewer can leave this Crew
+  out of its Remote Crews list. When it is empty and no edition names the relay, the lease client
   calls the built-in control plane URL for the Crew's Region: the sign-in
   profile's (`lease.py::built_in_lease_url`), else
   `provider.py::RelaySettings.built_in_lease_url`: `tunnel.relay_lease_region`,

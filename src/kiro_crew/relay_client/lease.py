@@ -821,6 +821,11 @@ class LeaseHostTokenSource:
     def stopped_reason(self) -> str:
         return self._stopped
 
+    @property
+    def endpoint_id(self) -> str:
+        """The endpoint the last answer named; ``""`` before one, or after a refusal dropped it."""
+        return self._endpoint_id or ""
+
     # ── HostTokenSource ──
 
     async def current(self) -> HostCredential:
@@ -873,8 +878,9 @@ class LeaseHostTokenSource:
         self._people = _nobody
         self._reported_connected = False
         self._held = None
-        # A later start reads the instance ID and its saved leaseVersion again.
-        self._instance_id = self._lease_version = None
+        # A later start reads the instance ID and its saved leaseVersion again, and
+        # learns the endpoint from its first answer, as a fresh process does.
+        self._instance_id = self._lease_version = self._endpoint_id = None
         self._send_version = False
         self._held_until = self._next_at = self._hold_until = 0.0
         self._hold_reason = self._stopped = self._cannot_host_said = ""

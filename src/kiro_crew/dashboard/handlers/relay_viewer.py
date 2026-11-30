@@ -352,8 +352,27 @@ def _account(before: str, after: str, fields: dict[str, object]) -> Optional[dic
     return account
 
 
+def _own_endpoint_id() -> str:
+    """The endpoint ID this Crew's own lease named, or ``""`` while none has.
+
+    A personal Crew is one of the Crews the control plane lists to its owner, so
+    the list leaves it out by this ID; with no lease answer yet, or a tunnel
+    provider other than the Kiro relay, nothing is left out.
+    """
+    from kiro_crew.platform.context import current_context
+
+    tunnel = current_context().tunnel
+    if not getattr(tunnel, "kiro_relay", False):
+        return ""
+    read = getattr(tunnel, "own_endpoint_id", None)
+    return read() if callable(read) else ""
+
+
 async def api_relay_viewer_crews(request: web.Request) -> web.Response:
-    """GET /api/relay-viewer/crews: the Crews this person can open, with no token."""
+    """GET /api/relay-viewer/crews: the Crews this person can open, with no token.
+
+    The Crew this dashboard runs on is not listed (:func:`_own_endpoint_id`).
+    """
     settings = await _settings()
     if settings is None:
         return _off()
@@ -385,9 +404,14 @@ async def api_relay_viewer_crews(request: web.Request) -> web.Response:
     except cps.CpsRefused as exc:
         logger.info("relay viewer: crews -> %s", exc.code)
         return _refused(exc)
-    logger.info("relay viewer: crews -> %d listed", len(crews))
     after = await vault_identity_snapshot() if before else None
+    # The notices see the whole list: this Crew left out here would read as new to
+    # a later read made while its own ID is unknown.
     unseen = await _announce(request, crews)
+    own = _own_endpoint_id()
+    if own:
+        crews = cps.CrewList((c for c in crews if c.endpoint_id != own), crews.off_domain)
+    logger.info("relay viewer: crews -> %d listed", len(crews))
     body: dict[str, Any] = {"crews": [_entry(c, c.endpoint_id in unseen) for c in crews]}
     if crews.off_domain:
         # Listed Crews the dev relay domain setting alone left out: the setting is

@@ -2201,7 +2201,13 @@ window that relays none shows the host alone. Each relay row's second line reads
 "<type> · <status>": a `TEAM` Crew is "Shared" with a group icon (lucide `Users`),
 a `PERSONAL` Crew is "Private" with a lock icon (lucide `Lock`), and any other type
 shows its raw value with no icon. The "Shared with me" section on Remote Crew reads the
-same two type strings. The signed-in account line ("Signed in with ...") sits
+same two type strings. The Crew this dashboard runs on is not a remote Crew, so
+`GET /api/relay-viewer/crews` leaves it out of what the control plane listed, by
+the endpoint ID its own lease answer named (`RelayTunnelProvider.own_endpoint_id`,
+read through `current_context().tunnel`); while that ID is unknown (no lease answer
+yet, a refusal dropped it, a tunnel provider other than the Kiro relay) the list is
+the control plane's as is. Every other Crew, and this one when read from another
+machine, stays listed. The signed-in account line ("Signed in with ...") sits
 under the heading. When the dev relay domain setting
 (`tunnel.relay_viewer_relay_domain`) alone left listed Crews out
 (`relay_viewer.cps.CrewList.off_domain`), `GET /api/relay-viewer/crews` sends

@@ -496,6 +496,16 @@ class RelayTunnelProvider:
     def public_url(self) -> str:
         return self._client.public_url if self._client is not None else ""
 
+    def own_endpoint_id(self) -> str:
+        """This Crew's endpoint ID as its lease named it, or ``""`` while unknown.
+
+        The relay viewer leaves this Crew out of the Remote Crews list by it: a
+        personal Crew is one of the Crews the control plane lists to its own owner.
+        """
+        # shortcut: an edition's own source from before the property has none, and a
+        # list read must not fail on it; read it directly once every source names it.
+        return getattr(self._tokens, "endpoint_id", "")
+
     def status_snapshot(self) -> Optional[Dict[str, Any]]:
         if self._client is not None:
             return self._client.snapshot()

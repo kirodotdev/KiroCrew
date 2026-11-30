@@ -87,10 +87,13 @@ class TestSelection:
             assert isinstance(provider, bootstrap.LazyRelayTunnelProvider)
             assert provider.enabled() is True
             assert provider.public_url() == ""
-            # Composition starts nothing: no client, no status, no URL.
+            # Composition starts nothing: no client, no status, no URL, no endpoint.
             assert provider.status_snapshot() is None
+            assert provider.own_endpoint_id() == ""
             assert isinstance(provider.loaded(), RelayTunnelProvider)
             assert provider.public_url() == ""
+            # Loaded with no lease answer yet: the relay provider's own "".
+            assert provider.own_endpoint_id() == ""
             # The tunnel status reads this marker without importing the relay client.
             assert provider.kiro_relay is True and provider.loaded().kiro_relay is True
         assert getattr(DefaultTunnelProvider(), "kiro_relay", False) is False

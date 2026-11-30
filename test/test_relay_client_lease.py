@@ -335,6 +335,59 @@ async def test_the_first_call_carries_the_credential_and_asks_for_a_host_token(
     assert lease.requests[1]["body"]["crewInstanceId"] == body["crewInstanceId"]
 
 
+async def test_the_endpoint_the_answer_names_is_this_crews_own_until_a_refusal_drops_it(
+    lease: FakeLeaseService, tmp_path: Path, clock: StepClock
+) -> None:
+    lease.queue(200, answer(0))
+    lease.queue(*refusal("ValidationException"))
+    lease.queue(*refusal("ValidationException"))
+    source = make_source(lease, tmp_path, clock)
+    provider = RelayTunnelProvider(
+        RelaySettings(enabled=True, host_url="", crew_domain=""), token_source=source
+    )
+    try:
+        # No lease answer yet: the Crew does not know which endpoint is its own.
+        assert source.endpoint_id == "" and provider.own_endpoint_id() == ""
+        await source.current()
+        assert source.endpoint_id == answer(0)["endpointId"]
+        assert provider.own_endpoint_id() == answer(0)["endpointId"]
+        await clock.next_sleep()
+        clock.elapse()
+        await calls(lease, 3)
+        # The refusal dropped the stored endpoint for the retry, and the refused
+        # retry left none: the Crew's own endpoint is unknown again.
+        assert "endpointId" not in lease.requests[2]["body"]["relay"]
+        assert source.stopped_reason and source.endpoint_id == ""
+    finally:
+        await source.aclose()
+
+
+async def test_a_closed_source_forgets_its_endpoint_like_a_fresh_process(
+    lease: FakeLeaseService, tmp_path: Path, clock: StepClock
+) -> None:
+    lease.queue(200, answer(0))
+    lease.queue(200, answer(0))
+    source = make_source(lease, tmp_path, clock)
+    try:
+        await source.current()
+        assert source.endpoint_id == answer(0)["endpointId"]
+        await source.aclose()
+        assert source.endpoint_id == ""
+        # The restart's first call names no endpoint, as the first call of a process does.
+        await source.current()
+        assert "endpointId" not in lease.requests[1]["body"]["relay"]
+        assert source.endpoint_id == answer(0)["endpointId"]
+    finally:
+        await source.aclose()
+
+
+def test_a_source_with_no_lease_names_no_endpoint() -> None:
+    assert UnavailableHostTokenSource().endpoint_id == ""
+    settings = RelaySettings(enabled=True, host_url="", crew_domain="")
+    # An edition's own source from before the property counts as none known.
+    assert RelayTunnelProvider(settings, token_source=object()).own_endpoint_id() == ""
+
+
 async def test_it_renews_on_the_answers_schedule_and_hands_over_each_new_token(
     lease: FakeLeaseService, tmp_path: Path, clock: StepClock
 ) -> None:

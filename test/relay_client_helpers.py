@@ -66,6 +66,10 @@ class StaticHostTokenSource:
         #: How many times the client said a connection reached ready.
         self.ready_reports = 0
 
+    @property
+    def endpoint_id(self) -> str:
+        return ""
+
     async def current(self) -> HostCredential:
         return self._credential
 

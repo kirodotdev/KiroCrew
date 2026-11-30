@@ -74,6 +74,7 @@ from kiro_crew.platform.security_authority import PolicyAuthority, assert_securi
 if TYPE_CHECKING:
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.platform.interfaces import TelemetryProvider, TunnelProvider
+    from kiro_crew.relay_client.provider import RelayTunnelProvider
 
 logger = logging.getLogger(__name__)
 
@@ -313,10 +314,10 @@ class LazyRelayTunnelProvider:
 
     def __init__(self, cfg: "KiroCrewConfig") -> None:
         self._cfg = cfg
-        self._loaded: "TunnelProvider | None" = None
+        self._loaded: "RelayTunnelProvider | None" = None
         self._callbacks: dict[str, Any] = {}
 
-    def loaded(self) -> "TunnelProvider":
+    def loaded(self) -> "RelayTunnelProvider":
         """The relay provider, built on first use."""
         if self._loaded is None:
             from kiro_crew.relay_client.provider import public_tunnel_provider
@@ -335,6 +336,9 @@ class LazyRelayTunnelProvider:
 
     def public_url(self) -> str:
         return self._loaded.public_url() if self._loaded is not None else ""
+
+    def own_endpoint_id(self) -> str:
+        return self._loaded.own_endpoint_id() if self._loaded is not None else ""
 
     def enabled(self) -> bool:
         # Built only once relay_selected said yes, which is what the provider's
