@@ -20,6 +20,7 @@ from types import SimpleNamespace
 import pytest
 from session_handle_helpers import bare_session_handle
 
+from kiro_crew import platform_compat
 from kiro_crew.acp import session_handle
 from kiro_crew.acp.mcp_connect_progress import McpConnectProgress
 from kiro_crew.acp.mcp_session_report import McpSessionReport
@@ -106,6 +107,7 @@ def _handle(monkeypatch, steps, *, tracked: bool = True) -> AcpSessionHandle:
     # Through the facade: its mirror forwards the patch to every owner that binds
     # ``time``, and its undo restores them all.
     monkeypatch.setattr(session_handle, "time", SimpleNamespace(monotonic=clock.monotonic))
+    monkeypatch.setattr(platform_compat, "awake_now", clock.monotonic)
     progress = McpConnectProgress() if tracked else None
     handle = bare_session_handle(runtime=None)
     handle._session_id = _SID
@@ -207,6 +209,37 @@ async def test_with_no_movement_the_start_fails_at_the_budget_as_before(monkeypa
         monkeypatch,
         [
             (1, _status(_crew("connecting"), *_agent_servers(0))),
+            (_BUDGET, None),
+        ],
+    )
+    with pytest.raises(AcpRequestTimeout) as caught:
+        await _wait(handle)
+    assert str(caught.value) == (
+        "KAS managed MCP readiness timed out after 90s: kirocrew-core: connecting"
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_host_sleep_does_not_spend_the_budget(monkeypatch):
+    handle = _handle(
+        monkeypatch,
+        [
+            (1, _status(_crew("connecting"), *_agent_servers(0))),
+            # The loop's timer counted a sleep and fired at wake, 20s of awake time in.
+            (20, None),
+            (30, _status(_crew("connected"), *_agent_servers(0))),
+        ],
+    )
+    await _wait(handle)
+
+
+@pytest.mark.asyncio
+async def test_after_a_host_sleep_the_start_still_fails_at_the_awake_budget(monkeypatch):
+    handle = _handle(
+        monkeypatch,
+        [
+            (1, _status(_crew("connecting"), *_agent_servers(0))),
+            (20, None),
             (_BUDGET, None),
         ],
     )
