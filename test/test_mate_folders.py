@@ -95,6 +95,40 @@ def test_a_display_name_change_renames_the_home():
     assert next(f for f in state._folders if f["id"] == home)["name"] == "Scout"
 
 
+def _thread(store: str, *, mode: str = "member", title: str = "Radar", origin: str = "member"):
+    return SimpleNamespace(
+        key=f"chat-{store}-{mode}-{origin}",
+        mode=mode,
+        memory_store=store,
+        title=title,
+        _titled=True,
+        _title_origin=origin,
+        _title_low_signal=False,
+        _title_epoch=0,
+    )
+
+
+def test_a_display_name_change_retitles_only_that_mates_loaded_own_thread():
+    own = _thread("member-radar-0123")
+    other_mate = _thread("member-fixer-4567")
+    worker_chat = _thread("member-radar-0123", mode="", title="Worker run", origin="auto")
+    person_named = _thread("member-radar-0123", title="My radar", origin="user")
+    state = _FolderState()
+    state._slots = {s.key: s for s in (own, other_mate, worker_chat, person_named)}
+    state.titles = []
+    state.push_slot_title = lambda key, title, full=True: state.titles.append((key, title))
+    state.push_slot_patch = lambda key, fields: None
+    state.push_slots_update = lambda: None
+
+    _run(mf.follow_display_name(state, "member-radar-0123", "Radar Scout"))
+
+    assert own.title == "Radar Scout"
+    assert state.titles == [(own.key, "Radar Scout")]
+    assert other_mate.title == "Radar"
+    assert worker_chat.title == "Worker run"
+    assert person_named.title == "My radar"
+
+
 def test_rename_without_a_home_writes_nothing():
     state = _FolderState()
     _run(mf.rename_mate_home(state, PRINCIPAL, "Radar"))

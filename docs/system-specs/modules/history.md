@@ -2904,7 +2904,7 @@ else its name), derived from the member binding at render time
 every background path: `_maybe_auto_title`, the refresh (`_refresh_blocked`) and
 `generate_manual_title`, which answers `""`. Opening the thread
 (`POST /api/members/{slug}/thread`) stores the Bot's display name as its
-title with origin `member` (`name_member_thread`; a title a person set, origin `user`, is kept, and a stored name follows a renamed Bot on the next open),
+title with origin `member` (`name_member_thread`; a title a person set, origin `user`, is kept, and a stored name follows a renamed Bot on the next open; a rename saved while the thread is loaded retitles it at once through `mate_folders.follow_display_name`, and the new title reaches disk with the slot's next save),
 so the tab title and command palette read the same name. The Members page
 header and the chat page never draw a member thread's title row, so no rename
 or regenerate control exists for it there. Sessions a Bot opens for its workers are
