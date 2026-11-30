@@ -38,22 +38,81 @@ def _enforcing(monkeypatch):
 
     loader._invalidate_config_cache()
     yield loader
+    _leave_nothing_to_adopt()
     loader._invalidate_config_cache()
+
+
+def _leave_nothing_to_adopt() -> None:
+    """Remove this test's ``config.json`` under the writers' lock.
+
+    The per-test data home outlives the test, so an older-writer file a test leaves
+    pending (another file's lock, a sandbox) would be adopted by any later config read
+    that still resolves this home, on a thread another test left running, and audited
+    into whichever test is recording then.
+    """
+    from kiro_crew.config.loader_document import _config_write_lock
+
+    path = config_dir() / "config.json"
+    with _config_write_lock(path):
+        path.unlink(missing_ok=True)
 
 
 @pytest.fixture
 def _sel_events(monkeypatch) -> list[dict[str, Any]]:
-    """The security event log rows written during the test."""
+    """The security event log rows written about this test's own data home, on any thread.
+
+    The patch is process-wide, so a thread still running against another home (work an
+    earlier test in the same worker left behind) would otherwise add a row about a file
+    this test never wrote. The home is the one a thread resolves at the call, so a
+    leaked thread on this test's home is still recorded; no test here repoints it, and
+    the adoption tests assert their rows, so the filter cannot empty them unseen.
+    """
     events: list[dict[str, Any]] = []
+    own_home = config_dir()
 
     class _Log:
         def log_api_access(self, **fields: Any) -> None:
-            events.append(fields)
+            if config_dir() == own_home:
+                events.append(fields)
 
     import kiro_crew.sel as sel_module
 
     monkeypatch.setattr(sel_module, "sel", lambda: _Log())
     return events
+
+
+def test_only_rows_about_this_tests_home_are_recorded(_sel_events, tmp_path) -> None:
+    """A thread pinned to another home is left out; one on this home is kept."""
+    import threading
+
+    from kiro_crew.config.paths import run_with_data_home
+
+    args = ("config.json", "writer:0.12.2.6")
+    other = threading.Thread(
+        target=run_with_data_home, args=(tmp_path / "other-home", lp._audit_adoption, *args)
+    )
+    own = threading.Thread(target=lp._audit_adoption, args=args)
+    other.start()
+    other.join(timeout=30)
+    assert not other.is_alive()
+    assert _sel_events == []
+    own.start()
+    own.join(timeout=30)
+    assert not own.is_alive()
+    assert [e["resources"] for e in _sel_events] == ["config.json=writer:0.12.2.6"]
+
+
+def test_a_test_leaves_no_older_writer_file_to_adopt(_enforcing, _sel_events) -> None:
+    """What ``_enforcing`` does at teardown: a later read of this home adopts nothing."""
+    loader = _enforcing
+    _endorse_first(loader)
+    _older_build_writes(_stamped("0.12.2.6"))
+
+    _leave_nothing_to_adopt()
+
+    assert not (config_dir() / "config.json").exists()
+    assert lp.adopt_known_writer("config.json") is None
+    assert _sel_events == []
 
 
 def _older_build_writes(doc: dict) -> bytes:
