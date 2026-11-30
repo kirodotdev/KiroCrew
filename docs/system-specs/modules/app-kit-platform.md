@@ -11374,7 +11374,16 @@ hook the app registered, cancels the turn, persists the slot as closed and tears
 session down, and it owns the races of that sequence (a refused save, a session deleted
 meanwhile, a same-key slot opened during the close, which gets the hand-over drain and
 keeps its own metadata), so the seam carries no second copy of them. A close that raises did not
-commit and has rolled itself back, so `archive` answers `False`.
+commit and has rolled itself back, so `archive` answers `False`. A turn still running is
+cancelled and waited for (`TURN_CANCEL_WAIT_SECS`) BEFORE that close (level 21): the
+close pops the slot and then waits only so long itself, so a turn a provider keeps
+alive past it would go on acting for a slot no longer registered. One that outlives the
+wait leaves the slot registered, open and untouched by any close, and `archive` answers
+`False`, so the app retries once the turn ends rather than putting the popped slot back
+itself. A turn that ends in the wait is followed by a second `discard_queued` and a
+fresh registry check, since the wait is an await, and then by a check of the slot's
+current turn: a send queued in the wait can have been handed off into a new turn on the
+slot, and that live successor is treated as the outliving turn is (no close, `False`).
 
 **AutoNudge.** `nudges()` (live service) and `nudge_maintenance()` (the store view,
 serialized with startup and peers) return an `AppNudges` view that lists, finds,

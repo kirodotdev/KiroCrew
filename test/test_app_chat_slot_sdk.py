@@ -861,6 +861,92 @@ def test_archive_leaves_a_slot_the_registry_replaced(monkeypatch):
     assert state.get_slot(KEY) is replacement and closes == []
 
 
+def test_archive_ends_a_running_turn_before_the_close(monkeypatch):
+    """The cancelled turn finishes inside the wait, so the close meets a slot with no turn."""
+    seen: list[bool] = []
+
+    async def _close(state, slot, name):
+        seen.append(slot.task.done())
+        state._slots.pop(name, None)
+
+    monkeypatch.setattr("kiro_crew.dashboard.chat_handlers.close_slot", _close)
+    slot = _Slot()
+    slot._queue.append("next")
+    state = _State(slot)
+
+    async def _go():
+        slot.task = asyncio.create_task(asyncio.Event().wait())
+        archived = await _sdk().archive(state, slot)
+        return archived, slot.task.cancelled()
+
+    assert _run(_go()) == (True, True)
+    assert seen == [True] and slot._queue == [] and state.get_slot(KEY) is None
+
+
+def test_a_turn_that_outlives_the_wait_keeps_the_slot_registered(monkeypatch):
+    """A provider that suppresses cancellation: no close, the slot stays, a retry archives."""
+    closes = _recording_close(monkeypatch)
+    waited: list[str] = []
+
+    async def _wait_ran_out(task, what):
+        # The bound elapses at once: the turn below ignores its cancel until released.
+        waited.append(what)
+
+    monkeypatch.setattr(chat_slot_sdk, "_await_cancelled", _wait_ran_out)
+    slot = _Slot()
+    slot._queue.append("next")
+    state = _State(slot)
+
+    async def _stubborn(started: asyncio.Event, release: asyncio.Event) -> None:
+        started.set()
+        while not release.is_set():
+            with contextlib.suppress(asyncio.CancelledError):
+                await release.wait()
+
+    async def _go():
+        started, release = asyncio.Event(), asyncio.Event()
+        slot.task = asyncio.create_task(_stubborn(started, release))
+        # Running before the cancel, so the cancel lands inside it and is suppressed.
+        await asyncio.wait_for(started.wait(), _BOUND)
+        first = await _sdk().archive(state, slot)
+        kept = (state.get_slot(KEY) is slot, slot.task.done(), list(closes), list(slot._queue))
+        release.set()
+        await asyncio.wait_for(slot.task, _BOUND)
+        return first, kept, await _sdk().archive(state, slot)
+
+    first, kept, retried = _run(_go())
+    assert first is False and kept == (True, False, [], []) and waited == ["archiving a slot"]
+    assert retried is True and [close["slot"] for close in closes] == [slot]
+    assert state.get_slot(KEY) is None
+
+
+def test_a_turn_the_queue_started_during_the_wait_keeps_the_slot_registered(monkeypatch):
+    """A send queued in the wait and its hand-off started the next turn: no close of it."""
+    closes = _recording_close(monkeypatch)
+    slot = _Slot()
+    state = _State(slot)
+    successor_gate = asyncio.Event()
+
+    async def _wait_and_hand_off(task, what):
+        # The cancelled turn ends in the wait, and the queue hands its slot the next one.
+        with contextlib.suppress(asyncio.CancelledError):
+            await asyncio.wait_for(task, _BOUND)
+        slot.task = asyncio.create_task(successor_gate.wait())
+
+    monkeypatch.setattr(chat_slot_sdk, "_await_cancelled", _wait_and_hand_off)
+
+    async def _go():
+        slot.task = asyncio.create_task(asyncio.Event().wait())
+        archived = await _sdk().archive(state, slot)
+        successor_live = not slot.task.done()
+        successor_gate.set()
+        await asyncio.wait_for(slot.task, _BOUND)
+        return archived, successor_live
+
+    assert _run(_go()) == (False, True)
+    assert closes == [] and state.get_slot(KEY) is slot
+
+
 def test_archive_closes_a_real_slot_and_saves_its_transcript_closed(tmp_path, monkeypatch):
     """Against the gateway's real state and close: the slot leaves and its line says closed."""
     from chat_test_helpers import _make_state

@@ -617,14 +617,44 @@ class ChatSlotSDK:
         (replaced since the caller captured it) is left alone. A slot-close hook
         this app registered runs, as for a person's close.
 
-        Returns ``False`` when the close did not commit: the gateway has put the
-        slot back where the key allows, and the caller should not report the
+        A running turn is cancelled BEFORE the close and waited for up to
+        :data:`TURN_CANCEL_WAIT_SECS` (seam level 21). One that outlives the wait
+        (a provider that suppresses cancellation) keeps the slot registered and
+        open, untouched by the close, and the archive answers ``False``: the slot
+        stays addressable for a retry once the turn ends, and the caller knows a
+        task that can still act for it is alive. So does a turn the queue started
+        on the slot during the wait, in place of the cancelled one.
+
+        Returns ``False`` when the close did not commit, too: the gateway has put
+        the slot back where the key allows, and the caller should not report the
         conversation gone.
         """
         self._require_own(slot)
         if state.get_slot(slot.key) is not slot:
             return True
         self.discard_queued(slot)
+        task = getattr(slot, "task", None)
+        if task is not None and not task.done():
+            task.cancel()
+            await _await_cancelled(task, "archiving a slot")
+            if not task.done():
+                logger.warning(
+                    "%s: a cancelled turn outlived the wait; the slot stays open", self._app
+                )
+                return False
+            if state.get_slot(slot.key) is not slot:
+                return True
+            # The wait is an await: a send in it may have queued work again, and the
+            # queue's hand-off may already have started the next turn on this slot.
+            self.discard_queued(slot)
+            successor = getattr(slot, "task", None)
+            if successor is not None and successor is not task and not successor.done():
+                logger.warning(
+                    "%s: a queued turn started while the cancelled one ended; the slot "
+                    "stays open",
+                    self._app,
+                )
+                return False
         close = _host("kiro_crew.dashboard.chat_handlers", "close_slot")
         try:
             await close(state, slot, slot.key)
