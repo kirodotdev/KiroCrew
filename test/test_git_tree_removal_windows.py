@@ -272,8 +272,6 @@ _GIT_TREE_SITES = [
     ("apps/builtins/auto_improvement/spine/gate.py", "Gate.run_bug", "base_src.parent"),
     ("apps/builtins/auto_improvement/spine/gate.py", "Gate._stage_test_only_base", "base_tree"),
     ("apps/builtins/auto_improvement/spine/gate.py", "Gate._stage_test_only_base", "gitlink"),
-    ("apps/builtins/design_critique/backend/routes.py", "_sweep_clones", "child"),
-    ("apps/builtins/design_critique/backend/routes.py", "_discover_repo_job", "target"),
     ("dashboard/handlers/themes.py", "_do_install", "tmp_root"),
     # A restored component tree can hold a git checkout (`workspace/` usually does).
     ("snapshot_restore.py", "_clear_store_directories", "entry"),

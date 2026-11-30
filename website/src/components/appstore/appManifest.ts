@@ -140,23 +140,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.crewCompanion.manifest.use_case_1'],
     configuration: ['apps.crewCompanion.manifest.configuration_1'],
   },
-  'design-critique': {
-    displayName: 'apps.designCritique.manifest.display_name',
-    description: 'apps.designCritique.manifest.description',
-    pageLabel: 'apps.designCritique.manifest.page_label',
-    highlights: [
-      'apps.designCritique.manifest.highlight_1',
-      'apps.designCritique.manifest.highlight_2',
-      'apps.designCritique.manifest.highlight_3',
-      'apps.designCritique.manifest.highlight_4',
-      'apps.designCritique.manifest.highlight_5',
-      'apps.designCritique.manifest.highlight_6',
-      'apps.designCritique.manifest.highlight_7',
-      'apps.designCritique.manifest.highlight_8',
-    ],
-    useCases: ['apps.designCritique.manifest.use_case_1'],
-    configuration: ['apps.designCritique.manifest.configuration_1'],
-  },
   'dev-fleet': {
     displayName: 'apps.devFleet.manifest.display_name',
     description: 'apps.devFleet.manifest.description',

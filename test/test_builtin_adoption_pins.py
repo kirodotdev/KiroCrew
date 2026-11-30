@@ -198,12 +198,44 @@ _SHIPPED_PINS = [
     {
         "name": "design-critique",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-design-critique",
-        "commit": "092451a698caad5708379bca5437c58d5cf6f1d9",
-        "version": "1.0.3",
-        "treeSha256": "c1314f219392fe4c3d82a3ee48da44af82a7bf6665193621a06c564b17eb0bc7",
-        "archiveSha256": "a373e0137f23375fca5ad85cdbd8279b956696df9e66803c2f125220c9d20e98",
-        "minAppSdkLevel": 1,
+        "commit": "0f54434d28a2fb8515d9b39878eef29bbd07646b",
+        "version": "1.0.4",
+        "treeSha256": "88196fcdb89c719ea9e33a018e8ef00b46cf6c1614f3f3785724cb5efdfee4cc",
+        "archiveSha256": "6b9699f166e0ae1ab77859f902cb41afadeffed8911800594191a9fed4eaae75",
+        "minAppSdkLevel": 18,
         "legacyNav": {"route": "/design-critique", "icon": "PencilRuler"},
+        # ``adoption_pin.py freeze design-critique``: the copy at the parent of the
+        # commit that deleted it.
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/chat",
+                    "/api/chat/slots",
+                    "/api/upload/file",
+                    "/api/file-raw",
+                    "/api/status",
+                    "/api/apps/design-critique",
+                    "/api/apps/design-critique/*",
+                ],
+                "events": ["chat_chunk", "chat_done", "chat_message", "chat_error", "slots"],
+                "storage": False,
+                "cron": False,
+                "network": False,
+            },
+            "grants": {
+                "api": [
+                    "/api/chat",
+                    "/api/chat/slots",
+                    "/api/upload/file",
+                    "/api/file-raw",
+                    "/api/status",
+                    "/api/apps/design-critique",
+                    "/api/apps/design-critique/*",
+                ],
+                "events": ["chat_chunk", "chat_done", "chat_message", "chat_error", "slots"],
+            },
+            "workerSlotModes": ["design-critique"],
+        },
     },
     {
         "name": "pptx-maker",

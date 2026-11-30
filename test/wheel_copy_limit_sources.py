@@ -127,6 +127,22 @@ def shipped_pin_names() -> frozenset[str]:
     return frozenset(_shipped_rows())
 
 
+def deleted_copies() -> dict[str, dict[str, Any]]:
+    """``{app: deletedCopy}`` for each shipped pin row that carries a frozen copy.
+
+    A row carries one exactly when its wheel copy is gone. A walk that derives a set from
+    the copies' ``app.json`` loses an app with its copy, and a guard that needs that set
+    non-empty then turns red on whichever deletion takes its last member, though nothing
+    it pins changed; the frozen copy keeps the deleted ``app.json``'s ``permissions``
+    verbatim, its ``grants`` and its limit inputs, so the walk reads the field from it.
+    """
+    return {
+        app: row[DELETED_COPY_KEY]
+        for app, row in _shipped_rows().items()
+        if isinstance(row.get(DELETED_COPY_KEY), dict)
+    }
+
+
 def limit_sources() -> dict[str, frozenset[str]]:
     """``{limit: the pinned apps that supply its input}``, for every limit.
 

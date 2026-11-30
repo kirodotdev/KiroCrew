@@ -187,16 +187,6 @@
 1.314 src/kiro_crew/apps/builtins/crew_companion/tests/test_store.py
 1.653 src/kiro_crew/apps/builtins/crew_companion/tests/test_store_unreadable.py
 0.279 src/kiro_crew/apps/builtins/crew_companion/tests/test_write_failures.py
-1.257 src/kiro_crew/apps/builtins/design_critique/tests/test_backend_routes.py
-1.127 src/kiro_crew/apps/builtins/design_critique/tests/test_backend_routes_probe_cache.py
-0.141 src/kiro_crew/apps/builtins/design_critique/tests/test_capture_site_resolver_rule.py
-0.009 src/kiro_crew/apps/builtins/design_critique/tests/test_denied_root_parts_owner.py
-0.706 src/kiro_crew/apps/builtins/design_critique/tests/test_manifest.py
-0.673 src/kiro_crew/apps/builtins/design_critique/tests/test_owner_gate.py
-0.195 src/kiro_crew/apps/builtins/design_critique/tests/test_ssrf_guard_fail_closed.py
-0.116 src/kiro_crew/apps/builtins/design_critique/tests/test_unreadable_routes_skipped.py
-0.054 src/kiro_crew/apps/builtins/design_critique/tests/test_windows_portability.py
-0.017 src/kiro_crew/apps/builtins/design_critique/tests/test_worker_slot_mode.py
 0.078 src/kiro_crew/apps/builtins/file_explorer/tests/test_allowed_roots_platform.py
 0.009 src/kiro_crew/apps/builtins/file_explorer/tests/test_core_parity.py
 5.191 src/kiro_crew/apps/builtins/file_explorer/tests/test_server.py

@@ -247,7 +247,6 @@ export default [
       // `content: "…"` copy or misfiles a string. One config line per new app is
       // the cost of keeping the ratchet's shape.
       'src/apps/crew-companion/styles.ts',
-      'src/apps/design-critique/styles.ts',
       'src/apps/file-explorer/styles.ts',
       'src/apps/md-notebook/styles.ts',
       // Emits runnable shell text, not copy: the output is pasted into a terminal

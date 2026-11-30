@@ -1347,56 +1347,6 @@
         "skip": "Skip"
       }
     },
-    "designCritique": {
-      "askLayer": {
-        "answer_failed_ask_again_below": "Answer failed — ask again below",
-        "ask_a_follow_up": "Ask a follow-up…",
-        "ask_again": "Ask again…",
-        "what_dont_you_understand_about_this": "What don’t you understand about this?"
-      },
-      "constants": {
-        "blocked_figma_app_missing_hint": "Open the file in Figma desktop and try again, or export the frames as PNGs and drop them here.",
-        "blocked_figma_app_missing_say": "I can’t reach Figma — the desktop app isn’t running, or I don’t have the Figma tools available.",
-        "blocked_figma_export_needed_hint": "Export each frame as a PNG and drop them in as screenshots — I critique the pixels either way.",
-        "blocked_figma_export_needed_say": "I can’t pull frames straight from a Figma link here — I don’t run the Figma desktop tools.",
-        "blocked_figma_file_closed_hint": "Open it in Figma desktop, then try again.",
-        "blocked_figma_file_closed_say": "Figma is running, but that file isn’t open.",
-        "blocked_figma_no_permission_auth_lead": "Figma access is per account, and I read whatever the desktop app has open — I have no login of my own. Here is how to fix it.",
-        "blocked_figma_no_permission_auth_step_1": "1. Ask the file owner to share it with your Figma account",
-        "blocked_figma_no_permission_auth_step_2": "2. Open it in Figma desktop",
-        "blocked_figma_no_permission_auth_step_3": "3. Come back and press Try again",
-        "blocked_figma_no_permission_auth_tail": "If access isn’t coming, exporting the frames as PNGs works just as well — I critique pixels either way.",
-        "blocked_figma_no_permission_hint": "Ask for access, or export the frames as PNGs and drop them here.",
-        "blocked_figma_no_permission_say": "Your Figma account can’t view that file.",
-        "blocked_no_access_hint": "If you have it checked out, give me the folder path instead.",
-        "blocked_no_access_say": "I couldn’t open that repo. It’s either private (and I have no credentials for it) or it doesn’t exist — GitHub returns the same error for both.",
-        "blocked_not_found_hint": "Check the owner and name, or give me a local folder path.",
-        "blocked_not_found_say": "That repo doesn’t exist at that URL.",
-        "blocked_other_hint": "Screenshots are the quickest way around it.",
-        "blocked_other_say": "I couldn’t get into that.",
-        "kind_figma": "Figma file",
-        "kind_local": "local code",
-        "kind_repo": "repo",
-        "kind_url": "running app",
-        "scan_finding_screens": "Finding the screens",
-        "scan_grouping_flows": "Grouping them into likely flows",
-        "scan_which_renderable": "Working out which ones I can render",
-        "sev_catastrophe": "Catastrophe",
-        "sev_cosmetic": "Cosmetic",
-        "sev_major": "Major",
-        "sev_minor": "Minor",
-        "stage_checking_hierarchy": "Checking hierarchy, contrast, and content",
-        "stage_double_checking": "Double-checking each finding",
-        "stage_getting_pixels": "Getting real pixels to look at",
-        "stage_reading_screens": "Reading the screens",
-        "stage_weighing_task": "Weighing it against the task",
-        "stage_writing_up": "Writing up the critique",
-        "wait_figma": "Opening the Figma file and listing its frames…",
-        "wait_local": "Scanning the code for routes…",
-        "wait_repo": "Cloning the repo and listing its routes…",
-        "wait_url": "Loading the page and following its links…"
-      }
-    },
     "mdNotebook": {
       "row": {
         "deleteConfirm": "You can restore it from <trash>.trash</trash>. Trashed notes aren't synced to the remote."

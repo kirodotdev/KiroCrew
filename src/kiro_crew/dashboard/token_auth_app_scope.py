@@ -288,7 +288,7 @@ def _api_pattern_matches(pattern: str, path: str) -> bool:
 # connect/reconnect poll that needs it is the DASHBOARD SPA
 # (``useDashboardHealthProbe``), which runs on a dashboard-user token and never
 # reaches this list. An app that genuinely wants it declares it in
-# ``permissions.api`` — the shipped ``design_critique`` manifest does.
+# ``permissions.api``, as Design Critique's manifest does.
 _APP_TOKEN_IMPLICIT_ALLOW: frozenset[str] = frozenset(
     {
         # Connecting grants no events by itself: the socket records the caller's

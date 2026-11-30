@@ -189,16 +189,6 @@
 7 src/kiro_crew/apps/builtins/crew_companion/tests/test_store.py
 5 src/kiro_crew/apps/builtins/crew_companion/tests/test_store_unreadable.py
 7 src/kiro_crew/apps/builtins/crew_companion/tests/test_write_failures.py
-8 src/kiro_crew/apps/builtins/design_critique/tests/test_backend_routes.py
-2 src/kiro_crew/apps/builtins/design_critique/tests/test_backend_routes_probe_cache.py
-2 src/kiro_crew/apps/builtins/design_critique/tests/test_capture_site_resolver_rule.py
-2 src/kiro_crew/apps/builtins/design_critique/tests/test_denied_root_parts_owner.py
-3 src/kiro_crew/apps/builtins/design_critique/tests/test_manifest.py
-3 src/kiro_crew/apps/builtins/design_critique/tests/test_owner_gate.py
-7 src/kiro_crew/apps/builtins/design_critique/tests/test_ssrf_guard_fail_closed.py
-1 src/kiro_crew/apps/builtins/design_critique/tests/test_unreadable_routes_skipped.py
-6 src/kiro_crew/apps/builtins/design_critique/tests/test_windows_portability.py
-8 src/kiro_crew/apps/builtins/design_critique/tests/test_worker_slot_mode.py
 6 src/kiro_crew/apps/builtins/file_explorer/tests/test_allowed_roots_platform.py
 1 src/kiro_crew/apps/builtins/file_explorer/tests/test_core_parity.py
 2 src/kiro_crew/apps/builtins/file_explorer/tests/test_server.py

@@ -211,11 +211,6 @@ POST /api/apps/crew-companion/reminders/update
 GET /api/apps/crew-companion/stats
 POST /api/apps/crew-companion/window
 * /api/apps/deploy-web/{tail}
-GET /api/apps/design-critique/discover
-POST /api/apps/design-critique/discover
-GET /api/apps/design-critique/method
-GET /api/apps/design-critique/render
-POST /api/apps/design-critique/render
 POST /api/apps/dev-fleet/create-release-worktree
 GET /api/apps/dev-fleet/live-target
 DELETE /api/apps/dev-fleet/live-target/removal-lease

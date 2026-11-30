@@ -11,7 +11,6 @@ agent_sdk/backend_install.py::_cache
 agent_sdk/spec_hooks.py::_cache
 agent_sdk/spec_hooks.py::_user_file_cache
 apps/builtins/aws_control/backend/routes_parts/common.py::_usage_cache
-apps/builtins/design_critique/backend/routes.py::_PROBE_CACHE
 apps/builtins/dev_fleet/fleet_state.py::_CTX_CACHE
 apps/builtins/dev_fleet/fleet_state.py::_CTX_LOG_CACHE
 apps/builtins/dev_fleet/fleet_state.py::_POD_HOME_SIZE_CACHE
