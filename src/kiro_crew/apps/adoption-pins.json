@@ -116,10 +116,10 @@
     {
       "name": "pptx-maker",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-pptx-maker",
-      "commit": "9364340f4f755d2cbf18f36b45d1cda3c6d743a6",
-      "version": "0.3.7",
-      "treeSha256": "1524b0a3c5e8b9004eb28635efc7e9254942d1fc28fd03f0d9820e70fb873e5f",
-      "archiveSha256": "d56db8e1332e738633ab83d419808b02f82179ca3049ae291a3e6cc9ef230c0a",
+      "commit": "1928fde9dd1b7008d1ed8656c0b8898d4b5a3bf0",
+      "version": "0.3.8",
+      "treeSha256": "1f4ef9f5eae637124092f2459587d312b8f0f9775161b70e2bff4b14ea460d2d",
+      "archiveSha256": "92f0d4b15e4ac461e0078f735e1c36c9d7ce5f7b83e81345b2070096cebdd0c6",
       "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/pptx-maker",
