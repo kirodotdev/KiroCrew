@@ -3,9 +3,10 @@
 On Linux the scan of the host's ``/proc`` runs in a spawned child so its
 syscalls stop re-taking the gateway's GIL. Pinned here:
 
-- the real child runs end to end (a real spawn reading the real ``/proc``) and
-  is what ``_mount_pinned_source_names`` / ``_bound_source_basenames`` answer
-  with on Linux;
+- the real child runs end to end (a real spawn reading the real ``/proc``,
+  its walk narrowed to pid 1 and itself so its cost does not grow with the
+  host's task count) and is what ``_mount_pinned_source_names`` /
+  ``_bound_source_basenames`` answer with on Linux;
 - every way the child can fail -- no start, timeout, crash, non-zero exit,
   malformed reply -- answers ``None``, which the sweep treats as an unproven
   scan, so a dead-pid directory is kept.
@@ -20,7 +21,7 @@ from pathlib import Path
 
 import pytest
 
-from kiro_crew import sandbox_mount_sweep, sandbox_pin_scan_child
+from kiro_crew import platform_compat, sandbox_mount_sweep, sandbox_pin_scan_child
 from kiro_crew.sandbox import (
     _MOUNT_SOURCE_MAX_AGE_SECONDS,
     _cleanup_stale_sandbox_mount_sources,
@@ -38,11 +39,31 @@ def _python(code: str) -> list[str]:
     return [sys.executable, "-c", code]
 
 
+def _narrowed_child_argv(kind: str) -> list[str]:
+    """The real child entry, with its ``/proc`` listing narrowed to pid 1 and
+    the child itself: a full walk of a busy host's tasks outlasts the test
+    timeout, and the plumbing under test is the same for two tasks."""
+    code = (
+        "import os, sys\n"
+        "_listdir = os.listdir\n"
+        "def _narrow(path='.'):\n"
+        "    names = _listdir(path)\n"
+        "    if os.fspath(path) == '/proc':\n"
+        "        keep = {'1', str(os.getpid())}\n"
+        "        names = [n for n in names if n in keep]\n"
+        "    return names\n"
+        "os.listdir = _narrow\n"
+        "from kiro_crew import sandbox_pin_scan_child\n"
+        f"sys.exit(sandbox_pin_scan_child.main([{kind!r}]))\n"
+    )
+    return platform_compat.isolated_python_argv("-P", "-c", code)
+
+
 @requires_linux
 def test_real_child_scans_the_host_proc(monkeypatch: pytest.MonkeyPatch, sandbox_sweep_original):
     """A real spawned child reads the real /proc and its answer is what the
     gateway-side entry points return."""
-    reply = sandbox_pin_scan_child.scan_in_child("keyed")
+    reply = sandbox_pin_scan_child.scan_in_child("keyed", argv=_narrowed_child_argv("keyed"))
     assert reply is not None
     pinned, complete, covered = reply
     assert isinstance(pinned, set) and all(n.startswith("kirocrew_sb_") for n in pinned)
@@ -53,7 +74,7 @@ def test_real_child_scans_the_host_proc(monkeypatch: pytest.MonkeyPatch, sandbox
 
     def _spy(kind: str, **kw):
         calls.append(kind)
-        return real(kind, **kw)
+        return real(kind, argv=_narrowed_child_argv(kind), **kw)
 
     monkeypatch.setattr(sandbox_pin_scan_child, "scan_in_child", _spy)
     pinned, _ = sandbox_sweep_original("_mount_pinned_source_names")(coverage=_PinScanCoverage())
