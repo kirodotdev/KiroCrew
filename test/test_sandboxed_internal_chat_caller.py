@@ -609,7 +609,10 @@ async def test_a_cron_fork_child_of_its_own_slot_stays_the_crons(tmp_path, sourc
             {"X-Session-Key": key},
         )
     assert status == 200, data
-    assert getattr(state._slots[data["key"]], "_created_by", "") == creator
+    child = state._slots[data["key"]]
+    assert getattr(child, "_created_by", "") == creator
+    # A cron's child is a cron's slot, never a person's tab (as ``slot_create`` makes it).
+    assert child._origin == ("cron" if creator else "user")
     if creator:
         with _placed(False):
             status, data = await _call(
@@ -620,3 +623,47 @@ async def test_a_cron_fork_child_of_its_own_slot_stays_the_crons(tmp_path, sourc
                 {"X-Session-Key": key},
             )
         assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
+@pytest.mark.asyncio
+async def test_a_cron_is_refused_when_its_slot_is_replaced_under_the_same_key(tmp_path):
+    state = _state_with_cron_slots(tmp_path)
+    target = tmp_path / "proj"
+    target.mkdir()
+    replacement: dict[str, Any] = {}
+    real = sic.own_slot_route_refusal
+
+    async def admit_then_replace(*args):
+        refusal = await real(*args)
+        # While the middleware awaits after admitting the cron, the owner closes
+        # the cron's slot and opens a new one under its name.
+        state._slots.pop("cron-own")
+        replacement["slot"] = state.get_or_create_slot("cron-own")
+        return refusal
+
+    with (
+        _placed(False),
+        patch.object(sic, "own_slot_route_refusal", admit_then_replace),
+        patch(
+            "kiro_crew.dashboard.chat_handlers.probe_project_dir",
+            lambda raw: (str(target), True, False),
+        ),
+    ):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            "/api/chat/slots/cron-own/project",
+            {"project": str(target)},
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+    assert replacement["slot"].project != str(target)
+
+
+def test_the_point_of_use_check_holds_a_cron_to_the_slot_it_created():
+    pinned = {sic.OWN_SESSION_KEY: "dashboard:s", sic.OWN_CREATOR_KEY: "cron:job1"}
+    own = MagicMock(_created_by="cron:job1")
+    other = MagicMock(_created_by="")
+    assert sic.rebound_refusal(pinned, "dashboard:s", own) is None
+    assert sic.rebound_refusal(pinned, "dashboard:s", other) is not None
+    assert sic.rebound_refusal(pinned, "dashboard:s") is not None  # no slot: fail closed

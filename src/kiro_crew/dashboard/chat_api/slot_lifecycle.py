@@ -1343,7 +1343,7 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
 
     def _still_own_session() -> None:
         # A sandboxed caller admitted on its own session: re-checked at the pop.
-        if rebound_refusal(request, effective_session_key(slot)) is not None:
+        if rebound_refusal(request, effective_session_key(slot), slot) is not None:
             raise SlotCloseError(
                 "the slot was rebound to another session", code="owner_only", status=403
             )

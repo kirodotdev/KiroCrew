@@ -362,7 +362,7 @@ def _app_cancel_denied(
         # is held to that session at the point of use, as an app is below.
         from kiro_crew.dashboard.sandboxed_internal_caller import rebound_refusal
 
-        return rebound_refusal(request, target_key)
+        return rebound_refusal(request, target_key, slot)
     if target_key == own_session_key(slot):
         return None
     audit_app_slot_denial(
