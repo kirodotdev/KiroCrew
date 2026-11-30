@@ -38,6 +38,7 @@ kirocrew cron add "digest" "summarize the news" --every 86400 --folder "Veille" 
 kirocrew cron update <job-id> --name "new name" --message "new prompt" --approval-mode auto
 kirocrew cron update <job-id> --folder "Reports"   # move to a folder; --folder= moves it out
 kirocrew cron update <job-id> --model <id> --timezone America/New_York --no-persistent-session --minimal-context
+kirocrew cron update <job-id> --on-tab-close fresh   # reopen its tab empty after you close it
 kirocrew cron list
 kirocrew cron list --folder "Veille"                # only that folder; --folder - lists ungrouped jobs
 kirocrew cron remove <id>
@@ -49,7 +50,7 @@ With `--script`, `--agent` must name a Bot. The job is then bound to that Bot, a
 
 A `--script` file must already live under `~/.kiro/crew/crons/`; the CLI registers it, it does not copy it. `--script` and `--command` are mutually exclusive, as are `--every`/`--cron`/`--at`; `--agent` goes with `--script` only as a Bot name (above). Every refusal prints on stderr and exits non-zero with nothing written (2 for a flag-combination error, 1 for a validation, security or store refusal), so an installer can register a job headlessly.
 
-`cron update` changes a job in place, so its id and run history stay. It takes `--model`, `--timezone`, `--[no-]persistent-session`, `--[no-]minimal-context`, `--[no-]hide-in-chat` and `--[no-]silent`, with the meanings they have on `cron add`; a flag left out leaves its setting alone. `--model=` clears the model override and `--timezone=` puts the job back on the configured timezone.
+`cron update` changes a job in place, so its id and run history stay. It takes `--model`, `--timezone`, `--[no-]persistent-session`, `--[no-]minimal-context`, `--[no-]hide-in-chat`, `--[no-]silent` and `--on-tab-close`, with the meanings they have on `cron add`; a flag left out leaves its setting alone. `--model=` clears the model override and `--timezone=` puts the job back on the configured timezone.
 
 ### Via Slack
 
@@ -261,9 +262,10 @@ A job's tab, `Cron: <name>`, keeps the job's conversation. Close it and, by defa
 
 ```
 cron_update(job_id="<id>", on_tab_close="fresh")
+kirocrew cron update <job-id> --on-tab-close fresh
 ```
 
-It changes only what the tab shows. Nothing is deleted: the job's agent keeps what `persistent_session` gives it, and a reply in the reopened tab still has the earlier runs as context. The earlier messages are not shown in the tab, and History does not list them as a chat of their own yet. It applies to the job's own tab (a persistent job that is not `hide_in_chat`), and only a run reopens the tab fresh, after you closed it yourself: a tab archived automatically because it sat idle comes back with its history. `cron_add`, `cron_update` and the REST routes take it; the CLI and the Schedule page do not yet.
+It changes only what the tab shows. Nothing is deleted: the job's agent keeps what `persistent_session` gives it, and a reply in the reopened tab still has the earlier runs as context. The earlier messages are not shown in the tab, and History does not list them as a chat of their own yet. It applies to the job's own tab (a persistent job that is not `hide_in_chat`), and only a run reopens the tab fresh, after you closed it yourself: a tab archived automatically because it sat idle comes back with its history. `cron_add`, `cron_update`, the REST routes and `kirocrew cron add`/`update --on-tab-close resume|fresh` take it. On the Schedule page it is the job form's **Reopen the chat tab empty after you close it** switch. A job with no tab of its own (hidden in chat, a new chat per run, or a fresh session every run) cannot change it there.
 
 ## Skipping Dates
 

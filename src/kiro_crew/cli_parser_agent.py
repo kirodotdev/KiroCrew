@@ -23,6 +23,7 @@ from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_MAX,
     _AUTO_PAUSE_THRESHOLD,
+    ON_TAB_CLOSE_VALUES,
 )
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES
 
@@ -42,6 +43,10 @@ _ALERT_AFTER_HELP = (
     f"Consecutive failed runs before the failure message is sent (1..{_AUTO_PAUSE_MAX}, "
     f"default {_ALERT_AFTER_DEFAULT}). The dashboard bell still records every failure; "
     "policy denials and the run that auto-pauses the job always alert"
+)
+_ON_TAB_CLOSE_HELP = (
+    "What the job's chat tab shows when a run reopens it after you closed it: "
+    "'resume' (a new job's default) brings its history back, 'fresh' opens it empty"
 )
 
 # Helper for commands with examples
@@ -366,6 +371,13 @@ Examples:
         help="Keep the job's wakes out of the chat sidebar",
     )
     cron_add.add_argument(
+        "--on-tab-close",
+        dest="on_tab_close",
+        choices=ON_TAB_CLOSE_VALUES,
+        default=None,
+        help=_ON_TAB_CLOSE_HELP,
+    )
+    cron_add.add_argument(
         "--silent",
         action="store_true",
         help="Suppress auto-delivery; agent controls notifications",
@@ -492,6 +504,13 @@ Examples:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Keep the job's wakes out of the chat sidebar, or show them again",
+    )
+    cron_update.add_argument(
+        "--on-tab-close",
+        dest="on_tab_close",
+        choices=ON_TAB_CLOSE_VALUES,
+        default=None,
+        help=_ON_TAB_CLOSE_HELP,
     )
     cron_update.add_argument(
         "--silent",

@@ -93,6 +93,10 @@ export interface CronJob {
   /** True when each run of this stateless agent job opens its own chat tab on
    *  its own session. Absent on an older gateway. */
   new_chat_per_run?: boolean
+  /** What the job's own tab shows when a run reopens it after the person closed
+   *  it: its history (`resume`) or none of it (`fresh`). Absent on an older
+   *  gateway. */
+  on_tab_close?: 'resume' | 'fresh'
   /** Consecutive failed runs that auto-pause this job (0..10000). 0 never
    *  pauses; a job at 0 or above 5 backs off from its 5th failure instead.
    *  Absent on an older gateway. */
