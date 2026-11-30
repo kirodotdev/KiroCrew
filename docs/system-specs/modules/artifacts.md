@@ -893,7 +893,9 @@ reads it from where it lives:
   so it reuses that site rather than creating one in the default profile's
   account. No listing, `configured: false` or no match leaves the destination
   list as it is, and the lookup never holds the list back. A failed call, or
-  a listing that names accounts it could not read (`profile_errors`), keeps
+  a listing that names accounts it could not read (`profile_errors`: at most
+  ten `<profile>: <reason>` entries, and when more failed a last entry
+  saying how many more failing profiles are not listed), keeps
   the list usable and shows an error notice above it, with a Check again
   button that re-reads the listing in place, since an unpublished
   artifact's panel would otherwise look the same. The notice also shows
