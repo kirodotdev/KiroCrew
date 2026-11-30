@@ -549,7 +549,7 @@
       "grillTree": {
         "accept": "accetta",
         "answer": "rispondi…",
-        "answered": "risposto:",
+        "answered_value": "risposta: {{answer}}",
         "clarifier_answer": "Risposta al chiarimento",
         "collapse": "Comprimi",
         "excluded": "Escluso",
@@ -560,7 +560,7 @@
         "max_depth_add_research_manually_or_prune": "profondità massima — aggiungi ricerche manualmente o rimuovine alcune",
         "no_suggestions_add_manually_or_retry": "nessun suggerimento — aggiungi manualmente o riprova",
         "prune": "Elimina",
-        "rec": "consigl.:",
+        "recommended_value": "consigl.: <value/>",
         "research_question": "Domanda di ricerca",
         "tree_is_getting_large_consider_pruning_branches": "L'albero sta diventando grande — considera di rimuovere i rami che non seguirai."
       },
@@ -635,6 +635,9 @@
         "first_cycle_in_progress": "Primo ciclo in corso...",
         "focus_on": "Concentrati su...",
         "fork_challenge": "Dirama e contesta",
+        "fork_with_sub_questions_one": "Dirama con {{count}} sotto-domanda →",
+        "fork_with_sub_questions_many": "Dirama con {{count}} sotto-domande →",
+        "fork_with_sub_questions_other": "Dirama con {{count}} sotto-domande →",
         "fork_failed_no_campaign_was_created": "Diramazione non riuscita: non è stata creata alcuna campagna.",
         "fork_failed_please_try_again": "Diramazione non riuscita. Riprova.",
         "forked": "Diramato",

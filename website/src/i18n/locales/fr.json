@@ -549,7 +549,7 @@
       "grillTree": {
         "accept": "accepter",
         "answer": "répondre…",
-        "answered": "répondu :",
+        "answered_value": "répondu : {{answer}}",
         "clarifier_answer": "Réponse de clarification",
         "collapse": "Réduire",
         "excluded": "Exclu",
@@ -560,7 +560,7 @@
         "max_depth_add_research_manually_or_prune": "profondeur maximale — ajoutez des recherches manuellement ou élaguez",
         "no_suggestions_add_manually_or_retry": "aucune suggestion — ajoutez manuellement ou réessayez",
         "prune": "Élaguer",
-        "rec": "reco :",
+        "recommended_value": "reco : <value/>",
         "research_question": "Question de recherche",
         "tree_is_getting_large_consider_pruning_branches": "L'arborescence devient volumineuse — envisagez d'élaguer les branches que vous ne poursuivrez pas."
       },
@@ -635,6 +635,9 @@
         "first_cycle_in_progress": "Premier cycle en cours...",
         "focus_on": "Se concentrer sur...",
         "fork_challenge": "Bifurquer et contester",
+        "fork_with_sub_questions_one": "Bifurquer avec {{count}} sous-question →",
+        "fork_with_sub_questions_many": "Bifurquer avec {{count}} sous-questions →",
+        "fork_with_sub_questions_other": "Bifurquer avec {{count}} sous-questions →",
         "fork_failed_no_campaign_was_created": "Échec de la bifurcation : aucune campagne n’a été créée.",
         "fork_failed_please_try_again": "Échec de la bifurcation. Réessayez.",
         "forked": "Bifurquée",

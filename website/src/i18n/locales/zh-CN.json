@@ -507,7 +507,7 @@
       "grillTree": {
         "accept": "采纳",
         "answer": "回答…",
-        "answered": "已回答：",
+        "answered_value": "已回答：{{answer}}",
         "clarifier_answer": "澄清回答",
         "collapse": "折叠",
         "excluded": "已排除",
@@ -518,7 +518,7 @@
         "max_depth_add_research_manually_or_prune": "已达最大深度 — 手动添加研究或修剪",
         "no_suggestions_add_manually_or_retry": "无建议 — 手动添加或重试",
         "prune": "修剪",
-        "rec": "建议：",
+        "recommended_value": "推荐：<value/>",
         "research_question": "研究问题",
         "tree_is_getting_large_consider_pruning_branches": "树正变得庞大 — 考虑修剪你不会深入的分支。"
       },
@@ -593,6 +593,7 @@
         "first_cycle_in_progress": "第一轮进行中…",
         "focus_on": "聚焦于…",
         "fork_challenge": "分叉并质询",
+        "fork_with_sub_questions_other": "基于 {{count}} 个子问题分叉 →",
         "fork_failed_no_campaign_was_created": "分叉失败：未创建战役。",
         "fork_failed_please_try_again": "分叉失败。请重试。",
         "forked": "已分叉",

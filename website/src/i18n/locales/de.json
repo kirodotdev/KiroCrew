@@ -528,7 +528,7 @@
       "grillTree": {
         "accept": "annehmen",
         "answer": "antworten…",
-        "answered": "beantwortet:",
+        "answered_value": "beantwortet: {{answer}}",
         "clarifier_answer": "Antwort auf Rückfrage",
         "collapse": "Einklappen",
         "excluded": "Ausgeschlossen",
@@ -539,7 +539,7 @@
         "max_depth_add_research_manually_or_prune": "max. Tiefe — Recherche manuell hinzufügen oder beschneiden",
         "no_suggestions_add_manually_or_retry": "keine Vorschläge — manuell hinzufügen oder erneut versuchen",
         "prune": "Bereinigen",
-        "rec": "Empf.:",
+        "recommended_value": "empf.: <value/>",
         "research_question": "Recherchefrage",
         "tree_is_getting_large_consider_pruning_branches": "Der Baum wird groß — erwägen Sie, Zweige zu entfernen, die Sie nicht weiterverfolgen."
       },
@@ -614,6 +614,8 @@
         "first_cycle_in_progress": "Erster Zyklus läuft…",
         "focus_on": "Fokus auf…",
         "fork_challenge": "Verzweigen & hinterfragen",
+        "fork_with_sub_questions_one": "Mit {{count}} Teilfrage verzweigen →",
+        "fork_with_sub_questions_other": "Mit {{count}} Teilfragen verzweigen →",
         "fork_failed_no_campaign_was_created": "Fork fehlgeschlagen: Es wurde keine Kampagne erstellt.",
         "fork_failed_please_try_again": "Fork fehlgeschlagen. Bitte versuche es erneut.",
         "forked": "Verzweigt",
