@@ -243,6 +243,16 @@ MAX_MESSAGE_CHARS: Final[int] = 300
 _MAX_URL_CHARS: Final[int] = 300
 _MAX_BLOCKED_URLS: Final[int] = 20
 
+#: How much of one page message, and of one refused URL, is scrubbed and redacted. The
+#: page chooses their length (a message up to :data:`_MAX_MESSAGE_BYTES`, a URL up to the
+#: browser's own limit) and only the first few hundred characters are shown, so the work
+#: per event stays small. A longer one shows none of itself: a cut anywhere can split a
+#: secret, or drop the context a redaction rule needs to know one, so no part of it is
+#: safe to show without redacting all of it.
+_SCAN_MESSAGE_CHARS: Final[int] = 64 * 1024
+_SCAN_URL_CHARS: Final[int] = 4 * 1024
+
+
 #: Largest single DevTools message kept. A page can make the browser send an arbitrarily
 #: large one (a huge ``console.error`` argument); the rest of such a message is read and
 #: thrown away, so the gateway holds at most this plus one read of it. A message dropped
@@ -734,7 +744,10 @@ def _without_queries(text: str) -> str:
 
 
 def _message(text: str) -> str:
-    """Page-controlled *text* as the agent reads it: no URL query, one line, redacted, clipped."""
+    """Page-controlled *text* as the agent reads it: no URL query, one line, redacted,
+    clipped; or, past :data:`_SCAN_MESSAGE_CHARS`, a note that it was too long to show."""
+    if len(text) > _SCAN_MESSAGE_CHARS:
+        return f"(message of {len(text)} characters, too long to show)"
     return _clip(_without_queries(text))
 
 
@@ -832,8 +845,21 @@ class _Collector:
 
     def refuse(self, url: str, resource_type: str) -> None:
         """Note a request that was refused. The page chooses the URL, so how many are kept
-        and how long each is are bounded here, once its query is cut and it is redacted."""
-        kept = redact_via_context(_without_queries(url))[:_MAX_URL_CHARS]
+        and how long each is are bounded here: one of up to :data:`_SCAN_URL_CHARS` has its
+        query cut and is redacted and then cut to :data:`_MAX_URL_CHARS`, and a longer one
+        is listed as an ellipsis, after the frame's own origin it was sent to, if any: a
+        host the page names can itself hold a secret the dropped path would have exposed."""
+        if len(url) <= _SCAN_URL_CHARS:
+            kept = redact_via_context(_without_queries(url))[:_MAX_URL_CHARS]
+        else:
+            kept = next(
+                (
+                    o + "/\u2026"
+                    for o in dashboard_frame.RESOURCE_ORIGINS
+                    if url.startswith(o + "/")
+                ),
+                "\u2026",
+            )
         if kept not in self.blocked:
             if len(self.blocked) < _MAX_BLOCKED_URLS:
                 self.blocked.append(kept)
