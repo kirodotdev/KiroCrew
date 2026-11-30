@@ -2196,12 +2196,30 @@ identity (`_proc_start_time`) BEFORE the survival check, while the `Popen` still
 pins the process object, and every Windows exit drains through
 `platform_compat.kill_process_tree_pinned(root_pid, start_time, ...)` -- the
 exact-handle drain from `platform-compat.md` §"Windows session-tree teardown",
-keyed on the identity `AppProcess.pid_start_time` records -- instead of the
-numeric `taskkill`. The live stops fall back to the numeric `taskkill` when the
-pinned path declines (no recorded identity, identity unpinnable, cleanup capacity
-refused, drain raised), so a stop is never weaker than it was; the failure branch
-does not, because the root that fallback would walk from is the exited one -- a
-refusal there is logged and the tree is left to the cleanup registry's
+keyed on the identity `AppProcess.pid_start_time` records, set before the record
+is published so a stop racing the spawn drains it too -- instead of the
+numeric `taskkill`. That drain walks parent PIDs from the pinned root, so it
+cannot reach a process whose own parent exited first, and a source install
+always has one: a venv's `Scripts\python.exe` is a redirector that runs the base
+interpreter as its child, so the server a launcher starts hangs off that child,
+gone with the launcher. So the backend is created `CREATE_SUSPENDED`, and
+`termination._own_spawned_tree` pins its root (`pin_windows_process_tree`), puts
+it in a Job that sets no ceiling (`assign_windows_tree_job`; `BREAKAWAY_OK` only,
+never `KILL_ON_JOB_CLOSE`) and resumes it; the drain ends that Job once it
+completes, as for an ACP session. Without an identity, a pin or a Job the backend
+runs as before, on the drain alone; a root that cannot be resumed is killed and
+the spawn fails. The pin holds one of the 64 Windows cleanup roots
+(`_WINDOWS_CLEANUP_ROOT_LIMIT`) that ACP session starts also draw on, from the
+spawn until a pinned drain of that identity retires it (a stop, the health
+supervisor's restart, a start that replaces the exited record, a failed spawn);
+a path that dropped the record without
+that drain would keep the slot until the gateway restarts. At capacity the pin
+is refused and the backend runs on the drain alone. Regression:
+`test/test_app_backend_spawn_tree_job.py`. The live stops fall back to the
+numeric `taskkill` when the pinned path declines (no recorded identity, identity
+unpinnable, cleanup capacity refused, drain raised), so a stop is never weaker
+than it was; the failure branch does not, because the root that fallback would
+walk from is the exited one -- a refusal there is logged and the tree is left to the cleanup registry's
 maintenance, exactly as the stale-reap treats one. Adopted records (`proc is
 None`) have no spawned root and are never tree-drained. Out of scope, settled by
 the design that landed the drain: a descendant that `setsid`s out of the POSIX

@@ -294,7 +294,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _windows_process_query_creation _windows_foreign_descendant_pids _windows_is_older_orphan
         descendant_termination_handles close_process_handle descendant_termination_handles_async
         _JOB_OBJECT_LIMIT_ACTIVE_PROCESS _JOB_OBJECT_LIMIT_JOB_MEMORY
-        _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS apply_job_limits _TH32CS_SNAPTHREAD
+        _JOBOBJECT_EXTENDED_LIMIT_INFORMATION_CLASS apply_job_limits _JOB_OBJECT_LIMIT_BREAKAWAY_OK assign_windows_tree_job _TH32CS_SNAPTHREAD
         _THREAD_SUSPEND_RESUME _INVALID_HANDLE_VALUE _RESUME_THREAD_FAILED
         resume_process_main_thread _adopt_job
         """.split()),
@@ -314,7 +314,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         """.split()),
     "kiro_crew.platform_compat_kill": tuple("""
         pgroup_exists _raise_taskkill_error kill_pid kill_process_group _killpg kill_process_tree
-        kill_process_tree_pinned kill_pid_pinned terminate_pids_pinned kill_pid_async
+        kill_process_tree_pinned pin_windows_process_tree _pin_windows_tree_root kill_pid_pinned terminate_pids_pinned kill_pid_async
         kill_process_tree_async
         REAP_TIMEOUT_SECS _shares_own_process_group kill_popen_tree kill_and_reap
         _run_cleanup_shielded _isolated_group_of_live_child _discard_output_until_exit
