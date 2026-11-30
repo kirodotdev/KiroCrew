@@ -11589,6 +11589,28 @@ title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredac
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.
 
+**Model** (level 23). `set_model` (`apps/chat_slot_controls.py`, `switch_model`) is the
+between-turns switch an app made by writing `slot.model` and arming the reset by name. It
+requires the live slot (`_require_live`) and holds the id to the model picker's rules
+for a caller that is not the owner: `_is_jev_route_pick` refuses "Auto (decision
+model)" with `ChatSlotRefused` (arming it spends the owner's credential on the oracle's
+pick, `switch_slot_model`'s owner gate), `_normalize_model` maps a deprecated id, and
+`_model_rejected_reason` on the slot's `effective_session_key` refuses an id its harness
+cannot run with `ValueError`. Then, with no await, so no turn starts in between: a
+running slot answers `"turn running"`, `session_control.model_switch_deferred`'s reason
+(a picker transaction holding `_model_pick_lock`, another alias mid-turn) is answered,
+and a queued `session_set_model` pick (`_pending_model_pick`) answers `"pick pending"`,
+each with nothing written. Otherwise `slot.model` is written, `_model_pick_gen` bumped
+(the model-fallback restore leaves a deliberate pick alone, and an app that records the
+generation still tells a person's later pick from its own),
+`session_control.arm_model_switch_reset` armed, so the next turn consumes the deferred
+reset and resumes the conversation on the new model while a running session is never
+cut, and the slot marked `_dirty`. The same model writes nothing. Before any of it, a
+slot whose `effective_session_key` is not its `own_session_key` (one bound to a channel
+thread) raises `ChatSlotRefused`, audited by `audit_app_slot_denial`, the condition the
+picker's `_app_cancel_denied` holds an app to, so an app never moves the model of a
+session it has no claim on.
+
 **Legacy keys** (level 23). A former built-in opened its worker slots under a prefix of
 its own before this seam existed (Research Lab's workers under `research-<cid>`, Issue
 Radar's crews under `crew-<id>`), and its pin row may carry those prefixes
@@ -11698,7 +11720,8 @@ pinned one (D12). The repository's `app.json` declares the same `permissions`,
 the app lands in that repository first; a change to the wheel copy needs its
 `App repo:` line.
 
-Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/builtin_adoption_pins.py`,
+Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_controls.py`,
+`apps/builtin_adoption_pins.py`,
 `apps/adoption-pins.json`, `dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
 `apps/builtin_adoption_checks.py`, `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`, `scripts/adoption_pin.py`,
@@ -11706,7 +11729,8 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/builtin_adop
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_slot_sdk.py`,
 `test/test_app_chat_slot_sdk_open_agent.py`, `test/test_app_chat_slot_sdk_own_slots.py`,
-`test/test_app_chat_slot_sdk_legacy_keys.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_legacy_keys.py`,
+`test/test_app_chat_slot_sdk_set_model.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)

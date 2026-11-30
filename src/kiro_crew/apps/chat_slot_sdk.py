@@ -516,6 +516,27 @@ class ChatSlotSDK:
             push(slot.key, slot.title)
         return True
 
+    def set_model(self, state: Any, slot: Any, model: str) -> str:
+        """Point this app's *slot*'s next turn at *model*; ``""`` once set, else why it waits.
+
+        Seam level 23. Between turns only, as a queued ``session_set_model`` pick lands:
+        a running slot, a picker transaction in flight, another alias mid-turn or a
+        queued pick answers its reason and writes nothing, so the caller asks again
+        later; otherwise the deferred session reset is armed, so the next turn resumes
+        the conversation on *model* and the running session is never cut. A slot linked
+        to a session that is not its own (a channel thread) raises
+        :class:`ChatSlotRefused`, as the model picker refuses an app there. *model* is
+        held to the model picker's rules for a caller that is not the owner: ``""`` is
+        the default, an id the slot's harness cannot run raises ``ValueError`` and the
+        "Auto (decision model)" entry raises :class:`ChatSlotRefused`
+        (``chat_slot_controls.switch_model``).
+        """
+        self._require_live(state, slot)
+        if not isinstance(model, str):
+            raise ValueError("model must be a string")
+        switch = _host("kiro_crew.apps.chat_slot_controls", "switch_model")
+        return str(switch(state, slot, model, app=self._app))
+
     def track(self, state: Any, task: asyncio.Task[Any]) -> None:
         """Hold *task* with the gateway's background work until it finishes.
 
