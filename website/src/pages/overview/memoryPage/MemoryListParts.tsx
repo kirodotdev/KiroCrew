@@ -4,6 +4,7 @@
  */
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type ComponentProps, type ReactNode } from 'react'
 import InfoTip from '../../../components/InfoTip'
+import TruncatedText from '../../../components/TruncatedText'
 import { useTranslation } from 'react-i18next'
 import { AlertTriangle, ArrowDownUp, Check, ChevronDown, Folder, History, Mail, MoreHorizontal, Plus, Search, Sparkles, X } from 'lucide-react'
 import { Btn, IconButton, Input, PanelSectionHeader, Slider } from '../../../components/ui'
@@ -339,7 +340,7 @@ export function RecordRow({ row, sort, meaning = false, selecting, selected, sel
       {negative && <p className="line-clamp-2 text-[13px] leading-5 text-muted">{t('memoryPage.lesson_dont', { text: negative })}</p>}
       {!!row.metadata?.email_addresses?.length && <p className="flex flex-wrap gap-x-3 text-[13px] leading-5 text-muted">{row.metadata.email_addresses.slice(0, 3).map(email => <span key={email} className="inline-flex min-w-0 items-start gap-1 break-all"><Mail className="lucide-inline shrink-0" aria-hidden="true" />{email}</span>)}</p>}
       <RecordMeta row={row} sort={sort} chip={chip} meaning={meaning} end={phone ? menu : undefined} />
-      {row.key && <p className="truncate font-mono text-[11px] text-muted" title={row.key}>{row.key}</p>}
+      {row.key && <TruncatedText full={row.key} className="block font-mono text-[11px] text-muted" />}
       {pending > 0 && <Btn className="mt-1 min-h-11" onClick={onOpen}><History className="lucide-inline" />{t('memoryEditing.review_proposals', { count: fmtNumber(pending) })}</Btn>}
     </div>
     {!phone && menu}
