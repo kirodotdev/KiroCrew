@@ -954,17 +954,18 @@ def is_denied(
         )
 
     # ── Pattern passes (shared with the synthesized tier's ``segments=True``) ──
-    # The shipped ``rm -rf /.*`` row matches every absolute path. It reads a view where
-    # each plain ``rm`` of scratch entries only (``rm -rf /tmp/build``) is blanked, so it
-    # still judges every other rm and every other mention of the text. An operator's
-    # own copy of the pattern is not shipped-only and keeps reading the full text.
+    # The shipped ``rm -rf /.*`` and ``rm -rf ~.*`` rows match every path under the root
+    # or home. They read a view where each plain ``rm`` of scratch entries only
+    # (``rm -rf /tmp/build``, ``rm -rf ~/.cache/pip``) is blanked, so they still judge
+    # every other rm and every other mention of the text. An operator's own copy of
+    # either pattern is not shipped-only and keeps reading the full text.
     _rm = _submodule("rm_floor")
-    rm_root = (_rm._RM_FLOOR_BY_KIND.get("root", ("", ""))[1], True)
-    scratch_view = (
-        _rm.scratch_rm_view(tool_name)
-        if rm_root in all_patterns and rm_root[0] in shipped
-        else None
-    )
+    rm_rows = [
+        (pattern, True)
+        for _rule_id, pattern in _rm._RM_FLOOR_BY_KIND.values()
+        if (pattern, True) in all_patterns and pattern in shipped
+    ]
+    scratch_view = _rm.scratch_rm_view(tool_name) if rm_rows else None
     if scratch_view is None:
         pattern_denial = _deny_pattern_passes(
             tool_name, lower, all_patterns, _reason, shipped, waive
@@ -974,13 +975,13 @@ def is_denied(
         pattern_denial = _deny_pattern_passes(
             tool_name,
             scratch_view.lower(),
-            [rm_root],
+            rm_rows,
             _reason,
             shipped,
             waive,
             match_text=scratch_view,
         ) or _deny_pattern_passes(
-            tool_name, lower, [p for p in all_patterns if p != rm_root], _reason, shipped, waive
+            tool_name, lower, [p for p in all_patterns if p not in rm_rows], _reason, shipped, waive
         )
     if pattern_denial is not None:
         return pattern_denial
