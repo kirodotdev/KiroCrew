@@ -4922,7 +4922,10 @@ parts:
   Bots' own files and NOT into `~/.kiro/agents/`, so kiro-cli's own agent
   list does not show them (`agent_files.MATE_SERVICE_AGENT_FILENAMES`). Every
   reader follows them there: the KAS projection reads these two names in that
-  folder before the user level (`acp/harness/kas.resolve_projected_spec`), an
+  folder before the user level (`acp/harness/kas.resolve_projected_spec`), the
+  kiro-cli skill view does too, so the Kiro CLI harness, which lists only
+  `~/.kiro/agents/`, can select them by their view
+  (`acp/skill_projection_parts/preparation.prepare_native_skill_projection`), an
   array-backed host's session MCP read does too (`session_mcp._user_agent_spec`),
   and so do the capability catalog's and the migration's worker base and the
   copy of a Bot created on the conductor (`mate_config.source_agents_dir`).

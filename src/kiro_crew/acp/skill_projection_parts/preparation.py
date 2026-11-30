@@ -694,19 +694,45 @@ def prepare_native_skill_projection(
             "element can bind under the admin catalog); agents are left as authored and skill "
             "discovery falls back to kiro-cli's native resource inheritance."
         )
+    # The Bot conductor and worker live where kiro-cli never looks
+    # (``paths.mate_agents_dir``), so their view is the only way kiro-cli can select
+    # them. That folder's copy wins over a same-named user-level file, as it does in
+    # the KAS projection (``kas_spec_projection.resolve_projected_spec``). Call-time
+    # imports, as below: a module-level name would be served by the facade as well.
+    from types import SimpleNamespace
+
+    from kiro_crew.agent_files import MATE_SERVICE_AGENT_FILENAMES
+    from kiro_crew.config.paths import mate_agents_dir
+
+    mate_dir = mate_agents_dir()
+    # The scope of a Bot service spec's row: its file is in ``mate_dir``.
+    scope_mates = "mates"
+    mate_rows = [
+        SimpleNamespace(name=filename[: -len(".json")], filename=filename, scope=scope_mates)
+        for filename in MATE_SERVICE_AGENT_FILENAMES
+        if (mate_dir / filename).is_file()
+    ]
+    mate_names = {row.name for row in mate_rows}
+    rows: list[Any] = [
+        agent for agent in list_agents(project_dir=str(work_dir)) if agent.name not in mate_names
+    ]
     # The host state every agent's default servers read (the edition's servers) is
     # the same for all of them, so it is read once for the whole pass.
     with one_pass():
-        for agent in list_agents(project_dir=str(work_dir)):
+        for agent in [*rows, *mate_rows]:
             if not agent.filename:
                 continue
             source_dir = (
-                project_agents_dir(str(work_dir)) if agent.scope == SCOPE_PROJECT else directory
+                mate_dir
+                if agent.scope == scope_mates
+                else (
+                    project_agents_dir(str(work_dir)) if agent.scope == SCOPE_PROJECT else directory
+                )
             )
             filename = agent.filename
             # A pinned name goes through the resolver even with one file left: the pin
             # may name a file that is gone, which refuses rather than view another one.
-            if agent.scope != SCOPE_PROJECT and (
+            if agent.scope not in (SCOPE_PROJECT, scope_mates) and (
                 agent.name in contested or _has_spec_pin(agent.name)
             ):
                 chosen = _pinned_source(directory, agent.name, errors, refusals)
@@ -743,7 +769,9 @@ def prepare_native_skill_projection(
             if view is None:
                 errors[agent.name] = refusal or ""
                 continue
-            if governed_names is None or agent.name in governed_names:
+            # A Bot service spec's view is always governed: the KAS projection
+            # re-applies the ceiling to it too, and no crew binding names it.
+            if governed_names is None or agent.name in governed_names or agent.scope == scope_mates:
                 agent_mod.govern_shared_template_view(agent.name, view)
             # kiro-cli has no `autoApprove` field, so a verb governance keeps runs without
             # a prompt only as an `allowedTools` entry. Every agent's view gets that grant,
