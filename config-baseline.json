@@ -6614,6 +6614,7 @@
         "managed_env_endpoint": "",
         "managed_env_start_url": "",
         "managed_env_profile_arn": "",
+        "managed_env_scopes": [],
         "managed_env_ssh_region": "",
         "managed_env_kas_endpoint": "",
         "managed_env_kas_control_plane_endpoint": "",
@@ -6830,6 +6831,37 @@
       "hasChildren": false,
       "enumValues": null,
       "defaultValue": ""
+    },
+    {
+      "path": "instances.managed_env_scopes",
+      "kind": "core",
+      "type": "array",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [
+        "remote-crew",
+        "managed-environment"
+      ],
+      "label": "Managed Environment Sign-in Scopes",
+      "help": "OAuth scopes (each prefix:name) the sign-in above asks for, when its Identity Center instance needs other scopes than Crew's own. Empty (the default): Crew's own sign-in scopes. A malformed entry leaves the start URL on the public sign-in.",
+      "hasChildren": true,
+      "enumValues": null,
+      "defaultValue": []
+    },
+    {
+      "path": "instances.managed_env_scopes.*",
+      "kind": "core",
+      "type": "string",
+      "required": false,
+      "deprecated": false,
+      "sensitive": false,
+      "tags": [],
+      "label": "*",
+      "help": "",
+      "hasChildren": false,
+      "enumValues": null,
+      "defaultValue": null
     },
     {
       "path": "instances.managed_env_ssh_region",
