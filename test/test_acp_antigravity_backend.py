@@ -260,9 +260,9 @@ def test_antigravity_install_probe_names_the_missing_helper(
     state = backend_install._probe_antigravity()
     assert state.installed == backend_install.MISSING
     assert state.missing_components == ("localharness_external",)
-    assert "1.4.4" in (state.install_command or "")
-    assert "verifies Google Antigravity ACP 1.4.4 only" in (state.install_command or "")
-    assert "refuses other versions" in (state.install_command or "")
+    assert state.install_command == ""
+    assert "verifies Google Antigravity ACP 1.4.4 only" in state.install_instructions
+    assert "refuses other versions" in state.install_instructions
 
 
 def test_antigravity_probe_does_not_replace_the_spawn_cache(

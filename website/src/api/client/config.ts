@@ -54,6 +54,12 @@ export interface AcpBackendProbe {
   missing_components: string[]
   install_command: string
   /**
+   * Plain-text install guidance, set only on a `'missing'` row whose install is
+   * not one command a terminal can run (Google Antigravity's archive download).
+   * Shown as text, never in the copy block. OPTIONAL: an older gateway sends none.
+   */
+  install_instructions?: string
+  /**
    * Set only on a `'missing'` row whose binary DOES resolve but runs a release
    * other than the one the gateway verified (GitHub Copilot CLI's pin): the
    * release it found. The row then reads "Wrong version" rather than "Not

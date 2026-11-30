@@ -12,8 +12,8 @@ from __future__ import annotations
 from typing import TYPE_CHECKING
 
 from kiro_crew.acp.harness.antigravity import (
-    ANTIGRAVITY_INSTALL_HINT,
     ANTIGRAVITY_VERIFIED_VERSION,
+    antigravity_install_hint,
 )
 from kiro_crew.acp.transport_errors import AcpToolGateUnroutable
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_ANTIGRAVITY
@@ -37,7 +37,7 @@ def _refuse_unverified_antigravity_version(self: AcpClient) -> None:
             "and refused this chat."
         )
         raise AcpToolGateUnroutable(
-            f"{what} {ANTIGRAVITY_INSTALL_HINT} Then start a new chat.",
+            f"{what} {antigravity_install_hint()} Then start a new chat.",
             transient=False,
             user_worded=True,
         )
