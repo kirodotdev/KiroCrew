@@ -123,12 +123,37 @@ def _render_snapshot(
     extra_notes: tuple[str, ...] = (),
     screenshot_suppressed: bool = False,
 ) -> str:
+    """Shape and render one snapshot through the observation ceiling; the text only."""
+    return _shape_snapshot(
+        snap,
+        req,
+        session_key=session_key,
+        agent=agent,
+        app=app,
+        extra_notes=extra_notes,
+        screenshot_suppressed=screenshot_suppressed,
+    )[0]
+
+
+def _shape_snapshot(
+    snap: Snapshot,
+    req: SnapshotRequest,
+    *,
+    session_key: str,
+    agent: str,
+    app: str,
+    extra_notes: tuple[str, ...] = (),
+    screenshot_suppressed: bool = False,
+) -> "tuple[str, Snapshot]":
     """Shape and render one snapshot through the observation ceiling.
 
     The snapshot is flattened into the structured payload the ceiling understands,
     narrowed, and then rebuilt, so the ceiling shapes the DATA rather than a
     request flag, and an implementation that attached a screenshot unconditionally
     still could not leak past a deny.
+
+    Returns the rendered text and the rebuilt snapshot it was rendered from, whose
+    image bytes are the ones an inline image may carry.
     """
     payload: dict[str, Any] = {
         gate.PAYLOAD_WINDOW_TITLE: snap.window_title,
@@ -160,7 +185,7 @@ def _render_snapshot(
     )
     tree = render.render_tree(rebuilt, text_limit=req.text_limit)
     refresh_diff.keep(service.get_shared_service(), snap, tree, session_key=session_key)
-    return _with_notes(tree, shaped)
+    return _with_notes(tree, shaped), rebuilt
 
 
 def _element_payload(elem: ElementRec) -> dict[str, Any]:

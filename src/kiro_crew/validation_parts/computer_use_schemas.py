@@ -118,6 +118,9 @@ MCP_COMPUTER_SCHEMAS: dict[str, ToolSchema] = {
             # resolved in ``service.snapshot_request``. A default here would
             # override the operator's ``attach_screenshot: false``.
             FieldSpec("screenshot", bool),
+            # No default: absent means today's reply. ``true`` asks for the capture as
+            # an image as well as a path (``computer_use.inline_image``).
+            FieldSpec("inline", bool),
         ],
     ),
     _cu_types.TOOL_CLICK: ToolSchema(
