@@ -53,7 +53,6 @@ from kiro_crew.acp.client import (
     model_is_unusable,
     resolve_pin_spelling,
 )
-from kiro_crew.acp.runtime import AcpRequestTimeout
 from kiro_crew.acp.types import (
     EVENT_AGENT_SWITCHED,
     EVENT_CLEAR_STATUS,
@@ -98,6 +97,7 @@ from kiro_crew.agent_discovery import (
 )
 from kiro_crew.agent_sdk.backend_identity import is_claude_backend_name  # noqa: F401
 from kiro_crew.agent_sdk.capabilities import capabilities_of
+from kiro_crew.agent_sdk.drivers.acp_vocab import AcpRequestTimeout
 from kiro_crew.agent_sdk.spec_hooks import (
     invalidate_stale_kas_session,
     refuse_stale_switch,
@@ -1418,7 +1418,13 @@ async def _run_chat(
         # ``AcpRequestTimeout`` (an ``AcpRuntimeError``, no ``AcpError``) is caught
         # by name so a transient control-plane timeout can walk the pre-token
         # rungs below; ``_timeout_joins_transient_ladder`` says which ones may.
-        #
+        if isinstance(exc, AcpRequestTimeout) and not _timeout_joins_transient_ladder(turn, exc):
+            # A timeout with a counter and card of its own (a session start that
+            # never answered, MCP servers not ready), one ruled not transient, or
+            # one after output streamed: the generic arm's row, which logs it
+            # itself, so it leaves before the ACP-error line below.
+            await _on_error(turn, exc)
+            return
         # The exception CLASS is logged alongside the message because the
         # session-health scanner keys its prompt_stuck signal off this line, and
         # the message text is not a reliable carrier: _format_acp_error
@@ -1458,12 +1464,7 @@ async def _run_chat(
             or acp_error_is_pipe_death(exc)
         )
 
-        if isinstance(exc, AcpRequestTimeout) and not _timeout_joins_transient_ladder(turn, exc):
-            # A timeout with a counter and card of its own (a session start that
-            # never answered, MCP servers not ready), one ruled not transient, or
-            # one after output streamed: the generic arm's row.
-            await _on_error(turn, exc)
-        elif _agent_started:
+        if _agent_started:
             # Every arm below retries, rebuilds or replays the prompt a turn
             # sent; a turn the agent started sent none, so its error is shown.
             await _on_acp_error_card(turn, exc)

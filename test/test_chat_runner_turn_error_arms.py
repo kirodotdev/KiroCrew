@@ -375,6 +375,16 @@ _ARMS: dict[str, _Arm] = {
         breaker_charged=True,
         label=None,
     ),
+    # A turn the agent started sent no prompt to re-send: its timeout keeps the
+    # generic arm's plain row, no retry.
+    "control-plane-timeout-agent-started-keeps-its-row": _Arm(
+        allocation_error=lambda: AcpRequestTimeout(_SET_MODE_TIMED_OUT),
+        run_kwargs={"_agent_started": True},
+        rows=[_PLAIN],
+        card=_SET_MODE_TIMED_OUT,
+        breaker_charged=True,
+        label=None,
+    ),
     # A control-plane timeout raised after output streamed (a mid-turn host
     # request; the session-start requests cannot time out here) keeps the
     # generic arm's handling: the partial reply is kept, the turn ends on a
