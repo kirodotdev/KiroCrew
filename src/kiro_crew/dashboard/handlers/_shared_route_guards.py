@@ -120,7 +120,7 @@ async def cron_slot_creator(request: web.Request) -> str:
     return session
 
 
-def _corroborated_persisted_creator(slot_key: str, persisted_creator: str) -> str:
+def _corroborated_persisted_creator(slot_key: str, persisted_creator: str, witnessed: str) -> str:
     """The persisted ``created_by`` to judge a cron caller against, cron claims corroborated.
 
     A non-cron claim is returned unchanged: it is the member ownership boundary's
@@ -138,16 +138,14 @@ def _corroborated_persisted_creator(slot_key: str, persisted_creator: str) -> st
     """
     if not persisted_creator.startswith("cron:"):
         return persisted_creator
-    from kiro_crew import cron_slot_witness
     from kiro_crew.dashboard.session_control_parts.session_revive import (
         UNVERIFIED_CREATOR,
         _creation_parent,
     )
 
-    if (
-        cron_slot_witness.witnessed_cron_creator(slot_key) == persisted_creator
-        or _creation_parent(slot_key) == persisted_creator
-    ):
+    # *witnessed* is read OFF the loop by the caller; ``_creation_parent`` is an
+    # in-memory projection read (no I/O), so it is safe here on the loop.
+    if witnessed == persisted_creator or _creation_parent(slot_key) == persisted_creator:
         return persisted_creator
     return UNVERIFIED_CREATOR
 
@@ -186,60 +184,67 @@ async def cron_creator_admission(
         return None, False, {}
     from kiro_crew.dashboard.session_control import _created_by_other
 
+    from kiro_crew import cron_slot_witness
+
     persisted = False
     persisted_meta: dict[str, Any] = {}
-    slot = state._slots.get(key)
-    if slot is None:
-        log = getattr(state, "conversation_log", None)
-        if log is None:
-            return None, False, {}
+    refused = False
+    live_before = state._slots.get(key)
+    log = getattr(state, "conversation_log", None)
+    history_key = None
+    if live_before is None and log is not None:
         from kiro_crew.dashboard.chat_utils import slot_transcript_key
 
         history_key = slot_transcript_key(key)
 
-        def _persisted_slot() -> tuple[bool, dict[str, Any]]:
-            if not log.has_log(history_key):
-                return False, {}
-            return True, log.get_metadata(history_key)
+    # ONE off-loop read: the gateway witness for this key (always), plus the
+    # persisted metadata when no live slot holds the key. Both are store reads that
+    # would block the loop if the data home stalled, so neither runs on it
+    # (``no-sync-store-call-from-a-coroutine``). ``_corroborated_persisted_creator``
+    # and the live-held repair below then judge on the loop with these in hand.
+    def _fetch() -> tuple[str, bool, dict[str, Any]]:
+        witness = cron_slot_witness.witnessed_cron_creator(key)
+        if live_before is not None or log is None or history_key is None:
+            return witness, False, {}
+        if not log.has_log(history_key):
+            return witness, False, {}
+        return witness, True, log.get_metadata(history_key)
 
-        try:
-            persisted, persisted_meta = await asyncio.to_thread(_persisted_slot)
-        except Exception:
-            logger.debug("persisted creator of slot %s unreadable", key, exc_info=True)
-            refused = True
-        else:
+    try:
+        witnessed, persisted, persisted_meta = await asyncio.to_thread(_fetch)
+    except Exception:
+        logger.debug("creator inputs for slot %s unreadable", key, exc_info=True)
+        witnessed, refused = "", live_before is None
+    else:
+        if live_before is None:
             # The persisted line is writable from a sandbox, so a ``cron:`` claim on
-            # it is corroborated the same way a restored one is: against the
-            # gateway-only witness store, never the raw stamp. Without this a forged
-            # ``cron:<id>`` stamp on the owner's own CLOSED tab would admit that cron
-            # on reopen and the mint below would then record a witness for the
-            # forgery, surviving every later restart (``cron_slot_witness``, R6-2).
+            # it is corroborated against the gateway witness (prefetched above), never
+            # the raw stamp. Without this a forged ``cron:<id>`` stamp on the owner's
+            # own CLOSED tab would admit that cron on reopen and the mint would record
+            # a witness for the forgery, surviving every later restart (R6-2).
             persisted_creator = _corroborated_persisted_creator(
-                key, str(persisted_meta.get("created_by") or "")
+                key, str(persisted_meta.get("created_by") or ""), witnessed
             )
             refused = persisted and _created_by_other(
                 SimpleNamespace(_created_by=persisted_creator),
                 cron_creator,
             )
-        slot = state._slots.get(key)
-        if slot is None and not refused:
-            return None, persisted, persisted_meta
+    # Re-read the live slot AFTER the await: one may have opened while it ran.
+    slot = state._slots.get(key)
+    if slot is None and not refused:
+        return None, persisted, persisted_meta
     if slot is not None:
         if not _created_by_other(slot, cron_creator):
             return None, persisted, persisted_meta
         # A tab the owner ADOPTED while it was live: the restore left it
-        # ``unverified:creator`` (held), and the owner has since written the
-        # gateway witness for this cron. Honour that at once, with no restart, by
-        # repairing the live attribution the owner just confirmed. Only a witness
-        # this gateway wrote (never the transcript's raw stamp) lifts the fence
-        # (``cron_tab_adoption`` / ``cron_slot_witness``, R6-2).
-        from kiro_crew import cron_slot_witness
+        # ``unverified:creator`` (held), and the owner has since written the gateway
+        # witness for this cron. Honour that at once, with no restart, by repairing
+        # the live attribution the owner just confirmed. Only a witness this gateway
+        # wrote (never the transcript's raw stamp, and read off the loop above) lifts
+        # the fence (``cron_tab_adoption`` / ``cron_slot_witness``, R6-2).
         from kiro_crew.dashboard.session_control_parts.session_revive import UNVERIFIED_CREATOR
 
-        if (
-            getattr(slot, "_created_by", "") == UNVERIFIED_CREATOR
-            and cron_slot_witness.witnessed_cron_creator(key) == cron_creator
-        ):
+        if getattr(slot, "_created_by", "") == UNVERIFIED_CREATOR and witnessed == cron_creator:
             slot._created_by = cron_creator
             slot._unconfirmed_creator = ""
             return None, persisted, persisted_meta
