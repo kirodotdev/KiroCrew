@@ -297,6 +297,29 @@
       "legacyNav": {
         "route": "/spec-builder",
         "icon": "ClipboardList"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/api/apps/spec-builder",
+            "/api/apps/spec-builder/*",
+            "/api/chat",
+            "/api/chat/*"
+          ],
+          "storage": true,
+          "chatSlots": true
+        },
+        "grants": {
+          "api": [
+            "/api/apps/spec-builder",
+            "/api/apps/spec-builder/*",
+            "/api/chat",
+            "/api/chat/*"
+          ]
+        },
+        "agentReadOnlyDirs": [
+          "trust"
+        ]
       }
     },
     {

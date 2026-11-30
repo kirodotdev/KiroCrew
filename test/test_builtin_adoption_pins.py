@@ -427,6 +427,29 @@ _SHIPPED_PINS = [
         "archiveSha256": "1026117076b932436e49fcd0527f6e6dd5787788e825fbbfb7fea4317b4765c9",
         "minAppSdkLevel": 7,
         "legacyNav": {"route": "/spec-builder", "icon": "ClipboardList"},
+        # ``adoption_pin.py freeze spec-builder``: the copy at the parent of the commit
+        # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).
+        "deletedCopy": {
+            "permissions": {
+                "api": [
+                    "/api/apps/spec-builder",
+                    "/api/apps/spec-builder/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                ],
+                "storage": True,
+                "chatSlots": True,
+            },
+            "grants": {
+                "api": [
+                    "/api/apps/spec-builder",
+                    "/api/apps/spec-builder/*",
+                    "/api/chat",
+                    "/api/chat/*",
+                ]
+            },
+            "agentReadOnlyDirs": ["trust"],
+        },
     },
     {
         "name": "auto-research",
