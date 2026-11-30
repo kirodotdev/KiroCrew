@@ -34,6 +34,9 @@ CASES = [
     ("You've hit your session limit \u00b7 resets 5:50pm", PROVIDER_ERROR_USAGE_LIMIT),
     ("5-hour limit reached - resets 3pm", PROVIDER_ERROR_USAGE_LIMIT),
     ("You've reached your weekly limit. It resets Monday at 9am.", PROVIDER_ERROR_USAGE_LIMIT),
+    # Kiro's cap on paid overage is a spent allowance; "overage" alone is not.
+    ("You've reached your overage limit. (Request ID: 0f1e2d3c-aaaa)", PROVIDER_ERROR_USAGE_LIMIT),
+    ("overage charges apply to this request", PROVIDER_ERROR_UNKNOWN),
     ("Improperly formed request: field x", PROVIDER_ERROR_MALFORMED_REQUEST),
     ("The model 'claude-x' is not available", PROVIDER_ERROR_MODEL_UNAVAILABLE),
     ("The model you've selected is temporarily unavailable", PROVIDER_ERROR_MODEL_UNAVAILABLE),

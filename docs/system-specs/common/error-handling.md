@@ -364,12 +364,15 @@ Notable terminal (non-retryable) classes:
   covers two vocabularies, because a Claude seat (`claude-agent-acp`) does not go
   through Bedrock and words a spent allowance in Anthropic's terms, not AWS's: the
   window-named limits (`monthly`/`daily`/`weekly`, plus the rolling `session` limit
-  and its `5-hour`/`five-hour` spelling), and the named exceptions
+  and its `5-hour`/`five-hour` spelling), Kiro's `overage limit` (the cap on paid
+  overage; "overage" alone is not a limit), and the named exceptions
   (`MonthlyLimitError`, `FreeTierLimitExceeded`). The window must be one of those
   NAMED spellings, not any word before "limit", so a genuine "hit your rate limit"
   stays a retryable throttle. The formatter quotes the provider's own sentence
   verbatim (`_provider_detail`), so the reset time Anthropic appends ("· resets
-  5:50pm", "It resets Monday at 9am") reaches the user unparaphrased. A bare
+  5:50pm", "It resets Monday at 9am") reaches the user unparaphrased; the
+  sentence's own trailing request id, in any spelling the suffix reader takes
+  (`(request_id: …)`, `(Request ID: …)`), is stripped so the id is shown once. A bare
   `rate_limit_error` / HTTP 429 WITHOUT that limit wording is deliberately NOT a
   usage limit: a short-term rate limit clears on its own, so it stays a retryable
   throttle — it is the named-window wording, not the 429, that marks a spent

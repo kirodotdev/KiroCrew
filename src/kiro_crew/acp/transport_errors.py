@@ -1032,8 +1032,11 @@ def registration_rate_limited_error(base: str, cause: str) -> "AcpRegistrationRa
 # verbatim by the formatter (_provider_detail), never parsed here. The window
 # must be one of these NAMED spellings, not any word before "limit", so a genuine
 # "hit your rate limit" stays a retryable throttle, not a terminal usage limit.
+# Kiro's cap on paid overage ("You've reached your overage limit.") is a spent
+# allowance too; "overage" alone, without "limit", is not.
 _RE_USAGE_LIMIT = re.compile(
     r"\b(?:monthly|daily|weekly|session)\s+(?:usage\s+)?limit\b"
+    r"|\boverage\s+limit\b"
     r"|\b(?:5|five)[\s-]?hour\s+limit\b"
     r"|\busage\s+limit\s+has\s+been\s+reached\b"
     r"|\b(?:MonthlyLimitError|FreeTierLimitExceeded)\b",
@@ -1091,8 +1094,11 @@ _RE_STREAM_ENVELOPE = re.compile(
     r"^\s*Encountered an error in the response stream:\s*", re.IGNORECASE
 )
 # Trailing "(request_id: ...)" is stripped from the detail because every branch
-# re-appends it via req_id_suffix; leaving it would print the id twice.
-_RE_TRAILING_REQ_ID = re.compile(r"\s*\(request_id:\s*[0-9a-fA-F-]+\)\s*$")
+# re-appends it via req_id_suffix; leaving it would print the id twice. It takes
+# every spelling the suffix reader takes ("(Request ID: ...)" included).
+_RE_TRAILING_REQ_ID = re.compile(
+    r"\s*\(request(?:_|\s+)id\s*[:=]\s*[0-9a-fA-F-]+\)\s*$", re.IGNORECASE
+)
 
 
 def _provider_detail(data: str) -> str:
