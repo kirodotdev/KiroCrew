@@ -11,6 +11,7 @@
 
 import { chordCode } from '../../lib/shortcutRegistry'
 
+import type { CanvasDefaults } from './canvasDefaults'
 import { toHex } from './colorMath'
 import { fromJsonCanvas, toJsonCanvas } from './jsonCanvas'
 
@@ -163,6 +164,8 @@ export interface Canvas {
   schema: typeof CANVAS_SCHEMA
   shapes: Shape[]
   connectors: Connector[]
+  /** The look new objects start with, per group of kinds; unset, the built-in look. */
+  defaults?: CanvasDefaults
   /** Frozen file values and stacking order, shared by every edit and undo snapshot. */
   source?: Readonly<{
     nodes: Readonly<Record<string, Obj>>
