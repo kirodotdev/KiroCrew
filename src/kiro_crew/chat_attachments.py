@@ -91,6 +91,7 @@ import re
 import secrets
 import shutil
 import stat
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -215,7 +216,12 @@ class ImageBudget:
 
 
 def persist_inline_images(
-    content: str, *, sessions_dir: Path, stem: str, budget: ImageBudget | None = None
+    content: str,
+    *,
+    sessions_dir: Path,
+    stem: str,
+    budget: ImageBudget | None = None,
+    only: Callable[[str], bool] | None = None,
 ) -> str:
     """*content* with every preservable local image reference pointing at storage.
 
@@ -226,7 +232,8 @@ def persist_inline_images(
     Bounded by *budget* (:class:`ImageBudget`; a fresh per-message one when
     omitted), because the caller holds the session lock while this runs. A
     caller persisting several texts of ONE message passes the same budget to
-    each.
+    each. *only*, when given, narrows the work to the references whose raw
+    destination it accepts; every other reference is left as written.
     """
     # The overwhelming majority of rows carry no image at all, and this runs on
     # every persisted row (the slot save re-serializes its whole window per
@@ -238,6 +245,8 @@ def persist_inline_images(
         return content
     try:
         refs = iter_local_refs(content)
+        if only is not None:
+            refs = [ref for ref in refs if only(ref.dest)]
     except Exception:  # pragma: no cover - defensive: scan must never break a write
         logger.debug("chat-attachments: reference scan failed", exc_info=True)
         return content
@@ -295,6 +304,29 @@ def persist_inline_images(
             continue
         out = out[: ref.start] + rewritten + out[ref.end :]
     return out
+
+
+def persist_foreign_attachments(content: str, *, sessions_dir: Path, stem: str) -> str:
+    """*content* with each picture another session stored copied into *stem*'s own.
+
+    For a row copied out of another transcript, such as a fork's copy of a user
+    row: a channel picture stored for that row is a file in the OTHER session's
+    attachments directory, and that session's delete purges it. Only a reference
+    whose file sits directly in another ``*.attachments`` directory of
+    *sessions_dir* is copied, so a path a person typed is never duplicated. The
+    copy itself is :func:`persist_inline_images`, with its contract and budgets.
+    """
+    own = attachments_dir(sessions_dir, stem)
+
+    def stored_elsewhere(raw_dest: str) -> bool:
+        source = local_destination(raw_dest)
+        if source is None or not source.parent.name.endswith(ATTACHMENTS_DIR_SUFFIX):
+            return False
+        return _same_dir(source.parent.parent, sessions_dir) and not _same_dir(source.parent, own)
+
+    return persist_inline_images(
+        content, sessions_dir=sessions_dir, stem=stem, only=stored_elsewhere
+    )
 
 
 def store_image_file(

@@ -4099,6 +4099,12 @@ Contract:
   `record` adapter (`DiscordDispatcher._record_turn`) does the same with the
   pictures its turn downloaded, after its restricted-session check. The other
   channels still persist the temp path.
+- **A fork owns its pictures.** `chat_fork.fork_slot` copies each picture a
+  copied user row names in another session's attachments directory into the
+  fork's own (`persist_foreign_attachments`), before the birth save, which
+  copies the other rows' pictures. Deleting the parent then leaves every
+  picture the fork shows. A path the person typed outside an attachments
+  directory is not copied.
 - **Bounded scan.** A row with more than `MAX_IMAGE_OPENERS_PER_MESSAGE` (256)
   `![` openers is left as written without scanning: the reference scanner is
   quadratic in the opener count and this runs under the session lock on
