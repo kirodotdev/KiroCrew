@@ -6,7 +6,7 @@ created: 2026-10-26
 last-audited: 2026-11-19
 audited-at: fc89562d69
 doc-pr: 24478
-implementation-prs: [31794, 36002]
+implementation-prs: [31794, 36002, 44678]
 tracking-issues: [24476]
 supersedes: []
 superseded-by: []
@@ -19,7 +19,12 @@ superseded-by: []
   session-recall bench, is on main as [#31794](https://github.com/kirodotdev/KiroCrew/pull/31794).
   Phase 2, the chunk store and its gateway vector fill behind `session.semantic_search`
   (off by default), is on main as [#36002](https://github.com/kirodotdev/KiroCrew/pull/36002);
-  search does not read it yet. Phases 3 and 4 are not built (section 10).
+  Phase 3's backend half is on main as
+  [#44678](https://github.com/kirodotdev/KiroCrew/pull/44678): with the flag on,
+  `search_sessions` embeds the query, scores the chunk vectors and routes the two
+  rankings, each row carries `match` (`text` or `meaning`), and
+  `kirocrew bench session-recall --meaning` scores the vector leg. Phase 4 is not
+  built (section 10).
 - Tracking issue: [#24476](https://github.com/kirodotdev/KiroCrew/issues/24476).
 - Depends on [#23603](https://github.com/kirodotdev/KiroCrew/pull/23603) (configurable
   scan window and the `SearchRows` result type, for [#22233](https://github.com/kirodotdev/KiroCrew/issues/22233)).

@@ -6,7 +6,7 @@ created: 2026-11-27
 last-audited: 2026-11-27
 audited-at: dcd82d6bbf
 doc-pr: null
-implementation-prs: []
+implementation-prs: [43846, 44003]
 tracking-issues: [42105, 40319]
 supersedes: []
 superseded-by: []
@@ -14,8 +14,11 @@ superseded-by: []
 
 # RFC: Zero-approval MCP sharing
 
-**Status:** draft. Nothing here is on main. The code is written on three pushed
-branches with no pull request yet (§9). Every reference to main was read at
+**Status:** draft. PR 1 of §9 (auto-share, no approval, global sandbox, live
+watcher) is on main as [#43846](https://github.com/kirodotdev/KiroCrew/pull/43846):
+`mcp_gateway.enabled` defaults to true and a shared backend starts with no
+approval card. PRs 2 to 4 are not on main. Follow-up 4 (§13) is on main as
+[#44003](https://github.com/kirodotdev/KiroCrew/pull/44003). Every reference to main was read at
 `origin/main` `dcd82d6bbf`. A citation names the file and the symbol, not a line
 number. Paths that start with `src/`, `docs/` or `test/` are from the repository
 root; every other path is under `src/kiro_crew/`. Branch heads are named by the
@@ -557,8 +560,9 @@ code, not read from an editable file.
   `.kiro/settings/mcp.json`. A changed project server still needs the owner's
   approval card (`dashboard/handlers/project_mcp_approve.py`) before it starts.
 - A server whose env puts a `secret://` value under a name the sandbox launcher
-  scrubs (keys starting `AWS_SECRET`, `AWS_SESSION`, `GNUPGHOME`,
-  `GIT_ASKPASS`, and `SSH_AUTH_SOCK` unless the operator named it) does not
+  scrubs (keys starting `AWS_ACCESS_KEY_ID`, `AWS_SECRET`, `AWS_SESSION`,
+  `AWS_SECURITY_TOKEN`, `GNUPGHOME`, `GIT_ASKPASS`, and `SSH_AUTH_SOCK` unless
+  the operator named it) does not
   start, shared or per chat. This fails closed; the daemon log names the keys and
   says to declare the secret under another env name.
 - The launch store still records every launch, so what ran stays auditable even
@@ -867,7 +871,8 @@ Low-cost changes taken from the survey, each its own later pull request.
 4. **Answer an unroutable server request with `-32601` while the per-chat copy
    starts.** Closes the gap that the old shared process waits on a request no
    chat will answer during a hazard retreat. Low: one error frame back to the
-   backend; the retreat itself is unchanged.
+   backend; the retreat itself is unchanged. On main:
+   `mcp_gateway/backend_routing.py:_reply_to_server_request` answers `-32601`.
 5. **A way to admit a crewmate server that uses a vault secret.** Its cost
    today: such a server does not run at all, shared or per chat, since the
    gateway does not admit it by itself and no approval step is left to admit
