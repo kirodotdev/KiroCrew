@@ -11041,7 +11041,10 @@ what keeps the verdict the host's own: a parse cannot follow `include.path` and
 `includeIf` as git does, and a restated probe would drift from the route's. Its git already
 runs only through the chokepoint at `strict`, with config-defined hooks disabled by name and
 `core.hooksPath` and `core.fsmonitor` overridden, and it takes no binary; the git it runs is
-the route's `git`, resolved inside the sandbox. `test_app_backend_sdk_git_checkout.py` pins
+the route's `git`, resolved inside the sandbox. On a host with no sandbox backend it goes as
+the route's check goes: unsandboxed when `agent.sandbox_allow_unsandboxed_exec` allows it,
+and `SandboxUnavailableError` with no git run only when that is off or `config.json` is
+absent. `test_app_backend_sdk_git_checkout.py` pins
 the two verdicts equal on every case the route distinguishes.
 The tier reads and policy answers (level 22) are read-only and refuse-only.
 `configured_sandbox_mode` is the operator's `agent.sandbox` value, with the gateway's
