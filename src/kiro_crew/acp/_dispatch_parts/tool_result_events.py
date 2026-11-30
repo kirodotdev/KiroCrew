@@ -86,6 +86,55 @@ def _mcp_content_text(payload: dict[str, Any]) -> str | None:
     return "\n".join(parts)
 
 
+#: Stands in for an image's base64 in a serialised tool result. The output is the
+#: Output tab's and the transcript row's text; the image itself is the model's.
+IMAGE_DATA_OMITTED = "[image data omitted]"
+
+
+def _envelope_without_image_data(payload: dict[str, Any]) -> dict[str, Any]:
+    """A copy of one result object with its own image fields' base64 replaced.
+
+    The fields are an MCP ``content`` list's ``{"type": "image", "data": ...}``
+    blocks and KAS's flat ``imageBase64Urls`` list of strings.
+    """
+    out = dict(payload)
+    blocks = payload.get("content")
+    if isinstance(blocks, list):
+        out["content"] = [
+            (
+                {**block, "data": IMAGE_DATA_OMITTED}
+                if isinstance(block, dict) and block.get("type") == "image" and "data" in block
+                else block
+            )
+            for block in blocks
+        ]
+    urls = payload.get("imageBase64Urls")
+    if isinstance(urls, list):
+        out["imageBase64Urls"] = [IMAGE_DATA_OMITTED if isinstance(u, str) else u for u in urls]
+    return out
+
+
+def _without_image_data(payload: Any) -> Any:
+    """*payload* with the base64 of the image fields a tool result carries replaced.
+
+    For the serialising fallbacks of both tool-result parsers, which dump an object
+    they do not otherwise read. The fields are those of
+    :func:`_envelope_without_image_data`, on the object itself (kiro-cli's
+    ``rawOutput.items[].Json`` MCP result, KAS's flat ``rawOutput``) and on its
+    ``result`` object (codex's MCP result); each value becomes
+    :data:`IMAGE_DATA_OMITTED`. Shallow on purpose: those are the two levels the
+    recorded shapes put an image at, and a fixed depth cannot recurse into a frame
+    the backend nests without bound. Anything that is not a dict is returned as is.
+    """
+    if not isinstance(payload, dict):
+        return payload
+    out = _envelope_without_image_data(payload)
+    result = payload.get("result")
+    if isinstance(result, dict):
+        out["result"] = _envelope_without_image_data(result)
+    return out
+
+
 # ACP tool-call ``content`` entry types this parser understands: ``content``
 # wraps a ContentBlock, ``diff`` becomes a unified diff in the tool_call
 # builder (``_build_tool_call_event``), ``terminal`` is a live-terminal handle
@@ -380,7 +429,9 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
                             if _mcp_text is not None:
                                 output_parts.append(_mcp_text)
                             else:
-                                output_parts.append(_dumps_degraded(j, default=str))
+                                output_parts.append(
+                                    _dumps_degraded(_without_image_data(j), default=str)
+                                )
             # Path 3: an object that is not that envelope at all. ``rawOutput``
             # is unstructured passthrough, so ``items[]`` is ONE producer's
             # private wrapper rather than a contract, and an object Crew does
@@ -409,7 +460,9 @@ def _build_tool_result_event(update: dict[str, Any], cache_scope: str = "") -> A
                     else None
                 )
                 output_parts.append(
-                    mcp_text if mcp_text is not None else _dumps_degraded(raw_output, default=str)
+                    mcp_text
+                    if mcp_text is not None
+                    else _dumps_degraded(_without_image_data(raw_output), default=str)
                 )
     tool_status = str(update.get("status") or "")
     # KAS names an app on the terminal update; only a completed call renders one.

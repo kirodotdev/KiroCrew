@@ -64,7 +64,14 @@ and capture work, and all audit happen here. That split is not stylistic:
 8. the input-target policy (secure-field refusal + the sensitive-text scan);
 9. the driver call;
 10. the post-action re-walk;
-11. ``gate.apply_observation_ceiling`` + ``policy.redact_result`` on the way out.
+11. ``gate.apply_observation_ceiling`` + ``policy.redact_result`` on the way out;
+12. for ``computer_get_state`` with ``inline: true`` only, the inline-image decision
+    (:mod:`inline_image`), once the text is final.
+
+``docs/system-specs/modules/computer-use.md`` ("The dispatch chokepoint, in order")
+groups these into eight steps of its own, schema validation first: its step 2 is
+1 and 1b here, 3 is 2 to 3d, 4 is 4 and 4b, 5 is 5, 6 is 6 to 8, 7 is 9 to 11, and 8
+is 12.
 
 **Step 11 applies to REFUSALS too, not only to results.** A refusal is prose about
 the operator's desktop: a fingerprint-drift message names the element that moved
@@ -97,10 +104,13 @@ Verified safe under concurrency: four simultaneous accessibility walks on worker
 threads kept the loop responsive for 40/40 heartbeat ticks, because ctypes
 releases the GIL around the C call.
 
-Every result is TEXT ONLY. ``validation.build_tool_response`` is the transport's
-single exit and cannot express an image content block, so "tree first, relay the
-screenshot as a path" is a property of the transport rather than a policy someone
-can regress.
+Every result is text, with one exception the call has to ask for.
+``validation.build_tool_response`` is the transport's single exit and adds an image
+block only to a ``validation.TextWithImage`` answer. The one such answer here is
+``computer_get_state`` with ``inline: true`` when every condition in
+:mod:`inline_image` holds, built as the last step of the dispatch; that tool without
+the argument, and every other tool, returns plain text. "Tree first, relay the
+screenshot as a path" therefore stays the default.
 """
 
 from __future__ import annotations
@@ -117,6 +127,7 @@ from kiro_crew.computer_use import (
     display_awake,
     enable_state,
     gate,
+    inline_image,
     keymap,
     overlay,
     point_click,
@@ -200,6 +211,7 @@ ARG_ACTION = "action"
 ARG_DIRECTION = "direction"
 ARG_PAGES = "pages"
 ARG_SCREENSHOT = "screenshot"
+ARG_INLINE = "inline"
 ARG_TEXT_LIMIT = "text_limit"
 ARG_MAX_TREE_NODES = "max_tree_nodes"
 ARG_MAX_TREE_DEPTH = "max_tree_depth"
@@ -234,6 +246,10 @@ ERR_INTERNAL = "computer use failed unexpectedly; see the gateway log for detail
 ERR_STOPPING = (
     "Kiro Crew is stopping, so this call was not started and nothing was sent to the "
     "app. Try it again once Kiro Crew is running."
+)
+ERR_INLINE_WITHOUT_SCREENSHOT = (
+    "`inline: true` asks for the screenshot as an image, and `screenshot: false` asks "
+    "for none. Pass one of them, not both."
 )
 
 # Quoted runs inside a refusal sentence. EVERY place this package interpolates
@@ -328,6 +344,7 @@ def dispatch_tool(
     agent: str = "",
     app: str = "",
     approval_recorded: bool = False,
+    inline_facts: "inline_image.InlineFacts | None" = None,
 ) -> str:
     """Run one computer-use tool and return its final, already-shaped text.
 
@@ -350,6 +367,12 @@ def dispatch_tool(
     removed with the rest of the governance model; the parameter is kept so the
     gateway handler and the tests keep one signature.
 
+    *inline_facts* is what the gateway handler verified about the calling session
+    (:class:`inline_image.InlineFacts`). It is read only by a ``computer_get_state``
+    call with ``inline: true``, which returns a ``validation.TextWithImage`` when
+    every condition in :mod:`inline_image` holds. ``None``, the default for every
+    caller but that handler, means such a call gets the warning line and no image.
+
     Contracted NEVER TO RAISE except for ``PlatformCompositionError``, which
     PROPAGATES: a host that cannot compose its platform context must not have a
     computer-use call quietly degrade to a text refusal. Every other exception
@@ -364,6 +387,7 @@ def dispatch_tool(
             agent=agent,
             app=app,
             approval_recorded=approval_recorded,
+            inline_facts=inline_facts,
         )
     except PlatformCompositionError:
         raise
@@ -402,7 +426,8 @@ async def dispatch(
 
     For an async caller with no offload machinery of its own (an app backend, a
     future in-process surface). The gateway handler does NOT use this — it owns its
-    own executor hop, so routing through here would just add a second one.
+    own executor hop, so routing through here would just add a second one. It passes
+    no :class:`inline_image.InlineFacts`, so it never returns an image.
 
     On computer use's own pool, not the default executor or the teardown pool: a
     hung target application holds its worker until it answers, and on a shared pool
@@ -441,6 +466,7 @@ def _dispatch(
     agent: str,
     app: str,
     approval_recorded: bool,
+    inline_facts: "inline_image.InlineFacts | None" = None,
 ) -> str:
     """The ordered chokepoint. See the module docstring for why the order is fixed."""
     if tool_name not in MCP_COMPUTER_SCHEMAS:
@@ -546,6 +572,15 @@ def _dispatch(
                 built_drag, session_key=session_key, agent=agent, tool_name=tool_name
             )
         request = built_drag
+    elif _asks_inline(tool_name, clean) and clean.get(ARG_SCREENSHOT) is False:
+        # Contradictory, like an index and coordinates together on a click: refused
+        # rather than resolved, so neither argument is silently ignored.
+        return _static_refusal(
+            ERR_INLINE_WITHOUT_SCREENSHOT,
+            session_key=session_key,
+            agent=agent,
+            tool_name=tool_name,
+        )
 
     # (4) AUDIT — recorded before any accessibility or capture call, so the record
     # exists even when the driver then fails. This step returns no decision: the
@@ -606,7 +641,10 @@ def _dispatch(
     if deferred is not None:
         raise deferred
 
-    _audit_allowed(session_key, agent, tool_name, target)
+    if not _asks_inline(tool_name, clean):
+        # A call asking for an inline image is recorded once its image has been
+        # decided, so its one record carries the outcome (see ``_run``).
+        _audit_allowed(session_key, agent, tool_name, target)
     if request is not None and request.moves_pointer:
         # A SECOND audit record, naming the method, on the ALLOW path. The generic
         # invocation log above cannot answer "did the agent ever take control of my
@@ -632,6 +670,7 @@ def _dispatch(
         request,
         verify_anchor,
         keep_screen_awake=keep_screen_awake,
+        inline_facts=inline_facts,
     )
 
 
@@ -649,6 +688,7 @@ def _run(
     verify_anchor: "app_identity.AnchorVerifier | None" = None,
     *,
     keep_screen_awake: bool = False,
+    inline_facts: "inline_image.InlineFacts | None" = None,
 ) -> str:
     """Execute an authorized tool. Never reached before the gate has said yes."""
     if tool_name == TOOL_END_TURN:
@@ -757,33 +797,26 @@ def _run(
     assert target is not None  # every remaining tool is app-scoped (step 2)
 
     if tool_name == TOOL_GET_STATE:
-        req = service.snapshot_request(
-            max_nodes=_opt_int(clean, ARG_MAX_TREE_NODES),
-            max_depth=_opt_int(clean, ARG_MAX_TREE_DEPTH),
-            text_limit=_opt_int(clean, ARG_TEXT_LIMIT),
-            want_image=_opt_bool(clean, ARG_SCREENSHOT),
-        )
-        # Pixels a policy forbids are never CAPTURED, not merely stripped after
-        # the fact — and the omission is announced, because a model that asked for
-        # a screenshot and silently got none retries in a loop. The response
-        # shaper below is still the enforcement point (it holds even if this
-        # pre-check is bypassed); this is the "don't do the work" optimization.
-        channels = gate.permitted_observation_channels(
-            session_key=session_key, agent=agent, app=app
-        )
-        notes: list[str] = []
-        if req.want_image and OBS_SCREENSHOT not in channels:
-            req = replace(req, want_image=False)
-            notes.append(OBS_SUPPRESSED_NOTE)
-        return _render_snapshot(
-            svc.snapshot(target, req, session_key=session_key),
-            req,
-            session_key=session_key,
-            agent=agent,
-            app=app,
-            extra_notes=tuple(notes),
-            screenshot_suppressed=bool(notes),
-        )
+        if not _asks_inline(tool_name, clean):
+            return _observe(clean, svc, target, session_key, agent, app, inline=False)[0]
+        # The allowed record of a call asking for an inline image waits for the
+        # decision, so that it carries the outcome. A failure before the decision
+        # (the capture, the shaping) or a ``PlatformCompositionError`` from it still
+        # writes the allowed record, without the outcome, on its way out: the call
+        # then leaves the records it leaves without ``inline``, the allowed one and
+        # then whatever ``dispatch_tool`` records for the failure. ``decide`` turns
+        # every other error into a withheld reason.
+        try:
+            text, shown = _observe(clean, svc, target, session_key, agent, app, inline=True)
+            # LAST, after the text is final: a string operation on the answer would
+            # drop the image. Decided from the snapshot the text was rendered from, so
+            # the image is exactly the capture the floors and the ceiling passed.
+            decision = inline_image.decide(shown, inline_facts)
+        except BaseException:
+            _audit_allowed(session_key, agent, tool_name, target)
+            raise
+        _audit_allowed(session_key, agent, tool_name, target, inline=decision.outcome)
+        return inline_image.attach(text, decision)
 
     # ── Mutating verbs ──
     # A refreshed structural view follows every action, but WITHOUT pixels: a
@@ -1263,6 +1296,47 @@ def _render_apps(apps: Sequence[AppRef], *, session_key: str, agent: str, app: s
     return _with_notes(render.render_apps(rebuilt), shaped)
 
 
+def _observe(
+    clean: Mapping[str, Any],
+    svc: service.ComputerUseService,
+    target: AppRef,
+    session_key: str,
+    agent: str,
+    app: str,
+    *,
+    inline: bool,
+) -> "tuple[str, Snapshot]":
+    """Walk and capture *target* for ``computer_get_state``: the text and its snapshot."""
+    req = service.snapshot_request(
+        max_nodes=_opt_int(clean, ARG_MAX_TREE_NODES),
+        max_depth=_opt_int(clean, ARG_MAX_TREE_DEPTH),
+        text_limit=_opt_int(clean, ARG_TEXT_LIMIT),
+        # ``inline: true`` takes a screenshot the way ``screenshot: true`` does,
+        # whatever the operator's ``attach_screenshot`` default says; its
+        # contradiction, ``screenshot: false``, was refused at step (3d).
+        want_image=True if inline else _opt_bool(clean, ARG_SCREENSHOT),
+    )
+    # Pixels a policy forbids are never CAPTURED, not merely stripped after
+    # the fact — and the omission is announced, because a model that asked for
+    # a screenshot and silently got none retries in a loop. The response
+    # shaper below is still the enforcement point (it holds even if this
+    # pre-check is bypassed); this is the "don't do the work" optimization.
+    channels = gate.permitted_observation_channels(session_key=session_key, agent=agent, app=app)
+    notes: list[str] = []
+    if req.want_image and OBS_SCREENSHOT not in channels:
+        req = replace(req, want_image=False)
+        notes.append(OBS_SUPPRESSED_NOTE)
+    return _shape_snapshot(
+        svc.snapshot(target, req, session_key=session_key),
+        req,
+        session_key=session_key,
+        agent=agent,
+        app=app,
+        extra_notes=tuple(notes),
+        screenshot_suppressed=bool(notes),
+    )
+
+
 def _render_snapshot(
     snap: Snapshot,
     req: SnapshotRequest,
@@ -1273,12 +1347,37 @@ def _render_snapshot(
     extra_notes: tuple[str, ...] = (),
     screenshot_suppressed: bool = False,
 ) -> str:
+    """Shape and render one snapshot through the observation ceiling; the text only."""
+    return _shape_snapshot(
+        snap,
+        req,
+        session_key=session_key,
+        agent=agent,
+        app=app,
+        extra_notes=extra_notes,
+        screenshot_suppressed=screenshot_suppressed,
+    )[0]
+
+
+def _shape_snapshot(
+    snap: Snapshot,
+    req: SnapshotRequest,
+    *,
+    session_key: str,
+    agent: str,
+    app: str,
+    extra_notes: tuple[str, ...] = (),
+    screenshot_suppressed: bool = False,
+) -> "tuple[str, Snapshot]":
     """Shape and render one snapshot through the observation ceiling.
 
     The snapshot is flattened into the structured payload the ceiling understands,
     narrowed, and then rebuilt — so the ceiling shapes the DATA rather than a
     request flag, and an implementation that attached a screenshot unconditionally
     still could not leak past a deny.
+
+    Returns the rendered text and the rebuilt snapshot it was rendered from, whose
+    image bytes are the ones an inline image may carry.
     """
     payload: dict[str, Any] = {
         gate.PAYLOAD_WINDOW_TITLE: snap.window_title,
@@ -1308,7 +1407,7 @@ def _render_snapshot(
         image_width=snap.image_width if kept_image else 0,
         image_height=snap.image_height if kept_image else 0,
     )
-    return _with_notes(render.render_tree(rebuilt, text_limit=req.text_limit), shaped)
+    return _with_notes(render.render_tree(rebuilt, text_limit=req.text_limit), shaped), rebuilt
 
 
 def _element_payload(elem: ElementRec) -> dict[str, Any]:
@@ -1465,6 +1564,11 @@ def _opt_bool(args: Mapping[str, Any], name: str) -> "bool | None":
     return value if isinstance(value, bool) else None
 
 
+def _asks_inline(tool_name: str, args: Mapping[str, Any]) -> bool:
+    """Whether this is a ``computer_get_state`` call asking for an inline image."""
+    return tool_name == TOOL_GET_STATE and args.get(ARG_INLINE) is True
+
+
 def _static_refusal(detail: str, *, session_key: str, agent: str, tool_name: str) -> str:
     """An audited exit for a refusal made of this package's OWN static prose.
 
@@ -1515,13 +1619,26 @@ def _audit_refused(session_key: str, agent: str, tool_name: str) -> None:
         logger.debug("computer-use refusal audit failed", exc_info=True)
 
 
-def _audit_allowed(session_key: str, agent: str, tool_name: str, target: "AppRef | None") -> None:
+def _audit_allowed(
+    session_key: str,
+    agent: str,
+    tool_name: str,
+    target: "AppRef | None",
+    *,
+    inline: str = "",
+) -> None:
     """SEL-audit an ALLOWED computer-use call.
 
     Every call is audited, not only refusals: the operator's record of what the
     agent did to their desktop is the whole point of an audit trail for this
     surface, and a permitted ``set_value`` in an authenticated app is exactly the
     event a later investigation needs. Denials are audited inside the gate.
+
+    *inline* is the inline-image outcome of a ``computer_get_state`` call that asked
+    for one (``attached`` or ``withheld:<reason>``), recorded as the event's
+    ``inline`` metadata. That record is written after the image is decided, so it
+    stands where a separate file read of the screenshot would have left its own; a
+    call that fails before the decision gets the record without the metadata.
 
     Best-effort — an audit failure must not wedge an authorized call — but logged,
     never swallowed silently.
@@ -1537,6 +1654,7 @@ def _audit_allowed(session_key: str, agent: str, tool_name: str, target: "AppRef
             # The resolved identity, not the agent's claim — the same value the
             # gate authorized. ``log_tool_invocation`` redacts its own fields.
             resources="" if target is None else target.label,
+            metadata={"inline": inline} if inline else None,
         )
     except Exception:
         logger.debug("computer-use allow audit failed", exc_info=True)

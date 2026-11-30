@@ -100,11 +100,10 @@ computer_get_state(app="Finder", screenshot=True)
 
 Request a screenshot on the first snapshot of each turn: do not pass
 `screenshot=false` while the user is watching. The capture opens the floating live
-view. You receive a file path, not an image; keep using the outline unless the
-pixels are needed.
+view. You receive a file path; keep using the outline unless the pixels are needed.
 
 Optional: `text_limit` (per-element text cap), `max_tree_nodes`, `max_tree_depth`,
-`screenshot` (bool). You get a numbered outline:
+`screenshot` (bool), `inline` (bool: the image itself). You get a numbered outline:
 
 ```
 App=com.apple.finder (pid 1041)
@@ -348,10 +347,10 @@ became disabled.
 The two most common failures in desktop automation: reporting success on a silently
 dropped action, and retrying an action that already worked.
 
-## Prefer the outline; read the screenshot only if you must
+## Prefer the outline; look at the screenshot only if you must
 
-The tree is the primary channel and it is usually sufficient. When a screenshot is
-attached you get a **path**, not an image:
+The tree is the primary channel and it is usually sufficient. A screenshot comes
+as a **path**:
 
 ```
 Screenshot: /var/folders/.../kirocrew-computer-shots/shot-1769472013411.jpeg
@@ -360,9 +359,13 @@ Screenshot: /var/folders/.../kirocrew-computer-shots/shot-1769472013411.jpeg
   own frame. Read the file with the fs_read tool only if the tree is insufficient.
 ```
 
-Read the file only when the outline cannot answer the question: a chart, rendered
-document, layout problem, or unexposed control. Reading costs roughly 8,000 tokens;
-capture alone is cheap. If the user asked "show me", give them the path to render.
+Look at the pixels only when the outline cannot answer the question: a chart,
+rendered document, layout problem, or unexposed control. Looking costs roughly 8,000
+tokens, and an image is sent again on every later turn; capture alone is cheap. To
+look, call `computer_get_state(app=…, inline=True)`, never with `screenshot=false`.
+The reply says whether the image came; when it ends
+``Warning: `inline` left out: <reason>`` (always on Windows or Linux), read the path
+with the file-read tool. If the user asked "show me", give them the path to render.
 Use `screenshot=false` only for unwatched, structure-only work.
 
 ## Reading the refusals correctly

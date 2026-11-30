@@ -829,6 +829,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _rendered_key_names,
         _rendered_shape_type,
         _todo_payload,
+        _without_image_data,
         log_unrenderable_content,
         note_spawn_call_receipt,
         parse_todo_snapshot,
