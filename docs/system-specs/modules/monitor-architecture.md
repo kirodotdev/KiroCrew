@@ -1256,6 +1256,16 @@ exist today, and each holds part of it:
   record that does not parse is quarantined (`quarantine_monitor_state`); a
   version this build does not implement is kept inert with its raw payload and
   stopped as `unsupported_monitor_version` (`autonudge_service/store_loader.py`).
+  A row arms only when its digest is in the gateway's row digest record
+  (`.vault/autonudge-row-digests.json`); any other row loads stopped as
+  `unverified_row`. A commit writes the record as a superset, renames the store
+  in, then shrinks the record to the new rows, so `_read_store_and_digests`
+  reads the store and the record as a pair: it re-reads the pair while the
+  store file's identity (device and inode) changed during the record read, up
+  to `_STORE_READ_ATTEMPTS`. The store stays open until that check, so its
+  inode cannot be reused by a later store in between. A pair that never verifies, or a store that cannot
+  be stat'ed after the read, raises `AutoNudgeStoreUnsettled` and the load
+  applies and adopts nothing; the next load retries.
 
 What the target requires, and where each record keeps it:
 

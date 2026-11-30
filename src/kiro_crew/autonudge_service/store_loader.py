@@ -19,6 +19,7 @@ from __future__ import annotations
 import json
 import logging
 import math
+import os
 import time
 from copy import deepcopy
 from typing import TYPE_CHECKING, Any
@@ -432,6 +433,46 @@ def _repair_number(
     return clamped, clamped != num
 
 
+#: How many times ``_read_store_and_digests`` re-reads a store replaced under it.
+_STORE_READ_ATTEMPTS = 5
+
+
+class AutoNudgeStoreUnsettled(OSError):
+    """The store kept changing under the load, so no consistent read was taken."""
+
+
+def _read_store_and_digests(svc: AutoNudgeService) -> tuple[Any, frozenset[str] | None]:
+    """Read the store and its row digest record as one consistent pair.
+
+    A commit renames its store in and only then shrinks the record to that store's
+    rows, so a record read after another writer's rename can miss rows of the store
+    read before it, and the load would hold those committed rows as changed outside
+    the gateway. The store's file identity is compared across the record read and
+    the pair is re-read while it changed; an unchanged store means every record that
+    could be read meanwhile still covers its rows. A pair that never verifies, or a
+    store that cannot be stat'ed after the read, raises rather than loading: the
+    load applies nothing, and the next load retries.
+    """
+    for _ in range(_STORE_READ_ATTEMPTS):
+        # Held open through the check: an open file's inode cannot be reused by a
+        # later store, so an equal identity means the same file.
+        with _locked_file(svc._path, "r") as fh:
+            data = json.load(fh)
+            read = os.fstat(fh.fileno())
+            recorded = svc._store.read_row_digests()
+            try:
+                current = os.stat(svc._path)
+            except OSError as exc:
+                raise AutoNudgeStoreUnsettled(
+                    f"the store at {svc._path} could not be checked after it was read"
+                ) from exc
+            if (current.st_dev, current.st_ino) == (read.st_dev, read.st_ino):
+                return data, recorded
+    raise AutoNudgeStoreUnsettled(
+        f"the store at {svc._path} was replaced during each of {_STORE_READ_ATTEMPTS} reads"
+    )
+
+
 def _load(self: AutoNudgeService) -> None:
     """Read the store and repair each entry. BLOCKING — see ``start()``.
 
@@ -441,8 +482,7 @@ def _load(self: AutoNudgeService) -> None:
     """
     from kiro_crew import autonudge as seams  # read at call time: the facade imports us
 
-    with _locked_file(self._path, "r") as fh:
-        data = json.load(fh)
+    data, recorded = _read_store_and_digests(self)
     # Reset per load: a re-read must not inherit a refusal from a prior one.
     self._store.load_refused = False
     # Prior quarantine is re-read and kept HELD: repairing the offending field is
@@ -511,7 +551,6 @@ def _load(self: AutoNudgeService) -> None:
     store_rows = _rows_or_empty(data.get("loops"))
     # The store is agent-writable, so only a row whose digest the gateway recorded at
     # its commit may arm. No record yet is the first start on this build: adopt, once.
-    recorded = self._store.read_row_digests()
     if recorded is None:
         recorded = self._store.adopt_row_digests(store_rows)
     # HELD, NEVER ARMED: arming a held-aside row made the sidecar the only durable
