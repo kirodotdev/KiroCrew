@@ -320,10 +320,16 @@ Notable terminal (non-retryable) classes:
   lists do not prove the turn shipped no image: a channel turn (and a dashboard
   turn that types a path) carries its image as a bare path inside the message
   text, which `build_prompt_blocks` inlines as a CURRENT-turn image block. So the
-  recovery additionally requires that the raw message match none of
-  `image_refs._PATH_RE` — the builder's own scanner on the builder's own
-  haystack — and otherwise falls through to the terminal guidance rather than
+  recovery additionally requires that the text the turn sent as the person's
+  match none of `image_refs._PATH_RE` — the builder's own scanner on the builder's
+  own haystack — and otherwise falls through to the terminal guidance rather than
   clearing a healthy conversation and re-inlining the same bytes.
+  That text is the `user` segments of the prompt as `_segment_user_span` sent it,
+  each judged alone (`chat_runner._sent_text_names_a_picture`). Injected text (a
+  recovery whose text the runner wrote, which `_turn_build_prompt` marks injected,
+  a cancelled turn's preamble, queued context) attached nothing, so a path it
+  names does not stop the recovery. A command goes out as typed, and a turn that
+  failed before it assembled a prompt sent none, so both are read whole.
   The queued recovery turn is gated at DISPATCH, not only at enqueue: the
   conversation discard and the pending-reset consume are awaited between the two,
   and a soft Stop in that window preserves the queue while `_stopping` snaps back

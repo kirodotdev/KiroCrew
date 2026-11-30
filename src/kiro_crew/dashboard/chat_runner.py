@@ -743,6 +743,28 @@ def _segment_user_span(turn: Any, full_message: str) -> str:
     return prompt_segments.SegmentedPrompt([(prompt_segments.SOURCE_INJECTED, full_message)])
 
 
+def _sent_text_names_a_picture(turn: Any, message: str, is_slash: bool) -> bool:
+    """Whether the text this turn sent as the person's names a picture to attach.
+
+    ``build_prompt_blocks`` attaches only from the prompt's ``user`` segments, so
+    only those are read, segmented as :func:`_segment_user_span` sent them and each
+    judged alone: injected text (a recovery the runner wrote, a cancelled turn's
+    preamble, queued context) names no picture this turn attached. A command goes
+    out as typed, and a turn that failed before it assembled a prompt sent none,
+    so both are read whole. The prompt is read off the instance because a declared
+    turn field that is not bound yet raises on attribute access.
+    """
+    full_message = vars(turn).get("full_message")
+    if is_slash or full_message is None:
+        return _current_turn_carries_image_ref(message)
+    sent = _segment_user_span(turn, full_message)
+    return any(
+        _current_turn_carries_image_ref(text)
+        for source, text in prompt_segments.segments_of(sent)
+        if source == prompt_segments.SOURCE_USER
+    )
+
+
 def _hands_off_queue_on_exit(
     fn: "Callable[Concatenate[DashboardState, _ChatSlot, _TurnExit, _P], Coroutine[Any, Any, None]]",
 ) -> "Callable[Concatenate[DashboardState, _ChatSlot, _P], Coroutine[Any, Any, None]]":
@@ -1467,7 +1489,7 @@ async def _run_chat(
         elif (
             getattr(exc, "image_format_unsupported", False)
             and not _attachments
-            and not _current_turn_carries_image_ref(message)
+            and not _sent_text_names_a_picture(turn, message, is_slash)
             and not _escalation.one_shot_spent
             and _prompt_depth == 0
             and (
