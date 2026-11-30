@@ -57,6 +57,10 @@ import { test, expect, type APIRequestContext, type BrowserContext, type Page } 
  * those markers on its title line, last, so on a short line they are cut
  * first; the conductor is pinned too, so its pin follows the fold and want.
  *
+ * Those markers give up their width before the runs-elsewhere chip does: a
+ * remote row that also carries them keeps the chip exactly as wide as an
+ * otherwise identical remote row without them, at rest and on hover.
+ *
  * A row that draws no absolute action strip (a phone-width window, whose ⋮
  * is in flow; a peer or opens-elsewhere row, which has no actions) keeps its
  * title line on hover: the title's width and every mark's x stay put.
@@ -76,6 +80,17 @@ const WAITING_TITLE = 'Crew: rotate the API keys across all services'
 const STATE_TITLE = 'Incognito review of the quarterly billing exports'
 /** The session-state markers' English labels, in title-line order (muted, then compactTitleMarks.tsx's). */
 const STATE_LABELS = ['Muted: no chime, toast or badge', 'Popped out to a separate window', 'Incognito — no memory writes', 'Asleep: wakes on the next message', 'Pinned']
+const REMOTE_TITLE = 'Build the release artifacts on the build box'
+/** The runs-elsewhere chip's width on a row, at rest (mouse parked outside the sidebar) and with the mouse over its title. */
+async function chipWidths(page: Page, key: string) {
+  const chip = page.locator(`[data-slot-key="${key}"] [data-session-row] [data-testid="remote-crew-chip"]`).first()
+  await page.mouse.move(1240, 880)
+  await settle(page)
+  const rest = (await chip.boundingBox())!.width
+  await hoverTitle(page, key)
+  const hover = (await chip.boundingBox())!.width
+  return { rest, hover }
+}
 /** A popped-out session's ExternalLink: a second tab on the popout route announces it, as the real window does. */
 async function popOut(context: BrowserContext, key: string) {
   const popout = await context.newPage()
@@ -341,6 +356,8 @@ test.describe('Title-only session cards with their actions showing', () => {
     const waiting = await seedSlot(request, WAITING_TITLE)
     const waitingMember = await seedSlot(request, 'Member: update the vault policies')
     const state = await seedSlot(request, STATE_TITLE)
+    const remotePlain = await seedSlot(request, REMOTE_TITLE)
+    const remoteState = await seedSlot(request, REMOTE_TITLE)
     await seedStorage(context, WIDTHS[0])
     await pausedCrew(page, root, member)
     await failedCrew(page, failed)
@@ -354,6 +371,8 @@ test.describe('Title-only session cards with their actions showing', () => {
       [waiting]: { crew_mode_root: true, agent: 'kirocrew-conductor', running: true },
       [waitingMember]: { agent: 'kirocrew-worker', crew_root: waiting, created_by: waiting, pending_approval: true },
       [state]: { muted: true, memory_mode: 'incognito', process: 'released', pinned: true },
+      [remotePlain]: { executor: 'remote', instance_id: 'build-box' },
+      [remoteState]: { executor: 'remote', instance_id: 'build-box', memory_mode: 'incognito', process: 'released', pinned: true },
     })
     await page.goto('/chat')
     await popOut(context, state)
@@ -376,7 +395,14 @@ test.describe('Title-only session cards with their actions showing', () => {
       const stateMarks = page.locator(`[data-slot-key="${state}"] [data-session-row] [data-testid="session-compact-marks"] [role="img"]`)
       await expect(stateMarks, `${width}px: every session-state marker is on the title line`).toHaveCount(STATE_LABELS.length, { timeout: 15000 })
       expect(await stateMarks.evaluateAll(els => els.map(el => el.getAttribute('aria-label'))), `${width}px: the session-state markers show, last, with the full card's labels`).toEqual(STATE_LABELS)
-      await expect(page.locator(`[data-slot-key="${cond}"] [data-session-row] [data-testid="session-compact-marks"] > :last-child`)).toHaveAttribute('aria-label', 'Pinned')
+      await expect.soft(page.locator(`[data-slot-key="${cond}"] [data-session-row] [data-testid="session-compact-marks"] > [data-testid="session-compact-state-marks"]:last-child [data-testid="session-row-pinned"]`), `${width}px: the conductor's pin is its last mark`).toHaveCount(1)
+      await expect(page.locator(`[data-slot-key="${remoteState}"] [data-session-row] [data-testid="session-row-pinned"]`)).toHaveCount(1, { timeout: 15000 })
+      const plainChip = await chipWidths(page, remotePlain)
+      const stateChip = await chipWidths(page, remoteState)
+      const chipWhere = `${width}px runs-elsewhere chip, without and with the state markers: ${JSON.stringify({ plainChip, stateChip })}`
+      expect.soft(Math.abs(stateChip.rest - plainChip.rest), `${chipWhere}: the state markers give way before the chip at rest`).toBeLessThanOrEqual(TOLERANCE)
+      expect.soft(Math.abs(stateChip.hover - plainChip.hover), `${chipWhere}: the state markers give way before the chip on hover`).toBeLessThanOrEqual(TOLERANCE)
+      seen.push(chipWhere)
       await settle(page)
       const rows = [['code channel conductor', cond, COND_PRESSABLE], ['Paused crew root', root, []], ['failed-read crew root', failed, FAILED_PRESSABLE], ['approval-waiting failed-read crew root', waiting, FAILED_PRESSABLE], ['popped-out incognito released muted pinned session', state, []]] as const
       for (const [name, key, pressable] of rows) {
