@@ -86,6 +86,55 @@ def file_lock(
     return lock
 
 
+def open_lock_file(
+    path: str | os.PathLike[str], *, create: bool = True
+) -> AbstractContextManager[int]:
+    """Open a lock file for :func:`file_lock` without truncating it (level 22).
+
+    ``kiro_crew.platform_compat.open_lock_file``, looked up at call time: a ``with``
+    block yields the raw descriptor, opened read-write and closed on exit. A missing
+    file is created ``0600`` through :func:`open_create_or_existing`; with
+    ``create=False`` an absent one raises ``FileNotFoundError`` and nothing is
+    created. A truncating ``open(path, "w")`` lets a contender see the file empty and,
+    on Windows, can fail with a sharing violation instead of waiting for the lock.
+    The parent directory is never created.
+    """
+    opened: AbstractContextManager[int] = platform_compat.open_lock_file(path, create=create)
+    return opened
+
+
+def open_create_or_existing(
+    path: str | os.PathLike[str],
+    flags: int,
+    mode: int = 0o600,
+    *,
+    dir_fd: int | None = None,
+) -> int:
+    """Open *path*, creating it when absent, race-safe against a sibling creator (level 22).
+
+    ``kiro_crew.platform_compat.open_create_or_existing``, looked up at call time. The
+    name is created exclusively first and, when a sibling already made it, opened again
+    without ``O_CREAT``, so both callers hold the same file: a plain ``O_CREAT`` open of
+    a name two processes race to create can fail with ``ENOENT`` on macOS. *flags*
+    carries everything but the create bits (``os.O_RDWR``, ``O_NOFOLLOW``, ...), and
+    *dir_fd* opens relative to a directory the caller pinned. Returns the raw
+    descriptor, which the caller closes.
+    """
+    return int(platform_compat.open_create_or_existing(path, flags, mode, dir_fd=dir_fd))
+
+
+def stat_owned_by_current_user(st: os.stat_result) -> bool:
+    """Whether the object *st* describes is owned by the account this process runs as (level 22).
+
+    ``kiro_crew.platform_compat.stat_owned_by_current_user``, looked up at call time.
+    Asked of a result the caller already has (an ``fstat`` of a held descriptor), so
+    the answer is about the file that is open, not whatever the name resolves to next.
+    The real and the effective user both count. Windows reports no owner here, so the
+    answer there is always ``True``: get a refusal on Windows from something else.
+    """
+    return bool(platform_compat.stat_owned_by_current_user(st))
+
+
 __all__ = [
     "IS_LINUX",
     "IS_MACOS",
@@ -96,5 +145,8 @@ __all__ = [
     "first_linked_ancestor",
     "is_link_or_junction",
     "kill_and_reap",
+    "open_create_or_existing",
+    "open_lock_file",
     "rmtree_force",
+    "stat_owned_by_current_user",
 ]
