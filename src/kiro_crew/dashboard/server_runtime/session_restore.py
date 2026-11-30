@@ -109,8 +109,12 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
                 # A pre-upgrade cron tab (persisted ``cron:`` creator, no witness) is
                 # HELD, never auto-trusted. Tell the owner which ones exist so they
                 # can adopt the genuine ones through the owner-gated route; the fence
-                # holds regardless (``cron_tab_adoption``, R6-2). Off the loop.
-                await asyncio.to_thread(_notify_held_cron_tabs, state)
+                # holds regardless (``cron_tab_adoption``, R6-2). A tracked background
+                # task, not awaited here: it is purely informational and its
+                # history-size-dependent scan must not gate gateway readiness.
+                _held_scan = asyncio.create_task(asyncio.to_thread(_notify_held_cron_tabs, state))
+                state._background_tasks.add(_held_scan)
+                _held_scan.add_done_callback(state._background_tasks.discard)
         finally:
             # Restart notes reconciliation owes a session land only once the slots
             # the restore builds exist (``shared_crew.host_hooks``).

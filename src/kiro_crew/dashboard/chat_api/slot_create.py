@@ -904,13 +904,10 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 )
                 _rebase_rehydrated_refresh_mark(slot)
         if cron_creator and is_new_slot:
-            # Same attribution as the send auto-create: a cron-opened slot
-            # carries its creator and never reads as a person's own tab. The
-            # gateway-only WITNESS is recorded on the SEND path, not here: an
-            # ``open_session`` with no send leaves no transcript, so witnessing it
-            # would leave a stale witness a recycled key could inherit (R6-2 F1).
-            # A send (``chat_send``) records the witness once a transcript exists;
-            # a reopened persisted cron tab already carries its witness.
+            # A cron-opened slot carries its creator and never reads as a person's
+            # own tab. The gateway witness is reconciled below, after the newborn's
+            # lock, so it is written as soon as the cron opens the slot (not deferred
+            # to a send) and a person's first message cannot leave it unwitnessed.
             slot._created_by = cron_creator
         if is_new_slot:
             # Shared Crew creator: the actor the auth middleware published,
@@ -935,6 +932,19 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 # same-name member pick changes its namespace without changing
                 # the agent/project strings checked after publication.
                 await creation_stack.enter_async_context(slot._lock)
+        if is_new_slot:
+            # Make the cron-creator witness agree with the slot just built: a
+            # ``cron:`` creator (a cron open, or a reopened cron tab) records it; a
+            # person/empty creator drops any witness a prior cron left on this key,
+            # so a reused key cannot inherit it (``cron_slot_witness``, R6-2). After
+            # the lock, so it is never the newborn's first await. Off the loop.
+            from kiro_crew import cron_slot_witness
+
+            await asyncio.to_thread(
+                cron_slot_witness.reconcile_slot_witness,
+                slot.key,
+                str(getattr(slot, "_created_by", "") or ""),
+            )
         if slot.is_restricted:
             logger.info("Slot %s created with memory_mode=%s", slot.key, slot.memory_mode)
         # App ownership check (App Kit §5.2), same deny-by-default rule as

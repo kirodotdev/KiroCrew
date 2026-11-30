@@ -69,6 +69,19 @@ class TestWitnessStore:
         cron_slot_witness.record_cron_slot_creator("mytab", "")
         assert cron_slot_witness.witnessed_cron_creator("mytab") == ""
 
+    def test_reconcile_records_a_cron_creator(self):
+        cron_slot_witness.reconcile_slot_witness("mytab", "cron:nightly")
+        assert cron_slot_witness.witnessed_cron_creator("mytab") == "cron:nightly"
+
+    def test_reconcile_drops_the_witness_for_a_non_cron_creator(self):
+        # A key a cron once used, reminted by a person: the stale witness is dropped.
+        cron_slot_witness.record_cron_slot_creator("mytab", "cron:nightly")
+        cron_slot_witness.reconcile_slot_witness("mytab", "")
+        assert cron_slot_witness.witnessed_cron_creator("mytab") == ""
+        cron_slot_witness.record_cron_slot_creator("mytab", "cron:nightly")
+        cron_slot_witness.reconcile_slot_witness("mytab", "member-x")
+        assert cron_slot_witness.witnessed_cron_creator("mytab") == ""
+
 
 class TestForgedCronStampIsDropped:
     def test_a_forged_cron_stamp_on_the_owner_tab_is_dropped_on_restart(

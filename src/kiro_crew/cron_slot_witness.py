@@ -115,7 +115,7 @@ def witnessed_cron_creator(slot_key: str) -> str:
 
 
 def forget_cron_slot_creator(slot_key: str) -> None:
-    """Drop *slot_key*'s witness, once its transcript is deleted.
+    """Drop *slot_key*'s witness, once its transcript is deleted or its key is reused.
 
     Keeps the store tracking live slots rather than every one ever opened, and
     stops a witness from outliving its slot into a later reuse of the same key.
@@ -127,3 +127,19 @@ def forget_cron_slot_creator(slot_key: str) -> None:
             _witness_path(slot_key).unlink(missing_ok=True)
         except OSError:
             logger.warning("could not forget the cron creator of slot %r", slot_key, exc_info=True)
+
+
+def reconcile_slot_witness(slot_key: str, created_by: str) -> None:
+    """Make the witness for *slot_key* agree with the slot's live ``created_by``.
+
+    Called when a slot is minted or a cron sends to one, so the witness mirrors the
+    cron stamp's lifetime, not a single moment. A ``cron:`` creator records the
+    witness (so a tab a cron opened is kept even if a person sends its first
+    message); any other creator -- a person's own tab, or an empty one -- drops it,
+    so a key a cron once used cannot carry its old witness into a new non-cron
+    conversation (finding R6-2). Blocking file IO; the caller offloads it.
+    """
+    if created_by.startswith("cron:"):
+        record_cron_slot_creator(slot_key, created_by)
+    else:
+        forget_cron_slot_creator(slot_key)

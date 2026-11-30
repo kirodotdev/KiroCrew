@@ -649,24 +649,24 @@ async def _api_chat_send(request: web.Request) -> web.StreamResponse:
                 state, request_app, _requested_key, acquisition_judged, exc
             )
         return web.json_response({"error": str(exc)}, status=409)
-    if cron_creator:
-        if created_in_send:
-            # Attribute the slot to the cron that opened it, inside the synchronous
-            # window after the mint, as session_control.create_session does for an
-            # agent cron's child. Never re-stamped on an existing slot a cron names.
-            slot._created_by = cron_creator
-        # Witness the creator in the gateway-only store, tied to THIS send: a send
-        # persists a transcript, so the witness exists exactly when a restart could
-        # restore the slot and read its ``cron:`` stamp back
-        # (``cron_slot_witness`` / ``metadata_codec._read_created_by``, R6-2). A slot
-        # a cron merely opened and never sent to leaves no transcript and no witness,
-        # so a later conversation under a recycled key inherits none. Admission above
-        # already proved the slot is this cron's. The write fsyncs, so it runs off
-        # the event loop; ``record`` replaces any witness a prior slot of this key
-        # left.
+    if cron_creator and created_in_send:
+        # Attribute the slot to the cron that opened it, inside the synchronous
+        # window after the mint, as session_control.create_session does for an
+        # agent cron's child. Never re-stamped on an existing slot a cron names.
+        slot._created_by = cron_creator
+    if cron_creator or created_in_send:
+        # Reconcile the gateway-only witness with the slot's creator: a cron send
+        # or a cron-created slot records it; a new non-cron slot drops any witness a
+        # prior cron left on the key, so a reused key cannot inherit it
+        # (``cron_slot_witness`` / ``metadata_codec._read_created_by``, R6-2). The
+        # write fsyncs, so it runs off the event loop; the slot is already stamped.
         from kiro_crew import cron_slot_witness
 
-        await asyncio.to_thread(cron_slot_witness.record_cron_slot_creator, slot.key, cron_creator)
+        await asyncio.to_thread(
+            cron_slot_witness.reconcile_slot_witness,
+            slot.key,
+            str(getattr(slot, "_created_by", "") or ""),
+        )
 
     # App ownership check (App Kit §5.2): deny-by-default for app tokens.
     # Apps keep access to their own slots. The sessionApproval grant lets an
