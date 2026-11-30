@@ -9653,6 +9653,7 @@
       "filter_refused_title_unreadable_history": "Kiro no puede mostrar el historial ahora mismo",
       "ask_agent_changes": "Preguntar al agente sobre los cambios",
       "ask_agent_history": "Preguntar al agente sobre el historial",
+      "dubious_ownership": "Git rechaza este repositorio porque pertenece a otro usuario. Para confiar en él, agrega la carpeta raíz del repositorio a la configuración safe.directory de Git.",
       "repos_empty": "No hay repositorios Git que mostrar. Uno aparece aquí cuando el agente edita archivos o ejecuta comandos en él.",
       "source_project": "Proyecto",
       "repos_failed": "No se pudieron listar los repositorios de este chat.",

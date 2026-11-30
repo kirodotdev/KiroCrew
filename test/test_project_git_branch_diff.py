@@ -237,6 +237,47 @@ async def test_answers_no_base_when_no_base_branch_exists(tmp_path: Path) -> Non
 
 
 @pytest.mark.asyncio
+async def test_dubious_ownership_names_git_refusal(repo: Path, monkeypatch) -> None:
+    """Git's own dubious-ownership refusal, answered with worktree creation's reason."""
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+
+    status, data = await _get(repo)
+
+    assert (status, data) == (
+        503,
+        {
+            "error": (
+                "git refuses this repository because another user owns it "
+                "(see git's safe.directory setting)"
+            ),
+            "code": "git_dubious_ownership",
+        },
+    )
+
+
+@pytest.mark.asyncio
+async def test_lists_a_repository_trusted_through_safe_directory(repo: Path, monkeypatch) -> None:
+    monkeypatch.setenv("GIT_TEST_ASSUME_DIFFERENT_OWNER", "1")
+    monkeypatch.setenv("GIT_CONFIG_COUNT", "1")
+    monkeypatch.setenv("GIT_CONFIG_KEY_0", "safe.directory")
+    monkeypatch.setenv("GIT_CONFIG_VALUE_0", str(repo))
+    _commit(repo, "feature work", **{"a.txt": "two\n"})
+
+    status, data = await _get(repo)
+
+    assert (status, data["repo"], data["base"]) == (200, True, "main")
+
+
+@pytest.mark.asyncio
+async def test_any_other_probe_failure_stays_unavailable(repo: Path, monkeypatch) -> None:
+    monkeypatch.setattr(files_mod, "popen_limited", MagicMock(side_effect=OSError("no git")))
+
+    status, data = await _get(repo)
+
+    assert (status, data["code"]) == (503, "git_branch_diff_unavailable")
+
+
+@pytest.mark.asyncio
 async def test_refuses_a_repository_that_declares_a_filter_driver(repo: Path) -> None:
     _git(repo, "config", "filter.lfs.clean", "git-lfs clean -- %f")
 

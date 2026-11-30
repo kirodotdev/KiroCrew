@@ -9213,6 +9213,7 @@
       "filter_refused_title_unreadable_history": "Kiro 目前无法显示历史",
       "ask_agent_changes": "就更改询问代理",
       "ask_agent_history": "就历史询问代理",
+      "dubious_ownership": "Git 拒绝打开此仓库，因为它属于另一个用户。如需信任，请将仓库根目录添加到 Git 的 safe.directory 设置中。",
       "repos_empty": "没有可显示的 Git 仓库。当代理在某个仓库中编辑文件或运行命令时，它会显示在这里。",
       "source_project": "项目",
       "repos_failed": "无法列出此聊天的仓库。",
