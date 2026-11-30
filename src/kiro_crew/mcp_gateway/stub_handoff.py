@@ -200,7 +200,7 @@ async def serve_secret_refusal(
     reason for the server, not a crash or a missing tool.
     """
     text = secret_refusal_text(server)
-    logger.warning("refused per chat: %s", text)
+    logger.warning("refused per chat: MCP server %r needs the shared gateway", server)
     stop = asyncio.ensure_future(stop_event.wait()) if stop_event is not None else None
     try:
         return await _answer_with(session, text, stop)
