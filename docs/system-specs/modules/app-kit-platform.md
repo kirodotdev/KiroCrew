@@ -8469,9 +8469,12 @@ helpers, the Node search, the Python child argv, the suspend-aware clock, the gi
 reaper, the checkout filter refusal, the sandbox tier reads, the host policy answers, the
 pre-publish verdict, the JSON sanitizer and the context errors, with `ctx.skills_dir`,
 `ctx.is_restricted_session` and `ctx.refresh_agents` (§40); level 23 adds the one-segment
-`*` in a `permissions.api` entry (§ Scoped frontend HTTP transport). Several seams
+`*` in a `permissions.api` entry (§ Scoped frontend HTTP transport); level 24 extends
+`ctx.chat_slots` for an app's own worker slots: `open`'s `agent` and `workspace`, `slots`
+and `status`, a pin row's `legacySlotKeyPrefixes`, `set_model`, `revoke_trust`,
+`set_close_hooks` with `clear_close_hooks`, and `nudge_stop_reasons` (§41). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18, 21 and 22, so an app that needs one
+batches share levels 14, 17, 18, 21, 22 and 24, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -8956,7 +8959,12 @@ below) and `legacyNav {route, icon}`, and, exactly when the app's wheel copy is 
 each limit input the copy declared out of `mcpServers`, `agentNames`, `agentTools`,
 `credentialMasks` and `agentReadOnlyDirs` ("The row freezes the deleted copy for E9"
 and "The row freezes the limit inputs too" below; only its shape is checked at load, and
-a malformed one drops the row).
+a malformed one drops the row). A row may also carry `legacySlotKeyPrefixes`, written by
+hand: the slot-key prefixes the built-in's worker slots were opened under before
+`ctx.chat_slots` existed (§41, "Legacy keys"), one to four `<word>-` prefixes of at most 32
+characters, none of them the app's own `<name>-` (`legacy_slot_key_prefixes_error`; a
+malformed list drops the row). `adoption_pin.py compute` and `verify` carry it from the
+name's current row, since nothing in the tree measures it.
 The codeload archive URL is derived from `repository` and `commit`, never
 authored. `builtin_adoption_pins.load_adoption_pins` reads it once per process; a
 bad row is dropped, a duplicated name drops every row with it, more than 64 rows
@@ -11033,7 +11041,10 @@ what keeps the verdict the host's own: a parse cannot follow `include.path` and
 `includeIf` as git does, and a restated probe would drift from the route's. Its git already
 runs only through the chokepoint at `strict`, with config-defined hooks disabled by name and
 `core.hooksPath` and `core.fsmonitor` overridden, and it takes no binary; the git it runs is
-the route's `git`, resolved inside the sandbox. `test_app_backend_sdk_git_checkout.py` pins
+the route's `git`, resolved inside the sandbox. On a host with no sandbox backend it goes as
+the route's check goes: unsandboxed when `agent.sandbox_allow_unsandboxed_exec` allows it,
+and `SandboxUnavailableError` with no git run only when that is off or `config.json` is
+absent. `test_app_backend_sdk_git_checkout.py` pins
 the two verdicts equal on every case the route distinguishes.
 The tier reads and policy answers (level 22) are read-only and refuse-only.
 `configured_sandbox_mode` is the operator's `agent.sandbox` value, with the gateway's
@@ -11504,7 +11515,13 @@ approval and stop paths a typed dashboard message takes.
 
 **One level for the batch.** Level 7 is the level of every seam in the open batch
 (#26967, comment 6844003956), as `strictSession` joined level 2
-(§30.1). An app tests for `ctx.chat_slots` itself, never the level alone.
+(§30.1). An app tests for `ctx.chat_slots` itself, never the level alone. Level 21 added
+keywords to `open`, `archive` and `send`, and level 24 the methods `slots`, `status`,
+`set_model`, `revoke_trust`, `set_close_hooks`, `clear_close_hooks` and
+`nudge_stop_reasons` and the `agent` and `workspace` keywords of `open`; an app tests for a method with `getattr` and
+an older host raises `TypeError` for a keyword it lacks. The pin tool counts
+`ctx.chat_slots` at level 7 and does not count these, so a row whose tree calls one
+names the level itself (`--min-sdk-level`).
 
 **Declaration.** `permissions.chatSlots`, the literal `true` (`Permissions.chatSlots`,
 `manifest_sections.py`). `build_app_context` then sets `ctx.chat_slots` to a
@@ -11546,7 +11563,28 @@ probe; not a sensitive path; not overlapping the data home), audited under
 carrying the route's `code`) and creates nothing; `model` must be a string and rides
 `get_or_create_slot(model=)`, `""` leaving the choice to the chat runner's own
 resolution at each turn. `_project_picked` is not set: the app chose the directory, not
-a person. `open` and `restore` read a
+a person. `open(..., agent=, workspace=)` (level 24) stamps a NEW slot too. `agent` is
+resolved off the event loop before that last lookup by
+`slot_create._resolved_birth_bindings`, the resolution the route runs (in the judged
+project's scope, re-read once after a snapshot rescan); one whose bindings run the session
+as a Bot's own (`selects_bot_identity`) raises `ChatSlotRefused` with
+`BOT_IDENTITY_DENIED`, audited by `audit_app_slot_denial` under the app as the route's
+app refusal is, and creates nothing. The judgment is the route's own rule for an app,
+`slot_ownership.app_agent_refusal` ([crew-mode](crew-mode.md)), so an agent the config
+cannot judge is refused too, with one `chat_slot_create` denial row
+(`AGENT_CHECK_UNAVAILABLE`) through the same writer. That fails closed exactly when the
+config load raises, the resolution raises, or the load could not read the rows that name
+the Bots (`bot_rows_unreadable`: `config.json` or `config.local.json` present but
+unparseable and loaded as defaults, or the `agents` section discarded on this read).
+Where the loader serves the endorsed copy of an unparseable file, the read succeeds and
+the agent is judged on that copy. Only a NAMED agent on a NEW slot is judged: an `open`
+with no `agent`, or one that reopens a slot the app already holds, asks neither half and
+opens on any config. An agent that resolves to none is stamped as named, as the
+route stores it. With no `workspace` the agent's bound workspace
+(`_workspace_name_for_dir`) is stamped, the one the route derives; a named `workspace` is
+stamped as named, as `POST /api/chat/slots/{slot}/workspace` lets an app set on its own
+slot. Neither reaches past the app's own slot: governance still resolves the app's
+profile (`slot._app`), whatever the agent. `open` and `restore` read a
 restored sidebar row's window in with `load_window_off_loop`, and `send` raises
 `RuntimeError` on a slot whose window is still pending. Every call that acts on a slot
 (`send`, `reserve`, `discard_queued`,
@@ -11557,10 +11595,100 @@ object to be the live slot under its key (`_require_live`): an object the app ke
 after archiving still carries its stamp, while the key may hold another app's slot. `get`, `restore` and
 `transcript` answer only the app's own slot: a restored transcript another owner holds
 is not returned, a foreign live slot's transcript is `[]`, and a saved transcript is
-read (off the loop) only when its metadata's `app` is `ctx.name`. `set_title` stores the
+read (off the loop) only when its metadata's `app` is `ctx.name`. `slots` (level 24)
+lists the live slots `owns` holds for, read from the registry without blocking, so a
+slot whose key only spells the app's prefix is not listed. `status` (level 24) answers
+only the app's own live slot, through `get`, and carries no transcript
+(`apps/chat_slot_status.py`): the state fields of the slot's own sidebar row
+(`STATUS_ROW_FIELDS`, so `pending_approval` and `needs_input` are the dashboard's
+answers, not a read of the slot's private futures), its `agent`, `workspace` and `model`,
+the role of each row it holds in memory (`loaded_messages()`, so a status read on the event
+loop never loads a restored row's window; `slot.messages` would) and `window_pending`;
+never the rows, the last message, the
+title or a link preview the row also carries. A row that cannot be built leaves `running`
+from the slot's own property and every other state field `None`. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.
+
+**Model** (level 24). `set_model` (`apps/chat_slot_controls.py`, `switch_model`) is the
+between-turns switch an app made by writing `slot.model` and arming the reset by name. It
+requires the live slot (`_require_live`) and holds the id to the model picker's rules
+for a caller that is not the owner: `_is_jev_route_pick` refuses "Auto (decision
+model)" with `ChatSlotRefused` (arming it spends the owner's credential on the oracle's
+pick, `switch_slot_model`'s owner gate), `_normalize_model` maps a deprecated id, and
+`_model_rejected_reason` on the slot's `effective_session_key` refuses an id its harness
+cannot run with `ValueError`. Then, with no await, so no turn starts in between: a
+running slot answers `"turn running"`, `session_control.model_switch_deferred`'s reason
+(a picker transaction holding `_model_pick_lock`, another alias mid-turn) is answered,
+and a queued `session_set_model` pick (`_pending_model_pick`) answers `"pick pending"`,
+each with nothing written. Otherwise `slot.model` is written, `_model_pick_gen` bumped
+(the model-fallback restore leaves a deliberate pick alone, and an app that records the
+generation still tells a person's later pick from its own),
+`session_control.arm_model_switch_reset` armed, so the next turn consumes the deferred
+reset and resumes the conversation on the new model while a running session is never
+cut, and the slot marked `_dirty`. The commit is `apply_pending_model_pick`'s: a concrete
+pick ends "Auto (decision model)" routing (`slot.jev_route = False`) whether or not the
+model moves, and a pick equal to the pin still writes and arms the reset while a fallback
+model serves the session (`_active_fallback_model`, `_refusal_fallback_primary`). The same
+model with neither writes nothing. Before any of it, a
+slot whose `effective_session_key` is not its `own_session_key` (one bound to a channel
+thread) raises `ChatSlotRefused`, audited by `audit_app_slot_denial` under
+`chat.slot_model` in the picker's wording, the condition the picker's `_app_cancel_denied`
+holds an app to, so an app never moves the model of a session it has no claim on. A slot
+that is not the app's writes the picker's `slot_model` row in `deny_app_slot_access`'s
+wording, an object the app kept after its key moved on writes `STALE_SLOT_DENIED`, and
+the refused "Auto (decision model)" arm writes `switch_slot_model`'s owner-only row
+(`chat_slot_model_jev_route`, `source="owner_only"`), attributed to `app:<ctx.name>`.
+
+**Trust revoke** (level 24). `revoke_trust` (`chat_slot_controls.revoke_trust`) is the
+stop an app ran by name on a worker it had to halt. It requires the live slot and the
+slot's own session and transcript (`slot_ownership.app_owns_slot_session`, the mode
+picker's rule for an app), before anything changes, because the revoke clears
+session-shared state, which on a channel thread's session would be someone else's; any
+other slot writes the mode picker's `chat_mode` denial row (`SESSION_CONTROL_DENIED`),
+and a kept object whose key moved on `STALE_SLOT_DENIED`. Then it runs `chat_utils_slots.revoke_slot_trust`: `_trust` off
+the slot and every slot sharing its `effective_session_key`, and the session's cached
+`approval_policy` written `""`, so the spawn gate and a child's tool approval ask again
+([session](session.md), "A revoke clears `_trust` and writes `""`"). It only removes:
+no mode is set, nothing is granted, `_trust_reads` and a `_trust_scope` grant (released
+through `ctx.auto_approve`) are left as they are, and yolo is read live by both readers,
+so the `approval_modes` ceiling and the mode picker's SEL audit are untouched. A revoke
+that took a held `_trust` away writes one `mode_change:normal` / `disabled` row under
+`app:<ctx.name>`, the operation the mode picker's own revoke records; a failed row is
+logged and the revoke stands.
+
+**Close hooks** (level 24). `set_close_hooks(on_closed, on_undone)` registers both of
+`apps.teardown`'s slot-close hooks under `ctx.name`, together, as the registry's own
+contract asks (a stop that cannot be taken back is the half-applied state the undo
+exists to avoid), replacing an earlier pair; `clear_close_hooks` drops both. The close
+path dispatches on the closed slot's own `_app` (`notify_slot_closed`,
+`notify_slot_close_undone`, §10), so the pair hears only of slots stamped with the app's
+name, by key, and never of a person's chat or another app's slot. Each hook is wrapped
+so a plain function serves as well as a coroutine function (`chat_slot_controls._awaiting`):
+an unawaitable hook would otherwise raise in the registry's `await`, and a raising close
+hook fails the close (`app_close_hook_failed`), so the tab stays. The
+registries stay process memory: a restart empties them, an uninstall drops them
+(`forget_app_hooks`), and an app registers again from its own startup.
+
+**Legacy keys** (level 24). A former built-in opened its worker slots under a prefix of
+its own before this seam existed (Research Lab's workers under `research-<cid>`, Issue
+Radar's crews under `crew-<id>`), and its pin row may carry those prefixes
+(`legacySlotKeyPrefixes`, §33). No shipped row carries one yet: a PR that changes a row
+names that row's `Wheel-copy base:` (PR Hygiene), and both wheel copies have moved since
+their pinned commits, so each prefix lands with that app's re-pin. `is_own_key` then also accepts `<prefix><id>`, with the
+same id grammar and length bound, for that app alone (`is_legacy_key`, read from
+`builtin_adoption_pins.legacy_slot_key_prefixes` at each call, `()` on any failure), so
+`get`, `restore`, `transcript`, `slots`, `status` and the AutoNudge views keep reaching
+the slots it already holds there. Ownership is unchanged: a slot under such a key is the
+app's only when `slot._app` is `ctx.name`, or, for a saved transcript, when its metadata
+records it. A legacy prefix is not namespaced to the app (another app's keys or a core
+key may share it), so `open` never creates a slot under one: with no live slot it opens
+the key only when the saved transcript under it records the app, and otherwise raises
+`ChatSlotRefused` and creates nothing, before any project or agent is judged, with one
+`chat_slot_create` denial row (`LEGACY_KEY_DENIED`) through `audit_app_slot_denial`. New slots
+take `<app>-<id>`. An installed app's manifest cannot name a prefix: only the wheel's pin
+table can.
 
 **Turns.** `send` first passes a `sendId` in `meta` through
 `chat_delivery.normalize_send_id` (level 21), the sink rule every dashboard send applies:
@@ -11579,7 +11707,14 @@ unattended-turn cap, as for an app's own `/api/chat` turn; inert while a person 
 the slot), started by `turn_dispatch.spawn_guarded_turn`, the start `/api/chat` uses
 (the session's own ceiling, the state's background tasks, a failure card the dashboard
 shows, and the hand-off of a queue that a turn the cap abandoned before it started
-leaves behind), records it as `slot.task`, and pushes the slot list. `user_origin` defaults to
+leaves behind), records it as `slot.task`, and pushes the slot list. A turn the cap gave up
+on (`BackgroundTurnAbandoned`) gets the gateway's never-started card from that start's
+`finish_turn_task`, tokenized `background_turn_abandoned` with its `waited_minutes`, so
+the dashboard renders it in the reader's language with nothing the app writes; this is
+the localization token a former built-in added by hand to a no-permit card of its own
+(level 24 records it, `test_app_chat_slot_sdk_notice_token.py` pins it). An app is
+handed no notice token to stamp on a row itself: a row carrying one renders as the
+gateway's own status copy. `user_origin` defaults to
 `False` and `typed` to `True`, the answers a template-composed turn must not claim
 against. On a running slot it queues: `queue_append` with the caller's `meta` merged
 with `containment_meta`, the `turnActor: "app"` stamp the drain reads the actor from
@@ -11632,7 +11767,19 @@ under the lock it holds and raises on a failed write, answers `True`. `arm_nudge
 `authorize_and_add_nudge` with `source="app:<ctx.name>"`, so the ownership checks,
 message limits, sensitive stop-sentinel refusal and audit row are the ones
 `POST /api/autonudge` applies; with AutoNudge not running it answers
-`(None, reason, 503)`.
+`(None, reason, 503)`. The chokepoint hands the service its own dashboard admission check
+(`_dashboard_admission`), which the service asks under its lock as the arm commits: the
+armed slot must still be the live slot under its key, in the mode it was authorized in,
+not closing and not refused as a loop host. That is the check a former built-in passed
+by hand (`admission_check=lambda: state.get_slot(slot.key) is slot`) and more (level 24
+records it and `test_app_chat_slot_sdk_nudge_admission.py` pins it), so `arm_nudge` takes
+no admission callable of its own. `max_cycles=0` arms a loop with no cycle cap, and its
+runtime stays bounded by `max_runtime_secs`: an app loop with no runtime bound waits on
+the owner's ruling on unbounded app loops. `nudge_stop_reasons()` (level 24) maps
+`stop_directive`, `session_start_failures` and `consecutive_failures` to
+`autonudge.AUTONUDGE_STOP_REASON`, `SESSION_START_FAILURE_REASON` and
+`CONSECUTIVE_FAILURE_REASON`, read at each call and answered as a fresh dict, so an
+app tells a deliberate stop from a stand-down by the gateway's own spelling.
 
 **The gateway functions are read when a method runs** (`importlib`), so a context
 built before the dashboard is ready works once it is, and a test that replaces one at
@@ -11653,13 +11800,22 @@ pinned one (D12). The repository's `app.json` declares the same `permissions`,
 the app lands in that repository first; a change to the wheel copy needs its
 `App repo:` line.
 
-Writers: `apps/chat_slot_sdk.py`, `apps/context.py`, `apps/manifest_sections.py`,
+Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_controls.py`,
+`apps/builtin_adoption_pins.py`,
+`apps/adoption-pins.json`, `dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
 `apps/builtin_adoption_checks.py`, `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`, `scripts/adoption_pin.py`,
 `apps/builtins/spec_builder/app.json`, `website/src/components/appstore/trustGrants.ts`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_slot_sdk.py`,
-`test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_open_agent.py`, `test/test_app_chat_slot_sdk_own_slots.py`,
+`test/test_app_chat_slot_sdk_legacy_keys.py`,
+`test/test_app_chat_slot_sdk_set_model.py`,
+`test/test_app_chat_slot_sdk_revoke_trust.py`,
+`test/test_app_chat_slot_sdk_close_hooks.py`,
+`test/test_app_chat_slot_sdk_nudge_admission.py`,
+`test/test_app_chat_slot_sdk_nudge_stop_reasons.py`, `test/test_app_chat_slot_sdk_notice_token.py`,
+`test/test_app_chat_slot_sdk_refusal_audit.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)

@@ -313,6 +313,7 @@ from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
     _mate_home_locked_response,
     _persist_app_agent_owner,
     _persist_birth_line,
+    _resolved_birth_bindings,
     _resolved_birth_project,
     _retract_failed_newborn,
     api_chat_slot_create,
@@ -654,8 +655,10 @@ from kiro_crew.dashboard.slot_buffers import (  # noqa: F401
 )
 from kiro_crew.dashboard.slot_color import write_slot_color  # noqa: F401
 from kiro_crew.dashboard.slot_ownership import (  # noqa: F401
+    AGENT_CHECK_UNAVAILABLE,
     BOT_IDENTITY_DENIED,
     SESSION_CONTROL_DENIED,
+    app_agent_refusal,
     app_may_control_session,
     app_names_bot,
     app_new_key_refusal,

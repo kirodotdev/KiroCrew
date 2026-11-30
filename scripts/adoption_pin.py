@@ -74,6 +74,7 @@ from kiro_crew.apps.builtin_adoption_pins import (  # noqa: E402
     _PINS_PATH,
     _REPOSITORY_RE,
     DELETED_COPY_KEY,
+    LEGACY_SLOT_KEY_PREFIXES_KEY,
     AdoptionPin,
     parse_adoption_pins,
 )
@@ -493,7 +494,24 @@ def _measure(pin: AdoptionPin, work: Path) -> dict[str, Any]:
     }
     if deleted_copy is not None:
         row[DELETED_COPY_KEY] = deleted_copy
+    prefixes = pin.legacy_slot_key_prefixes or _current_legacy_slot_key_prefixes(pin.name)
+    if prefixes:
+        row[LEGACY_SLOT_KEY_PREFIXES_KEY] = list(prefixes)
     return row
+
+
+def _current_legacy_slot_key_prefixes(name: str) -> tuple[str, ...]:
+    """The legacy slot-key prefixes *name*'s current row carries, or ``()``.
+
+    Written by hand, never measured, so a recompute at a new commit carries them from
+    the row it replaces. A name with no row, or no readable table, has none.
+    """
+    try:
+        document = json.loads(_PINS_PATH.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return ()
+    pin = parse_adoption_pins(document).get(name)
+    return pin.legacy_slot_key_prefixes if pin is not None else ()
 
 
 def _draft_pin(

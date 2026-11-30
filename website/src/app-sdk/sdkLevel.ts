@@ -67,5 +67,10 @@
  *
  * Level 23 adds a `permissions.api` entry whose inner `*` part stands for one path
  * segment, matched the same way by the scoped client.
+ *
+ * Level 24 extends the backend's chat slot SDK for an app's own worker slots (an
+ * agent and workspace on `open`, the own-slot list and status, a former built-in's
+ * legacy slot keys, the model switch between turns, the trust revoke, the close hooks
+ * and the AutoNudge stop reasons); the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 23
+export const APP_SDK_LEVEL = 24
