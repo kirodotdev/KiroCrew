@@ -24,7 +24,11 @@ posix_groups = pytest.mark.skipif(
 def no_coreutils_timeout(monkeypatch):
     """The host has no ``timeout`` (stock macOS), whatever this machine has: ``run_command`` then signals the group itself."""
     real_which = wt.shutil.which
-    monkeypatch.setattr(wt.shutil, "which", lambda name, *a, **kw: None if name == "timeout" else real_which(name, *a, **kw))
+    monkeypatch.setattr(
+        wt.shutil,
+        "which",
+        lambda name, *a, **kw: None if name == "timeout" else real_which(name, *a, **kw),
+    )
 
 
 def _alive(pid: int) -> bool:
@@ -77,12 +81,15 @@ def test_a_timed_out_command_takes_its_whole_group_with_it(tmp_path, no_coreutil
 
 
 @posix_groups
-def test_a_group_that_ignores_term_is_killed_after_the_grace(tmp_path, monkeypatch, no_coreutils_timeout):
+def test_a_group_that_ignores_term_is_killed_after_the_grace(
+    tmp_path, monkeypatch, no_coreutils_timeout
+):
     # The shell and its job both ignore TERM, so only the KILL after the grace ends them.
-    monkeypatch.setattr(wt, "_KILL_GRACE_SECS", 0.2)
+    monkeypatch.setattr(wt, "_KILL_GRACE_SECS", 0.2)  # flake-ok: the grace must lapse to test KILL
     marker = tmp_path / "bg.pid"
     ws = wt.Workspace(str(tmp_path))
-    out = ws.run_command(f"trap '' TERM; sleep 300 & echo $! > {marker}; sleep 300", timeout=1)
+    cmd = f"trap '' TERM; sleep 300 & echo $! > {marker}; sleep 300"
+    out = ws.run_command(cmd, timeout=1)  # flake-ok: the command must time out
     assert out.endswith("[timed out after 1s]")
     pid = _background_pid(marker)
     try:
@@ -92,7 +99,9 @@ def test_a_group_that_ignores_term_is_killed_after_the_grace(tmp_path, monkeypat
 
 
 @posix_groups
-def test_a_retired_command_takes_its_whole_group_with_it(tmp_path, monkeypatch, no_coreutils_timeout):
+def test_a_retired_command_takes_its_whole_group_with_it(
+    tmp_path, monkeypatch, no_coreutils_timeout
+):
     marker = tmp_path / "bg.pid"
     real_popen = subprocess.Popen
 
