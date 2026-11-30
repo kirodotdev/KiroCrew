@@ -234,6 +234,7 @@ if TYPE_CHECKING:
     from kiro_crew.agent_spec_pins import pinned_memo_key  # noqa: F401
     from kiro_crew.channel_transcript_migration import _orphan_target_stem  # noqa: F401
     from kiro_crew.cloud.login_target import parse_whoami_output  # noqa: F401
+    from kiro_crew.config.loader import inject_kiro_cli_api_key  # noqa: F401
     from kiro_crew.config.paths import kiro_agents_dir  # noqa: F401
     from kiro_crew.context import RECALL_ROLES  # noqa: F401
     from kiro_crew.cron import CronStoreBusy  # noqa: F401
@@ -285,6 +286,7 @@ if TYPE_CHECKING:
     from kiro_crew.platform import redact_log_via_context  # noqa: F401
     from kiro_crew.runtime_ownership import release_session_lease  # noqa: F401
     from kiro_crew.sandbox import configured_sandbox_mode  # noqa: F401
+    from kiro_crew.sandbox import scrub_agent_subprocess_env  # noqa: F401
     from kiro_crew.sandbox import wrap_argv  # noqa: F401
     from kiro_crew.search_shown_text import shown_text  # noqa: F401
     from kiro_crew.security import redact  # noqa: F401
@@ -324,6 +326,7 @@ from kiro_crew.dashboard.handlers.sessions_parts.usage_scrape import (
     _fetch_whoami_or_none,
     _identity_matches_account,
     _kiro_api_key_configured,
+    _kiro_cli_child_env,
     _normalize_text_usage,
     _parse_usage,
     _redact_strings,
@@ -346,10 +349,7 @@ from kiro_crew.kiro_prerequisite import (
     spawn_supervised_oneshot,
 )
 from kiro_crew.platform_compat import _SUBPROCESS_NO_WINDOW, kill_and_reap
-from kiro_crew.sandbox import (
-    cgroup_scope_argv,
-    scrub_agent_subprocess_env,
-)
+from kiro_crew.sandbox import cgroup_scope_argv
 
 logger = logging.getLogger("kiro_crew.dashboard.handlers.sessions")
 
@@ -1228,8 +1228,8 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
 
         The wrap and the spawn stay in this one function so the spawn's argv
         is visibly the sandboxed, cgroup-scoped one. ``before_spawn`` runs
-        after the wrap and immediately before the child starts (the identity
-        bracket in ``_refresh``).
+        after the wrap, just before the child's environment is built and the
+        child starts (the identity bracket in ``_refresh``).
 
         Route through the OS-level sandbox, consistent with how the main agent
         kiro-cli process is spawned (AcpClient._spawn -> wrap_argv) — including
@@ -1260,11 +1260,12 @@ async def _fetch_usage_bg(*, vault_owned: bool = False) -> str | None:
         argv = cgroup_scope_argv(wrapped)  # cgroup DoS ceiling
         if before_spawn is not None:
             await before_spawn()
+        env = await asyncio.to_thread(_kiro_cli_child_env, dict(os.environ))
         proc = await spawn_supervised_oneshot(
             argv,
             stdout=asyncio.subprocess.PIPE,
             stderr=asyncio.subprocess.PIPE,
-            env=scrub_agent_subprocess_env(),
+            env=env,
             # Windows: the gateway has no console, so a helper spawned without
             # CREATE_NO_WINDOW gets a fresh console allocated and flashes on
             # screen ~every 30s. Suppress it (no-op on POSIX, where the flag is
