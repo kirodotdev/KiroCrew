@@ -234,7 +234,7 @@ def _frozen_path_constants_for(src: Path, paths_module: Path) -> tuple[str, ...]
     offenders: list[str] = []
     for py, text in _iter_source(src):
         # App-internal test harnesses legitimately capture the real data-home
-        # path before monkeypatching (e.g. spec_builder's _REAL_STATE_DIR).
+        # path before monkeypatching.
         if "tests" in py.parts:
             continue
         try:
