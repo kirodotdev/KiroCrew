@@ -790,6 +790,11 @@ async def test_MUTATION_a_failed_holds_settlement_write_keeps_memory_store_and_r
     try:
         await asyncio.wait_for(service._timer(loop, delay=0.0), timeout=_LOST_RUN_SECS)
         service._cancel_timer(loop.id)
+        # The tick's detached persists land before the store is read or a second
+        # service loads it, as a real restart drains them in shutdown first.
+        await asyncio.wait_for(
+            asyncio.gather(*list(service._inflight_adds)), timeout=_LOST_RUN_SECS
+        )
         assert writes == 1
         assert "expired" not in events, "a finish must not be announced unpersisted"
         assert loop.active is True, "the loop deactivated in memory only"
