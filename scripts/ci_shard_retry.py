@@ -41,8 +41,12 @@ Rules (each is pinned by `test/test_ci_shard_retry.py`):
    the group's name. Report-writing options are dropped from all three
    sources, so the first session's reports stay whole. Its command line is
    built from the session's command line and ini file alone: $PYTEST_ADDOPTS
-   reaches the pass through its environment, never as arguments. It never
-   retries again.
+   reaches the pass through its environment, never as arguments. It is given
+   the session's config file, or with none its rootdir: pytest picks both
+   before it loads a plugin, so a plugin option's value given as its own token
+   counts as a test path there, and once that value names a folder the session
+   made (the CI progress folder, outside the checkout) a pass left to pick
+   again places its rootdir above the checkout. It never retries again.
 4. The job turns green only when every retried test passed, the retry pass
    exited 0 and the record was written. A test that fails again keeps the job
    red.
@@ -265,13 +269,24 @@ def split_terminator(args: list[str]) -> tuple[list[str], list[str]]:
     return args[:at], args[at:]
 
 
-def retry_argv(args: list[str], xdist: bool, addopts: list[str] | None = None) -> list[str]:
+def retry_argv(
+    args: list[str],
+    xdist: bool,
+    addopts: list[str] | None = None,
+    rootdir: Path | None = None,
+    inifile: Path | None = None,
+) -> list[str]:
     """The session's own arguments, serial, for a pass that deselects all but the failed tests.
 
     Report-writing options are dropped from the command line and from the ini
     ``addopts`` (passed back as the last ``-o addopts=``, which wins over the
     ini file and any earlier override). What this adds goes before a ``--``
     terminator, where pytest still reads options.
+
+    The session's config file, or with none its rootdir, is added as one token
+    (rule 3 of the module docstring). With a config file the rootdir is that
+    file's folder, as the session's was, unless the session's own
+    ``--rootdir``, kept among its arguments, names another.
 
     Built from the session's command line and ini file only. $PYTEST_ADDOPTS is
     not read here: the retry pass inherits it (`retry_env`) and pytest parses
@@ -284,6 +299,10 @@ def retry_argv(args: list[str], xdist: bool, addopts: list[str] | None = None) -
     ini = drop_report_options(list(addopts or []))
     loaded = names_plugin(options) or names_plugin(ini)
     extra = ([] if loaded else ["-p", PLUGIN]) + (["-n", "0"] if xdist else [])
+    if inifile is not None:
+        extra.append(f"--config-file={inifile}")
+    elif rootdir is not None:
+        extra.append(f"--rootdir={rootdir}")
     override = ["-o", "addopts=" + shlex.join(ini)]
     return [sys.executable, "-m", "pytest", *options, *extra, *override, *positional]
 
@@ -423,6 +442,8 @@ class _Retry:
             list(config.invocation_params.args),
             config.pluginmanager.hasplugin("xdist"),
             [str(arg) for arg in config.getini("addopts")],
+            config.rootpath,
+            config.inipath,
         )
         self._say(session, f"shard-retry: retrying {len(nodeids)} failed test(s) once.")
         with tempfile.TemporaryDirectory(prefix="ci-shard-retry-") as scratch:
