@@ -19521,7 +19521,7 @@
         "max_fps_label": "Taxa de quadros máxima",
         "max_fps_desc": "60 é o máximo que esta máquina transmite. Nada é enviado enquanto o cartão está fora da tela.",
         "fps_value": "{{fps}} fps",
-        "origins_label": "Endereços locais que a aba Pré-visualização pode abrir",
+        "origins_label": "Endereços locais para a aba Pré-visualização e o navegador do Kiro",
         "origins_desc": "Para pré-visualizar seu próprio servidor de desenvolvimento: a aba Pré-visualização abre as entradas localhost, 127.0.0.1 e [::1]. O navegador do Kiro também pode abrir estes endereços, e também um nome de desenvolvimento como myapp.test:80, mas o Kiro nunca controla esta aba.",
         "origins_empty": "Nenhum ainda",
         "add_origin": "Adicionar endereço",

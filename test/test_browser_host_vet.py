@@ -531,3 +531,26 @@ def test_parallel_checks_of_one_host_share_one_lookup(hanging: _HangingResolver)
     assert hanging.asked == ["one.hang.example"]
     assert results == [()] * 6
     assert vars(host_vet).get("_inflight") == {}, "a finished lookup is forgotten"
+
+
+def test_a_scoped_link_local_answer_keeps_its_interface(monkeypatch: pytest.MonkeyPatch) -> None:
+    """``http_get`` dials these strings; an unscoped ``fe80::`` cannot reach the device."""
+    infos = [
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fe80::ba27:ebff:fe12:3456", 0, 0, 2)),
+        (socket.AF_INET6, socket.SOCK_STREAM, 6, "", ("fd7a:115c:a1e0::1", 0, 0, 0)),
+        (socket.AF_INET, socket.SOCK_STREAM, 6, "", ("192.168.1.20", 0)),
+    ]
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: infos)
+    monkeypatch.setattr(socket, "if_indextoname", lambda index: {2: "en0"}[index])
+    monkeypatch.setattr(host_vet, "resolve", host_vet._getaddrinfo)
+    monkeypatch.setattr(host_vet, "_cache", {})
+    check = run(host_vet.check_url("http://raspberrypi.local/"))
+    assert check == host_vet.HostCheck(
+        False, ("fe80::ba27:ebff:fe12:3456%en0", "fd7a:115c:a1e0::1", "192.168.1.20")
+    )
+
+    def gone(_index: int) -> str:
+        raise OSError("no such interface")
+
+    monkeypatch.setattr(socket, "if_indextoname", gone)
+    assert host_vet._address(("fe80::1", 0, 0, 7)) == "fe80::1%7"

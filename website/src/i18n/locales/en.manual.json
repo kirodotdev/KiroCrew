@@ -11029,7 +11029,7 @@
         "max_fps_label": "Max frame rate",
         "max_fps_desc": "60 is the most this machine streams. Nothing is sent while the card is off screen.",
         "fps_value": "{{fps}} fps",
-        "origins_label": "Local addresses the Preview tab can open",
+        "origins_label": "Local addresses for the Preview tab and Kiro’s browser",
         "origins_desc": "For previewing your own dev server: the Preview tab opens the localhost, 127.0.0.1 and [::1] entries. Kiro’s browser can open these addresses too, and also a dev name such as myapp.test:80, but Kiro never drives this tab.",
         "origins_empty": "None yet",
         "add_origin": "Add address",

@@ -155,7 +155,23 @@ def _resolver_executor() -> concurrent.futures.ThreadPoolExecutor:
 
 
 def _blocking_getaddrinfo(host: str) -> list[str]:
-    return [str(info[4][0]) for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+    return [_address(info[4]) for info in socket.getaddrinfo(host, None, type=socket.SOCK_STREAM)]
+
+
+def _address(sockaddr: tuple[object, ...]) -> str:
+    """The address of *sockaddr*, with an IPv6 scope kept (``fe80::1%en0``).
+
+    An mDNS ``.local`` answer is link-local, and ``http_get``'s pinned connection
+    dials these strings: without the interface it cannot reach the device.
+    """
+    address = str(sockaddr[0])
+    scope = sockaddr[3] if len(sockaddr) >= 4 else 0
+    if not isinstance(scope, int) or not scope or "%" in address:
+        return address
+    try:
+        return f"{address}%{socket.if_indextoname(scope)}"
+    except (OSError, AttributeError):  # no such interface now, or no if_indextoname
+        return f"{address}%{scope}"
 
 
 def _forget(host: str, done: concurrent.futures.Future[list[str]]) -> None:
