@@ -4866,7 +4866,10 @@ dashboard session passes the middleware just as the owner's does, so
 the body is read; an app token is not affected by that gate. The timeline
 route, `GET /api/tasks/{task_id}/timeline`, is owner-only too, because it
 shows the owner's own runs' history, but it uses the stricter
-`require_owner_dashboard_request`, which also refuses app tokens. The routes:
+`require_owner_dashboard_request`, which also refuses app tokens. The list,
+detail and summary reads pass `require_owner_for_dashboard_caller` too, before
+anything is read: the rows and the summary's `slots`, `waiting` and `recovering`
+lists are the owner's runs. The routes:
 
 - `GET /api/tasks?state=&lane=&limit=` — rows from `TaskStore.list_rows`,
   oldest first, `limit` in `[1, 1000]` (default 100; over-cap values are
