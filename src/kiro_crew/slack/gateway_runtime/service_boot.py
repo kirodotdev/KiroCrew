@@ -123,6 +123,7 @@ async def _auto_open_dashboard(
         await asyncio.wait_for(
             asyncio.get_running_loop().run_in_executor(
                 subprocess_executor(),
+                platform_compat.browser_open_with_user_lookup,
                 webbrowser.open,
                 dashboard_url,
             ),

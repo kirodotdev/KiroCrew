@@ -958,6 +958,64 @@ still need the manual retirement in `pod/README.md`.
 Native tests exercise owner-only access, descendant containment,
 nested resource jobs and breakaway refusal; injected failures run on all hosts.
 
+## Windows program lookup
+
+On Windows, a bare program name handed to `CreateProcess` (`subprocess.run(["git", ...])`)
+and a `shutil.which` lookup both search the current directory before PATH, unless
+`NoDefaultCurrentDirectoryInExePath` is present in the process's real environment.
+Both read the real environment at call time, so a value set at runtime takes effect
+at once (measured on Windows Server 2022, Python 3.12, issue #39483).
+
+Principle: Kiro Crew's OWN program lookups skip the working folder; every
+environment Kiro Crew hands to a program someone configured or chose (the user's
+terminal, the agent harness and its hooks and MCP servers, cron scripts, the task
+runner's test command, the user's editor) stays exactly what the user had.
+
+`ensure_utf8_console()` does this on Windows. When `os.environ` holds the marker
+value `_NO_CWD_LOOKUP_OURS` (inherited from a Kiro Crew parent), it deletes it, which
+also unsets the real variable. When `os.environ` then holds no value (the user set
+none), it calls `os.putenv` with the marker. `os.putenv` does not update `os.environ`,
+so:
+
+- `os.environ` stays the user's, and every environment built from it (`dict(os.environ)`,
+  `scrub_env`, `scrub_agent_subprocess_env`, `without_python_env`, the terminal's
+  `_pty_child_env`, cron's `_clean_cron_env`) keeps the user's own lookup;
+- an `env=None` child of one of Kiro Crew's own tool starts inherits the real
+  environment, so it gets the setting too, and a Kiro Crew entry point it starts
+  sees the marker and moves it back out of `os.environ`;
+- a value the user set themselves, in any letter case, is kept, and nothing is
+  written.
+
+Rule: start a program the user chose with an environment built from `os.environ`.
+When it goes through an OS opener that takes no environment, call
+`startfile_with_user_lookup(os.startfile, target)` or
+`browser_open_with_user_lookup(webbrowser.open, url, new=...)`. On Windows, when
+`os.environ` holds no value, they run the opener in a short-lived child Python started
+with `env=dict(os.environ)` as `isolated_python_argv("-I", "-c", <module constant>)` (the
+browser's `new` after it), no shell and no console window, the target on its stdin and
+never in its argv, so the running process's environment is never changed after startup;
+`-I` keeps a `webbrowser.py` in the working folder off the child's `sys.path`. The
+browser helper returns whether the child's `webbrowser.open` returned true; the
+`os.startfile` helper raises `OSError` with the child's last error line. Everywhere else
+they call the opener they are given in-process. Never start it with `env=None`. The
+sites that follow it today: the user's editor (`kirocrew config edit`,
+`cli_config._run_editor`), `kirocrew open` starting the desktop app
+(`cli_open.open_url`), the browser Kiro Crew opens (the
+gateway's dashboard auto-open in `slack/gateway_runtime/service_boot.py`, the sign-in
+page in `lts_signin_gateway.py`, and `_open_browser` in `cloud/login.py` and
+`cloud/connect.py`), and the computer-use app launch
+(`computer_use/launch_windows.spawn_detached`, which passes the variables Kiro Crew's
+`os.environ` holds, names upper-cased on Windows as for the terminal and the editor,
+without Kiro Crew's marker).
+
+The entry points that call `ensure_utf8_console()` first are `cli.py`, `__main__.py`
+and `mcp_entry.py`; `frontend.py`'s call is its `stage` command. gatewayd
+(`mcp_gateway/gatewayd.py` `main()`) does not call it and keeps main's lookup. A
+script an agent runs keeps the agent's own lookup by design. Pinned by
+`test/test_windows_program_lookup.py`; the floor fixture in `conftest.py` also
+`os.unsetenv`s the variable after a test when it was absent before, because a
+`putenv` is invisible to `os.environ`.
+
 ## Verifying a change
 
 `rename_noreplace` uses the Linux libc wrapper when available. On older glibc
