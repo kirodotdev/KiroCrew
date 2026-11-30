@@ -15,9 +15,16 @@ landed meanwhile has this app's agents removed, so a refresh never leaves the ag
 a disabled app dispatchable.
 
 The rewrite runs under the app's lifecycle lock, which serializes it with the gateway's
-own disable, update and uninstall of that app, inside a fixed deadline. The lock is not
-re-entrant, so a call from the app's own enable or disable hook answers ``timed_out``
-instead of deadlocking, and the app cannot keep its own disable waiting. Seam level 22.
+own disable, update and uninstall of that app. Once the lock is taken it is held until
+the rewrite's worker thread has returned, even when the caller's deadline passes first:
+releasing it early would let a disable run its deregistration and finish while the
+worker is still writing, and the worker would then leave a disabled app's agents in
+place. The deadline bounds only what the caller waits for. Waiting for the lock is
+abandoned at the deadline, so a call from the app's own enable or disable hook (the
+lock is not re-entrant) answers ``timed_out`` instead of deadlocking; a rewrite that is
+still running at the deadline also answers ``timed_out`` and finishes on its own, and a
+disable that arrives meanwhile waits for it, which is bounded by one rewrite of the
+app's own agent files. Seam level 22.
 """
 
 from __future__ import annotations
@@ -25,6 +32,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from typing import Any
 
 logger = logging.getLogger(__name__)
 
@@ -34,9 +42,14 @@ NOT_ENABLED = "not_enabled"
 #: :attr:`AgentRefresh.refused` when the lock and the rewrite did not finish in time.
 TIMED_OUT = "timed_out"
 
-#: The deadline for waiting on the lifecycle lock and rewriting, together. The same
-#: ceiling ``ctx.lifecycle.admit`` gives an app over its own lifecycle lock.
+#: How long the caller waits for the lock and the rewrite together. The same ceiling
+#: ``ctx.lifecycle.admit`` gives an app over its own lifecycle lock. It never cuts the
+#: rewrite short: a rewrite still running at the deadline keeps the lock until it ends.
 REFRESH_TIMEOUT_SEC = 30.0
+
+#: Rewrites in flight, kept referenced until their worker returns and they release the
+#: lock, including one whose caller stopped waiting or was cancelled.
+_IN_FLIGHT: set[asyncio.Future[AgentRefresh]] = set()
 
 
 @dataclass(frozen=True)
@@ -73,21 +86,53 @@ def _refresh_while_enabled(app_name: str) -> AgentRefresh:
     return AgentRefresh(refreshed=refreshed, declared=declared)
 
 
+async def _rewrite_then_release(lock: Any, app_name: str) -> AgentRefresh:
+    """Run the rewrite on a worker thread, then release *lock*, whatever happens."""
+    try:
+        return await asyncio.to_thread(_refresh_while_enabled, app_name)
+    finally:
+        lock.release()
+
+
+def _log_late_failure(app_name: str, rewrite: asyncio.Future[AgentRefresh]) -> None:
+    """Log the failure of a rewrite whose caller stopped waiting, which no caller saw."""
+    if not rewrite.cancelled() and rewrite.exception() is not None:
+        logger.warning(
+            "app %s: an agent refresh that outlived its caller failed",
+            app_name,
+            exc_info=rewrite.exception(),
+        )
+
+
 async def refresh_own_agents(app_name: str) -> AgentRefresh:
     """Rewrite *app_name*'s declared agents while its owner's enable stands.
 
     Must be awaited on the gateway's event loop. The app name is the caller's own
     context name; this module is reached only through ``AppContext.refresh_agents``.
-    An exception from the rewrite propagates after the lock is released.
+    An exception from a rewrite the caller is still waiting for propagates, after the
+    lock is released.
     """
     from kiro_crew.apps import manager
 
-    async def _under_lock() -> AgentRefresh:
-        async with manager.app_lifecycle_lock(app_name):
-            return await asyncio.to_thread(_refresh_while_enabled, app_name)
-
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + REFRESH_TIMEOUT_SEC
+    lock = manager.app_lifecycle_lock(app_name)
     try:
-        return await asyncio.wait_for(_under_lock(), REFRESH_TIMEOUT_SEC)
+        await asyncio.wait_for(lock.acquire(), REFRESH_TIMEOUT_SEC)
     except asyncio.TimeoutError:
-        logger.warning("app %s: agent refresh timed out; nothing reported as refreshed", app_name)
+        logger.warning("app %s: agent refresh timed out waiting for the app's lock", app_name)
+        return AgentRefresh(refused=TIMED_OUT)
+    # From here the lock is released only by the task below, after its worker returns.
+    rewrite = asyncio.ensure_future(_rewrite_then_release(lock, app_name))
+    _IN_FLIGHT.add(rewrite)
+    rewrite.add_done_callback(_IN_FLIGHT.discard)
+    try:
+        return await asyncio.wait_for(asyncio.shield(rewrite), max(deadline - loop.time(), 0.0))
+    except asyncio.TimeoutError:
+        rewrite.add_done_callback(lambda done: _log_late_failure(app_name, done))
+        logger.warning(
+            "app %s: agent refresh still running at its deadline; it keeps the app's lock"
+            " until it finishes",
+            app_name,
+        )
         return AgentRefresh(refused=TIMED_OUT)

@@ -2392,9 +2392,11 @@ async def apply_policy(ctx):
 The answer has `refreshed` (the agents rewritten, as `<app>/<agent>`), `declared` (how
 many your manifest declares) and `refused`: `""` when the rewrite ran, `"not_enabled"`
 when the owner has not enabled your app (or disabled it while the rewrite ran, in which
-case the rewritten agents are removed again), or `"timed_out"` when it could not finish
-within 30 seconds, which is also the answer from your own enable or disable hook. Only
-your own declared agents are rewritten. No permission gates it.
+case the rewritten agents are removed again), or `"timed_out"` when it did not finish
+within 30 seconds, which is also the answer from your own enable or disable hook. A
+rewrite that is still running at 30 seconds is not cut short: it finishes on its own, and a
+disable of your app waits for it, so nothing it writes outlives the disable. Only your own
+declared agents are rewritten. No permission gates it.
 
 ### Skills folder (`ctx.skills_dir`)
 

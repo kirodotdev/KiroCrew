@@ -10875,7 +10875,7 @@ that wants one helper does not pay for the security stack.
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
-| In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; the two halves of `dashboard.handlers.memory._memory_write_gate` in its order: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, only while `host_exec_grants.host_exec_granted` holds before and after |
+| In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; the two halves of `dashboard.handlers.memory._memory_write_gate` in its order: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
 | Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()`, `gitlab_ambient_token_allowed(host)` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking`; `github_runner.gitlab_ambient_token_allowed`, answered as a bool and `False` for a non-`str` |
 | Outbound URLs (level 14) | `vet_public_url(url)`, `UrlRejectedError`, `address_is_not_public(address)` | `link_unfurl.vet_unfurl_url`, `link_unfurl.UnfurlRejected`, `link_unfurl.address_is_not_public` |
@@ -11028,9 +11028,14 @@ the app-token scope's source), never from `installed.json`, which in-sandbox cod
 An absent or unreadable marker refuses before anything is written, and the marker is read
 again after the rewrite: a disable that landed meanwhile (the CLI disables from another
 process) has the app's agents deregistered, the before-and-after pair
-`backend_runtime/registration.py` uses. It runs under the app's lifecycle lock inside a
-30-second deadline, so a call from the app's own lifecycle hook answers `timed_out` instead
-of deadlocking. The answer is an `AgentRefresh`: the rewritten names, the declared count
+`backend_runtime/registration.py` uses. It runs under the app's lifecycle lock, and once
+taken the lock is held until the rewrite's worker thread returns, even past the caller's
+30-second deadline: releasing it at the deadline would let a disable deregister and finish
+while the worker is still writing, leaving a disabled app's agents registered. The
+deadline bounds only the caller's wait. Waiting for the lock is abandoned at it, so a call
+from the app's own lifecycle hook answers `timed_out` instead of deadlocking, and a
+rewrite still running at it also answers `timed_out` and finishes on its own, with a
+disable that arrives meanwhile waiting for it. The answer is an `AgentRefresh`: the rewritten names, the declared count
 and a `refused` code. The pin tool counts all three members at level 22 through
 `_CONTEXT_SEAMS`.
 

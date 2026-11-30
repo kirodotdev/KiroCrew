@@ -3,13 +3,15 @@
 What is pinned: the rewrite is the registration's own for the context's name, and
 another app's agents are untouched; the enable is read from the sandbox-sealed marker,
 never ``installed.json``, so a disabled app and an unreadable marker are refused before
-anything is written; and a disable that lands during the rewrite takes the rewritten
-agents back.
+anything is written; a disable that lands during the rewrite takes the rewritten
+agents back; and a rewrite still running at the caller's deadline keeps the app's
+lifecycle lock until its worker returns, so a disable runs only after it.
 """
 
 from __future__ import annotations
 
 import asyncio
+import threading
 from pathlib import Path
 
 import pytest
@@ -120,3 +122,53 @@ def test_a_refresh_that_cannot_take_the_lock_in_time_reports_it(monkeypatch, two
     monkeypatch.setattr(agent_refresh_sdk, deadline, 0)  # flake-ok: an immediate deadline
     result = asyncio.run(asyncio.wait_for(hold_then_refresh(), timeout=FALLBACK_TIMEOUT_SECS))
     assert result == AgentRefresh(refused=agent_refresh_sdk.TIMED_OUT)
+
+
+def test_a_rewrite_past_the_deadline_keeps_the_lock_until_its_worker_returns(
+    monkeypatch, two_apps
+) -> None:
+    from kiro_crew.apps import manager
+
+    kiro_agents = two_apps["kiro_agents"]
+    assert host_exec_grants.grant_host_exec(APP)
+    started, release = threading.Event(), threading.Event()
+    events: list[str] = []
+    real_refresh = bridges.refresh_app_agents
+
+    def held_refresh(name: str) -> list[str]:
+        started.set()
+        assert release.wait(FALLBACK_TIMEOUT_SECS), "the test never released the worker"
+        written = real_refresh(name)
+        events.append("worker wrote")
+        return written
+
+    monkeypatch.setattr(bridges, "refresh_app_agents", held_refresh)
+    # The worker is held until the test releases it, so this deadline always passes first.
+    deadline = "REFRESH_TIMEOUT_SEC"
+    monkeypatch.setattr(agent_refresh_sdk, deadline, 0.2)  # flake-ok: must pass while held
+
+    async def disable() -> None:
+        # The gateway's disable, in the order that leaves agents behind if it ran
+        # mid-rewrite: deregister, then revoke the enable marker.
+        async with manager.app_lifecycle_lock(APP):
+            events.append("disable took the lock")
+            bridges._deregister_agents(APP)
+            host_exec_grants.revoke_host_exec(APP)
+
+    async def scenario() -> AgentRefresh:
+        ctx = AppContext(name=APP, data_dir=Path("unused"))
+        answer = await ctx.refresh_agents()
+        assert await asyncio.to_thread(started.wait, FALLBACK_TIMEOUT_SECS)
+        disabling = asyncio.ensure_future(disable())
+        # The late rewrite still holds the lock, so the disable cannot have started.
+        assert manager.app_lifecycle_lock(APP).locked()
+        assert events == []
+        release.set()
+        await asyncio.wait_for(disabling, timeout=FALLBACK_TIMEOUT_SECS)
+        return answer
+
+    answer = asyncio.run(asyncio.wait_for(scenario(), timeout=FALLBACK_TIMEOUT_SECS))
+
+    assert answer == AgentRefresh(refused=agent_refresh_sdk.TIMED_OUT)
+    assert events == ["worker wrote", "disable took the lock"]
+    assert _specs(kiro_agents, APP) == {}

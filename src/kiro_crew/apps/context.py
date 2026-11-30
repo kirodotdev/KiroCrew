@@ -303,8 +303,8 @@ class AppContext:
 
         ``apps.agent_refresh_sdk.refresh_own_agents`` for this context's ``name``
         (seam level 22): ``bridges.refresh_app_agents`` under the app's lifecycle lock,
-        only while the sandbox-sealed enable marker is present, checked before and
-        after the rewrite. Returns an ``AgentRefresh``: the agent configs rewritten,
+        held until the rewrite's worker returns, only while the sandbox-sealed enable
+        marker is present, checked before and after the rewrite. Returns an ``AgentRefresh``: the agent configs rewritten,
         the number the manifest declares, and ``refused`` (``"not_enabled"`` or
         ``"timed_out"``) when nothing was left rewritten. For an app whose agents
         derive from something it changes at runtime, such as its MCP reach policy.
