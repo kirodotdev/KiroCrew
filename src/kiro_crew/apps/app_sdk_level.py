@@ -92,7 +92,8 @@ owner-only creation helpers; ``read_json_or``, the tolerant JSON read;
 lock-file open and the owner check on a held descriptor; ``node_bin_dirs``,
 ``find_node_tool`` and ``isolated_python_argv``, the Node search and the Python child
 argv; ``awake_now``, the suspend-aware clock; ``reap_stale_tmp_packs``, the reaper for
-git's orphaned temporary packs; ``configured_sandbox_mode`` and
+git's orphaned temporary packs; ``checkout_filter_reason``, the sandboxed checkout filter
+refusal; ``configured_sandbox_mode`` and
 ``effective_sandbox_mode``, the sandbox tier reads; ``publish_denied_reason`` and
 ``gitlab_hosts``, the publish verdict and the operator's GitLab list;
 ``contains_credential_finding`` and ``sanitize_json_values``, the pre-publish verdict
