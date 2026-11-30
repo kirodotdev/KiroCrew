@@ -1658,7 +1658,8 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   only when its attested key equals `effective_session_key(slot)`, or when an
   attested `cron:` key equals the slot's `_created_by` (the slots that script cron
   opened, the same fence `cron_creator_admission` applies on its other routes). A
-  caller naming
+  cron's fork of a slot it opened carries the cron as the child's `_created_by`,
+  so the cron keeps reaching the child. A caller naming
   no attested session gets 403 `session_required`; any other slot, a missing one
   included, gets 403 `owner_only`. Both write an
   `internal_auth.sandboxed_chat_caller` `denied` row. An admitted caller is held

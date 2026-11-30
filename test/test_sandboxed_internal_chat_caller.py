@@ -586,3 +586,37 @@ async def test_a_cron_close_rechecks_its_slot_at_the_pop(tmp_path, rebind):
     else:
         assert (status, popped) == (200, ["cron-own"])
     assert state._slots.get("cron-own") is own
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("source", "key", "creator"),
+    [
+        ("cron-own", "cron:job1", "cron:job1"),
+        ("cron-other", "cron:job1", ""),  # on the host: a slot the cron did not open
+        ("cron-own", "dashboard:mine", ""),
+    ],
+)
+async def test_a_cron_fork_child_of_its_own_slot_stays_the_crons(tmp_path, source, key, creator):
+    state = _state_with_cron_slots(tmp_path)
+    state._slots[source].messages.append({"role": "user", "content": "hello", "id": "m1"})
+    with _placed(source != "cron-own" or not key.startswith("cron:")):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "POST",
+            f"/api/chat/slots/{source}/fork",
+            {},
+            {"X-Session-Key": key},
+        )
+    assert status == 200, data
+    assert getattr(state._slots[data["key"]], "_created_by", "") == creator
+    if creator:
+        with _placed(False):
+            status, data = await _call(
+                _app(state, mode="internal"),
+                "POST",
+                f"/api/chat/slots/{data['key']}/workspace",
+                {"workspace": "default"},
+                {"X-Session-Key": key},
+            )
+        assert data.get("code") not in ("owner_only", "session_required"), (status, data)

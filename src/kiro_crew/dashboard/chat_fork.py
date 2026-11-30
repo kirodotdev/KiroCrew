@@ -34,6 +34,7 @@ from kiro_crew.dashboard.chat_utils import (
     history_corpus_unreadable,
     slot_history_key,
 )
+from kiro_crew.dashboard.handlers._shared_route_guards import cron_slot_creator
 from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.mate_folders import inherited_folder
@@ -402,6 +403,22 @@ def _inherit_pin(parent: "_ChatSlot") -> "Callable[[_ChatSlot], None]":
     return _stamp
 
 
+def _with_cron_creator(
+    stamp: "Callable[[_ChatSlot], None] | None", parent: "_ChatSlot", cron_creator: str
+) -> "Callable[[_ChatSlot], None] | None":
+    """Add the creator a cron's fork of a slot it opened carries, so the cron keeps
+    reaching the child the way ``slot_create`` stamps a slot a cron opens."""
+    if not cron_creator or getattr(parent, "_created_by", "") != cron_creator:
+        return stamp
+
+    def _stamp(child: "_ChatSlot") -> None:
+        if stamp is not None:
+            stamp(child)
+        child._created_by = cron_creator
+
+    return _stamp
+
+
 async def api_chat_slot_fork(
     request: web.Request, *, _promote_from_ephemeral: bool = False
 ) -> web.Response:
@@ -588,6 +605,7 @@ async def api_chat_slot_fork(
         if _sandboxed.rebound_refusal(request, effective_session_key(slot)) is not None:
             raise _sandboxed.SessionRebound
 
+    cron_creator = await cron_slot_creator(request)
     to_template = await conductor_root_fork_template(source.slot, source.execution)
     try:
         result = await fork_slot(
@@ -617,7 +635,11 @@ async def api_chat_slot_fork(
             # ``dashboard.fork_inherits_pin`` is off. Set through ``stamp`` so the
             # pin rides the child's birth save. Agent ``session_fork`` children
             # never get it: pinned marks a session as human-owned.
-            stamp=_inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None,
+            stamp=_with_cron_creator(
+                _inherit_pin(source.slot) if dash_cfg.fork_inherits_pin else None,
+                source.slot,
+                cron_creator,
+            ),
             audit_operation=_operation,
             to_template=to_template,
             _promote_from_ephemeral=_promote_from_ephemeral,
