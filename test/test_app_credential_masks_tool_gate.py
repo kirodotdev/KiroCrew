@@ -27,6 +27,7 @@ import threading
 from pathlib import Path
 
 import pytest
+from pin_table_helpers import pin_nothing
 
 from kiro_crew import security
 from kiro_crew.apps import credential_masks
@@ -193,6 +194,7 @@ class TestADeclarationThatCannotBeReadFailsClosed:
         body = {"name": "late-notes", "credentialMasks": ["state/"]}
         manifest.write_text(json.dumps(body), encoding="utf-8")
         monkeypatch.setattr(credential_masks, "_builtins_root", lambda: manifest.parent.parent)
+        pin_nothing(monkeypatch, tmp_path / "pins")
         held = _hold(monkeypatch, manifest)
         data = home / "apps" / "late-notes" / "data"
 
