@@ -11611,6 +11611,21 @@ thread) raises `ChatSlotRefused`, audited by `audit_app_slot_denial`, the condit
 picker's `_app_cancel_denied` holds an app to, so an app never moves the model of a
 session it has no claim on.
 
+**Trust revoke** (level 23). `revoke_trust` (`chat_slot_controls.revoke_trust`) is the
+stop an app ran by name on a worker it had to halt. It requires the live slot and the
+slot's own session (the `own_session_key` check above, audited, before anything
+changes: the revoke clears session-shared state, which on a channel thread's session
+would be someone else's), then runs `chat_utils_slots.revoke_slot_trust`: `_trust` off
+the slot and every slot sharing its `effective_session_key`, and the session's cached
+`approval_policy` written `""`, so the spawn gate and a child's tool approval ask again
+([session](session.md), "A revoke clears `_trust` and writes `""`"). It only removes:
+no mode is set, nothing is granted, `_trust_reads` and a `_trust_scope` grant (released
+through `ctx.auto_approve`) are left as they are, and yolo is read live by both readers,
+so the `approval_modes` ceiling and the mode picker's SEL audit are untouched. A revoke
+that took a held `_trust` away writes one `mode_change:normal` / `disabled` row under
+`app:<ctx.name>`, the operation the mode picker's own revoke records; a failed row is
+logged and the revoke stands.
+
 **Legacy keys** (level 23). A former built-in opened its worker slots under a prefix of
 its own before this seam existed (Research Lab's workers under `research-<cid>`, Issue
 Radar's crews under `crew-<id>`), and its pin row may carry those prefixes
@@ -11730,7 +11745,8 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_co
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_slot_sdk.py`,
 `test/test_app_chat_slot_sdk_open_agent.py`, `test/test_app_chat_slot_sdk_own_slots.py`,
 `test/test_app_chat_slot_sdk_legacy_keys.py`,
-`test/test_app_chat_slot_sdk_set_model.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_set_model.py`,
+`test/test_app_chat_slot_sdk_revoke_trust.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)

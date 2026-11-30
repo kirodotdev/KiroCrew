@@ -7,6 +7,8 @@ call time, and held to the narrower half of what the dashboard's own control all
 * :func:`switch_model` lands between turns only, through the deferral and the
   deferred session reset a queued ``session_set_model`` pick takes, and takes only a
   model id the model picker would take from a caller that is not the owner.
+* :func:`revoke_trust` only removes: it clears the slot's trust and the session's
+  cached auto policy, and never grants or raises an approval mode.
 
 ``ChatSlotSDK`` is the one caller, after its own ownership checks.
 
@@ -101,8 +103,41 @@ def switch_model(state: Any, slot: Any, model: str, *, app: str) -> str:
     return ""
 
 
+def revoke_trust(state: Any, slot: Any, *, app: str) -> bool:
+    """Take auto-approval off *slot* and its session; whether the slot held it.
+
+    Only on the slot's own session, as :func:`switch_model`: a slot bound to a session
+    the app has no claim on is refused (audited) before anything changes, because the
+    revoke clears the session's shared state, which there would be someone else's.
+    Then ``chat_utils_slots.revoke_slot_trust``, the revoke a stopped crew runs: the
+    slot's ``_trust`` and that of every slot sharing its session are cleared, and the
+    session's cached ``approval_policy`` is written ``""``, so the spawn gate and a
+    child's tool approval ask again. Nothing is granted and no mode is set: a read-only
+    trust (``_trust_reads``) and a scoped grant (``ctx.auto_approve``) are left as they
+    are, and so is yolo, which both readers check live. A revoke that took a held trust
+    away is recorded in the security event log as the dashboard's own revoke is
+    (``mode_change:normal``), under ``app:<app>``; a failed record never keeps the
+    trust.
+    """
+    _own_session_key(slot, app, "chat.slot_revoke_trust")
+    held = bool(getattr(slot, "_trust", False))
+    _host("kiro_crew.dashboard.chat_utils_slots", "revoke_slot_trust")(state, slot)
+    if held:
+        try:
+            _host("kiro_crew.sel", "sel")().log_api_access(
+                caller=f"app:{app}",
+                operation="mode_change:normal",
+                outcome="disabled",
+                resources=str(slot.key),
+            )
+        except Exception:  # noqa: BLE001 - the revoke stands whether or not it is recorded
+            logger.warning("%s: could not record a trust revoke", app, exc_info=True)
+    return held
+
+
 __all__ = [
     "MODEL_SWITCH_PICK_PENDING",
     "MODEL_SWITCH_TURN_RUNNING",
+    "revoke_trust",
     "switch_model",
 ]

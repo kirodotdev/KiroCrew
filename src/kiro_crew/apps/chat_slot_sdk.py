@@ -537,6 +537,20 @@ class ChatSlotSDK:
         switch = _host("kiro_crew.apps.chat_slot_controls", "switch_model")
         return str(switch(state, slot, model, app=self._app))
 
+    def revoke_trust(self, state: Any, slot: Any) -> bool:
+        """Take auto-approval off this app's *slot*; whether it held it (seam level 23).
+
+        Only removes: the slot's trust and that of every slot sharing its session are
+        cleared and the session's cached auto policy is dropped, so the next tool call
+        asks again (``chat_utils_slots.revoke_slot_trust``). Nothing is granted, no
+        approval mode is set, and a read-only trust or a scoped grant is left alone. A
+        slot bound to a session that is not its own raises :class:`ChatSlotRefused`
+        (``chat_slot_controls.revoke_trust``).
+        """
+        self._require_live(state, slot)
+        revoke = _host("kiro_crew.apps.chat_slot_controls", "revoke_trust")
+        return bool(revoke(state, slot, app=self._app))
+
     def track(self, state: Any, task: asyncio.Task[Any]) -> None:
         """Hold *task* with the gateway's background work until it finishes.
 
