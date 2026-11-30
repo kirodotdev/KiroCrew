@@ -40,7 +40,10 @@ from kiro_crew.session_memory_guard import (
     scan,
 )
 
-GATEWAY = os.getpid()
+# Fixed gateway pid for fake-view tests. Must not collide with fake tree pids
+# (e.g. 100, 110, 120-122, 200). os.getpid() on Windows xdist workers could be
+# a multiple of 4 matching 120, hiding the fake test tree (#44579).
+GATEWAY = 50
 PYTEST = b"/venv/bin/python\x00-m\x00pytest\x00-n\x002\x00test"
 XDIST = b"/venv/bin/python\x00-c\x00import sys;exec(eval(sys.stdin.readline()))"
 
@@ -98,6 +101,7 @@ class TestVictimChoice:
         host.add(110, b"/bin/bash\x00-c\x00pytest", 5.0, 100)
         _pytest_tree(host, 110, 120, 400.0)  # 900 MB test tree under the shell
         _shell_tree(host, 100, 200, 5000.0)  # 5 GB tool tree
+        assert GATEWAY not in host.procs
         found = scan({100: "chat-a"}, frozenset({100, GATEWAY}), host.view())
         tests = [c for c in found if c.tier == TIER_TEST]
         assert [(c.root_pid, c.procs) for c in tests] == [(120, 3)]  # one tree, topmost
@@ -141,6 +145,7 @@ class TestVictimChoice:
         host.add(170, b"/usr/bin/kiro-cli\x00acp", 9000.0, 100)  # pool spare pid
         _pytest_tree(host, 170, 180, 2000.0)
         _pytest_tree(host, 1, 300, 9000.0)  # the user's own terminal: no session above
+        assert GATEWAY not in host.procs
         protected = frozenset({100, 170, GATEWAY})
         found = scan({100: "chat-a"}, protected, host.view())
         assert found == []
@@ -443,7 +448,7 @@ def two_sessions(monkeypatch: pytest.MonkeyPatch) -> tuple[FakeManager, list[Can
 
     def fake_stop(candidate: Candidate, protected: frozenset[int]) -> tuple[int, str]:
         assert threading.current_thread() is not threading.main_thread()  # off the loop
-        assert {100, 200, GATEWAY} <= protected
+        assert {100, 200, os.getpid()} <= protected
         stops.append(candidate)
         return candidate.procs, "TERM"
 
