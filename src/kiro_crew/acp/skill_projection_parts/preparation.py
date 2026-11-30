@@ -370,9 +370,10 @@ def project_agent_view(
                     entry[key] = original_core[key]
             view.setdefault("mcpServers", {})["kirocrew-core"] = entry
             tools = view.get("tools", [])
-            if tools != "*" and isinstance(tools, list):
-                if not any(t in tools for t in ("*", "@kirocrew-core", _SEARCH_TOOL)):
-                    view["tools"] = [*tools, _SEARCH_TOOL]
+            if isinstance(tools, list) and not any(
+                t in tools for t in ("*", "@kirocrew-core", _SEARCH_TOOL)
+            ):
+                view["tools"] = [*tools, _SEARCH_TOOL]
             if not inherited_only:
                 search = True
     _relaunch_reserved_servers(view)
@@ -537,12 +538,11 @@ def prepare_native_skill_projection(
                 # already has a valid view does NOT get to keep reusing it above
                 # the ceiling on this path: no projection is prepared at all, so
                 # every agent of this spawn runs under its authored name until the
-                # backlog drains. That is deliberate -- it matches
-                # ``enabled=False`` exactly and needs no per-agent accounting on
-                # the hot path -- and the recorded choice in the PR. A healthy
-                # host never reaches here; see the ceiling constant. The fallback
-                # still prunes below (``ceiling_tripped``) so the count can fall
-                # back under the ceiling without a restart.
+                # backlog drains. That is deliberate: it matches ``enabled=False``
+                # exactly and needs no per-agent accounting on the hot path. A
+                # healthy host never reaches here; see the ceiling constant. The
+                # fallback still prunes below (``ceiling_tripped``) so the count
+                # can fall back under the ceiling without a restart.
                 _warn_ceiling_fallback_once(directory, view_count, ceiling)
                 enabled = False
                 ceiling_tripped = True
@@ -683,10 +683,9 @@ def prepare_native_skill_projection(
     # decides what every agent inherits.
     registry_ceiling = session_mcp.registry_withholds_control_plane()
     if registry_ceiling:
-        # Make the degradation observable: the old path aborted loudly with
-        # "Cannot bind skill_search", so a silent fallback would be a regression
-        # in its own right. One line names that skill_search is withheld and
-        # that discovery falls back to kiro-cli's native resource inheritance.
+        # The degradation is logged, never silent: one line names that
+        # skill_search is withheld and that discovery falls back to kiro-cli's
+        # native resource inheritance.
         logger.warning(
             "skill projection: registry mode active, an admin registry may govern "
             "this sign-in and the security policy does not set "
@@ -722,13 +721,12 @@ def prepare_native_skill_projection(
         for agent in [*rows, *mate_rows]:
             if not agent.filename:
                 continue
-            source_dir = (
-                mate_dir
-                if agent.scope == scope_mates
-                else (
-                    project_agents_dir(str(work_dir)) if agent.scope == SCOPE_PROJECT else directory
-                )
-            )
+            if agent.scope == scope_mates:
+                source_dir = mate_dir
+            elif agent.scope == SCOPE_PROJECT:
+                source_dir = project_agents_dir(str(work_dir))
+            else:
+                source_dir = directory
             filename = agent.filename
             # A pinned name goes through the resolver even with one file left: the pin
             # may name a file that is gone, which refuses rather than view another one.
@@ -799,11 +797,10 @@ def prepare_native_skill_projection(
         )
         if on_lock_unavailable is not None:
             on_lock_unavailable(exc)
-        # `local` was read before agent enumeration and lock acquisition. A
-        # concurrent projection can write a newer overlay or unrelated setting
-        # while this process waits, so writing this stale snapshot would clobber
-        # that update. Keep the current file byte-for-byte; a later successful
-        # preparation or explicit rollback can update it under normal ownership.
+        # The workspace settings are neither read nor rolled back on this path,
+        # so the file is kept byte-for-byte: when the lock is busy, its holder
+        # may be writing a newer overlay or unrelated setting. A later successful
+        # preparation or explicit rollback updates it under normal ownership.
         return None
     with alias_lock:
         try:
