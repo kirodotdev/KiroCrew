@@ -1078,6 +1078,7 @@ class SlotQueueRepository:
                 AUTOMATION_STEER_META,
                 GATEWAY_PROMPT_INJECT_KINDS,
                 RESOURCE_WAKE_KIND,
+                TEXT_INJECTED_META_KEY,
             )
 
             kind = item.get("kind")
@@ -1126,6 +1127,8 @@ class SlotQueueRepository:
                 item["meta"].pop(PROMPT_HOOKS_RAN_META, None)
                 # They are typed, too, so their mentions expand.
                 item["meta"].pop(EXPANSIONS_OFF_META_KEY, None)
+                # And they are the editor's own, so a picture they name attaches.
+                item["meta"].pop(TEXT_INJECTED_META_KEY, None)
             item["edit_rev"] = int(item.get("edit_rev") or 0) + 1
             if directive_user_origin:
                 item["_directive_user_origin"] = True

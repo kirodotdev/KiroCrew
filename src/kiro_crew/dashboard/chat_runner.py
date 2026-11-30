@@ -724,12 +724,15 @@ def _segment_user_span(turn: Any, full_message: str) -> str:
     ``build_message`` marked its prompt's provenance (``turn._prompt_segments``)
     and every later step is a pure prepend, so the new prefix is injected and the
     marked segments follow it unchanged. A prompt that no context builder
-    assembled is the user's own message and goes out as it is.
+    assembled is the user's own message and goes out as it is. A turn whose text
+    the person did not write (``turn._text_injected``) is injected throughout.
 
     Never a plain string once segments exist: a plain string reads as all user,
     which would upgrade every injected path. If the sent tail differs from what
     was assembled, the whole prompt is marked injected and nothing is upgraded.
     """
+    if getattr(turn, "_text_injected", False) is True:
+        return prompt_segments.SegmentedPrompt([(prompt_segments.SOURCE_INJECTED, full_message)])
     segments = getattr(turn, "_prompt_segments", ())
     if not segments:
         return full_message
@@ -911,6 +914,8 @@ async def _run_chat(
     # list. Optional so the many existing callers and test doubles stay valid.
     _attachment_meta: "dict[str, list[str]] | None" = None,
     _synthetic_payload: bool = False,
+    # Text the person did not write: it goes out as injected context (_segment_user_span).
+    _text_injected: bool = False,
     # The recovery replays this dispatch IS: the families whose recorded queue id
     # the drained entry carries (``RecoveryReplays.claim``). Identity travels as a
     # parameter because the message TEXT cannot carry it -- the drain redacts
@@ -1061,6 +1066,7 @@ async def _run_chat(
         _attachments=_attachments,
         _attachment_meta=_attachment_meta,
         _synthetic_payload=_synthetic_payload,
+        _text_injected=_text_injected,
         _replay=_replay,
         _synthetic_recovery_turn=_synthetic_recovery_turn,
         _replays_completion=_replays_completion,
