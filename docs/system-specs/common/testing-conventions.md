@@ -4293,6 +4293,36 @@ test happens to run second, so four different `test_public_repo_chip_status` tes
 turns failing across five runs. Either create the primitive lazily inside the running
 loop, or give the test file a fixture that resets the module state before each test.
 
+A **restart beside a live instance** belongs here too. A test that ticks one
+`AutoNudgeService` and then starts a second on the same `tmp_path` to prove "a restart
+loads the same state" races the first service's detached writes: a tick re-arms through
+`_persist_soon`, and that write lands after the awaited tick returns. The second
+service's `_load` reads the row before the write's rename and the digest record after
+its compaction, so it holds the row as changed outside the gateway and loads it stopped.
+Production runs one gateway per data home, so only the test has two writers.
+
+```python
+# Bad: the first service's _persist_soon write is still in flight.
+await service._timer(loop, delay=0.0)
+restarted = AutoNudgeService(base_dir=tmp_path)
+await restarted.start()
+
+# Good: settle every write the first service started without awaiting it.
+await service._timer(loop, delay=0.0)
+pending = [f for f in {*service._inflight_adds, *service._inflight_persistence} if not f.done()]
+await asyncio.wait_for(asyncio.gather(*pending), timeout=_LOST_RUN_SECS)
+restarted = AutoNudgeService(base_dir=tmp_path)
+await restarted.start()
+```
+
+MEASURED on an 8-vCPU Linux host with 16 busy loops and `-n 16 --count 3000`:
+`test_MUTATION_a_failed_holds_settlement_write_keeps_memory_store_and_restart_agreed`
+failed 176 of 3000 before and passed 3000 of 3000 after
+(`_settle_detached_writes` in `test/test_autonudge_shutdown_terminal_reprobe.py`). The
+same rule as the fire-and-forget drain under
+[Side effects](#the-classes-it-found-and-the-one-correct-fix-for-each): a second reader
+of the same files waits for the first writer's detached work.
+
 ### 4. Order dependence and shared state
 
 Under `-n auto --dist loadgroup` the scheduling unit is a test's **own nodeid** unless it
