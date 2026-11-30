@@ -200,7 +200,6 @@ def test_shard_selection_and_checks_stay_intact(jobs):
         "matrix": {"group": list(range(1, 9))},
     }
     assert job["env"]["SHARD_COUNT"] == 8
-    assert job["env"]["MDNB_GIT_TIMEOUT_SEC"] == 120
     assert job["timeout-minutes"] == 60
     # The one condition is the fork Windows scope, and it skips only on an
     # explicit 'false' (test_ci_fork_windows_scope_posix.py runs that logic).

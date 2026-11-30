@@ -202,7 +202,6 @@ CONTROL_MODULES = (
     "apps/builtins/auto_improvement/backend/clone_setup.py",
     "apps/builtins/aws_control/backend/backup_parts/conversations.py",
     "apps/builtins/issue_radar/backend/crew_store_unit_order.py",
-    "apps/builtins/md_notebook/server.py",
     "apps/plugin_import.py",
     "dashboard/handlers/themes.py",
     "image_artifacts.py",

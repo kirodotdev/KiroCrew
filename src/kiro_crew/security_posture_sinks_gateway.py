@@ -736,15 +736,6 @@ _GATEWAY_SINKS: tuple[tuple[str, str, str], ...] = (
         "target process — so it is an egress boundary, redacted on the way out.",
     ),
     (
-        "md-notebook error middleware",
-        "apps/builtins/md_notebook/server_http.py",
-        "Every md-notebook API error body. Handlers drive git and filesystem work "
-        "over caller-supplied vault URLs, ids and note paths, so an unmodeled "
-        "exception carries absolute paths and git stderr; `_safe_error` scrubs "
-        "credentials (inside URLs too) and host paths before the JSON reaches the "
-        "browser — the same output-boundary reason as the dashboard error sinks.",
-    ),
-    (
         "Issue Radar provider CLI stderr",
         "apps/builtins/issue_radar/backend/errors.py",
         "`gh`/`glab` stderr quoted into provider exception messages, which the "

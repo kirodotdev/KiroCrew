@@ -115,7 +115,6 @@ export const SURFACES = [
   { id: 'code-review-sage', url: '/code-review-sage' },
   { id: 'papyrus', url: '/papyrus' },
   { id: 'crew-companion', url: '/crew-companion' },
-  { id: 'md-notebook', url: '/md-notebook' },
 
   // THE REST OF THE QUERY-PARAM TABS. `settings`, `capabilities` and `developer`
   // each hold more tabs than were registered: 8 of 16 settings tabs, 3 of 7

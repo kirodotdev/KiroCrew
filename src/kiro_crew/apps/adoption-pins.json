@@ -390,14 +390,31 @@
     {
       "name": "md-notebook",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-md-notebook",
-      "commit": "ad86662fc977fa3c459a4477021d9076d000d650",
-      "version": "1.0.2",
-      "treeSha256": "6cfe9309f1a6fb880d48f583358d9463dadf5151d66a2ed946df2af699cca0a6",
-      "archiveSha256": "43aa5172339927ceb03c1db7e853528c7ee054231d3d015f8a4d08785aad0bb7",
-      "minAppSdkLevel": 10,
+      "commit": "c9bbf17202a15311111a68c6052e3852667d1246",
+      "version": "1.0.3",
+      "treeSha256": "58e9eaee3d25b7f07e5e3b679466c0632de05de9437c4eb4d2258aa3506a85c1",
+      "archiveSha256": "74bfe28fe9e44c1b10c4fa003d469670e25cdf8744caca87cc0d44827ee4acf2",
+      "minAppSdkLevel": 21,
       "legacyNav": {
         "route": "/md-notebook",
         "icon": "NotebookPen"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/apps/md-notebook/api",
+            "/api/knowledge"
+          ]
+        },
+        "grants": {
+          "api": [
+            "/apps/md-notebook/api",
+            "/api/knowledge"
+          ]
+        },
+        "credentialMasks": [
+          "state/"
+        ]
       }
     },
     {

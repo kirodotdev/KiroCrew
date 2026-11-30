@@ -237,7 +237,7 @@ export default [
       // Stated as a false-negative class, per this file's convention: user-visible
       // copy added to one of these modules will not be reported -- keep them
       // stylesheet-only, and put anything a person reads in the component with
-      // `i18nT`. Verified copy-free rather than assumed: none of these four
+      // `i18nT`. Verified copy-free rather than assumed: none of these three
       // imports `i18nT` or `useTranslation`.
       //
       // Listed as EXACT PATHS, not a `src/apps/*/styles.ts` glob, for the reason
@@ -248,7 +248,6 @@ export default [
       // the cost of keeping the ratchet's shape.
       'src/apps/crew-companion/styles.ts',
       'src/apps/file-explorer/styles.ts',
-      'src/apps/md-notebook/styles.ts',
       // Emits runnable shell text, not copy: the output is pasted into a terminal
       // and executed, so translating a `curl` invocation, an `openssl` flag or a
       // header name would produce a snippet that fails. Exempted by exact path;
@@ -1184,11 +1183,6 @@ export default [
               '^RegExp$',
               // HTTP and serialisation: header names, endpoints, content types.
               'fetch', '\\w*[Hh]eaders?\\.\\w+', 'JSON\\.\\w+', 'encodeURI(Component)?',
-              // Notes app HTTP wrappers around `fetch`: their string args are the
-              // method verb and the endpoint path (`/note?path=…`), never copy —
-              // same class as `fetch` directly above. Uniquely named so the
-              // exclusion cannot mask a `call(...)`/`vq(...)` callee elsewhere.
-              '^mdnbCall$', '^mdnbVaultQuery$',
               // App-local request helpers. Their first argument is an endpoint path
               // (often a template literal carrying a query string), which is the
               // same machine value `fetch` above is excluded for.
@@ -1431,8 +1425,6 @@ export default [
   // not here — keep this module CSS-only.
   {
     files: [
-      'src/apps/md-notebook/styles.ts',
-      // Same class as Notes: a CSS-in-TS string injected via <style>, never copy.
       // Editing a selector inside CC_CSS otherwise fails [added-lines] because the
       // whole template sits under an ALL-CAPS declarator.
       'src/apps/crew-companion/styles.ts',

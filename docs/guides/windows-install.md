@@ -870,9 +870,10 @@ containment/escape checks still hold). Affected paths: app skill registration
 (`apps/bridges_skills.py`), boot-time skill reconcile, and the dev-mode frontend dist
 link (`frontend.ensure_dev_dist_symlink`). Because a junction is not reported by
 `os.path.islink`/`Path.is_symlink`, code that must *detect or remove* such a
-link uses `platform_compat.is_link_or_junction` / `unlink_link_or_junction` —
-notably the md-notebook `.trash` guard, whose refusal would otherwise be
-POSIX-only and let a Windows junction redirect a trashed note out of the vault.
+link uses `platform_compat.is_link_or_junction` / `unlink_link_or_junction` (an
+app's backend asks it through the backend SDK, as the Notes app's `.trash`
+guard does, whose refusal would otherwise be POSIX-only and let a Windows
+junction redirect a trashed note out of the vault).
 A *file* symlink has no junction equivalent, so the few tests that plant one
 stay Windows-skipped in `test/windows-expected-failures.txt`.
 

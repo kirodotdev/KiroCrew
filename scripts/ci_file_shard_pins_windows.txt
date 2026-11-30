@@ -476,12 +476,6 @@
 4 test/test_mcp_resource_subscription_tools.py
 8 test/test_mcp_shared_deferred_tools.py
 2 test/test_mcp_slim_entry.py
-4 test/test_md_notebook.py
-6 test/test_md_notebook_content_hash.py
-2 test/test_md_notebook_git_trust.py
-4 test/test_md_notebook_notes.py
-3 test/test_md_notebook_settings_sync.py
-1 test/test_md_notebook_write_safety.py
 2 test/test_member_essential_context.py
 1 test/test_member_essential_context_inherit_opt_out.py
 5 test/test_member_essential_context_left_out_sources.py
@@ -651,7 +645,6 @@
 8 test/test_sel_bindings.py
 8 test/test_sel_rotation.py
 2 test/test_sel_segment_files.py
-5 test/test_server_md_notebook_facade.py
 7 test/test_session_allocation_bindings.py
 6 test/test_session_capabilities.py
 6 test/test_session_cleanup.py

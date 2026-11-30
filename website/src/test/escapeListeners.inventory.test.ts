@@ -45,8 +45,6 @@ const PREDATES_STACK = [
   'apps/dev-fleet/DevFleetPageMenus.tsx',
   'apps/file-explorer/FileExplorerPage.tsx',
   'apps/issue-radar/components/PrList.tsx',
-  'apps/md-notebook/ConfirmDialog.tsx',
-  'apps/md-notebook/SettingsPage.tsx',
   'apps/mochi/src/renderer/ContextMenu.tsx',
   'apps/mochi/src/renderer/PackEditor.tsx',
   'apps/mochi/src/renderer/WatchlistPanel.tsx',

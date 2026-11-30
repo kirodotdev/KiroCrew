@@ -151,11 +151,16 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``agentTools``, so the core listing's ``app_agent_tools.shipped_tools`` reads that block
 #: through ``kiro_crew.apps.builtin_adoption_pins`` (a stdlib-only loader); that one file
 #: is the whole rise, and a table that freezes no ``agentTools`` still never loads it.
+#: Raised by 1 for ``mcp-cron``, ``mcp-guide`` and ``mcp-mate``: a pin row now freezes a
+#: deleted copy's ``credentialMasks`` (Notes' ``state/``), so the built-in mask leg the
+#: ``security`` import reads for its static rows loads the same loader
+#: (``credential_masks.pin_table_may_freeze``) on every server; that one file is the whole
+#: rise, and ``mcp-core``, which already loads it for ``agentTools``, does not move.
 PACKAGE_MODULE_CEILING = {
     "mcp-core": 509,
-    "mcp-cron": 373,
-    "mcp-guide": 367,
-    "mcp-mate": 370,
+    "mcp-cron": 374,
+    "mcp-guide": 368,
+    "mcp-mate": 371,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are

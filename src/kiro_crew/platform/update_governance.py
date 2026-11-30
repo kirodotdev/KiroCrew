@@ -359,9 +359,9 @@ def _local_fetch_url(proj: str, url: str) -> str:
 #: :func:`repo_exec_config_reason`.
 #:
 #: Mirrors the neutralizer lists the app-side git callers already carry
-#: (``apps/builtins/md_notebook/git_ops.py``, ``papyrus/backend/gitops.py``,
-#: ``dev_fleet/server.py``). This copy exists because ``platform/`` must not
-#: import from ``apps/``, and the update seam needs it at the same chokepoint.
+#: (``papyrus/backend/gitops.py``, ``dev_fleet/server.py``). This copy exists
+#: because ``platform/`` must not import from ``apps/``, and the update seam
+#: needs it at the same chokepoint.
 _GIT_EXEC_NEUTRALIZERS: tuple[tuple[str, str], ...] = (
     # `git status` and `git diff` consult core.fsmonitor and SPAWN it.
     ("core.fsmonitor", "false"),

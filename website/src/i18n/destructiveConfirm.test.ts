@@ -126,7 +126,6 @@ describe('destructive confirmations are translated', () => {
  * sweep already reads does not belong here.
  */
 export const QUOTED_OPERAND_CONFIRM_KEYS = [
-  'apps.mdNotebook.row.deleteTitle', // already quoted; pin + fr NNBSP fix #5725
   'apps.mochi.reset.title', // quoted by #4677
   'apps.mochi.reset.desc', // #4676
   // The code-execution grant's title AND body. #5725 quoted only the title, which left

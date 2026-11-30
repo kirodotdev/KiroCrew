@@ -580,8 +580,9 @@ argument configures matching and does not change the wait timeout.
   a row existed, not that it was the row the assertion was about. Wait for the debounced
   key's fetch to have been ISSUED (`toHaveBeenCalledWith`), then for its row.
 - **A one-shot rejection armed after the edit races the autosave debounce.** The
-  notebook test edited, then armed `saveNote.mockRejectedValueOnce`; under load the
-  `SAVE_DEBOUNCE_MS` autosave fired first against the default resolved mock, the buffer
+  notebook test (since moved to the Notes app's repository) edited, then armed the save
+  mock's one-shot rejection; under load the debounced
+  autosave fired first against the default resolved mock, the buffer
   read clean, and the vault was legitimately forgotten. Arm the outcome BEFORE the action
   that starts the timer, and make it persistent when either of two paths may consume it.
 

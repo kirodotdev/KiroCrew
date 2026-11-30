@@ -22,7 +22,6 @@ apps/builtins/issue_radar/backend/azure_client_work_items.py::_closed_states_cac
 apps/builtins/issue_radar/backend/azure_client_work_items.py::_identity_cache
 apps/builtins/issue_radar/backend/azure_client_work_items.py::_project_id_cache
 apps/builtins/issue_radar/backend/routes.py::_probe_memo
-apps/builtins/md_notebook/server.py::_caches
 apps/credential_masks.py::_cache
 apps/dev_mode.py::_dev_apps_cache
 apps/manager_records.py::_recorded_names_cache
