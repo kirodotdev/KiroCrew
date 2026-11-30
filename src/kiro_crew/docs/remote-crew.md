@@ -415,8 +415,11 @@ opens it there.
   nothing else. A copy of the header set by the page is dropped.
 - The page gets no preload script, so its JavaScript can't read the token.
 - Permission prompts (camera, notifications and the like) are refused.
-- A link to another site opens in your browser. A pop-up window on the Crew's own
-  address is refused.
+- A link to another site opens in your browser. A window the Crew opens on its own
+  address, such as **Pop out to window**, opens as a desktop window with the same
+  session and the same rules as its tab: the token is added the same way, and the
+  page gets no preload script. When the Crew's tab closes, or the Crew is
+  unloaded, its pop-out windows close too.
 - One tab per Crew. Opening a Crew from its row when it is already open brings
   its tab forward.
 - The five Crews you opened most recently, SSH and relay together, stay loaded
