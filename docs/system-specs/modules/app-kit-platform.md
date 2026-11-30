@@ -11715,8 +11715,9 @@ its own module is seen.
 
 **The built-in.** Spec Builder's last wheel copy declared `chatSlots`, so an adopted
 copy that reads `ctx.chat_slots` is not a widening. That copy is deleted: the wheel pins
-Spec Builder (`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-spec-builder`,
-and the row's `deletedCopy` carries the deleted copy's `permissions` (`chatSlots`
+Spec Builder (`apps/adoption-pins.json`, § 33) at `KiroCrewCaptain/kirocrew-app-spec-builder`
+release 0.1.3 with `minAppSdkLevel` 21, whose backend reaches the host only through the
+App Kit context (this section's seam among it) and the backend SDK (§ 40), and the row's `deletedCopy` carries the deleted copy's `permissions` (`chatSlots`
 included), its grants and the `agentReadOnlyDirs` entry `trust` (§ 39), which E9 and the
 swap read for a host that never adopted. A host whose record is builtin-owned swaps it in
 place onto the pinned tree at a restart, keeping `data/` (the decision record under
@@ -11724,15 +11725,14 @@ place onto the pinned tree at a restart, keeping `data/` (the decision record un
 `/spec-builder` and the `ClipboardList` glyph from the row's `legacyNav`. A fix to the
 app lands in that repository.
 
-The wheel copy also declares the two host paths the built-in reads as dashboard code,
-each as an exact entry ("Permission parity of the wheel copies", § 33): `=/api/models`,
-the model list its settings dialog reads through the dashboard's shared
-`useAvailableModels()`, and `=/api/recent-projects`, the recent project folders its
-project picker shows, which its backend reads from the dashboard's own
-`recent_projects.json`. The repository's release that reads both through the page's
-scoped client declares the same two, so the copy a deletion PR freezes carries them and
-adopting that release is no widening; a host that runs the copy grants both at its next
-start.
+The last copy also declared the two host paths the built-in read as dashboard code, each
+as an exact entry ("Permission parity of the wheel copies", § 33): `=/api/models`, the
+model list its settings dialog read through the dashboard's shared `useAvailableModels()`,
+and `=/api/recent-projects`, the recent project folders its project picker showed, which
+its backend read from the dashboard's own `recent_projects.json`. The pinned release reads
+both through its page's scoped client and declares the same two, so the frozen copy
+carries them and adopting it is no widening
+(`test/test_spec_builder_permission_parity.py`).
 
 Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_controls.py`,
 `apps/builtin_adoption_pins.py`,
