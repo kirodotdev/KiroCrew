@@ -38,6 +38,8 @@ The parts, and where new work for each goes:
   where it landed
 * :mod:`~kiro_crew.sandbox_launcher_parts.mask_stages` -- the stages that place the windows,
   seals and masks
+* :mod:`~kiro_crew.sandbox_launcher_parts.sealed_roots` -- the checks once the masks are placed:
+  every sealed root still sealed, the crew-home aliases still the data home, the test mount report
 * :mod:`~kiro_crew.sandbox_launcher_parts.exec_lockdown` -- what runs after the masks, up to the
   exec
 
