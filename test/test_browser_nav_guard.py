@@ -246,7 +246,8 @@ def test_a_redirect_to_a_name_resolving_inward_is_never_sent(
 
     assert relay.delivered == [_PUBLIC], "the inward host must receive zero requests"
     assert out["ok"] is False and out["code"] == "redirect_refused"
-    assert "inward.example.com" in out["error"] and "not sent" in out["error"]
+    assert out["error"].split(",")[0] == f"the page redirected to {_INWARD}"
+    assert "not sent" in out["error"]
 
 
 @pytest.mark.parametrize(
