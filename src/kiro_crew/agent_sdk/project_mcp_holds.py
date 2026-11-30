@@ -20,7 +20,9 @@ A file the settings reader refuses is still read for its server entries
 (:func:`read_server_entries`), and those servers are held by name like any other.
 A file that exists but cannot be read at all is held whole (:func:`project_hold`): a Claude
 Code session runs with ``strictMcpConfig``, so no ``.mcp.json`` server starts, and a
-kiro-cli or KAS chat, whose host reads the file itself, shows one notice naming it.
+kiro-cli or KAS chat, whose host reads the file itself, shows one notice naming it. So is
+a ``.mcp.json``, or a Claude Code session folder, reached through a path Claude Code
+reads in its own process as another one (``project_mcp_approvals.resolves_per_process``).
 A host that reads neither file holds nothing.
 """
 
@@ -44,6 +46,7 @@ from kiro_crew.project_mcp_approvals import (
     check_folder,
     claude_mcp_json_folders,
     hold_files,
+    resolves_per_process,
 )
 from kiro_crew.project_mcp_files import CLAUDE_PROJECT_MCP_FILE, KIRO_PROJECT_MCP_FILE
 
@@ -171,6 +174,11 @@ def project_hold(
         return FolderCheck()
     try:
         if file == CLAUDE_PROJECT_MCP_FILE:
+            # Claude Code starts in the folder as written; spelled or linked through a
+            # per-process path, that is another folder in its process.
+            own_file = os.path.join(os.fspath(work_dir), file)
+            if resolves_per_process(own_file):
+                return FolderCheck([], (own_file,))
             pending: list[ProjectServer] = []
             whole: list[str] = []
             for i, folder in enumerate(claude_mcp_json_folders(work_dir)):
