@@ -84,6 +84,21 @@ registrations, so no edition credential provider) instead of failing on a
 non-standalone edition; no name is added for it. Level 21 also adds
 ``ui.pages[].opensPathParam``: the query parameter an installed or adopted app's page
 reads a file path from, which the file viewer's "Open in <app>" hands it.
+
+Level 22 adds backend SDK names, one batch, each by reference to the gateway's own:
+``mkdirs_owner_only``, ``owner_only_opener_for`` and ``prepare_owner_only_sqlite``, the
+owner-only creation helpers; ``read_json_or``, the tolerant JSON read;
+``open_lock_file``, ``open_create_or_existing`` and ``stat_owned_by_current_user``, the
+lock-file open and the owner check on a held descriptor; ``node_bin_dirs``,
+``find_node_tool`` and ``isolated_python_argv``, the Node search and the Python child
+argv; ``awake_now``, the suspend-aware clock; ``reap_stale_tmp_packs``, the reaper for
+git's orphaned temporary packs; ``configured_sandbox_mode`` and
+``effective_sandbox_mode``, the sandbox tier reads; ``publish_denied_reason`` and
+``gitlab_hosts``, the publish verdict and the operator's GitLab list;
+``contains_credential_finding`` and ``sanitize_json_values``, the pre-publish verdict
+and the hidden-character pass; and ``JobError``, ``UnknownJobKind`` and ``SpawnError``,
+the classes ``ctx.job`` and ``ctx.spawn`` raise. It also adds ``ctx.skills_dir`` and
+``ctx.is_restricted_session``.
 """
 
-APP_SDK_LEVEL = 21
+APP_SDK_LEVEL = 22

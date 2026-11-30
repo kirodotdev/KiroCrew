@@ -8437,9 +8437,13 @@ the spawn names (§40), `ctx.appearance_packs` (§48), and on `ctx.chat_slots` t
 still runs, and a `send` that checks its `sendId` (§41); level 21 also resolves a spawned
 backend's platform context inside the backend SDK, under no new name (§40), and adds the
 manifest's `ui.pages[].opensPathParam` (§ A file opens in an app page through the page's
-registry row). Several seams
+registry row); level 22 adds a fifth backend SDK batch: the owner-only and lock-file
+helpers, the Node search, the Python child argv, the suspend-aware clock, the git pack
+reaper, the checkout filter refusal, the sandbox tier reads, the host policy answers, the
+pre-publish verdict, the JSON sanitizer and the context errors, with `ctx.skills_dir`,
+`ctx.is_restricted_session` and `ctx.refresh_agents` (§40). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18 and 21, so an app that needs one
+batches share levels 14, 17, 18, 21 and 22, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -11268,7 +11272,15 @@ method `ctx.verified_download`, which the pin tool counts at level 20 through it
 `replace_with_retry`, `rename_with_retry`, `restrict_to_owner`, `redact_local_paths`,
 `WINDOWS_DEVICE_STEMS`, `worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`,
 `rename_noreplace`, `RENAME_NOREPLACE_AVAILABLE` and `iter_fence_spans`, plus the
-keyword `hide_data_home_secrets` on the four spawn names (`_KEYWORD_LEVELS`). A host from level 7
+keyword `hide_data_home_secrets` on the four spawn names (`_KEYWORD_LEVELS`). Level 22 is
+a fifth batch: `mkdirs_owner_only`, `owner_only_opener_for`, `prepare_owner_only_sqlite`,
+`read_json_or`, `open_lock_file`, `open_create_or_existing`, `stat_owned_by_current_user`,
+`awake_now`, `node_bin_dirs`, `find_node_tool`, `isolated_python_argv`,
+`reap_stale_tmp_packs`, `checkout_filter_reason`, `configured_sandbox_mode`,
+`effective_sandbox_mode`, `publish_denied_reason`, `gitlab_hosts`,
+`gitlab_ambient_token_allowed`, `contains_credential_finding`, `sanitize_json_values`,
+`JobError`, `UnknownJobKind` and `SpawnError`, plus the context members `ctx.skills_dir`,
+`ctx.is_restricted_session` and `ctx.refresh_agents` (`_CONTEXT_SEAMS`). A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -11328,6 +11340,25 @@ names the loopback ports that tree listens on. The SDK starts no long-lived chil
 picture a person pasted into any chat, so a path to it is a path outside the app's own
 data. An app that keeps work files there moves them to `ctx.data_dir`; reading a file
 the person handed to the app is a call that resolves that one upload, not a directory.
+Vetted for level 22 and left out. `ctx.notify(title, body)`: the generic seam already
+exists, `POST /api/notifications/push` with the app token on a channel the manifest
+declares, attributed to the app and rate limited per app; a context call that delivered
+without the declared channel and the rate limit would widen what an app can post, and the
+by-reference form needs that handler's checks moved into a callable owner first.
+A context call that re-materializes the app's agents over
+`bridges.refresh_app_agents`: it rewrites the app's
+dispatchable agent configs, and a call that lands after the operator's disable puts back
+the agents the disable removed, the race `backend_runtime/registration.py` closes with an
+enablement read before and after the write; it needs that enabled-guarded shape, returning
+the counts, as its own change. The git checkout refusal
+(`platform.update_governance.repo_exec_driver_reason` and
+`nested_repo_exec_driver_reason`, and the dashboard's `_checkout_filter`): each probe runs
+git in the caller's process, outside the OS sandbox, with a binary the caller may name,
+which is the shape the level-17 git-hook names declined to offer; it needs a sandboxed
+probe through the same chokepoint as `git_hook_disable_args`. A "path is under the agent
+scratch root" predicate: no core owner exists to delegate to, and `agent_scratch.scratch_root`
+itself names a directory outside the app's own data, which the uploads root above shows
+is not a path to hand out.
 
 **One accepted gap.** Meetings ships no wheel copy while its pinned tree still looks up
 two private names, both for its recording import: `sandbox.prime_voice_runtime_sandbox_paths`

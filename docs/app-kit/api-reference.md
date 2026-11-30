@@ -2929,7 +2929,7 @@ its outbound URL check (`vet_public_url`, `UrlRejectedError` and
 with [`runRecipe`](#browser-recipes) and the marker protocol's `isStatusRow`, and level 18 adds the backend SDK's trusted tool
 lookups, host agent-template values, `address_covers_loopback` and `extra_hidden_dirs` on
 its spawns, level 20 adds the [verified download](#verified-download-ctxverified_download)
-(`ctx.verified_download` and the backend SDK's `verified_download`), and level 21 adds a
+(`ctx.verified_download` and the backend SDK's `verified_download`), level 21 adds a
 batch of backend SDK names, each by reference (the Windows sharing-violation retries,
 `restrict_to_owner`, `redact_local_paths`, `WINDOWS_DEVICE_STEMS`,
 `worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`, `rename_noreplace` with
@@ -2937,10 +2937,16 @@ batch of backend SDK names, each by reference (the Windows sharing-violation ret
 spawns, [`ctx.appearance_packs`](#appearance-packs-ctxappearance_packs), and the
 [chat slots](#chat-slots-ctxchat_slots)' `open(..., project=, model=)`, an `archive` that
 keeps a slot whose cancelled turn still runs and a `send` that checks `sendId`, with the
-manifest's `ui.pages[].opensPathParam`; each level includes
+manifest's `ui.pages[].opensPathParam`, and level 22 adds the backend SDK's owner-only and
+lock-file helpers, Node search, Python child argv, suspend-aware clock, git pack reaper,
+checkout filter refusal, sandbox tier reads, publish verdict, GitLab host list,
+pre-publish credential verdict, JSON sanitizer and context errors, with
+[`ctx.is_restricted_session`](#restricted-session-ctxis_restricted_session),
+[`ctx.refresh_agents`](#agent-refresh-ctxrefresh_agents) and
+[`ctx.skills_dir`](#skills-folder-ctxskills_dir); each level includes
 every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
-opens, and levels 14, 17, 18 and 21 by the backend SDK names of their batches, so an app that needs one
+opens, and levels 14, 17, 18, 21 and 22 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it
 with `getattr(ctx, "sdk_level", 0)`. When it is lower than your app needs, call
 `ctx.health.mark_degraded(...)` with the consequence and keep serving what you can.
@@ -2952,14 +2958,16 @@ dashboard's [`FileTree`](#file-tree).
 ### Backend SDK (`kiro_crew.apps.backend_sdk`)
 
 The host controls your backend's own Python may call when no `ctx` seam fits: a
-sensitive-path check, the file path gate, a no-follow read, an atomic write, outbound
-redaction, a credential or exfiltration-URL check on text you hold, an audit row, a
-sandboxed child process with its environment, hidden paths, output cap and git hook
-overrides, the cross-platform process and lock helpers, the Windows sharing-violation
+sensitive-path check, the file path gate, a no-follow read, an atomic write, an
+owner-only file, folder or database, outbound redaction, a credential or exfiltration-URL
+check on text you hold, an audit row, a sandboxed child process with its environment,
+hidden paths, output cap and git hook overrides, the sandbox tier the agent runs under,
+the cross-platform process, clock and lock helpers, the Windows sharing-violation
 retries and an owner-only lockdown, the trusted location of a host tool, the
-public-address check for a URL your backend fetches, a verified download, a media-type
-sniff, a descriptor-pinned path walk and copy with a no-reparse open and a no-replace
-rename, a local-path redaction for an error body and a fenced-code scan. Each name calls the control the
+public-address check for a URL your backend fetches, a publish verdict, a verified
+download, a media-type sniff, a descriptor-pinned path walk and copy with a no-reparse
+open and a no-replace rename, a local-path redaction for an error body, a fenced-code
+scan, and the exceptions `ctx.job` and `ctx.spawn` raise. Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
 the upgrade. Use these instead of a private `kiro_crew` name: a private name moves
 between releases, and these do not.
