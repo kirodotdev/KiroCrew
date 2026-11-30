@@ -7431,6 +7431,13 @@ whichever caller's stub left last.
   as the MCP `Tool.title`, and the dashboard and channel task labels read the same
   file for the tool-call row's title. `test_mcp_tool_titles.py` fails when a listed
   tool and the table disagree.
+- No string in its `inputSchema` advertises a `maxLength` over
+  `mcp_shared_listing.ADVERTISED_MAX_LENGTH_CAP` (1,000,000). The OpenAI Responses
+  API refuses a request whose tool list carries a larger one, and the harness
+  turns that 400 into an empty reply for the whole session. A tool whose real cap
+  is higher advertises `min(cap, ADVERTISED_MAX_LENGTH_CAP)` and enforces the real
+  cap itself (`save_goal_report`'s `html`); `test_mcp_tool_schema_max_length.py`
+  walks every stdio server's list, nested properties included.
 - Durable state lives behind a gateway endpoint keyed by session.
 - The tool behaves identically whether it is the only caller or one of many
   sharing the backend.

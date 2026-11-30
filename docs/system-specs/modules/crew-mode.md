@@ -3488,6 +3488,11 @@ draft guard, so a veto neither remounts the card nor loses its pushed form.
   Markdown is capped at `REPORT_MAX_CHARS` and a page at the Bot Dashboard
   page's own ceiling (`REPORT_HTML_MAX_BYTES` = `dashboard_frame.MAX_PAGE_BYTES`,
   in bytes, `report_too_large`), and either is scrubbed like every goal string.
+  The tool schema advertises the page cap as
+  `min(REPORT_HTML_MAX_BYTES, mcp_shared_listing.ADVERTISED_MAX_LENGTH_CAP)`
+  (1,000,000): the OpenAI Responses API refuses a tool list whose `maxLength`
+  exceeds that. A caller that honours the hint stops at 1,000,000 characters;
+  the server's own byte check stays the cap for a page sent past the hint.
   A page takes the plain goal-string scrub on save and the ordinary artifact
   redaction on read, exactly as any other artifact: it draws its charts as inline
   SVG and embeds no raster image (no `<img>`, no `data:image`), so the scrub costs

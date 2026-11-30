@@ -291,6 +291,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     )
     from kiro_crew.mcp_shared_listing import (  # noqa: F401
         _EARLY,
+        ADVERTISED_MAX_LENGTH_CAP,
         EARLY_FRAME_WAIT_SECS,
         PROTOCOL_VERSION,
         EarlyFrames,
