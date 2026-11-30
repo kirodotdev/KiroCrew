@@ -22,6 +22,7 @@
    pin 8e57db85e15e2d53fcd58808aeeac8f54734c6f3
    pin 92b542c07940e9f6cc8d553b0b491b6cdeef4d50
    pin 92e26de80e09f5ce1cbb2051eab43bd5c919eb31
+   pin 9364340f4f755d2cbf18f36b45d1cda3c6d743a6
    pin 9ba160acbb485894f9a8e7dfbe4cc8da5cd36951
    pin 9ccc81e91d2b86b5d5cde214c0bfdf3a71a570aa
    pin 9eb46b5fa9ce4409a9de87027b02620588cecef3
@@ -29,7 +30,6 @@
    pin ad86662fc977fa3c459a4477021d9076d000d650
    pin deff125f4abf4657575f7c03f289bb25d3e37a8d
    pin efd6cdae32c0dfdc5d68f1adbdf7f438db186f58
-   pin f2b6ed42e1b344b4cad43780c75b8fa05afac00e
 */
 @source inline("!px-1.5");
 @source inline("!running");
@@ -724,6 +724,7 @@
 @source inline("pl-4");
 @source inline("pl-5");
 @source inline("pl-6");
+@source inline("pl-7");
 @source inline("pl-8");
 @source inline("pl-9");
 @source inline("pl-[30px]");
@@ -826,6 +827,7 @@
 @source inline("running");
 @source inline("scroll-mt-8");
 @source inline("scrollbar-none");
+@source inline("select-all");
 @source inline("select-none");
 @source inline("select-text");
 @source inline("self-end");
