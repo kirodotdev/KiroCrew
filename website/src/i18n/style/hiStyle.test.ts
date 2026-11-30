@@ -105,7 +105,7 @@ const CATALOG = 'website/src/i18n/locales/hi.json'
  * place the formal form appears.
  */
 const FORMAL_IMPERATIVE =
-  /(?<![\u0900-\u0963\u0966-\u097f])(?:करें|देखें|चुनें|खोलें|सहेजें|भरें|लिखें|रखें|पढ़ें|दें|लें|जाएं|जाएँ|बनाएं|बनाएँ|हटाएं|हटाएँ|लगाएं|लगाएँ|चलाएं|चलाएँ|बताएं|बताएँ|दबाएं|दबाएँ|छोड़ें|बदलें|लाएं|लाएँ|बढ़ाएं|बढ़ाएँ|डालें|पूछें|सौंपें|कीजिए|कीजिये|करिए)(?![\u0900-\u0963\u0966-\u097f])/
+  /(?<![\u0900-\u0963\u0966-\u097f])(?:करें|देखें|चुनें|खोलें|सहेजें|भरें|लिखें|रखें|पढ़ें|दें|लें|जाएं|जाएँ|बनाएं|बनाएँ|हटाएं|हटाएँ|लगाएं|लगाएँ|चलाएं|चलाएँ|बताएं|बताएँ|दबाएं|दबाएँ|छोड़ें|खींचें|दिखाएं|बदलें|लाएं|लाएँ|बढ़ाएं|बढ़ाएँ|डालें|पूछें|सौंपें|कीजिए|कीजिये|करिए)(?![\u0900-\u0963\u0966-\u097f])/
 
 /**
  * The hi values this branch added or edited, or null when there is nothing to
@@ -169,20 +169,29 @@ describe('hi register (style/hi.md §4)', () => {
   })
 
   // These screens mixed both registers side by side: the Kiro CLI setup screen
-  // (#34956), and the Kiro sign-in chooser and the first-run chapters (#35056).
-  // Each block is all तुम.
+  // (#34956), and the Kiro sign-in chooser, the first-run chapters, the chat home
+  // behind the tour and Settings → Remote Crew setup (#35056). Each block is all तुम.
   it.each([
-    'kiroPrerequisiteGate',
-    'kasLogin',
-    'onboardingChapterShell',
-    'meetCrewmatesFlow',
-    'onboardingFlow',
-    'agentImportFlow',
-  ])('addresses the reader as तुम throughout components.%s', (block) => {
-    const entries = Object.entries(hi).filter(([key]) => key.startsWith(`components.${block}.`))
+    'components.kiroPrerequisiteGate',
+    'components.kasLogin',
+    'components.onboardingChapterShell',
+    'components.meetCrewmatesFlow',
+    'components.onboardingFlow',
+    'components.agentImportFlow',
+    'components.welcomeView',
+    'components.chatInput',
+    'pages.chat.assistantMessage',
+    'pages.chat.userMessage',
+    'pages.settings.remoteCrewPanel',
+  ])('addresses the reader as तुम throughout %s', (block) => {
+    const entries = Object.entries(hi).filter(([key]) => key.startsWith(`${block}.`))
     // A block that matches no key would pass without checking anything.
-    expect(entries.length, `components.${block} has no keys in hi.json`).toBeGreaterThan(0)
+    expect(entries.length, `${block} has no keys in hi.json`).toBeGreaterThan(0)
+    // The Ask-the-agent button keeps its formal label (#44864), and a value naming
+    // that button quotes it as it reads, so the quote is not this block's register.
+    const askAgent = `“${hi['components.askAgent.ask_the_agent']}”`
     const bad = entries
+      .map(([key, value]) => [key, value.split(askAgent).join('')] as const)
       .filter(([, value]) => hasFormalPronoun(value) || FORMAL_IMPERATIVE.test(value))
       .map(([key, value]) => `${key}: ${JSON.stringify(value.slice(0, 60))}`)
     expect(bad, report(bad)).toEqual([])
