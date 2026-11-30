@@ -320,8 +320,8 @@ describe('ChatSidebar – PR chip', () => {
     renderSidebar({ onOpenSource: took(), rows: compactRows })
 
     const marker = screen.getByTestId(`session-row-${state}`)
-    expect([marker.getAttribute('role'), marker.getAttribute('aria-label'), !!marker.closest('[data-testid="session-compact-marks"]')])
-      .toEqual(['img', i18nT(labelKey), true])
+    expect([marker.getAttribute('role'), marker.getAttribute('aria-label'), marker.getAttribute('title'), !!marker.closest('[data-testid="session-compact-marks"]')])
+      .toEqual(['img', i18nT(labelKey), i18nT(labelKey), true])
   })
 
   it('puts the session-state markers after every other title-line mark, in the full card\'s order', () => {
