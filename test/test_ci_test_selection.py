@@ -429,6 +429,95 @@ def test_cli_writes_a_select_verdict_for_a_tree(
     assert verdict["unknown"] == {"new": 2, "never_runs": 0, "held": 0}
 
 
+# A built-in app's backend, as the map records one: the tests that boot the dashboard
+# ran the facade (`routes.py`), and only one test ran the part a diff changes.
+_DEMO = "src/kiro_crew/apps/builtins/demo/backend/"
+BACKEND_BUNDLE = {
+    "schema": 1,
+    "commit": "abc",
+    "tests": {
+        "test/test_boot_a.py": 1,
+        "test/test_boot_b.py": 1,
+        "test/test_other_app.py": 1,
+        "test/test_part.py": 1,
+        "test/test_unrelated.py": 1,
+    },
+    "files": {
+        _DEMO + "routes.py": [0, 1],
+        _DEMO + "routes_parts/writes.py": [3],
+        "src/kiro_crew/apps/builtins/other/backend/routes.py": [2],
+        "src/kiro_crew/apps/builtins/demo/manifest_paths.py": [4],
+    },
+    "cochange": {},
+}
+BACKEND_UNIVERSE = [*BACKEND_BUNDLE["tests"], "test/test_names_the_backend.py"]
+
+
+def _score_backend(diff: str, narrow_reach_max: int) -> tuple[dict, list[list[str]]]:
+    asked: list[list[str]] = []
+
+    def grep(modules: list[str]) -> set[str]:
+        asked.append(modules)
+        backend = "kiro_crew.apps.builtins.demo.backend"
+        return {"test/test_names_the_backend.py"} if backend in modules else set()
+
+    verdict = cts.score(
+        ctm.parse_name_status(diff),
+        BACKEND_BUNDLE,
+        BACKEND_UNIVERSE,
+        GUARD,
+        skippable={"G"},
+        narrow_reach_max=narrow_reach_max,
+        grep=grep,
+    )
+    return verdict, asked
+
+
+@pytest.mark.parametrize("reach, tier", [(5, "B"), (1, "C")])
+def test_a_change_to_one_file_of_an_app_backend_links_every_test_of_that_backend(
+    reach: int, tier: str
+) -> None:
+    verdict, asked = _score_backend(f"M\t{_DEMO}routes_parts/writes.py\n", reach)
+    tier_of = {test: k for k, tests in verdict["tiers"].items() for test in tests}
+    # The facade's tests run, by the same reach rule as a changed file's own links.
+    assert tier_of["test/test_boot_a.py"] == tier_of["test/test_boot_b.py"] == tier
+    # A test that imports the backend package names it, so it runs as D.
+    assert asked == [
+        [
+            "kiro_crew.apps.builtins.demo.backend",
+            "kiro_crew.apps.builtins.demo.backend.routes_parts.writes",
+        ]
+    ]
+    assert tier_of["test/test_names_the_backend.py"] == "D"
+    # Another app's backend, and a test with no link, stay skippable.
+    assert tier_of["test/test_other_app.py"] == tier_of["test/test_unrelated.py"] == "G"
+
+
+def test_a_change_outside_an_app_backend_adds_no_backend_link() -> None:
+    verdict, asked = _score_backend("M\tsrc/kiro_crew/apps/builtins/demo/manifest_paths.py\n", 5)
+    tier_of = {test: k for k, tests in verdict["tiers"].items() for test in tests}
+    assert asked == [["kiro_crew.apps.builtins.demo.manifest_paths"]]
+    assert tier_of["test/test_unrelated.py"] == "B"
+    assert tier_of["test/test_boot_a.py"] == tier_of["test/test_boot_b.py"] == "G"
+
+
+@pytest.mark.parametrize(
+    "path, backend",
+    [
+        (_DEMO + "routes.py", _DEMO),
+        (_DEMO + "routes_parts/writes.py", _DEMO),
+        ("src/kiro_crew/apps/builtins/demo/frontend/index.py", None),
+        ("src/kiro_crew/apps/builtins/backend/routes.py", None),
+        ("src/kiro_crew/apps/routes.py", None),
+        ("test/apps/builtins/demo/backend/test_x.py", None),
+    ],
+)
+def test_app_backend_names_the_backend_a_path_is_part_of(path: str, backend: str | None) -> None:
+    assert cts.app_backend(path) == backend
+    if backend:
+        assert cts.backend_package(backend) == "kiro_crew.apps.builtins.demo.backend"
+
+
 def test_a_function_table_links_only_the_tests_that_ran_the_changed_function(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
