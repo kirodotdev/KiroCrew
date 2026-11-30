@@ -31,6 +31,12 @@ describe('retryPolicy', () => {
     }
   })
 
+  it('does not retry the relay\'s plain 401, but keeps the retry for a 401 with the sign-in signal', () => {
+    // Only the app holding the relay token can renew it, so a retry sends the same one.
+    expect(retryPolicy(0, new ApiError(401, 'Unauthorized', 'Unauthorized', false, false))).toBe(false)
+    expect(retryPolicy(0, new ApiError(401, 'session expired', '', true, false))).toBe(true)
+  })
+
   it('still climbs the ladder for a throttle', () => {
     // Without this the assertion above would pass on a policy that never retries.
     expect(retryPolicy(0, throttled())).toBe(true)

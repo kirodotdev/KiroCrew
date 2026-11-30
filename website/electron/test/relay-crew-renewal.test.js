@@ -20,13 +20,16 @@ function harness({ random = () => 0 } = {}) {
   let token = null;
   const holder = { current: () => token, set: (t) => { token = t; }, clear: () => { token = null; } };
   const status = [];
+  const probe401 = [];
   const closed = [];
   const win = {
     reloads: 0,
     reload() { win.reloads += 1; },
     onMainFrameStatus: (cb) => status.push(cb),
+    onProbeUnauthorized: (cb) => probe401.push(cb),
     onClosed: (cb) => closed.push(cb),
     fire: (code) => status.forEach((cb) => cb(code)),
+    probeUnauthorized: () => probe401.forEach((cb) => cb()),
     close: () => closed.forEach((cb) => cb()),
   };
   const h = {
@@ -272,6 +275,26 @@ test("a hidden window renews once, then parks until shown", async () => {
   await flush();
   assert.equal(h.mints, 3);
   assert.equal(h.token(), "tok-3");
+});
+
+test("a status probe 401 in a parked hidden window mints without a reload, at most once per 30 s", async () => {
+  const h = harness();
+  await started(h, grant("tok-1", { renewInSeconds: 60 }));
+  h.renewal.setHidden(true);
+  h.answers.push(grant("tok-2", { renewInSeconds: 60 }), grant("tok-3", { renewInSeconds: 60 }), grant("tok-4", { renewInSeconds: 60 }));
+  await tick(120_000);
+  assert.equal(h.mints, 2); // renewed once, then parked
+  h.win.probeUnauthorized();
+  await flush();
+  assert.equal(h.mints, 3);
+  assert.equal(h.token(), "tok-3");
+  assert.equal(h.win.reloads, 0);
+  await tick(3_000);
+  h.win.probeUnauthorized();
+  await flush();
+  assert.equal(h.mints, 3);
+  assert.equal(h.renewal.isStopped(), false);
+  assertNoToken(h, "tok-1", "tok-2", "tok-3");
 });
 
 test("stop() is idempotent and reports once", async () => {

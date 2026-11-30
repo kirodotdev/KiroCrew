@@ -95,11 +95,10 @@ export interface SocketConnection {
    *  the dashboard goes offline with its calm reconnecting view and the usual
    *  backoff brings it back. A no-op unless a socket is OPEN. */
   noteHostSilent(dispatch: AppDispatch, releaseVoice: () => void, reconnect: () => void): void
-  /** True while the open socket follows a host-silent or Remote Control off
-   *  close and has not yet carried a frame: the relay accepts the upgrade
-   *  without the host, so only
-   *  a frame proves the host answers again. The catch-up holds "connected"
-   *  until then. */
+  /** True while the open socket follows a host-silent, Remote Control off or
+   *  `crew_not_connected` (4404) close and has not yet carried a frame: the
+   *  relay accepts the upgrade without the host, so only a frame proves the
+   *  host answers again. The open's catch-up and "connected" wait until then. */
   awaitsFirstFrame(): boolean
   /** A frame arrived on the live socket: true when it ended that wait, so the
    *  caller marks the dashboard connected. */
@@ -235,9 +234,10 @@ export function useSocketConnection(): SocketConnection {
 
       causeRef.current = nextOfflineCause(causeRef.current, kind, code, failedQuiet?.kind === 'token_renewal')
       markGatewayDisconnected(dispatch, causeRef.current)
-      // Remote Control off: the relay accepts the next upgrade and closes it
-      // 4404, so only a frame from the host ends this outage and its reason.
-      if (causeRef.current === 'remote_off') {
+      // Remote Control off, or the relay's `crew_not_connected` (4404): the
+      // relay accepts the next upgrade and closes it 4404 until the host is
+      // back, so only a frame from the host ends this outage and its reason.
+      if (causeRef.current === 'remote_off' || code === CLOSE_CREW_NOT_CONNECTED) {
         awaitingFrameRef.current = true
         hostSilentCtxRef.current = { dispatch, releaseVoice, reconnect }
       }

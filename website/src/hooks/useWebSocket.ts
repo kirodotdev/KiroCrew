@@ -148,6 +148,9 @@ export function useWebSocket() {
   const queryClient = useQueryClient()
   const socket = useSocketConnection()
   const { reconnectingRef } = socket
+  // An open's reads, held until the socket's first frame while the relay may
+  // have accepted the upgrade with no host (`socket.awaitsFirstFrame`).
+  const pendingOpenRef = useRef<{ ws: WebSocket; run: () => void } | null>(null)
   // The silence watchdog: one instance for the hook's whole lifetime, re-seeded
   // by `markOpen` on each socket open and fed `markFrame` on every delivered
   // frame. Its timing state (visible-time stamps, hidden skip, thaw grace,
@@ -219,22 +222,8 @@ export function useWebSocket() {
     const ws = socket.open()
     if (!ws) return
 
-    ws.onopen = () => {
-      // Not a backoff reset: a socket that drops before it proves healthy keeps
-      // the backoff growing (see `RECONNECT_HEALTHY_MS`).
-      socket.noteOpen()
-      silenceRef.current?.markOpen()
-      slotList.resetForConnection()
-      // A new socket starts unwatched; the gateway's hello re-sends the set.
-      foldWatchRef.current?.reset()
-      // The gateway scopes stream frames per socket, so a new one starts empty.
-      chunkWatchRef.current?.onOpen()
-      // A fold revision is minted by the gateway process that folded, so numbers
-      // from the previous socket are not comparable with this one's: carried over,
-      // a restarted gateway's frames would all read as stale.
-      resetSlotProjectionRevisions()
-      // Same reason for the work boards' delta bases: the next read re-labels them.
-      resetWorkDeltaBases(queryClient)
+    // What an open re-reads once the socket is known to reach the gateway.
+    const runOpenReads = () => {
       // The crew-log panel's cached read carries the PREVIOUS process's revisions,
       // which a restarted gateway's frames would all fall below. One re-read per
       // connection re-bases it on the process now serving.
@@ -245,13 +234,9 @@ export function useWebSocket() {
       // A refused share is recorded when the gateway starts, which this tab sees
       // as a new connection: the waiting-share count on Customize re-reads it here.
       void queryClient.invalidateQueries({ queryKey: MCP_GATEWAY_STATUS_QUERY_KEY }, { cancelRefetch: false })
-      // The Context tab's usage revisions belong to the previous process too.
-      resetContextTraceRefresh()
       // Cache auto-speak preference
       voice.refreshAutoSpeak()
-      // Shared Crew: this socket carries the tab's activity frames, and its
-      // presence, work and decision state is re-read from the server.
-      setSharedCrewSender(payload => socket.sendIfOpen(payload))
+      // Shared Crew: presence, work and decision state is re-read from the server.
       onSharedCrewSocketOpen(queryClient)
       const catchUp = {
         dispatch,
@@ -276,6 +261,38 @@ export function useWebSocket() {
       runFirstConnect(ws, catchUp)
     }
 
+    ws.onopen = () => {
+      // Not a backoff reset: a socket that drops before it proves healthy keeps
+      // the backoff growing (see `RECONNECT_HEALTHY_MS`).
+      socket.noteOpen()
+      silenceRef.current?.markOpen()
+      slotList.resetForConnection()
+      // A new socket starts unwatched; the gateway's hello re-sends the set.
+      foldWatchRef.current?.reset()
+      // The gateway scopes stream frames per socket, so a new one starts empty.
+      chunkWatchRef.current?.onOpen()
+      // A fold revision is minted by the gateway process that folded, so numbers
+      // from the previous socket are not comparable with this one's: carried over,
+      // a restarted gateway's frames would all read as stale.
+      resetSlotProjectionRevisions()
+      // Same reason for the work boards' delta bases: the next read re-labels them.
+      resetWorkDeltaBases(queryClient)
+      // The Context tab's usage revisions belong to the previous process too.
+      resetContextTraceRefresh()
+      // Shared Crew: this socket carries the tab's activity frames.
+      setSharedCrewSender(payload => socket.sendIfOpen(payload))
+      // After a host-silent, Remote Control off or `crew_not_connected` close
+      // the relay accepts the upgrade with no host and closes it 4404 at once,
+      // so `runOpenReads` would be answered 503 on every one of those sockets.
+      // It waits for the socket's first frame, which only the host sends.
+      pendingOpenRef.current = null
+      if (socket.awaitsFirstFrame()) {
+        pendingOpenRef.current = { ws, run: runOpenReads }
+        return
+      }
+      runOpenReads()
+    }
+
     // The routing table: one arm per frame type. An arm whose frame family
     // has an owner calls it and hands it exactly what the frame needs, so no
     // handler context is shared; the other arms are written inline. One
@@ -288,7 +305,14 @@ export function useWebSocket() {
     ws.onmessage = (e) => {
       if (socket.wsRef.current === ws) {
         silenceRef.current?.markFrame()
-        if (socket.noteFrame()) markGatewayConnected(dispatch)
+        if (socket.noteFrame()) {
+          // The host answers: run the reads its open held (they mark the
+          // dashboard connected), before this frame is routed.
+          const pending = pendingOpenRef.current
+          pendingOpenRef.current = null
+          if (pending?.ws === ws) pending.run()
+          else markGatewayConnected(dispatch)
+        }
       }
       // The look-preview frame (utils/lookPreview.ts) is a still picture of the
       // product drawn from fixtures: no live frame may repaint it with the
