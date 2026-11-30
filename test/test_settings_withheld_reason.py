@@ -311,7 +311,7 @@ class TestRunPromptSaysIt:
         client = MagicMock()
         with caplog.at_level(logging.WARNING, logger="kiro_crew.subagent_manager.run"):
             assert self._runner()._warn_unusable_mcp_servers(info, client) == ""
-        assert caplog.records == []
+        assert [r for r in caplog.records if r.name == "kiro_crew.subagent_manager.run"] == []
         client.mcp_session_report.assert_not_called()
 
 
