@@ -41,6 +41,8 @@ from .paths_lists import (
 from .paths_resolver import (
     _PATH_RESOLVE_REBUILD_TIMEOUT_SECS,
     PathResolutionStalled,
+    StallCause,
+    StallStage,
     _fold_windows_alias,
     _realpath_or_none,
     _realpaths_or_none,
@@ -1099,12 +1101,15 @@ def _resolved_root_key() -> _ResolvedRoots:
     # canonical resolution (a symlink repointed during the stall moves the
     # credential out from under the stale anchor).  Refusing for the cooldown
     # is the one outcome none of those reach.
+    cause = StallCause.RESOLUTION_FAILED
     try:
         roots = _run_resolution_bounded(logical_home, _resolve_root_anchors)
-    except PathResolutionStalled:
-        roots = None
+    except PathResolutionStalled as exc:
+        roots, cause = None, exc.cause
     if roots is None:
-        raise PathResolutionStalled(logical_home, _stall_prefix(logical_home))
+        raise PathResolutionStalled(
+            logical_home, _stall_prefix(logical_home), cause=cause, stage=StallStage.ROOTS
+        )
     return roots
 
 
@@ -1242,16 +1247,19 @@ def _rebuild_targets_bounded(home_dirs: list[str], roots: _ResolvedRoots) -> set
     does not re-probe the wedged mount on every expiry -- it refuses without touching
     the filesystem until the cooldown lapses.
     """
+    cause = StallCause.RESOLUTION_FAILED
     try:
         targets = _run_resolution_bounded(
             roots.home,
             lambda _home: _home_dir_targets_uncached(home_dirs, roots),
             budget=_PATH_RESOLVE_REBUILD_TIMEOUT_SECS,
         )
-    except PathResolutionStalled:
-        targets = None
+    except PathResolutionStalled as exc:
+        targets, cause = None, exc.cause
     if targets is None:
-        raise PathResolutionStalled(roots.home, _stall_prefix(roots.home))
+        raise PathResolutionStalled(
+            roots.home, _stall_prefix(roots.home), cause=cause, stage=StallStage.TARGETS
+        )
     return targets
 
 
@@ -1319,7 +1327,9 @@ def _list_for_home(lister: Callable[[], _Listed], home: str) -> _Listed:
     """
     if os.environ.get("KIROCREW_HOME", "") != home:
         listed = home or str(Path.home())
-        raise PathResolutionStalled(listed, _stall_prefix(listed))
+        raise PathResolutionStalled(
+            listed, _stall_prefix(listed), cause=StallCause.HOME_CHANGED, stage=StallStage.APP_ROWS
+        )
     return lister()
 
 
@@ -1381,7 +1391,14 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
                     if listing.pending is pending:
                         listing.pending = (*pending[:3], True)
                 listed = home or str(Path.home())
-                raise PathResolutionStalled(listed, _stall_prefix(listed)) from None
+                raise PathResolutionStalled(
+                    listed,
+                    _stall_prefix(listed),
+                    cause=(
+                        StallCause.LISTING_IN_FLIGHT if pending[3] else StallCause.LISTING_TIMEOUT
+                    ),
+                    stage=StallStage.APP_ROWS,
+                ) from None
         current = _declarations_generation() == generation
         with listing.lock:
             if (
@@ -1395,7 +1412,9 @@ def _listed_rows(listing: _AppRowsListing[_Listed], *, inline: bool = False) -> 
         if current:
             return rows
     listed = home or str(Path.home())
-    raise PathResolutionStalled(listed, _stall_prefix(listed))
+    raise PathResolutionStalled(
+        listed, _stall_prefix(listed), cause=StallCause.LISTING_OVERTAKEN, stage=StallStage.APP_ROWS
+    )
 
 
 def _list_app_readonly_dir_rows() -> tuple[str, ...]:
