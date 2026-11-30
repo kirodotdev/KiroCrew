@@ -112,6 +112,9 @@ export default function MdNotebookPage() {
   if (!vaults.length || showConnect) {
     return (
       <ConnectVault
+        // Settings stays open when its last vault is removed, so the form then
+        // stands in for it and takes the focus its Remove button had.
+        focusTitle={settingsOpen}
         onCancel={vaults.length ? () => setShowConnect(false) : null}
         onConnected={v => {
           setVaults(prev => [...(prev ?? []), v])
