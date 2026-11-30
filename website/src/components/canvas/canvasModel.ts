@@ -139,14 +139,19 @@ export type ConnectorLine = 'elbow' | 'straight' | 'curve'
 export type ConnectorArrows = 'end' | 'both' | 'none'
 
 /**
- * A line between two shapes. Everything past from/to is optional: an unpinned
- * side faces the other shape, the line is an elbow, the colour is the canvas's
- * ink, solid, with an arrow at the end.
+ * A line. Each end is on a shape (`from` / `to`, the shape's id) or free at a
+ * point on the canvas (`fromPt` / `toPt`), never both; `connectorEnds.ts` reads
+ * and changes ends. Everything else is optional: an unpinned side faces the
+ * other end, the line is an elbow, the colour is the canvas's ink, solid, with
+ * an arrow at the end.
  */
 export interface Connector {
   id: string
-  from: string
-  to: string
+  from?: string
+  to?: string
+  fromPt?: Pt
+  toPt?: Pt
+  /** Only on an end that is on a shape. */
   fromSide?: ConnectorSide
   toSide?: ConnectorSide
   line?: ConnectorLine
@@ -170,8 +175,11 @@ export interface Canvas {
   source?: Readonly<{
     nodes: Readonly<Record<string, Obj>>
     edges: Readonly<Record<string, Obj>>
+    /** Lines with a free end, kept outside `edges` (see jsonCanvas.ts). */
+    freeLines: Readonly<Record<string, Obj>>
     nodeOrder: readonly string[]
     edgeOrder: readonly string[]
+    freeOrder: readonly string[]
     top: Obj
   }>
 }
