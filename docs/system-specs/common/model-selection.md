@@ -549,6 +549,14 @@ entitlement race can advertise a degraded subset, so a list that drops a cached 
 is held rather than applied (`refresh_advertised_models(confirm_shrink=True)`):
 the cache keeps its ids and takes only the list's additions until the same list is
 read again, which replaces it. A real downgrade narrows the cache one session later.
+On the shared-runtime feed (`_feed_advertised_model_cache`), a backend in
+`ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE` (codex) is not held: its list replaces the
+cache on the first read, because the hold keeps the picker offering, with no chat
+open and after a restart, models the account's list has dropped. The cost is
+accepted (read from Codex's source, not measured): a chat whose Codex catalog read
+fails lists Codex's built-in models, which can lack some the account has, and drops
+them from the cache until the next chat that reads the account's list
+(`docs/decisions/2026-11-30-a-codex-model-list-replaces-the-saved-list-on-its-first-read.md`).
 For `kiro` and `kas` the `acp` bucket is filled by
 `GET /api/models` from the `chat --list-models` catalog — the UNFILTERED rows,
 before the deprecation and entitlement narrowing, because a deprecated or

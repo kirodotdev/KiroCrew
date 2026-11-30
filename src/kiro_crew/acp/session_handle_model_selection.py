@@ -70,7 +70,10 @@ from kiro_crew.acp.types import (
     effort_config_option_id,
     model_registry_namespace,
 )
-from kiro_crew.agent_sdk.backends import effort_config_option_levels
+from kiro_crew.agent_sdk.backends import (
+    ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE,
+    effort_config_option_levels,
+)
 from kiro_crew.agent_sdk.drivers.acp import EntitlementRevalidating
 from kiro_crew.agent_sdk.kas_model_catalog import record_catalog, recorded_catalog_snapshot
 from kiro_crew.platform.context import redact_log_via_context
@@ -1175,7 +1178,10 @@ def _feed_advertised_model_cache(self: AcpSessionHandle) -> None:
     if not ids:
         return
     if model_registry.refresh_advertised_models(
-        model_registry_namespace(backend), ids, rows=self._available_models, confirm_shrink=True
+        model_registry_namespace(backend),
+        ids,
+        rows=self._available_models,
+        confirm_shrink=backend not in ACP_BACKENDS_ADVERTISED_SHRINK_AT_ONCE,
     ):
         self._advertised_models_changed = True
 
