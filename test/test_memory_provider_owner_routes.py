@@ -239,6 +239,31 @@ async def test_export_and_import_through_the_routes(served) -> None:
 
 
 @pytest.mark.asyncio
+async def test_an_import_counts_the_refusals_it_does_not_name(served, monkeypatch) -> None:
+    header = json.dumps({"format": migration.EXPORT_FORMAT}) + "\n"
+    items = "".join(
+        json.dumps({"id": f"i{n}", "kind": "fact", "text": "x"}) + "\n" for n in range(3)
+    )
+    set_provider("replace", FIXTURE_ID)
+    monkeypatch.setattr(migration, "MAX_ITEMS", 2)
+    raw = (header + "{not json\n" * 22 + items).encode()
+    plan = await moves.api_memory_provider_import(
+        _owner_raw(served, "/api/memory/provider/import", raw, query="?dry_run=1")
+    )
+    assert plan.status == 202
+    notes = _json(plan)["notes"]
+    assert "stopped after 2 items" in notes and notes[-2:] == ["line 21: not JSON", "and 2 more"]
+    await _job_state(_json(plan)["id"], {"planned", "failed"})
+
+    refused = await moves.api_memory_provider_import(
+        _owner_raw(served, "/api/memory/provider/import", (header + "{not json\n" * 8).encode())
+    )
+    assert refused.status == 400 and _json(refused)["error"].endswith(
+        "line 6: not JSON; and 3 more"
+    )
+
+
+@pytest.mark.asyncio
 async def test_items_revisions_and_conformance_through_the_routes(served) -> None:
     set_provider("replace", FIXTURE_ID)
     created = await handlers.api_memory_provider_items_create(

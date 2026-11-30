@@ -332,6 +332,12 @@ async def api_memory_provider_export(request: web.Request) -> web.StreamResponse
     return response
 
 
+def _first(errors: list[str], limit: int) -> list[str]:
+    """The first ``limit`` refusals, then how many more there were."""
+    more = len(errors) - limit
+    return errors[:limit] + ([f"and {more} more"] if more > 0 else [])
+
+
 async def _read_capped(request: web.Request, cap: int) -> bytes:
     """The whole body, or its first ``cap + 1`` bytes so the caller can refuse it as too big.
 
@@ -363,7 +369,7 @@ async def api_memory_provider_import(request: web.Request) -> web.Response:
     raw = await _read_capped(request, migration.MAX_IMPORT_BYTES)
     items, errors, warnings = await asyncio.to_thread(migration.parse_import, raw)
     if errors and not items:
-        return base._json_error("; ".join(errors[:5]), "invalid_import")
+        return base._json_error("; ".join(_first(errors, 5)), "invalid_import")
     job = await asyncio.to_thread(
         lambda: migration.new_job(
             source=migration.file_source_id(raw),
@@ -376,7 +382,7 @@ async def api_memory_provider_import(request: web.Request) -> web.Response:
             caller=caller,
         )
     )
-    job.notes.extend(warnings + errors[:20])
+    job.notes.extend(warnings + _first(errors, 20))
     base._audit(caller, "import", "allowed", resources=f"{job.id}:{provider_id}")
     migration.start(
         migration.run_job(

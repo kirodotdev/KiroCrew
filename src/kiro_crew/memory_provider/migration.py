@@ -1225,7 +1225,8 @@ def parse_import(raw: bytes) -> tuple[list[MemoryItem], list[str], list[str]]:
     """``(items, errors, warnings)`` from a ``kirocrew-memory/1`` document.
 
     A trailer that does not match the item lines is an error (the file was cut or
-    changed); a file with no trailer imports with a warning.
+    changed); a file with no trailer, or more than ``MAX_ITEMS`` items, imports with a
+    warning.
     """
     if len(raw) > MAX_IMPORT_BYTES:
         return [], ["the import is larger than 32 MB; export it in pages"], []
@@ -1260,7 +1261,7 @@ def parse_import(raw: bytes) -> tuple[list[MemoryItem], list[str], list[str]]:
         digest.update((line if line.endswith("\n") else line + "\n").encode("utf-8"))
         item_lines += 1
         if len(items) >= MAX_ITEMS:
-            errors.append(f"stopped after {MAX_ITEMS} items")
+            warnings.append(f"stopped after {MAX_ITEMS} items")
             break
         if isinstance(record, dict):
             record.pop("revisions", None)
