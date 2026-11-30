@@ -131,12 +131,11 @@ def test_a_rewrite_past_the_deadline_keeps_the_lock_until_its_worker_returns(
 
     kiro_agents = two_apps["kiro_agents"]
     assert host_exec_grants.grant_host_exec(APP)
-    started, release = threading.Event(), threading.Event()
+    release = threading.Event()
     events: list[str] = []
     real_refresh = bridges.refresh_app_agents
 
     def held_refresh(name: str) -> list[str]:
-        started.set()
         assert release.wait(FALLBACK_TIMEOUT_SECS), "the test never released the worker"
         written = real_refresh(name)
         events.append("worker wrote")
@@ -158,9 +157,9 @@ def test_a_rewrite_past_the_deadline_keeps_the_lock_until_its_worker_returns(
     async def scenario() -> AgentRefresh:
         ctx = AppContext(name=APP, data_dir=Path("unused"))
         answer = await ctx.refresh_agents()
-        assert await asyncio.to_thread(started.wait, FALLBACK_TIMEOUT_SECS)
         disabling = asyncio.ensure_future(disable())
-        # The late rewrite still holds the lock, so the disable cannot have started.
+        # The late rewrite holds the lock from its acquire until its worker returns,
+        # whether or not the worker has started yet, so the disable has to wait.
         assert manager.app_lifecycle_lock(APP).locked()
         assert events == []
         release.set()
