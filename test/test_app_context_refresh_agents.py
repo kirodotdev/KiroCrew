@@ -43,7 +43,7 @@ def _specs(kiro_agents: Path, name: str) -> dict[str, bytes]:
     return {p.name: p.read_bytes() for p in kiro_agents.glob("*.json") if p.name.startswith(prefix)}
 
 
-@pytest.fixture(autouse=True)
+@pytest.fixture
 def refusals(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
     """The agent refresh's own denial rows, as the Security Event Log receives them."""
     rows: list[dict[str, Any]] = []
