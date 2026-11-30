@@ -1562,7 +1562,10 @@ A `spawn_run` sub-agent (session key `subagent:<id>`) is started with
 `strictMcpConfig` too (`_claude_session_meta`). Its wire array already carries the
 servers its spec's `tools` allowlist grants; without the option the harness also
 added the user's, the project's and plugins' servers, including ones the spec leaves
-out. Ordinary and member chats keep the adapter's default.
+out. A Bot's own chat (its conductor agent, `kirocrew-mate-conductor`, with a session
+key) is started with `strictMcpConfig` as well: it runs only Crew's servers, which
+the wire array carries. Ordinary chats, and member chats on another agent, keep the
+adapter's default.
 
 ### An incognito or temporary chat
 
