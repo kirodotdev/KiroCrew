@@ -1197,7 +1197,10 @@ them in its `env` (`claude_settings_sources.a_source_decides_prompt_cache_ttl`, 
 same files as the thinking default). A one-hour write costs 2x the input price, a
 five-minute one 1.25x, a read 0.1x
 (<https://platform.claude.com/docs/en/build-with-claude/prompt-caching#pricing>).
-The launch records the lifetime its environment named as
+The decision, its cost table and the Bedrock caveat (the one-hour tier is offered
+per model there; on a model without it the recorded 3600 s overstates the cache) are
+[rfc-idle-compaction-before-cache-expiry.md](../../request-for-change/rfc-idle-compaction-before-cache-expiry.md)
+section 5.2.1. The launch records the lifetime its environment named as
 `prompt_cache_lifetime_secs`, which idle compaction reads
 ([session.md](session.md), *Idle compaction before cache expiry*). Contract tests:
 `test/test_claude_prompt_cache_ttl.py`.
