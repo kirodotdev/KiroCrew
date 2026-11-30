@@ -1972,8 +1972,9 @@ Writer: `apps/bridges_register.py::reconcile_enabled_app_resources`, called from
 `apps/backend_runtime/startup.py::start_enabled_app_backends`.
 
 Enablement also decides which of an app's **`kirocrew-core` tools are advertised**.
-The four built-in apps reached through that server — Issue Radar, Dev Fleet, Ops
-Mission Control, Design Tweak — gate every agent route on `is_app_enabled` (a 403
+The four apps reached through that server (Issue Radar, Dev Fleet, Ops Mission
+Control, and Design Tweak, which ships no wheel copy) gate every agent route on
+`is_app_enabled` (a 403
 from `POST /api/app-tools/call`, which all four apps' declared tools go through,
 named `app_not_enabled`), and `tools/list` emits a tool's
 descriptor only
@@ -7967,17 +7968,18 @@ level-3 host refuses a block carrying a level-4 key, so a pin of an app that dec
 one sets `minAppSdkLevel` to 4.
 
 Two shipped tools are on the seam. Design Tweak's `design_tweak_update_thread`: its
-`app.json` declares it, with the description and schema it always had plus each string's
-`maxLength` (200, 200, 2,048), and its backend serves `POST /api/agent-tools` as the same
-`/thread` write the tool always made. Its row in the title table stays, so its chat label
-and its remote-session grant are unchanged; the row leaves with the app. `test/test_app_agent_tools.py` pins the seam with
+repository's `app.json` declares it, with the description and schema it always had plus
+each string's `maxLength` (200, 200, 2,048), and its backend serves `POST /api/agent-tools`
+as the same `/thread` write the tool always made. The app ships no wheel copy: its pin
+row froze the block from the copy the release deleted (`deletedCopy.agentTools`, § 33),
+which is the listing's ceiling and stays in the deny universe. The title table has no
+row for it, so its chat label is the humanised tool name and a remote session's
+`@kirocrew-core` grant no longer expands to it, which narrows that grant. `test/test_app_agent_tools.py` pins the seam with
 synthetic apps, including every way a call beyond the declaration is refused before it
-reaches the app; `src/kiro_crew/apps/builtins/design_tweak/tests/test_agent_api_tool.py`
-pins Design Tweak's declaration and route. `test/test_core_design_tweak_decoupling.py`
-is Design Tweak's gate, on the shared `test/core_app_independence.py` scans: no core
-module or script imports the app, and the only core strings naming it are the
-security-posture redaction rows for its three backend modules, which leave with those
-files. The UI half is `website/src/apps/design-tweak/designTweakBoundary.test.ts`.
+reaches the app; the app's repository pins its declaration and route.
+`test/test_core_design_tweak_decoupling.py` is Design Tweak's gate, on the shared
+`test/core_app_independence.py` scans: no core module or script imports the app, and no
+core string names it.
 
 Issue Radar's `issue_radar_record_investigation`, `issue_radar_crew_read` and
 `issue_radar_crew_record` are on the seam too, with the names, descriptions and
@@ -9151,7 +9153,7 @@ restart after a staged fetch swaps it in place, keeping `data/`, `.app_secret`, 
 approved grants and `enabled`. D12 compares no version. Dropping the row as well makes
 a still-pending record an orphan. Pinned by `test/test_builtin_adoption_no_wheel_copy.py`,
 which deletes the fixture app's wheel package and keeps its row. Personal Shopper was
-the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth and Agent Worlds the fifth. The accepted cost is availability on a host that never adopted:
+the first app shipped this way, Create Folders From Project the second, Meetings the third, PPTX Maker the fourth, Agent Worlds the fifth and Design Tweak the sixth. The accepted cost is availability on a host that never adopted:
 the app is missing from the first boot of that release until STAGE fetches the
 pinned commit and the next restart applies it, and a host that cannot fetch keeps
 the record and its data but stays without the app until it can.
@@ -9197,7 +9199,7 @@ both paths and compares their grants, `test_a_pin_that_declares_more_than_the_fr
 `test_a_grant_family_registered_later_is_frozen_with_no_change`,
 `test_a_frozen_copy_stands_for_the_record_registering_that_copy_writes` and the
 `freeze` and `verify` tests). Personal Shopper's, Create Folders From Project's, Meetings',
-PPTX Maker's and Agent Worlds' rows each carry the copy frozen from the parent of the commit that deleted it.
+PPTX Maker's, Agent Worlds' and Design Tweak's rows each carry the copy frozen from the parent of the commit that deleted it.
 
 **The row freezes the limit inputs too.** Rows 1 to 4 and 9 of the table below are
 limits whose input only the wheel copy supplied, so with the copy deleted each failed
@@ -9218,6 +9220,9 @@ that froze nothing of that kind costs a listing no module
 `builtin_adoption_pins` there. Meetings' row freezes `agentReadOnlyDirs` alone, which
 neither reader asks for (the mask leg reads `credentialMasks`, and the sandbox and the
 tool gate read the read-only leg per spawn and per call), so it loads nothing there.
+Design Tweak's row is the first to freeze `agentTools`, so the `kirocrew-core` listing
+loads `builtin_adoption_pins` (one module, a stdlib-only loader) when it reads the
+block, and the import budget counts it.
 
 | Frozen key | Read from the copy by | Read from the row by |
 |---|---|---|
@@ -9667,23 +9672,30 @@ targets, headroom, mode) is not declared, so its token is refused there. The
 slots its `/api/ws` connect snapshot shows it: its own, plus what its declared `slots:*`
 scopes add, none for a disabled app (`chat_api/slot_detail.py:api_chat_slots` through
 `ws_event_scope.filter_slots_for_app`, pinned by `test/test_chat_slots_app_token_view.py`).
-The person and an internal-secret caller keep the full list. Pinned by `test/test_builtin_permission_parity.py`,
-which registers the real wheel copy and asks `permission_refusal` of the repository's
-list (None), and `test/test_design_tweak_permission_parity.py`, which asks it of that
-list plus one more path (`permission_widening`). Agent Worlds declares the host paths its page calls the same way (§18j).
+The person and an internal-secret caller keep the full list. The wheel ships no copy of
+Design Tweak, so these entries are the ones its pin row froze from the deleted copy
+(`deletedCopy`), and `test/test_design_tweak_permission_parity.py` reads that frozen copy:
+the repository's list adopts with no widening (`widening_refusal` against
+`deleted_copy_baseline` answers None), one path more or a bare `/api/chat` is
+`permission_widening`, and the frozen entries reach every path the page calls and none
+beside them. Agent Worlds declares the host paths its page calls the same way (§18j).
 
-The wheel pins Design Tweak (`apps/adoption-pins.json`) at
-`KiroCrewCaptain/kirocrew-app-design-tweak` with `minAppSdkLevel` 8. The tree's own
-seams (`agentTools`, the exact `=/api/chat` entry) are level 7, but the exact-entry
-grammar landed after the level-7 constant did, so a level-7 host cut before it would
-read `=/api/chat` as a literal no path equals and the page could not send; level 8 is
-the first that always carries it. A host whose record is builtin-owned swaps it in
-place onto that tree at a restart, keeping `data/`, `.app_secret`, the approved grants
-and `enabled`; the rail keeps `/design-tweak` and the `Paintbrush` glyph, and the
-wheel copy's `version` is the pinned one (D12). The repository's `app.json` declares
-the same `permissions`, `agentTools` and `skills` as the wheel copy, so E9 holds
-nothing back. A fix to the app lands in that repository first; a change to the wheel
-copy needs its `App repo:` line.
+Design Tweak (`design-tweak`) ships no wheel copy and keeps only its pin row
+(`apps/adoption-pins.json`) at `KiroCrewCaptain/kirocrew-app-design-tweak` with
+`minAppSdkLevel` 22. Its backend reaches the host only through the App Kit proxy check
+and the backend SDK (§ 40), and the highest SDK name it reads is level 18
+(`trusted_system_bin`, `nvm_version_bin_dirs`, `address_covers_loopback`); the
+listener table, the parent pid and the stop of the dev server it spawned are its own
+code, scoped to that child. The pin tool counts the tree's own `node_bin_dirs` helper as
+the level-22 SDK name of the same spelling, a false hit that only raises the level, which
+the wheel carrying this row always meets. The exact `=/api/chat` entry alone would need
+level 8: the exact-entry grammar landed after the level-7 constant did. A host whose record
+is still builtin-owned swaps it in place onto that tree at a restart, keeping `data/`,
+`.app_secret`, the approved grants and `enabled`; the rail keeps `/design-tweak` and
+the `Paintbrush` glyph from the row's `legacyNav`. The row's `deletedCopy` freezes the
+last copy's `permissions`, `grants` and `agentTools` (§ 33), and the repository's
+`app.json` declares the same `permissions`, `agentTools` and `skills`, so E9 holds
+nothing back. A fix to the app lands in that repository.
 
 **The trust prompt names the host paths.** `TrustAppModal` lists the manifest's
 `permissions.api` entries outside the app's own namespace in a box of their own, as

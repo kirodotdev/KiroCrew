@@ -311,7 +311,7 @@ def test_seeded_home_rich_has_multi_session_coverage() -> None:
 def test_seeded_home_rich_enables_the_default_off_builtin_apps(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """rich ships design-tweak already enabled.
+    """rich ships auto-research already enabled.
 
     The builtin declares ``defaultEnabled: false``, so a first registration
     leaves it off and its page answers ``app_not_enabled``.
@@ -326,7 +326,7 @@ def test_seeded_home_rich_enables_the_default_off_builtin_apps(
         manager.register_builtin_apps()
         installed = {app["name"]: app for app in manager.list_apps()}
 
-    assert installed["design-tweak"]["enabled"] is True
+    assert installed["auto-research"]["enabled"] is True
 
 
 # ── pytest-optional contract ────────────────────────────────────────

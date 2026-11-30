@@ -374,12 +374,6 @@ test/test_deploy_web_iam.py
 test/test_deploy_web_lifecycle.py
 test/test_deploy_web_profiles.py
 test/test_deploy_web_render_scan.py
-test/test_design_tweak_backend.py
-test/test_design_tweak_devproc.py
-test/test_design_tweak_discovery.py
-test/test_design_tweak_project_routes.py
-test/test_design_tweak_queue_routes.py
-test/test_design_tweak_relay_paths.py
 test/test_dev_fleet_node_toolchain.py
 test/test_dev_fleet_server_more_coverage.py
 test/test_display_time_redaction.py

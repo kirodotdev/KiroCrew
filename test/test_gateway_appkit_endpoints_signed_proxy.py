@@ -95,7 +95,7 @@ class TestSignedPrincipalProxy:
         With *context*, a stub middleware stamps those authentication marks. Without
         it, the real ``token_auth_middleware`` authenticates the request. With
         *mixed_internal*, that middleware treats the proxied route as a mixed
-        internal path, the class ``/apps/design-tweak/api/thread`` belongs to.
+        internal path, one an internal-secret caller may also reach.
         """
         from types import SimpleNamespace
 

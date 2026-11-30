@@ -197,8 +197,6 @@
 0.116 src/kiro_crew/apps/builtins/design_critique/tests/test_unreadable_routes_skipped.py
 0.054 src/kiro_crew/apps/builtins/design_critique/tests/test_windows_portability.py
 0.017 src/kiro_crew/apps/builtins/design_critique/tests/test_worker_slot_mode.py
-0.269 src/kiro_crew/apps/builtins/design_tweak/tests/test_agent_api_tool.py
-0.137 src/kiro_crew/apps/builtins/design_tweak/tests/test_windows_support.py
 0.078 src/kiro_crew/apps/builtins/file_explorer/tests/test_allowed_roots_platform.py
 0.009 src/kiro_crew/apps/builtins/file_explorer/tests/test_core_parity.py
 5.191 src/kiro_crew/apps/builtins/file_explorer/tests/test_server.py
@@ -3135,16 +3133,7 @@
 0.754 test/test_deploy_web_profiles.py
 0.174 test/test_deploy_web_render_scan.py
 1.062 test/test_derived_agent_permissions_consumers.py
-10.814 test/test_design_tweak_backend.py
-2.180 test/test_design_tweak_backend_dev_proxy.py
-1.706 test/test_design_tweak_backend_queue.py
-0.595 test/test_design_tweak_config_coercion.py
-2.244 test/test_design_tweak_devproc.py
-0.699 test/test_design_tweak_discovery.py
 0.143 test/test_design_tweak_permission_parity.py
-1.928 test/test_design_tweak_project_routes.py
-1.445 test/test_design_tweak_queue_routes.py
-2.713 test/test_design_tweak_relay_paths.py
 0.106 test/test_desktop_icns_assets.py
 0.063 test/test_desktop_stdio.py
 4.069 test/test_desktop_ui_trusted_bin.py

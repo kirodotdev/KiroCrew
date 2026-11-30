@@ -4299,8 +4299,9 @@ of its responsibility:
 
 ### An app's tools follow the app's enablement
 
-Every built-in app's agent tools — Design Tweak's, Issue Radar's, Dev Fleet's and Ops
-Mission Control's — are declared in its manifest and listed by the `app_tools` domain;
+Every first-party app's agent tools — Design Tweak's (whose pin row froze them when its
+wheel copy was deleted), Issue Radar's, Dev Fleet's and Ops Mission Control's — are
+declared in its manifest and listed by the `app_tools` domain;
 the `apps` domain that once held the hand-written ones is gone. `POST
 /api/app-tools/call` refuses a disabled app's call with `app_not_enabled`, on
 `kiro_crew.apps.manager`'s read of the app's `installed.json`. `tools/list` advertised every one of them

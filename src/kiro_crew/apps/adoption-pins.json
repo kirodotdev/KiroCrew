@@ -155,14 +155,74 @@
     {
       "name": "design-tweak",
       "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-design-tweak",
-      "commit": "deff125f4abf4657575f7c03f289bb25d3e37a8d",
-      "version": "0.10.1",
-      "treeSha256": "23affb46e3dc4db56aedd00f8b6338822507cd98b01eec10e0627da7d446f90c",
-      "archiveSha256": "b6093427ecfff4bea6811f7245567732e92f319baa62307dcf243c0023b16a5b",
-      "minAppSdkLevel": 8,
+      "commit": "03a79a52ab2e670b2e72d658408b15611acae2c2",
+      "version": "0.10.2",
+      "treeSha256": "a059ae1f5d9c478e774728262764f90d820828b56fc6a4ae4fced30b65b83a64",
+      "archiveSha256": "9a89fe334c4be9b84f30da4857d937cdc6e8272cb01a2725937d668bc1dff26e",
+      "minAppSdkLevel": 22,
       "legacyNav": {
         "route": "/design-tweak",
         "icon": "Paintbrush"
+      },
+      "deletedCopy": {
+        "permissions": {
+          "api": [
+            "/apps/design-tweak/api",
+            "/apps/design-tweak/api/*",
+            "=/api/chat",
+            "/api/chat/slots"
+          ],
+          "storage": true
+        },
+        "grants": {
+          "api": [
+            "/apps/design-tweak/api",
+            "/apps/design-tweak/api/*",
+            "=/api/chat",
+            "/api/chat/slots"
+          ]
+        },
+        "agentTools": {
+          "route": "agent-tools",
+          "tools": [
+            {
+              "name": "design_tweak_update_thread",
+              "title": "Update design-tweak thread",
+              "description": "Report progress on one Design Tweak comment thread, so its dot in the live preview updates as you apply the batched edits. This is the ONLY way an agent session can update a thread: the raw `POST /thread` the skill once documented needs a dashboard credential the session does not hold (the credential-exfil safety floor blocks minting one), so it 403s and the dots never change. The MCP server process holds the credential and you never see one. Pass `request_id` (the request's id) and usually `comment_id` (the `cid` of the specific comment you are working) so the note lands on that comment's bubble; omit `comment_id` only for a note that spans the whole batch. Post a short `text` note when you start a comment and at each meaningful step; when that comment is finished, send `status='done'` so its dot turns green. `status` accepts only `done` \u2014 the tool reports forward progress and exposes no destructive thread action (it cannot clear or dismiss a request). `text` or `status` is required. Never write the request file yourself; progress is reported ONLY through this tool.",
+              "inputSchema": {
+                "type": "object",
+                "properties": {
+                  "request_id": {
+                    "type": "string",
+                    "description": "The request's id (the `id` the request file is keyed by). Matches `^[A-Za-z0-9._-]+$`.",
+                    "maxLength": 200
+                  },
+                  "comment_id": {
+                    "type": "string",
+                    "description": "The `cid` of the specific comment to report against, so the note lands on that comment's bubble. Omit for a request-level note that spans the whole batch (e.g. 'rebuilding, one moment'). Matches `^[A-Za-z0-9._-]+$`.",
+                    "maxLength": 200
+                  },
+                  "text": {
+                    "type": "string",
+                    "description": "A single short progress line, e.g. 'Editing styles.css \u2014 uppercasing .section-title'. Required unless `status` is given.",
+                    "maxLength": 2048
+                  },
+                  "status": {
+                    "type": "string",
+                    "enum": [
+                      "done"
+                    ],
+                    "description": "Set `done` to mark the comment finished so its dot turns green. Only `done` is accepted. Required unless `text` is given."
+                  }
+                },
+                "required": [
+                  "request_id"
+                ]
+              },
+              "maxResultChars": 20000
+            }
+          ]
+        }
       }
     },
     {

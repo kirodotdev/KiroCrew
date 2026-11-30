@@ -43,7 +43,6 @@ const PREDATES_STACK = [
   'apps/crew-companion/GalleryPanel.tsx',
   'apps/crew-companion/panel.tsx',
   'apps/design-critique/DesignCritiquePage.tsx',
-  'apps/design-tweak/useDesignTweakPageState.ts',
   'apps/dev-fleet/DevFleetPageMenus.tsx',
   'apps/file-explorer/FileExplorerPage.tsx',
   'apps/issue-radar/components/PrList.tsx',

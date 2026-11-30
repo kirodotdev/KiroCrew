@@ -106,19 +106,6 @@ def test_papyrus_safe_child(tree, monkeypatch) -> None:
         safe_child(root, "../outside/f.txt")
 
 
-def test_design_tweak_contain_path(tree, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.design_tweak.backend.request_state import (
-        PathEscape,
-        contain_path,
-    )
-
-    root, inside, outside = tree
-    _prefix_realpath_of(monkeypatch, inside)
-    assert contain_path(root, "inside.txt")
-    with pytest.raises(PathEscape):
-        contain_path(root, str(outside))
-
-
 def test_subagent_validate_cwd(tree, monkeypatch) -> None:
     from kiro_crew.subagent import validate_cwd
 
