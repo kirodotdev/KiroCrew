@@ -1434,12 +1434,11 @@ def _git_grep_invocation_pagers(
         args.extend(expanded)
     last, quiet, stops = _scan_grep_args(args)
     pagers: "dict[str, None]" = {}
-    if not stops and last is not None and last.strip():
-        # ``-O<cmd>`` names the pager itself, so no configured pager runs.
-        pagers[last] = None
-    elif grep_paged and (git_pages or (not stops and (last is not None or not quiet))):
-        # A bare ``-O`` pages with the default pager even under -q; without -O,
-        # grep skips its own pager under -q.
+    explicit = not stops and last is not None and bool(last.strip())
+    if explicit:  # ``-O<cmd>`` is grep's own pager; git may still start one first.
+        pagers[str(last)] = None
+    if grep_paged and (git_pages or not (explicit or stops or (last is None and quiet))):
+        # A bare ``-O`` uses the default pager even under -q; no ``-O`` skips it under -q.
         pagers[default_pager] = None
     return [pager for pager in pagers if pager.strip()]
 
@@ -1508,8 +1507,8 @@ def _git_grep_pager_commands(source: str) -> "list[str]":
         parts = [_assignment_parts(word) for word in sub]
         drops = [_subscript_assignment_name(word) for word in sub]
         if sub and all(p is not None or d is not None for p, d in zip(parts, drops)):
-            # A command of only assignment words: apply the simple ones (last wins,
-            # ``+=`` appends, ``a=(`` opens a literal array), and mark unreadable any
+            # A command of only assignment words: apply the simple ones (a scalar
+            # sets element 0, ``a=(`` opens a literal array), and mark unreadable any
             # array a subscript write touches.
             for index, (part, drop) in enumerate(zip(parts, drops)):
                 if part is None:
@@ -1519,7 +1518,8 @@ def _git_grep_pager_commands(source: str) -> "list[str]":
                 if index == len(parts) - 1 and command.separator == "(" and not pvalue:
                     opener = (name, appends)
                 else:
-                    arrays[name] = (arrays.get(name, []) if appends else []) + [pvalue]
+                    old = arrays.get(name) or [""]  # a scalar write sets element 0 only
+                    arrays[name] = [(old[0] if appends else "") + pvalue] + old[1:]
             continue
         for pager in _git_grep_invocation_pagers(words, arrays, len(text)):
             commands[pager] = None
