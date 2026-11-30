@@ -221,6 +221,7 @@ _MOVED: dict[str, tuple[str, ...]] = {
         _SHARING_VIOLATION_WINERRORS _RMTREE_MAX_ATTEMPTS _RMTREE_BACKOFF_SECONDS
         remove_with_retry
         open_file_for_shared_read open_lock_file_for_sweep path_volume_is_remote
+        _WIN_ERROR_SHARING_VIOLATION file_held_open_elsewhere
         _WINDOWS_RUNNABLE_HOOK_SUFFIXES is_executable_file is_readonly_filesystem
         ensure_owner_rwx_dirs _SYS_STATX_BY_MACHINE _AT_FDCWD _AT_EMPTY_PATH _STATX_INO
         _STATX_MNT_ID _STATX_SIZE _statx_mnt_id_unreported _statx_call mount_identity

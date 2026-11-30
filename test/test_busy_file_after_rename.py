@@ -88,6 +88,60 @@ def test_any_other_windows_denial_stays_refused(tmp_path, monkeypatch, by_name_r
     assert outcome == "refused"
 
 
+def test_an_access_denied_rename_onto_a_held_file_is_busy(tmp_path, monkeypatch, by_name_rename):
+    """A held destination fails the replace with WinError 5; the probe confirms the holder."""
+    monkeypatch.setattr(platform_compat, "IS_WINDOWS", True)
+    monkeypatch.setattr(platform_compat, "file_held_open_elsewhere", lambda path: True)
+    by_name_rename[0] = 5  # ERROR_ACCESS_DENIED
+    target = tmp_path / "p.md"
+    target.write_text("BEFORE", encoding="utf-8")
+
+    outcome = verified_replace_file_nolink(
+        str(target), "AFTER", _sha("BEFORE"), max_bytes=1_000_000
+    )
+
+    assert outcome == "busy"
+    assert target.read_text(encoding="utf-8") == "BEFORE"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["p.md"]
+
+
+@pytest.mark.skipif(not platform_compat.IS_WINDOWS, reason="share modes are Windows-only")
+@pytest.mark.parametrize("holder", ["open_rb", "shared_read"])
+def test_a_file_another_handle_holds_on_windows_is_busy(tmp_path, monkeypatch, holder):
+    """A real handle on the destination, held past the retry, reads as busy."""
+    monkeypatch.setattr(atomic_write, "_REPLACE_BACKOFF_SECONDS", 0)
+    target = tmp_path / "p.md"
+    target.write_text("BEFORE", encoding="utf-8")
+    if holder == "open_rb":
+        held = open(target, "rb")  # noqa: SIM115 - closed in the finally below
+        release = held.close
+    else:
+        fd = platform_compat.open_file_for_shared_read(target)
+
+        def release() -> None:
+            os.close(fd)
+
+    try:
+        outcome = verified_replace_file_nolink(
+            str(target), "AFTER", _sha("BEFORE"), max_bytes=1_000_000, within_root=str(tmp_path)
+        )
+    finally:
+        release()
+
+    assert outcome == "busy"
+    assert target.read_text(encoding="utf-8") == "BEFORE"
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["p.md"]
+
+
+def test_a_file_nothing_holds_is_not_held_open_elsewhere(tmp_path):
+    """Only a sharing violation reads as held; an idle or missing file never does."""
+    target = tmp_path / "p.md"
+    target.write_text("BEFORE", encoding="utf-8")
+
+    assert platform_compat.file_held_open_elsewhere(target) is False
+    assert platform_compat.file_held_open_elsewhere(tmp_path / "missing.md") is False
+
+
 def test_the_same_error_on_posix_stays_refused(tmp_path, monkeypatch, by_name_rename):
     """On POSIX an open handle never blocks a rename, so the error is genuine."""
     monkeypatch.setattr(platform_compat, "IS_WINDOWS", False)

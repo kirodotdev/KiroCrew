@@ -894,6 +894,45 @@ def open_lock_file_for_sweep(path: "str | os.PathLike[str]") -> int:
         raise
 
 
+_WIN_ERROR_SHARING_VIOLATION = 32
+
+
+def file_held_open_elsewhere(path: str | os.PathLike) -> bool:
+    """Does another handle hold *path* open right now?
+
+    Windows: one ``CreateFileW`` read open that shares nothing, closed at once.
+    True only when it fails with ``ERROR_SHARING_VIOLATION``. Any other answer
+    (it opened, access denied, not found, any error) is False. POSIX has no
+    share modes and an open handle never blocks a rename there, so it is always
+    False. Writes nothing and never raises.
+    """
+    if IS_POSIX:
+        return False
+    try:
+        kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+        kernel32.CreateFileW.argtypes = [
+            wintypes.LPCWSTR,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.LPVOID,
+            wintypes.DWORD,
+            wintypes.DWORD,
+            wintypes.HANDLE,
+        ]
+        kernel32.CreateFileW.restype = wintypes.HANDLE
+        kernel32.CloseHandle.argtypes = [wintypes.HANDLE]
+        kernel32.CloseHandle.restype = wintypes.BOOL
+        handle = kernel32.CreateFileW(
+            os.fspath(path), _WIN_GENERIC_READ, 0, None, _WIN_OPEN_EXISTING, 0, None
+        )
+        if handle is None or handle == wintypes.HANDLE(-1).value:
+            return bool(ctypes.get_last_error() == _WIN_ERROR_SHARING_VIOLATION)  # type: ignore[attr-defined]
+        kernel32.CloseHandle(handle)
+    except Exception:  # noqa: BLE001 - a probe that cannot run answers "not held"
+        return False
+    return False
+
+
 def path_volume_is_remote(path: str | os.PathLike) -> bool | None:
     """Is *path* on a NETWORK volume? True, False for local, None for unknown.
 
