@@ -1351,7 +1351,7 @@ class KasHarness(MembershipHarness):
                 # A sub-agent run is refused what the sessions above it are refused.
                 custom_agents = hold_to_parents(custom_agents, agent, session_key, folder)
                 custom_agents = limit_to_founders(custom_agents, agent, spec, founding)
-                # Nor does it start a server whose every tool refuses it.
+                # Nor does it start a server it has no use for (SUBAGENT_REFUSED_SERVERS).
                 custom_agents = without_subagent_refused_servers(custom_agents, session_key)
             except ParentLimitsUnreadable as exc:
                 # Refused, never started without its parents' denies.

@@ -454,11 +454,14 @@ def is_moved_user_element(element: Any) -> bool:
     return isinstance(kiro, dict) and "versionNegotiation" in kiro
 
 
-#: Crew's own servers whose every tool refuses a ``subagent:`` caller at the
-#: gateway (``dashboard.handlers.guide._resolve_agent_caller``), so a sub-agent
-#: run that mounts one starts a Python process it cannot use (measured 75 MB
-#: RSS / 61 MB PSS per run on the KAS 0.66.117 engine).
-SUBAGENT_REFUSED_SERVERS = frozenset({"kirocrew-mate"})
+#: Crew's own servers a ``subagent:`` run does not start. Every ``kirocrew-mate``
+#: tool refuses that caller at the gateway
+#: (``dashboard.handlers.guide._resolve_agent_caller``; 75 MB RSS / 61 MB PSS per
+#: run on the KAS 0.66.117 engine). ``kirocrew-guide`` is for the main agent to
+#: guide the person through the dashboard, and a sub-agent never talks to the
+#: person: its guide and card tools refuse it the same way, and the owner ruled
+#: its read-only ``find_ui`` / ``search_docs`` are not worth ~59 MB RSS per run.
+SUBAGENT_REFUSED_SERVERS = frozenset({"kirocrew-mate", "kirocrew-guide"})
 
 
 def _names_refused_server(ref: Any) -> bool:
@@ -472,7 +475,7 @@ def _names_refused_server(ref: Any) -> bool:
 def without_subagent_refused_servers(
     custom_agents: list[dict[str, Any]], session_key: str
 ) -> list[dict[str, Any]]:
-    """*custom_agents* without the servers a sub-agent run is always refused by.
+    """*custom_agents* without :data:`SUBAGENT_REFUSED_SERVERS`.
 
     Only for a ``subagent:`` session; every other session is returned as is. The
     server's ``@`` refs leave ``tools`` and ``allowedTools`` with it, so the entry
