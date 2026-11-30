@@ -4072,7 +4072,8 @@
       "filter_refused_title_unreadable_changes": "Kiro can't show changes right now",
       "filter_refused_title_unreadable_history": "Kiro can't show history right now",
       "ask_agent_changes": "Ask the agent about the changes",
-      "ask_agent_history": "Ask the agent about the history"
+      "ask_agent_history": "Ask the agent about the history",
+      "dubious_ownership": "Git refuses this repository because another user owns it. To trust it, add the repository's root folder to Git's safe.directory setting."
     },
     "workspaceTree": {
       "status_failed": "Couldn’t read the repository status.",

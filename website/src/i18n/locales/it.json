@@ -9653,6 +9653,7 @@
       "filter_refused_title_unreadable_history": "Kiro non può mostrare la cronologia in questo momento",
       "ask_agent_changes": "Chiedi all'agente delle modifiche",
       "ask_agent_history": "Chiedi all'agente della cronologia",
+      "dubious_ownership": "Git rifiuta questo repository perché appartiene a un altro utente. Per considerarlo attendibile, aggiungi la cartella radice del repository all’impostazione safe.directory di Git.",
       "repos_empty": "Nessun repository Git da mostrare. Un repository compare qui quando l’agente vi modifica file o esegue comandi.",
       "source_project": "Progetto",
       "repos_failed": "Impossibile elencare i repository di questa chat.",

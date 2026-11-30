@@ -9653,6 +9653,7 @@
       "filter_refused_title_unreadable_history": "Kiro ne peut pas afficher l’historique pour le moment",
       "ask_agent_changes": "Interroger l’agent sur les modifications",
       "ask_agent_history": "Interroger l’agent sur l’historique",
+      "dubious_ownership": "Git refuse ce dépôt, car il appartient à un autre utilisateur. Pour lui faire confiance, ajoute le dossier racine du dépôt au paramètre safe.directory de Git.",
       "repos_empty": "Aucun dépôt Git à afficher. Un dépôt apparaît ici lorsque l’agent y modifie des fichiers ou y exécute des commandes.",
       "source_project": "Projet",
       "repos_failed": "Impossible de lister les dépôts de ce chat.",

@@ -9433,6 +9433,7 @@
       "filter_refused_title_unreadable_history": "Kiro kann den Verlauf derzeit nicht anzeigen",
       "ask_agent_changes": "Agent zu den Änderungen fragen",
       "ask_agent_history": "Agent zum Verlauf fragen",
+      "dubious_ownership": "Git lehnt dieses Repository ab, weil es einem anderen Benutzer gehört. Um ihm zu vertrauen, füge den Stammordner des Repositorys zur Git-Einstellung safe.directory hinzu.",
       "repos_empty": "Keine Git-Repositorys anzuzeigen. Eines erscheint hier, sobald der Agent darin Dateien bearbeitet oder Befehle ausführt.",
       "source_project": "Projekt",
       "repos_failed": "Die Repositorys dieses Chats konnten nicht aufgelistet werden.",

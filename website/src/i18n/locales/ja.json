@@ -9213,6 +9213,7 @@
       "filter_refused_title_unreadable_history": "Kiro は現在、履歴を表示できません",
       "ask_agent_changes": "変更についてエージェントに質問",
       "ask_agent_history": "履歴についてエージェントに質問",
+      "dubious_ownership": "このリポジトリは別のユーザーが所有しているため、Git が開くことを拒否しています。信頼するには、リポジトリのルートフォルダーを Git の safe.directory 設定に追加してください。",
       "repos_empty": "表示できる Git リポジトリはありません。エージェントがリポジトリ内でファイルを編集するかコマンドを実行すると、ここに表示されます。",
       "source_project": "プロジェクト",
       "repos_failed": "このチャットのリポジトリを一覧表示できませんでした。",
