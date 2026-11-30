@@ -78,6 +78,9 @@ HOST_MAX = 253
 #: Threads for host lookups. One lookup per host is in flight, so this bounds how
 #: many distinct hosts a hanging resolver can hold at once, not throughput.
 _MAX_RESOLVER_WORKERS = 4
+#: Most distinct hosts looked up or queued at once. A timed-out caller leaves its
+#: lookup running, so without this a resolver outage would queue without bound.
+INFLIGHT_MAX = 64
 
 
 #: NAT64's well-known prefix (RFC 6052): the low 32 bits are the IPv4 it reaches.
@@ -187,6 +190,10 @@ async def _getaddrinfo(host: str) -> Sequence[str]:
         await asyncio.to_thread(_resolver_executor)
     with _inflight_lock:
         running = _inflight.get(host)
+        if running is None and len(_inflight) >= INFLIGHT_MAX:
+            # A dead resolver with many hosts asked: this one counts as unresolved
+            # instead of queueing behind lookups nobody waits for any more.
+            raise OSError(f"{INFLIGHT_MAX} host lookups already in flight")
         if running is None:
             running = _resolver_executor().submit(_blocking_getaddrinfo, host)
             _inflight[host] = running

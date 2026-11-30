@@ -578,3 +578,20 @@ def test_the_lookup_pool_is_built_off_the_event_loop(monkeypatch: pytest.MonkeyP
 
     loop_thread = run(scenario())
     assert built_on and loop_thread not in built_on
+
+
+def test_lookups_in_flight_are_capped_and_the_overflow_counts_as_unresolved(
+    hanging: _HangingResolver, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(host_vet, "INFLIGHT_MAX", 3)
+
+    async def scenario() -> list[Any]:
+        results = await asyncio.gather(*(host_vet._lookup(f"h{n}.hang.example") for n in range(5)))
+        running = list(vars(host_vet).get("_inflight", {}).values())
+        assert len(running) == 3, "only the cap is held"
+        hanging.release.set()
+        await _drain(running)
+        return list(results)
+
+    assert run(scenario()) == [()] * 5, "every name, held or refused, is unresolved"
+    assert len(hanging.asked) <= 3, "an overflow host never reaches the resolver"
