@@ -337,9 +337,10 @@ async def update_task(self: TaskRunner, task_id: str, index: int, updates: dict)
         t = updates["title"]
         if not isinstance(t, str) or not t.strip():
             raise ValueError("title must be a non-empty string")
+        t = t.strip()
         if len(t) > 500:
             raise ValueError("title too long")
-        changes["title"] = t.strip()
+        changes["title"] = t
     if "description" in updates:
         d = updates["description"]
         if not isinstance(d, str):
