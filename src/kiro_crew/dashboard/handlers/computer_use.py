@@ -1145,7 +1145,15 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     Body: ``{"tool": "computer_click", "args": {...}, "session_key": "…",
     "agent": "…", "app": "…"}``. The reply is ``{"text": "…"}`` — the exact string
     the shim relays to the model, already gated, already shaped by the observation
-    ceiling, already redacted. Failures are returned as that same ``Error: …``
+    ceiling, already redacted. When the dispatcher returns a
+    ``validation.TextWithImage`` (``computer_get_state`` with ``inline: true``, every
+    condition in ``computer_use.inline_image`` met) the reply also carries
+    ``"image": {"data": …, "mimeType": …}``, which the shim turns back into the
+    image block; JSON cannot carry the ``str`` subclass itself. The facts that
+    decision needs about the calling session are read here, from the gateway's own
+    state, by ``computer_use_inline.inline_facts``.
+
+    Failures are returned as that same ``Error: …``
     text with a 200 rather than a 5xx, because the shim's job is to relay a TOOL
     RESULT: a non-200 surfaces as a transport failure the model cannot reason
     about, whereas ``Error: …`` is what ``mcp_shared.call_tool_with_logging``
@@ -1180,7 +1188,9 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     # module is imported by the handlers package at gateway boot. Keeping the boot
     # path free of that graph matters for a feature that is off by default.
     from kiro_crew.computer_use.desktop_agent.identity import UNRESOLVED_PREFIX
-    from kiro_crew.computer_use.tools import dispatch_tool, refuse_while_stopping
+    from kiro_crew.computer_use.tools import ARG_INLINE, dispatch_tool, refuse_while_stopping
+    from kiro_crew.dashboard.handlers.computer_use_inline import inline_facts
+    from kiro_crew.validation import TextWithImage
 
     # AUTHORIZATION, before anything else is parsed: only the loopback machine
     # caller that presented the local secret may dispatch. ``internal_auth`` is
@@ -1252,6 +1262,11 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
     if resolved_session.startswith(SUBAGENT_CONVERSATION_PREFIX):
         run = computer_use_live_runs.active_run(request.app.get("state"), resolved_session)
 
+    # Read only for a call that asks for an image; ``None`` (not attested, or not
+    # asked) gives the dispatcher nothing to attach an image on. Read after the turn:
+    # the attestation leaves the loop, where a new prompt may pass the call as well.
+    facts = await inline_facts(request, resolved_session) if args.get(ARG_INLINE) is True else None
+
     def _run() -> str:
         # ``frame_scope`` publishes the calling surface for the duration of this
         # one dispatch so the capture layer's live-view relay can be GOVERNED for
@@ -1299,6 +1314,7 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
                 # signed per-call token from kiro-cli (an upstream protocol change),
                 # not another inference from disk.
                 approval_recorded=False,
+                inline_facts=facts,
             )
 
     refuse = functools.partial(
@@ -1322,7 +1338,10 @@ async def api_computer_use_invoke(request: web.Request) -> web.Response:
         return web.json_response({"text": ERR_DISPATCH_FAILED})
     if run:
         computer_use_live_runs.note_driven(request.app["state"], resolved_session, run, began)
-    return web.json_response({"text": text})
+    reply: dict[str, Any] = {"text": str(text)}
+    if isinstance(text, TextWithImage):
+        reply["image"] = {"data": text.image[0], "mimeType": text.image[1]}
+    return web.json_response(reply)
 
 
 # ── POST /api/computer-use/frame — the live-view frame ingress ──
