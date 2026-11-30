@@ -5594,6 +5594,7 @@
         "host_api_heading": "该应用还可以使用应用之外的 {{productName}} 功能",
         "host_api_chat": "它可以与智能体开启自己的聊天，并在其中发送消息。",
         "host_api_paths": "它调用的路径",
+        "host_api_one_segment": "路径中间的 * 代表其中任意一段，例如一个任务的 ID。",
         "webhook_source_heading": "此应用还会接收外部服务的请求",
         "webhook_source_desc": "其他服务可以向它发送请求，请求可能会启动工作。如果你设置了安全策略，策略会以名称 {{source}} 管理此应用。",
         "session_approval_desc": "在你的对话中发送消息或选择回复选项，批准或拒绝工具请求，以及切换对话的审批模式。",

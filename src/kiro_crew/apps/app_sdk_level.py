@@ -101,6 +101,10 @@ operator's GitLab list and the ambient GitLab token rule;
 and the hidden-character pass; and ``JobError``, ``UnknownJobKind`` and ``SpawnError``,
 the classes ``ctx.job`` and ``ctx.spawn`` raise. It also adds ``ctx.skills_dir``,
 ``ctx.is_restricted_session`` and ``ctx.refresh_agents``.
+
+Level 23 adds a ``permissions.api`` entry whose inner ``*`` part stands for one path
+segment: ``/api/crons/*/enable`` reaches that one route of each job, and the SDK's
+scoped client matches it the same way.
 """
 
-APP_SDK_LEVEL = 22
+APP_SDK_LEVEL = 23

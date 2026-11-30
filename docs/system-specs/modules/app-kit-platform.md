@@ -104,10 +104,21 @@ and its children, and trailing `*` matches a string prefix. An entry that starts
 with `=` (`EXACT_API_ENTRY_MARK` on both sides) matches the rest of it exactly, with
 no wildcard read inside it, and the mark alone matches nothing. It is seam level 7:
 a host below it reads the entry as a literal no path equals, so it fails closed
-there. Blank declarations match nothing; declaration whitespace is stripped. No
-implicit feature grants are added. A trailing slash without `*` follows the
-backend's literal rule. `test_token_auth_credential_scope.py` and
-`appSdkScopedApi.test.tsx` pin the exact entry on each side.
+there. Outside an `=` entry, a `*` part before the entry's last part stands for
+exactly one non-empty segment of the path at that place, and the rest of the
+entry keeps its own rule: `/api/crons/*/enable` admits `/api/crons/<id>/enable`
+and refuses `/api/crons/<id>`, `/api/crons/<id>/run` and `/api/crons/<id>/x/enable`,
+so an app can hold one route of each of its own jobs (the cron handlers already
+refuse another app's job). It is seam level 23: below it the entry matches only a
+segment that is literally `*`, which no job id is, so the call is refused there.
+The trust prompt's host-path box and the app page's box of held-back paths add one
+sentence saying what such a `*` stands for (`hasOneSegmentWildcard`), and
+`scripts/adoption_pin.py` records such an entry at level 23. Blank declarations
+match nothing; declaration whitespace is stripped. No implicit feature grants are
+added. A trailing slash without `*` follows the backend's literal rule.
+`test_token_auth_credential_scope.py` and
+`appSdkScopedApi.test.tsx` pin the exact entry and the one-segment `*` on each side,
+and `TrustAppModalHostApi.test.tsx` and `AppDetailPageCoverage.test.tsx` the sentence.
 
 Dev Fleet's wheel copy is the first to need it (owner ruling of 2026-11-13 on
 #26967, comment 6841699202: an app gets what its built-in already uses, declared in
@@ -8457,7 +8468,8 @@ registry row); level 22 adds a fifth backend SDK batch: the owner-only and lock-
 helpers, the Node search, the Python child argv, the suspend-aware clock, the git pack
 reaper, the checkout filter refusal, the sandbox tier reads, the host policy answers, the
 pre-publish verdict, the JSON sanitizer and the context errors, with `ctx.skills_dir`,
-`ctx.is_restricted_session` and `ctx.refresh_agents` (§40). Several seams
+`ctx.is_restricted_session` and `ctx.refresh_agents` (§40); level 23 adds the one-segment
+`*` in a `permissions.api` entry (§ Scoped frontend HTTP transport). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18, 21 and 22, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
@@ -9089,7 +9101,8 @@ for the seams above level 1 it uses (`_seam_level_uses`): `agentTools`,
 `permissions.webhookSource` (level 7), a directory entry in `credentialMasks`, a
 shortcut's `platformAccelerators` and `contributes.memoryProviders` (level 8),
 `permissions.chatLaunch` and any `credentialMasks` again (level 10), a `ui.pages[]`
-`opensPathParam` (level 21), and `ctx.turns`,
+`opensPathParam` (level 21), a `permissions.api` entry with a `*` part before its last part
+(level 23), and `ctx.turns`,
 `ctx.untrusted`, `ctx.lifecycle` or
 `ctx.auto_approve` in any `.py` file outside a `tests/` or `test/` directory, a `test_*.py` or a
 `conftest.py` (level 2), `ctx.app_token` or `ctx.gateway_origin` there (level 5), and

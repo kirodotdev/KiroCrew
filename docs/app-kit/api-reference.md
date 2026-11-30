@@ -95,7 +95,11 @@ The path matcher uses the backend's declared-pattern semantics: `/api/example`
 matches itself and slash-delimited children; `/api/example/*` also includes the
 base path; `/api/example*` includes any string prefix match; `=/api/example`
 matches that one path and no child, and reads no wildcard (seam level 7: an older
-host matches such an entry to nothing, so the request is refused there). Blank
+host matches such an entry to nothing, so the request is refused there); a `*` part
+before the entry's last part stands for exactly one non-empty segment, so
+`/api/crons/*/enable` admits `/api/crons/<id>/enable` and refuses `/api/crons/<id>`
+and `/api/crons/<id>/run` (seam level 23: an older host reads that `*` as a literal,
+so the request is refused there). Blank
 entries match nothing, surrounding whitespace is stripped, and request paths are
 normalized before matching. A bare trailing slash is literal, not shorthand for `/*`.
 
@@ -2967,13 +2971,15 @@ batch of backend SDK names, each by reference (the Windows sharing-violation ret
 spawns, [`ctx.appearance_packs`](#appearance-packs-ctxappearance_packs), and the
 [chat slots](#chat-slots-ctxchat_slots)' `open(..., project=, model=)`, an `archive` that
 keeps a slot whose cancelled turn still runs and a `send` that checks `sendId`, with the
-manifest's `ui.pages[].opensPathParam`, and level 22 adds the backend SDK's owner-only and
+manifest's `ui.pages[].opensPathParam`, level 22 adds the backend SDK's owner-only and
 lock-file helpers, Node search, Python child argv, suspend-aware clock, git pack reaper,
 checkout filter refusal, sandbox tier reads, publish verdict, GitLab host list,
 pre-publish credential verdict, JSON sanitizer and context errors, with
 [`ctx.is_restricted_session`](#restricted-session-ctxis_restricted_session),
 [`ctx.refresh_agents`](#agent-refresh-ctxrefresh_agents) and
-[`ctx.skills_dir`](#skills-folder-ctxskills_dir); each level includes
+[`ctx.skills_dir`](#skills-folder-ctxskills_dir), and level 23 adds the `permissions.api`
+entry whose inner `*` part stands for one path segment (see the path matcher above); each
+level includes
 every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18, 21 and 22 by the backend SDK names of their batches, so an app that needs one

@@ -253,7 +253,12 @@ def _api_pattern_matches(pattern: str, path: str) -> bool:
     exact path or any child under a path boundary (``/api/chat`` matches
     ``/api/chat`` and ``/api/chat/slots`` but NOT ``/api/chatx``). An entry that
     starts with :data:`EXACT_API_ENTRY_MARK` matches the rest of it exactly, and
-    no wildcard is read inside it.
+    no wildcard is read inside it. Any other ``*`` part before the entry's last
+    one stands for exactly one non-empty segment of the path (App Kit seam level
+    23): ``/api/crons/*/enable`` admits ``/api/crons/j1/enable`` and refuses
+    ``/api/crons/j1`` and ``/api/crons/j1/run``. A host below that level reads
+    the part as a literal ``*`` segment, which no server-minted id is, so the
+    call is refused there.
     """
     pattern = pattern.strip()
     if not pattern:
@@ -261,6 +266,15 @@ def _api_pattern_matches(pattern: str, path: str) -> bool:
     if pattern.startswith(EXACT_API_ENTRY_MARK):
         exact = pattern[len(EXACT_API_ENTRY_MARK) :]
         return bool(exact) and path == exact
+    parts = pattern.split(_URL_PATH_SEP)
+    if "*" in parts[:-1]:
+        segments = path.split(_URL_PATH_SEP)
+        for i, part in enumerate(parts[:-1]):
+            if part == "*":
+                if i >= len(segments) or not segments[i]:
+                    return False
+                parts[i] = segments[i]
+        pattern = _URL_PATH_SEP.join(parts)
     if pattern.endswith("/*"):
         base = pattern[:-2]
         return path == base or path.startswith(base + "/")

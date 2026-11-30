@@ -64,5 +64,8 @@
  * verdict, the GitLab host list, the pre-publish credential verdict, the JSON sanitizer
  * and the job and spawn errors) and `ctx.skills_dir`, `ctx.is_restricted_session` and
  * `ctx.refresh_agents`; the dashboard gains nothing at that level.
+ *
+ * Level 23 adds a `permissions.api` entry whose inner `*` part stands for one path
+ * segment, matched the same way by the scoped client.
  */
-export const APP_SDK_LEVEL = 22
+export const APP_SDK_LEVEL = 23
