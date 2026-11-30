@@ -528,7 +528,7 @@
       "grillTree": {
         "accept": "स्वीकारें",
         "answer": "उत्तर दें…",
-        "answered": "उत्तर दिया:",
+        "answered_value": "उत्तर: {{answer}}",
         "clarifier_answer": "स्पष्टीकरण का उत्तर",
         "collapse": "समेटें",
         "excluded": "बाहर रखा गया",
@@ -539,7 +539,7 @@
         "max_depth_add_research_manually_or_prune": "अधिकतम गहराई — शोध मैन्युअल रूप से जोड़ें या छाँटें",
         "no_suggestions_add_manually_or_retry": "कोई सुझाव नहीं — मैन्युअल रूप से जोड़ें या फिर कोशिश करें",
         "prune": "छाँटें",
-        "rec": "सुझाव:",
+        "recommended_value": "सुझाव: <value/>",
         "research_question": "शोध प्रश्न",
         "tree_is_getting_large_consider_pruning_branches": "ट्री बड़ा होता जा रहा है — जिन शाखाओं पर आगे नहीं बढ़ना है उन्हें छाँटने पर विचार करें।"
       },
@@ -614,6 +614,8 @@
         "first_cycle_in_progress": "पहला चक्र चल रहा है...",
         "focus_on": "इस पर ध्यान दें...",
         "fork_challenge": "फ़ोर्क करें और चुनौती दें",
+        "fork_with_sub_questions_one": "{{count}} उप-प्रश्न के साथ फ़ोर्क करो →",
+        "fork_with_sub_questions_other": "{{count}} उप-प्रश्नों के साथ फ़ोर्क करो →",
         "fork_failed_no_campaign_was_created": "फ़ोर्क विफल: कोई अभियान नहीं बना।",
         "fork_failed_please_try_again": "फ़ोर्क विफल। कृपया फिर कोशिश करें।",
         "forked": "फ़ोर्क किया गया",

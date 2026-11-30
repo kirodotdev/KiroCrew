@@ -528,7 +528,7 @@
       "grillTree": {
         "accept": "গ্রহণ করুন",
         "answer": "উত্তর দিন…",
-        "answered": "উত্তর দেওয়া হয়েছে:",
+        "answered_value": "উত্তর: {{answer}}",
         "clarifier_answer": "স্পষ্টীকরণের উত্তর",
         "collapse": "সংকুচিত করো",
         "excluded": "বাদ দেওয়া",
@@ -539,7 +539,7 @@
         "max_depth_add_research_manually_or_prune": "সর্বোচ্চ গভীরতা — নিজে গবেষণা যোগ করুন বা ছেঁটে ফেলুন",
         "no_suggestions_add_manually_or_retry": "কোনো পরামর্শ নেই — নিজে যোগ করুন বা আবার চেষ্টা করুন",
         "prune": "ছেঁটে ফেলুন",
-        "rec": "সুপারিশ:",
+        "recommended_value": "প্রস্তাবিত: <value/>",
         "research_question": "গবেষণা প্রশ্ন",
         "tree_is_getting_large_consider_pruning_branches": "ট্রি অনেক বড় হয়ে যাচ্ছে — যে শাখাগুলো অনুসরণ করবেন না সেগুলো ছেঁটে ফেলার কথা ভাবুন।"
       },
@@ -614,6 +614,8 @@
         "first_cycle_in_progress": "প্রথম সাইকেল চলছে...",
         "focus_on": "কীসের উপর ফোকাস করতে হবে...",
         "fork_challenge": "ফর্ক ও চ্যালেঞ্জ",
+        "fork_with_sub_questions_one": "{{count}} টি উপ-প্রশ্ন নিয়ে ফর্ক করো →",
+        "fork_with_sub_questions_other": "{{count}} টি উপ-প্রশ্ন নিয়ে ফর্ক করো →",
         "fork_failed_no_campaign_was_created": "ফর্ক ব্যর্থ: কোনো ক্যাম্পেইন তৈরি হয়নি।",
         "fork_failed_please_try_again": "ফর্ক ব্যর্থ হয়েছে। আবার চেষ্টা করো।",
         "forked": "ফর্ক করা হয়েছে",

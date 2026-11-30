@@ -549,7 +549,7 @@
       "grillTree": {
         "accept": "aceptar",
         "answer": "responder…",
-        "answered": "respondido:",
+        "answered_value": "respuesta: {{answer}}",
         "clarifier_answer": "Respuesta aclaratoria",
         "collapse": "Contraer",
         "excluded": "Excluida",
@@ -560,7 +560,7 @@
         "max_depth_add_research_manually_or_prune": "profundidad máxima — añade investigación manualmente o poda",
         "no_suggestions_add_manually_or_retry": "sin sugerencias — añade manualmente o reintenta",
         "prune": "Podar",
-        "rec": "rec:",
+        "recommended_value": "sug.: <value/>",
         "research_question": "Pregunta de investigación",
         "tree_is_getting_large_consider_pruning_branches": "El árbol está creciendo mucho — considera podar las ramas que no vas a seguir."
       },
@@ -635,6 +635,9 @@
         "first_cycle_in_progress": "Primer ciclo en curso...",
         "focus_on": "Céntrate en...",
         "fork_challenge": "Bifurcar y cuestionar",
+        "fork_with_sub_questions_one": "Bifurcar con {{count}} subpregunta →",
+        "fork_with_sub_questions_many": "Bifurcar con {{count}} subpreguntas →",
+        "fork_with_sub_questions_other": "Bifurcar con {{count}} subpreguntas →",
         "fork_failed_no_campaign_was_created": "Falló la bifurcación: no se creó ninguna campaña.",
         "fork_failed_please_try_again": "Falló la bifurcación. Inténtalo de nuevo.",
         "forked": "Bifurcada",
