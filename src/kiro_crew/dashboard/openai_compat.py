@@ -26,6 +26,7 @@ from kiro_crew import members as members_mod
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.context import _neutralize_structural_markers
 from kiro_crew.context_assembly.markers import _apply_marker_spans, _marker_spans
+from kiro_crew.dashboard import sandboxed_internal_caller as _sandboxed
 from kiro_crew.dashboard.chat_handlers import _retract_failed_newborn, write_sse_or_abort
 from kiro_crew.dashboard.chat_runner import TURN_FAILED_META, _run_chat
 from kiro_crew.dashboard.chat_utils import TRANSIENT_RETRY_KIND, _sync_dashboard_slots
@@ -221,6 +222,21 @@ def _slot_busy_response(request: web.Request, slot_id: str) -> web.Response:
     )
 
 
+def _session_required_response() -> web.Response:
+    """The 403 for a sandboxed internal caller naming no attested session."""
+    return web.json_response(
+        {
+            "error": {
+                "message": "this call must name the session it acts for",
+                "type": "forbidden",
+                "code": "session_required",
+            },
+            "code": "session_required",
+        },
+        status=403,
+    )
+
+
 def _app_not_found_response() -> web.Response:
     """The one 404 an app gets for a Bot it may not reach, by thread id or by name."""
     return web.json_response(
@@ -367,6 +383,12 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
             {"error": {"message": "id must be a string", "type": "invalid_request_error"}},
             status=400,
         )
+    # The secret alone does not make a sandboxed process the person: it runs as an
+    # agent, and naming no attested session it is refused, as on `POST /api/chat`.
+    # Before any slot is created, so a refusal leaves nothing behind.
+    sandboxed = await _sandboxed.is_sandboxed_internal_caller(request)
+    if sandboxed and await _sandboxed.chat_send_refusal(request) is not None:
+        return _session_required_response()
     normalized_slot_id = _normalize_slot_key(slot_id) if slot_id else ""
     if request.get("app", "") and normalized_slot_id.casefold().startswith(
         members_mod.DM_SLOT_KEY_PREFIX
@@ -831,7 +853,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     state,
                     slot,
                     prompt,
-                    _directive_user_origin=is_dashboard_caller,
+                    _directive_user_origin=is_dashboard_caller and not sandboxed,
                     # The prompt is the flattened conversation, not one typed
                     # message: it never starts a KAS MCP sign-in.
                     _message_is_typed=False,
@@ -842,7 +864,7 @@ async def api_completions(request: web.Request) -> web.StreamResponse:
                     # watching this turn" then gets the wrong answer. ``""`` is the
                     # parameter's own default and reads as "not named", so a
                     # dashboard caller is unchanged.
-                    _turn_actor="app" if request_app else "",
+                    _turn_actor="app" if request_app else ("crew" if sandboxed else ""),
                 ),
                 timeout=chat_turn_timeout_secs(),
             )

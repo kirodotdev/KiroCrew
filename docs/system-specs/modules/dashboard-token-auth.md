@@ -1653,6 +1653,12 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   agent-origin redaction, no human-turn mark, the `crew` actor. With none it is
   refused 403 `session_required`. An attested `cron:` caller keeps its own
   `cron_creator` path and is not judged here.
+- `POST /v1/chat/completions` holds it the same way (`openai_compat.api_completions`):
+  with an attested session the turn runs with `_directive_user_origin=False` and
+  the `crew` actor; with none it is refused 403 `session_required` in the route's
+  OpenAI error shape, before any slot is created. The aws-control container front
+  posts here with `X-Internal-Secret` and no app token from the host, so it keeps
+  user origin.
 - On the routes in `OWN_SLOT_ROUTES` (`POST …/project`, `…/workspace`, `…/agent`,
   `…/fork` and `DELETE /api/chat/slots/{slot}`), the per-slot checkpoint admits it
   only when its attested key equals `effective_session_key(slot)`. A caller naming
