@@ -2,8 +2,8 @@
 
 One file per conversation under ``member-records/crew-api-events/``, which no sandbox
 can read or write: one JSON line per event, in the order they were written. An event
-holds ids and a result word, never a message's text. ``seq`` counts the lines of a
-conversation's stream from 1.
+holds ids and a result word, never a message's text. ``seq`` counts the lines written
+to a conversation's stream from 1.
 
 An event is written before any reader can see it, and a turn is never changed by an
 event that could not be written. When one cannot be written, or the stream cannot be
@@ -12,8 +12,9 @@ read to write it, the stream is marked broken: a marker file beside it
 names a cursor is told to resync. The first read or write that finds the stream
 whole again puts a gap line into the stream itself, numbered one above its newest
 line, and removes the marker. A cursor below a gap line is told to resync, so no
-reader passes a missing event without knowing. Every number a reader was ever given
-is a line of the stream's own file, so a gap is never numbered from memory.
+reader passes a missing event without knowing. No number a reader was given is above
+the stream file's newest line, which is never dropped, so a gap is never numbered
+from memory.
 
 A process that dies between a write that failed and the marker would forget the
 loss. So before the first event of a turn is written, a second marker
@@ -34,7 +35,9 @@ replaced by one gap line above the highest number the file names; a file that na
 none is replaced by gap line 1.
 
 The stream of a conversation is kept as long as the conversation and removed with
-it (``ConversationStore``).
+it (``ConversationStore``). Its file holds at most :data:`MAX_FILE_BYTES`: a line
+that would pass that is written with the oldest lines dropped, and a cursor below
+the number before the first line kept is told to resync, as one below a gap is.
 
 Every method that touches the disk blocks and takes the lock the conversation and
 response records share; call them off the event loop. The methods that wait for an
@@ -74,9 +77,7 @@ TURN_COMPLETED: Final = "turn.completed"
 TYPES: Final = (TURN_STARTED, MESSAGE_CREATED, TURN_COMPLETED)
 
 #: The most bytes a stream's file holds. An event is about 200 bytes, so this holds
-#: some tens of thousands of them.
-# shortcut: a stream at this size takes no more events and stays broken, so its
-# readers are told to resync on every read; drop the oldest lines when one gets here.
+#: some tens of thousands of them; past it, the oldest lines go (:meth:`EventLog._store`).
 MAX_FILE_BYTES: Final = 8 * 1024 * 1024
 _SUFFIX: Final = ".jsonl"
 _MARKER: Final = ".gap"
@@ -93,8 +94,8 @@ _GAP: Final = "gap"
 
 
 class Resync(Exception):
-    """The cursor cannot be continued from: it is past the newest line, below a gap,
-    or the stream is broken."""
+    """The cursor cannot be continued from: it is past the newest line, below a gap
+    or below the number before the first line, or the stream is broken."""
 
     def __init__(self, oldest_seq: int, latest_seq: int):
         super().__init__("the cursor cannot be continued from")
@@ -232,17 +233,23 @@ class EventLog:
         fsync_dir(path.parent.parent)
 
     def _store(self, conversation_id: str, lines: list[dict[str, Any]]) -> None:
-        """Replace the stream's file with *lines*. ``ValueError`` for more than the
-        file may hold, ``OSError`` for a write that failed; the file is then as it was."""
+        """Replace the stream's file with *lines*, less as many of the oldest as it
+        takes to keep the file within ``MAX_FILE_BYTES``. ``ValueError`` for a line
+        too long to keep, ``OSError`` for a write that failed; the file is then as it
+        was."""
         # shortcut: the whole stream is rewritten for each line, so a write is never
         # half on disk; append in place when streams grow to megabytes.
         texts = [json.dumps(line) + "\n" for line in lines]
         if any(len(one) > _LINE_MAX for one in texts):
             raise ValueError("an event is too long to keep")
-        text = "".join(texts)
-        if len(text.encode("utf-8")) > MAX_FILE_BYTES:
-            raise ValueError("the event stream is too large to keep")
-        self._write(self._path(conversation_id), text)
+        sizes = [len(one.encode("utf-8")) for one in texts]
+        first, size = 0, sum(sizes)
+        while size > MAX_FILE_BYTES:
+            if first == len(texts) - 1:
+                raise ValueError("an event is too long to keep")
+            size -= sizes[first]
+            first += 1
+        self._write(self._path(conversation_id), "".join(texts[first:]))
 
     def _lines(self, conversation_id: str) -> list[dict[str, Any]]:
         """The stream's lines, oldest first. Raises the ``OSError`` of a file that
@@ -413,8 +420,9 @@ class EventLog:
         """The ``EventPage`` after *since*; with no *since*, the newest ``seq`` alone.
 
         Raises :class:`Resync` for a cursor past the newest line, for one below a
-        gap, and for any cursor while the stream is broken; ``OSError`` for a stream
-        that cannot be read. A broken stream that reads whole is mended here.
+        gap or below the number before the first line, and for any cursor while the
+        stream is broken; ``OSError`` for a stream that cannot be read. A broken
+        stream that reads whole is mended here.
         """
         with RETENTION_LOCK:
             lines = self._lines(conversation_id)
@@ -429,12 +437,16 @@ class EventLog:
                     self._unbreak(conversation_id)
                     lines, broken = mended, False
         latest = _number(lines[-1]) if lines else 0
-        gap = max((line[_GAP] for line in lines if _GAP in line), default=0)
-        kept = [line for line in lines if _GAP not in line and line["seq"] > gap]
+        # A cursor below a gap, or below the number before the first line (a full
+        # file drops its oldest lines: _store), may have passed over an event.
+        floor = max(
+            [_number(lines[0]) - 1 if lines else 0] + [line[_GAP] for line in lines if _GAP in line]
+        )
+        kept = [line for line in lines if _GAP not in line and line["seq"] > floor]
         oldest = kept[0]["seq"] if kept else latest
         if since is None:
             return {"events": [], "latest_seq": latest, "oldest_seq": oldest, "has_more": False}
-        if broken or since > latest or since < gap:
+        if broken or since > latest or since < floor:
             raise Resync(oldest, latest)
         after = [event for event in kept if event["seq"] > since]
         return {
