@@ -8636,7 +8636,7 @@
       "discard_and_switch": "Änderungen verwerfen und wechseln"
     },
     "restartRequiredBadge": {
-      "label": "Änderungen erfordern Neustart",
+      "label": "wird nach einem Neustart wirksam",
       "tooltip": "Diese Einstellung kann sich nicht ändern, während {{productName}} läuft. Der gespeicherte Wert bleibt erhalten und gilt beim nächsten Neustart von {{productName}} (Einstellungen → Über, oder das Terminal, aus dem du es gestartet hast).",
       "schema_unavailable": "Es konnte nicht geprüft werden, ob diese Einstellung einen Neustart braucht."
     },
