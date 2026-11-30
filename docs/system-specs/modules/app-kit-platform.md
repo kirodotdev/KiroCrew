@@ -8405,7 +8405,7 @@ backend SDK names, each by reference: the Windows sharing-violation retries,
 `restrict_to_owner`, `redact_local_paths`, `WINDOWS_DEVICE_STEMS`,
 `worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`, `rename_noreplace` with
 `RENAME_NOREPLACE_AVAILABLE`, and `iter_fence_spans`, with `hide_data_home_secrets` on
-the spawn names (§40). Several seams
+the spawn names (§40), and `ctx.appearance_packs` (§48). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18 and 21, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
@@ -12005,6 +12005,58 @@ Writers: `apps/kiro_operations.py`, `apps/kiro_calls.py`, `apps/routes_kiro.py`,
 `website/src/components/appstore/trustGrants.ts`, `website/src/pages/AppDetailPage.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`, `website/src/pages/appDetailPageStagedGrants.ts`.
 Tests: `test/test_app_kiro_calls.py`.
+
+## 48. An app's own appearance-pack library (seam level 21)
+
+An app that offers avatar art needs the library the dashboard's crew appearances run:
+list and read packs, save, recolour and delete them, move one as a bundle and fetch one
+from PetDex. That code validates attacker-authored bundles and art and pins the one host
+a PetDex lookup may reach, so an app that copied it would carry a second validator that
+drifts from the gateway's, and one that looked it up privately would move with the wheel.
+`ctx.appearance_packs` (`apps/appearance_packs_sdk.AppearancePacks`) is that library,
+by reference.
+
+**By reference.** Each method calls the core owner, imported on first use:
+`load`, `list_packs`, `pack_detail(pack_id)`, `set_colour_map(pack_id, colours)`,
+`delete_pack(pack_id)` and `save_pack(pack_id, manifest, files)` are
+`appearance_packs.store.AppearanceStore`'s; `export_bundle(pack_id)`,
+`import_bundle(bundle)`, `save_sprite_pack(pack_id, manifest, sprite_base64,
+filename="sprites.png")` and `fetch_petdex_pet(user_input)` are
+`appearance_packs.transfer`'s, handed the handle's own store. The answers are the
+library's: the built-in pack is listed first and cannot be deleted, a refused input is
+`False` or `{"ok": False, "error": ...}` and never a raise, and an imported bundle whose
+id is taken is refused rather than overwriting. `pack_detail` takes the id alone; the
+dashboard's metadata-only read (`include_content=False`) is not offered, since no app
+uses it. Every method blocks on file or network I/O, so an app calls it through
+`asyncio.to_thread`.
+
+**Rooted at the app's own data.** The store is built over the context's `data_dir` and
+no parameter names another directory, so the packs live in `<data_dir>/appearances/` and
+the colour file beside them, where a store the app built over `ctx.data_dir` itself kept
+them. The dashboard's crew library (`<data home>/appearance-library/`, learn-cron-dashboard
+"Crew appearance library") is a different store this handle cannot reach, and the two
+still share only the pack format and the store class.
+
+**One store per handle.** A store holds the colour maps it read and the lock that makes
+each recolour one transaction, so the handle builds its store once, on first use, under a
+lock, and reuses it. Contexts are built per hook, and two handles over one directory keep
+separate colour maps, so an app takes the handle from the context its startup hook is
+given and keeps it, as it kept a store it built itself.
+
+**Adds no reach, so no permission.** The handle is unconditional, built in
+`AppContext.__post_init__` beside `ctx.untrusted`: every write lands under the data
+directory the app's in-process code can already write, and `fetch_petdex_pet` contacts
+only the host the library pins (`transfer.PETDEX_HOST` and its subdomains), over https,
+with every redirect checked again and its download cap; it writes nothing, and the app
+saves the answer with `save_sprite_pack`. No backend SDK spelling ships: the one adopted
+app that reads the library (Crew Companion) runs it in-process, and a spawned backend
+that needs it is a later level's change. The adoption pin tool counts `ctx.appearance_packs`
+at level 21 (`_CONTEXT_SEAMS`), so a host below it keeps the wheel copy.
+
+Writers: `apps/appearance_packs_sdk.py`, `apps/context.py`, `scripts/adoption_pin.py`
+(`_CONTEXT_SEAMS`). Tests: `test/test_app_appearance_packs_sdk.py`,
+`test/test_builtin_adoption_pins.py`. App authors: `docs/app-kit/api-reference.md`
+§ Appearance packs.
 
 ## Windows stale-backend cleanup capacity
 

@@ -48,6 +48,8 @@
  * sharing-violation retries, the owner-only lockdown, the local-path pass, the
  * reserved device names, the empty worktree config scope, the no-reparse open and
  * no-replace rename, and the fenced-code scan), and a hide-only option on a sandboxed
- * spawn that hides the data home's secrets and keeps the policy files readable.
+ * spawn that hides the data home's secrets and keeps the policy files readable. It
+ * also adds `ctx.appearance_packs` for an app's backend, the gateway's appearance-pack
+ * library over the app's own data; the dashboard gains nothing from either.
  */
 export const APP_SDK_LEVEL = 21

@@ -983,6 +983,16 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"backend/engine.py": "def f(ctx):\n    return ctx.verified_download\n"},
             {"ctx.verified_download": 20},
         ),
+        (
+            {},
+            {"backend/hooks.py": "def f(ctx):\n    return ctx.appearance_packs.list_packs()\n"},
+            {"ctx.appearance_packs": 21},
+        ),
+        (
+            {},
+            {"backend/_host.py": '_TRANSFER = "kiro_crew.appearance_packs.transfer"\n'},
+            {},
+        ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),
         (

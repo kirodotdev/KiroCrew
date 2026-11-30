@@ -2798,6 +2798,51 @@ was installed; its message names hosts and local folders, never the url's path. 
 for the whole transfer and raises `RuntimeError` when called on the event loop, so run it
 through `asyncio.to_thread`.
 
+### Appearance packs (`ctx.appearance_packs`)
+
+Level 21. The Gateway's own appearance-pack library (the art and sounds a crew or an avatar
+wears), over your app's own data directory: the same store and the same bundle and PetDex
+checks the dashboard's crew appearance library runs. It needs no permission. Feature-detect
+it with `getattr(ctx, "appearance_packs", None)`. Take it once, in your startup hook, and
+keep it: it holds the colour maps it read and the lock that keeps each recolour whole, and
+each hook is handed a new context.
+
+```python
+import asyncio
+
+packs = None  # module state the startup hook fills
+
+async def on_startup(ctx) -> None:
+    global packs
+    library = getattr(ctx, "appearance_packs", None)
+    if library is None:
+        ctx.health.mark_degraded("This Kiro Crew version has no appearance library")
+        return
+    await asyncio.to_thread(library.load)
+    packs = library
+
+async def list_packs() -> list[dict]:
+    return await asyncio.to_thread(packs.list_packs)
+```
+
+| Method | What it does |
+|---|---|
+| `load()` | Creates the packs folder, restores a pack an interrupted save left aside, and reads the saved colours. Call it once before the rest. |
+| `list_packs()` | Every pack's metadata (`id`, `name`, `author`, `description`, `type`, `format`, `recoloured`), the built-in pack first. A pack that cannot be read is skipped. |
+| `pack_detail(pack_id)` | One pack with its art inlined, or `None` when no pack has that id. |
+| `save_pack(pack_id, manifest, files)` | Creates or replaces a custom pack. `files` maps a file name to its content (text, or base64 for a sprite sheet). `False` for input the library refuses. |
+| `set_colour_map(pack_id, colours)` | Records a recolouring (`{"#from": "#to"}`). `False` when the input is unusable. |
+| `delete_pack(pack_id)` | Deletes a custom pack. `False` for the built-in pack or an id that names no pack. |
+| `export_bundle(pack_id)` | A portable JSON bundle of the pack as it is now, or `None`. |
+| `import_bundle(bundle)` | Installs a pack from a bundle: `{"ok": True, "id": ...}` or `{"ok": False, "error": ...}`. An id that is already taken is refused, never overwritten. |
+| `save_sprite_pack(pack_id, manifest, sprite_base64, filename="sprites.png")` | Saves a pack whose art is one sprite sheet. Same answer shape as `import_bundle`. |
+| `fetch_petdex_pet(user_input)` | Looks a pet up on PetDex by slug or link and returns its sprite sheet as base64 (`spriteBase64`), or `{"ok": False, "error": ...}`. It contacts only PetDex, over https, and writes nothing: save the answer with `save_sprite_pack`. |
+
+Every pack lives in `<data_dir>/appearances/`, and no method takes another directory. A
+refused input is answered, never raised; `set_colour_map` raises `OSError` when the
+colours cannot be written, and leaves the colours it had. Each method blocks on file or
+network I/O, so run it through `asyncio.to_thread`.
+
 ### App Kit seam level (`ctx.sdk_level`)
 
 An `int`, the App Kit seam level this host provides. Level 1 means the owner gate,
@@ -2855,7 +2900,7 @@ batch of backend SDK names, each by reference (the Windows sharing-violation ret
 `restrict_to_owner`, `redact_local_paths`, `WINDOWS_DEVICE_STEMS`,
 `worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`, `rename_noreplace` with
 `RENAME_NOREPLACE_AVAILABLE`, and `iter_fence_spans`) with `hide_data_home_secrets` on its
-spawns; each level includes
+spawns, and [`ctx.appearance_packs`](#appearance-packs-ctxappearance_packs); each level includes
 every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18 and 21 by the backend SDK names of their batches, so an app that needs one

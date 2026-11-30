@@ -70,7 +70,10 @@ the empty worktree config scope; ``open_file_no_reparse``, ``rename_noreplace`` 
 ``RENAME_NOREPLACE_AVAILABLE``, the no-reparse open and the no-replace rename; and
 ``iter_fence_spans``, the fenced-code scan. Level 21 also adds ``hide_data_home_secrets``
 on the spawn names, which hides the gateway's own secret list from a child at the
-default and live data home and leaves only the four governance ceilings readable.
+default and live data home and leaves only the four governance ceilings readable. Level 21 also
+adds ``ctx.appearance_packs``: the gateway's appearance-pack library (list, read, save,
+recolour and delete packs, bundles and the PetDex fetch), by reference over the app's
+own data directory.
 """
 
 APP_SDK_LEVEL = 21
