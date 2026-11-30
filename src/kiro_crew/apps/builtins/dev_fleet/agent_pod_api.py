@@ -338,10 +338,11 @@ async def _run_op(op: Callable[[], Awaitable[dict[str, Any]]]) -> dict[str, Any]
     before any operation reads the repository, so every agent verb shares one lazy
     gateway entry point.
     """
-    from kiro_crew.apps.builtins.dev_fleet import repository
+    from kiro_crew.apps.builtins.dev_fleet import pod_trust, repository
 
     try:
         await repository.ensure_main_repo_discovered()
+        await pod_trust.adopt_existing()
         return await op()
     except repository.RepoUnavailable as exc:
         return {"ok": False, "repo_unavailable": True, "error": str(exc)}

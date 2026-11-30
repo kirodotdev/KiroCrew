@@ -34,6 +34,7 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from dev_fleet_pod_trust_helpers import _pod_trust_open  # noqa: F401 - fixture
 from dev_fleet_server_coverage_helpers import (  # noqa: F401 -- the autouse fixture registers by import
     _pin_module_state,
     _same,

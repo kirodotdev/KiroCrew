@@ -41,7 +41,7 @@ from typing import Any, Awaitable, Callable
 
 from aiohttp import web
 
-from kiro_crew.apps.builtins.dev_fleet import repository, runtime
+from kiro_crew.apps.builtins.dev_fleet import pod_trust, repository, runtime
 from kiro_crew.apps.manager import is_app_enabled
 from kiro_crew.dashboard.handlers._shared import (
     read_bounded_json,
@@ -306,8 +306,26 @@ def _audit(
         logger.debug("SEL audit for %s failed", operation, exc_info=True)
 
 
+#: The startup adoption task, held so it is not collected while it runs.
+_ADOPT_TASKS: set[asyncio.Task] = set()
+
+
+async def _adopt_pod_trust_baseline(app: web.Application) -> None:
+    """``on_startup``: run :func:`pod_trust.adopt_existing` without holding up boot."""
+    task = asyncio.get_running_loop().create_task(pod_trust.adopt_existing())
+    _ADOPT_TASKS.add(task)
+    task.add_done_callback(_ADOPT_TASKS.discard)
+
+
 def register_routes(app: web.Application) -> None:
     """Register this app's in-gateway routes (``_mod.register_routes(app)`` contract)."""
+    # Runs at every gateway start, before Dev Fleet can be turned on in this process:
+    # the empty pod trust record it leaves is how a later first enable is told apart
+    # from an upgrade. An upgraded host records its checkout once the gateway serves,
+    # so a dashboard Up (run in the sandboxed backend, which cannot write the record)
+    # finds it without an agent pod call first.
+    pod_trust.mark_fresh_baseline()
+    app.on_startup.append(_adopt_pod_trust_baseline)
     app.router.add_post(f"{API_PREFIX}/pod-token", handle_pod_token)
     app.router.add_post(f"{API_PREFIX}/create-release-worktree", handle_create_release_worktree)
 
