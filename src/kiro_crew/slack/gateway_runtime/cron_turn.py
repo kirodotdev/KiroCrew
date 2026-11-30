@@ -778,7 +778,7 @@ async def _cron_run_single(
 
     _acquired = False
     # This run's entry in the table of running Bot turns (``GET /v1/crew/bots``).
-    from kiro_crew.dashboard import running_bot_turns
+    from kiro_crew import running_bot_turns
 
     _bot_turn = object()
     # Whether a re-projection left this run holding the replay gap.
