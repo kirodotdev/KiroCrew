@@ -778,6 +778,28 @@ whose grace default is bound at `def` time cannot be raised by a fixture; read
 the module constant at call time so its binding is the one seam.
 `test/test_update_installer_graceful_stop.py` is the example.
 
+### Shell stand-ins run in the background: stdin is /dev/null
+
+A stand-in a `/bin/sh -c` script starts with `&` must not wait on stdin. Linux
+CI's `/bin/sh` is dash, which gives a background job `/dev/null` as stdin before
+its own redirections, so even `cmd <&0 &` reads EOF at once and exits; bash keeps
+the pipe, so the test passes on a bash host. The test then checks processes that
+are exiting under it, and fails only when the check lands mid-exit (about 30% of
+runs on a loaded Ubuntu 24.04 container, 0 on bash). Copy stdin to another
+descriptor before the `&` and read that, and assert the stand-ins are still
+there after the check:
+
+```sh
+# WRONG: under dash both stand-ins read /dev/null and exit at once
+node -c 'echo $$; read line' <&0 &  node -c 'echo $$; read line' <&0 &  wait
+
+# RIGHT: fd 3 is the test's pipe; each stand-in lives until the test closes it
+exec 3<&0; node -c 'echo $$; read line <&3' &  node -c 'echo $$; read line <&3' &  wait
+```
+
+`test_engine_pid_keeps_the_recorded_pid_unless_exactly_one_engine_is_below` in
+`test/test_kas_registry_loopback.py` is the example.
+
 ### Links: use the conftest helpers, do not skip on Windows
 
 Creating a symlink on Windows needs `SeCreateSymbolicLinkPrivilege`; an unelevated
