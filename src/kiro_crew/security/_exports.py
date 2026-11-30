@@ -595,5 +595,6 @@ EXPORTED_NAMES: tuple[str, ...] = (
     "unquote_plus",
     "urlparse",
     "uuid",
+    "would_deny",
     "write_protected_home_paths",
 )
