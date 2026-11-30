@@ -132,6 +132,11 @@ case "$url" in
     ' "$FIXTURES/ci_runs.json" "$FIXTURES/green_runs.json" "$FIXTURES/codeql_pr_runs.json" "$cr"
     exit 0 ;;
   *"/actions/runs?event=dynamic"*)         cat "$FIXTURES/codeql_runs.json"; exit 0 ;;
+  *"/actions/runs/"*"/jobs"*)
+    # One run attempt's jobs, read for a red PR Policy run. No fixture is a
+    # job that never reached its Screenshot Evidence report step.
+    if [ -f "$FIXTURES/jobs.json" ]; then cat "$FIXTURES/jobs.json"; else echo '{"jobs":[]}'; fi
+    exit 0 ;;
   *"/actions/runs/"[0-9]*)
     # One run by id, read when the head_sha listing came back empty and the
     # head's check-runs name the run. run_<id>.json is the run object; no

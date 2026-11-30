@@ -74,7 +74,8 @@ pull_request
   |                                      PR Size: file count and hours open; owner approval at 80 files (shadow)
   |                                      PR Scope: breadth across areas, advisory
   |                                      Cross-Platform Portability: added-line POSIX-only scan, blocking
-  |                                      Screenshot Evidence: image in the body for a UI diff, blocking
+  |                                      Screenshot Evidence: image in the body for a UI diff, blocking,
+  |                                        and the one policy PR Readiness holds on
   |-- dependency-review.yml            license allowlist (its own job: it needs a write token)
   |-- docker-smoke.yml                 container contract (paths-filtered)
   |-- crew-image-build.yml             crew image recipes build (paths-filtered)
@@ -3722,13 +3723,28 @@ Four rules make the sharing safe:
   `.github/scripts` under `base/` for `pr_size.py`, so a pull request cannot edit the
   check that judges it.
 
-None of the four is a `PR Readiness` lane: readiness resolves lanes by workflow file
-and none of these files was ever listed. That cuts the other way too: enforcing PR
-Size by enrolling `pr-policy.yml` in readiness would enroll all four policies at
-once. The lanes that are readiness lanes, `Issue Gate` and `Sensitive Change Review`,
-stay in their own files for that reason, and `internal-content-scan-gate.yml`,
-`macos-on-demand.yml` and `security-scope-review.yml` are reusable-workflow calls or
-multi-job lanes that cannot be steps.
+**Screenshot Evidence is the one `PR Readiness` lane among the four.** Readiness
+lists the file as `pr-policy.yml|Screenshot Evidence`, but the lane is that one
+policy, not the job: a green run passes it, and a red run holds readiness only when
+the job's last step, `Report Screenshot Evidence to PR Readiness`, is red. PR Size,
+PR Scope and Cross-Platform Portability still red the `PR Policy` check, and none of
+them reaches readiness. The report step exists because the jobs API answers `success`
+for a `continue-on-error` step whatever it found, so neither the run's conclusion nor
+the policy steps can tell readiness which policy failed. It runs after a red verdict
+step (`if: ${{ !cancelled() }}`), reads the detector's and the evidence step's
+outcomes, and is green only when the detector succeeded and the evidence step passed
+or did not apply: a job that failed before the detector ran checked nothing. Readiness
+reads the jobs of the exact run attempt it scored, through one helper
+(`screenshot_evidence_verdict`) that the verdict step and the publish step's
+pre-success re-check share, and a red run whose report step is missing, skipped or
+red holds the revision. That read costs one request, and only on a red run.
+
+This is also the route for another policy here: a report step of its own and a
+readiness reader for it. The lanes with workflows of their own, `Issue Gate` and
+`Sensitive Change Review`, stay in their own files, and
+`internal-content-scan-gate.yml`, `macos-on-demand.yml` and
+`security-scope-review.yml` are reusable-workflow calls or multi-job lanes that
+cannot be steps.
 
 ## `PR Size` (a `pr-policy.yml` step): very wide or long-open pull requests (SHADOW)
 
@@ -3754,10 +3770,10 @@ fails: at the stop level it prints a warning that says "this would be red" and
 names the approval command. The rollout is shadow first, then red after about 14
 days of reading that list. To enforce, set the constant to `True`, delete the
 bootstrap guard in the step (a test requires that), and decide how the red reaches
-the one required status: enrolling `pr-policy.yml` in `pr-readiness.yml`'s lane list
-enrolls every policy in that job, so either accept that or give PR Size a check-run
-of its own first. An unreadable pull request is a warning in shadow and a red check
-when enforced.
+the one required status: readiness reads this job only through Screenshot Evidence's
+report step, so PR Size needs a report step and a readiness reader of its own, the
+same way (see [`pr-policy.yml`](#pr-policyyml-four-read-only-policies-one-runner)).
+An unreadable pull request is a warning in shadow and a red check when enforced.
 
 **The owner override.** A comment whose first line is
 `/pr-size approve: <reason, 12 to 500 characters>` on the pull request.
@@ -4775,9 +4791,12 @@ ignored, and screenshot polish never waives a lens). `Screenshot Evidence`, the
 
 ### Waiving the screenshot requirement
 
-A watched file can change without any visual delta, so `Screenshot Evidence`
-carries two waiver paths — and both emit a warning rather than passing silently,
-so the waiver stays visible in the run:
+A red `Screenshot Evidence` holds `PR Readiness`, so a UI pull request without
+evidence cannot reach `readiness: passed` (see
+[the aggregator section](#pr-readinessyml-the-aggregator)). A watched file can change
+without any visual delta, so `Screenshot Evidence` carries two waiver paths, and a
+waived pull request passes readiness as well. Both emit a warning rather than passing
+silently, so the waiver stays visible in the run:
 
 - **`no-screenshots` label.** For maintainers, who can label a PR.
 - **`<!-- no-visual-delta -->` marker in the PR body, plus a
@@ -5320,7 +5339,7 @@ monitored workflow out of that page (Sensitive Change Review's
 status plus one `readiness:` label**.
 
 - **Always required:** Fast Gate, CI, Build, Code Review, PR Hygiene, Issue Gate,
-  Sensitive Change Review, and Internal Content Scan (the same-repository workflow or the fork check-run). `Fast Gate` is a lane in
+  Screenshot Evidence, Sensitive Change Review, and Internal Content Scan (the same-repository workflow or the fork check-run). `Fast Gate` is a lane in
   its own right and not merely CI's precondition — a red gate must red the PR, and
   `await-fast-gate` reports `failure` rather than the gate that actually broke, so
   the readable verdict has to come from the gate workflow itself. It carries CI's
@@ -5359,6 +5378,17 @@ status plus one `readiness:` label**.
   could not evaluate a change reaches the verdict the aggregator already enforces.
   The rollback for those rules is one revert of that change; the aggregator's scoring
   is unaffected by it.
+- **Screenshot Evidence holds readiness; the other `PR Policy` policies do not.** A
+  pull request that changes a user-visible frontend surface with no image or
+  recording in its body cannot reach `readiness: passed`. The lane is one step of the
+  `PR Policy` job, so a green run passes it, and a red run counts only when the job's
+  `Report Screenshot Evidence to PR Readiness` step is red: a run red for PR Size, PR
+  Scope or Cross-Platform Portability alone still passes this lane (see
+  [`pr-policy.yml`](#pr-policyyml-four-read-only-policies-one-runner)). The waivers
+  pass it too, the `no-screenshots` label and the `<!-- no-visual-delta -->` marker
+  with its justification line, because they pass the evidence step. The job runs on
+  `edited`, so a body edit that adds the screenshot re-runs it, and readiness waits
+  for that run rather than reading the one from before the edit.
 - **Security Scope Review is required and fails closed:** the aggregator scores
   its `failure` as a plain blocker, because that conclusion covers both a
   script-confirmed newly-refused operation and a run that measured nothing — an
@@ -5690,14 +5720,15 @@ Two subtleties:
   `test_ai_review_workflows.py` compares the two expressions literally AND checks they
   agree on every row of the admission table.
 
-  `Issue Gate` and `Security Scope Review` are exempt from that predicate on a first
-  attempt. They are the only monitored lanes whose `pull_request` trigger carries
+  `Issue Gate`, `Security Scope Review` and `PR Policy` are exempt from that predicate on
+  a first attempt. They are the only monitored lanes whose `pull_request` trigger carries
   `labeled`/`unlabeled`, which readiness' own `pull_request_target` trigger does not
-  subscribe to, so for those two a first attempt can be the only hold a running blocking
-  lane gets. Every other lane's first-attempt start is either excluded already by the job
+  subscribe to, so for those three a first attempt can be the only hold a running
+  blocking lane gets: removing the `no-screenshots` label from a passed PR, for one.
+  Every other lane's first-attempt start is either excluded already by the job
   gate's event clauses (`merge_group`, `push`, `schedule`, `workflow_dispatch`) or an
   activity type `pull_request_target` hears. That enumeration is a test too, not a comment:
-  adding `labeled` to a third lane fails `test_ai_review_workflows.py` rather than
+  adding `labeled` to a fourth lane fails `test_ai_review_workflows.py` rather than
   silently losing that lane's first hold.
 - **A lane that is itself `workflow_run`-triggered cannot be monitored.** GitHub runs such
   a workflow from the default branch, so the `workflow_run` payload its completion hands
@@ -5749,7 +5780,10 @@ Two subtleties:
   row or a row still running holds the publish, while a row completed red (each fork lane
   fails its check ONLY on a real BLOCK) publishes red. Both arms collapse a lane's runs the
   way the verdict step does, a cancelled max-id run yielding to a later-started sibling, so
-  the re-check never reds a lane the evaluation scored green. CodeQL is read on same-repo heads only -- it
+  the re-check never reds a lane the evaluation scored green. A red `PR Policy` run is not
+  red there by its conclusion: the re-check asks its Screenshot Evidence report step through
+  the verdict step's own helper, so a run red for another policy alone still publishes
+  success. CodeQL is read on same-repo heads only -- it
   is a `dynamic` run, invisible to the lane re-check above, and its
   security verdict is a separate exact-SHA check-run a re-scan re-opens; a fork head cannot
   run it. The fork re-check matches a row by its check-run **name** as well as its
@@ -6565,7 +6599,8 @@ Making `PR Readiness` a required status remains an explicit branch-protection
 or ruleset setting outside the workflow.
 
 The aggregate covers the latest PR result for Fast Gate, CI, Build, Code Review,
-PR Hygiene, Issue Gate, Sensitive Change Review, Internal Content Scan, Opus 5.5 Review, GPT 6.1 Review (two GPT passes plus
+PR Hygiene, Issue Gate, Screenshot Evidence (one step of `PR Policy`; that job's
+other policies are not part of it), Sensitive Change Review, Internal Content Scan, Opus 5.5 Review, GPT 6.1 Review (two GPT passes plus
 conditional Opus adjudication), Security Scope Review, Design Review, UX Review,
 and First Principles Review. For managed CodeQL it requires
 both the dynamic analysis workflow and the exact-head `CodeQL` security result
