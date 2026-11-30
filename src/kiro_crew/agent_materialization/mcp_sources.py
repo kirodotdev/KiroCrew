@@ -743,7 +743,7 @@ def _adopt_stale_alias_rendering(
 def merge_mcp_sources(config: dict) -> McpSources:
     """Merge the app, Kiro-global, provider-global and store MCP servers into *config*.
 
-    A Kiro-global server the config lacks is copied in stamped
+    A Kiro-global or Kiro Crew store server is copied in stamped
     :data:`~kiro_crew.mcp_provenance.COPIED_KEY`, and a stamped entry no source
     launches any more is removed (docs/architecture/mcp.md, "Merge order").
 
@@ -928,7 +928,7 @@ def merge_mcp_sources(config: dict) -> McpSources:
                     if isinstance(shipped_env, dict):
                         mcps[name]["env"] = {**shipped_env, **store_env}
             else:
-                mcps[name] = dict(spec)
+                mcps[name] = {**spec, COPIED_KEY: True}
     # A stamp a user file carries (a hand copy of a rendered entry) is not
     # app-sourced: only the app loop's own entries keep one.
     for name, entry in config.get("mcpServers", {}).items():

@@ -98,6 +98,7 @@ from kiro_crew.agent_parts.shared_home import (
     _PROVENANCE_SPEC_CAP_BYTES,
     _PROVENANCE_TOTAL_BUDGET_BYTES,
     _audit_allowed_shared_write,
+    _damaged_spec_declined_hint,
     _decline_shared_agent_home,
     _declined_home_warned,
     _existing_specs_are_mine,

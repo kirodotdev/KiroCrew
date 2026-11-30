@@ -114,6 +114,7 @@ from kiro_crew.acp.kas_transport import (
 from kiro_crew.acp.kas_withheld_notice import withheld_credentials_notice
 from kiro_crew.acp.node_compile_cache import apply_node_compile_cache, ensure_engine_bundle_cache
 from kiro_crew.acp.session_mcp import session_mcp_disabled_servers, session_mcp_disabled_tools
+from kiro_crew.acp.spec_read_remedy import spec_read_refusal
 from kiro_crew.acp.types import (
     ACP_BACKEND_KAS,
     ACP_BACKEND_KIRO,
@@ -1400,7 +1401,8 @@ class KasHarness(MembershipHarness):
         except ForkGovernanceUnresolved as exc:
             raise AcpRuntimeError(str(exc)) from exc
         except KasAgentTranslationError as exc:
-            raise AcpRuntimeError(f"cannot project agent {agent!r} onto KAS: {exc}") from exc
+            msg = await asyncio.to_thread(spec_read_refusal, agent, "Kiro Agent", exc)
+            raise AcpRuntimeError(msg) from exc
 
     def session_request(
         self,
