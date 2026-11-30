@@ -358,8 +358,12 @@ or light mode. With an SSH Crew in front,
 that Crew's own switcher lists the same group. Rows are sorted by name, so a Crew stays in place from one read
 to the next whatever order the control plane answers in. The list
 is read again each time you open the switcher (unless it was read in the last
-few seconds), every 15 seconds while a listed Crew isn't online, and about once
-a minute otherwise, and it never carries an access token. The control plane can
+few seconds), about once a minute while it lists a Crew, and every 15 seconds
+while a listed Crew isn't online for a few minutes after you open the switcher
+or open a Crew; it never carries an access token. An empty list, or a read that
+fails, is read again after a minute, then after twice as long each time, up to
+every 15 minutes, until a read lists a Crew, you sign in or out, or you open the
+switcher. Coming back to the window does not read it by itself. The control plane can
 itself take a minute or two after a host connects to report its tunnel
 connected, so a Crew can read offline for that long whatever the dashboard
 does. The group appears once your relay list has at least one Crew, or when
