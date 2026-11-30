@@ -8455,9 +8455,13 @@ the spawn names (§40), `ctx.appearance_packs` (§48), and on `ctx.chat_slots` t
 still runs, and a `send` that checks its `sendId` (§41); level 21 also resolves a spawned
 backend's platform context inside the backend SDK, under no new name (§40), and adds the
 manifest's `ui.pages[].opensPathParam` (§ A file opens in an app page through the page's
-registry row). Several seams
+registry row); level 22 adds a fifth backend SDK batch: the owner-only and lock-file
+helpers, the Node search, the Python child argv, the suspend-aware clock, the git pack
+reaper, the checkout filter refusal, the sandbox tier reads, the host policy answers, the
+pre-publish verdict, the JSON sanitizer and the context errors, with `ctx.skills_dir`,
+`ctx.is_restricted_session` and `ctx.refresh_agents` (§40). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17, 18 and 21, so an app that needs one
+batches share levels 14, 17, 18, 21 and 22, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -10866,22 +10870,32 @@ that wants one helper does not pay for the security stack.
 | Files (level 14) | `canonical_file_path(path)` | `hooks.validate_file_path`, called with the path alone |
 | Files | `atomic_write(path, content, *, fsync, mode, newline, restrict_to_owner)`, `ensure_owner_only_dir(path)` | `atomic_write.atomic_write`, `owner_only_files.ensure_directory` |
 | Files (level 21) | `read_bytes_with_retry(path, *, max_bytes)`, `replace_with_retry(src, dst)`, `rename_with_retry(src, dst)`, `restrict_to_owner(path)` | `atomic_write.read_bytes_with_retry`, `atomic_write.replace_with_retry` (its count arm: no `budget_s`), `atomic_write.rename_with_retry`; `platform_compat.restrict_to_owner` (owner `platform_owner_compat`) |
+| Files (level 22) | `mkdirs_owner_only(path)`, `owner_only_opener_for(path)`, `prepare_owner_only_sqlite(db_path)`, `read_json_or(path, default, *, logger, what)` | the `owner_only_files` names of the same spelling; `atomic_write.read_json_or` |
 | Pinned paths (level 14) | `supports_pinned_walk()`, `is_reparse_point(path)`, `pin_parent(resolved_parent, *, what)`, `copy_file_pinned(src, dst, *, dir_fd, name, force_mode, max_bytes, expected_src_ident, on_skip, on_created)`, `fd_real_path(fd)`, `PinnedPathRefusal` | the `pinned_fs` names of the same spelling |
 | Pinned paths (level 21) | `open_file_no_reparse(path, *, nonblocking)`, `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | the `platform_compat` names of the same spelling (owners `platform_compat_links` and `platform_compat_files`), bound in `backend_sdk.pinned_leaf`; the flag is bound when that submodule is imported |
 | Redaction | `scrub_outbound(text)`, `ScrubResult` | `apps.scrub_sdk.ScrubSDK.outbound` (the `ctx.scrub` pass) |
 | Redaction (level 21) | `redact_local_paths(text)` | `security.redact_local_paths` (owner `security.redaction`) |
 | Content checks (level 17) | `iter_credential_matches(text)`, `CREDENTIAL_PLACEHOLDER`, `contains_exfiltration_url(text)` | `security.iter_credential_matches`; `security.REDACTED_CREDENTIAL_TAG`, bound when `backend_sdk.content` is imported; `security.scan_exfiltration_urls`, answered as a bool |
+| Content checks (level 22) | `contains_credential_finding(text)`, `sanitize_json_values(value)` | `deploy.scan.scan_content` with `deploy.scan.is_credential_finding`, answered as a bool; `validation.sanitize_json_values` |
 | Audit | `audit_log(app_name=None)`; its `record_or_raise` (level 17), which is `ctx.audit`'s too | `apps.audit_sdk.AuditSDK` (the `ctx.audit` writer); `record_or_raise` is `sel.log_api_access` with `critical=True` |
 | Sandboxed children | `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv`, `sandboxed_argv_async`, `SandboxUnavailableError` | `sandbox.sandboxed_spawn_argv` then `sandbox.run_limited`; `sandbox.sandboxed_spawn_argv_async` then `sandbox.create_subprocess_limited`; the two preparations alone; `sandbox.SandboxUnavailableError` |
 | Sandboxed children (level 17) | `run_sandboxed_async(..., max_output_bytes=None)`, `OutputLimitExceeded`, `minimal_env(**extra)` | the same spawn with each pipe drained under the cap; `minimal_env` of the `apps.registry` facade, read from its owner `apps.registry_pipeline.subprocess_env` |
 | Sandboxed children (level 18) | `extra_hidden_dirs` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | the chokepoint's own `extra_hidden_dirs`, each entry made absolute once in `spawn._normalized_hidden_dirs`; refused when it overlaps `sandbox._CREW_READONLY_TARGETS` or `sandbox._relocated_crew_targets(_CREW_READONLY_LEAVES)`, or when `sandbox.credential_mask_applies` is `False` |
 | Sandboxed children (level 21) | `hide_data_home_secrets=True` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | `spawn._data_home_secret_dirs`: `security.sensitive_home_dirs()` joined to the home directory, plus its data-home leaves through `sandbox._relocated_crew_targets`, plus every `sandbox._CREW_READONLY_LEAVES` leaf at both data-home spellings and a relocated home, less every entry that overlaps one of the four `spawn.READABLE_CEILING_LEAVES`, forwarded after the caller's `extra_hidden_dirs` as the chokepoint's own `extra_hidden_dirs`; refused when `sandbox.credential_mask_applies` is `False` |
+| Sandbox tier (level 22) | `configured_sandbox_mode()`, `effective_sandbox_mode(mode)` | `sandbox.configured_sandbox_mode`, `sandbox.effective_sandbox_mode` |
 | Git hooks (level 17) | `git_hook_disable_args(cwd, *, mode, env)`, `git_hook_disable_args_async(cwd, *, mode, env)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
 | Process and locks (level 18) | `address_covers_loopback(address)` | `platform_compat.address_covers_loopback` |
+| Process and locks (level 22) | `open_lock_file(path, *, create)`, `open_create_or_existing(path, flags, mode, *, dir_fd)`, `stat_owned_by_current_user(st)`, `awake_now()` | the `platform_compat` names of the same spelling |
 | Host tools (level 18) | `trusted_git_bin()`, `trusted_system_bin(name)`, `uv_executable()`, `nvm_version_bin_dirs()`, `agent_template_host_values()` | `platform_compat.trusted_git_bin` and `trusted_system_bin`; `env.resolve_uv`; `env.nvm_version_bin_dirs`; `apps.agent_template_values.host_values` |
+| Host tools (level 22) | `node_bin_dirs()`, `find_node_tool(name, base_path)`, `isolated_python_argv(*args, executable, force_isolation)` | `env.node_bin_dirs`, `env.find_node_tool`, `platform_compat.isolated_python_argv` |
+| Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
+| Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
+| Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
+| In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
+| Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()`, `gitlab_ambient_token_allowed(host)` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking`; `github_runner.gitlab_ambient_token_allowed`, answered as a bool and `False` for a non-`str` |
 | Outbound URLs (level 14) | `vet_public_url(url)`, `UrlRejectedError`, `address_is_not_public(address)` | `link_unfurl.vet_unfurl_url`, `link_unfurl.UnfurlRejected`, `link_unfurl.address_is_not_public` |
 | Media type (level 14) | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | `messaging.raster.sniff_raster_mime`, `messaging.raster.SNIFF_BYTES` |
 | Markdown (level 21) | `iter_fence_spans(text)` | `messaging.split.iter_fence_spans` |
@@ -10965,6 +10979,99 @@ scanners over what the caller holds. The pin tool counts each name as a whole wo
 names (the meetings pin's `replace_with_retry` and `read_bytes_with_retry`) is counted at
 level 21 too; the meetings row carries `minAppSdkLevel` 21 for that reason, which a
 host at this level always meets.
+The same tree also defines its own `mkdirs_owner_only` and `owner_only_opener_for`
+(in its backend's file helpers), which level 22 publishes, so the whole-word scan counts it at 22. It
+calls neither name through the SDK, only its own copies, so the row is held at 21: no use
+in the tree needs level 22. A re-pin of that tree states `--min-sdk-level 22` until those
+copies are renamed or replaced by the SDK names.
+The owner-only and lock-file helpers (level 22) act in the caller's process on paths the
+caller names, so they only decide how a file the app could create anyway is born:
+`mkdirs_owner_only` makes every missing directory `0700`, `owner_only_opener_for`
+answers the `0600`, no-follow opener inside the data home and `None` (a plain `open`)
+outside it, and `prepare_owner_only_sqlite` creates a missing database empty and `0600`
+so SQLite's sidecars inherit the mode. `open_lock_file` opens a lock file read-write
+without truncating it, through `open_create_or_existing`, the exclusive-create-then-open
+that keeps two racing creators on one inode. `stat_owned_by_current_user` answers about
+a stat result the caller already holds, and `read_json_or` is the tolerant read whose
+one warning names the exception class and the caller's label, never the path or bytes.
+`node_bin_dirs` and `find_node_tool` (level 22) are the gateway's own Node search, the
+version managers and the folder its Node setup recorded, answered as paths;
+`isolated_python_argv` builds the argv the gateway gives its own Python children (`-s`, so
+the user's site directory cannot shadow an import) and starts nothing; `awake_now` reads
+the clock that stands still while the host sleeps. `reap_stale_tmp_packs` removes only a
+regular `tmp_pack_*` file older than the gateway's own threshold from the object store of
+a clone the caller names. The threshold is not a parameter, because a shorter one could
+remove a pack a live fetch is still writing; every file it removes is one the calling
+process could remove itself.
+`checkout_filter_reason` (level 22) is the worktree route's own refusal of a repository
+that declares a checkout filter driver (`filter.<name>.process`, `.smudge` or `.clean`) in
+its `--local` scope or, with `extensions.worktreeConfig` on, its `--worktree` scope, includes
+followed; an unreadable live scope is a refusal. Delegating to the route's function, rather
+than restating the probe through `run_sandboxed_async` or as a parse of `.git/config`, is
+what keeps the verdict the host's own: a parse cannot follow `include.path` and
+`includeIf` as git does, and a restated probe would drift from the route's. Its git already
+runs only through the chokepoint at `strict`, with config-defined hooks disabled by name and
+`core.hooksPath` and `core.fsmonitor` overridden, and it takes no binary; the git it runs is
+the route's `git`, resolved inside the sandbox. `test_app_backend_sdk_git_checkout.py` pins
+the two verdicts equal on every case the route distinguishes.
+The tier reads and policy answers (level 22) are read-only and refuse-only.
+`configured_sandbox_mode` is the operator's `agent.sandbox` value, with the gateway's
+fallback on an unreadable config, and `effective_sandbox_mode` is that value clamped up to
+the governed `sandbox.min_level` floor, the tier `wrap_argv` applies; it raises when a host
+that must be governed cannot compose its policy, and the app refuses on a raise.
+`publish_denied_reason` is the publish chokepoint the gateway's own routes ask, keyed on the
+request's `X-Session-Key`. Its `lists_checked_by_caller` skip is not offered, since only the
+core deploy path checks the lists itself, and a refusal is never answered as a falsy value.
+`gitlab_hosts` is the operator's `dashboard.gitlab_hosts` list, for wording, never for
+admitting a host. `gitlab_ambient_token_allowed` is the gateway's rule for where the unscoped
+GitLab token variables may go (`gitlab.com` only, since they carry no host binding), answered
+from the host name alone: it reads no token, environment, file or path and logs nothing, so
+it says nothing about whether a token exists, only whether one may be presented. `contains_credential_finding` answers the deploy scan's hard-credential
+verdict as a bool, wider than `iter_credential_matches` (a private-key header, vendor key
+shapes, a base64 AWS key id), and never hands back the findings, whose snippets carry part
+of the match. `sanitize_json_values` returns a copy of a decoded body with every string
+through the hidden-character sanitizer.
+The context errors (level 22) are the classes `ctx.job` and `ctx.spawn` raise, bound
+from their owners, so an `except` against either spelling catches both. Two context
+members join them for an in-process app, neither gated by a permission. `ctx.skills_dir` is
+`app_skills_dir` for the context's own name, the namespaced folder registration writes,
+so it names no other app's folder and asking creates nothing. `ctx.is_restricted_session`
+is a coroutine that runs both halves of the memory write gate in its order, because the
+restricted-mode half alone answers `False` for a key it does not know: recognition first,
+so a missing key, a key no live slot, session, channel or saved transcript owns, and a
+saved private mode answer `True`, and then the restricted-mode predicate
+(`apps/session_check_sdk.py`). Every decision is in the Security Event Log under
+`<app>.session_check`, with the app half from the context, and every `True` ends on a
+denial: the recognizer writes its own row for each of its refusals, a recognized session
+the second half restricts gets the gate's own `restricted_session_block` denial after the
+recognizer's allowed row (the pair the memory write gate writes for the same case), and
+the two outcomes the gate never reaches, a request without dashboard state
+(`no_dashboard_state`) and a check that raises (`session_check_failed`), are denied with
+a row too. An allowed session leaves no denial. Each of those answers `True`, so it can
+only remove access. `ctx.refresh_agents` rewrites the app's own declared agents now, for an app whose
+agents derive from something it changes at runtime (its MCP reach policy). It is
+`bridges.refresh_app_agents` for the context's name, so no other app's agents are named,
+and it writes dispatchable agent configs, so it runs only while the owner's enable stands,
+read from the sandbox-sealed marker `host_exec_grants.host_exec_granted` (the pod gate's and
+the app-token scope's source), never from `installed.json`, which in-sandbox code can forge.
+An absent or unreadable marker refuses before anything is written, and the marker is read
+again after the rewrite: a disable that landed meanwhile (the CLI disables from another
+process) has the app's agents deregistered, the before-and-after pair
+`backend_runtime/registration.py` uses. It runs under the app's lifecycle lock, and once
+taken the lock is held until the rewrite's worker thread returns, even past the caller's
+30-second deadline: releasing it at the deadline would let a disable deregister and finish
+while the worker is still writing, leaving a disabled app's agents registered. The
+deadline bounds only the caller's wait. Waiting for the lock is abandoned at it, so a call
+from the app's own lifecycle hook answers `timed_out` instead of deadlocking, and a
+rewrite still running at it also answers `timed_out` and finishes on its own, with a
+disable that arrives meanwhile waiting for it. Every refusal writes one
+`app_execution_admission` denial with the app as the caller and source `app_context`, as
+the host's admission and in-process token exchange decisions do: the marker refusal before
+the rewrite, the one after it, and a lock not free in time; a rewrite still running at the
+deadline is not a refusal, and its own marker checks write one if it ends refused. Each
+row is best effort, as the host's admission audit is. The answer is an `AgentRefresh`: the rewritten names, the declared count
+and a `refused` code. The pin tool counts all three members at level 22 through
+`_CONTEXT_SEAMS`.
 
 **Verified download** (level 20). `verified_download(url, dest, *, sha256, size)` in a
 spawned backend and `ctx.verified_download(...)` in-process are one call,
@@ -11236,7 +11343,15 @@ method `ctx.verified_download`, which the pin tool counts at level 20 through it
 `replace_with_retry`, `rename_with_retry`, `restrict_to_owner`, `redact_local_paths`,
 `WINDOWS_DEVICE_STEMS`, `worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`,
 `rename_noreplace`, `RENAME_NOREPLACE_AVAILABLE` and `iter_fence_spans`, plus the
-keyword `hide_data_home_secrets` on the four spawn names (`_KEYWORD_LEVELS`). A host from level 7
+keyword `hide_data_home_secrets` on the four spawn names (`_KEYWORD_LEVELS`). Level 22 is
+a fifth batch: `mkdirs_owner_only`, `owner_only_opener_for`, `prepare_owner_only_sqlite`,
+`read_json_or`, `open_lock_file`, `open_create_or_existing`, `stat_owned_by_current_user`,
+`awake_now`, `node_bin_dirs`, `find_node_tool`, `isolated_python_argv`,
+`reap_stale_tmp_packs`, `checkout_filter_reason`, `configured_sandbox_mode`,
+`effective_sandbox_mode`, `publish_denied_reason`, `gitlab_hosts`,
+`gitlab_ambient_token_allowed`, `contains_credential_finding`, `sanitize_json_values`,
+`JobError`, `UnknownJobKind` and `SpawnError`, plus the context members `ctx.skills_dir`,
+`ctx.is_restricted_session` and `ctx.refresh_agents` (`_CONTEXT_SEAMS`). A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -11249,8 +11364,7 @@ to the app-owned chat slot seam of ruling item 4),
 install steps (`asset_downloader.open_staging_nofollow` and `install_verified`; the
 verified download is the public form of `download_to`), `executors.subprocess_executor`,
 `config.loader.config_dir` and `KiroCrewConfig`, `platform.boot_platform`,
-`owner_only_files.mkdirs_owner_only` and
-`owner_only_opener_for`, `sandbox.effective_sandbox_mode`, and the domain modules
+and the domain modules
 (`crew_log`, `knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron`,
 `notifications.bus`). `platform.boot_platform` was vetted for level 17 and left out: it
 is no predicate, constant or argv builder but the edition's composition root, which
@@ -11260,7 +11374,9 @@ its identity and credential providers included, as the calling process's global.
 the spawned backends that call it need is for the SDK's own names to resolve a context
 on a non-standalone edition, and from level 21 they do, inside the SDK and under no
 name (`backend_sdk/_platform.py`): the four spawn names, the two git hook names,
-`scrub_outbound` and `audit_log` first call
+`scrub_outbound` and `audit_log`, and the level-22 names whose control reads the
+context too (`effective_sandbox_mode`, the governed floor; `checkout_filter_reason`, the
+sandbox chokepoint; `publish_denied_reason`, the publish ceiling) first call
 `platform.bootstrap.resolve_context_unbooted` (the async names on a worker thread),
 after their own argument checks and before the control runs. An installed context
 (the gateway's, an in-process app's, a backend that booted itself) and the standalone
@@ -11297,6 +11413,19 @@ names the loopback ports that tree listens on. The SDK starts no long-lived chil
 picture a person pasted into any chat, so a path to it is a path outside the app's own
 data. An app that keeps work files there moves them to `ctx.data_dir`; reading a file
 the person handed to the app is a call that resolves that one upload, not a directory.
+Vetted for level 22 and left out. `ctx.notify(title, body)`: the generic seam already
+exists, `POST /api/notifications/push` with the app token on a channel the manifest
+declares, attributed to the app and rate limited per app; a context call that delivered
+without the declared channel and the rate limit would widen what an app can post, and the
+by-reference form needs that handler's checks moved into a callable owner first.
+`platform.update_governance.repo_exec_driver_reason` and
+`nested_repo_exec_driver_reason`: each runs git in the caller's process, outside the OS
+sandbox, with a binary the caller may name, which the level-17 git-hook names declined to
+offer and the level-22 ruling forbids; the checkout refusal ships instead as
+`checkout_filter_reason`, the worktree route's own sandboxed check. A "path is under the agent
+scratch root" predicate: no core owner exists to delegate to, and `agent_scratch.scratch_root`
+itself names a directory outside the app's own data, which the uploads root above shows
+is not a path to hand out.
 
 **One accepted gap.** Meetings ships no wheel copy while its pinned tree still looks up
 two private names, both for its recording import: `sandbox.prime_voice_runtime_sandbox_paths`
@@ -11316,9 +11445,12 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/git_hooks.py`, `apps/backend_sdk/tools.py`,
 `apps/backend_sdk/download.py`, `apps/backend_sdk/git_scope.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
-`platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
+`apps/backend_sdk/git_packs.py`, `apps/backend_sdk/git_checkout.py`,
+`apps/backend_sdk/host_policy.py`, `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
 (`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
-`ctx.audit`, `ctx.verified_download`), `apps/agent_template_values.py` (`host_values`),
+`ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`,
+`ctx.refresh_agents`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
+`apps/agent_template_values.py` (`host_values`), `apps/backend_sdk/errors.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
 `scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`,
 `_BACKEND_SDK_LATER_NAMES`, `_AUDIT_METHOD_LEVELS`).
@@ -11328,7 +11460,10 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_git_hooks.py`, `test/test_app_backend_sdk_output_cap.py`,
 `test/test_app_backend_sdk_tools.py`, `test/test_app_backend_sdk_hidden_dirs.py`,
 `test/test_app_backend_sdk_download.py`, `test/test_app_backend_sdk_by_reference.py`,
-`test/test_app_backend_sdk_platform_context.py`, `test/test_audit_sdk.py` and
+`test/test_app_backend_sdk_platform_context.py`, `test/test_app_backend_sdk_file_helpers.py`,
+`test/test_app_backend_sdk_runtime_helpers.py`, `test/test_app_backend_sdk_predicates.py`,
+`test/test_app_backend_sdk_git_checkout.py`, `test/test_app_context_skills_and_session.py`,
+`test/test_app_context_refresh_agents.py`, `test/test_audit_sdk.py` and
 `test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 

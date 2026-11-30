@@ -57,5 +57,12 @@
  * context themselves. And an installed or adopted app's first page may declare
  * `ui.pages[].opensPathParam`, so the file viewer's "Open in <app>" can open that page
  * with the file's path.
+ *
+ * Level 22 adds a batch of backend SDK names, each by reference (the owner-only and
+ * lock-file helpers, the Node search, the Python child argv, the suspend-aware clock,
+ * the git pack reaper, the checkout filter refusal, the sandbox tier reads, the publish
+ * verdict, the GitLab host list, the pre-publish credential verdict, the JSON sanitizer
+ * and the job and spawn errors) and `ctx.skills_dir`, `ctx.is_restricted_session` and
+ * `ctx.refresh_agents`; the dashboard gains nothing at that level.
  */
-export const APP_SDK_LEVEL = 21
+export const APP_SDK_LEVEL = 22

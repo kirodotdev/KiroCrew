@@ -2186,6 +2186,8 @@ Both calls raise `SpawnError` instead of returning an empty id. `declined` is
 again. `code` is `CONVERSATION_GONE` when the conversation can no longer be
 resumed, and `CONVERSATION_BUSY` when a run is still in flight on it. Answer
 either one with a fresh `run` that carries a summary of the earlier result.
+From level 22 the class is also the [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s
+`SpawnError`, the same class under a spelling that does not move between releases.
 
 ### Durable Jobs (`ctx.job`)
 
@@ -2239,6 +2241,11 @@ keeps working on a run after its runner returns, such as posting its results
 later. A capped kind refuses a `dedupe_key` longer than 512 characters: `start`
 raises `ValueError` and the start route answers 400 `invalid_dedupe_key`. A host
 older than this option raises `TypeError` on the unknown keyword.
+
+A refused start raises `JobError`, and a kind with no registered runner raises
+`UnknownJobKind`, a `JobError`. From level 22 both are
+[backend SDK](#backend-sdk-kiro_crewappsbackend_sdk) names, the same classes under a
+spelling that does not move between releases.
 
 ### Bot proposals (`ctx.crewmate`)
 
@@ -2345,6 +2352,63 @@ gate = getattr(ctx, "require_owner", None)
 if gate is None:
     return web.json_response({"error": "owner authorization required", "code": "owner_only"}, status=403)
 ```
+
+### Restricted session (`ctx.is_restricted_session`)
+
+Level 22. A coroutine: whether a request's session must not leave a durable trace. It
+runs the host's own memory write check, both halves in its order. First the session must
+be one the host recognises: a request with no `X-Session-Key`, or a key no live chat,
+session, channel conversation or saved transcript owns, answers `True`. Then its mode: an
+incognito or guest chat, one that inherited a non-persistent memory mode, a restricted
+slot, or a channel conversation marked private answers `True` too.
+
+```python
+async def save_note(request, ctx):
+    restricted = getattr(ctx, "is_restricted_session", None)
+    if restricted is None or await restricted(request):
+        return web.json_response({"error": "not saved from this session"}, status=403)
+    ...
+```
+
+A request with no dashboard state, and a check that fails, answer `True`. Each answer is
+recorded in the Security Event Log as operation `<app>.session_check`, and every `True`
+leaves a denial row, as the host's own memory routes record theirs. No permission gates
+it, because it only removes access. On a host without it, refuse the write, as above.
+
+### Agent refresh (`ctx.refresh_agents`)
+
+Level 22. A coroutine that rewrites your app's own declared agents now, instead of at the
+next restart. Call it after you change something those agents are built from, such as
+your app's MCP reach policy.
+
+```python
+async def apply_policy(ctx):
+    refresh = getattr(ctx, "refresh_agents", None)
+    if refresh is None:
+        return False  # an older host: the change applies at the next restart
+    result = await refresh()
+    return not result.refused and len(result.refreshed) == result.declared
+```
+
+The answer has `refreshed` (the agents rewritten, as `<app>/<agent>`), `declared` (how
+many your manifest declares) and `refused`: `""` when the rewrite ran, `"not_enabled"`
+when the owner has not enabled your app (or disabled it while the rewrite ran, in which
+case the rewritten agents are removed again), or `"timed_out"` when it did not finish
+within 30 seconds, which is also the answer from your own enable or disable hook. Each
+refusal is recorded in the Security Event Log as an `app_execution_admission` denial
+naming your app. A
+rewrite that is still running at 30 seconds is not cut short: it finishes on its own, and a
+disable of your app waits for it, so nothing it writes outlives the disable. Only your own
+declared agents are rewritten. No permission gates it.
+
+### Skills folder (`ctx.skills_dir`)
+
+Level 22. The absolute path of the folder your app's skills are registered in, under the
+data home. Read it when your backend writes its agent's prompt at runtime and must tell
+the agent where its skills are: an agent file shipped inside your app cannot name a
+data-home path. Reading it creates nothing. On a host without it
+(`getattr(ctx, "skills_dir", None)` is `None`), point the agent at the `skills/` folder in
+your own tree instead.
 
 ### Shared embedder (`ctx.embed`)
 
@@ -2895,7 +2959,7 @@ its outbound URL check (`vet_public_url`, `UrlRejectedError` and
 with [`runRecipe`](#browser-recipes) and the marker protocol's `isStatusRow`, and level 18 adds the backend SDK's trusted tool
 lookups, host agent-template values, `address_covers_loopback` and `extra_hidden_dirs` on
 its spawns, level 20 adds the [verified download](#verified-download-ctxverified_download)
-(`ctx.verified_download` and the backend SDK's `verified_download`), and level 21 adds a
+(`ctx.verified_download` and the backend SDK's `verified_download`), level 21 adds a
 batch of backend SDK names, each by reference (the Windows sharing-violation retries,
 `restrict_to_owner`, `redact_local_paths`, `WINDOWS_DEVICE_STEMS`,
 `worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`, `rename_noreplace` with
@@ -2903,10 +2967,16 @@ batch of backend SDK names, each by reference (the Windows sharing-violation ret
 spawns, [`ctx.appearance_packs`](#appearance-packs-ctxappearance_packs), and the
 [chat slots](#chat-slots-ctxchat_slots)' `open(..., project=, model=)`, an `archive` that
 keeps a slot whose cancelled turn still runs and a `send` that checks `sendId`, with the
-manifest's `ui.pages[].opensPathParam`; each level includes
+manifest's `ui.pages[].opensPathParam`, and level 22 adds the backend SDK's owner-only and
+lock-file helpers, Node search, Python child argv, suspend-aware clock, git pack reaper,
+checkout filter refusal, sandbox tier reads, publish verdict, GitLab host list,
+pre-publish credential verdict, JSON sanitizer and context errors, with
+[`ctx.is_restricted_session`](#restricted-session-ctxis_restricted_session),
+[`ctx.refresh_agents`](#agent-refresh-ctxrefresh_agents) and
+[`ctx.skills_dir`](#skills-folder-ctxskills_dir); each level includes
 every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
-opens, and levels 14, 17, 18 and 21 by the backend SDK names of their batches, so an app that needs one
+opens, and levels 14, 17, 18, 21 and 22 by the backend SDK names of their batches, so an app that needs one
 feature-detects it, never the level alone. Read it
 with `getattr(ctx, "sdk_level", 0)`. When it is lower than your app needs, call
 `ctx.health.mark_degraded(...)` with the consequence and keep serving what you can.
@@ -2918,14 +2988,16 @@ dashboard's [`FileTree`](#file-tree).
 ### Backend SDK (`kiro_crew.apps.backend_sdk`)
 
 The host controls your backend's own Python may call when no `ctx` seam fits: a
-sensitive-path check, the file path gate, a no-follow read, an atomic write, outbound
-redaction, a credential or exfiltration-URL check on text you hold, an audit row, a
-sandboxed child process with its environment, hidden paths, output cap and git hook
-overrides, the cross-platform process and lock helpers, the Windows sharing-violation
+sensitive-path check, the file path gate, a no-follow read, an atomic write, an
+owner-only file, folder or database, outbound redaction, a credential or exfiltration-URL
+check on text you hold, an audit row, a sandboxed child process with its environment,
+hidden paths, output cap and git hook overrides, the sandbox tier the agent runs under,
+the cross-platform process, clock and lock helpers, the Windows sharing-violation
 retries and an owner-only lockdown, the trusted location of a host tool, the
-public-address check for a URL your backend fetches, a verified download, a media-type
-sniff, a descriptor-pinned path walk and copy with a no-reparse open and a no-replace
-rename, a local-path redaction for an error body and a fenced-code scan. Each name calls the control the
+public-address check for a URL your backend fetches, a publish verdict, a verified
+download, a media-type sniff, a descriptor-pinned path walk and copy with a no-reparse
+open and a no-replace rename, a local-path redaction for an error body, a fenced-code
+scan, and the exceptions `ctx.job` and `ctx.spawn` raise. Each name calls the control the
 Gateway itself enforces, so a check tightened in a later release reaches your app with
 the upgrade. Use these instead of a private `kiro_crew` name: a private name moves
 between releases, and these do not.
@@ -3015,6 +3087,10 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `restrict_to_owner(path)` | Level 21. Makes an existing file owner-only: `chmod 0600` on POSIX, an owner-only access list without inheritance on Windows. Raises `OSError` when that cannot be applied (on Windows, before anything is changed). For a new file, use `atomic_write(..., restrict_to_owner=True)`. On Windows a network path can block, so call it off the event loop. |
 | `read_bytes_with_retry(path, *, max_bytes=None)` | Level 21. `Path.read_bytes()` that retries the Windows window where another program holds the file open for writing (`PermissionError`), off the event loop only. Any other error, `FileNotFoundError` included, is raised at once. At most `max_bytes` bytes are read, so pass your cap plus one and refuse a longer answer. It is a plain read of your own file and asks no gate: read a path a person named with `read_bytes_nofollow`. |
 | `replace_with_retry(src, dst)`, `rename_with_retry(src, dst)` | Level 21. `os.replace` and `os.rename` with the same Windows retry, for a rename you stage yourself (`atomic_write` already uses it). On POSIX they are the plain calls. `rename_with_retry` keeps `os.rename`'s rules: Windows refuses an existing `dst` with `FileExistsError`, which is never retried, and POSIX replaces it, so use `rename_noreplace` when a move must never replace. |
+| `mkdirs_owner_only(path)` | Level 22. `mkdir -p` where every directory it creates is owner-only (`0700`), wherever it is; an existing directory is left as it is. A plain `mkdir -p` on Windows. |
+| `owner_only_opener_for(path)` | Level 22. An `opener` for `open(path, "a", opener=...)` that creates the file owner-only (`0600`) and refuses a link at the name, when `path` is inside the data home; `None` (a plain `open`) anywhere else. |
+| `prepare_owner_only_sqlite(db_path)` | Level 22. Call it right before a write-capable `sqlite3.connect`: a missing database is created empty and owner-only, so SQLite's `-wal`, `-shm` and `-journal` files are owner-only too. Never raises; a no-op on Windows. Do not call it for a read-only open, since it creates the file. |
+| `read_json_or(path, default, *, logger, what=None)` | Level 22. The parsed JSON of a small file, or `default` when it is absent or malformed. Any other read error also answers `default` and logs one warning on your `logger`, naming the error class and `what`, never the path or the content. |
 | `supports_pinned_walk()` | Level 14. `True` when this platform can open a path relative to a directory descriptor without following a link. `False` on Windows: refuse a path the person named rather than open it by name. |
 | `is_reparse_point(path)` | Level 14. `True` when `path` itself is a symlink or, on Windows, any reparse point (wider than `is_link_or_junction` there). A cheap first refusal at the name, not the guard. |
 | `pin_parent(resolved_parent, *, what)` | Level 14. An open descriptor for an already-resolved directory, walked one component at a time without following a link. Raises `PinnedPathRefusal` for a component that is a link or not a directory. Close the descriptor yourself. Only when `supports_pinned_walk()` is `True`. |
@@ -3029,6 +3105,8 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `iter_credential_matches(text)` | Level 17. Each credential-shaped run in `text`, as `re.Match` objects on `text`, from the Gateway's own credential scan; `any(iter_credential_matches(text))` is the yes-or-no answer. It matches more than redaction masks (an AWS access key ID, say), so use it to refuse serving or uploading content, and `scrub_outbound` for text you send. |
 | `CREDENTIAL_PLACEHOLDER` | Level 17. The text the Gateway writes where it removed a credential (`"[REDACTED: credential]"` today). Write it where your app removes a credential itself, so the two read the same. |
 | `contains_exfiltration_url(text)` | Level 17. `True` when a URL in `text` looks like it carries data out by the Gateway's rules (a long, encoded or random-looking query, or a credential in the URL), whatever its host. Only the answer is given, never which URL. It raises when the Gateway's policy cannot be read: refuse the text then. |
+| `contains_credential_finding(text)` | Level 22. `True` when the Gateway's pre-publish scan finds a credential in `text` that no override clears: the check its own deploy blocks on. It catches more than `iter_credential_matches` (a private-key header, vendor API key shapes, a base64-encoded AWS key id), so use it before you publish or share content. Only the answer is given, never what matched. |
+| `sanitize_json_values(value)` | Level 22. A copy of decoded JSON with every string, keys included, through the Gateway's hidden-character sanitizer. An escape such as `\u200b` only becomes a hidden character after `json.loads`, so pass a body a caller sent through this before you act on it. |
 | `audit_log(app_name=None)` | The same writer as [`ctx.audit`](#audit-events-ctxaudit). Without a name it uses `KIROCREW_APP_NAME`, which a spawned backend always has; with neither it raises `LookupError`. `record(...)` never raises. Its `record_or_raise(...)` (level 17) writes only when the name is the one the Gateway set (no `app_name`, or the same as `KIROCREW_APP_NAME`) and raises `LookupError` otherwise. |
 | `run_sandboxed(argv, *, mode="standard", env=None, strip_python_env=False, **run_kwargs)` | Runs `argv` to completion in the Gateway's OS sandbox, with its resource limits and a scrubbed environment, and returns a `subprocess.CompletedProcess`. `run_kwargs` are the `subprocess.run` keywords that shape stdio, the working directory and the result (`input`, `capture_output`, `timeout`, `check`, `cwd`, `stdin`, `stdout`, `stderr`, `text`, `encoding`, `errors`, `universal_newlines`, `bufsize`); any other keyword raises `TypeError` and starts nothing. Past `timeout` the child is killed (its whole tree on Windows), but a POSIX descendant that outlives it is not: use `run_sandboxed_async` for a child that leaves work running in the background. `mode` is `"standard"` or `"strict"`; anything else raises `ValueError`. Raises `SandboxUnavailableError` when the host cannot sandbox the child, and then no child starts. |
 | `run_sandboxed_async(argv, *, mode="standard", env=None, strip_python_env=False, input=None, timeout=None, cwd=None, max_output_bytes=None)` | The same for an event loop, with stdout and stderr captured as bytes. The child starts in its own process group, so past `timeout`, or on a cancel, the child and its descendants are killed, a descendant that outlived the child included (one that called `setsid()` is outside the group), and `subprocess.TimeoutExpired` (or the cancel) is raised. `max_output_bytes` (level 17) keeps at most that many bytes of each of stdout and stderr: once either passes it, the child is stopped the same way and `OutputLimitExceeded` is raised. While a capped run stops, on any of those exits, what is still written to its pipes (by a descendant that left the group, say) is read in bounded chunks and dropped, so the run keeps no more than the cap. It must be a positive `int` (anything else raises `ValueError` and starts nothing); `None` keeps everything. |
@@ -3038,21 +3116,37 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `GitHookScanError` | Level 17. Raised by the two above. `git_stderr` is the listing git's own stderr when it ran and refused, else `None`. |
 | `worktree_probe_failure_is_empty_scope(gitdir, base)` | Level 21. After a `git config --worktree ...` probe FAILED, whether it only met the empty worktree scope: `True` only when `config.worktree` is absent under `gitdir`, the raw, unstripped output of `git rev-parse --absolute-git-dir` (or `""` when that failed; `base` anchors a relative one). Anything else answers `False`, so keep your refusal. Run the probe first and ask this after, never the other way round. It runs one `lstat`: call it off the event loop. |
 | `sandboxed_argv(...)`, `sandboxed_argv_async(...)` | Only the preparation, `(argv, env, cleanup)`, for a child whose output you stream yourself. Run that argv with that env, and delete `cleanup`, when it is not `None`, after the child exits. |
+| `configured_sandbox_mode()` | Level 22. The sandbox tier the operator set for the agent (`agent.sandbox`: `"auto"`, `"standard"`, `"cc"`, `"strict"` or `"off"`), with the Gateway's safe fallback when the config cannot be read. It reads the config, so call it off the event loop. |
+| `effective_sandbox_mode(mode)` | Level 22. The tier the Gateway really applies for `mode` on this host: `mode` raised to the governed minimum when there is one. Ask it when a refusal of yours depends on whether the agent is sandboxed, as `effective_sandbox_mode(configured_sandbox_mode())`. It raises when the policy of a governed host cannot be read: refuse then. Call it off the event loop. |
 | `extra_hidden_dirs=[...]` on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv` and `sandboxed_argv_async` | Level 18. More files and folders to hide from the child, on top of everything the sandbox mode already hides; nothing the mode hides can be shown by it. A relative path is resolved against your process's working directory. A path that is, holds or sits in one of the Gateway's policy files or the other data-home files sandboxed code must read (`security_policy.json`, `profiles`, the data home itself) raises `ValueError`, because hiding a policy file switches it off rather than protecting it. When the host cannot apply the paths to this child (no sandbox, or your backend is itself already sandboxed) it raises `SandboxUnavailableError`. On every refusal nothing starts. |
 | `hide_data_home_secrets=True` on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv` and `sandboxed_argv_async` | Level 21. Hides the Gateway's own secrets from the child: every path on the list the Gateway's file tools refuse to read or write (the credential folders such as `~/.aws` and `~/.ssh`, and the data home's secret files such as `.env`, `.local_secret` and `sel_hmac.key`), at the data home's default location and where it actually is, and every other data-home file sandboxed code reads, the ones holding a token among them. Only the four policy files (`security_policy.json`, `profiles`, `admission_policy.json`, `computer_use.json`) stay readable to the child, and are never writable. The list is the Gateway's, read when you spawn, so a path it adds later is hidden too. It only hides, and goes with `extra_hidden_dirs`. Pass a `bool`; anything else raises `TypeError`. When the host cannot apply the paths to this child it raises `SandboxUnavailableError`, as for `extra_hidden_dirs`. Use it for a child that reads files it did not choose, such as a compiler running a document from anywhere. |
 | `kill_and_reap(proc, *, timeout=None)` | A coroutine. Kills a child and its descendants and waits for it, for a `communicate()` you abandoned on a timeout or a cancel. On POSIX the descendants are reached through the child's own process group, so start it with `start_new_session=True`; a descendant that outlives an already-reaped child is not reached. `run_sandboxed_async` covers that case itself. |
 | `is_link_or_junction(path)`, `first_linked_ancestor(path)` | A symlink (or Windows junction) at `path`, or the first linked ancestor above it. |
 | `rmtree_force(path)` | Removes a tree, read-only files included; `True` when it is gone. Never raises. |
 | `file_lock(fd, *, exclusive=True, required=False, wait=True, timeout=None)` | An advisory lock for a `with` block. It raises rather than run the block unlocked, so call it from a worker thread when it may wait. |
+| `open_lock_file(path, *, create=True)` | Level 22. A `with` block that yields a lock file's descriptor for `file_lock`, opened read-write and never truncated, and closes it after. A missing file is created owner-only; with `create=False` an absent one raises `FileNotFoundError`. The folder must exist. |
+| `open_create_or_existing(path, flags, mode=0o600, *, dir_fd=None)` | Level 22. Opens `path`, creating it when absent, so two processes that race to create it both get the same file. `flags` carries everything but the create bits. Returns the raw descriptor; close it yourself. |
+| `stat_owned_by_current_user(st)` | Level 22. `True` when the `os.stat_result` you hold (an `fstat` of an open descriptor) is owned by your process's user. Always `True` on Windows, which reports no owner there. |
 | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX` | The platform flags. |
+| `awake_now()` | Level 22. Now, in seconds, on a clock that stands still while the computer sleeps (`time.monotonic` counts the sleep on Windows). Measure a heartbeat gap on it, so a laptop that slept does not look like a stalled job. Only the difference between two readings means anything. |
 | `address_covers_loopback(address)` | Level 18. `True` when a listener bound to `address` answers a connect to `127.0.0.1`: `127.0.0.1` (also in its `::ffff:` spelling) and the wildcards `0.0.0.0`, `*` and `::`. `::1` answers `False`. It only reads the string you pass. |
 | `trusted_git_bin()` | Level 18. The `git` the Gateway itself runs, found only in the fixed system directories (and Git for Windows' install folders), never through `PATH`, or `None`. Treat `None` as "do not run git"; never fall back to a bare `"git"`. |
 | `trusted_system_bin(name)` | Level 18. `name` found only in the fixed system directories, never through `PATH`, or `None` (unavailable). For system tools such as `lsof` or `osascript`. |
 | `uv_executable()` | Level 18. The absolute path of a usable `uv` (the copy installed with Kiro Crew first, then an absolute `PATH` hit), or `None`: the `uv` the Gateway puts in an agent template's `{UV_BIN}`. |
 | `nvm_version_bin_dirs()` | Level 18. Every existing nvm Node version `bin` folder, newest first, from `~/.nvm` and the XDG config folder, as a tuple. |
+| `node_bin_dirs()` | Level 22. Every folder that holds a Node the Gateway would use, best first, as a tuple: the operator's override, the folder the Gateway's own Node setup recorded, then the newest version under each version manager. It searches the disk once per process, so call it off the event loop. |
+| `find_node_tool(name, base_path=None)` | Level 22. The absolute path of `node`, `npm` or `npx` from those folders, then `base_path` (your `PATH` when `None`), or `None` when Node is not installed. Absolute, since on Windows `npm` is `npm.CMD`, which cannot be started by its bare name. |
+| `isolated_python_argv(*args, executable=None, force_isolation=False)` | Level 22. The argv for a Python child of the Gateway's own interpreter, with `-s` so a package in the user's site folder cannot shadow an import, such as `isolated_python_argv("-m", "pip", "install", ...)`; run the list yourself. An argv that already has `-s` or `-I` is kept. Pass `force_isolation=True` only when the child finds its imports through `PYTHONPATH` or a script path. It starts nothing. |
+| `reap_stale_tmp_packs(clone)` | Level 22. Removes git's orphaned `tmp_pack_*` files, left by a fetch that was killed, from the object store of a clone you own, once they are older than the Gateway's own threshold. Call it after a fetch that runs on a timer. Never raises; returns the paths it removed. |
+| `checkout_filter_reason(repo)` | Level 22. The Gateway's own check before it creates a worktree: the name of a content filter driver (`filter.<name>.process`, `.smudge` or `.clean`) the repository's own config defines, which a checkout would run, or `"unreadable git config"` when that config cannot be read, or `""` when there is none. Refuse a `git worktree add` or `git checkout` on any answer but `""`. Its git runs in the Gateway's strict sandbox, and it takes no git binary. Raises `SandboxUnavailableError` when the host cannot sandbox it. It blocks, so call it off the event loop. |
 | `agent_template_host_values()` | Level 18. `{"{UV_BIN}": ..., "{HOST_PATH}": ..., "{PATH_SEP}": ...}`: what the Gateway renders for the agent-template placeholders that name no app, from the same function its renderer calls, with a value it cannot compute left out. `{APP_ROOT}` and `{APP_DATA}` are your own checkout and `ctx.data_dir`. |
 | `verified_download(url, dest, *, sha256, size)` | Level 20. In a spawned backend, the same call as [`ctx.verified_download`](#verified-download-ctxverified_download), into the data directory of the app the Gateway spawned (`KIROCREW_APP_NAME`). It takes no app name, and raises `LookupError` outside a spawned backend. |
 | `VerifiedDownloadError` | Level 20. Raised by the verified download when nothing was installed. An `OSError`. |
+| `JobError`, `UnknownJobKind` | Level 22. The classes [`ctx.job`](#durable-jobs-ctxjob) raises: `JobError` for a refused start, `UnknownJobKind` (a `JobError`) for a kind with no runner. |
+| `SpawnError` | Level 22. The class [`ctx.spawn`](#background-agents-ctxspawn) raises. Back off when `.declined` is `True`; any other refusal is a fault that waiting does not fix. |
+| `publish_denied_reason(request, provider_name)` | Level 22. Why publishing to your own destination `provider_name` is denied for this request, or `None`: the same decision the Gateway's own publish routes take (the policy ceiling for the request's session, then the operator's allowed destinations). It fails closed, and a refusal is always a non-empty string, so stop on any answer that is not `None`. It reads the policy from disk, so call it off the event loop. |
+| `gitlab_hosts()` | Level 22. The self-managed GitLab hosts the operator listed (`dashboard.gitlab_hosts`), as written (`host` or `host:port`), as a `frozenset`; empty when there are none. `gitlab.com` is never in it. Use it to recognise a link or word a refusal, never to admit a host. Call it off the event loop. |
+| `gitlab_ambient_token_allowed(host)` | Level 22. `True` only when the Gateway would let the unscoped GitLab token variables (`GITLAB_TOKEN` and its siblings) reach `host`, which today means `gitlab.com`: they carry no host binding, so a self-managed host authenticates through `glab`'s own per-host config. Drop those variables from a `glab` environment whenever it is `False`. It answers from the host name alone, as a `bool`, and never reads or logs a token. |
 | `vet_public_url(url)` | Level 14. The Gateway's check for a URL your backend is about to fetch: `http` or `https`, no user name or password, port 80 or 443, a host that is not a `.onion` or `.local` name, and every address the name resolves to public (an alternate or tunnel spelling of an address is unwrapped first). Returns the vetted URL, whose attributes are `url` (normalized, fragment stripped), `scheme`, `host` (for TLS and the `Host` header), `wire_host` (the name your HTTP client hands its resolver), `port`, `ip` (the first address), `addresses` (every approved address, in resolver order, without repeats) and `domain` (`host` without a leading `www.`); its class is not an SDK name, so read the attributes and never import it. Raises `UrlRejectedError` otherwise, and when the name does not resolve. It performs one DNS lookup and opens no connection, so call it from a worker thread, never on the event loop. It pins nothing: connect only to `.addresses`, through a resolver keyed on `.wire_host` that answers with them, because resolving the name again at connect time would dial an address the check never saw. A host below level 14 has the package without this name, so look it up with `getattr(sdk, "vet_public_url", None)` and refuse the URL when it is `None`. |
 | `UrlRejectedError` | Level 14. Raised by `vet_public_url`. `.code` is `"invalid_url"` (not an absolute `http(s)` URL, or one carrying credentials) or `"blocked_url"` (a well-formed URL the address, port or host rule refused, or one that did not resolve). |
 | `address_is_not_public(address)` | Level 14. `True` when an address you resolved yourself (a redirect hop, say) must be refused: anything that is not a globally reachable unicast address, an IPv4-mapped or 6to4 spelling included. A value that is not an IP literal also answers `True`. |
