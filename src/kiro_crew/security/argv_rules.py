@@ -902,22 +902,20 @@ def argv_rule_hit(command: str, enabled_patterns: "set[str] | frozenset[str]") -
     return None
 
 
-# ── Readers the self-kill floor (``argv_floor_self``) uses ──
-# The bare-``kill`` anchor rule for a glued substitution, and the ``git grep`` pager.
-# ``git grep -O<cmd>`` (and the other places git takes its pager from) runs ``<cmd>``
-# on the matching files, so a pager that kills the product is a self-kill no argv
-# position shows; ``argv_floor_self._self_kill_span`` asks its kill check about each
-# pager :func:`_git_grep_pager_kills` finds. Scope is the pager a ``git grep`` names on
-# its own command line, and nothing wider: the last ``-O`` / ``--open-files-in-pager=``
-# among grep's own arguments (including a literal array the same line set and expands
-# with ``"${a[@]}"``), the ``core.pager`` / ``pager.grep`` of a ``-c`` on that line, and
-# the ``GIT_PAGER`` / ``PAGER`` assigned before ``git`` on that line. A command keeps
-# the verdict it has without this read unless the read finds a pager that kills the
-# product: a value this read cannot see (an environment variable set by an earlier
-# statement, a non-literal array, a config file, an alias, a here-document,
-# ``find -exec``) is not read, and the command is not refused for it. Nor is an
-# array expansion longer than the text read, or a pager no shorter than the
-# submitted command, so the read's work stays in step with the text's length.
+# ── Readers the self-kill floor (``argv_floor_self``) uses ── The bare-``kill`` anchor rule for a
+# glued substitution, and the ``git grep`` pager. ``git grep -O<cmd>`` (and the other places git
+# takes its pager from) runs ``<cmd>`` on the matching files, so a pager that kills the product is a
+# self-kill no argv position shows; ``argv_floor_self._self_kill_span`` asks its kill check about
+# each pager :func:`_git_grep_pager_kills` finds. Scope is the pager a ``git grep`` names on its own
+# command line, and nothing wider: the last ``-O`` / ``--open-files-in-pager=`` among grep's own
+# arguments (including a literal array the same line set and expands with ``"${a[@]}"``), the
+# ``core.pager`` / ``pager.grep`` of a ``-c`` on that line, and the ``GIT_PAGER`` / ``PAGER``
+# assigned before ``git`` on that line. A command keeps the verdict it has without this read unless
+# the read finds a pager that kills the product: a value this read cannot see (an environment
+# variable set by an earlier statement, a non-literal array, a config file, an alias, a
+# here-document, ``find -exec``) is not read, and the command is not refused for it. Nor is an array
+# expansion longer than the text read, or a pager no shorter than the submitted command, so the
+# read's work stays in step with the text's length.
 
 
 def _kill_prefix_keeps_anchor(words: "list[tuple[str, bool]]", word: "list[str]") -> bool:
@@ -1276,11 +1274,10 @@ def _array_refs(value: str, quoting: "list[int]") -> "list[tuple[int, int, str, 
             if not subscript and value[close : close + 1] in ("@", "*"):
                 subscript = value[close]
                 close += 1
-            # Only a plain number of at most 18 digits is read, decimal or (with a
-            # leading zero, as bash reads it) octal, so it fits bash's 64-bit
-            # arithmetic and converting it is cheap. Any other form (an expression,
-            # a hex spelling, a number bash wraps or refuses) is left unread, so the
-            # command keeps its verdict rather than being refused for a value this
+            # Only a plain number of at most 18 digits is read, decimal or (with a leading zero, as
+            # bash reads it) octal, so it fits bash's 64-bit arithmetic and converting it is cheap.
+            # Any other form (an expression, a hex spelling, a number bash wraps or refuses) is left
+            # unread, so the command keeps its verdict rather than being refused for a value this
             # read cannot see.
             octal = subscript.startswith("0")
             if subscript in ("@", "*"):
@@ -1307,6 +1304,9 @@ def _array_refs(value: str, quoting: "list[int]") -> "list[tuple[int, int, str, 
     return refs
 
 
+_UNREAD: "list[str]" = []  # an array a subscript write touched: unknown, so never read
+
+
 def _selected(array: "list[str]", selector: "int | str", state: int) -> "list[str]":
     """The words reference ``${name[selector]}`` gives from the literal *array*,
     quoted per *state* (0 unquoted, 2 double-quoted)."""
@@ -1328,11 +1328,11 @@ def _expand_word(
     """The words bash makes of *value* by expanding the literal array references it
     names, or None once they would hold more than *room* characters.
 
-    A reference to an array this read did not see expands to nothing, as bash
-    expands an unset variable, so the command is never refused for it. None means
-    the expansion is not read, so the caller keeps the verdict the command has
-    without this read; the caller passes the length of the text it read, which keeps
-    the read's work in step with that text however often a word repeats an array.
+    A reference to an array this read did not see expands to nothing, as bash expands an
+    unset variable, so the command is never refused for it. None means the expansion is not
+    read, so the caller keeps the verdict the command has without this read; the caller
+    passes the length of the text it read, which keeps the read's work in step with that
+    text however often a word repeats an array.
     """
     refs = _array_refs(value, quoting)
     if not refs:
@@ -1341,10 +1341,12 @@ def _expand_word(
     size = 0
     at = 0
     for start, end, name, selector in refs:
-        elements = (
-            _selected(arrays.get(name, []), selector, quoting[start]) if name in arrays else []
-        )
-        size += start - at + sum(len(element) for element in elements)
+        array = arrays.get(name, [])
+        # Each element read and word made costs one, empty or not, so words stay in *room*.
+        if array is _UNREAD or (size := size + start - at + len(array)) > room:
+            return None  # an unknown value, or more than the text read: not read, as on main
+        elements = _selected(array, selector, quoting[start]) if name in arrays else []
+        size += sum(len(element) + 1 for element in elements)
         if size > room:
             return None
         words[-1] += value[at:start]
@@ -1381,8 +1383,7 @@ def _git_grep_invocation_pagers(
         if token in _GIT_GLOBAL_EXIT_OPTIONS:
             return []  # git runs ``version`` / ``help`` or prints a path, never grep
         if token in ("-P", "--no-pager", "-p", "--paginate"):
-            # ``-P`` makes git set ``GIT_PAGER=cat``; ``-p`` pages whatever
-            # ``pager.grep`` says.
+            # ``-P`` makes git set ``GIT_PAGER=cat``; ``-p`` pages whatever ``pager.grep`` says.
             paging = "off" if token in ("-P", "--no-pager") else "on"
         elif token in _GIT_GLOBAL_VALUE_OPTIONS:
             if i + 1 < len(sub) and token == "-c":
@@ -1430,16 +1431,15 @@ def _git_grep_invocation_pagers(
         if expanded is None:
             return []  # an expansion longer than the text read is not read
         if "$" in value:
-            room -= sum(len(word) for word in expanded)
+            room -= sum(len(word) + 1 for word in expanded)
         args.extend(expanded)
     last, quiet, stops = _scan_grep_args(args)
     pagers: "dict[str, None]" = {}
-    if not stops and last is not None and last.strip():
-        # ``-O<cmd>`` names the pager itself, so no configured pager runs.
-        pagers[last] = None
-    elif grep_paged and (git_pages or (not stops and (last is not None or not quiet))):
-        # A bare ``-O`` pages with the default pager even under -q; without -O,
-        # grep skips its own pager under -q.
+    explicit = not stops and last is not None and bool(last.strip())
+    if explicit:  # ``-O<cmd>`` is grep's own pager; git may still start one first.
+        pagers[str(last)] = None
+    if grep_paged and (git_pages or not (explicit or stops or (last is None and quiet))):
+        # A bare ``-O`` uses the default pager even under -q; no ``-O`` skips it under -q.
         pagers[default_pager] = None
     return [pager for pager in pagers if pager.strip()]
 
@@ -1498,7 +1498,8 @@ def _git_grep_pager_commands(source: str) -> "list[str]":
             # and this command at ``)``.
             name, appends = opener
             elements = [value for value, _quoting in words]
-            arrays[name] = (arrays.get(name, []) if appends else []) + elements
+            old = arrays.get(name, []) if appends else []
+            arrays[name] = _UNREAD if old is _UNREAD else old + elements
             opener = None
             continue
         if sub[:1] == ["unset"] and "-f" not in sub:
@@ -1508,18 +1509,19 @@ def _git_grep_pager_commands(source: str) -> "list[str]":
         parts = [_assignment_parts(word) for word in sub]
         drops = [_subscript_assignment_name(word) for word in sub]
         if sub and all(p is not None or d is not None for p, d in zip(parts, drops)):
-            # A command of only assignment words: apply the simple ones (last wins,
-            # ``+=`` appends, ``a=(`` opens a literal array), and mark unreadable any
+            # A command of only assignment words: apply the simple ones (a scalar
+            # sets element 0, ``a=(`` opens a literal array), and mark unreadable any
             # array a subscript write touches.
             for index, (part, drop) in enumerate(zip(parts, drops)):
                 if part is None:
-                    arrays.pop(drop or "", None)  # set: the guard above holds for each word
+                    arrays[drop or ""] = _UNREAD  # set: the guard above holds for each word
                     continue
                 name, appends, pvalue = part
                 if index == len(parts) - 1 and command.separator == "(" and not pvalue:
                     opener = (name, appends)
-                else:
-                    arrays[name] = (arrays.get(name, []) if appends else []) + [pvalue]
+                elif not (appends and arrays.get(name) is _UNREAD):  # unknown stays unknown
+                    old = arrays.get(name) or [""]  # a scalar write sets element 0 only
+                    arrays[name] = [(old[0] if appends else "") + pvalue] + old[1:]
             continue
         for pager in _git_grep_invocation_pagers(words, arrays, len(text)):
             commands[pager] = None
