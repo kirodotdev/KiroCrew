@@ -502,7 +502,7 @@ async def _turn_admit(turn: _ChatTurn) -> _Flow | None:
             return _Flow.END
 
     try:
-        cfg = KiroCrewConfig.load()
+        cfg = await asyncio.to_thread(KiroCrewConfig.load)
         loaded_cfg = cfg
         provider_name = cfg.agent.provider
         turn.provider_name = provider_name
