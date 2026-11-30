@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+import os
 from types import SimpleNamespace
 from typing import Any
 
@@ -279,6 +280,106 @@ def test_open_creates_a_slot_over_its_own_or_no_saved_transcript():
     other = f"{APP}-job-2"
     slot, created = _run(_sdk().open(state, other))
     assert created is True and state.created[-1] == (other, APP)
+
+
+# ── open(project=, model=): what POST /api/chat/slots stamps on a create ────
+
+
+class _StampingState(_State):
+    """A state whose create takes a model, as the registry's does."""
+
+    def get_or_create_slot(self, *, name: str, app: str = "", model: str = "") -> _Slot:
+        slot = super().get_or_create_slot(name=name, app=app)
+        slot.model = model
+        slot.project = ""
+        return slot
+
+
+class _Audit:
+    def __init__(self) -> None:
+        self.rows: list[dict[str, Any]] = []
+
+    def log_api_access(self, **row: Any) -> None:
+        self.rows.append(row)
+
+
+def test_open_stamps_the_judged_project_and_the_model_on_a_new_slot(tmp_path):
+    project = tmp_path / "work"
+    project.mkdir()
+    state = _StampingState()
+    slot, created = _run(_sdk().open(state, KEY, project=str(project), model="any-model-id"))
+    assert created is True
+    assert slot.project == os.path.realpath(project) and slot.model == "any-model-id"
+
+
+def test_open_without_a_model_leaves_the_default_to_the_runner():
+    state = _StampingState()
+    slot, created = _run(_sdk().open(state, KEY, model=""))
+    assert created is True and slot.model == ""
+
+
+@pytest.mark.parametrize("model", [3, ["x"], b"x"])
+def test_open_refuses_a_model_that_is_not_text_before_anything(model):
+    state = _StampingState()
+    with pytest.raises(ValueError):
+        _run(_sdk().open(state, KEY, model=model))
+    assert state.created == []
+
+
+@pytest.mark.parametrize("raw", ["missing", "", 3])
+def test_a_project_the_route_refuses_creates_nothing(tmp_path, raw):
+    state = _StampingState()
+    value = str(tmp_path / raw) if raw == "missing" else raw
+    with pytest.raises(chat_slot_sdk.ChatSlotProjectRefused) as refused:
+        _run(_sdk().open(state, KEY, project=value))
+    assert refused.value.code == "not_a_directory"
+    assert state.created == [] and state.get_slot(KEY) is None
+
+
+#: The route check each case trips, and the code its refusal carries.
+_REFUSAL_CODES = {
+    "is_sensitive_canonical_path": "sensitive_path",
+    "voice_runtime_workspace_conflict": "workspace_overlaps_data_home",
+}
+
+
+# One name per case, spelled out, so the facade-patch scan resolves each rebinding.
+@pytest.mark.parametrize(
+    "patched", ["is_sensitive_canonical_path", "voice_runtime_workspace_conflict"]
+)
+def test_a_refused_project_is_audited_under_the_app(tmp_path, monkeypatch, patched):
+    """The route's own check refuses it, and its audit row names the app that asked."""
+    from kiro_crew.dashboard import chat_handlers
+
+    code = _REFUSAL_CODES[patched]
+
+    project = tmp_path / "refused"
+    project.mkdir()
+    audit = _Audit()
+    monkeypatch.setattr(chat_handlers, "sel", lambda: audit)
+    answer: Any = True if patched == "is_sensitive_canonical_path" else "overlap"
+    monkeypatch.setattr(chat_handlers, patched, lambda path: answer)
+    state = _StampingState()
+    with pytest.raises(chat_slot_sdk.ChatSlotProjectRefused) as refused:
+        _run(_sdk().open(state, KEY, project=str(project)))
+    assert refused.value.code == code
+    assert [row["caller"] for row in audit.rows] == [f"app:{APP}"]
+    assert state.created == [] and state.get_slot(KEY) is None
+
+
+def test_an_existing_slot_keeps_its_project_and_model_and_is_not_probed(monkeypatch):
+    from kiro_crew.dashboard import chat_handlers
+
+    def no_probe(raw):
+        raise AssertionError(f"probed {raw!r}")
+
+    monkeypatch.setattr(chat_handlers, "probe_project_dir", no_probe)
+    slot = _Slot()
+    slot.project, slot.model = "/kept", "kept-model"
+    state = _StampingState(slot)
+    again, created = _run(_sdk().open(state, KEY, project="/elsewhere", model="other"))
+    assert again is slot and created is False
+    assert (slot.project, slot.model) == ("/kept", "kept-model") and state.created == []
 
 
 def test_set_title_names_the_slot_once_when_asked():

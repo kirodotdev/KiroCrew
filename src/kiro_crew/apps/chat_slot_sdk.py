@@ -73,6 +73,18 @@ class ChatSlotRefused(PermissionError):
     """The slot or loop is not one of this app's own."""
 
 
+class ChatSlotProjectRefused(ValueError):
+    """``open(project=)`` named a directory the new-chat route refuses (seam level 21).
+
+    *code* is the route's own: ``not_a_directory``, ``sensitive_path`` or
+    ``workspace_overlaps_data_home``.
+    """
+
+    def __init__(self, code: str, message: str) -> None:
+        super().__init__(message)
+        self.code = code
+
+
 def _host(module: str, name: str) -> Any:
     """``module.name``, read when called so a moved or replaced name is seen."""
     return getattr(importlib.import_module(module), name)
@@ -258,7 +270,15 @@ class ChatSlotSDK:
         await _load_window(restored)
         return restored
 
-    async def open(self, state: Any, key: str, *, hidden: bool = False) -> tuple[Any, bool]:
+    async def open(
+        self,
+        state: Any,
+        key: str,
+        *,
+        hidden: bool = False,
+        project: str | None = None,
+        model: str | None = None,
+    ) -> tuple[Any, bool]:
         """This app's slot under *key*, created when absent: ``(slot, created)``.
 
         A slot already under *key* that is not this app's (another app's, or an
@@ -279,9 +299,22 @@ class ChatSlotSDK:
         while ``may_hide_sessions`` holds for this app (read off the event loop);
         otherwise :class:`ChatSlotRefused` and nothing is created. An existing slot
         keeps the mode it has.
+
+        *project* and *model* (seam level 21) are stamped on a new slot only, as
+        ``POST /api/chat/slots`` stamps a create's: *project* is judged by the same
+        check that route runs (``slot_create._resolved_birth_project``: a directory,
+        no Windows share outside the gateway's roots, not a sensitive path, not
+        overlapping the data home), off the event loop and before the last lookup,
+        and a refusal raises :class:`ChatSlotProjectRefused` with the route's code
+        and creates nothing; *model* must be a string, ``""`` the default, which the
+        chat runner resolves at each turn as for any slot. An existing slot keeps the
+        project and model it has, and neither is judged then.
         """
         self.check_key(key)
+        if model is not None and not isinstance(model, str):
+            raise ValueError("model must be a string")
         existing = state.get_slot(key)
+        birth_project = ""
         if existing is None:
             meta = await asyncio.to_thread(self._saved_meta, state, key)
             if meta and str(meta.get("app") or "") != self._app:
@@ -293,21 +326,39 @@ class ChatSlotSDK:
                         f"{self._app!r} may not hide its chats: it must declare "
                         "permissions.hiddenSessions and be enabled and trusted"
                     )
+            if project is not None:
+                birth_project = await self._judged_project(project)
             existing = state.get_slot(key)
         if existing is not None:
             self._require_own(existing)
             await _load_window(existing)
             return existing, False
+        # An empty model leaves the choice to the chat runner, as the route does.
+        chosen: dict[str, Any] = {"model": model} if model else {}
         if hidden:
-            slot = state.get_or_create_slot(name=key, app=self._app, mode=self._app)
+            slot = state.get_or_create_slot(name=key, app=self._app, mode=self._app, **chosen)
         else:
-            slot = state.get_or_create_slot(name=key, app=self._app)
+            slot = state.get_or_create_slot(name=key, app=self._app, **chosen)
         # get_or_create_slot folds the key to the session-file charset and answers
         # a slot already under the folded form; one that is not this app's is
         # refused like an existing one.
         if getattr(slot, "_app", None) != self._app:
             raise ChatSlotRefused(f"chat slot {key!r} is held by someone else")
+        if birth_project and not getattr(slot, "project", ""):
+            slot.project = birth_project
         return slot, True
+
+    async def _judged_project(self, project: str) -> str:
+        """*project* resolved by the new-chat route's own check, or :class:`ChatSlotProjectRefused`."""
+        judge = _host("kiro_crew.dashboard.chat_handlers", "_resolved_birth_project")
+        resolved, refusal = await judge(project, caller=f"app:{self._app}")
+        if refusal is None:
+            return str(resolved)
+        _status, payload = refusal
+        raise ChatSlotProjectRefused(
+            str(payload.get("code") or "not_a_directory"),
+            f"project refused: {payload.get('error') or 'not a directory'}",
+        )
 
     def set_title(self, state: Any, slot: Any, title: str, *, only_untitled: bool = False) -> bool:
         """Title this app's *slot* and push it to the sidebar; whether it was set.

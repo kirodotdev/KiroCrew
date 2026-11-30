@@ -11309,7 +11309,17 @@ rehydrates only a transcript whose `app` is `ctx.name`, so another owner's chat 
 reaches the dashboard, and `open` refuses a key whose saved transcript records any other
 owner, a person's included. A new slot is then created by
 `get_or_create_slot(name=key, app=ctx.name)` with no await after the last lookup, and one
-the folded key lands on that is not the app's is refused too. `open` and `restore` read a
+the folded key lands on that is not the app's is refused too. `open(..., project=, model=)`
+(level 21) stamps a NEW slot as `POST /api/chat/slots` stamps a create's, and an existing
+slot keeps both, unjudged: `project` is judged off the event loop before that last lookup
+by `slot_create._resolved_birth_project`, the one check the route's `_birth_project` also
+runs (a directory; no Windows share outside the gateway's roots, refused before any
+probe; not a sensitive path; not overlapping the data home), audited under
+`app:<ctx.name>` when it refuses, which raises `ChatSlotProjectRefused` (a `ValueError`
+carrying the route's `code`) and creates nothing; `model` must be a string and rides
+`get_or_create_slot(model=)`, `""` leaving the choice to the chat runner's own
+resolution at each turn. `_project_picked` is not set: the app chose the directory, not
+a person. `open` and `restore` read a
 restored sidebar row's window in with `load_window_off_loop`, and `send` raises
 `RuntimeError` on a slot whose window is still pending. Every call that acts on a slot
 (`send`, `reserve`, `discard_queued`,

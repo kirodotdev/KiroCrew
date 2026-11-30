@@ -313,6 +313,7 @@ from kiro_crew.dashboard.chat_api.slot_create import (  # noqa: F401
     _mate_home_locked_response,
     _persist_app_agent_owner,
     _persist_birth_line,
+    _resolved_birth_project,
     _retract_failed_newborn,
     api_chat_slot_create,
 )

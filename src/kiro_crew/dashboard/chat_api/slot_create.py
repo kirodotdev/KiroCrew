@@ -229,14 +229,19 @@ async def _app_hides_own_mode(request: web.Request, body: dict[str, Any], mode: 
     return await asyncio.to_thread(may_hide_sessions, mode)
 
 
-async def _birth_project(request: web.Request, raw: Any) -> tuple[str, web.Response | None]:
-    """A create's ``project``: the resolved directory, or the refusal the project route gives."""
+async def _resolved_birth_project(
+    raw: Any, *, caller: str
+) -> tuple[str, tuple[int, dict[str, Any]] | None]:
+    """A create's ``project``: the resolved directory, or the status and body refusing it.
+
+    The one judgment ``POST /api/chat/slots`` and ``ChatSlotSDK.open(project=)`` ask,
+    with no request: *caller* names who asked on a refusal's audit row.
+    """
     from kiro_crew.hooks import is_unc_shape, unc_probe_allowed
 
+    not_a_directory = (400, {"error": "Not a directory", "code": "not_a_directory"})
     if not isinstance(raw, str) or not raw.strip():
-        return "", web.json_response(
-            {"error": "Not a directory", "code": "not_a_directory"}, status=400
-        )
+        return "", not_a_directory
     # The text can come from an app, so on Windows a share outside the gateway's own
     # roots is refused before any probe: resolving it would open SMB to that host.
     # Off the loop: the first call resolves and caches the trusted roots.
@@ -245,14 +250,10 @@ async def _birth_project(request: web.Request, raw: Any) -> tuple[str, web.Respo
         and is_unc_shape(raw.strip())
         and not await asyncio.to_thread(unc_probe_allowed, raw.strip())
     ):
-        return "", web.json_response(
-            {"error": "Not a directory", "code": "not_a_directory"}, status=400
-        )
+        return "", not_a_directory
     probed = await asyncio.to_thread(probe_project_dir, raw.strip())
     if probed is None or not probed[1]:
-        return "", web.json_response(
-            {"error": "Not a directory", "code": "not_a_directory"}, status=400
-        )
+        return "", not_a_directory
     project, _is_dir, sensitive = probed
     refusal = "sensitive path" if sensitive else ""
     conflict = (
@@ -262,20 +263,27 @@ async def _birth_project(request: web.Request, raw: Any) -> tuple[str, web.Respo
         refusal = "voice runtime overlap"
     if refusal:
         sel().log_api_access(
-            caller=request.get("user", "dashboard"),
+            caller=caller,
             operation="chat_slot_create",
             outcome="denied",
             resources=f"project={project}",
             error=refusal,
         )
         if sensitive:
-            return "", web.json_response(
-                {"error": "Access denied", "code": "sensitive_path"}, status=403
-            )
-        return "", web.json_response(
-            {"error": conflict, "code": "workspace_overlaps_data_home"}, status=400
-        )
+            return "", (403, {"error": "Access denied", "code": "sensitive_path"})
+        return "", (400, {"error": conflict, "code": "workspace_overlaps_data_home"})
     return project, None
+
+
+async def _birth_project(request: web.Request, raw: Any) -> tuple[str, web.Response | None]:
+    """A create's ``project``: the resolved directory, or the refusal the project route gives."""
+    project, refusal = await _resolved_birth_project(raw, caller=request.get("user", "dashboard"))
+    if refusal is None:
+        return project, None
+    status, payload = refusal
+    return "", web.json_response(
+        {"error": payload["error"], "code": payload["code"]}, status=status
+    )
 
 
 async def api_chat_slot_create(request: web.Request) -> web.Response:
