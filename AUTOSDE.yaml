@@ -1292,8 +1292,9 @@ custom-rules:
       `test/test_process_cache_floor_ratchet.py` enforces the common shape, but
       only in a CI run whose checkout already contains it (a PR whose last green
       run is older than the ratchet merges without meeting it), and only for an
-      empty container whose name contains `cache`, `stores` or `memo`. This
-      rule is the review-time check for every shape, read from the base commit.
+      empty container whose name contains `cache`, `stores` or `memo`, or a
+      module-level `None` a function rebinds through `global`. This rule is the
+      review-time check for every shape, read from the base commit.
 
       FLAG a name the diff ADDS at MODULE scope in `src/kiro_crew/` (outside
       `tests/` and `*_tests/` trees) only when ALL three hold:
