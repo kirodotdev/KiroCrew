@@ -2854,7 +2854,8 @@ its spawns, level 20 adds the [verified download](#verified-download-ctxverified
 batch of backend SDK names, each by reference (the Windows sharing-violation retries,
 `restrict_to_owner`, `redact_local_paths`, `WINDOWS_DEVICE_STEMS`,
 `worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`, `rename_noreplace` with
-`RENAME_NOREPLACE_AVAILABLE`, and `iter_fence_spans`); each level includes
+`RENAME_NOREPLACE_AVAILABLE`, and `iter_fence_spans`) with `hide_data_home_secrets` on its
+spawns; each level includes
 every level below it. Several seams
 share level 7, three share level 8, level 10 is shared by the seams of the batch it
 opens, and levels 14, 17, 18 and 21 by the backend SDK names of their batches, so an app that needs one
@@ -2906,7 +2907,8 @@ def read_attachment(path: str, root: str) -> bytes | None:
 A name added after level 7 is feature-detected by name as well, since the level alone
 does not say which batch member a host has: `getattr(sdk, "copy_file_pinned", None)`
 is `None` on a Gateway older than level 14. Keep your own refusal when it is. A keyword
-added later, such as `max_output_bytes` (level 17) or `extra_hidden_dirs` (level 18), is
+added later, such as `max_output_bytes` (level 17), `extra_hidden_dirs` (level 18) or
+`hide_data_home_secrets` (level 21), is
 detected by the level: pass it only when `sdk.SDK_LEVEL` is at least that level, since an
 older spawn raises `TypeError` for it.
 
@@ -2984,6 +2986,7 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `worktree_probe_failure_is_empty_scope(gitdir, base)` | Level 21. After a `git config --worktree ...` probe FAILED, whether it only met the empty worktree scope: `True` only when `config.worktree` is absent under `gitdir`, the raw, unstripped output of `git rev-parse --absolute-git-dir` (or `""` when that failed; `base` anchors a relative one). Anything else answers `False`, so keep your refusal. Run the probe first and ask this after, never the other way round. It runs one `lstat`: call it off the event loop. |
 | `sandboxed_argv(...)`, `sandboxed_argv_async(...)` | Only the preparation, `(argv, env, cleanup)`, for a child whose output you stream yourself. Run that argv with that env, and delete `cleanup`, when it is not `None`, after the child exits. |
 | `extra_hidden_dirs=[...]` on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv` and `sandboxed_argv_async` | Level 18. More files and folders to hide from the child, on top of everything the sandbox mode already hides; nothing the mode hides can be shown by it. A relative path is resolved against your process's working directory. A path that is, holds or sits in one of the Gateway's policy files or the other data-home files sandboxed code must read (`security_policy.json`, `profiles`, the data home itself) raises `ValueError`, because hiding a policy file switches it off rather than protecting it. When the host cannot apply the paths to this child (no sandbox, or your backend is itself already sandboxed) it raises `SandboxUnavailableError`. On every refusal nothing starts. |
+| `hide_data_home_secrets=True` on `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv` and `sandboxed_argv_async` | Level 21. Hides the Gateway's own secrets from the child: every path on the list the Gateway's file tools refuse to read or write (the credential folders such as `~/.aws` and `~/.ssh`, and the data home's secret files such as `.env`, `.local_secret` and `sel_hmac.key`), at the data home's default location and where it actually is, and every other data-home file sandboxed code reads, the ones holding a token among them. Only the four policy files (`security_policy.json`, `profiles`, `admission_policy.json`, `computer_use.json`) stay readable to the child, and are never writable. The list is the Gateway's, read when you spawn, so a path it adds later is hidden too. It only hides, and goes with `extra_hidden_dirs`. Pass a `bool`; anything else raises `TypeError`. When the host cannot apply the paths to this child it raises `SandboxUnavailableError`, as for `extra_hidden_dirs`. Use it for a child that reads files it did not choose, such as a compiler running a document from anywhere. |
 | `kill_and_reap(proc, *, timeout=None)` | A coroutine. Kills a child and its descendants and waits for it, for a `communicate()` you abandoned on a timeout or a cancel. On POSIX the descendants are reached through the child's own process group, so start it with `start_new_session=True`; a descendant that outlives an already-reaped child is not reached. `run_sandboxed_async` covers that case itself. |
 | `is_link_or_junction(path)`, `first_linked_ancestor(path)` | A symlink (or Windows junction) at `path`, or the first linked ancestor above it. |
 | `rmtree_force(path)` | Removes a tree, read-only files included; `True` when it is gone. Never raises. |
@@ -3003,7 +3006,8 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | Level 14. The raster type a file's leading bytes start with (`"image/png"`, `"image/jpeg"`, `"image/gif"`, `"image/webp"` or `"image/bmp"` today), or `None`. It decides from the bytes, never from a filename or a declared type: SVG is never an answer, and a RIFF file that is not WebP (a WAVE, say) is `None`. Pass at least `RASTER_SNIFF_BYTES` leading bytes; a longer buffer answers the same. The answer says what the bytes are, not what to accept: check it against your own allowlist, so a type the Gateway learns to sniff later does not widen what your app takes. On a gateway without it, refuse the file rather than trust its name. |
 
 The sandbox has no option to show a hidden directory or open a sealed one for
-writing (`extra_hidden_dirs` only hides more), the URL check has no option to allow
+writing (`extra_hidden_dirs` and `hide_data_home_secrets` only hide more), the URL check
+has no option to allow
 another port or a private address, and the verified download has no option to follow a
 redirect to another host or skip its digest: those choices are the Gateway's. None of these names needs a permission, because none
 of them adds reach. Your manifest declares nothing for them.

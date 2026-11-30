@@ -47,6 +47,7 @@
  * Level 21 adds a batch of backend SDK names, each by reference (the Windows
  * sharing-violation retries, the owner-only lockdown, the local-path pass, the
  * reserved device names, the empty worktree config scope, the no-reparse open and
- * no-replace rename, and the fenced-code scan).
+ * no-replace rename, and the fenced-code scan), and a hide-only option on a sandboxed
+ * spawn that hides the data home's secrets and keeps the policy files readable.
  */
 export const APP_SDK_LEVEL = 21

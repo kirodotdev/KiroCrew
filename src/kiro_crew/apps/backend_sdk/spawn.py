@@ -5,9 +5,10 @@ choices that keep or tighten the sandbox: the ``standard`` tier (credential home
 hidden, git-over-SSH and the AWS CLI usable) or the ``strict`` one (those hidden
 too). The private chokepoint's other parameters lift a mask, open a write window
 inside a sealed parent or reclassify the child, which is the gateway's decision
-for its own spawns and never an app's, so they are not offered. The one mask option
-offered, ``extra_hidden_dirs`` (seam level 18), only adds: it hides more of the disk
-from the child and lifts nothing the tier hides.
+for its own spawns and never an app's, so they are not offered. The two mask options
+offered only add: ``extra_hidden_dirs`` (seam level 18) hides more of the disk from the
+child, and ``hide_data_home_secrets`` (seam level 21) hides the data home's secrets,
+and neither lifts anything the tier hides.
 
 :func:`run_sandboxed` and :func:`run_sandboxed_async` prepare, run and clean up in
 one call, with the gateway's resource limits applied after ``exec``; prefer them.
@@ -150,14 +151,88 @@ def _within(child: str, parent: str) -> bool:
     return child == parent or child.startswith(parent.rstrip(os.sep) + os.sep)
 
 
-def _ceiling_overlap(path: str) -> str | None:
+#: ``(read-only leaf, one spelling of it)`` pairs, computed once per check.
+_CeilingSpellings = tuple[tuple[str, str], ...]
+
+
+def _ceiling_spellings() -> _CeilingSpellings:
+    return tuple(
+        (target, spelling) for target in _ceiling_targets() for spelling in _spellings(target)
+    )
+
+
+def _ceiling_overlap(path: str, ceilings: _CeilingSpellings | None = None) -> str | None:
     """The read-only leaf *path* is, holds or sits in, or ``None`` when it touches none."""
     mine = _spellings(path)
-    for target in _ceiling_targets():
-        for theirs in _spellings(target):
-            if any(_within(m, theirs) or _within(theirs, m) for m in mine):
-                return target
+    for target, theirs in _ceiling_spellings() if ceilings is None else ceilings:
+        if any(_within(m, theirs) or _within(theirs, m) for m in mine):
+            return target
     return None
+
+
+#: The data-home leaves a ``hide_data_home_secrets`` child may still read: the four
+#: governance ceilings, which in-sandbox code resolves and which read as the permissive
+#: default when hidden. Each is one of the sandbox's read-only leaves
+#: (``sandbox._CREW_READONLY_LEAVES``), so it stays readable and is never writable.
+#: Every other read-only leaf, the ones holding a token or a key among them, is hidden.
+READABLE_CEILING_LEAVES: tuple[str, ...] = (
+    "security_policy.json",
+    "profiles",
+    "admission_policy.json",
+    "computer_use.json",
+)
+
+
+def _crew_leaf_targets(leaves: tuple[str, ...]) -> tuple[str, ...]:
+    """*leaves* as absolute paths under both data-home spellings and a relocated home."""
+    home = str(Path.home())
+    return (
+        *(os.path.join(home, rel) for rel in sandbox._crew_home_entries(leaves)),
+        *sandbox._relocated_crew_targets(leaves),
+    )
+
+
+def _data_home_secret_dirs() -> tuple[str, ...]:
+    """The gateway's own secret paths and the data home's read-only leaves, but four ceilings.
+
+    ``security.sensitive_home_dirs()``, looked up at call time and joined to the home
+    directory as the sandbox joins its own lists, and its data-home leaves re-anchored
+    under a data home moved out from under it (``sandbox._relocated_crew_targets``), so
+    the secrets at the live data home are covered as well: the credential homes,
+    ``.env``, ``live_target.json``, ``.local_secret``, ``sel_hmac.key`` and the rest of
+    that list. Then every read-only leaf of the sandbox (``sandbox._CREW_READONLY_LEAVES``)
+    at the same spellings, so the per-bridge tokens of ``crew-oauth-bridge``, the signed
+    ``session-tokens`` and the other read-only records are hidden too. Only the
+    :data:`READABLE_CEILING_LEAVES` stay readable to the child, and are never writable:
+    an entry that is, holds or sits in one of them is left out. A path the gateway adds
+    to either list reaches the app with the wheel.
+    """
+    # Imported here: the security stack is loaded only by a spawn that asks for this.
+    from kiro_crew import security
+
+    home = str(Path.home())
+    rels = [rel.replace(os.sep, "/") for rel in security.sensitive_home_dirs()]
+    prefixes = tuple(f"{prefix.rstrip('/')}/" for prefix in security.crew_home_prefixes())
+    leaves = dict.fromkeys(
+        rel[len(prefix) :] for rel in rels for prefix in prefixes if rel.startswith(prefix)
+    )
+    hidden_readonly = tuple(
+        leaf for leaf in sandbox._CREW_READONLY_LEAVES if leaf not in READABLE_CEILING_LEAVES
+    )
+    candidates = (
+        *(os.path.join(home, rel) for rel in rels),
+        *sandbox._relocated_crew_targets(tuple(leaves)),
+        *_crew_leaf_targets(hidden_readonly),
+    )
+    readable = tuple(
+        (target, spelling)
+        for target in _crew_leaf_targets(READABLE_CEILING_LEAVES)
+        for spelling in _spellings(target)
+    )
+    kept = (
+        os.path.abspath(path) for path in candidates if _ceiling_overlap(path, readable) is None
+    )
+    return tuple(dict.fromkeys(kept))
 
 
 def _normalized_hidden_dirs(dirs: Iterable[str | os.PathLike[str]] | None) -> tuple[str, ...]:
@@ -183,47 +258,63 @@ def _normalized_hidden_dirs(dirs: Iterable[str | os.PathLike[str]] | None) -> tu
     return tuple(dict.fromkeys(hidden))
 
 
-def _refuse_unsafe_hidden_dirs(hidden: tuple[str, ...], mode: str) -> None:
-    """Refuse *hidden* when it would remove a ceiling, or when this spawn would drop it.
+def _checked_secrets_flag(value: bool) -> bool:
+    if not isinstance(value, bool):
+        raise TypeError(f"hide_data_home_secrets must be a bool, not {type(value).__name__}")
+    return value
 
-    An entry that is, holds or sits in one of the data home's read-only leaves raises
-    ``ValueError``: hiding a ceiling from the process that enforces it reads as the
-    permissive default, so that mask would remove the ceiling rather than protect it.
-    ``sandbox.credential_mask_applies`` names the outcomes that hand back a child the
-    masks never reach (no backend, a spawn already inside a Kiro Crew sandbox); those
-    raise :data:`SandboxUnavailableError`, so the child is not started with the paths
-    readable. It resolves paths and can probe the backend, so it blocks.
+
+def _checked_hidden_dirs(
+    hidden: tuple[str, ...], mode: str, data_home_secrets: bool
+) -> tuple[str, ...]:
+    """*hidden*, plus the data home's secrets when asked, or a refusal.
+
+    An entry of *hidden* that is, holds or sits in one of the data home's read-only
+    leaves raises ``ValueError``: hiding a ceiling from the process that enforces it
+    reads as the permissive default, so that mask would remove the ceiling rather than
+    protect it. *data_home_secrets* adds :func:`_data_home_secret_dirs`, which hides
+    the read-only leaves too and leaves out only the four governance ceilings. ``sandbox.credential_mask_applies`` names the outcomes that
+    hand back a child the masks never reach (no backend, a spawn already inside a Kiro
+    Crew sandbox); those raise :data:`SandboxUnavailableError`, so the child is not
+    started with the paths readable. It resolves paths and can probe the backend, so it
+    blocks.
     """
+    ceilings = _ceiling_spellings()
     for path in hidden:
-        ceiling = _ceiling_overlap(path)
+        ceiling = _ceiling_overlap(path, ceilings)
         if ceiling is not None:
             raise ValueError(
                 f"extra_hidden_dirs may not hide {path}: it overlaps {ceiling}, "
                 "which the sandbox keeps readable and never writable"
             )
+    if data_home_secrets:
+        hidden = tuple(dict.fromkeys((*hidden, *_data_home_secret_dirs())))
     if hidden and not sandbox.credential_mask_applies(mode):
         raise SandboxUnavailableError(
-            "extra_hidden_dirs cannot be applied to a child on this host, so no child was "
+            "the hidden paths cannot be applied to a child on this host, so no child was "
             "started",
             kind="no_backend",
-            detail="the sandbox would not carry extra_hidden_dirs for this spawn",
+            detail="the sandbox would not carry the hidden paths for this spawn",
         )
-
-
-def _hidden_dirs_for(dirs: Iterable[str | os.PathLike[str]] | None, mode: str) -> tuple[str, ...]:
-    hidden = _normalized_hidden_dirs(dirs)
-    if hidden:
-        _refuse_unsafe_hidden_dirs(hidden, mode)
     return hidden
+
+
+def _hidden_dirs_for(
+    dirs: Iterable[str | os.PathLike[str]] | None, mode: str, data_home_secrets: bool
+) -> tuple[str, ...]:
+    hidden = _normalized_hidden_dirs(dirs)
+    secrets = _checked_secrets_flag(data_home_secrets)
+    return _checked_hidden_dirs(hidden, mode, secrets) if hidden or secrets else ()
 
 
 async def _hidden_dirs_off_loop(
-    dirs: Iterable[str | os.PathLike[str]] | None, mode: str
+    dirs: Iterable[str | os.PathLike[str]] | None, mode: str, data_home_secrets: bool
 ) -> tuple[str, ...]:
     hidden = _normalized_hidden_dirs(dirs)
-    if hidden:
-        await asyncio.to_thread(_refuse_unsafe_hidden_dirs, hidden, mode)
-    return hidden
+    secrets = _checked_secrets_flag(data_home_secrets)
+    if not (hidden or secrets):
+        return ()
+    return await asyncio.to_thread(_checked_hidden_dirs, hidden, mode, secrets)
 
 
 class _HiddenOption(TypedDict, total=False):
@@ -257,6 +348,7 @@ def sandboxed_argv(
     env: dict[str, str] | None = None,
     strip_python_env: bool = False,
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
+    hide_data_home_secrets: bool = False,
 ) -> SpawnPlan:
     """``(wrapped argv, scrubbed environment, cleanup path)`` for running *argv*.
 
@@ -272,9 +364,21 @@ def sandboxed_argv(
     overlaps one of the data home's read-only leaves (the governance ceilings among
     them) raises ``ValueError``, and a spawn that would not carry the paths raises
     :data:`SandboxUnavailableError`; nothing is prepared on either.
+
+    ``hide_data_home_secrets=True`` (seam level 21) also hides every path of the
+    gateway's own read+write-blocked list (``security.sensitive_home_dirs()``: the
+    credential homes and the data home's secrets, such as ``.env``,
+    ``live_target.json``, ``.local_secret`` and ``sel_hmac.key``) and every read-only
+    leaf of the data home (the per-bridge tokens of ``crew-oauth-bridge`` and the
+    signed ``session-tokens`` among them), at the data home's default and live
+    locations. Only the four governance ceilings (:data:`READABLE_CEILING_LEAVES`:
+    ``security_policy.json``, ``profiles``, ``admission_policy.json``,
+    ``computer_use.json``) stay readable to the child, and never writable. It only adds
+    masks, and is refused as *extra_hidden_dirs* is when the spawn would not carry
+    them. Pass a bool.
     """
     checked = _checked_mode(mode)
-    hidden = _hidden_dirs_for(extra_hidden_dirs, checked)
+    hidden = _hidden_dirs_for(extra_hidden_dirs, checked, hide_data_home_secrets)
     return sandbox.sandboxed_spawn_argv(
         argv, checked, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
     )
@@ -287,16 +391,18 @@ async def sandboxed_argv_async(
     env: dict[str, str] | None = None,
     strip_python_env: bool = False,
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
+    hide_data_home_secrets: bool = False,
 ) -> SpawnPlan:
     """:func:`sandboxed_argv` prepared off the event loop.
 
     ``kiro_crew.sandbox.sandboxed_spawn_argv_async``: the preparation does
     filesystem work, so it runs on a worker thread and is shielded from
     cancellation, which would otherwise leave its cleanup path behind.
-    *extra_hidden_dirs* is checked as :func:`sandboxed_argv` checks it, off the loop.
+    *extra_hidden_dirs* and *hide_data_home_secrets* are checked and resolved as
+    :func:`sandboxed_argv` does it, off the loop.
     """
     checked = _checked_mode(mode)
-    hidden = await _hidden_dirs_off_loop(extra_hidden_dirs, checked)
+    hidden = await _hidden_dirs_off_loop(extra_hidden_dirs, checked, hide_data_home_secrets)
     return await sandbox.sandboxed_spawn_argv_async(
         argv, checked, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
     )
@@ -360,6 +466,7 @@ def run_sandboxed(
     env: dict[str, str] | None = None,
     strip_python_env: bool = False,
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
+    hide_data_home_secrets: bool = False,
     **run_kwargs: Any,
 ) -> "subprocess.CompletedProcess[Any]":
     """Run *argv* to completion inside the sandbox, under the gateway's resource limits.
@@ -372,11 +479,12 @@ def run_sandboxed(
     Past ``timeout`` the child is killed (its whole tree on Windows); a POSIX
     descendant that outlives it is not, so use :func:`run_sandboxed_async` for a
     child that leaves work running in the background. *extra_hidden_dirs* (seam level
-    18) is checked as :func:`sandboxed_argv` checks it, before anything is prepared.
+    18) and *hide_data_home_secrets* (seam level 21) are checked and resolved as
+    :func:`sandboxed_argv` does it, before anything is prepared.
     """
     forwarded = _checked_run_kwargs(run_kwargs)
     checked = _checked_mode(mode)
-    hidden = _hidden_dirs_for(extra_hidden_dirs, checked)
+    hidden = _hidden_dirs_for(extra_hidden_dirs, checked, hide_data_home_secrets)
     wrapped, scrubbed, cleanup = sandbox.sandboxed_spawn_argv(
         argv, checked, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
     )
@@ -447,6 +555,7 @@ async def run_sandboxed_async(
     cwd: str | None = None,
     max_output_bytes: int | None = None,
     extra_hidden_dirs: Iterable[str | os.PathLike[str]] = (),
+    hide_data_home_secrets: bool = False,
 ) -> "subprocess.CompletedProcess[bytes]":
     """:func:`run_sandboxed` for an event loop, with output captured.
 
@@ -469,12 +578,13 @@ async def run_sandboxed_async(
     bounded reads and discards it. The cap only lowers what is returned: anything but
     a positive int raises ``ValueError`` before anything is prepared.
 
-    *extra_hidden_dirs* (seam level 18) is checked as :func:`sandboxed_argv` checks
-    it, off the loop and before anything is prepared.
+    *extra_hidden_dirs* (seam level 18) and *hide_data_home_secrets* (seam level 21)
+    are checked and resolved as :func:`sandboxed_argv` does it, off the loop and before
+    anything is prepared.
     """
     cap = _checked_output_cap(max_output_bytes)
     checked = _checked_mode(mode)
-    hidden = await _hidden_dirs_off_loop(extra_hidden_dirs, checked)
+    hidden = await _hidden_dirs_off_loop(extra_hidden_dirs, checked, hide_data_home_secrets)
     wrapped, scrubbed, cleanup = await sandbox.sandboxed_spawn_argv_async(
         argv, checked, env=env, strip_python_env=strip_python_env, **_hidden_option(hidden)
     )

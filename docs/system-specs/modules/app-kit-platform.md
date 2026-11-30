@@ -8404,7 +8404,8 @@ level 20 adds the verified download, `ctx.verified_download` with the backend SD
 backend SDK names, each by reference: the Windows sharing-violation retries,
 `restrict_to_owner`, `redact_local_paths`, `WINDOWS_DEVICE_STEMS`,
 `worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`, `rename_noreplace` with
-`RENAME_NOREPLACE_AVAILABLE`, and `iter_fence_spans` (§40). Several seams
+`RENAME_NOREPLACE_AVAILABLE`, and `iter_fence_spans`, with `hide_data_home_secrets` on
+the spawn names (§40). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18 and 21, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
@@ -10799,6 +10800,7 @@ that wants one helper does not pay for the security stack.
 | Sandboxed children | `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv`, `sandboxed_argv_async`, `SandboxUnavailableError` | `sandbox.sandboxed_spawn_argv` then `sandbox.run_limited`; `sandbox.sandboxed_spawn_argv_async` then `sandbox.create_subprocess_limited`; the two preparations alone; `sandbox.SandboxUnavailableError` |
 | Sandboxed children (level 17) | `run_sandboxed_async(..., max_output_bytes=None)`, `OutputLimitExceeded`, `minimal_env(**extra)` | the same spawn with each pipe drained under the cap; `minimal_env` of the `apps.registry` facade, read from its owner `apps.registry_pipeline.subprocess_env` |
 | Sandboxed children (level 18) | `extra_hidden_dirs` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | the chokepoint's own `extra_hidden_dirs`, each entry made absolute once in `spawn._normalized_hidden_dirs`; refused when it overlaps `sandbox._CREW_READONLY_TARGETS` or `sandbox._relocated_crew_targets(_CREW_READONLY_LEAVES)`, or when `sandbox.credential_mask_applies` is `False` |
+| Sandboxed children (level 21) | `hide_data_home_secrets=True` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | `spawn._data_home_secret_dirs`: `security.sensitive_home_dirs()` joined to the home directory, plus its data-home leaves through `sandbox._relocated_crew_targets`, plus every `sandbox._CREW_READONLY_LEAVES` leaf at both data-home spellings and a relocated home, less every entry that overlaps one of the four `spawn.READABLE_CEILING_LEAVES`, forwarded after the caller's `extra_hidden_dirs` as the chokepoint's own `extra_hidden_dirs`; refused when `sandbox.credential_mask_applies` is `False` |
 | Git hooks (level 17) | `git_hook_disable_args(cwd, *, mode, env)`, `git_hook_disable_args_async(cwd, *, mode, env)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner; `git_config_hooks.ConfigHookScanError` |
 | Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
@@ -11003,6 +11005,31 @@ masks (no backend, or a spawn already inside a Kiro Crew sandbox) raises
 `SandboxUnavailableError` rather than start the child with the paths readable. The
 checks resolve paths and can probe the backend, so the async forms run them on a worker
 thread, and every refusal comes before anything is prepared.
+`hide_data_home_secrets` (level 21) is the same mask fed from the gateway's own list
+instead of the caller's: every path of `security.sensitive_home_dirs()` (the credential
+homes, `.env`, `live_target.json`, `.local_secret`, `sel_hmac.key` and the rest of the
+read+write floor), joined to the home directory and re-anchored under a relocated data
+home as the sandbox re-anchors its own leaves, and every read-only leaf of the data home
+at the same spellings, less every entry that is, holds or sits in one of the four
+governance ceilings (`READABLE_CEILING_LEAVES`: `security_policy.json`, `profiles`,
+`admission_policy.json`, `computer_use.json`). That is the maintainer decision on #26967
+(issuecomment-7253353715): the child may read those four, never write them, and every
+secret stays hidden, the read-only leaves that hold a token or a key included, such as
+the per-bridge tokens of `crew-oauth-bridge` and the signed `session-tokens`. Hiding a
+read-only leaf from this one child removes nothing the gateway enforces: the seal stays
+on every other process, and the namespace plan drops a leaf's read-only bind only where
+a mask names that exact path. There is no second list of secrets: a path added to the
+floor or to the read-only set reaches the mask with the wheel, and the four ceilings are
+pinned to be read-only leaves. An app has no other public way to hide those secrets:
+`extra_hidden_dirs` refuses the ceiling entries the floor's whole list carries, and the
+app holds neither the list nor the live data home. It is meant for a child that runs a
+document from anywhere (a TeX compile can typeset any file it reads). It only adds
+masks, it is refused like `extra_hidden_dirs` when the spawn would not carry them, and
+the async forms resolve the list on a worker thread. No entry of the floor holds one of
+the four ceilings, and at both the default and a relocated data home exactly those four
+stay readable while every secret leaf is hidden (pinned in
+`test/test_app_backend_sdk_hidden_dirs.py`), because leaving out an entry that held a
+ceiling would leave out the secrets beside it as well.
 The read has no `admit_hardlinked` or `canonical_gate`. The path gate takes the path
 alone, so neither `canonical_gate` nor `classify_sensitive` is offered: how the check is
 bounded is the gateway's choice. Its answer judges a NAME, so the bytes come from
@@ -11133,7 +11160,8 @@ method `ctx.verified_download`, which the pin tool counts at level 20 through it
 `_CONTEXT_SEAMS`. Level 21 is a fourth batch: `read_bytes_with_retry`,
 `replace_with_retry`, `rename_with_retry`, `restrict_to_owner`, `redact_local_paths`,
 `WINDOWS_DEVICE_STEMS`, `worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`,
-`rename_noreplace`, `RENAME_NOREPLACE_AVAILABLE` and `iter_fence_spans`. A host from level 7
+`rename_noreplace`, `RENAME_NOREPLACE_AVAILABLE` and `iter_fence_spans`, plus the
+keyword `hide_data_home_secrets` on the four spawn names (`_KEYWORD_LEVELS`). A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use

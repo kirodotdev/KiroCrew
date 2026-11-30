@@ -68,7 +68,9 @@ existing file; ``redact_local_paths``, the local-path pass over an error body;
 ``WINDOWS_DEVICE_STEMS``, the reserved device names; ``worktree_probe_failure_is_empty_scope``,
 the empty worktree config scope; ``open_file_no_reparse``, ``rename_noreplace`` and
 ``RENAME_NOREPLACE_AVAILABLE``, the no-reparse open and the no-replace rename; and
-``iter_fence_spans``, the fenced-code scan.
+``iter_fence_spans``, the fenced-code scan. Level 21 also adds ``hide_data_home_secrets``
+on the spawn names, which hides the gateway's own secret list from a child at the
+default and live data home and leaves only the four governance ceilings readable.
 """
 
 APP_SDK_LEVEL = 21

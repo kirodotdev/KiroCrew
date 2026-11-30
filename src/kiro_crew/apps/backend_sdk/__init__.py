@@ -259,12 +259,13 @@ _EXPORT_LEVELS: dict[str, int] = {
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
 #: after the name itself: ``max_output_bytes`` on ``run_sandboxed_async``, and
-#: ``extra_hidden_dirs`` on the four spawn names. A keyword is not an attribute of the
-#: package, so it is not in ``__all__``; the adoption pin tool counts a tree's use of
-#: one as it counts an ``_EXPORT_LEVELS`` name.
+#: ``extra_hidden_dirs`` and ``hide_data_home_secrets`` on the four spawn names. A
+#: keyword is not an attribute of the package, so it is not in ``__all__``; the adoption
+#: pin tool counts a tree's use of one as it counts an ``_EXPORT_LEVELS`` name.
 _KEYWORD_LEVELS: dict[str, int] = {
     "max_output_bytes": 17,
     "extra_hidden_dirs": 18,
+    "hide_data_home_secrets": 21,
 }
 
 __all__ = sorted({"SDK_LEVEL", "BACKEND_SDK_LEVEL", *_LAZY_EXPORTS})
