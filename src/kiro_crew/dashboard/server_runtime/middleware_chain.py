@@ -209,7 +209,8 @@ def _install_dashboard_middlewares(
                 raise
             return method_not_supported(request, exc.headers.get("Allow", ""))
         except PendingEditBlocksSave as exc:
-            logger.info("save refused: %s has a pending change (%s)", exc.leaf, request.path)
+            # %r: the path is URL-decoded, so it may hold a line break.
+            logger.info("save refused: %s has a pending change (%r)", exc.leaf, request.path)
             return web.json_response({"error": str(exc), "code": exc.code}, status=409)
 
     # SEL: log mutating API operations
