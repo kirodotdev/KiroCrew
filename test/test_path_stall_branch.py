@@ -16,6 +16,7 @@ import asyncio
 import copy
 import itertools
 import json
+import logging
 import os
 import re
 import threading
@@ -225,6 +226,56 @@ def test_the_miss_that_charges_once_the_load_allowance_is_gone_is_named_for_it(
 
     assert causes == [StallCause.UNDER_LOAD] * allowance + [StallCause.LOAD_BUDGET_SPENT]
     assert paths._stall_prefix(target) in paths._path_resolve_degraded
+
+
+@pytest.mark.parametrize(
+    ("in_filesystem", "debug_line", "warning_reason"),
+    [
+        pytest.param(
+            True,
+            "timed out blocked in the filesystem",
+            "(stalled mount?)",
+            id="filesystem-stall",
+        ),
+        pytest.param(
+            False,
+            "timed out under load with the prefix's uncharged probes used up; prefix charged",
+            "(under load, uncharged probes used up)",
+            id="load-budget-spent",
+        ),
+    ],
+)
+def test_a_charged_miss_logs_the_branch_that_charged_it(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+    in_filesystem: bool,
+    debug_line: str,
+    warning_reason: str,
+) -> None:
+    """The debug line and the cooldown warning of a charged miss name the branch that charged
+    the prefix, so a busy host's charge does not send the operator after a healthy mount."""
+    target = _candidate(tmp_path)
+    monkeypatch.setattr(
+        paths,
+        "path_resolve_executor",
+        lambda: _StubPool(lambda: SubprocessPoolTimeout("late", child_syscall=_SYSCALL_SAMPLE)),
+    )
+    monkeypatch.setattr(paths, "_child_blocked_in_filesystem", lambda sampled: in_filesystem)
+    if not in_filesystem:
+        for _ in range(paths._PATH_RESOLVE_LOAD_MAX_PROBES):
+            _stall_of(paths._resolved_forms_bounded, target)
+    caplog.clear()
+
+    with caplog.at_level(logging.DEBUG, logger="kiro_crew.security.paths"):
+        _stall_of(paths._resolved_forms_bounded, target)
+
+    messages = [r.getMessage() for r in caplog.records if r.name == "kiro_crew.security.paths"]
+    assert any(debug_line in message for message in messages), messages
+    warnings = [m for m in messages if m.startswith("sensitive-path symlink resolution did not")]
+    assert len(warnings) == 1 and warning_reason in warnings[0], warnings
+    if not in_filesystem:
+        assert not any("filesystem" in m or "stalled mount" in m for m in messages), messages
 
 
 def _cooldown_open(target: str, monkeypatch: pytest.MonkeyPatch) -> paths.PathResolutionStalled:

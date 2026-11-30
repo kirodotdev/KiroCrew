@@ -745,18 +745,23 @@ def _extend_cooldown(prefix: str) -> None:
         _path_resolve_degraded[prefix] = (now + cooldown, stalls)
 
 
-def _mark_stalled(prefix: str, budget: float) -> None:
-    """Record an OBSERVED stall under *prefix*: back off exponentially on repeats.
+def _mark_stalled(prefix: str, budget: float, *, cause: str = StallCause.FILESYSTEM_STALL) -> None:
+    """Record a charged miss under *prefix*: back off exponentially on repeats.
 
-    Only a resolution that actually RAN in a child and timed out blocked in the
-    filesystem is recorded.  A refusal issued because no child took the request,
-    or because the child was on the CPU rather than in a syscall when the budget
-    ran out, says nothing about the filesystem and must not charge the refused
-    prefix -- often the local workspace -- a backoff it never earned, or a
-    transient dual-mount outage would keep refusing healthy paths for the accrued
-    window after the mounts recover.  The log line deliberately omits
-    the path: the token is agent-supplied and is what the gates exist to keep
-    out of clear-text logs.
+    Two misses are recorded, and *cause* names which one this is.  One is a
+    resolution that actually RAN in a child and timed out blocked in the
+    filesystem (:data:`StallCause.FILESYSTEM_STALL`).  The other is a miss with
+    the child off the filesystem after the prefix's uncharged load-arm probes are
+    used up (:data:`StallCause.LOAD_BUDGET_SPENT`): it says nothing about the
+    mount, and is charged only to bound the event-loop time repeated probes can
+    spend (:func:`_load_arm_budget_spent`).  A refusal issued because no child
+    took the request, or because the child was on the CPU rather than in a
+    syscall while those probes last, says nothing about the filesystem and must
+    not charge the refused prefix -- often the local workspace -- a backoff it
+    never earned, or a transient dual-mount outage would keep refusing healthy
+    paths for the accrued window after the mounts recover.  The log line
+    deliberately omits the path: the token is agent-supplied and is what the
+    gates exist to keep out of clear-text logs.
     """
     now = _path_resolve_clock()
     with _path_resolve_lock:
@@ -770,10 +775,14 @@ def _mark_stalled(prefix: str, budget: float) -> None:
         )
         _path_resolve_degraded[prefix] = (now + cooldown, stalls)
     logger.warning(
-        "sensitive-path symlink resolution did not complete in %.1fs (stalled "
-        "mount?); refusing paths under the stalled prefix for the next %.0fs "
-        "(stall #%d)",
+        "sensitive-path symlink resolution did not complete in %.1fs (%s); refusing "
+        "paths under the stalled prefix for the next %.0fs (stall #%d)",
         budget,
+        (
+            "under load, uncharged probes used up"
+            if cause == StallCause.LOAD_BUDGET_SPENT
+            else "stalled mount?"
+        ),
         cooldown,
         stalls,
     )
@@ -1022,13 +1031,16 @@ def _run_resolution_bounded(
             # prefix.
             logger.debug("sensitive-path resolution timed out under load; prefix not charged")
             raise PathResolutionStalled(expanded, prefix, cause=StallCause.UNDER_LOAD) from None
-        logger.debug("sensitive-path resolution timed out blocked in the filesystem")
-        _mark_stalled(prefix, budget)
-        raise PathResolutionStalled(
-            expanded,
-            prefix,
-            cause=StallCause.FILESYSTEM_STALL if blocked else StallCause.LOAD_BUDGET_SPENT,
-        ) from None
+        cause = StallCause.FILESYSTEM_STALL if blocked else StallCause.LOAD_BUDGET_SPENT
+        if blocked:
+            logger.debug("sensitive-path resolution timed out blocked in the filesystem")
+        else:
+            logger.debug(
+                "sensitive-path resolution timed out under load with the prefix's uncharged "
+                "probes used up; prefix charged"
+            )
+        _mark_stalled(prefix, budget, cause=cause)
+        raise PathResolutionStalled(expanded, prefix, cause=cause) from None
     except PathResolutionStalled:
         # The worker itself refused (a transport fault to the child): fail-closed,
         # exactly like a stall, and never the lexical forms.
