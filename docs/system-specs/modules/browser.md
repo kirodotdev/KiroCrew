@@ -1836,15 +1836,24 @@ link-local, reserved, alternate- or percent-encoded IP or host name, non-ASCII
 host, parser-differential and non-HTTP forms are refused. A host NAME the gate
 admits is then resolved in the gateway (`browser_harness/host_vet.py`: one lookup,
 5 s timeout, answers reused for 30 s) and refused when any address it answers with
-is not public (`link_unfurl.address_is_not_public`), before the request
-(`url_blocked`) and on every landing, frame read, `tabs list` and named `js` target
-(`ops.url_passes`). A split-horizon intranet name that resolves to a private address
-is refused too, as for link previews. A name that does not resolve there (or not
+is loopback, unspecified, link-local or one of the few cloud metadata addresses
+outside those ranges (AWS and GCP over IPv6, Alibaba Cloud) (`host_vet._answer_is_inward`, which also
+judges the IPv4 inside a `::ffff:0:0/96` or `64:ff9b::/96` answer), before the
+request (`url_blocked`) and on every landing, frame read, `tabs list` and named `js`
+target (`ops.url_passes`). That keeps a page from steering the agent onto this
+computer or the cloud metadata service. Private, CGNAT `100.64.0.0/10`, ULA,
+benchmark `198.18.0.0/15` and NAT64 answers are admitted: a fake-ip TUN proxy
+(Clash, Surge, sing-box) answers every name from `198.18.0.0/15`, DNS64 answers
+`64:ff9b::/96`, and intranet, VPN and Tailscale names answer private addresses, so
+refusing them refused almost every site on such networks. A literal private IP in
+the URL is still refused by the spelling gate, but that is a check on how the URL
+is written: a name that answers the same private address opens, so neither check
+is an intranet fence. A name that does not resolve there (or not
 within the timeout) is admitted, as before the lookup existed, and its page is
 judged once it loads: the relay enables `Network` on its own session of each agent
 tab and keeps, per host, the remote address of the tab's last document response
 (`CdpRelay.document_remote`, any frame); a landing on such a name whose document,
-read for the tab the daemon is on, came from a non-public address on the URL's own
+read for the tab the daemon is on, came from an inward address (the same rule) on the URL's own
 port is blanked (`host_vet.landing_inward`). A failed lookup is reused for 30 s like
 an answer (a host longer than 253 characters is never looked up or kept), and `tabs list` and frame reads look their hosts up at once. No proxy
 setting of this computer is consulted for the browser, since Chrome routes by its
