@@ -443,7 +443,7 @@ class HttpBackendUpstream:
         self.status = status
         self.calls: list[dict] = []
 
-    def request(self, method, url, *, headers, data, allow_redirects):
+    def request(self, method, url, *, headers, data, allow_redirects, proxy=None):
         return _Pending(self, method, url, headers, data, allow_redirects)
 
     async def close(self) -> None:
