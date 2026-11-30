@@ -324,6 +324,9 @@ async def test_dev_fleet_run_cmd_carries_the_disable(
 ) -> None:
     from kiro_crew.apps.builtins.dev_fleet import runtime
 
+    # A fresh trusted-bin cache: `_run_cmd` resolves the bare `git` through it, and an
+    # entry another test in this worker left behind would decide the lookup instead.
+    monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
     _plant(repo, tmp_path / "marker")
     seen: list[list[str]] = []
 
@@ -341,6 +344,8 @@ async def test_dev_fleet_run_cmd_carries_the_disable(
 async def test_dev_fleet_run_cmd_refuses_on_scan_failure(repo: Path, monkeypatch) -> None:
     from kiro_crew.apps.builtins.dev_fleet import runtime
 
+    # A fresh trusted-bin cache, as in the test above.
+    monkeypatch.setattr(runtime, "_TRUSTED_BIN_CACHE", {})
     with (repo / ".git" / "config").open("a") as fh:
         fh.write('[hook "a=b"]\n\tcommand = true\n')
     monkeypatch.setattr(runtime, "sandboxed_spawn_argv", lambda *a, **k: pytest.fail("spawned"))
