@@ -330,7 +330,7 @@ _SHIPPED_PINS = [
         "version": "0.1.4",
         "treeSha256": "8a0ed67bccc9624e874569c90f545189afc1ca83a9e6e9f7792c2ef766af5a9e",
         "archiveSha256": "5082d2fcab5db742973aad3e8c5ecf27db8c69ac74a8e75f50048601a3246ab6",
-        "minAppSdkLevel": 14,
+        "minAppSdkLevel": 21,
         "legacyNav": {"route": "/meetings", "icon": "CalendarClock"},
         # ``adoption_pin.py freeze meetings``: the copy at the parent of the commit
         # that deleted it, its ``agentReadOnlyDirs`` included (§ 33 row 9).

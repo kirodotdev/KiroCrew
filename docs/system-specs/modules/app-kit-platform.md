@@ -8400,9 +8400,13 @@ exfiltration-URL check, `DENIED_ROOT_PARTS`, `minimal_env`, the git hook overrid
 (§40); level 18 adds a third batch: the trusted tool lookups, the host agent-template
 values, the bind-address predicate and `extra_hidden_dirs` on the spawn names (§40); level 19 adds the SDK's `FileTree` (§18n);
 level 20 adds the verified download, `ctx.verified_download` with the backend SDK's
-`verified_download` and `VerifiedDownloadError` (§40). Several seams
+`verified_download` and `VerifiedDownloadError` (§40); level 21 adds a fourth batch of
+backend SDK names, each by reference: the Windows sharing-violation retries,
+`restrict_to_owner`, `redact_local_paths`, `WINDOWS_DEVICE_STEMS`,
+`worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`, `rename_noreplace` with
+`RENAME_NOREPLACE_AVAILABLE`, and `iter_fence_spans` (§40). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
-batches share levels 14, 17 and 18, so an app that needs one
+batches share levels 14, 17, 18 and 21, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
 older host and degrade, instead of failing on a missing attribute.
 
@@ -10781,23 +10785,29 @@ that wants one helper does not pay for the security stack.
 |---|---|---|
 | Sensitive paths | `is_sensitive_path(path)`, `contains_sensitive_path(directory)` | `security.is_sensitive_path`, `security.path_contains_sensitive` |
 | Sensitive paths (level 17) | `DENIED_ROOT_PARTS` | `security.DENIED_ROOT_PARTS`, bound when `backend_sdk.paths` is imported |
+| Path names (level 21) | `WINDOWS_DEVICE_STEMS` | `constants.WINDOWS_DEVICE_STEMS`, bound when `backend_sdk.paths` is imported |
 | Files | `read_bytes_nofollow(path, *, within_root, max_bytes, within_root_is_canonical)`, `FileTooLargeError` | `hooks.safe_read_file_bytes_nolink`, `hooks.FileTooLargeError` |
 | Files (level 14) | `canonical_file_path(path)` | `hooks.validate_file_path`, called with the path alone |
 | Files | `atomic_write(path, content, *, fsync, mode, newline, restrict_to_owner)`, `ensure_owner_only_dir(path)` | `atomic_write.atomic_write`, `owner_only_files.ensure_directory` |
+| Files (level 21) | `read_bytes_with_retry(path, *, max_bytes)`, `replace_with_retry(src, dst)`, `rename_with_retry(src, dst)`, `restrict_to_owner(path)` | `atomic_write.read_bytes_with_retry`, `atomic_write.replace_with_retry` (its count arm: no `budget_s`), `atomic_write.rename_with_retry`; `platform_compat.restrict_to_owner` (owner `platform_owner_compat`) |
 | Pinned paths (level 14) | `supports_pinned_walk()`, `is_reparse_point(path)`, `pin_parent(resolved_parent, *, what)`, `copy_file_pinned(src, dst, *, dir_fd, name, force_mode, max_bytes, expected_src_ident, on_skip, on_created)`, `fd_real_path(fd)`, `PinnedPathRefusal` | the `pinned_fs` names of the same spelling |
+| Pinned paths (level 21) | `open_file_no_reparse(path, *, nonblocking)`, `rename_noreplace(src, dst, *, src_dir_fd, dst_dir_fd)`, `RENAME_NOREPLACE_AVAILABLE` | the `platform_compat` names of the same spelling (owners `platform_compat_links` and `platform_compat_files`), bound in `backend_sdk.pinned_leaf`; the flag is bound when that submodule is imported |
 | Redaction | `scrub_outbound(text)`, `ScrubResult` | `apps.scrub_sdk.ScrubSDK.outbound` (the `ctx.scrub` pass) |
+| Redaction (level 21) | `redact_local_paths(text)` | `security.redact_local_paths` (owner `security.redaction`) |
 | Content checks (level 17) | `iter_credential_matches(text)`, `CREDENTIAL_PLACEHOLDER`, `contains_exfiltration_url(text)` | `security.iter_credential_matches`; `security.REDACTED_CREDENTIAL_TAG`, bound when `backend_sdk.content` is imported; `security.scan_exfiltration_urls`, answered as a bool |
 | Audit | `audit_log(app_name=None)`; its `record_or_raise` (level 17), which is `ctx.audit`'s too | `apps.audit_sdk.AuditSDK` (the `ctx.audit` writer); `record_or_raise` is `sel.log_api_access` with `critical=True` |
 | Sandboxed children | `run_sandboxed`, `run_sandboxed_async`, `sandboxed_argv`, `sandboxed_argv_async`, `SandboxUnavailableError` | `sandbox.sandboxed_spawn_argv` then `sandbox.run_limited`; `sandbox.sandboxed_spawn_argv_async` then `sandbox.create_subprocess_limited`; the two preparations alone; `sandbox.SandboxUnavailableError` |
 | Sandboxed children (level 17) | `run_sandboxed_async(..., max_output_bytes=None)`, `OutputLimitExceeded`, `minimal_env(**extra)` | the same spawn with each pipe drained under the cap; `minimal_env` of the `apps.registry` facade, read from its owner `apps.registry_pipeline.subprocess_env` |
 | Sandboxed children (level 18) | `extra_hidden_dirs` on `sandboxed_argv`, `sandboxed_argv_async`, `run_sandboxed` and `run_sandboxed_async` | the chokepoint's own `extra_hidden_dirs`, each entry made absolute once in `spawn._normalized_hidden_dirs`; refused when it overlaps `sandbox._CREW_READONLY_TARGETS` or `sandbox._relocated_crew_targets(_CREW_READONLY_LEAVES)`, or when `sandbox.credential_mask_applies` is `False` |
 | Git hooks (level 17) | `git_hook_disable_args(cwd, *, mode, env)`, `git_hook_disable_args_async(cwd, *, mode, env)`, `GitHookScanError` | `git_config_hooks.config_hook_disable_args_sandboxed` and its `_async` form, with `sandbox.sandboxed_spawn_argv` as the spawner; `git_config_hooks.ConfigHookScanError` |
+| Git scope (level 21) | `worktree_probe_failure_is_empty_scope(gitdir, base)` | `git_worktree_scope.worktree_probe_failure_is_empty_scope` |
 | Process and locks | `IS_WINDOWS`, `IS_MACOS`, `IS_LINUX`, `IS_POSIX`, `kill_and_reap`, `is_link_or_junction`, `first_linked_ancestor`, `rmtree_force`, `file_lock` | the `platform_compat` names of the same spelling |
 | Process and locks (level 18) | `address_covers_loopback(address)` | `platform_compat.address_covers_loopback` |
 | Host tools (level 18) | `trusted_git_bin()`, `trusted_system_bin(name)`, `uv_executable()`, `nvm_version_bin_dirs()`, `agent_template_host_values()` | `platform_compat.trusted_git_bin` and `trusted_system_bin`; `env.resolve_uv`; `env.nvm_version_bin_dirs`; `apps.agent_template_values.host_values` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
 | Outbound URLs (level 14) | `vet_public_url(url)`, `UrlRejectedError`, `address_is_not_public(address)` | `link_unfurl.vet_unfurl_url`, `link_unfurl.UnfurlRejected`, `link_unfurl.address_is_not_public` |
 | Media type (level 14) | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | `messaging.raster.sniff_raster_mime`, `messaging.raster.SNIFF_BYTES` |
+| Markdown (level 21) | `iter_fence_spans(text)` | `messaging.split.iter_fence_spans` |
 
 **Same safety semantics.** A read refuses exactly what the private read refuses and
 raises the gateway's own `FileTooLargeError`; the path gate answers exactly what
@@ -10857,6 +10867,27 @@ them takes an app name, and another app's directory is a path outside the caller
 data; the app holds its own checkout and `ctx.data_dir`. `address_covers_loopback` is a
 predicate over a bind-address string the caller holds. None of these opens, lists or
 enumerates anything a same-user process could not read itself.
+The level-21 names are delegates to functions the gateway already runs on its own
+files, so each repeats, narrows or refuses a call the app's own process could make:
+the three retries repeat one `os.replace`, `os.rename` or read only on a Windows
+`PermissionError`, off the event loop, under the gateway's own budget (the private
+`replace_with_retry`'s `budget_s` is not offered, as no app uses it).
+`read_bytes_with_retry` is a plain read that follows links and asks no gate, which its
+docstring and the api-reference row say: a path a person named is read through
+`read_bytes_nofollow`. `restrict_to_owner` only narrows who can open a file the caller
+already owns. `open_file_no_reparse` offers `nonblocking` and not the private
+`links_only`, which narrows the Windows refusal, or `deny_write`, which no app in the
+batch uses. `rename_noreplace` raises `NotImplementedError` where it cannot keep the
+no-replace contract, and nothing offers a check-then-rename fallback.
+`redact_local_paths` returns the private pass's notes, which count lengths and quote no
+path; it removes paths, not credentials, so `scrub_outbound` stays the one way text
+leaves. `worktree_probe_failure_is_empty_scope` and `iter_fence_spans` are predicates and
+scanners over what the caller holds. The pin tool counts each name as a whole word
+(§33), so `restrict_to_owner` is also counted where a tree passes it as
+`atomic_write`'s level-7 keyword, and a tree that vendors a function under one of these
+names (the meetings pin's `replace_with_retry` and `read_bytes_with_retry`) is counted at
+level 21 too; the meetings row carries `minAppSdkLevel` 21 for that reason, which a
+host at this level always meets.
 
 **Verified download** (level 20). `verified_download(url, dest, *, sha256, size)` in a
 spawned backend and `ctx.verified_download(...)` in-process are one call,
@@ -11099,7 +11130,10 @@ package attributes: `max_output_bytes` on `run_sandboxed_async`
 `extra_hidden_dirs` on the four spawn names (`_KEYWORD_LEVELS`). Level 20 is the
 verified download: `verified_download` and `VerifiedDownloadError`, plus the context
 method `ctx.verified_download`, which the pin tool counts at level 20 through its
-`_CONTEXT_SEAMS`. A host from level 7
+`_CONTEXT_SEAMS`. Level 21 is a fourth batch: `read_bytes_with_retry`,
+`replace_with_retry`, `rename_with_retry`, `restrict_to_owner`, `redact_local_paths`,
+`WINDOWS_DEVICE_STEMS`, `worktree_probe_failure_is_empty_scope`, `open_file_no_reparse`,
+`rename_noreplace`, `RENAME_NOREPLACE_AVAILABLE` and `iter_fence_spans`. A host from level 7
 to 13 has the
 package without the name, so an app feature-detects the name with `getattr` and keeps its
 own refusal, and the pin tool counts a tree that names the package and the name as a use
@@ -11112,8 +11146,7 @@ to the app-owned chat slot seam of ruling item 4),
 install steps (`asset_downloader.open_staging_nofollow` and `install_verified`; the
 verified download is the public form of `download_to`), `executors.subprocess_executor`,
 `config.loader.config_dir` and `KiroCrewConfig`, `platform.boot_platform`,
-`security.redact_local_paths`,
-`atomic_write.read_bytes_with_retry`, `owner_only_files.mkdirs_owner_only` and
+`owner_only_files.mkdirs_owner_only` and
 `owner_only_opener_for`, `sandbox.effective_sandbox_mode`, and the domain modules
 (`crew_log`, `knowledge`, `deploy`, `transcribe`, `vector_memory`, `cron`,
 `notifications.bus`). `platform.boot_platform` was vetted for level 17 and left out: it
@@ -11153,7 +11186,9 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/process.py`, `apps/backend_sdk/urls.py`, `apps/backend_sdk/media.py`,
 `apps/backend_sdk/pinned.py`, `apps/backend_sdk/content.py`,
 `apps/backend_sdk/git_hooks.py`, `apps/backend_sdk/tools.py`,
-`apps/backend_sdk/download.py`, `apps/download_sdk.py`, `apps/audit_sdk.py`
+`apps/backend_sdk/download.py`, `apps/backend_sdk/git_scope.py`,
+`apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/download_sdk.py`,
+`apps/audit_sdk.py`
 (`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
 `ctx.audit`, `ctx.verified_download`), `apps/agent_template_values.py` (`host_values`),
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
@@ -11164,8 +11199,8 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_pinned.py`, `test/test_app_backend_sdk_content.py`,
 `test/test_app_backend_sdk_git_hooks.py`, `test/test_app_backend_sdk_output_cap.py`,
 `test/test_app_backend_sdk_tools.py`, `test/test_app_backend_sdk_hidden_dirs.py`,
-`test/test_app_backend_sdk_download.py`, `test/test_audit_sdk.py` and
-`test/test_builtin_adoption_pins.py`.
+`test/test_app_backend_sdk_download.py`, `test/test_app_backend_sdk_by_reference.py`,
+`test/test_audit_sdk.py` and `test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 
 ## 41. App-owned chat slots (seam level 7)

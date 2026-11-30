@@ -60,6 +60,15 @@ Level 20 adds the verified download: ``ctx.verified_download`` in-process and th
 backend SDK's ``verified_download`` and ``VerifiedDownloadError`` in a spawned backend.
 One https file, pinned by its sha256 and exact size, into the app's own data
 directory, with one fetch per destination folder at a time.
+
+Level 21 adds backend SDK names, one batch, each by reference to the gateway's own:
+``read_bytes_with_retry``, ``replace_with_retry`` and ``rename_with_retry``, the
+Windows sharing-violation retries; ``restrict_to_owner``, the owner-only lockdown of an
+existing file; ``redact_local_paths``, the local-path pass over an error body;
+``WINDOWS_DEVICE_STEMS``, the reserved device names; ``worktree_probe_failure_is_empty_scope``,
+the empty worktree config scope; ``open_file_no_reparse``, ``rename_noreplace`` and
+``RENAME_NOREPLACE_AVAILABLE``, the no-reparse open and the no-replace rename; and
+``iter_fence_spans``, the fenced-code scan.
 """
 
-APP_SDK_LEVEL = 20
+APP_SDK_LEVEL = 21

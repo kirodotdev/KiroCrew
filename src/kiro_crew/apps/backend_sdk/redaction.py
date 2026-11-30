@@ -1,10 +1,14 @@
-"""Outbound redaction: ``ctx.scrub.outbound`` for code that holds no context."""
+"""Outbound redaction: ``ctx.scrub.outbound`` for code that holds no context.
+
+The gateway's local-path pass for an error body is here too (seam level 21).
+"""
 
 from __future__ import annotations
 
+from kiro_crew import security
 from kiro_crew.apps.scrub_sdk import ScrubResult, ScrubSDK
 
-__all__ = ["ScrubResult", "scrub_outbound"]
+__all__ = ["ScrubResult", "redact_local_paths", "scrub_outbound"]
 
 
 def scrub_outbound(text: str) -> ScrubResult:
@@ -18,3 +22,18 @@ def scrub_outbound(text: str) -> ScrubResult:
     ``ctx.scrub``.
     """
     return ScrubSDK().outbound(text)
+
+
+def redact_local_paths(text: str) -> tuple[str, list[str]]:
+    """*text* with every absolute host path replaced, and a note per path (level 21).
+
+    ``kiro_crew.security.redact_local_paths``, looked up at call time: the pass the
+    gateway runs over an OS or subprocess error (``[Errno 2] No such file or
+    directory: '/home/<user>/...'``) before the message reaches a browser, so the
+    account name and the on-disk layout are not disclosed (CWE-209). Each note counts a
+    redacted path's length and quotes none of it. It removes paths only, not
+    credentials: text that leaves the machine still goes through
+    :func:`scrub_outbound`.
+    """
+    redacted, notes = security.redact_local_paths(text)
+    return redacted, list(notes)
