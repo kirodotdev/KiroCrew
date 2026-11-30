@@ -84,9 +84,13 @@ describe('ErrorCard: the host cannot build a sandbox', () => {
   })
 
   it('names the Crew\'s owner when the owner label is only the machine name', async () => {
-    stubFetch(false, 'ip-10-0-0-1.ec2.internal', true)
+    const fetch = stubFetch(false, 'ip-10-0-0-1.ec2.internal', true)
     mount()
-    expect(await screen.findByText("This Crew's computer can't start chats right now. Ask the Crew's owner to check it.", {}, { timeout: CHAIN_TIMEOUT_MS })).toBeInTheDocument()
+    // The unnamed line also shows before the mode answers, so wait for that answer first.
+    await waitFor(() => expect(fetch).toHaveBeenCalledWith(expect.stringContaining('/api/shared-crew/mode'), expect.anything()), { timeout: CHAIN_TIMEOUT_MS })
+    await act(async () => {})
+    expect(screen.getByText("This Crew's computer can't start chats right now. Ask the Crew's owner to check it.")).toBeInTheDocument()
+    expect(screen.getByTestId('error-card')).not.toHaveTextContent('ip-10-0-0-1')
   })
 
   it('keeps Resume for a teammate when the refusal was momentary, and says to press it', async () => {

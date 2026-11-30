@@ -1,8 +1,9 @@
 /**
  * Isolated capture entry for #44953: a Shared Crew whose owner is known only by
  * this machine's host name (a team Crew key on EC2), read by a relay teammate.
- * Renders the REAL `ChatSidebar` (session creator bylines and participant chips)
- * and the REAL `MessageByline` over the dashboard's own query client; the harness
+ * Renders the REAL `ChatSidebar` (session creator bylines, participant chips and
+ * the Started by filter), the REAL `MessageByline` and the REAL chat `ErrorCard`
+ * for a host that cannot build a sandbox, over the dashboard's own query client; the harness
  * (`scripts/capture-44953-owner-machine-name.mjs`) answers the Shared Crew routes.
  *
  * Query string: ?theme=dark|light
@@ -20,6 +21,7 @@ import { ThemeProvider } from '../src/hooks/useTheme'
 import { queryClient } from '../src/api/queryClient'
 import ChatSidebar from '../src/pages/ChatSidebar'
 import { MessageByline } from '../src/pages/chat/shared-crew/MessageByline'
+import { ErrorCard } from '../src/pages/chat/ErrorCard'
 import type { ChatSlot } from '../src/types'
 import '../src/index.css'
 
@@ -65,6 +67,12 @@ function Harness() {
           <div className="rounded-lg ring-1 ring-border px-3 py-2">Draft the relay rollout checklist.</div>
         </div>
         <div className="self-start max-w-[70%] text-muted">Here is the checklist ...</div>
+        <div className="w-full max-w-[560px]" data-testid="capture-sandbox-card">
+          <ErrorCard
+            content="host_sandbox_unavailable: Sandbox backend unavailable and allow_unsandboxed_exec is not set."
+            meta={{ code: 'host_sandbox_unavailable', at: '2026-11-30T05:54:00+00:00' }}
+          />
+        </div>
       </div>
     </div>
   )

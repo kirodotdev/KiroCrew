@@ -1,7 +1,8 @@
 /**
  * Screenshot harness for #44953: a Shared Crew owner known only by this machine's
- * host name reads "Crew owner" on the session list and the message byline, not
- * as an EC2 private DNS name.
+ * host name reads "Crew owner" on the session list, the message byline, the
+ * Started by filter and a teammate's host sandbox card, not as an EC2 private
+ * DNS name.
  *
  * Gateway-free, like capture-18153: an in-process vite dev server serves the
  * build-excluded entry `capture/owner-machine-name.html`, which mounts the REAL
@@ -29,6 +30,8 @@ const unavailable = state => ({ state })
 
 /** The Shared Crew answers a relay teammate reads; `machine` adds this PR's field. */
 const sharedCrew = machine => ({
+  // A teammate's tab: the host sandbox card shows them the one-line ask.
+  '/api/auth/me': { user: 'ann', app: '', owner_ok: false },
   '/api/shared-crew/capabilities': {
     schema_version: 1, attribution: 'available', presence: 'available', queueing: 'unavailable',
     containment: 'unavailable', containment_level: 'none', authoritative_directory: 'unavailable',
@@ -69,7 +72,7 @@ const browser = await chromium.launch({ executablePath: chromiumExecutable() })
 try {
   for (const machine of ['0', '1']) {
     for (const theme of ['light', 'dark']) {
-      const context = await browser.newContext({ deviceScaleFactor: 2, viewport: { width: 1000, height: 520 } })
+      const context = await browser.newContext({ deviceScaleFactor: 2, viewport: { width: 1000, height: 640 } })
       const page = await context.newPage()
       page.on('pageerror', e => { console.log(`FAIL pageerror — ${e.message}`); failed = true })
       await stubDashboardApi(page, {
@@ -91,16 +94,36 @@ try {
       await page.waitForTimeout(400)
       const creators = await page.locator('[data-testid="session-creator-byline"]').allInnerTexts()
       const byline = await page.locator('[data-testid="message-byline"]').first().innerText()
-      if (machine === '1') {
+      const card = page.getByTestId('capture-sandbox-card')
+      await card.getByText(/Ask .* to check it\./).waitFor({ timeout: 30_000 })
+      const cardText = await card.innerText()
+      const after = machine === '1'
+      const tag = after ? 'after' : 'before'
+      if (after) {
         check(`after/${theme}: byline reads Crew owner`, byline.trim() === 'Crew owner', byline)
         check(`after/${theme}: no creator names the host`, creators.every(t => !t.includes(HOST)), creators.join(' | '))
         check(`after/${theme}: a creator reads Crew owner`, creators.some(t => t.includes('Crew owner')), creators.join(' | '))
+        check(`after/${theme}: the card asks the Crew's owner`, cardText.includes("Ask the Crew's owner") && !cardText.includes(HOST), cardText)
       } else {
         check(`before/${theme}: byline names the host`, byline.includes(HOST), byline)
+        check(`before/${theme}: the card names the host`, cardText.includes(`Ask ${HOST}`), cardText)
       }
-      const file = `${OUT}/${machine === '1' ? 'after' : 'before'}-${theme}.png`
+      const file = `${OUT}/${tag}-${theme}.png`
       await page.screenshot({ path: file })
       console.log(`wrote ${file}`)
+
+      // The Started by section of the Sort and filter menu.
+      await page.click('button[aria-label="Sort and filter sessions"]')
+      const ownerRow = page.locator(`[data-testid="creator-filter-name-${OWNER.id}"]`)
+      await ownerRow.waitFor({ state: 'visible', timeout: 15_000 })
+      const ownerLabel = (await ownerRow.innerText()).trim()
+      if (after) check(`after/${theme}: the filter names the owner Crew owner once`, ownerLabel === 'Crew owner', ownerLabel)
+      else check(`before/${theme}: the filter names the host`, ownerLabel === `${HOST} (Crew owner)`, ownerLabel)
+      await ownerRow.scrollIntoViewIfNeeded()
+      await page.waitForTimeout(300)
+      const menuFile = `${OUT}/${tag}-filter-${theme}.png`
+      await page.screenshot({ path: menuFile })
+      console.log(`wrote ${menuFile}`)
       await context.close()
     }
   }
