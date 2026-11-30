@@ -6036,6 +6036,9 @@ feature does not widen or change:
   The connector credential is per device and
   gateway, sealed under an OS keyring key (`protected_store.py`, tools resolved
   with `trusted_system_bin_quiet`), and sent only after the gateway proved itself.
+  The connect upgrade follows no redirect (`apps.app_web_origin._NO_REDIRECTS`),
+  so the unproved peer on the forwarded port cannot send the device id and nonce
+  headers to another URL.
 - **Shared local permission audits:** local grant operations emit once after their
   committed mutation with the entry point's HTTP subject, `cli` or `desktop-host`
   when known. Remote HTTP Disconnect/Remove keeps its request-aware audit;

@@ -26,6 +26,7 @@ single-issue read, as ``linear`` does.
 from __future__ import annotations
 
 import asyncio
+import html
 import json
 import logging
 import string
@@ -394,8 +395,13 @@ def _ascii_fold(char: str) -> str:
 
 def _has_script(value: str) -> bool:
     """Whether *value* holds ``javascript:`` in any letter case, Unicode look-alike
-    case forms included, since the instance may compare it case-blind."""
-    return _SCRIPT_PREFIX in "".join(map(_ascii_fold, value)).lower()
+    case forms included, since the instance may compare it case-blind. The
+    entity-decoded form is checked too (``javascript&colon;``, ``&#58;``), as the
+    instance's own list filters spell it that way."""
+    return any(
+        _SCRIPT_PREFIX in "".join(map(_ascii_fold, form)).lower()
+        for form in (value, html.unescape(value))
+    )
 
 
 def _is_value(value: str) -> bool:
