@@ -704,6 +704,37 @@ async def test_with_a_confined_runtime_an_unconfined_stub_is_served_as_before(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("attested", [True, False], ids=["attested", "not-attested"])
+async def test_a_confined_runtimes_control_plane_is_served_only_when_its_backend_attests(
+    daemon, monkeypatch, attested
+) -> None:
+    """Kiro Crew's own control plane stays on the gateway for a confined chat, as its
+    stub keeps it (``stub._attested_control_plane``). The exemption is the backend's
+    spawn-time attestation, so a reserved name whose backend is not the control plane
+    is dropped before ``ready`` and reaches nothing."""
+    from kiro_crew.mcp_gateway.daemon.control_plane import CONTROL_PLANE_BACKENDS
+
+    assert (await daemon.send(_binding(True)))[2]["type"] == "agent-bound"
+    daemon.backend.control_plane = attested
+    register = _register(TOKEN)
+    register["server_name"] = "kirocrew-core"
+    assert register["server_name"] in CONTROL_PLANE_BACKENDS
+    _not_the_owner(monkeypatch)
+
+    reader, writer, reply = await daemon.send(register)
+    assert reply["type"] == "registered", reply
+    writer.write(b'{"type":"ensure_backend"}\n')
+    await writer.drain()
+
+    if not attested:
+        await _closed(reader)
+        daemon.backend.forward_from_stub.assert_not_awaited()
+        return
+    assert json.loads(await finished(reader.readline(), "ready"))["type"] == "ready"
+    await _a_call_is_forwarded(daemon, writer)
+
+
+@pytest.mark.asyncio
 async def test_a_stub_served_before_the_first_confined_chat_keeps_its_backend(
     daemon, monkeypatch
 ) -> None:

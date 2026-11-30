@@ -265,7 +265,9 @@ its `claim` and on the `agent-binding` it awaits before the session starts any
 stub, gatewayd takes the mark only from its owner and never lets a later
 claim clear it, and every Register from under that runtime or carrying that
 session's token is refused with a fallback class, so the server runs per chat
-inside the runtime's sandbox. A caller outside every confined runtime is served
+inside the runtime's sandbox. Kiro Crew's own control plane stays on the gateway,
+exempted by its backend's spawn-time attestation, never by its reserved name.
+A caller outside every confined runtime is served
 as before; a process that leaves that tree (a double fork) and presents no token
 is one of them. The orderings and residuals are in the
 [daemon lifecycle spec](mcp-gateway-daemon-lifecycle.md).

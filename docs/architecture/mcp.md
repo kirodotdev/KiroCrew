@@ -6411,7 +6411,8 @@ sandbox tier, or an enforced harness under the credential mask) also carries
 gatewayd takes that flag only from its owner, keeps it for
 the runtime and the token until the runtime is gone, and refuses every Register
 from under that runtime or carrying that token with a fallback class, so the
-stub runs the server per chat inside the runtime's own sandbox. A caller
+stub runs the server per chat inside the runtime's own sandbox; only a backend
+attested as Kiro Crew's own control plane is still served. A caller
 outside every confined runtime is served as before
 ([daemon lifecycle](../system-specs/modules/mcp-gateway-daemon-lifecycle.md)).
 
