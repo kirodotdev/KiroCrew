@@ -120,6 +120,20 @@ Four consequences worth knowing:
 
 Re-opening the last result from the Schedule page (`/to-chat`) reuses that stored stamp, so it never duplicates a run the executor already wrote. It shows the result row only: the prompt behind a stored result is not recoverable from the job's current `message`, which may have been edited since, so only the run that produced a result writes the `user` row.
 
+### Adopting a cron tab opened before this version
+
+The gateway records which cron opened which chat tab, so after a restart a job keeps control of its own `Cron: <name>` tab. A tab a cron opened on an OLDER version has no such record yet, so the gateway cannot tell it apart from an ordinary tab the cron never opened: it is treated as one of your own tabs, and the job no longer drives it until you confirm the tab is really that cron's. Everything else about the tab — its history, replying in it — is unchanged.
+
+Confirm them from the host (the owner's own terminal, not an agent's sandbox), where the command refuses to run inside an agent sandbox:
+
+```
+kirocrew cron adopt-tabs --list                 # show the tabs awaiting confirmation
+kirocrew cron adopt-tabs "Cron: nightly report" # confirm one by its slot name
+kirocrew cron adopt-tabs --all                  # confirm all of them
+```
+
+The dashboard also notices these tabs at start-up and names the command. Once a tab is confirmed, its job resumes writing to it as usual on its next run.
+
 ## Per-Agent Cron
 
 Jobs can specify an agent — useful for running specialized agents on a schedule (e.g., a code-reviewer agent checking for open CRs).

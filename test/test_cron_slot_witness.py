@@ -322,3 +322,95 @@ class TestSessionClaimsUnchanged:
         _state, restored = _restore_line(tmp_path, monkeypatch, "chat-1-mine", "member-x")
 
         assert restored._created_by == sc.UNVERIFIED_CREATOR
+
+
+class TestRestoreHeldCronSlot:
+    """Lifting a held cron tab's fence before an own-slot / person-only creator check.
+
+    After a restart a genuine cron tab is held (``UNVERIFIED_CREATOR``) until the
+    cron's next send runs ``cron_creator_admission``. The own-slot and person-only
+    route guards (``sandboxed_internal_caller.own_slot_route_refusal``) judge the
+    slot's live ``_created_by``, so without a repair a cron's FIRST non-send action
+    on its own tab is refused 403. Those guards call ``restore_held_cron_slot``
+    before their creator check. These tests assert both predicates such a guard
+    gates on: admission when ``_created_by_other`` is False, and when
+    ``slot._created_by`` equals the caller's key.
+    """
+
+    @staticmethod
+    def _held(cron_key: str = "cron:nightly"):
+        from types import SimpleNamespace
+
+        return SimpleNamespace(_created_by=sc.UNVERIFIED_CREATOR, _unconfirmed_creator=cron_key)
+
+    def test_lift_restores_a_held_slot_the_witness_confirms(self):
+        from kiro_crew.dashboard.session_control_parts.session_revive import lift_held_cron_fence
+
+        slot = self._held()
+        assert lift_held_cron_fence(slot, "cron:nightly", "cron:nightly") is True
+        # Both drafts' admission predicates now pass.
+        assert slot._created_by == "cron:nightly"
+        assert slot._unconfirmed_creator == ""
+        assert sc._created_by_other(slot, "cron:nightly") is False
+
+    def test_lift_leaves_a_slot_held_when_the_witness_differs_or_is_absent(self):
+        from kiro_crew.dashboard.session_control_parts.session_revive import lift_held_cron_fence
+
+        for witnessed in ("", "cron:other", "reused:not-a-cron"):
+            slot = self._held()
+            assert lift_held_cron_fence(slot, "cron:nightly", witnessed) is False
+            assert slot._created_by == sc.UNVERIFIED_CREATOR
+            assert sc._created_by_other(slot, "cron:nightly") is True
+
+    def test_lift_does_nothing_to_a_slot_that_is_not_held(self):
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.session_control_parts.session_revive import lift_held_cron_fence
+
+        slot = SimpleNamespace(_created_by="cron:nightly", _unconfirmed_creator="")
+        assert lift_held_cron_fence(slot, "cron:nightly", "cron:nightly") is False
+        assert slot._created_by == "cron:nightly"
+
+    def test_lift_is_a_no_op_for_an_empty_creator_or_missing_slot(self):
+        from kiro_crew.dashboard.session_control_parts.session_revive import lift_held_cron_fence
+
+        assert lift_held_cron_fence(self._held(), "", "cron:nightly") is False
+        assert lift_held_cron_fence(None, "cron:nightly", "cron:nightly") is False
+
+    @pytest.mark.asyncio
+    async def test_restore_reads_the_witness_off_loop_and_lifts_the_fence(self):
+        from kiro_crew.dashboard.session_control_parts.session_revive import restore_held_cron_slot
+
+        cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:nightly")
+        slot = self._held()
+        assert await restore_held_cron_slot(slot, "nightly-dispatch", "cron:nightly") is True
+        # Both predicates the route guards check (_created_by_other and _cron_opened).
+        assert sc._created_by_other(slot, "cron:nightly") is False
+        assert slot._created_by == "cron:nightly"
+
+    @pytest.mark.asyncio
+    async def test_restore_leaves_a_held_slot_fenced_without_a_matching_witness(self):
+        from kiro_crew.dashboard.session_control_parts.session_revive import restore_held_cron_slot
+
+        # No witness at all.
+        slot = self._held()
+        assert await restore_held_cron_slot(slot, "nightly-dispatch", "cron:nightly") is False
+        assert sc._created_by_other(slot, "cron:nightly") is True
+        # A witness that names a different cron.
+        cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:other")
+        slot2 = self._held()
+        assert await restore_held_cron_slot(slot2, "nightly-dispatch", "cron:nightly") is False
+        assert slot2._created_by == sc.UNVERIFIED_CREATOR
+
+    @pytest.mark.asyncio
+    async def test_restore_does_no_witness_read_for_a_slot_that_is_not_held(self, monkeypatch):
+        from types import SimpleNamespace
+
+        from kiro_crew.dashboard.session_control_parts import session_revive
+
+        def _boom(_key):  # a slot already attributed must cost no witness read
+            raise AssertionError("witness was read for a slot that is not held")
+
+        monkeypatch.setattr(cron_slot_witness, "witnessed_cron_creator", _boom)
+        slot = SimpleNamespace(_created_by="cron:nightly", _unconfirmed_creator="")
+        assert await session_revive.restore_held_cron_slot(slot, "k", "cron:nightly") is False

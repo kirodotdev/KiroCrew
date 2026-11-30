@@ -323,6 +323,52 @@ def reconfirm_restored_creators(state: Any) -> int:
     return lifted
 
 
+def lift_held_cron_fence(slot: Any, cron_creator: str, witnessed: str) -> bool:
+    """Restore a held cron tab's attribution when the gateway witness confirms it.
+
+    The restart-fence sibling of :func:`reconfirm_restored_creators` for a ``cron:``
+    creator: a plain cron stamp names no session, so the crew log holds no edge to
+    confirm it, and that function never lifts a held cron tab. The gateway witness
+    (``cron_slot_witness``) is the un-forgeable record that the cron opened the slot.
+    *witnessed* is the witness value the caller has ALREADY read off the loop. When
+    *slot* is held (:data:`UNVERIFIED_CREATOR`) and the witness names this very
+    ``cron:`` caller, lift the fence by restoring ``_created_by`` and clearing the
+    restore claim, and report that it did. Nothing else lifts it: a missing or
+    mismatched witness leaves the slot held, exactly as a forged stamp is (R6-2).
+    Pure, synchronous, no I/O -- safe on the loop with the witness in hand.
+    """
+    if not cron_creator or slot is None:
+        return False
+    if getattr(slot, "_created_by", "") != UNVERIFIED_CREATOR or witnessed != cron_creator:
+        return False
+    slot._created_by = cron_creator
+    slot._unconfirmed_creator = ""
+    return True
+
+
+async def restore_held_cron_slot(slot: Any, slot_key: str, cron_creator: str) -> bool:
+    """Lift a held cron tab's fence on the request path, reading the witness off the loop.
+
+    The route guards that admit a ``cron:`` caller on a slot it opened judge the
+    slot's live ``_created_by`` (``sandboxed_internal_caller.own_slot_route_refusal``
+    for the own-slot and person-only routes). After a restart a genuine cron tab is
+    held (:data:`UNVERIFIED_CREATOR`) until the cron's next send runs
+    ``cron_creator_admission``'s repair, so without this a cron's FIRST non-send
+    action on its own tab is refused 403. Those guards call this before the creator
+    check, so the tab is repaired on first touch, whatever the route. The held-slot
+    test runs first, so a slot already attributed costs no witness read; only a held
+    tab pays the one off-loop read (``no-sync-store-call-from-a-coroutine``).
+    """
+    if not cron_creator or slot is None or not slot_key:
+        return False
+    if getattr(slot, "_created_by", "") != UNVERIFIED_CREATOR:
+        return False
+    from kiro_crew import cron_slot_witness
+
+    witnessed = await asyncio.to_thread(cron_slot_witness.witnessed_cron_creator, slot_key)
+    return lift_held_cron_fence(slot, cron_creator, witnessed)
+
+
 #: Rebinds started on a cancelled revive, held so the loop does not drop them.
 _PENDING_REBINDS: "set[asyncio.Task[None]]" = set()
 

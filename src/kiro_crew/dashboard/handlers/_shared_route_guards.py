@@ -237,12 +237,13 @@ async def cron_creator_admission(
         # witness for this cron. Honour that at once, with no restart, by repairing
         # the live attribution the owner just confirmed. Only a witness this gateway
         # wrote (never the transcript's raw stamp, and read off the loop above) lifts
-        # the fence (``cron_tab_adoption`` / ``cron_slot_witness``, R6-2).
-        from kiro_crew.dashboard.session_control_parts.session_revive import UNVERIFIED_CREATOR
+        # the fence (``cron_tab_adoption`` / ``cron_slot_witness``, R6-2). The same
+        # repair the own-slot and person-only route guards run before their creator
+        # check (``session_revive.restore_held_cron_slot``), here with the witness
+        # already in hand.
+        from kiro_crew.dashboard.session_control_parts.session_revive import lift_held_cron_fence
 
-        if getattr(slot, "_created_by", "") == UNVERIFIED_CREATOR and witnessed == cron_creator:
-            slot._created_by = cron_creator
-            slot._unconfirmed_creator = ""
+        if lift_held_cron_fence(slot, cron_creator, witnessed):
             return None, persisted, persisted_meta
     elif live_before is None and not refused:
         # A free key the persisted read judged mintable. Admitted ONLY when there was
