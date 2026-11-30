@@ -286,7 +286,7 @@ export default function ChatHistorySearch({ slotKey, bot, onClose, focusNonce, e
             ref={inputRef}
             data-history-search-field=""
             value={q}
-            onChange={e => { setQ(e.target.value); setSelected(null) }}
+            onChange={e => { setQ(e.target.value); setSelected(null); setPicking(false) }}
             onKeyDown={onKeyDown}
             {...ime.bindComposition()}
             placeholder={i18nT('components.chatHistorySearch.placeholder')}
