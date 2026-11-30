@@ -202,12 +202,12 @@ def test_adoption_waits_out_another_writer_instead_of_racing_its_save(
 
     loader = _enforcing
     endorsed = _endorse_first(loader)
-    _older_build_writes(_stamped("0.12.2.6"))
     holding = threading.Event()
     release = threading.Event()
 
     def _writer() -> None:
         with _config_write_lock(config_dir() / "config.json"):
+            _older_build_writes(_stamped("0.12.2.6"))
             holding.set()
             release.wait(timeout=30)
 
@@ -234,12 +234,12 @@ def test_holding_another_files_lock_does_not_count_as_holding_this_one(
 
     loader = _enforcing
     endorsed = _endorse_first(loader)
-    _older_build_writes(_stamped("0.12.2.6"))
     holding = threading.Event()
     release = threading.Event()
 
     def _writer() -> None:
         with _config_write_lock(config_dir() / "config.json"):
+            _older_build_writes(_stamped("0.12.2.6"))
             holding.set()
             release.wait(timeout=30)
 
