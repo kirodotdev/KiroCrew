@@ -257,6 +257,31 @@ class ChatSlotSDK:
         slot = getter(key) if callable(getter) else None
         return slot if self.owns(slot) else None
 
+    def slots(self, state: Any) -> list[Any]:
+        """Every live slot this app owns, in the registry's order (seam level 23).
+
+        A slot is listed when :meth:`owns` holds for it, so a slot whose key merely
+        starts with this app's prefix (another app's, a person's chat under that
+        name) is never listed. Live slots only: a slot idle cleanup dropped is not
+        here until :meth:`restore` brings it back. Answers without blocking.
+        """
+        registry = getattr(state, "_slots", None) or {}
+        return [slot for slot in list(registry.values()) if self.owns(slot)]
+
+    def status(self, state: Any, key: str) -> dict[str, Any] | None:
+        """A read-only status of this app's live slot *key*, with no transcript (seam level 23).
+
+        ``None`` when no live slot under *key* is this app's. Otherwise the slot's
+        state as its own sidebar row answers it (running, queued, waiting on an
+        approval or a person, interrupted), its agent, workspace and model, and the
+        role of each row it holds, never a row's text
+        (``chat_slot_status.slot_status``). Answers without blocking.
+        """
+        slot = self.get(state, key)
+        if slot is None:
+            return None
+        return _host("kiro_crew.apps.chat_slot_status", "slot_status")(slot)
+
     async def restore(self, state: Any, key: str, *, adopt_closed: bool) -> Any | None:
         """Bring *key*'s persisted transcript back into a cold slot; the slot, or ``None``.
 

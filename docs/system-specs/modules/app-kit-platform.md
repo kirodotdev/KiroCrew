@@ -11570,7 +11570,16 @@ object to be the live slot under its key (`_require_live`): an object the app ke
 after archiving still carries its stamp, while the key may hold another app's slot. `get`, `restore` and
 `transcript` answer only the app's own slot: a restored transcript another owner holds
 is not returned, a foreign live slot's transcript is `[]`, and a saved transcript is
-read (off the loop) only when its metadata's `app` is `ctx.name`. `set_title` stores the
+read (off the loop) only when its metadata's `app` is `ctx.name`. `slots` (level 23)
+lists the live slots `owns` holds for, read from the registry without blocking, so a
+slot whose key only spells the app's prefix is not listed. `status` (level 23) answers
+only the app's own live slot, through `get`, and carries no transcript
+(`apps/chat_slot_status.py`): the state fields of the slot's own sidebar row
+(`STATUS_ROW_FIELDS`, so `pending_approval` and `needs_input` are the dashboard's
+answers, not a read of the slot's private futures), its `agent`, `workspace` and `model`,
+the role of each row it holds and `window_pending`; never the rows, the last message, the
+title or a link preview the row also carries. A row that cannot be built leaves `running`
+from the slot's own property and every other state field `None`. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
 withholds it when redaction fails; a stored title marks the slot `_dirty`, since the
 periodic flush saves only a dirty slot and the title lives on the metadata line.
@@ -11666,13 +11675,15 @@ pinned one (D12). The repository's `app.json` declares the same `permissions`,
 the app lands in that repository first; a change to the wheel copy needs its
 `App repo:` line.
 
-Writers: `apps/chat_slot_sdk.py`, `dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
+Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`,
+`dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
 `apps/builtin_adoption_checks.py`, `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`, `scripts/adoption_pin.py`,
 `apps/builtins/spec_builder/app.json`, `website/src/components/appstore/trustGrants.ts`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_slot_sdk.py`,
-`test/test_app_chat_slot_sdk_open_agent.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_open_agent.py`, `test/test_app_chat_slot_sdk_own_slots.py`,
+`test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)
