@@ -31,9 +31,10 @@ Trust: a record is uploaded by the pull request's own run, so its rows are
 evidence for a person, as the ledger's are. The run, its pull request and its
 head commit come from the API, not from the record; every value from the
 record reaches the summary through `ci_test_selection_ledger.cell`. A record
-can hold anything, so none ends the pass: one a shard could not have written
-(`MAX_RECORD_ROWS`, `MAX_NODEID_CHARS`, a line too deep to parse) is unread,
-its text is kept cut to length, and `retries.jsonl` stays under `MAX_FILE_BYTES`.
+can hold anything, so none ends the pass: whatever reading one raises (an archive
+that does not unzip, a line too deep to parse, a record a shard could not have
+written: `MAX_RECORD_ROWS`, `MAX_NODEID_CHARS`), that record is unread; its text
+is kept cut to length, and `retries.jsonl` stays under `MAX_FILE_BYTES`.
 """
 
 from __future__ import annotations
@@ -250,8 +251,8 @@ def read(
             ended = f"this pass made its {MAX_CALLS} calls"
         except step.RateLimited as limited:
             ended = f"GitHub refused a request for a {limited}"
-        except step.NoBundle as error:
-            unread.append(f"the `{name}` listing: {error}")
+        except Exception as error:  # noqa: BLE001 -- no listing ends the pass (module docstring)
+            unread.append(f"the `{name}` listing: {type(error).__name__}: {error}")
             continue
         if ended:
             unread.append(f"the `{name}` listing and every group after it: {ended}")
@@ -278,8 +279,9 @@ def read(
         except step.RateLimited as limited:
             ended = f"GitHub refused a request for a {limited}"
             unread.append(f"{what}: {ended}")
-        except (step.NoBundle, ValueError, TypeError, KeyError, RecursionError) as error:
-            # Whatever a record holds, it is listed as unread; it never ends the pass.
+        except Exception as error:  # noqa: BLE001 -- no record ends the pass (module docstring)
+            # A record is a pull request's own upload, so the boundary is the record, not
+            # a list of what reading one may raise: whatever it is, the record is unread.
             unread.append(f"{what}: {type(error).__name__}: {error}")
     return fresh, unread, read_count, reader.calls
 

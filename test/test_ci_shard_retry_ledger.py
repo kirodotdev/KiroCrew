@@ -26,6 +26,7 @@ import io
 import json
 import re
 import zipfile
+import zlib
 from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any
@@ -316,7 +317,7 @@ def test_a_listing_that_cannot_be_read_is_unread(tmp_path: Path) -> None:
     api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
     api.answers[f"name={retries.ARTIFACT}2&"] = (502, {}, b"")
     section = _pass(api, tmp_path / "out")
-    assert f"- the `{retries.ARTIFACT}2` listing: HTTP 502 from the API" in section
+    assert f"- the `{retries.ARTIFACT}2` listing: NoBundle: HTTP 502 from the API" in section
     assert len(_kept(tmp_path / "out")) == 1
 
 
@@ -513,7 +514,50 @@ def test_a_records_text_fields_are_kept_as_strings_cut_to_length(tmp_path: Path)
     assert (second["first_failure"], second["shard"]) == ("", "")
 
 
-@pytest.mark.parametrize("error", [TypeError, KeyError, RecursionError])
+def _deflated(tmp_path: Path) -> bytes:
+    """A record from the plugin's writer, deflated as `actions/upload-artifact` stores it."""
+    runner = tmp_path / f"runner-{len(list(tmp_path.glob('runner-*')))}"
+    path = RETRY.record_path({"RUNNER_TEMP": str(runner)})
+    record.append(path, [_green()])
+    held = io.BytesIO()
+    with zipfile.ZipFile(held, "w", zipfile.ZIP_DEFLATED) as archive:
+        archive.write(path, path.name)
+    return held.getvalue()
+
+
+def test_a_record_archive_damaged_anywhere_never_ends_the_pass(tmp_path: Path) -> None:
+    sound = _deflated(tmp_path)
+    later = _record(tmp_path, (FLAKY, True))
+    damaged = [sound[:at] + bytes([sound[at] ^ 0xFF]) + sound[at + 1 :] for at in range(len(sound))]
+    damaged += [sound[:size] for size in range(len(sound))]
+    said: set[str] = set()
+    for archive in damaged:
+        api = Api()
+        first = api.upload(_run(11, pull=1), 3, archive, TODAY - timedelta(hours=1))
+        api.upload(_run(12, pull=2), 3, later, TODAY)
+        fresh, unread, _read, _calls = retries.read(api, REPO, TOKEN, set(), "2026-11-23")
+        # The damaged record is read whole (its one row) or listed as unread, and the
+        # record after it is read either way.
+        runs = [row["run"] for row in fresh]
+        assert runs in ([11, 12], [12])
+        assert (runs == [12]) == any(line.startswith(f"artifact {first} ") for line in unread)
+        said.update(line.split(": ", 1)[1] for line in unread)
+    # Among the damages, compressed data that does not inflate (`zlib.error`).
+    assert "NoBundle: unreadable archive: error" in said
+
+
+def test_a_listing_that_is_not_json_is_unread(tmp_path: Path) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    api.answers[f"name={retries.ARTIFACT}2&"] = (200, {}, b"not json")
+    section = _pass(api, tmp_path / "out")
+    assert f"- the `{retries.ARTIFACT}2` listing: JSONDecodeError: " in section
+    assert len(_kept(tmp_path / "out")) == 1
+
+
+@pytest.mark.parametrize(
+    "error", [TypeError, KeyError, RecursionError, EOFError, zlib.error, LookupError]
+)
 def test_any_record_shaped_failure_is_unread_and_the_pass_reads_on(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, error: type[Exception]
 ) -> None:
