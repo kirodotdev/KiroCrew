@@ -61,8 +61,11 @@ class FakeBrowser:
         self.calls.append((helper, kwargs))
         if helper in ("js", "js_isolated"):
             expression = kwargs["expression"]
-            assert expression.startswith(ops.WALKER_SOURCE), "js must carry the walker"
-            m = _METHOD_RE.search(expression[len(ops.WALKER_SOURCE) :])
+            # Only an html read carries the walker's html half.
+            html = expression.startswith(ops.WALKER_HTML_SOURCE)
+            walker = ops.WALKER_HTML_SOURCE if html else ops.WALKER_SOURCE
+            assert expression.startswith(walker), "js must carry the walker"
+            m = _METHOD_RE.search(expression[len(walker) :])
             assert m, expression[-80:]
             method, raw = m.group(1), m.group(2)
             args = json.loads(f"[{raw}]") if raw else []

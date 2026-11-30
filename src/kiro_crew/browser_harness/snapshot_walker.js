@@ -820,7 +820,7 @@
     return { unreadable: n, seen: seen, deep: deep };
   }
 
-  // -- the `read` op: the page's content as text --------------------------------
+  // -- the `read` op: the page's content as text or HTML ------------------------
 
   // The gateway pages the result; past this the page side stops, so a huge page
   // cannot make the worker's reply line unbounded.
@@ -1020,6 +1020,10 @@
     return { content: parts.join("\n\n"), skippedFrames: scan.unreadable - scan.deep, deepRoots: scan.deep };
   }
 
+  // The `read` op's html format (`readHtml`): ops.py splices it in here for an html
+  // read only, so every other call's IPC line stays short.
+  // @include snapshot_walker_html.js
+
   // App recipes (`browser_harness/recipes.py`). An embedded document takes input with
   // no top-document event, and a custom element with no readable shadow root may hide
   // one, so neither counts as part of the matched element.
@@ -1158,17 +1162,19 @@
       return result;
     },
 
-    // The page's text for the `read` op, scoped to `ref` when one is given.
-    // `skippedFrames` counts the frames left out, `deepRoots` the roots nested
-    // too deep to read.
-    read: function (ref) {
+    // The page's content for the `read` op, scoped to `ref` when one is given:
+    // text, or with any `format` (ops.py passes one only for html, on the walker
+    // that carries `readHtml`) the html. `skippedFrames` counts the frames left
+    // out, `deepRoots` the roots nested too deep to read. Kept short: every byte
+    // here rides on every walker call's IPC line.
+    read: function (ref, format) {
       var root = null;
       if (ref) {
         root = lookup(ref);
         if (!root) return { ok: false, code: "ref_stale" };
       }
-      if (!root) root = document.body || document.documentElement;
-      var read = readText(root);
+      if (!root && !format) root = document.body || document.documentElement;
+      var read = (format ? readHtml : readText)(root);
       var out = { ok: true, url: String(location.href), title: String(document.title), skippedFrames: read.skippedFrames, deepRoots: read.deepRoots };
       var capped = read.content.length > READ_PAGE_CAP ? read.content.slice(0, READ_PAGE_CAP) : read.content;
       capped = capJsonSize(capped, READ_JSON_BUDGET);
