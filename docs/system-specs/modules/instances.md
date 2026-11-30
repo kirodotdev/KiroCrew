@@ -996,7 +996,11 @@ what its own edit invalidated, and never reopens anything on the user's behalf.
   switcher an SSH Crew draws lists the Remote Crews too. `relayCrewsFailed` says
   the window's latest read failed (the rows are the last ones loaded, none on a
   first read), and that switcher then shows the same notice the top bar's group
-  does. `mc-native-notify`
+  does. Opening that switcher posts `mc-relay-crews-watched` up, and the host
+  re-reads its list as its own switcher's open does (`useRelayViewerCrews`'s
+  `refreshOnOpen`: no re-read within 5 s of an answer, and the 15 s pace for an
+  offline Crew for a few minutes), accepted only from the pane in front, the one
+  sent the rows. `mc-native-notify`
   carries user-visible text, so it is accepted only from a resolved tunnel origin
   and only when every field has exactly the expected type
   (`parseNativeNotifyEnvelope`), with title, body and tag bounded.
