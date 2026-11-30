@@ -263,7 +263,12 @@ as `object/observed` (producer `warm_brief`) in the thread's own crew log unit,
 which the `objects` slot fold keeps for the conductor mode Board (`pr_facts`).
 
 **The four parts.** The welcome is short, plain markdown in the owner's
-language (the script of their last three genuine messages):
+language (the script of their last three genuine messages). Cyrillic is read by
+its letters (`warm_task_brief_inputs.language_of`): a letter only Ukrainian has
+(`ґ є і ї`) picks Ukrainian; a letter neither Russian nor Ukrainian has
+(Belarusian `ў`, Serbian `ј`), or a letter only Russian has (`ё ъ ы э`) beside
+one only Ukrainian has, picks English; shared letters alone stay Russian. The
+parts, in order:
 
 1. **Goal**: the conductor's ledger goal, else the session ledger's goal, else
    the owner's newest genuine message.
