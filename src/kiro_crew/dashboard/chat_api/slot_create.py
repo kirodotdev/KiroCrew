@@ -275,6 +275,42 @@ async def _resolved_birth_project(
     return project, None
 
 
+async def _resolved_birth_bindings(
+    cfg: KiroCrewConfig, agent: str, *, project_dir: str | None, agent_kind: str = ""
+) -> Any:
+    """The bindings a create's *agent* resolves to, off the event loop.
+
+    The one resolution ``POST /api/chat/slots`` and ``ChatSlotSDK.open(agent=)`` ask.
+    Resolved in the STATED namespace (*agent_kind*, ``""`` for a name alone), so a
+    template pick takes the template's workspace rather than a same-name member's,
+    and in *project_dir*'s scope when one is given. An unresolved pick outside the
+    member namespace is resolved once more after a snapshot rescan, since the
+    snapshot may lack a template whose file is on disk (a member comes from the
+    config just loaded).
+    """
+    from kiro_crew.config.loader_snapshots import rescan_before_refusal
+
+    scope = project_dir or None
+    bindings = await asyncio.to_thread(
+        resolve_agent_bindings,
+        cfg,
+        agent,
+        project_dir=scope,
+        validate_memory_files=False,
+        selection_kind=agent_kind,
+    )
+    if agent_kind != "member" and not bindings.requested_resolved and await rescan_before_refusal():
+        bindings = await asyncio.to_thread(
+            resolve_agent_bindings,
+            cfg,
+            agent,
+            project_dir=scope,
+            validate_memory_files=False,
+            selection_kind=agent_kind,
+        )
+    return bindings
+
+
 async def _birth_project(request: web.Request, raw: Any) -> tuple[str, web.Response | None]:
     """A create's ``project``: the resolved directory, or the refusal the project route gives."""
     project, refusal = await _resolved_birth_project(raw, caller=request.get("user", "dashboard"))
@@ -594,36 +630,12 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
             else None
         )
         try:
-            # Resolved in the STATED namespace, so a template pick takes the
-            # template's workspace rather than a same-name member's. Project
-            # scope only for a carried project: otherwise a create carries no
-            # slot yet, and the catalog offers a slot-less chat global rows only.
-            bindings = await asyncio.to_thread(
-                resolve_agent_bindings,
-                cfg,
-                agent,
-                project_dir=carried_project or birth_project or None,
-                validate_memory_files=False,
-                selection_kind=agent_kind,
+            # Project scope only for a carried project: otherwise a create carries
+            # no slot yet, and the catalog offers a slot-less chat global rows
+            # only. The staleness check below covers the rescan's extra await.
+            bindings = await _resolved_birth_bindings(
+                cfg, agent, project_dir=carried_project or birth_project, agent_kind=agent_kind
             )
-            from kiro_crew.config.loader_snapshots import rescan_before_refusal
-
-            if (
-                agent_kind != "member"
-                and not bindings.requested_resolved
-                and await rescan_before_refusal()
-            ):
-                # The snapshot may lack a template whose file is on disk (a
-                # member comes from the config just loaded). The staleness check
-                # below covers the extra await.
-                bindings = await asyncio.to_thread(
-                    resolve_agent_bindings,
-                    cfg,
-                    agent,
-                    project_dir=carried_project or birth_project or None,
-                    validate_memory_files=False,
-                    selection_kind=agent_kind,
-                )
             workspace = _workspace_name_for_dir(cfg, bindings.workspace_dir)
             if request_app and selects_bot_identity(bindings):
                 # Owning a session is not being given a Bot (``app_names_bot``): an

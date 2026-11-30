@@ -294,6 +294,8 @@ class ChatSlotSDK:
         hidden: bool = False,
         project: str | None = None,
         model: str | None = None,
+        agent: str | None = None,
+        workspace: str | None = None,
     ) -> tuple[Any, bool]:
         """This app's slot under *key*, created when absent: ``(slot, created)``.
 
@@ -325,12 +327,26 @@ class ChatSlotSDK:
         and creates nothing; *model* must be a string, ``""`` the default, which the
         chat runner resolves at each turn as for any slot. An existing slot keeps the
         project and model it has, and neither is judged then.
+
+        *agent* and *workspace* (seam level 23) are stamped on a new slot only too.
+        *agent* is resolved by the route's own resolution
+        (``slot_create._resolved_birth_bindings``, in the judged *project*'s scope),
+        off the event loop and before the last lookup: one that would run the session
+        as a Bot's own (``selects_bot_identity``) raises :class:`ChatSlotRefused`, is
+        audited under this app, and creates nothing, and so does a resolution that
+        cannot run (an unreadable config), since the refusal could not be asked. An
+        agent nothing answers to is stamped as named, as the route stores it. With no
+        *workspace*, the agent's bound workspace is stamped, the one the route derives;
+        a *workspace* is stamped as named, as ``POST /api/chat/slots/{slot}/workspace``
+        takes one. ``""`` or ``None`` leaves either to the slot's default.
         """
         self.check_key(key)
-        if model is not None and not isinstance(model, str):
-            raise ValueError("model must be a string")
+        for name, value in (("model", model), ("agent", agent), ("workspace", workspace)):
+            if value is not None and not isinstance(value, str):
+                raise ValueError(f"{name} must be a string")
         existing = state.get_slot(key)
         birth_project = ""
+        birth_workspace = ""
         if existing is None:
             meta = await asyncio.to_thread(self._saved_meta, state, key)
             if meta and str(meta.get("app") or "") != self._app:
@@ -344,13 +360,24 @@ class ChatSlotSDK:
                     )
             if project is not None:
                 birth_project = await self._judged_project(project)
+            if agent:
+                birth_workspace = await self._judged_agent(key, agent, birth_project)
             existing = state.get_slot(key)
         if existing is not None:
             self._require_own(existing)
             await _load_window(existing)
             return existing, False
-        # An empty model leaves the choice to the chat runner, as the route does.
-        chosen: dict[str, Any] = {"model": model} if model else {}
+        # An empty model leaves the choice to the chat runner, as the route does, and
+        # an empty agent or workspace leaves the slot's own default.
+        chosen: dict[str, Any] = {
+            field: value
+            for field, value in (
+                ("model", model),
+                ("agent", agent),
+                ("workspace", workspace or birth_workspace),
+            )
+            if value
+        }
         if hidden:
             slot = state.get_or_create_slot(name=key, app=self._app, mode=self._app, **chosen)
         else:
@@ -375,6 +402,28 @@ class ChatSlotSDK:
             str(payload.get("code") or "not_a_directory"),
             f"project refused: {payload.get('error') or 'not a directory'}",
         )
+
+    async def _judged_agent(self, key: str, agent: str, project: str) -> str:
+        """The workspace *agent* is bound to, or :class:`ChatSlotRefused` for a Bot's own.
+
+        Fails closed: a config that cannot be read or a resolution that raises refuses
+        the agent, because whether it is a Bot's own could not be asked.
+        """
+        handlers = "kiro_crew.dashboard.chat_handlers"
+        try:
+            cfg = await asyncio.to_thread(_host(handlers, "KiroCrewConfig").load)
+            resolve = _host(handlers, "_resolved_birth_bindings")
+            bindings = await resolve(cfg, agent, project_dir=project or None)
+        except Exception as exc:  # noqa: BLE001 - an unchecked agent is refused
+            logger.warning("%s: could not resolve agent %r", self._app, agent, exc_info=True)
+            raise ChatSlotRefused(f"agent {agent!r} could not be checked") from exc
+        if _host(handlers, "selects_bot_identity")(bindings):
+            reason = str(_host(handlers, "BOT_IDENTITY_DENIED"))
+            _host(handlers, "audit_app_slot_denial")(self._app, "chat_slot_create", key, reason)
+            raise ChatSlotRefused(reason)
+        if not getattr(bindings, "requested_resolved", True):
+            logger.info("%s: agent %r resolves to no agent yet; stamped as named", self._app, agent)
+        return str(_host(handlers, "_workspace_name_for_dir")(cfg, bindings.workspace_dir) or "")
 
     def set_title(self, state: Any, slot: Any, title: str, *, only_untitled: bool = False) -> bool:
         """Title this app's *slot* and push it to the sidebar; whether it was set.

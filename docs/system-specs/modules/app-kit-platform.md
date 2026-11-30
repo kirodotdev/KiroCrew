@@ -11546,7 +11546,20 @@ probe; not a sensitive path; not overlapping the data home), audited under
 carrying the route's `code`) and creates nothing; `model` must be a string and rides
 `get_or_create_slot(model=)`, `""` leaving the choice to the chat runner's own
 resolution at each turn. `_project_picked` is not set: the app chose the directory, not
-a person. `open` and `restore` read a
+a person. `open(..., agent=, workspace=)` (level 23) stamps a NEW slot too. `agent` is
+resolved off the event loop before that last lookup by
+`slot_create._resolved_birth_bindings`, the resolution the route runs (in the judged
+project's scope, re-read once after a snapshot rescan); one whose bindings run the session
+as a Bot's own (`selects_bot_identity`) raises `ChatSlotRefused` with
+`BOT_IDENTITY_DENIED`, audited by `audit_app_slot_denial` under the app as the route's
+app refusal is, and creates nothing. Unlike the route, which skips its checks when the
+config cannot be loaded, a load or resolution that raises refuses the agent, since the
+Bot check could not be asked. An agent that resolves to none is stamped as named, as the
+route stores it. With no `workspace` the agent's bound workspace
+(`_workspace_name_for_dir`) is stamped, the one the route derives; a named `workspace` is
+stamped as named, as `POST /api/chat/slots/{slot}/workspace` lets an app set on its own
+slot. Neither reaches past the app's own slot: governance still resolves the app's
+profile (`slot._app`), whatever the agent. `open` and `restore` read a
 restored sidebar row's window in with `load_window_off_loop`, and `send` raises
 `RuntimeError` on a slot whose window is still pending. Every call that acts on a slot
 (`send`, `reserve`, `discard_queued`,
@@ -11653,13 +11666,13 @@ pinned one (D12). The repository's `app.json` declares the same `permissions`,
 the app lands in that repository first; a change to the wheel copy needs its
 `App repo:` line.
 
-Writers: `apps/chat_slot_sdk.py`, `apps/context.py`, `apps/manifest_sections.py`,
+Writers: `apps/chat_slot_sdk.py`, `dashboard/chat_api/slot_create.py`, `apps/context.py`, `apps/manifest_sections.py`,
 `apps/builtin_adoption_checks.py`, `apps/permissions.py`, `apps/official_catalog.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`, `scripts/adoption_pin.py`,
 `apps/builtins/spec_builder/app.json`, `website/src/components/appstore/trustGrants.ts`,
 `website/src/components/appstore/TrustAppModal.tsx`,
 `website/src/pages/AppDetailGrantBoxes.tsx`. Tests: `test/test_app_chat_slot_sdk.py`,
-`test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_open_agent.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)
