@@ -98,6 +98,7 @@ if TYPE_CHECKING:
     from kiro_crew.dashboard.chat_turn.builtin_tools_notice import _notice_unapplied_builtin_tools
     from kiro_crew.dashboard.chat_turn.deny_chokepoints import _redact_display_text
     from kiro_crew.dashboard.chat_turn.mcp_oauth_notice import _notice_dropped_mcp_oauth
+    from kiro_crew.dashboard.chat_turn.mirror_stream_renewal import _stop_mirror_stream_renewal
     from kiro_crew.dashboard.chat_turn.recipient import (
         _cross_surface_images,
         _cross_surface_reply_text,
@@ -1454,8 +1455,11 @@ async def _turn_stop_hook(turn: _ChatTurn) -> None:
                 if not _these_options:
                     break
 
-            # The answer starts here, so the "Thinking…" placeholder (still
-            # up on a turn that ran no tool) goes before the answer lands.
+            # The answer starts here: a step list renewed from now on would open
+            # under it, so the renewal timer stops first.
+            await _stop_mirror_stream_renewal(turn)
+            # The "Thinking…" placeholder (still up on a turn that ran no tool)
+            # goes before the answer lands.
             turn._mirror_thinking_ts = await _retire_mirror_thinking(
                 state.slack_client, _mirror_chan, turn._mirror_thinking_ts
             )
