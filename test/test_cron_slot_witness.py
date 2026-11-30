@@ -82,6 +82,25 @@ class TestWitnessStore:
         cron_slot_witness.reconcile_slot_witness("mytab", "member-x")
         assert cron_slot_witness.witnessed_cron_creator("mytab") == ""
 
+    def test_reconcile_neutralizes_the_witness_when_the_unlink_is_refused(self, monkeypatch):
+        # Fail CLOSED: if the stale witness cannot be unlinked, it is overwritten with
+        # a value that names no cron, so a reused key cannot keep a matchable stamp.
+        cron_slot_witness.record_cron_slot_creator("mytab", "cron:nightly")
+
+        from pathlib import Path
+
+        real_unlink = Path.unlink
+
+        def _refuse(self, *a, **k):
+            if self.name.endswith(".json"):
+                raise OSError("refused")
+            return real_unlink(self, *a, **k)
+
+        monkeypatch.setattr(Path, "unlink", _refuse)
+        cron_slot_witness.reconcile_slot_witness("mytab", "member-x")
+        # The stored value names no cron, so no cron caller can match it.
+        assert cron_slot_witness.witnessed_cron_creator("mytab") != "cron:nightly"
+
 
 class TestForgedCronStampIsDropped:
     def test_a_forged_cron_stamp_on_the_owner_tab_is_dropped_on_restart(

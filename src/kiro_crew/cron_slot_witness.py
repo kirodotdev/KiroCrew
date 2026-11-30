@@ -129,17 +129,33 @@ def forget_cron_slot_creator(slot_key: str) -> None:
             logger.warning("could not forget the cron creator of slot %r", slot_key, exc_info=True)
 
 
+#: The witness value written for a key a NON-cron conversation reuses when a stale
+#: cron witness is still present and could not simply be removed. It names no cron
+#: (no ``cron:`` prefix), so ``cron_creator_admission`` matches no caller against it:
+#: overwriting the stale value with it fails CLOSED even if a plain unlink is refused.
+_REUSED_BY_NON_CRON = "reused:not-a-cron"
+
+
 def reconcile_slot_witness(slot_key: str, created_by: str) -> None:
     """Make the witness for *slot_key* agree with the slot's live ``created_by``.
 
     Called when a slot is minted or a cron sends to one, so the witness mirrors the
     cron stamp's lifetime, not a single moment. A ``cron:`` creator records the
     witness (so a tab a cron opened is kept even if a person sends its first
-    message); any other creator -- a person's own tab, or an empty one -- drops it,
-    so a key a cron once used cannot carry its old witness into a new non-cron
-    conversation (finding R6-2). Blocking file IO; the caller offloads it.
+    message). Any other creator -- a person's own tab, or an empty one -- reusing a
+    key a cron once used must not inherit that cron's witness: the stale witness is
+    removed, and if it cannot simply be unlinked it is OVERWRITTEN (atomically) with
+    a value that names no cron, so the reused key fails CLOSED rather than keeping a
+    readable match a forged stamp could ride (finding R6-2). The store stays sparse:
+    a key with no witness writes nothing. Blocking file IO; the caller offloads it.
     """
     if created_by.startswith("cron:"):
         record_cron_slot_creator(slot_key, created_by)
-    else:
-        forget_cron_slot_creator(slot_key)
+        return
+    if not witnessed_cron_creator(slot_key):
+        return
+    forget_cron_slot_creator(slot_key)
+    if witnessed_cron_creator(slot_key):
+        # The unlink did not take (a refused removal): neutralise the value so no
+        # ``cron:`` caller can match it, rather than leave the old cron's key readable.
+        record_cron_slot_creator(slot_key, created_by or _REUSED_BY_NON_CRON)
