@@ -182,9 +182,8 @@ async def cron_creator_admission(
     key = _normalize_slot_key(str(slot_name))
     if not key:
         return None, False, {}
-    from kiro_crew.dashboard.session_control import _created_by_other
-
     from kiro_crew import cron_slot_witness
+    from kiro_crew.dashboard.session_control import _created_by_other
 
     persisted = False
     persisted_meta: dict[str, Any] = {}

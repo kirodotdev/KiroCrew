@@ -433,20 +433,18 @@ class TestCreatedByRecentSessionRestore:
             "created_by"
         ) == ("member-x")
 
-    def test_a_cron_keeps_its_own_tab_across_a_restart(self, tmp_path, monkeypatch):
+    def test_a_cron_tab_is_held_on_restart_until_its_cron_acts(self, tmp_path, monkeypatch):
         # A tab a cron's chat routes opened carries the cron's own key, which names
-        # no session, so the crew log holds nothing to check it against. Its witness
-        # is the gateway-only cron_slot_witness store the stamp site records; with it
-        # the restore keeps the stamp (``metadata_codec._read_created_by``, R6-2).
-        from kiro_crew import cron_slot_witness
-
-        cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:nightly")
+        # no session, so the crew log holds nothing to check it against. The restore
+        # does NO witness file read, so it comes back UNVERIFIED with the claim kept;
+        # the cron's next action confirms it against the gateway witness off the loop
+        # (``cron_creator_admission``, R6-2).
         state, restored = self._restore_line(
             tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly"
         )
 
-        assert restored._created_by == "cron:nightly"
-        assert sc._created_by_other(restored, "cron:nightly") is False
+        assert restored._created_by == sc.UNVERIFIED_CREATOR
+        assert restored._unconfirmed_creator == "cron:nightly"
 
 
 class TestCreatedByProjection:

@@ -601,16 +601,17 @@ def _read_created_by(r: _Read) -> None:
     # creator, and is otherwise ``UNVERIFIED_CREATOR`` (fenced, matching no caller),
     # the rule a revive applies.
     #
-    # A cron's stamp names no session, so the crew log holds no edge to check a PLAIN
-    # cron stamp against (``chat_send`` / ``slot_create`` set ``_created_by`` without
-    # minting lineage). Its witness is the ``cron_slot_witness`` store the gateway
-    # writes when it stamps the slot and no sandboxed process can reach: the claim is
-    # kept only when that store names the same cron for this slot (finding R6-2). A
-    # cron fork that DID mint gateway lineage is confirmed by ``_creation_parent`` as
-    # any session claim is. A tab a cron opened BEFORE this fix has a stamp but no
-    # witness, so it is fenced (held) until the owner adopts it through the owner-gated
-    # route (``cron_tab_adoption``); nothing here auto-trusts it.
-    # ``created_by_sid`` is never restored, and ``_lineage_minted`` stays False.
+    # A cron's stamp names no session, so the crew log holds no edge for a PLAIN cron
+    # stamp (``chat_send`` / ``slot_create`` set ``_created_by`` without minting
+    # lineage). It is therefore left UNVERIFIED here, exactly like an unconfirmed
+    # session claim, and confirmed against the gateway witness
+    # (``cron_slot_witness``) OFF the loop on the cron's next action
+    # (``cron_creator_admission`` repairs a live held slot once its witness matches) --
+    # the codec itself reads no witness file, so a slow data home cannot stall restore
+    # (finding R6-2). A cron fork that DID mint gateway lineage is confirmed by
+    # ``_creation_parent`` as any session claim is. A tab a cron opened BEFORE this fix
+    # stays held until the owner adopts it (``cron_tab_adoption``); nothing auto-trusts
+    # it. ``created_by_sid`` is never restored, and ``_lineage_minted`` stays False.
     claimed = r.meta.get("created_by")
     if claimed:
         # circular import: session control imports the chat persistence facade.
@@ -620,18 +621,13 @@ def _read_created_by(r: _Read) -> None:
         )
 
         claimed = str(claimed)
-        if claimed.startswith(_CRON_CREATOR_PREFIX):
-            from kiro_crew import cron_slot_witness
-
-            # Witness or gateway lineage only. A pre-upgrade stamp with neither is
-            # never auto-trusted here (a forged and a genuine one are identical on
-            # disk); the owner adopts the genuine ones out of band.
-            verified = (
-                cron_slot_witness.witnessed_cron_creator(r.slot.key) == claimed
-                or _creation_parent(r.slot.key) == claimed
-            )
-        else:
-            verified = _creation_parent(r.slot.key) == claimed
+        # One in-memory check for every creator class, session and cron alike: the
+        # crew log's creation record (``_creation_parent``, no I/O). A plain cron
+        # stamp names no session, so it is left UNVERIFIED here and confirmed against
+        # the gateway witness OFF the loop on the cron's next action
+        # (``cron_creator_admission``'s live-held repair) -- the codec does no witness
+        # file read, so a slow data home cannot stall restore (R6-2).
+        verified = _creation_parent(r.slot.key) == claimed
         r.slot._created_by = claimed if verified else UNVERIFIED_CREATOR
         # A fence here is a verdict on what the tree held at THIS moment. The tree can
         # learn the creation record later in the same process, so the claim is kept for

@@ -463,11 +463,27 @@ class TestCronCreatorAdmission:
         assert audit == []
 
     @pytest.mark.asyncio
-    async def test_a_persisted_slot_the_cron_created_is_admitted(self, audit):
+    async def test_a_persisted_slot_the_cron_created_and_witnessed_is_admitted(self, audit):
+        # A persisted ``cron:`` stamp is corroborated against the gateway witness,
+        # never the raw transcript line (finding R6-2): a witnessed one is admitted.
+        from kiro_crew import cron_slot_witness
+        from kiro_crew.dashboard.state import _normalize_slot_key
+
+        cron_slot_witness.record_cron_slot_creator(_normalize_slot_key(self._SLOT), _CRON_KEY)
         log = _FakeConversationLog({self._transcript_key(self._SLOT): {"created_by": _CRON_KEY}})
 
         assert await self._refusal(self._state(log=log), self._SLOT) is None
         assert audit == []
+
+    @pytest.mark.asyncio
+    async def test_a_persisted_cron_stamp_with_no_witness_is_refused(self, audit):
+        # The forged case: a sandbox-written ``cron:`` stamp on a persisted tab with
+        # no gateway witness is refused, not admitted from the raw line (R6-2).
+        log = _FakeConversationLog({self._transcript_key(self._SLOT): {"created_by": _CRON_KEY}})
+
+        self._assert_not_creator(await self._refusal(self._state(log=log), self._SLOT))
+        (event,) = audit
+        assert event["error"] == "not_creator"
 
     @pytest.mark.asyncio
     async def test_a_persisted_slot_with_no_creator_is_refused(self, audit):

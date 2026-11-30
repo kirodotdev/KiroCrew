@@ -102,15 +102,19 @@ class TestForgedCronStampIsDropped:
         assert sc._created_by_other(restored, "cron:planted") is True
 
 
-class TestGenuineCronStampIsKept:
-    def test_a_witnessed_cron_slot_keeps_its_stamp_across_restart(self, tmp_path, monkeypatch):
-        # A slot the gateway genuinely stamped (on the cron's send) has a witness;
-        # it survives a restart.
+class TestRestoreDefersToCronAdmission:
+    def test_restore_holds_a_cron_stamp_and_keeps_the_claim_for_admission(
+        self, tmp_path, monkeypatch
+    ):
+        # The codec does NO witness file read on the restore loop. A cron stamp (even
+        # a witnessed one) comes back UNVERIFIED with the claim kept; the cron's next
+        # action confirms it against the witness off the loop (admission). This holds
+        # whether or not a witness exists, so restore never reads the witness store.
         cron_slot_witness.record_cron_slot_creator("nightly-dispatch", "cron:nightly")
         _state, restored = _restore_line(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
 
-        assert restored._created_by == "cron:nightly"
-        assert sc._created_by_other(restored, "cron:nightly") is False
+        assert restored._created_by == sc.UNVERIFIED_CREATOR
+        assert restored._unconfirmed_creator == "cron:nightly"
 
 
 class TestClosedTabAdmission:
@@ -192,30 +196,33 @@ class TestClosedTabAdmission:
 
 
 class TestHeldPreUpgradeTabs:
-    """A pre-upgrade cron tab is held until the owner adopts it; then it is restored."""
+    """A pre-upgrade cron tab is held until the owner adopts it; then the cron is admitted."""
 
-    def test_a_pre_upgrade_cron_tab_is_held_then_restored_after_adoption(
+    def test_a_pre_upgrade_cron_tab_is_held_then_the_witness_is_written_on_adoption(
         self, tmp_path, monkeypatch
     ):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
         _write_transcript(tmp_path, "nightly-dispatch", "cron:nightly", title="Nightly")
         log = ConversationLog(base_dir=tmp_path)
 
-        # Held: listed, and fenced on restore before adoption.
+        # Held: listed, and fenced on restore before adoption (no witness).
         held = cron_tab_adoption.held_cron_tabs(log)
         assert [t.slot_key for t in held] == ["nightly-dispatch"]
         assert held[0].cron_key == "cron:nightly"
         _state, restored = _restore_line(tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly")
         assert restored._created_by == sc.UNVERIFIED_CREATOR
 
-        # Owner adopts; the witness is written and the restore now keeps the stamp.
+        # Owner adopts; the witness is written, so the cron's next action is admitted
+        # (TestClosedTabAdmission covers admission against the witness). Restore itself
+        # still returns UNVERIFIED -- it never reads the witness -- until the cron acts.
         adopted = cron_tab_adoption.adopt_cron_tabs(log, ["nightly-dispatch"])
         assert adopted == ["nightly-dispatch"]
         assert cron_slot_witness.witnessed_cron_creator("nightly-dispatch") == "cron:nightly"
         _state2, restored2 = _restore_line(
             tmp_path, monkeypatch, "nightly-dispatch", "cron:nightly"
         )
-        assert restored2._created_by == "cron:nightly"
+        assert restored2._created_by == sc.UNVERIFIED_CREATOR
+        assert not cron_tab_adoption.held_cron_tabs(log)  # a witnessed tab is not held
 
     def test_the_held_list_leaves_a_non_cron_tab_out(self, tmp_path, monkeypatch):
         monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
