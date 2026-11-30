@@ -131,7 +131,9 @@ The guest runs `remote_session/workspace_tools.py`, a stdlib-only MCP server
 (`read_file`, `write_file`, `edit_file`, `list_directory`, `glob`, `grep`,
 `run_command`) confined to the profile working directory: paths resolve through
 symlinks and are refused outside the root, reads cap at 256 KB and command
-output at 64 KB (tail kept as it drains), and `run_command` is an unrestricted `/bin/sh` with
+output at 64 KB (tail kept as it drains), `glob` walks no deeper than a pattern
+with a `/` and no `**` can match (`_glob_depth`; any other pattern walks the whole
+tree below its path), and `run_command` is an unrestricted `/bin/sh` with
 a timeout of at most 30 minutes and credential variables withheld; a timeout
 kills the process group before reaping the shell. The guest needs only Python 3,
 and guest files must run on Python 3.9 (a test runs the worker under it). Guest

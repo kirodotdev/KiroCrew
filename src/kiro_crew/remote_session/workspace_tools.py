@@ -444,9 +444,10 @@ class ToolError(Exception):
     """A refusal or failure reported to the agent as a tool error, not a crash."""
 
 
-def _glob_regex(pattern: str) -> "re.Pattern[str]":
-    """Path-segment glob: ``*`` and ``?`` stay within one segment, ``**/`` spans zero or
-    more segments, a trailing ``**`` anything; ``[...]`` is a character class."""
+def _glob_pieces(pattern: str) -> List[str]:
+    """One regex piece per glob token: ``*`` and ``?`` stay within one segment,
+    ``**/`` spans zero or more segments, a trailing ``**`` anything, ``[...]`` is a
+    character class and every other character is a literal."""
     out, i, n = [], 0, len(pattern)
     while i < n:
         if pattern.startswith("**/", i):
@@ -469,7 +470,27 @@ def _glob_regex(pattern: str) -> "re.Pattern[str]":
         else:
             out.append(re.escape(pattern[i]))
             i += 1
-    return re.compile("".join(out) + r"\Z")
+    return out
+
+
+def _glob_regex(pattern: str) -> "re.Pattern[str]":
+    """The whole-path regex for a glob ``pattern`` (see ``_glob_pieces``)."""
+    return re.compile("".join(_glob_pieces(pattern)) + r"\Z")
+
+
+def _glob_depth(pattern: str) -> Optional[int]:
+    """How many ``/`` a path matching ``pattern`` has, or None when that is not
+    fixed: a pattern with no ``/`` matches the file name at any depth, and so
+    does one whose ``**`` or character class can match a ``/``."""
+    if "/" not in pattern:
+        return None
+    pieces = _glob_pieces(pattern)
+    try:
+        if any(piece != "/" and re.fullmatch(piece, "/") for piece in pieces):
+            return None
+    except re.error:
+        return None
+    return pieces.count("/")
 
 
 #: Deepest group nesting a grep pattern may use. Python's regex compiler
@@ -725,16 +746,24 @@ class Workspace:
             lines.append(f"[{len(entries) - MAX_LIST_ENTRIES} more entries not shown]")
         return "\n".join(lines) or "(empty)"
 
-    def _walk(self, base: str):
+    def _walk(self, base: str, max_depth: Optional[int] = None):
+        """Every file below ``base``, directories and names sorted; ``max_depth``
+        stops the descent that many directory levels down (0 reads only ``base``)."""
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+            if max_depth is not None:
+                rel = os.path.relpath(dirpath, base)
+                depth = 0 if rel == os.curdir else rel.count(os.sep) + 1
+                if depth >= max_depth:
+                    dirnames[:] = []
             for name in sorted(filenames):
                 yield os.path.join(dirpath, name)
 
     def glob(self, pattern: str, path: str) -> str:
         base = self.resolve(path)
         found = []
-        for full in self._walk(base):
+        # A pattern that fixes its match depth never needs the folders below it.
+        for full in self._walk(base, _glob_depth(pattern)):
             rel = os.path.relpath(full, base).replace(os.sep, "/")
             if glob_matches(rel, pattern):
                 found.append(self.rel(full))
