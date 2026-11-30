@@ -1389,6 +1389,17 @@ class TestWindowsRespellings:
         r'Remove-Item -Recurse -Force "-old",C:\ ',  # a two-path array, not a parameter
         r"Remove-Item -Recurse -Force ~\*",
         r"Remove-Item -Recurse -Force $HOME\*",
+        # PowerShell variable names ignore case
+        r"Remove-Item -Recurse -Force $home",
+        r"Remove-Item -Recurse -Force $HoMe\*",
+        r"Remove-Item -Recurse -Path $Home/",
+        r"Remove-Item -Recurse -LiteralPath:$home",
+        r"ri -Recurse -Force ${home}",
+        r"rm -Recurse -Force $home",
+        r"del -Recurse $Home",
+        r"erase -Recurse $hOmE",
+        r"rd -Recurse ${Home}\*",
+        r"rmdir -Recurse $home",
         r"Remove-Item -Recurse ~\ -Force",
         r"rm -Recurse -Force C:\ ",  # PowerShell's rm alias with both switches bound
         r"rm -Recurse -Force ~",
@@ -1444,6 +1455,10 @@ class TestWindowsRespellings:
         r"Remove-Item -Recurse -Force .\build -ea C:\ ",
         r"Remove-Item -Recurse -Force ~\work\build",
         r"Remove-Item -Recurse -Force $HOME\.cache\pip",
+        r"Remove-Item -Recurse -Force $home\work\build",
+        r"Remove-Item -Recurse -Force $homework",
+        r"rm -r -f $home",  # the rm reading is bash's: $home is not $HOME there
+        r"rd /s /q $home",  # cmd never expands $
         r"rd /s /q ~",  # cmd never expands ~: this is a folder named ~
         r'rd /s /q "~"',
         r"rm -r ~",  # PowerShell's rm alias is left to the rm reading: partial flags pass

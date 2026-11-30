@@ -134,7 +134,7 @@ _DRIVE_ROOT_RE = re.compile(r"[A-Za-z]:[\\/]+\*?")
 #: line continuation (``~\`` + newline + ``/.cache`` is ``~/.cache``) and stays.
 #: shortcut: a PowerShell line ending in ``~\`` with more lines after it is not read as
 #: home, because bash would fold it; reading it needs to know which shell runs the text.
-_ROOT_BACKSLASH_RE = re.compile(r"(?<![\w\\])([A-Za-z]:|~|\$HOME|\$\{HOME\})\\(?!\n)")
+_ROOT_BACKSLASH_RE = re.compile(r"(?<![\w\\])([A-Za-z]:|~|(?i:\$HOME|\$\{HOME\}))\\(?!\n)")
 #: The glued values that turn a PowerShell switch on: ``-WhatIf:$true``, ``-WhatIf:1``.
 _PS_TRUE_VALUES = frozenset({"$true", "1"})
 
@@ -329,6 +329,12 @@ def _rm_wipe_targets(command: str) -> "set[str]":
     return kinds
 
 
+def _ps_target_kind(word: str) -> "str | None":
+    """:func:`_target_kind` for PowerShell, whose variable names ignore case: ``$home``
+    and ``${Home}/*`` are home there, while the rm reading keeps ``$HOME`` exact."""
+    return _target_kind(word.upper() if word[:1] == "$" else word)
+
+
 def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
     """The targets a PowerShell ``Remove-Item -Recurse`` (or an alias) or a cmd
     ``rd``/``rmdir``/``del``/``erase /s`` wipes. Both readings are tried; each only adds."""
@@ -364,7 +370,7 @@ def _windows_wipe_targets(name: str, args: "list[str]") -> "set[str]":
             elif role != "switch" and not glued:
                 waiting = role
         if flags["recurse"] and not flags["whatif"] and (flags["force"] or not ps_rm):
-            kinds |= {kind for arg in operands if (kind := _target_kind(arg))}
+            kinds |= {kind for arg in operands if (kind := _ps_target_kind(arg))}
     if name in _CMD_REMOVE_WORDS:
         switches = [arg for arg in args if _CMD_SWITCH_RE.fullmatch(arg)]
         if any(re.search(r"(?i)/s(?![a-z])", arg) for arg in switches):
