@@ -195,7 +195,6 @@ async def _remove_slot_for_history_key(
         else:
             proved.discard(own)
         crew_log_units = frozenset(proved)
-
     if crew_log_units:
         spellings = frozenset(crew_log_slots)
 

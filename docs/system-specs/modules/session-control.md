@@ -1551,13 +1551,19 @@ Two rules give a member caller its shape:
   path set it: this restore, a revive, a History reopen), so the next restore
   judges the claim again. A cron's `cron:<job id>` stamp names no session, so the
   crew log holds no edge to check a plain stamp against; its witness is instead the
-  gateway-only `cron_slot_witness` store, which records `(slot key, cron key)` when
-  a cron SENDS to a slot it owns (`chat_send`), so a witness exists exactly when a
-  transcript does. A restart keeps a `cron:` claim only when that store names the
-  same cron for the slot (or, for a cron fork that minted gateway lineage, when
-  `_creation_parent` names it); an unwitnessed stamp is fenced as
-  `unverified:creator`, so a forged `cron:` stamp written onto the owner's own tab
-  is dropped on restart (finding R6-2). The store is a HIDDEN leaf
+  gateway-only `cron_slot_witness` store, which records `(slot key, cron key)` when a
+  cron opens a slot and reconciles it on a cron send (`slot_create` / `chat_send`),
+  and drops it when the transcript is deleted or a non-cron caller remints the key.
+  The restore reader itself does NO witness file read: `metadata_codec._read_created_by`
+  holds every plain `cron:` stamp as `unverified:creator` (the claim kept), exactly
+  as an unconfirmed session claim, so a slow data home cannot stall restore. The
+  witness is consulted OFF the loop on the cron's next action: `cron_creator_admission`
+  reads it (prefetched in the one off-loop step that reads the persisted metadata)
+  and, for a live held slot, repairs the attribution once the witness names the cron.
+  So a forged `cron:` stamp on the owner's own tab is never trusted — fenced on
+  restore and refused at admission without a witness (a cron fork that minted gateway
+  lineage is confirmed by `_creation_parent` as any session claim is; finding R6-2).
+  The store is a HIDDEN leaf
   (`cron-slot-creators/`), masked from every sandbox and refused by the file tools,
   so no sandboxed process can forge a witness. A tab a cron opened BEFORE this fix
   has a stamp but no witness, so it is HELD (fenced, like a forgery — the two are

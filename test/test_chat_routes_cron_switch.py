@@ -511,3 +511,22 @@ class TestCronCreatorAdmission:
         state.conversation_log = _OwnerOpensMeanwhile()
 
         self._assert_not_creator(await self._refusal(state, self._SLOT))
+
+    @pytest.mark.asyncio
+    async def test_a_live_slot_that_vanishes_during_the_witness_read_is_refused(
+        self, audit, monkeypatch
+    ):
+        # A live slot present at entry is closed while the off-loop witness read runs.
+        # The persisted metadata was never judged for it, so admission must fail closed
+        # rather than treat the just-freed key as mintable (finding R6-2 TOCTOU).
+        from kiro_crew import cron_slot_witness
+
+        state = self._state({self._SLOT: self._live("")})
+
+        def _pop_during_read(slot_key: str) -> str:
+            state._slots.pop(self._SLOT, None)
+            return ""
+
+        monkeypatch.setattr(cron_slot_witness, "witnessed_cron_creator", _pop_during_read)
+
+        self._assert_not_creator(await self._refusal(state, self._SLOT))

@@ -128,13 +128,12 @@ def _corroborated_persisted_creator(slot_key: str, persisted_creator: str, witne
     sandbox-writable transcript line makes, so it is kept only when the gateway's
     own witness (``cron_slot_witness``) names the same cron for this slot or the
     crew log's creation records name it (a cron fork that minted lineage). The
-    first-start migration establishes those witnesses at startup, so this
-    request-time reader never trusts the migration window -- a swallowed marker-write
-    failure must not reopen the bypass. Otherwise it collapses to
-    ``UNVERIFIED_CREATOR`` — non-empty and matching no caller — so
-    :func:`_created_by_other` refuses the caller rather than minting a cron slot
-    onto the owner's transcript (finding R6-2). Synchronous, so the mint decision in
-    :func:`cron_creator_admission` still makes no ``await`` after the persisted read.
+    witness for a genuine pre-upgrade tab is written by the owner's deliberate
+    adoption; an unwitnessed ``cron:`` stamp collapses to ``UNVERIFIED_CREATOR`` --
+    non-empty and matching no caller -- so :func:`_created_by_other` refuses the
+    caller rather than minting a cron slot onto the owner's transcript (finding
+    R6-2). *witnessed* is read OFF the loop by the caller and passed in; the
+    ``_creation_parent`` read is an in-memory projection (no I/O).
     """
     if not persisted_creator.startswith("cron:"):
         return persisted_creator
@@ -230,8 +229,6 @@ async def cron_creator_admission(
             )
     # Re-read the live slot AFTER the await: one may have opened while it ran.
     slot = state._slots.get(key)
-    if slot is None and not refused:
-        return None, persisted, persisted_meta
     if slot is not None:
         if not _created_by_other(slot, cron_creator):
             return None, persisted, persisted_meta
@@ -247,6 +244,14 @@ async def cron_creator_admission(
             slot._created_by = cron_creator
             slot._unconfirmed_creator = ""
             return None, persisted, persisted_meta
+    elif live_before is None and not refused:
+        # A free key the persisted read judged mintable. Admitted ONLY when there was
+        # no live slot at entry: a live slot that VANISHED during the witness await
+        # was never judged against its persisted metadata, so it is NOT treated as a
+        # free key here -- that would let a cron mint the owner's just-closed tab's
+        # key with no creator check. Failing closed, the caller retries and the next
+        # pass (no live slot at entry) judges the persisted metadata (R6-2).
+        return None, persisted, persisted_meta
     await _audit_cron_chat_denial(request, "not_creator", f"{request.path} slot={key}")
     return (
         web.json_response(
