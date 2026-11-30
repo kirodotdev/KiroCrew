@@ -951,6 +951,9 @@ is the page's words behind a fixed tag:
   no `meta.human`: that key means a person authored the row, and a page can arm its
   own send (RFC section 4.1), so a card row does not advance the stamp for when the
   person last spoke and does not name a session.
+- Its text goes out as injected context (`_run_chat(_text_injected=True)`, and
+  `meta.textInjected` on the row), so a picture it names reaches the model as a
+  path, never as an attached image, on a recovery retry and a Regenerate too.
 - It is not typed text and not an approval. The turn has no authority over session
   directives (`_directive_user_origin` is false), the tag makes the first word
   `[Dashboard`, so `/clear` and `/new` are not commands, and the gateway refuses it
