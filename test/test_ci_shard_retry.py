@@ -508,11 +508,12 @@ def test_a_changed_test_is_not_retried_in_a_whole_suite_session(
         ("conftest_above", "test/conftest.py"),
         ("conftest_at_root", "conftest.py"),
         ("helper_changed", "test/shared/fixtures_for_x.py"),
+        # The test's own file, however the list or the id spells it.
+        ("own_file_other_spelling", "sub/test_a.py"),
+        ("own_file_parametrized", "test_a.py"),
     ],
 )
-def test_a_changed_conftest_or_helper_stops_the_retry_of_the_tests_it_sets_up(
-    runs: Runs, name: str, path: str
-) -> None:
+def test_a_changed_file_or_its_setup_stops_the_retry(runs: Runs, name: str, path: str) -> None:
     done, record, _ = runs[name]
     assert done.returncode == 1, done.stdout
     assert f"({path}); no retry" in done.stdout
@@ -547,19 +548,6 @@ def test_what_makes_a_test_the_pull_requests_own(
     test_path: str, paths: list[str], hit: str | None
 ) -> None:
     assert RETRY.changed_for(test_path, frozenset(paths)) == hit
-
-
-@pytest.mark.parametrize(
-    ("name", "path"),
-    [("own_file_other_spelling", "sub/test_a.py"), ("own_file_parametrized", "test_a.py")],
-)
-def test_a_changed_file_is_matched_however_the_list_or_the_id_spells_it(
-    runs: Runs, name: str, path: str
-) -> None:
-    done, record, _ = runs[name]
-    assert done.returncode == 1, done.stdout
-    assert f"({path}); no retry" in done.stdout
-    assert record == []
 
 
 @pytest.mark.parametrize(

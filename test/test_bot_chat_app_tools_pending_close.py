@@ -367,7 +367,7 @@ async def test_stop_app_bot_chat_servers_is_not_called_when_uninstall_is_rejecte
     monkeypatch.setattr(tools, "stop_app_bot_chat_servers", _fake_stop)
     monkeypatch.setattr(tools, "after_app_change", _fake_after)
 
-    # Simulate _run_uninstall returning 409 (trust_grant_not_removed).
+    # A 409 leaves the app installed, so its Bot chats must stay.
     async def _rejected(*_a, **_k):
         return web.Response(
             status=409,
@@ -783,7 +783,6 @@ def test_pending_close_alias_not_in_unmounted_after_record_mounted(world, monkey
     """
     _SLUG = "atlas"  # from KEY's member-atlas segment
     SERVER_ALIAS = f"{APP}:team"
-    # Build the offer.
     tools.conductor_session_spec(dict(BASE), KEY)
     # Simulate gate: (slug, APP) is pending-close, alias stashed in _PENDING_CLOSE_WITHHELD.
     tools._PENDING_CLOSE_APPS.add((_SLUG, APP))
