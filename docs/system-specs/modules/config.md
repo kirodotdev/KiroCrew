@@ -3562,9 +3562,12 @@ takes a restart, and a dashboard re-reads the catalog when its socket reconnects
 `agent.model`, `agent.role_models.background`, `agent.log_level`
 (→ `handlers/updates_streams.py::apply_log_level_from_config`),
 `dashboard.dynamic_dashboard_cards` (→ `DashboardState.set_dynamic_cards_enabled`),
-`dashboard.command_bar_enabled`, `dashboard.channels_enabled` and `auto_update` (→ a `config`
-refresh frame, since the shell and Settings → About read each from the shared config query,
-which never goes stale on its own),
+`dashboard.command_bar_enabled`, `dashboard.channels_enabled`, `auto_update` and the
+sidebar's view settings (`dashboard.folder_sort`, `dashboard.session_sort`,
+`dashboard.show_unread_dot`, `dashboard.recent_tint_count`, `dashboard.expand_linked_items`,
+`dashboard.unfiled_sessions_above_folders`) (→ a `config` refresh frame, since the shell,
+Settings → About and the sidebar read each from the shared config query, which never goes
+stale on its own),
 `voice_reply` (→ `slack/handler_runtime/voice.py::apply_voice_reply_change`, which reads
 config.json once, strictly, off the loop and applies it with config.local.json merged over it
 through `_adopt_voice_reply`, the step `load_voice_reply_config` also ends in;
