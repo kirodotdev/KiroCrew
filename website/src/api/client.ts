@@ -503,7 +503,7 @@ const EXCHANGE_UNREACHABLE: PasteExchange = {
   ownerOk: false,
 }
 
-async function exchangePastedToken(token: string): Promise<PasteExchange> {
+export async function exchangePastedToken(token: string): Promise<PasteExchange> {
   try {
     const r = await fetch('/api/auth/me?token=' + encodeURIComponent(token), {
       credentials: 'include',

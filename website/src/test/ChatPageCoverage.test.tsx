@@ -327,11 +327,16 @@ function RouteProbe() {
  *  slot-activation effect fetches the slot detail on mount and replaces the
  *  transcript with the response, so a preloaded list is discarded before the
  *  first paint. */
+let linkAccepted = false
+
 function renderChatPage(messages: ChatMessage[], opts: RenderOpts = {}) {
   const { chat = {}, detailPages, url } = opts
   if (url) window.history.replaceState({}, '', url)
-  // What main.tsx's boot does before the first render.
-  captureUrlToken()
+  // What main.tsx's boot does before the first render. Only a test that marks
+  // its link verified gets a gateway that accepts the token.
+  const accepted = linkAccepted
+  linkAccepted = false
+  captureUrlToken(window, async () => accepted)
   apiMocks.chatSlots = vi.fn().mockResolvedValue([SLOT])
   if (detailPages) {
     const detail = vi.fn()
@@ -1150,6 +1155,8 @@ describe('ChatPage URL prompt hand-off', () => {
   /** Base64url payload token, the shape the channel redirect issues. */
   const tokenFor = (payload: Record<string, unknown>) =>
     `${btoa(JSON.stringify(payload)).replace(/\+/g, '-').replace(/\//g, '_')}.sig`
+  /** The gateway accepts the next rendered link's token (`/api/auth/me` token_accepted). */
+  const markVerified = () => { linkAccepted = true }
 
   /** A prefill hand-off is consumed (and deleted) by the slot-restore effect as
    *  soon as it names the active slot, so the WRITE is what these tests read. */
@@ -1169,6 +1176,7 @@ describe('ChatPage URL prompt hand-off', () => {
 
   it('creates a session and links it back to the originating thread', async () => {
     const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    markVerified()
     apiMocks.createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-9', title: 'chat-9' })
     renderChatPage([], { url: `/chat?token=${token}` })
 
@@ -1179,6 +1187,7 @@ describe('ChatPage URL prompt hand-off', () => {
   it('says why when the channel is served by another agent and leaves the prompt unsent', async () => {
     const { ApiError: RealApiError } = await vi.importActual<typeof import('../api/apiError')>('../api/apiError')
     const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    markVerified()
     apiMocks.createChatSlot = vi.fn().mockResolvedValue({ key: 'chat-9', title: 'chat-9' })
     apiMocks.slackLink = vi.fn().mockRejectedValue(new RealApiError(
       409, 'refused', JSON.stringify({ error: 'refused', code: 'channel_agent_mismatch', agent: 'restricted-agent' })))
@@ -1190,6 +1199,7 @@ describe('ChatPage URL prompt hand-off', () => {
 
   it('keeps text typed during the token create in the old session instead of losing it to the prompt', async () => {
     const token = tokenFor({ prompt: 'look into this', channel: 'C123', thread_ts: '1700.5' })
+    markVerified()
     let resolveCreate: (v: { key: string; title: string }) => void = () => {}
     apiMocks.createChatSlot = vi.fn().mockImplementation(() => new Promise(r => { resolveCreate = r }))
     renderChatPage([], { url: `/chat?token=${token}` })
