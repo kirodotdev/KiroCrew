@@ -94,8 +94,9 @@ lock-file open and the owner check on a held descriptor; ``node_bin_dirs``,
 argv; ``awake_now``, the suspend-aware clock; ``reap_stale_tmp_packs``, the reaper for
 git's orphaned temporary packs; ``checkout_filter_reason``, the sandboxed checkout filter
 refusal; ``configured_sandbox_mode`` and
-``effective_sandbox_mode``, the sandbox tier reads; ``publish_denied_reason`` and
-``gitlab_hosts``, the publish verdict and the operator's GitLab list;
+``effective_sandbox_mode``, the sandbox tier reads; ``publish_denied_reason``,
+``gitlab_hosts`` and ``gitlab_ambient_token_allowed``, the publish verdict, the
+operator's GitLab list and the ambient GitLab token rule;
 ``contains_credential_finding`` and ``sanitize_json_values``, the pre-publish verdict
 and the hidden-character pass; and ``JobError``, ``UnknownJobKind`` and ``SpawnError``,
 the classes ``ctx.job`` and ``ctx.spawn`` raise. It also adds ``ctx.skills_dir``,

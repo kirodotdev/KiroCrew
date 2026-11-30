@@ -10877,7 +10877,7 @@ that wants one helper does not pay for the security stack.
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
 | In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; the two halves of `dashboard.handlers.memory._memory_write_gate` in its order: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, only while `host_exec_grants.host_exec_granted` holds before and after |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
-| Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking` |
+| Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()`, `gitlab_ambient_token_allowed(host)` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking`; `github_runner.gitlab_ambient_token_allowed`, answered as a bool and `False` for a non-`str` |
 | Outbound URLs (level 14) | `vet_public_url(url)`, `UrlRejectedError`, `address_is_not_public(address)` | `link_unfurl.vet_unfurl_url`, `link_unfurl.UnfurlRejected`, `link_unfurl.address_is_not_public` |
 | Media type (level 14) | `sniff_raster_mime(head)`, `RASTER_SNIFF_BYTES` | `messaging.raster.sniff_raster_mime`, `messaging.raster.SNIFF_BYTES` |
 | Markdown (level 21) | `iter_fence_spans(text)` | `messaging.split.iter_fence_spans` |
@@ -11000,7 +11000,10 @@ that must be governed cannot compose its policy, and the app refuses on a raise.
 request's `X-Session-Key`. Its `lists_checked_by_caller` skip is not offered, since only the
 core deploy path checks the lists itself, and a refusal is never answered as a falsy value.
 `gitlab_hosts` is the operator's `dashboard.gitlab_hosts` list, for wording, never for
-admitting a host. `contains_credential_finding` answers the deploy scan's hard-credential
+admitting a host. `gitlab_ambient_token_allowed` is the gateway's rule for where the unscoped
+GitLab token variables may go (`gitlab.com` only, since they carry no host binding), answered
+from the host name alone: it reads no token, environment, file or path and logs nothing, so
+it says nothing about whether a token exists, only whether one may be presented. `contains_credential_finding` answers the deploy scan's hard-credential
 verdict as a bool, wider than `iter_credential_matches` (a private-key header, vendor key
 shapes, a base64 AWS key id), and never hands back the findings, whose snippets carry part
 of the match. `sanitize_json_values` returns a copy of a decoded body with every string

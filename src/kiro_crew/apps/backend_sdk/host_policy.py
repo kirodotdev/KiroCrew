@@ -4,14 +4,15 @@ Each name answers from the gateway's own decision, looked up at call time, and g
 nothing. :func:`publish_denied_reason` is refuse-only: an app that publishes to its
 own destination asks it first and stops on a reason. :func:`gitlab_hosts` is a
 read-only view of the operator's list, for wording a refusal or recognising a link,
-never for admitting a host the list does not name.
+never for admitting a host the list does not name. :func:`gitlab_ambient_token_allowed`
+answers only the gateway's rule for where the unscoped GitLab token may go, as a bool.
 """
 
 from __future__ import annotations
 
 from typing import Any
 
-__all__ = ["gitlab_hosts", "publish_denied_reason"]
+__all__ = ["gitlab_ambient_token_allowed", "gitlab_hosts", "publish_denied_reason"]
 
 
 def publish_denied_reason(request: Any, provider_name: str) -> str | None:
@@ -46,3 +47,21 @@ def gitlab_hosts() -> frozenset[str]:
     from kiro_crew.dashboard.source_providers import hosts
 
     return frozenset(str(entry) for entry in hosts.gitlab_hosts_blocking())
+
+
+def gitlab_ambient_token_allowed(host: str) -> bool:
+    """Whether the gateway lets the unscoped ambient GitLab token reach *host* (level 22).
+
+    ``kiro_crew.github_runner.gitlab_ambient_token_allowed``, looked up at call time:
+    ``GITLAB_TOKEN`` and its siblings carry no host binding, so the gateway presents them
+    to ``gitlab.com`` only, and a self-managed host authenticates through ``glab``'s own
+    per-host config. An app that builds a ``glab`` environment drops those variables
+    whenever this is ``False``. It answers from the host name alone: it reads no token,
+    environment variable, file or path, logs nothing, and returns only a ``bool``. A
+    value that is not a ``str`` answers ``False``.
+    """
+    if not isinstance(host, str):
+        return False
+    from kiro_crew import github_runner
+
+    return bool(github_runner.gitlab_ambient_token_allowed(host))

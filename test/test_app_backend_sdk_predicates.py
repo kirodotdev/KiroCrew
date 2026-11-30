@@ -3,27 +3,30 @@
 Seam level 22. What is pinned: each name is the gateway's own decision, looked up at
 call time so nothing is a copy, and published at level 22; the pre-publish verdict is a
 bool and never the findings; the publish answer is refuse-only and never a falsy
-refusal; and the GitLab view is the operator's list, read-only.
+refusal; the GitLab view is the operator's list, read-only; and the ambient GitLab
+token rule is a bool from the host name alone, which reads no token and logs nothing.
 """
 
 from __future__ import annotations
 
+import logging
 from types import SimpleNamespace
 
 import pytest
 
-from kiro_crew import publish_governance, sandbox, validation
+from kiro_crew import github_runner, publish_governance, sandbox, validation
 from kiro_crew.apps import backend_sdk as sdk
 from kiro_crew.apps.backend_sdk import host_policy as sdk_host_policy
 from kiro_crew.dashboard.source_providers import hosts
 from kiro_crew.deploy import scan
-from kiro_crew.testing.synthetic_credentials import github_classic
+from kiro_crew.testing.synthetic_credentials import github_classic, synth
 
 _ROUTES = {
     "configured_sandbox_mode": "spawn",
     "effective_sandbox_mode": "spawn",
     "contains_credential_finding": "content",
     "sanitize_json_values": "content",
+    "gitlab_ambient_token_allowed": "host_policy",
     "gitlab_hosts": "host_policy",
     "publish_denied_reason": "host_policy",
 }
@@ -150,3 +153,46 @@ def test_gitlab_hosts_is_the_operator_list(monkeypatch) -> None:
     assert isinstance(answer, frozenset)
     monkeypatch.setattr(hosts, "gitlab_hosts_blocking", lambda: frozenset())
     assert sdk.gitlab_hosts() == frozenset()
+
+
+_TOKEN_ENV = ("GITLAB_TOKEN", "OAUTH_TOKEN", "GITLAB_ACCESS_TOKEN")
+
+
+@pytest.mark.parametrize(
+    ("host", "allowed"),
+    [
+        ("gitlab.com", True),
+        ("GitLab.COM", True),
+        ("git.example.test", False),
+        ("gitlab.com.example.test", False),
+        ("", False),
+        (None, False),
+        (443, False),
+    ],
+)
+def test_the_ambient_token_rule_is_a_bool_from_the_host_alone(host, allowed) -> None:
+    answer = sdk.gitlab_ambient_token_allowed(host)
+    assert type(answer) is bool
+    assert answer is allowed
+    if isinstance(host, str):
+        assert answer is github_runner.gitlab_ambient_token_allowed(host)
+
+
+def test_the_ambient_token_rule_reads_no_token_and_logs_nothing(monkeypatch, caplog) -> None:
+    token = f"glpat-{synth(20, seed=22)}"
+    hosts_ = ("gitlab.com", "git.example.test")
+    without = [sdk.gitlab_ambient_token_allowed(host) for host in hosts_]
+    for name in _TOKEN_ENV:
+        monkeypatch.setenv(name, token)
+    with caplog.at_level(logging.DEBUG):
+        with_token = [sdk.gitlab_ambient_token_allowed(host) for host in hosts_]
+    assert with_token == without == [True, False]
+    ours = ("kiro_crew.github_runner", "kiro_crew.apps.backend_sdk")
+    assert [r for r in caplog.records if r.name.startswith(ours)] == []
+    assert token not in caplog.text
+
+
+def test_the_ambient_token_rule_is_the_gateway_rule_read_at_call_time(monkeypatch) -> None:
+    monkeypatch.setattr(github_runner, "gitlab_ambient_token_allowed", lambda host: host == "x")
+    assert sdk.gitlab_ambient_token_allowed("x") is True
+    assert sdk.gitlab_ambient_token_allowed("gitlab.com") is False

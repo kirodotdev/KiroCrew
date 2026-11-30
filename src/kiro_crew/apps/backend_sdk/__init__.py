@@ -95,6 +95,7 @@ if TYPE_CHECKING:
         worktree_probe_failure_is_empty_scope,
     )
     from kiro_crew.apps.backend_sdk.host_policy import (  # noqa: F401
+        gitlab_ambient_token_allowed,
         gitlab_hosts,
         publish_denied_reason,
     )
@@ -205,6 +206,7 @@ _LAZY_EXPORTS: dict[str, str] = {
     "git_hook_disable_args_async": "git_hooks",
     "reap_stale_tmp_packs": "git_packs",
     "worktree_probe_failure_is_empty_scope": "git_scope",
+    "gitlab_ambient_token_allowed": "host_policy",
     "gitlab_hosts": "host_policy",
     "publish_denied_reason": "host_policy",
     "iter_fence_spans": "markdown",
@@ -329,6 +331,7 @@ _EXPORT_LEVELS: dict[str, int] = {
     "SpawnError": 22,
     "UnknownJobKind": 22,
     "checkout_filter_reason": 22,
+    "gitlab_ambient_token_allowed": 22,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name
