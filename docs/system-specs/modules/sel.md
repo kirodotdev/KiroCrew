@@ -142,7 +142,16 @@ with one warning and adds them to `dropped_events` once the log builds.
 `critical=True` writes, reads and maintenance calls (`recent`,
 `verify_integrity`, `prune`, `flush`) raise the construction error, and the
 startup warm logs it. The next `sel()` tries to build the log again. A
-construction error that is not an `OSError` still raises from `sel()`.
+trust-root key shorter than 32 bytes raises `SelHmacKeyTooShort` (a
+`RuntimeError`) from construction, and `sel()` answers it with
+`_UnsignableSecurityEventLog`: the same drop-and-raise contract, signing nothing
+with the weak key, with its one warning naming the key file and the repair
+(restore it from backup, or remove it to start a new chain). Its `recent` still
+reads the live log, unverified, and leaves rotated segments out, since admitting
+one needs the key. `sel_key_problem()` returns that repair line, so
+`kirocrew security events` prints it as a warning above the events it lists and
+`kirocrew security verify` prints it and exits 1. Any other construction error
+that is not an `OSError` still raises from `sel()`.
 
 Private-member authorization denials keep their typed 403 responses even when
 SEL initialization or event submission fails. Their shared denial audit resolves
