@@ -45,11 +45,13 @@ if TYPE_CHECKING:
         _SteeringMarkerFilter,
         could_be_echo,
         echo_prefix_len,
+        edit_into_markdown,
         ends_plain_sentence,
         is_control_tag_tail,
         is_echo,
         is_wait_identity,
         logger,
+        markdown_table_parts,
         message_landed_since,
         messages_noted,
         redact,
@@ -276,7 +278,7 @@ async def _safe_update(slack: SlackClientOps, channel: str, ts: str, text: str) 
     """Update a Slack message, truncating if too long.
 
     Used for progressive streaming edits — truncation is fine here since
-    the final message uses _safe_final_update which splits instead.
+    the final message uses _final_update_landed which splits instead.
     """
     text, _ = redact_exfiltration_urls(text)
     if len(text) > SLACK_MSG_LIMIT:
@@ -321,8 +323,20 @@ async def _final_update_landed(
     thread_ts: str | None = None,
     *,
     raise_on_primary_failure: bool = False,
+    markdown: str = "",
 ) -> bool:
-    """``_safe_final_update``, reporting whether every part of *text* landed."""
+    """``_safe_final_update``, reporting whether every part of *text* landed.
+
+    *markdown* is the same reply before its mrkdwn render. mrkdwn has no table, so
+    a reply ``markdown_table_parts`` gives parts for is edited in as ``markdown``
+    blocks, where Slack draws it; an edit that fails is made with *text* instead.
+    """
+    tables = markdown_table_parts(markdown)
+    if tables:
+        try:
+            return await edit_into_markdown(slack, channel, ts, tables, thread_ts)
+        except Exception:
+            logger.warning("Slack table edit failed; editing the reply in as text", exc_info=True)
     text, _ = redact_exfiltration_urls(text)
     parts = split_message(text)
     complete = True
@@ -1483,7 +1497,12 @@ class _AnswerStream:
             await self.append(self.stream_buffer)
 
     async def seal(
-        self, clean_text: str, *, redacted: bool, footer_blocks: list[dict] | None = None
+        self,
+        clean_text: str,
+        *,
+        redacted: bool,
+        footer_blocks: list[dict] | None = None,
+        markdown: str = "",
     ) -> bool:
         """Seal the stream with the final text, then overwrite it when redaction ran.
 
@@ -1493,6 +1512,7 @@ class _AnswerStream:
         its own message, so it is never lost and never doubled. It is not folded
         when a ``chat.update`` follows the seal (a demoted stream or a redaction
         overwrite), because that update rewrites the message the footer is in.
+        ``markdown`` is ``clean_text`` before its mrkdwn render (``_final_update_landed``).
 
         Disclose real answer text Slack refused for good, while the
         stream is still open (an append after the seal is refused).
@@ -1516,6 +1536,7 @@ class _AnswerStream:
         # this message's final copy starts after it, as the stream did.
         if self.given_back and clean_text.startswith(self.given_back):
             clean_text = clean_text[len(self.given_back) :]
+            markdown = markdown.removeprefix(self.given_back)
         # Sending the last text (in ``finish``) or the held run can fail its retry
         # and demote the stream. Then the update below re-sends the whole text, so
         # there is no gap to disclose.
@@ -1545,6 +1566,7 @@ class _AnswerStream:
                 (_convert_tables(clean_text) if clean_text else "") or _NO_RESPONSE,
                 self.reply_ts,
                 raise_on_primary_failure=True,
+                markdown=markdown,
             )
             if complete and _redact_overwrite:
                 await self._redact_rotated()
@@ -1560,6 +1582,7 @@ class _AnswerStream:
                 self.stream_ts,
                 fallback_text or _NO_RESPONSE,
                 self.reply_ts,
+                markdown=markdown,
             )
             if complete:
                 await self._redact_rotated()
