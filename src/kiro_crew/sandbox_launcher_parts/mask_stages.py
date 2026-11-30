@@ -619,7 +619,7 @@ def _seal_masked_dir_if_windowless(launch, name, has_window):
 
 
 def mask_sensitive(launch):
-    """Bind an empty directory over each sensitive dir, re-open its windows, re-hide nested leaves.
+    """Bind an empty dir over each sensitive dir, re-open its windows, re-seal and re-hide below.
 
     A per-dir stand-in, so no content leaks across mounts through a shared backing dir.
     Runs AFTER :func:`seal_readonly`: a hidden leaf nested under a sealed parent
@@ -708,6 +708,18 @@ def mask_sensitive(launch):
                     _MS_REMOUNT | _MS_BIND | _MS_RDONLY | _locked_mount_flags(p.encode()),
                     "sealing read-only window %s" % p,
                 )
+            # The window's stage was taken before any seal, and the bind above carries no
+            # mount below it, so it covers every pin and seal placed under the window. Place
+            # those again on top of it, pins first, as pin_seal_parents precedes seal_readonly.
+            _below = p.rstrip("/") + "/"
+            _pin_over_themselves(
+                launch,
+                [_pin for _pin in launch.parent_pins if _pin.startswith(_below)],
+                "a parent of a read-only seal",
+            )
+            for _sealed in launch.readonly_dirs:
+                if _sealed.startswith(_below):
+                    _seal_path(launch, _sealed, _MS_BIND, _mask_required(launch, _sealed))
         # No window inside this mask means no in-sandbox writer should reach it: seal the
         # empty stand-in read-only so a write fails loudly rather than landing in the
         # throwaway tmpfs. A windowed mask keeps its stand-in writable (the window IS the

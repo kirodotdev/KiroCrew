@@ -621,7 +621,10 @@ mask LIST, this answers for one whose ancestor has a mask IN PLACE, and the seco
 is in the second set but not the first.
 
 The caller-mask primitives the launcher keeps for a caller's own private windows are:
-a window is bound back over its masked tree through a pinned descriptor; on Linux a masked
+a window is bound back over its masked tree through a pinned descriptor; on Linux each
+seal parent's pin and each read-only seal below a window is placed again on the window's
+bind, pins first, because the stage was taken before any seal and the bind carries no mount
+below it; a masked
 leaf nested inside a window is re-masked at the window's own path (pinned and verified like
 every other hiding mount); the window's staging mount is then retired with `MNT_DETACH`
 (`_retire_stage_or_die`), and the spawn refuses if it cannot be, because a surviving stage
