@@ -534,14 +534,6 @@ Out-of-band lanes that never gate a PR:
   `deferred-finding` issue; it is advisory because a comment event cannot gate a
   PR. `deferred-findings-audit.yml` runs weekly and bumps every open
   `deferred-finding` issue past its due date.
-- **Override audit:** the weekly `fix-loop-analysis.yml` metrics job
-  (`.github/scripts/fix_loop_metrics.py`) counts the `/ai-review override` records the
-  handler posted in the window, from bot-authored comments only: `overrides_total`,
-  `overrides_by_class`, `overrides_self_authored` (the PR author recorded it on their own
-  PR), `overrides_deferred_without_issue` and `owner_decisions` (each one listed with its
-  PR and actor). A record from before classes existed counts as `unclassified` and the old
-  command as `legacy`. The numbers are in the report's table and in `metrics.json`; the
-  model narrates them and judges none of them.
 
 ### Scheduled workflows: failure surfacing
 
@@ -583,11 +575,10 @@ costs nothing: the newest completion still runs after the incumbent and finds
 its issue).
 
 The rule for a new `schedule:` workflow is one line: add its `name:` to the
-watcher's `workflows:` list. Two workflows are deliberately NOT listed because
-each already files its own issue on failure and watching them too would report
-every red run twice: `fix-loop-analysis.yml` (it carries a per-workflow "Surface
-failure as an issue" step, the hand-copied ancestor of this watcher) and
-`gui-user-test.yml` (its nightly report issue).
+watcher's `workflows:` list. One workflow is deliberately NOT listed because it
+already files its own issue on failure and watching it too would report every
+red run twice: `gui-user-test.yml` (its nightly report issue; its `schedule:` is
+paused today, so this applies when it is restored).
 `test/test_scheduled_failure_watch.py` fails when a `schedule:` workflow is
 neither listed nor self-reporting, when one is both, or
 when a listed name matches no workflow -- a `workflow_run` trigger on a misspelt
@@ -2369,9 +2360,9 @@ what starts them:
 
 - a schedule or a manual dispatch: `add-contributor.yml`'s `add`,
   `connections-l0.yml`'s `probe`, `deferred-findings-audit.yml`'s `audit`,
-  `fix-loop-analysis.yml`'s `metrics` and `analyze`, `memory-benchmark.yml`'s
-  `accept`, `pr-readiness-sweep.yml`'s `sweep`, `ship-report.yml`'s `report`,
-  `test-durations.yml`'s `refresh`, `gui-user-test.yml`'s one job,
+  `memory-benchmark.yml`'s `accept`, `pr-readiness-sweep.yml`'s `sweep`,
+  `ship-report.yml`'s `report`, `test-durations.yml`'s `refresh`,
+  `gui-user-test.yml`'s one job,
   `build-ffmpeg-decoder.yml`'s `publish`, and `nightly.yml`'s `version`,
   `process-leak-invariant` and the Linux leg of `pod-scenarios`
 - an issue or a comment: `issue-summary.yml`'s `summarize`,
@@ -5873,9 +5864,8 @@ Two subtleties:
   `sensitive-change-review-comment.yml` (the Sensitive Change Review run it re-runs),
   `merge-queue-readiness.yml` (each tick's `merge_group` listing),
   `scripts/release_promotion.py resolve` (the same-commit prerelease `release.yml`
-  run a stable promotion reuses), `await-fast-gate.sh` (from the appear budget on),
-  `issue-gate-retrigger.yml` and `fix_loop_metrics.py` (the harvest denominator's
-  gate run) apply the same rule to their run lookups.
+  run a stable promotion reuses), `await-fast-gate.sh` (from the appear budget on)
+  and `issue-gate-retrigger.yml` apply the same rule to their run lookups.
 - **A transport error during evaluation is non-terminal.** Every read-only `gh`
   call goes through a bounded retry helper (3 attempts with backoff, 120s cap per
   attempt); a non-429 HTTP 4xx is treated as permanent misconfiguration and fails
@@ -5923,136 +5913,6 @@ Two subtleties:
   the verdict was whatever the `pull_request_target` run saw *before* the monitored
   workflows existed, and the lookup independently reported already-green workflows as
   `(not started)`.
-
-## The weekly fix-loop report (`fix-loop-analysis.yml`)
-
-Every Monday 17:00 UTC the `metrics` job runs
-`.github/scripts/fix_loop_metrics.py` and files the numbers as an issue labeled
-`fix-loop-report`; the `analyze` job adds a model-written narrative. Every number
-comes from the script, never from the model. The script writes
-`fix-loop-metrics.json` (the artifact) and `fix-loop-metrics.md` (the summary
-table that becomes the issue body and the job summary). Its older groups are
-`volume`, `szz`, `deferrals`, `overrides` and `harvest`.
-
-The measures from decision D8 of
-[the review-loop RFC](../request-for-change/rfc-review-loop-and-escaped-bug-reduction.md)
-add two groups. Both print every rate beside its raw counts, so a reader sees the
-denominator move.
-
-### `pr_counters`: no API call of their own
-
-These read the merged-PR list that the `harvest` group already fetches (three more
-scalar fields on the same `gh pr list` search: `createdAt`, `changedFiles`,
-`author`). Nothing is fetched twice.
-
-| Counter | What it counts | Source |
-|---|---|---|
-| `size` | PRs with `>= 50` files, `>= 80` files, `>= 168` hours from creation to merge, and the flagged union (80 files or 168 h) | D6 thresholds; `changedFiles`, `createdAt`, `mergedAt` |
-
-Only the D6 size rule is counted today. The adoption counters for D3 (the
-`## Sibling sweep` section), D4 (the `Proof:` line) and D7 (the `Gate proof:` line,
-measures M4 and M5) are added by the change that first writes each line. Counting
-a format that nothing produces yet would publish a known zero and fix the format
-before it is decided. The push-level skip log of D7 lives in the author's git
-directory and CI cannot read it, so M4 and M5 will be per PR, read from the merged
-PR body.
-
-**Not counted here, because the existing data does not carry them.** Loops per
-PR, PASS and BLOCK counts per lane, BLOCKs overridden, owner approvals of a size
-flag and the D5 sweep counters all live in PR comments or in files that are never
-committed. Reading comments costs at least one call per PR, so they need their own
-call budget and are not part of this change. The override-record counters of D1
-are the separate `overrides` group.
-
-### `ci_waste`: the CI-waste census (M1 to M3), opt-in
-
-It is **off** unless asked for. It runs the logic of the study's `waste.py`
-(design F, section 1) over the newest merged PRs of the window.
-
-| Measure | Definition |
-|---|---|
-| M1 | Avoidable pushes per 100 merged PRs. A push is *avoidable* when every red job on it has a local command (the `LOCAL_COMMAND_JOBS` list in the script) and the PR has a later push |
-| M2 | Avoidable job-minutes per merged PR: the summed durations of every job on those pushes. The report also prints the minutes of the red jobs alone |
-| M3 | Share of PRs whose first push is red on a local-command job |
-
-Job-minutes are `completed_at - started_at` of each GitHub Actions check run of
-the head, summed. They are not billed minutes: no per-minute rounding, no
-Windows or macOS multiplier, and a cancelled job counts the time it ran. Dollar
-cost per runner-minute is unknown here; the billing owner has to supply it.
-
-**How to turn it on.** Run the workflow by hand with `ci_waste` ticked, or set the
-repository variable `FIX_LOOP_CI_WASTE` to `true` so the Monday run does it.
-Nothing else changes in the schedule or in who can run the workflow.
-
-| Setting | Dispatch input | Repository variable | Default |
-|---|---|---|---|
-| Run the census | `ci_waste` | `FIX_LOOP_CI_WASTE` | off |
-| PRs to read (newest first) | `ci_waste_sample` | `FIX_LOOP_CI_WASTE_SAMPLE` | 100 |
-| Hard cap on API calls | `ci_waste_max_calls` | `FIX_LOOP_CI_WASTE_MAX_CALLS` | 1000 |
-| Agent logins, comma-separated | none | `FIX_LOOP_AGENT_LOGINS` | unset |
-
-`FIX_LOOP_AGENT_LOGINS` is configuration, not a guess: the repository has no
-author-type field, so until someone lists the logins the census prints only the
-all-authors rows. With logins set, M1 to M3 are also printed for those authors.
-
-**Call budget.** For each PR the census makes two calls to find its pushed heads
-(`pulls/<n>/commits`, and `issues/<n>/events` for the heads that force-pushes
-replaced), then one to three calls per head for
-`commits/<sha>/check-runs`. Pages are 100 items and every page is a call. A trial
-on 40 merged PRs took 223 calls: about 5.6 per PR and 2.1 pushes per PR. At that
-rate the default cap of 1,000 reads about 180 PRs.
-
-- The cap is hard. A counter refuses the call that would pass it. The PR being
-  read at that moment is dropped whole, so a half-read PR never enters a rate. The
-  table says `CUT SHORT by the cap` and shows calls used against the cap.
-- A full census of a week (about 950 PRs) is several thousand calls, which
-  does not fit one run. The RFC estimated 10,000 a week. Sampling the newest PRs
-  is the default for that reason, and the report prints a 95% interval for M1.
-  Design F measured the spread: 200 PRs give about plus or minus 55%.
-- `GITHUB_TOKEN` allows 1,000 REST requests per hour per repository
-  ([GitHub docs](https://docs.github.com/en/rest/using-the-rest-api/rate-limits-for-the-rest-api)),
-  and `pr-readiness.yml` shares that pool. So the census reads the token's
-  remaining allowance first (one call) and lowers its cap to the remaining count
-  minus a reserve of 200. The table shows the configured and the effective cap.
-  Only a different token or a higher-limit plan lifts this, and the job uses
-  neither: it runs on the same `github.token`.
-- `checks: read` is added to the workflow's permissions (and restated in the
-  `analyze` job, which has its own block) because
-  `commits/<sha>/check-runs` needs it and `test_fix_loop_discipline.py` requires
-  every endpoint the script names to have its grant. It is read-only. The
-  schedule and every other permission are unchanged.
-- A head that GitHub no longer serves, or that has no Actions job, is skipped and
-  counted in the table. Push counts are therefore lower bounds, as in the study.
-  Any other API error stops the run and files the usual failure issue: a census
-  that quietly read less would publish a false low.
-
-**Differences from the study.** The study dropped 27 of 219 avoidable pushes
-because their loop record named main, a flake, infrastructure or a rebase. No loop
-records exist in this job, so the live M1 and M2 are the 219-push reading and sit
-about 14% above the published 192-push baseline when nothing has changed. A job
-rename in a workflow shrinks M1 silently; `test_fix_loop_metrics_d8.py` fails if a
-name in `LOCAL_COMMAND_JOBS` no longer matches a `name:` in `.github/workflows/`.
-
-**Baselines** (the study window, 1,980 PRs merged 2026-10-07 to 10-18; design F
-section 1 and RFC section 4.8):
-
-| Measure | Baseline | Read it against |
-|---|---|---|
-| M1 | 9.7 per 100 PRs (6.9 with author-owned loops only). 11.1 per 100 on the 219-push reading this job computes | M1 of the same kind |
-| M2 | 29.1 job-minutes per PR (19.5 author-owned) | M2, with the two caveats below |
-| M3 | 17.4% of 1,878 PRs (a lower bound) | M3 |
-| M4, M5 | 0%; none yet | Not in the report yet; added with D7 |
-| D3 / D4 adoption | 0 (no template section) | Not in the report yet; added with D3 and D4 |
-| D6 flagged | 65 PRs, 3.3% (80 files or 168 h) | `size.flagged_pct` |
-
-Two caveats on M2. The 219-push reading above makes it about 14% higher than the
-baseline on unchanged behaviour. And lint-first ([Lint first](#lint-first)) is
-merged: a lint-red push now stops before the heavy jobs, so M2 falls by design
-and the baseline overstates what an avoidable push costs today. M1 and M3 count
-pushes, not minutes, and do not move for that reason.
-
-A rate is a lead, not a verdict. Other changes land at the same time, and a
-measure that becomes a target drifts.
 
 ## Fork PRs
 

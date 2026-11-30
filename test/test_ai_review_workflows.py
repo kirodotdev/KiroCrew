@@ -657,7 +657,6 @@ class TestPrReadiness:
         assert "edited" not in types("code-review.yml")
         assert "pull_request.title" not in code_review
         assert "pull_request.body" not in code_review
-        # fix_loop_metrics reads code-review.yml runs as proof PR Hygiene ran.
         assert types("code-review.yml") <= types("pr-hygiene.yml")
         assert "edited" in types("pr-hygiene.yml")
 
