@@ -535,7 +535,8 @@ def test_a_record_archive_damaged_anywhere_never_ends_the_pass(tmp_path: Path) -
         api = Api()
         first = api.upload(_run(11, pull=1), 3, archive, TODAY - timedelta(hours=1))
         api.upload(_run(12, pull=2), 3, later, TODAY)
-        fresh, unread, _read, _calls = retries.read(api, REPO, TOKEN, set(), "2026-11-23")
+        done = retries.read(api, REPO, TOKEN, set(), "2026-11-23")
+        fresh, unread = done.fresh, done.unread
         # The damaged record is read whole (its one row) or listed as unread, and the
         # record after it is read either way.
         runs = [row["run"] for row in fresh]
@@ -553,6 +554,73 @@ def test_a_listing_that_is_not_json_is_unread(tmp_path: Path) -> None:
     section = _pass(api, tmp_path / "out")
     assert f"- the `{retries.ARTIFACT}2` listing: JSONDecodeError: " in section
     assert len(_kept(tmp_path / "out")) == 1
+
+
+# -- The boundary must not hide a bug in the reader itself ------------------------------
+
+
+def _always(error: type[Exception]) -> Any:
+    def raising(*_args: Any) -> Any:
+        raise error("from the reader")
+
+    return raising
+
+
+def test_an_unread_line_names_its_error_type_so_a_bug_reads_apart_from_bad_bytes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    api = Api()
+    damaged = api.upload(_run(11, pull=1), 3, (500, {}, b""), TODAY - timedelta(hours=1))
+    api.upload(_run(12, pull=2), 3, _record(tmp_path, (FLAKY, True)), TODAY)
+    monkeypatch.setattr(retries, "_pull", _always(AttributeError))
+    section = _pass(api, tmp_path / "out")
+    assert f"- artifact {damaged} (run 11): NoBundle: HTTP 500 for the archive" in section
+    assert "- artifact 1001 (run 12): AttributeError: from the reader" in section
+
+
+def test_a_pass_whose_every_tried_record_fails_is_loud(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = Api()
+    for number in range(3):
+        api.upload(_run(11 + number, pull=1 + number), 3, _record(tmp_path, (FLAKY, True)))
+    monkeypatch.setattr(retries, "_pull", _always(AttributeError))
+    section = _pass(api, tmp_path / "out")
+    loud = (
+        "Every retry record this pass tried failed (AttributeError x3): bad bytes read as "
+        "NoBundle, so any other type points at the reader."
+    )
+    # First thing under the heading, and a warning on the run's annotations.
+    assert section.split("\n\n")[1] == f"**{loud}**"
+    assert f"::warning::shard retries: {loud}" in capsys.readouterr().out
+
+
+def test_a_pass_whose_every_listing_fails_is_loud(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    api = Api()
+    api.answers["/actions/artifacts?name="] = (200, {}, b"not json")
+    section = _pass(api, tmp_path / "out")
+    loud = f"Every retry listing failed tonight (JSONDecodeError x{len(retries.GROUPS)})"
+    assert section.split("\n\n")[1].startswith(f"**{loud}")
+    assert f"::warning::shard retries: {loud}" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("night", ["one record of two fails", "low pool", "calls run out"])
+def test_a_pass_that_read_something_or_tried_nothing_is_not_loud(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    night: str,
+) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, (500, {}, b""), TODAY - timedelta(hours=1))
+    api.upload(_run(12, pull=2), 3, _record(tmp_path, (FLAKY, True)), TODAY)
+    if night == "calls run out":
+        # Only the listings fit: nothing is tried, so nothing failed.
+        monkeypatch.setattr(retries, "MAX_CALLS", len(retries.GROUPS))
+    section = _pass(api, tmp_path / "out", low="the pool is low" if night == "low pool" else None)
+    assert "**Every" not in section and "::warning::" not in capsys.readouterr().out
 
 
 @pytest.mark.parametrize(

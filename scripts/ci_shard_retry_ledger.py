@@ -41,7 +41,9 @@ from __future__ import annotations
 
 import json
 import sys
+from collections import Counter
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
@@ -92,6 +94,20 @@ _ROW_FIELDS = {
     "nodeid": str,
     "outcome": str,
 }
+
+
+@dataclass
+class Read:
+    """What one pass read: new rows, unread lines, and the error types behind the unread ones."""
+
+    fresh: list[dict[str, Any]] = field(default_factory=list)
+    unread: list[str] = field(default_factory=list)
+    records: int = 0
+    calls: int = 0
+    # Exception type names: a record or listing that raised, by type. A call cap or a
+    # rate limit is not an error and is not counted.
+    record_errors: Counter[str] = field(default_factory=Counter)
+    listing_errors: Counter[str] = field(default_factory=Counter)
 
 
 class _Spent(Exception):
@@ -235,12 +251,11 @@ def kept_rows(path: Path, oldest: str) -> tuple[list[dict[str, Any]], int]:
     return rows, bad
 
 
-def read(
-    get: step.Get, repo: str, token: str, known: set[int], oldest: str
-) -> tuple[list[dict[str, Any]], list[str], int, int]:
-    """New rows, the unread lines, the records read and the calls made."""
+def read(get: step.Get, repo: str, token: str, known: set[int], oldest: str) -> Read:
+    """The records no pass has read yet, oldest first, within `MAX_CALLS`."""
     reader = _Reader(get, repo, token)
-    unread: list[str] = []
+    done = Read()
+    unread = done.unread
     artifacts: list[dict[str, Any]] = []
     ended = ""
     for group in GROUPS:
@@ -253,13 +268,12 @@ def read(
             ended = f"GitHub refused a request for a {limited}"
         except Exception as error:  # noqa: BLE001 -- no listing ends the pass (module docstring)
             unread.append(f"the `{name}` listing: {type(error).__name__}: {error}")
+            done.listing_errors[type(error).__name__] += 1
             continue
         if ended:
             unread.append(f"the `{name}` listing and every group after it: {ended}")
             break
     runs: dict[int, Any] = {}
-    fresh: list[dict[str, Any]] = []
-    read_count = 0
     for artifact in sorted(artifacts, key=lambda a: (a["created_at"], a["id"])):
         what = f"artifact {artifact['id']} (run {artifact['workflow_run']['id']})"
         if ended:
@@ -271,8 +285,8 @@ def read(
                 runs[run_id] = reader.json(f"actions/runs/{run_id}")
             if not _pull_request_run(runs[run_id], repo):
                 continue
-            fresh += reader.rows(artifact, runs[run_id])
-            read_count += 1
+            done.fresh += reader.rows(artifact, runs[run_id])
+            done.records += 1
         except _Spent:
             ended = f"this pass made its {MAX_CALLS} calls"
             unread.append(f"{what}: {ended}")
@@ -283,7 +297,33 @@ def read(
             # A record is a pull request's own upload, so the boundary is the record, not
             # a list of what reading one may raise: whatever it is, the record is unread.
             unread.append(f"{what}: {type(error).__name__}: {error}")
-    return fresh, unread, read_count, reader.calls
+            done.record_errors[type(error).__name__] += 1
+    done.calls = reader.calls
+    return done
+
+
+def alarm(done: Read) -> str:
+    """The line that says the reader itself may be broken; empty when it is not.
+
+    The boundary turns whatever a record raises into "unread", so a bug in this
+    module would look like a night of bad records. When every listing failed, or
+    every record the pass tried failed, the summary says so first, with the types.
+    """
+
+    def kinds(counted: Counter[str]) -> str:
+        return ", ".join(f"{name} x{count}" for name, count in counted.most_common())
+
+    if sum(done.listing_errors.values()) == len(GROUPS):
+        return (
+            f"Every retry listing failed tonight ({kinds(done.listing_errors)}): "
+            "the reader may be broken."
+        )
+    if done.record_errors and not done.records:
+        return (
+            f"Every retry record this pass tried failed ({kinds(done.record_errors)}): bad "
+            "bytes read as NoBundle, so any other type points at the reader."
+        )
+    return ""
 
 
 def cases(rows: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]]]]:
@@ -377,22 +417,23 @@ def night_pass(
     oldest = (today - timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%d")
     path = out / RETRIES_NAME
     rows, bad = kept_rows(path, oldest)
-    unread: list[str] = []
     low = pool()
+    done = Read()
     if low:
         status = f"No retry record was read tonight: {low}."
-        fresh: list[dict[str, Any]] = []
     else:
-        fresh, unread, records, calls = read(
-            get, repo, token, {one["artifact"] for one in rows}, oldest
-        )
+        done = read(get, repo, token, {one["artifact"] for one in rows}, oldest)
         status = (
-            f"Read {records} new retry records ({len(fresh)} rows) in {calls} calls; "
-            f"{len(rows) + len(fresh)} rows kept from {oldest} on."
+            f"Read {done.records} new retry records ({len(done.fresh)} rows) in {done.calls} "
+            f"calls; {len(rows) + len(done.fresh)} rows kept from {oldest} on."
         )
+    loud = alarm(done)
+    if loud:
+        print(f"::warning::shard retries: {loud}")
+        status = f"**{loud}**\n\n{status}"
     if bad:
         status += f" {bad} restored lines were not retry rows and were dropped."
-    rows = sorted(rows + fresh, key=lambda one: (one["created"], one["artifact"]))
+    rows = sorted(rows + done.fresh, key=lambda one: (one["created"], one["artifact"]))
     lines = [json.dumps(one, sort_keys=True) + "\n" for one in rows]
     size, cut = sum(len(line.encode("utf-8")) for line in lines), 0
     while cut < len(lines) and size > MAX_FILE_BYTES:
@@ -400,5 +441,7 @@ def night_pass(
         cut += 1
     if cut:
         status += f" The {cut} oldest rows were dropped to keep {RETRIES_NAME} under {MAX_FILE_BYTES} bytes."
-    path.write_text("".join(lines[cut:]), encoding="utf-8")
-    return section(rows[cut:], unread, status)
+    # Bytes, not text: a text write on Windows turns each newline into two bytes,
+    # and the cap counts the bytes the file holds.
+    path.write_bytes("".join(lines[cut:]).encode("utf-8"))
+    return section(rows[cut:], done.unread, status)
