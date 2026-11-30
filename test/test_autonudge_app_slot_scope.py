@@ -494,6 +494,24 @@ async def test_a_fire_on_a_disabled_apps_slot_stops_the_loop_and_sends_nothing(
 
 
 @pytest.mark.asyncio
+async def test_a_fire_on_an_unreadable_record_is_skipped_and_the_loop_stays_active(
+    monkeypatch: Any,
+) -> None:
+    from kiro_crew.slack import gateway as gw
+
+    _torn_record(APP)
+    slot = _slot(OWN, APP)
+    orch = _fire_orchestrator(slot)
+    orch.dashboard_state = SimpleNamespace(get_slot=lambda key: slot, _background_tasks=set())
+    orch.autonudge_svc.update = AsyncMock(return_value=None)
+    spawn = MagicMock()
+    monkeypatch.setattr(gw, "spawn_guarded_turn", spawn)
+    assert await orch._fire_dashboard_nudge(_loop("own", OWN)) is False
+    orch.autonudge_svc.update.assert_not_awaited()
+    spawn.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_clearing_a_finished_monitor_on_the_apps_slot_is_audited_under_the_app(
     calls: Any, svc: MagicMock, monkeypatch: Any
 ) -> None:
