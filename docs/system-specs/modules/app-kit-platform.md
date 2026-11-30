@@ -11411,7 +11411,8 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/git_hooks.py`, `apps/backend_sdk/tools.py`,
 `apps/backend_sdk/download.py`, `apps/backend_sdk/git_scope.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
-`platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
+`apps/backend_sdk/git_packs.py`, `apps/backend_sdk/git_checkout.py`,
+`apps/backend_sdk/host_policy.py`, `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
 (`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
 `ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`,
 `ctx.refresh_agents`), `apps/agent_refresh_sdk.py`,
@@ -11426,7 +11427,10 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_tools.py`, `test/test_app_backend_sdk_hidden_dirs.py`,
 `test/test_app_backend_sdk_download.py`, `test/test_app_backend_sdk_by_reference.py`,
 `test/test_app_backend_sdk_platform_context.py`, `test/test_app_backend_sdk_file_helpers.py`,
-`test/test_audit_sdk.py` and `test/test_builtin_adoption_pins.py`.
+`test/test_app_backend_sdk_runtime_helpers.py`, `test/test_app_backend_sdk_predicates.py`,
+`test/test_app_backend_sdk_git_checkout.py`, `test/test_app_context_skills_and_session.py`,
+`test/test_app_context_refresh_agents.py`, `test/test_audit_sdk.py` and
+`test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 
 ## 41. App-owned chat slots (seam level 7)
