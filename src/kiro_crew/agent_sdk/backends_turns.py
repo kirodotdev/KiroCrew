@@ -535,9 +535,11 @@ ACP_BACKENDS_COMPACTION_REPORTED = ACP_BACKENDS_SENT_IMAGE_RECORD
 # of turns, and one starting at 300-310 s on 99%.
 # codex: 1800 s. The provider documents a 30 minute minimum after the last write or
 # reuse, and codex-acp sends a stable cache key with no retention override.
-# claude: only when ``CLAUDE_CODE_PROMPT_CACHE_TTL`` names the tier. Claude Code
-# picks a one hour or a five minute cache from the account's billing state, which
-# Crew cannot see, so with the variable unset the backend is skipped.
+# claude: only when ``CLAUDE_CODE_PROMPT_CACHE_TTL`` names the tier, and five
+# minutes whenever ``FORCE_PROMPT_CACHING_5M`` is set, which Claude Code ranks first.
+# Crew sets the variable on a chat's launch (``session.claude_prompt_cache_ttl``).
+# Unset, Claude Code picks a one hour or a five minute cache from the account's
+# billing state, which Crew cannot see, so the backend is skipped.
 # kas manages its own compaction, deepseek can only be recycled, and opencode,
 # goose and pi cache at whatever provider the user configured: all absent.
 CLAUDE_PROMPT_CACHE_TTL_ENV = "CLAUDE_CODE_PROMPT_CACHE_TTL"
@@ -547,6 +549,8 @@ CLAUDE_PROMPT_CACHE_TTLS: Mapping[str, float] = MappingProxyType({"5m": 300.0, "
 
 def claude_prompt_cache_lifetime(env: Mapping[str, str]) -> float | None:
     """The claude cache tier *env* names, or ``None`` when it names none Crew knows."""
+    if str(env.get("FORCE_PROMPT_CACHING_5M", "")).strip() == "1":
+        return CLAUDE_PROMPT_CACHE_TTLS["5m"]
     return CLAUDE_PROMPT_CACHE_TTLS.get(str(env.get(CLAUDE_PROMPT_CACHE_TTL_ENV, "")).strip())
 
 

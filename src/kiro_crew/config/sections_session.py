@@ -42,6 +42,11 @@ BOT_MAX_WORKERS_MIN = 0
 BOT_MAX_WORKERS_MAX = 32
 BOT_MAX_WORKERS_CONDUCTING = 4
 
+# ``session.claude_prompt_cache_ttl``: the two prompt-cache TTLs Claude Code takes
+# for its main conversation, and ``auto``, which leaves the choice to it.
+CLAUDE_PROMPT_CACHE_TTL_AUTO = "auto"
+CLAUDE_PROMPT_CACHE_TTL_CHOICES = ("1h", "5m", CLAUDE_PROMPT_CACHE_TTL_AUTO)
+
 
 def _archive_retention_days(session_data: dict) -> int:
     """Resolve session.archive_retention_days, normalizing the disable sentinel.
@@ -179,6 +184,23 @@ class SessionConfig:
             "Context usage percentage below which an idle chat is left alone. "
             "Below about 40% a compaction costs more than re-sending the history "
             "it replaces, so values below 40 are raised to 40 (40-90).",
+        ),
+    )
+    claude_prompt_cache_ttl: str = field(
+        default="1h",
+        metadata=_meta(
+            "Claude Chat Prompt Cache",
+            "How long the Claude Code backend keeps a dashboard chat's prompt "
+            "cached between turns. 1h (the default) keeps it through idle breaks "
+            "up to an hour, so a reply after a pause re-reads the history at the "
+            "cached rate; each cache write costs 2x the input price instead of "
+            "1.25x. 5m is cheaper for chats you answer within five minutes. auto "
+            "leaves the choice to Claude Code (one hour on a subscription within "
+            "plan usage, else five minutes). Scheduled jobs and other non-chat "
+            "sessions are left to Claude Code. A CLAUDE_CODE_PROMPT_CACHE_TTL "
+            "already in the environment, or a promptCacheTtl in a Claude Code "
+            "settings file, wins. Applies to chats started after the change.",
+            enum=list(CLAUDE_PROMPT_CACHE_TTL_CHOICES),
         ),
     )
     compact_wait_secs: float = field(
