@@ -22,7 +22,7 @@ const META = { code: 'host_sandbox_unavailable', at: AT }
 
 /** Answers `/api/auth/me` with `ownerOk`, and the mode route with `ownerLabel`
  *  (a 404 when it is `null`, as with the Shared Crew preview off). */
-function stubFetch(ownerOk: boolean, ownerLabel: string | null) {
+function stubFetch(ownerOk: boolean, ownerLabel: string | null, isMachine = false) {
   const json = (body: unknown, status = 200) => ({
     ok: status < 400, status,
     json: async () => body,
@@ -32,7 +32,7 @@ function stubFetch(ownerOk: boolean, ownerLabel: string | null) {
   const fetch = vi.fn(async (input: unknown) => {
     const url = String(input)
     if (url.includes('/api/auth/me')) return json({ owner_ok: ownerOk })
-    if (url.includes('/api/shared-crew/mode')) return ownerLabel === null ? json({ error: 'not found' }, 404) : json({ owner_label: ownerLabel })
+    if (url.includes('/api/shared-crew/mode')) return ownerLabel === null ? json({ error: 'not found' }, 404) : json({ owner_label: ownerLabel, owner_label_is_machine: isMachine })
     return json({})
   })
   vi.stubGlobal('fetch', fetch)
@@ -81,6 +81,12 @@ describe('ErrorCard: the host cannot build a sandbox', () => {
     stubFetch(false, null)
     mount()
     expect(await screen.findByText("This Crew's computer can't start chats right now. Ask the Crew's owner to check it.")).toBeInTheDocument()
+  })
+
+  it('names the Crew\'s owner when the owner label is only the machine name', async () => {
+    stubFetch(false, 'ip-10-0-0-1.ec2.internal', true)
+    mount()
+    expect(await screen.findByText("This Crew's computer can't start chats right now. Ask the Crew's owner to check it.", {}, { timeout: CHAIN_TIMEOUT_MS })).toBeInTheDocument()
   })
 
   it('keeps Resume for a teammate when the refusal was momentary, and says to press it', async () => {

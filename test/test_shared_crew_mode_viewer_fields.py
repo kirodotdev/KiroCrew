@@ -69,6 +69,12 @@ def test_the_mode_body_for_a_teammate_names_their_path_and_the_owner():
     body = _view(teammate, owner_label="Studio Mac")
     assert body["viewer_via"] == "kiro_login"
     assert body["owner_label"] == "Studio Mac"
+    assert body["owner_label_is_machine"] is False
+
+
+def test_the_mode_body_says_when_the_owner_label_is_only_the_machine_name():
+    body = _view(ALICE, owner_label="ip-10-0-0-1.ec2.internal", owner_label_is_machine=True)
+    assert body["owner_label_is_machine"] is True
 
 
 def test_the_mode_body_defaults_name_no_owner():

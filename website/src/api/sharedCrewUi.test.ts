@@ -1,4 +1,5 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, afterEach } from 'vitest'
+import { queryClient } from './queryClient'
 import type { AcceptedWork, SharedDecision } from './sharedCrew'
 import {
   isAcceptedWork,
@@ -17,6 +18,7 @@ import {
   ALL_UNAVAILABLE,
   principalInitials,
   principalName,
+  SHARED_CREW_MODE_KEY,
   heldLinks,
   distinctPeopleCount,
   personSource,
@@ -72,6 +74,26 @@ describe('principals', () => {
     expect(isUnknownPrincipal(null)).toBe(true)
     expect(isUnknownPrincipal({ id: 'p_unknown', kind: 'unknown', display: { name: '', login: '', captured_at: null } })).toBe(true)
     expect(principalName({ id: 'p_unknown', kind: 'unknown', display: { name: 'Mallory', login: '', captured_at: null } })).toBe('')
+  })
+
+  describe('an owner known only by this machine name', () => {
+    afterEach(() => { queryClient.removeQueries({ queryKey: SHARED_CREW_MODE_KEY }) })
+    const seed = (owner_label: string, owner_label_is_machine: boolean) =>
+      queryClient.setQueryData(SHARED_CREW_MODE_KEY, { owner_label, owner_label_is_machine } as Partial<CrewModeResponse>)
+
+    it('reads Crew owner on every surface, initials included', () => {
+      seed('ip-10-0-0-1.ec2.internal', true)
+      expect(principalName(person('ip-10-0-0-1.ec2.internal'))).toBe('Crew owner')
+      expect(principalInitials(person('ip-10-0-0-1.ec2.internal'))).toBe('CO')
+      // A teammate with a login keeps their name even if it matches.
+      expect(principalName(person('ip-10-0-0-1.ec2.internal', 'ann@example.test'))).toBe('ip-10-0-0-1.ec2.internal')
+    })
+
+    it('keeps the name while it is a person name or no mode is known', () => {
+      expect(principalName(person('Studio Mac'))).toBe('Studio Mac')
+      seed('bo@kiro.example', false)
+      expect(principalName(person('bo@kiro.example'))).toBe('bo@kiro.example')
+    })
   })
 
   it('falls back to the login and builds initials without fetching anything', () => {

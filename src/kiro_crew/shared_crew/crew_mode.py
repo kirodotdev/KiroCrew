@@ -242,6 +242,7 @@ def mode_view(
     creators: Iterable[Principal] = (),
     owner_id: str = "",
     owner_label: str = "",
+    owner_label_is_machine: bool = False,
     relay_team: bool = False,
 ) -> dict[str, Any]:
     """The ``GET /api/shared-crew/mode`` body.
@@ -255,7 +256,9 @@ def mode_view(
 
     ``viewer_via`` names the path the viewer came in on (:func:`viewer_via`) and
     ``owner_label`` the owner's name (``owner.owner_name``), so a teammate's
-    surfaces can say whom to ask. ``sources`` lists every connection source at
+    surfaces can say whom to ask; ``owner_label_is_machine`` says that name is
+    only this machine's (``owner.owner_named_by_machine``), so the browser names
+    the owner "Crew owner" wherever it would show it. ``sources`` lists every connection source at
     once (:func:`sources_view`; *relay_team* is the Kiro relay's). Display only:
     none of these grants or refuses anything.
     """
@@ -285,6 +288,7 @@ def mode_view(
         "workload_identity_ref": WORKLOAD_UNAVAILABLE,
         "viewer_via": viewer_via(viewer),
         "owner_label": owner_label,
+        "owner_label_is_machine": owner_label_is_machine,
     }
 
 
