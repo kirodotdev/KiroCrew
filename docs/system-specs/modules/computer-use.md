@@ -358,7 +358,7 @@ flipping one flag.
 
 ---
 
-## The 11-tool contract
+## The 12-tool contract
 
 Server `kirocrew-computer` (slash-free: kiro-cli splits an agent `@server`
 reference on `/`). All tools prefixed `computer_` so the GUI plane is
@@ -367,15 +367,16 @@ namespace-distinct from every other server's tools.
 | Tool | Required | Optional | Class |
 |---|---|---|---|
 | `computer_list_apps` | — | — | observe |
+| `computer_list_windows` | `app` | — | mutate |
 | `computer_launch_app` | `app` (≤128) | — | mutate |
-| `computer_get_state` | `app` | `text_limit` (1..20000, d=500), `max_tree_nodes` (1..5000, d=1200), `max_tree_depth` (1..128, d=64), `screenshot` (bool, d from config) | observe |
-| `computer_click` | `app` + **exactly one of** (`element_index` \| `x`+`y`) | `click_count` (1..3, d=1), `mouse_button` (`left`\|`right`\|`middle`, d=left), `click_method` (`auto`\|`accessibility`\|`app_post`\|`sky_click`\|`global`, d=auto) | mutate, pointer |
-| `computer_drag` | `app`, `from_x`, `from_y`, `to_x`, `to_y` | `mouse_button`, `click_method`, `steps` (1..512, d=1), `path` (`straight`\|`curved`, d=straight) | mutate, pointer |
-| `computer_type_text` | `app`, `text` (≤10000), `element_index` | — | mutate, keyboard, text_entry |
-| `computer_press_key` | `app`, `key` (≤64), `element_index` | — | mutate, keyboard |
-| `computer_set_value` | `app`, `element_index`, `value` (≤10000) | — | mutate, text_entry |
-| `computer_scroll` | `app`, `element_index`, `direction` (`up`\|`down`\|`left`\|`right`) | `pages` (0.1..20, d=1.0) | mutate, pointer |
-| `computer_perform_action` | `app`, `element_index`, `action` (≤64) | — | mutate, pointer |
+| `computer_get_state` | `app` | `window_id`, `text_limit` (1..20000, d=500), `max_tree_nodes` (1..5000, d=1200), `max_tree_depth` (1..128, d=64), `screenshot` (bool, d from config) | observe |
+| `computer_click` | `app` + **exactly one of** (`element_index` \| `x`+`y`) | `window_id`, `click_count` (1..3, d=1), `mouse_button` (`left`\|`right`\|`middle`, d=left), `click_method` (`auto`\|`accessibility`\|`app_post`\|`sky_click`\|`global`, d=auto) | mutate, pointer |
+| `computer_drag` | `app`, `from_x`, `from_y`, `to_x`, `to_y` | `window_id`, `mouse_button`, `click_method`, `steps` (1..512, d=1), `path` (`straight`\|`curved`, d=straight) | mutate, pointer |
+| `computer_type_text` | `app`, `text` (≤10000), `element_index` | `window_id` | mutate, keyboard, text_entry |
+| `computer_press_key` | `app`, `key` (≤64), `element_index` | `window_id` | mutate, keyboard |
+| `computer_set_value` | `app`, `element_index`, `value` (≤10000) | `window_id` | mutate, text_entry |
+| `computer_scroll` | `app`, `element_index`, `direction` (`up`\|`down`\|`left`\|`right`) | `window_id`, `pages` (0.1..20, d=1.0) | mutate, pointer |
+| `computer_perform_action` | `app`, `element_index`, `action` (≤64) | `window_id` | mutate, pointer |
 | `computer_end_turn` | — | — | control |
 
 `computer_click`'s "exactly one of" is a CROSS-FIELD rule, so it is **not** in the
@@ -416,7 +417,19 @@ stdio loop and kills the server.
 `computer_end_turn` is control-plane (it drops Kiro Crew's *own* cached snapshots
 and touches no other application, so it is neither observe nor mutate). The
 class labels above are the code-owned `governance._CU_ACTION_CLASSES` table —
-see [governance.md](governance.md).
+see [governance.md](governance.md). `computer_list_windows` only reads, yet carries
+`mutate` and sits in `MUTATING_TOOLS`. The row records that the listing is meant to
+be approved per call; it changes no approval decision. The ACP `kind` decides, in
+`hook_runtime.gate_tiers._tier_read_only`: on the interactive path, a call whose kind
+is `read` or `fetch` is auto-approved whatever the tool by the kind allow-list, before
+the Computer Use branch that consults `_cu_read_only_auto_approve` and this table, and
+a `kirocrew-computer` call with any other kind, or none, is never auto-approved there
+(the kind-absent title fallback rejects every `mcp__kirocrew-computer__*` title). So
+`computer_list_windows`, `computer_list_apps`, `computer_get_state` and
+`computer_click` get the same decision for the same kind. The tiers around it do not
+read the class either: an operator's `hooks.auto_approve_tools` pattern, which runs
+before this tier, can approve any of them, and under `classifier_only`,
+`defer_reads_to_approver` or a `hooks.confirm_tools` match no kind auto-approves one.
 
 All three spool writers (`service._persist_image`, `capture_macos.persist_jpeg`
 and `capture_windows.persist_jpeg`) name their files with `tempfile.mkstemp`, not
@@ -442,6 +455,158 @@ bundle id nor a display name is dropped because there is nothing to show. Termin
 and password managers appear in the list like everything else. Every listing ends
 with `UNLISTED_APPS_NOTE`, so neither a short list nor an empty one reads as every
 app that is open; the note names no hidden app and counts none.
+
+### Window listing (`computer_list_windows`)
+
+`computer_list_windows(app)` lists the resolved app's on-screen windows, front to
+back, one line each with its `window_id`, title and screen rect
+(`render.render_windows`). The agent otherwise sees one window per app:
+`apps_macos.list_apps` collapses a process to its frontmost TITLED window, so a
+66x20 helper titled "Window" in front of a document window wins, and nothing tells
+the agent the document window exists. A listed `window_id` is what
+`computer_get_state` and the seven action tools take as their `window_id` argument
+(see "Window targeting" below).
+
+Windows already lists one entry per top-level HWND, and its `resolve_app` matches a
+title fragment, so there a listed title passed as `app` usually reaches that window.
+Not always: the fragment tier returns the frontmost window whose title CONTAINS the
+query, so a title contained in another window's title (`a.txt - Notepad` inside
+`data.txt - Notepad`) or shared by two windows can resolve to the other window, and
+a title longer than 200 characters is clipped in the listing (`render._clip`).
+`window_id` names exactly one window, so it is how the model reaches one of several
+same-titled windows; the skill tells the model to prefer it to a title and to check
+the `Window:` line of the tree it gets back.
+Pinned by `test_windows_a_title_inside_another_or_shared_can_reach_the_other_window`.
+
+- **macOS** (`apps_macos.list_windows`): every layer-0 window of the pid, titled or
+  not and however small, the same filter `list_apps` applies before it collapses.
+- **Windows** (`apps_windows.list_windows`): the `list_apps` entries with the same
+  pid AND published identity (`_same_app`), because `ApplicationFrameHost.exe`
+  fronts unrelated packaged apps under one pid. Each rect is read inside the DPI
+  scope.
+- **The target policy runs twice.** `tools._dispatch` runs `policy.check_app` on the
+  resolved app before anything is listed; on macOS that resolution already surfaces
+  a denied window of the process (the `list_apps` collapse rule), so a process
+  showing Kiro Crew's own dashboard is refused outright. Then
+  `tools._permitted_windows` holds each listed window to `policy.check_app` on its
+  own title, so a sibling an operator `extra_denied_apps` pattern or the built-in
+  floor denies is left out, as `computer_list_apps` leaves it out.
+- **Output.** The tool declares the `window_titles` channel, and its reply goes
+  through `gate.apply_observation_ceiling` (`tools._render_windows`, the twin of
+  `_render_apps`) and ends with `policy.redact_result`, so a credential in a window
+  title is redacted.
+- **Approval.** `_tier_read_only` auto-approves no `kirocrew-computer` call without
+  a `read` or `fetch` kind, this one included; its `mutate` class does not decide
+  that, as described under the tool table.
+- `list_windows` is abstract on `ComputerUseBackend`, so every backend states how
+  it enumerates windows; `UnsupportedBackend` refuses it like its other methods.
+
+### Window targeting (`window_id`)
+
+`computer_get_state` and the seven action tools take an optional `window_id`
+(0..`MAX_WINDOW_ID`, a `uint32`) naming one window `computer_list_windows` listed.
+Without it they reach the window the driver picks, as before.
+
+- **The driver checks the pairing, not the schema.** `resolve_window(app, id)`
+  accepts the id only if it is a live window of the RESOLVED application: the same
+  pid on macOS (CoreGraphics recycles window numbers across processes), the same pid
+  AND published identity on Windows (`_same_app` — `ApplicationFrameHost.exe` fronts
+  unrelated packaged apps under one pid, so a pid match would let a selector reach
+  Settings from HP Audio Control). Anything else is `ERR_WINDOW_NOT_FOUND`, naming
+  `computer_list_windows`. The returned ref is marked `AppRef.pinned_window`.
+- **The target policy answers before the window id does.** `tools._dispatch` defers
+  an `ERR_WINDOW_NOT_FOUND` like a stale index: it resolves the app without the
+  window, runs the target policy on it, and raises the window error only once the
+  call is authorized. Otherwise a denied app would answer "no window N" for a bad id
+  and the policy refusal for a good one, telling the caller which ids it holds.
+- **A pinned window is never substituted.** `snapshot_macos._select_window` normally
+  falls back from the window id to a title prefix, then `AXMain`, then `AXWindows[0]`.
+  For a pinned window only the id and (when the private id symbol answers `0` for
+  every window) the title prefix count, and the prefix only when exactly one window
+  carries it, because two same-titled windows cannot be told apart without ids.
+  The process's CoreGraphics window list also has to show exactly one window with
+  that prefix, and it has to be the pinned id (`_window_list_confirms_title`): if
+  the pinned window closed or was retitled between the two reads, the lone match
+  could be a sibling whose title starts with the same words, which the target
+  policy never checked.
+  Otherwise the walk refuses. The Windows walk already opens the HWND itself and
+  refuses a dead one. A pinned window is searched among every AX window, not only
+  the first `MAX_WINDOWS_TO_INSPECT` the default selection reads, because
+  `computer_list_windows` lists them all. Every call that finds the window again
+  passes the pin, the Electron and Chromium re-walks included, so a pinned window
+  gone during the wait leaves the first walk in place rather than walking a sibling.
+- **A real-pointer gesture on a pinned window lands on that window.** A `global`
+  click or drag carries no window, so `apps_macos.pid_owns_point` is passed the
+  pinned `window_id` (`macos_driver._pinned_id`) and refuses a point whose topmost
+  window is a sibling of the same process. The app-scoped `app_post` click and drag,
+  which the app routes to its own front window at the point, check every point with
+  `apps_macos.pinned_window_tops_point` and refuse with `ERR_POINT_NOT_IN_WINDOW`.
+  Without a pinned window both rules stay per process.
+- **A pinned scroll does not fall back to a process-wide wheel event.** When the
+  element refuses the AX scroll action, `MacOSBackend.scroll` normally posts a wheel
+  event to the pid, which names no window, so the app can scroll a sibling while the
+  reply refreshes the pinned one. For a pinned window it refuses with
+  `ERR_PINNED_SCROLL_FALLBACK`, which points at `computer_press_key` and at the
+  unpinned call. The Windows scroll is element-scoped and has no such fallback.
+- **Keystrokes to a pinned macOS window need it in front.** `post_text` and
+  `post_key` go to the process, which hands them to its key window, and focusing an
+  element of a background window does not make that window key. So `type_text` and
+  `press_key` on a pinned window refuse with `ERR_PINNED_KEYS_NOT_FRONT` unless
+  `apps_macos.pinned_window_is_front` finds it the process's front-most
+  normal-layer window, before any focus change. Otherwise the keystrokes would reach
+  a sibling the target policy never judged, including one an operator pattern
+  denies. `set_value` writes the element itself and is unaffected. On Windows,
+  when an element is addressed, the driver reads focus back off that element before
+  `SendInput` and refuses if it did not move, so the keystrokes reach the window the
+  model named.
+- **The multi-window note counts only listed windows.** `tools._multi_window_note`
+  counts `tools._permitted_windows`, the same `policy.check_app` filter
+  `computer_list_windows` applies, so a sibling an operator pattern denies is neither
+  counted nor listed.
+- **A pinned snapshot reports only its own window's selection.** macOS reads the
+  selection from the application's `AXFocusedUIElement`, which can sit in a sibling
+  window, including one an operator pattern denies. `snapshot_macos._window_selection`
+  keeps the selection on a pinned window only when the focused element's `AXWindow`
+  is that window, and drops it when the owner cannot be read. The unpinned default
+  window keeps reporting the app's selection.
+- **A denied title anywhere in a macOS process still refuses it.** Input is per pid
+  on macOS, so `apps_macos.resolve_window` returns the denied sibling instead of the
+  requested window and `policy.check_app` refuses the call — the rule `list_apps`
+  already follows when it collapses. Windows keeps its per-window rule: identity and
+  input are per top-level window there, and `resolve_app` never consulted siblings.
+  Operator `extra_denied_apps` title patterns are, as before, matched against the
+  window being driven only; widening them to siblings would be a new restriction.
+- **Indices stay bound to their window.** The snapshot cache is already keyed by
+  `AppRef.window_key` (app, pid, window id), so an action resolves to the window it
+  names. An action that omits `window_id` resolves to the default window; when the
+  session's indices belong to another window of the same app, `service.cached` says
+  so with `ERR_OTHER_WINDOW_STATE` (via `SnapshotIndex.sibling_window_id`) instead of
+  the bare "call `computer_get_state` first", which would lead the model to snapshot
+  the default window and act on it. Only a window never snapshotted gets that wording:
+  `service.cached` reads the age before `SnapshotIndex.require` drops an expired
+  entry, so an expired snapshot keeps the "state is Ns old" refusal.
+- **Discoverability.** Every snapshot prints `Window id: N.` in its trailer, and
+  `computer_get_state` adds `MULTI_WINDOW_NOTE` when the app has more than one
+  window. The note names the app from desktop data and joins the reply after
+  the tree's redaction pass, so `_multi_window_note` runs it through
+  `policy.redact_result` itself. The note is advisory: a failed window-list read drops it rather than
+  failing the snapshot.
+- **The default is unchanged.** Without `window_id` the drivers pick the same window
+  as before. The issue's "prefer a main/focused document window" default was not
+  changed: a size or `AXMain` heuristic would hide legitimate small dialogs, and the
+  explicit selector plus the multi-window note is the fix the issue names first.
+
+**What `window_id` changes about what the agent reads.** It changes no approval
+decision: a call with a `window_id` gets the decision the same call gets without
+one, because the ACP kind decides, as described under the tool table, and the
+`observe` and `mutate` classes decide nothing there. It widens reach:
+`computer_get_state` with a `window_id` walks the named window of an app that passed
+the target policy, including a window other than the default one, and the
+multi-window note discloses the count of windows `computer_list_windows` would
+show, without their titles. A `window_id` that names no window of an allowed app is
+refused with `ERR_WINDOW_NOT_FOUND`, so ids can be probed one call at a time.
+`resolve_window` is abstract on `ComputerUseBackend` like `list_windows`;
+`UnsupportedBackend` refuses it.
 
 ### Result shape: text only, by construction
 
@@ -2770,7 +2935,7 @@ overlay built at the gateway's start, the answer the MCP tab gives. On every oth
 backend the line names only the Kiro CLI backend, routed or not. The projection's
 own withhold warnings are silenced for this one question: no session runs in it.
 
-### `call` is a harness, not an eleventh tool
+### `call` is a harness, not a thirteenth tool
 
 `call` runs the existing tools through `tools.dispatch_tool` — **the same ordered
 chokepoint an agent call traverses**. The fail-closed primary enable, the
@@ -2805,7 +2970,7 @@ reply carries the `Error: ` prefix.
 
 `call` has **no MCP twin**, and that is the MCP-first rule being followed rather
 than bent: the rule exists so the model gets a structured tool instead of being
-told to shell out, and the model already has all eleven tools. A tool that runs other
+told to shell out, and the model already has all twelve tools. A tool that runs other
 tools would let a model launder one per-call gate decision into many.
 
 ### Deliberately not ported from the reference implementation

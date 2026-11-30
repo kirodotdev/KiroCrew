@@ -148,6 +148,33 @@ not pass a frame straight through); **Focus** names the focused element; and
 A `<secure>` element shows no title, no value, no traits and no frame — only
 that it exists.
 
+**If the app has more than one window, choose one.** The trailer carries a
+`Window id: N.` line, and when the app has several windows the snapshot says so
+(`'Notes' has 2 windows; this is window_id 71 …`). If the tree you got is not the
+window you meant (a tiny helper, a palette, the wrong document), list them and pick:
+
+```
+computer_list_windows(app="Notes")
+  -> - window_id 71 "Window" @ x=10,y=10 66x20
+     - window_id 72 "All on My Mac" @ x=0,y=25 1200x800
+computer_get_state(app="Notes", window_id=72, screenshot=True)
+```
+
+Then pass the **same `window_id` on every action** that uses those indices. An
+action without it goes to the app's default window, and is refused with the
+window_id to pass when your indices belong to another window. A `window_id` that is
+closed or belongs to another process is refused, never swapped for a different
+window.
+
+Prefer `window_id` to a title. On Windows a listed window's title passed as `app`
+usually reaches that window, but not always: `app` matches a title fragment, so a
+title contained in another window's title (`a.txt - Notepad` inside
+`data.txt - Notepad`) or shared by two windows can reach the other window, and a
+title longer than 200 characters is clipped in the listing. `window_id` names
+exactly one window, so it is how you reach one of several same-titled windows.
+Whichever you pass, check the `Window:` line of the tree you get back before you
+act. Call the listing when the window you got is wrong, not before every snapshot.
+
 **3. Act by index.**
 
 | Tool | Use it for |
