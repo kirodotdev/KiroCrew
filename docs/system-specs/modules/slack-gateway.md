@@ -428,8 +428,8 @@ one. A guard whose rule spans code by path rather than naming constructs covers 
 owners with the facade: `test_no_config_dir_in_async.py`
 scans every module in the package, and the `AUTOSDE.yaml` rule
 `no-new-work-on-gateway-boot-path` matches `slack/gateway_runtime/` because the
-boot path reaches `_init_mcp_gateway`, `_start_embeddings` and the runner
-admission there.
+boot path reaches `_start_embeddings` and the runner admission there (the MCP
+broker start, `_init_mcp_gateway`, runs from the post-bind auto-share task).
 
 `compose` is not `subagent_manager._component.bind_component_globals`, which
 rebinds the `*_impl` methods of coordinator objects a manager holds: here the

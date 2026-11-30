@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 
 SOURCE_CREW = "crew"
 SOURCE_EDITION = "edition"
+SOURCE_LAUNCH = "launch"
 
 
 def edition_folder_free() -> frozenset[str]:
@@ -45,14 +46,23 @@ def folder_free_source(
     stored_answer: str | None = None,
     *,
     asked_roots: bool = False,
+    launch_free: bool = False,
 ) -> str | None:
-    """A fact that clears the question; roots or ``uses_cwd`` contradict the edition."""
+    """A fact that clears the question; roots or ``uses_cwd`` contradict every other fact.
+
+    *launch_free* (:meth:`FolderDeclarations.launch_free`) is Kiro Crew's own
+    reading of the declared launch: no arg or env value names the chat's folder.
+    It clears the question so sharing needs no answer, and a server that later
+    asks a chat for its roots is still kept per chat.
+    """
     if name in KIROCREW_BIN_MCP_SERVERS:
         return SOURCE_CREW
     if stored_answer == "uses_cwd" or asked_roots:
         return None
     if roots_observed(name, edition_folder_free() if edition is None else edition):
         return SOURCE_EDITION
+    if launch_free:
+        return SOURCE_LAUNCH
     return None
 
 
@@ -114,8 +124,53 @@ class FolderDeclarations:
     """Value-free facts from the same source fleet for every roots reader."""
 
     vault: set[str] = field(default_factory=set)
+    #: Aliases of servers a crewmate file (agent-writable) declares with a
+    #: ``secret://`` env reference: never shared or admitted with no person's look,
+    #: since the gateway is the only place the reference is resolved.
+    mate_vault: set[str] = field(default_factory=set)
     launches: dict[str, set[str]] = field(default_factory=dict)
     complete: bool = True
+    #: Names declared with a command, and those whose args or env name the
+    #: chat's folder in some declaration (``change_card_mcp_server.detects_chat_folder``).
+    stdio: set[str] = field(default_factory=set)
+    folder_named: set[str] = field(default_factory=set)
+    #: Names switched off (``disabled: true``) in some declaration.
+    disabled: set[str] = field(default_factory=set)
+    #: SHA-256 of every declared stdio launch read (name, command, args, env,
+    #: disabled), so a watcher can tell an added, changed or removed launch from
+    #: an unrelated spec edit. In memory only.
+    launch_digest: set[str] = field(default_factory=set)
+    #: Set when a declaration file was read but would not parse: the read stays
+    #: usable, but a server missing from it is not proven removed.
+    some_unparsed: bool = False
+
+    def folder_users(
+        self,
+        names: Collection[str],
+        edition: frozenset[str],
+        answers: Mapping[str, str],
+        bindings: Mapping[str, str],
+    ) -> frozenset[str]:
+        """*names* that some declaration runs on the chat's folder, kept per chat.
+
+        A declared fact (Kiro Crew's own server, the edition's list) or a
+        ``not_used`` answer given for the current launch routes it anyway. An
+        unreadable source keeps the rewriter's name-wide rule, and the
+        declarations that were read still count: a source that could not be read
+        never clears a folder signal another one carries.
+        """
+        return frozenset(
+            name
+            for name in names
+            if roots_observed(name, self.folder_named)
+            and name not in KIROCREW_BIN_MCP_SERVERS
+            and not roots_observed(name, edition)
+            and effective_answer(name, answers, bindings, self.launch(name)) != "not_used"
+        )
+
+    def launch_free(self, name: str) -> bool:
+        """Whether every read declaration of *name* runs a command that names no folder."""
+        return self.complete and name in self.stdio and name not in self.folder_named
 
     def launch(self, name: str) -> str | None:
         from kiro_crew.mcp_gateway.launch_approval import serialize_identities
@@ -146,18 +201,38 @@ class FolderDeclarations:
         )
 
 
+def _launch_digest(source: str, name: str, entry: Mapping[str, Any]) -> str:
+    import hashlib
+    import json
+
+    # The declaring file is part of the launch: the same server added to one
+    # more agent is a new launch that agent's chats must pick up.
+    fields = [source, name, *(entry.get(k) for k in ("command", "args", "env", "disabled"))]
+    text = json.dumps(fields, sort_keys=True, default=str)
+    # ``<name>:<sha256>``, so a watcher can tell WHICH server's launch moved
+    # (``auto_share.changed_launch_names``); the hex digest holds no colon.
+    return f"{name}:{hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()}"
+
+
+#: ``ERROR_SHARING_VIOLATION`` and ``ERROR_LOCK_VIOLATION``: Windows refuses an open
+#: while another process holds the file for a replace.
+_SHARING_VIOLATIONS = (32, 33)
+
+
 def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> FolderDeclarations:
     """Read agent, settings and admitted crewmate declarations. BLOCKING, values discarded."""
     from kiro_crew.agent_discovery import read_agent_spec_strict
     from kiro_crew.agent_spec_format import iter_agent_spec_files_strict
+    from kiro_crew.change_card_mcp_server import detects_chat_folder
     from kiro_crew.mcp_gateway.hashing import hash_command
     from kiro_crew.mcp_gateway.mate_overlays import list_mate_sources, with_conductor_source
     from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
+    from kiro_crew.mcp_provenance import is_withheld_mute
     from kiro_crew.user_json import loads_user_json
 
     facts = FolderDeclarations()
 
-    def collect(spec: Any, *, binding: bool = False) -> None:
+    def collect(spec: Any, *, source: str, binding: bool = False, mate: bool = False) -> None:
         servers = spec.get("mcpServers") if isinstance(spec, dict) else None
         if not isinstance(servers, dict):
             return
@@ -167,6 +242,17 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
             if not binding:
                 if secret_reference_keys(entry.get("env")):
                     facts.vault.add(mcp_server_alias(name))
+                    if mate:
+                        facts.mate_vault.update((name, mcp_server_alias(name)))
+                if entry.get("command"):
+                    facts.stdio.add(name)
+                    facts.launch_digest.add(_launch_digest(source, name, entry))
+                    if detects_chat_folder(name, entry):
+                        facts.folder_named.add(name)
+                # The rebuild's own withhold of an unrouted ``secret://`` server
+                # is not the owner's off: routing is what lifts it.
+                if entry.get("disabled") is True and not is_withheld_mute(entry):
+                    facts.disabled.add(name)
                 continue
             command, args = entry.get("command"), entry.get("args")
             if isinstance(command, str) and command:
@@ -190,19 +276,32 @@ def read_declarations(source_dir: Path, mate_source_dir: Path | None = None) -> 
                         read_agent_spec_strict(
                             path, operation="mcp_folder_facts", source="unknown"
                         ),
+                        source=str(path),
                         binding=binding,
+                        mate=mate_source_dir is not None
+                        and Path(path).is_relative_to(mate_source_dir),
                     )
-                except (OSError, ValueError):
+                except (OSError, ValueError) as exc:
                     # The rewriter and the row scan skip an invalid or unreadable
                     # spec too, so one bad file leaves every other launch readable.
+                    # A Windows sharing violation (another writer replacing the file
+                    # this moment) is not a spec that declares nothing: the read is
+                    # incomplete, so a server it holds is not taken for removed
+                    # (``auto_share.stale_on``) and the next look reads it again.
+                    if getattr(exc, "winerror", None) in _SHARING_VIOLATIONS:
+                        facts.complete = False
+                    # A file that would not parse may still declare a server once
+                    # it is fixed, so nothing it held is taken for removed either.
+                    facts.some_unparsed = True
                     continue
         settings = source_dir.parent / "settings" / "mcp.json"
         try:
-            collect(loads_user_json(settings.read_text(encoding="utf-8")))
+            collect(loads_user_json(settings.read_text(encoding="utf-8")), source=str(settings))
         except FileNotFoundError:
             pass
         except ValueError:
-            pass  # Invalid settings inject no servers, as in the rewriter.
+            # Invalid settings inject no servers, as in the rewriter.
+            facts.some_unparsed = True
     except OSError:
         facts.complete = False
         logger.warning("MCP folder facts could not read every source; keeping normal approvals")
@@ -218,3 +317,37 @@ def roots_requesting(socket_path: str | Path = "") -> frozenset[str]:
     except OSError:
         return frozenset()
     return frozenset(n for n, facts in observed.items() if hazards.HAZARD_ROOTS_REQUESTED in facts)
+
+
+def mate_vault_stems() -> set[str]:
+    """Approval stems of servers a crewmate file declares with a ``secret://`` reference.
+
+    The gateway start's pass leaves them out of its own admission
+    (``LaunchApprovals.auto_withheld``). BLOCKING: one read of the declarations.
+    shortcut: a second scan beside the rewriter's own; fold it into the rewrite
+    pass if the gateway start's pre-bind time needs it.
+    """
+    from kiro_crew.config.paths import kiro_agents_dir, mate_agents_dir
+    from kiro_crew.mcp_gateway.launch_approval import target_stem
+
+    names = read_declarations(kiro_agents_dir(), mate_agents_dir()).mate_vault
+    return {target_stem(n) for n in names}
+
+
+def withhold_vault_launches(approvals: Any, spec: Any) -> None:
+    """Add *spec*'s ``secret://`` servers to ``approvals.auto_withheld``, from the content rewritten.
+
+    The rewrite pass calls it for each crewmate-folder spec just before it admits
+    that spec's launches, so the check reads the same content the admission does:
+    :func:`mate_vault_stems` reads the folder once before the pass, and a file
+    rewritten in between must not get a vault launch admitted by itself.
+    """
+    from kiro_crew.mcp_gateway.launch_approval import target_stem
+    from kiro_crew.mcp_gateway.secret_uri import secret_reference_keys
+
+    servers = spec.get("mcpServers") if isinstance(spec, dict) else None
+    if approvals is None or not isinstance(servers, dict):
+        return
+    for name, entry in servers.items():
+        if isinstance(entry, dict) and secret_reference_keys(entry.get("env")):
+            approvals.auto_withheld.update({target_stem(name), target_stem(mcp_server_alias(name))})

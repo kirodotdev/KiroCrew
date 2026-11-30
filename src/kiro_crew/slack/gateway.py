@@ -860,6 +860,12 @@ class GatewayOrchestrator:
     # so the ``__new__`` fixtures that never run ``__init__`` read "no retry".
     _mcp_gateway_pending: GatewayManager | None = None
     _mcp_gateway_start_retry: asyncio.Task[None] | None = None
+    # The newest rewrite pass whose approval write has not landed; the
+    # declaration watch retries it (gateway_runtime/mcp_broker.py).
+    _mcp_unsaved_approvals: LaunchApprovals | None = None
+    # The post-bind auto-share and declaration-watch task, cancelled before the
+    # broker stops at exit (gateway_runtime/mcp_broker.py).
+    _mcp_auto_share_task: asyncio.Task[None] | None = None
     _mcp_resolve_prefetch: asyncio.Task[None] | None
     _mcp_resource_subscription_task: asyncio.Task[None] | None
     _mcp_target_env: dict[str, str]
@@ -1140,8 +1146,12 @@ class GatewayOrchestrator:
 
     # gateway_runtime/mcp_broker.py
     _schedule_mcp_launch_approval_persist = _mcp_broker._schedule_mcp_launch_approval_persist
+    _save_launch_approvals = _mcp_broker._save_launch_approvals
+    _retry_unsaved_launch_approvals = _mcp_broker._retry_unsaved_launch_approvals
     _publish_paused_share_note = _mcp_broker._publish_paused_share_note
     _schedule_paused_share_note = _mcp_broker._schedule_paused_share_note
+    _auto_share_mcp_servers = _mcp_broker._auto_share_mcp_servers
+    _watch_mcp_declarations = _mcp_broker._watch_mcp_declarations
     _init_mcp_gateway = _mcp_broker._init_mcp_gateway
     _mark_mcp_broker_ready = _mcp_broker._mark_mcp_broker_ready
     _mcp_gateway_start_retry_delay = _mcp_broker._mcp_gateway_start_retry_delay
@@ -1158,6 +1168,7 @@ class GatewayOrchestrator:
     _prefetch_mcp_resolutions = _mcp_broker._prefetch_mcp_resolutions
     _refresh_mcp_resolutions = _mcp_broker._refresh_mcp_resolutions
     _stop_mcp_broker = _mcp_broker._stop_mcp_broker
+    _stop_mcp_broker_for_exit = _mcp_broker._stop_mcp_broker_for_exit
     _apply_mcp_gateway_enabled = _mcp_broker._apply_mcp_gateway_enabled
     _apply_mcp_stub = _mcp_broker._apply_mcp_stub
     _refresh_mcp_overlays = _mcp_broker._refresh_mcp_overlays

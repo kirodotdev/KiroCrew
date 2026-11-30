@@ -33,7 +33,7 @@ from kiro_crew.dashboard.handlers.mcp_config_entries import (
     _get_kirocrew_entry,
     _kirocrew_entry_is_muted,
 )
-from kiro_crew.dashboard.handlers.mcp_config_files import _GLOBAL_MCP_JSON, _config_entry_for
+from kiro_crew.dashboard.handlers.mcp_config_files import _config_entry_for, _global_mcp_json
 from kiro_crew.mcp_hot_reload import live_sessions_apply_mcp_live, mark_sessions_for_mcp_change
 from kiro_crew.mcp_provenance import COPIED_KEY, WITHHELD_KEY
 from kiro_crew.mcp_utils import mcp_server_alias, without_mcp_refs
@@ -355,7 +355,7 @@ def _sync_mcp_to_agent_unlocked(name: str, enabled: bool, *, remove: bool = Fals
         # hand-edited file: unreadable (permissions) or not UTF-8 (a legacy
         # code-page save) reads as no entry.
         try:
-            gdata = loads_mcp_config(_GLOBAL_MCP_JSON.read_text(encoding="utf-8"), jsonc=True)
+            gdata = loads_mcp_config(_global_mcp_json().read_text(encoding="utf-8"), jsonc=True)
             spec: Any = _config_entry_for(gdata.get("mcpServers", {}), name)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):
             spec = None
@@ -545,7 +545,7 @@ def _sync_mcp_to_agent_batch_unlocked(names: list[str], enabled: bool) -> None:
         # Ensure all servers exist in kirocrew.json mcpServers
         mcp_servers = cfg.setdefault("mcpServers", {})
         try:
-            gdata = loads_mcp_config(_GLOBAL_MCP_JSON.read_text(encoding="utf-8"), jsonc=True)
+            gdata = loads_mcp_config(_global_mcp_json().read_text(encoding="utf-8"), jsonc=True)
         except (OSError, UnicodeDecodeError, json.JSONDecodeError):  # see the single path
             gdata = {}
         granted_refs: list[str] = []
