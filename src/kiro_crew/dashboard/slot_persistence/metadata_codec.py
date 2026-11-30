@@ -1893,7 +1893,8 @@ def apply(
     order, then re-seeds the session's compaction override (after the link, so a
     channel-born slot seeds the session its turns run on). A slot that already
     shares a live alias's agent unit reads none of the unit's rows, unless it is a
-    member DM tab; one that joins only at the link decides at that join
+    member DM tab, and one that shares a chosen model unit reads none of its rows;
+    one that joins only at the link decides at that join
     (``bind_transcript``). Synchronous and
     loop-affine like the slot it writes. Raises whatever a value check raises; the
     reader's own rollback owns the slot it created.
@@ -1902,16 +1903,21 @@ def apply(
         AGENT_UNIT,
         bind_transcript,
         live_agent_outranks_disk,
+        live_model_outranks_disk,
     )
 
     applied = AppliedMeta(state=state, slot=slot, purpose=purpose, meta=meta)
     read = _Read(state=state, slot=slot, meta=meta, purpose=purpose, applied=applied)
-    # Decided once, before the first row: the line's agent unit applies whole or not
+    # Decided once, before the first row: each unit on the line applies whole or not
     # at all, and not over a live alias's unit, which may be newer than the line.
     keeps_live_unit = live_agent_outranks_disk(state, slot)
+    keeps_live_model = live_model_outranks_disk(state, slot)
     for row in FIELDS:
         if row.read is not None and purpose.purpose in row.purposes:
-            if not (keeps_live_unit and row.attr in AGENT_UNIT):
+            # The model row reads the whole model unit (``_restore_model_fields``).
+            if not (keeps_live_unit and row.attr in AGENT_UNIT) and not (
+                keeps_live_model and row.attr == "model"
+            ):
                 row.read(read)
     # The link row has run, so the history key is final: join a live alias on it.
     bind_transcript(state, slot)

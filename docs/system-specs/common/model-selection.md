@@ -1017,10 +1017,12 @@ its own once the cache refreshes with a list that carries it.
   a throttle or refusal fallback serves the chat (whether or not the chat keeps a
   model of its own), queues the reset a model pick queues, so a
   live session started on the old value restarts at the chat's next turn and
-  never during one. A closed chat has its line patched. A
-  pick made in the chat afterwards wins until the next save. Only `mode="member"`
-  slots on that Bot change: other chats, the sessions the Bot dispatches and a
-  save of `worker_model` or `worker_reasoning_effort` leave every pick alone.
+  never during one. A closed chat has its line patched, and a tab still open on
+  it (a workflow result tab) is cleared as an open chat is. A
+  pick made in the chat afterwards wins until the next save. Only that Bot's
+  `mode="member"` slots and the tabs on their line change: other chats, the sessions
+  the Bot dispatches and a save of `worker_model` or `worker_reasoning_effort`
+  leave every pick alone.
 - **A served context window** is declared only through `agent.model_context_tokens`, one
   entry per EXACT model id as `agent.model` carries it (`model_registry.model_window`
   matches it as written, so two servers of the same weights stay distinct). It is an

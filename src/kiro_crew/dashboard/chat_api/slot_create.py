@@ -378,6 +378,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 status=400,
             )
         app_agent_owner = f"{app_agent_owner_raw}/{agent}"
+    # Constructor only: a tab minted onto a live conversation keeps its model and effort.
     model, model_warning, model_refusal = _read_model_field(body)
     if model_refusal is not None:
         return model_refusal

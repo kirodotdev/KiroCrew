@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Coroutine
 from typing import TYPE_CHECKING, Any, Callable
 
 from kiro_crew._facade_bindings import own_methods
@@ -33,13 +32,11 @@ from kiro_crew.dashboard.state_parts.slot_session import (
     NEW_SESSION_TITLE,
     VALID_MEMORY_MODES,
 )
-from kiro_crew.dashboard.state_parts.slot_turns import _log_task_exception
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.security.credential_sources import CredentialEvidence
 
 if TYPE_CHECKING:
     from kiro_crew.dashboard.git_repo_touches import TouchCandidates
-    from kiro_crew.dashboard.state_parts.dashboard_state import DashboardState
     from kiro_crew.dashboard.steer_retract import SteerClear, SteerRetract
     from kiro_crew.dashboard.transcript_binding import TranscriptBinding
     from kiro_crew.subagent import SubagentDelivery
@@ -73,8 +70,6 @@ class _ChatSlot:
         "backend",
         "trigger_skills",
         "app_agent_owner",
-        "model",
-        "jev_route",
         "_model_withheld",
         "_model_withheld_for",
         "served_model",
@@ -85,9 +80,6 @@ class _ChatSlot:
         "_crew_log_previous_from_mapping",
         "_crew_log_opened_sid",
         "_crew_log_pending_channel",
-        "_reasoning_effort",
-        "_effort_pick_gen",
-        "_effort_overlay_clear",
         "mode",
         "_memory_assignment_from_history",
         "_binding",
@@ -202,7 +194,6 @@ class _ChatSlot:
         "_pending_discard_from_wake",
         "_pending_discard_drops_plan",
         "_pending_model_pick",
-        "_deferred_model_switch_key",
         "_eager_spawn_task",
         "_eager_spawn_reported_resume",
         "_eager_spawn_failures",
@@ -257,9 +248,6 @@ class _ChatSlot:
         "_active_fallback_model",
         "_fallback_primary_model",
         "_fallback_slot_model",
-        "_model_pick_gen",
-        "_model_runtime_pick_gen",
-        "_turn_pick_gen",
         "_fallback_pick_gen",
         "_fallback_client_pick_epoch",
         "_refusal_fallback_primary",
@@ -466,7 +454,6 @@ class _ChatSlot:
     app_agent_owner: str
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
-    jev_route: bool
     _model_withheld: bool
     _model_withheld_for: str
     _session_requested_model: str | None
@@ -477,9 +464,6 @@ class _ChatSlot:
     _crew_log_pending_channel: bool
     served_model: str
     _engine_promoted_model: str
-    _effort_pick_gen: int
-    _effort_overlay_clear: bool
-    _reasoning_effort: str
     _memory_assignment_from_history: bool
     _binding: TranscriptBinding
     executor: str
@@ -537,7 +521,6 @@ class _ChatSlot:
     _pending_discard_from_wake: bool
     _pending_discard_drops_plan: bool
     _pending_model_pick: Any
-    _deferred_model_switch_key: str
     _eager_spawn_task: asyncio.Task[None] | None
     _eager_spawn_reported_resume: bool
     _eager_spawn_failures: int
@@ -550,12 +533,6 @@ class _ChatSlot:
     #: joined (``chat_slack._seed_thread_parent``), handed to each prompt built
     #: until the session holds a reply, then dropped.
     _pending_thread_parent: tuple[str, str, str] | None
-    _model_pick_gen: int
-    _model_runtime_pick_gen: int | None
-    #: The ``_model_pick_gen`` this slot's last turn ran under (stamped by the
-    #: turn's model settle), so a pick made since its session last ran a turn is
-    #: told from an older value. Runtime only, like the generation itself.
-    _turn_pick_gen: int
     _pending_memory_mode: str | None
     _app: str
     _human_seen: bool
@@ -858,7 +835,8 @@ class _ChatSlot:
         self.title = title or key
         _slot_session.init_session_fields(self)
         self._binding.agent, self._binding.workspace = agent, workspace
-        self.model = model
+        # Not through the property: a model a tab is born with is not a choice (``model_set``).
+        self._binding.model = model
         # "" = default chat; app workers may carry their own mode (apps/seams.py)
         self.mode = mode
         _slot_turns.init_turns_fields(self)
@@ -1005,10 +983,28 @@ class _ChatSlot:
     def memory_store(self, value: str) -> None:
         self._binding.memory_store = value
 
+    # The model unit (``transcript_binding.MODEL_UNIT``), held in the binding aliases
+    # share. A write through any of these marks the unit chosen.
+    @property
+    def model(self) -> str:
+        return self._binding.model
+
+    @model.setter
+    def model(self, value: str) -> None:
+        self._binding.model, self._binding.model_set = value, True
+
+    @property
+    def jev_route(self) -> bool:
+        return self._binding.jev_route
+
+    @jev_route.setter
+    def jev_route(self, value: bool) -> None:
+        self._binding.jev_route, self._binding.model_set = value, True
+
     @property
     def reasoning_effort(self) -> str:
-        """The slot's reasoning effort: "" = provider default, else a level."""
-        return self._reasoning_effort
+        """The session's reasoning effort: "" = provider default, else a level."""
+        return self._binding.reasoning_effort
 
     @reasoning_effort.setter
     def reasoning_effort(self, value: str) -> None:
@@ -1019,9 +1015,58 @@ class _ChatSlot:
         # the level it already wrote after awaiting its live push), so it must
         # not drop a pick queued during that await; the route's explicit
         # same-level fast path bumps the generation itself.
-        if value != self._reasoning_effort:
-            self._effort_pick_gen += 1
-        self._reasoning_effort = value
+        binding = self._binding
+        if value != binding.reasoning_effort:
+            binding.effort_pick_gen += 1
+        binding.reasoning_effort, binding.model_set = value, True
+
+    @property
+    def _effort_overlay_clear(self) -> bool:
+        return self._binding.effort_overlay_clear
+
+    @_effort_overlay_clear.setter
+    def _effort_overlay_clear(self, value: bool) -> None:
+        self._binding.effort_overlay_clear, self._binding.model_set = value, True
+
+    @property
+    def _model_pick_gen(self) -> int:
+        return self._binding.model_pick_gen
+
+    @_model_pick_gen.setter
+    def _model_pick_gen(self, value: int) -> None:
+        self._binding.model_pick_gen, self._binding.model_set = value, True
+
+    @property
+    def _effort_pick_gen(self) -> int:
+        return self._binding.effort_pick_gen
+
+    @_effort_pick_gen.setter
+    def _effort_pick_gen(self, value: int) -> None:
+        self._binding.effort_pick_gen, self._binding.model_set = value, True
+
+    @property
+    def _deferred_model_switch_key(self) -> str:
+        return self._binding.deferred_model_switch_key
+
+    @_deferred_model_switch_key.setter
+    def _deferred_model_switch_key(self, value: str) -> None:
+        self._binding.deferred_model_switch_key, self._binding.model_set = value, True
+
+    @property
+    def _turn_pick_gen(self) -> int:
+        return self._binding.turn_pick_gen
+
+    @_turn_pick_gen.setter
+    def _turn_pick_gen(self, value: int) -> None:
+        self._binding.turn_pick_gen, self._binding.model_set = value, True
+
+    @property
+    def _model_runtime_pick_gen(self) -> int | None:
+        return self._binding.model_runtime_pick_gen
+
+    @_model_runtime_pick_gen.setter
+    def _model_runtime_pick_gen(self, value: int | None) -> None:
+        self._binding.model_runtime_pick_gen, self._binding.model_set = value, True
 
     @property
     def is_closing(self) -> bool:
@@ -1341,129 +1386,6 @@ class _ChatSlot:
         """
         return bool(self._app) and not self._human_seen
 
-    def enqueue_or_run_prompt(
-        self,
-        prompt: str,
-        run_chat_coro: Callable[[DashboardState, _ChatSlot, str], Coroutine[Any, Any, None]],
-        state: DashboardState,
-        *,
-        extra_meta: dict[str, Any] | None = None,
-        relay_meta: dict[str, Any] | None = None,
-        gateway_prompt_kind: str = "",
-        at_head: bool = False,
-    ) -> bool:
-        """Queue *prompt* if busy, otherwise start an agent turn.
-
-        Encapsulates the queue-vs-run decision so callers don't need to
-        touch ``_queue``, ``task``, or ``_background_tasks`` directly.
-        Always registers :func:`_log_task_exception` to prevent silent failures.
-
-        Returns ``True`` if the prompt started an agent turn, ``False`` if
-        it was queued. Lets callers gate UI-visible side-effects (notifications,
-        SSE pushes) on whether the prompt actually ran.
-
-        *extra_meta* is merged onto the queued entry's ``meta`` beside the
-        containment stamp, for a producer that must record something about the
-        ADMISSION for the drain to read later -- ``session_control.send_to_target``
-        stamps the sending session there (``send_origin_meta``) so a drop can be
-        reported back to it. Ignored on the run arm: a prompt that starts its turn
-        immediately has no queue entry and no later drain to tell anything to. The
-        containment keys win a collision, since the drain's own authorization
-        decision must not be overwritable by a caller's extra fields.
-
-        *gateway_prompt_kind* (a key of ``GATEWAY_PROMPT_INJECT_KINDS``: a
-        workflow follow-up, a heartbeat prompt) marks *prompt* as the gateway's
-        own words: queued under that kind, or appended directly as the ``inject``
-        row that kind drains to, so neither arm draws it as the person's bubble.
-        The caller hands a *run_chat_coro* that runs it as a synthetic payload.
-
-        *at_head* queues the entry at the HEAD instead of the tail, for a held
-        peer steer its turn outlived: steers outrank queued messages, as the
-        unconsumed-steer requeue (``_requeue_unconsumed_steers``) has them.
-        Ignored on the run arm.
-
-        Concurrency: the check (``self.running``) and mutation (``self.task = ...``)
-        run synchronously on the asyncio event loop with no ``await`` between them,
-        so two concurrent callers targeting the same slot cannot both observe
-        ``running == False`` within a single loop iteration.
-        """
-        # A conductor mode "Pause all" holds this session: queue, never start.
-        from kiro_crew import crew_pause
-
-        # circular import: chat_utils_injected_rows imports through state.
-        from kiro_crew.dashboard.chat_utils_injected_rows import GATEWAY_PROMPT_INJECT_KINDS
-
-        # Checked before either arm, so an unknown kind fails the same way
-        # whether the slot is idle or busy.
-        if gateway_prompt_kind and gateway_prompt_kind not in GATEWAY_PROMPT_INJECT_KINDS:
-            raise ValueError(f"unknown gateway prompt kind: {gateway_prompt_kind!r}")
-        if self.running or crew_pause.holds_slot(self):
-            # circular import: session_control imports this module at module level.
-            from kiro_crew.dashboard.chat_delivery import start_queue_persist
-            from kiro_crew.dashboard.session_control import containment_meta
-
-            # Stamp the containment constraints holding at ADMISSION, so the
-            # queue drain can re-assert them at delivery: a target
-            # that gains a channel/mirror link while this prompt waits must not
-            # execute it under the weaker constraints that admitted it.
-            #
-            # *extra_meta* rides alongside, applied FIRST so the containment keys
-            # win a collision: a caller's extra fields are descriptive, and the
-            # drain's authorization input must not be replaceable from here.
-            _meta: dict[str, Any] = dict(extra_meta or {})
-            # The gateway-set cross-session sender (``meta.relay``) rides the queue
-            # entry so the drain unions it onto the row it later appends — the one
-            # path a queued peer send reaches the transcript. Descriptive, applied
-            # before the containment update so an authorization key still wins.
-            if relay_meta:
-                _meta["relay"] = dict(relay_meta)
-            _meta.update(containment_meta(state, self))
-            if at_head:
-                from kiro_crew.tracing import steps as trace_steps
-
-                # Its queue wait is timed as an appended entry's is.
-                trace_steps.note_queued(
-                    self.queue_insert(0, prompt, kind=gateway_prompt_kind, meta=_meta)
-                )
-            else:
-                self.queue_append(prompt, kind=gateway_prompt_kind, meta=_meta)
-            # Returning False IS the receipt that the prompt was accepted onto the
-            # queue, and until the drain writes its transcript row the queue is the
-            # prompt's only record -- so a restart inside the periodic flush
-            # interval loses a prompt the caller was told had landed.
-            # ``start_queue_persist``'s own contract is that every place a prompt is
-            # accepted onto a slot queue starts the write that makes it durable,
-            # "a receipt from one path and a write from only the other" being the
-            # asymmetry it exists to prevent. This admission point is one of those
-            # places. Started, not awaited, and self-limiting: it is skipped unless
-            # the slot is dirty or its queue drifted from disk, and it is
-            # single-flight per slot, so a burst of queued prompts is not a burst of
-            # transcript rewrites.
-            start_queue_persist(state, self)
-            return False
-        if gateway_prompt_kind:
-            self.append(
-                "inject",
-                prompt,
-                "msg msg-inject",
-                meta={"injectKind": GATEWAY_PROMPT_INJECT_KINDS[gateway_prompt_kind]},
-            )
-        else:
-            # The run arm has no queue entry, so a cross-session sender stamp is
-            # applied directly to the user row it appends (``extra_meta`` is queue-only).
-            self.append(
-                "user",
-                prompt,
-                "msg msg-u",
-                meta={"relay": dict(relay_meta)} if relay_meta else None,
-            )
-        task = asyncio.create_task(run_chat_coro(state, self, prompt))
-        self.task = task
-        state._background_tasks.add(task)
-        task.add_done_callback(state._background_tasks.discard)
-        task.add_done_callback(_log_task_exception)
-        return True
-
     @property
     def display_title(self) -> str:
         """Title for UI display. Shows ``NEW_SESSION_TITLE`` while the slot is
@@ -1545,6 +1467,7 @@ class _ChatSlot:
     forget_session_model_state = _slot_session.forget_session_model_state
 
     # state_parts/slot_turns.py
+    enqueue_or_run_prompt = _slot_turns.enqueue_or_run_prompt
     begin_close = _slot_turns.begin_close
     cancel_close = _slot_turns.cancel_close
     note_close_recorded = _slot_turns.note_close_recorded
