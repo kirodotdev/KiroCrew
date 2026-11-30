@@ -44,6 +44,7 @@ from kiro_crew.agent_sdk.spec_hooks import (
     spec_keys_notice,
     turn_spec_hooks,
 )
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.constants import DENY_CAUSE_SURFACE_POLICY
 from kiro_crew.context_assembly import inclusion
@@ -1796,8 +1797,12 @@ async def self_review(
         # the JSON text is left as it is, so the refusal lives in its SEL row.
         from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
 
+        # The agent spec's own PreToolUse hooks first, as on the step's own turn.
         result = await stream_and_collect_json(
-            client, prompt, on_event=person_only_directive_refuser(review_key, [])
+            client,
+            prompt,
+            on_event=person_only_directive_refuser(review_key, []),
+            spec_hooks=SessionSpecGate(client, review_key),
         )
 
         # ── Per-turn usage row: self-review is a separate model turn. ──
