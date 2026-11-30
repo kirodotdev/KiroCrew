@@ -7,7 +7,7 @@
  *
  * WHAT IS FAITHFUL: the REAL `SidePanel`, mounting the real `usePanelTabs`
  * store, so the strip comes from the component's own
- * `useEffect(() => { syncPinned(PINNED_VIEWS) })` rather than from a fixture.
+ * `useEffect(() => { syncPinned(order) })` rather than from a fixture.
  * Nothing is seeded: no pins, no sources, no issues, no artifacts. The API is
  * stubbed at the fetch boundary so no code path hangs on a gateway that does
  * not exist here.
