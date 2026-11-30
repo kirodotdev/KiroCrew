@@ -509,6 +509,9 @@ async def _execute(self: CronService, job: CronJob, claim: _RunClaim | None = No
             # normally here, and cancel() leaves consecutive_failures untouched.
             if claim is None or not claim.cancelled:
                 job.record_success()
+        elif job.run_never_started:
+            # Never started (``run_never_started``): a kind, not only last_error's text.
+            job.last_error_kind = "never_started"
     except Exception as exc:
         job.last_status = "error"
         job.last_error = str(exc)
