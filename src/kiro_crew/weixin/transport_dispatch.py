@@ -62,7 +62,7 @@ from kiro_crew.messaging.dispatch import (
 )
 from kiro_crew.messaging.driver import APPROVAL_INTERACTIVE
 from kiro_crew.messaging.inbound_spool import InboundRoute
-from kiro_crew.messaging.link import build_dm_session_key, seed_generation
+from kiro_crew.messaging.link import ChannelLink, build_dm_session_key, seed_generation
 from kiro_crew.messaging.queue_drain import entries_queued_by, owner_token
 from kiro_crew.messaging.transport import InboundMessage
 from kiro_crew.messaging.upload_gate import uploads_restricted
@@ -424,6 +424,10 @@ class WeixinDispatcher:
                     session_key=session_key, sessions=self.sessions, dispatcher=self
                 ),
                 conversation_id=conversation_id,
+                # The peer's DM, spelled as the dashboard's ``user:<id>`` target
+                # resolves: this chat becomes its session's origin and mirror, so a
+                # file_send or a dashboard-side turn on the session comes back here.
+                origin_conversation=ChannelLink("weixin", channel_id=user_id),
                 agent=agent,
                 user_text=text,
                 renderer=renderer,

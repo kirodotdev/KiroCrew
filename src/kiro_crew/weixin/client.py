@@ -134,9 +134,9 @@ def _atomic_json_write(path: Path, payload: Dict[str, Any]) -> None:
 # Media: INBOUND, ``weixin/media.py`` downloads the CDN object and AES-128-ECB
 # decrypts it (the cipher mode is dictated by the remote protocol, not chosen by
 # us) and ``weixin/attachments.py`` feeds it to the shared ingest pipeline.
-# OUTBOUND, only pictures: ``weixin/media_upload.py`` encrypts and uploads them
-# through ``get_upload_url`` + ``upload_cdn_object`` below, and ``send_image``
-# delivers the item.
+# OUTBOUND, pictures and files: ``weixin/media_upload.py`` encrypts and uploads
+# them through ``get_upload_url`` + ``upload_cdn_object`` below, and
+# ``send_image`` / ``send_file`` deliver the item.
 CDN_UPLOAD_TIMEOUT_MS = 60_000
 
 
@@ -345,6 +345,15 @@ class WeixinClient:
         Raises :class:`WeixinSendError` on a rejection, like :meth:`send_message`.
         """
         return await self._send_item(to, image_item, context_token, client_id)
+
+    async def send_file(
+        self, *, to: str, file_item: Dict[str, Any], context_token: Optional[str], client_id: str
+    ) -> Dict[str, Any]:
+        """Send one uploaded file (``media_upload.upload_file``'s item).
+
+        Raises :class:`WeixinSendError` on a rejection, like :meth:`send_message`.
+        """
+        return await self._send_item(to, file_item, context_token, client_id)
 
     async def _send_item(
         self, to: str, item: Dict[str, Any], context_token: Optional[str], client_id: str
