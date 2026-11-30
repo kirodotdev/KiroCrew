@@ -407,6 +407,7 @@ from kiro_crew.dashboard.server_runtime.service_hooks import (  # noqa: F401
     _wire_status_delta_sink,
 )
 from kiro_crew.dashboard.server_runtime.session_restore import (  # noqa: F401
+    _bootstrap_cron_slot_witnesses,
     _restore_dashboard_sessions,
 )
 from kiro_crew.dashboard.server_runtime.skill_learning import (  # noqa: F401

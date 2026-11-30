@@ -186,6 +186,56 @@ class TestClosedTabAdmission:
         assert persisted is True
 
 
+class TestFirstStartMigrationScan:
+    """The first start witnesses every pre-upgrade cron tab, not only restored ones.
+
+    A cron whose own tab is closed or older than the restore window would otherwise
+    have no witness and be refused on its next run — a capability loss. The boot scan
+    records a witness for every persisted cron-stamped transcript.
+    """
+
+    def test_a_cold_closed_cron_tab_is_witnessed_by_the_boot_scan(self, tmp_path, monkeypatch):
+        import kiro_crew.dashboard.server  # noqa: F401 -- runs the facade compose so logger binds
+        from kiro_crew.dashboard.server_runtime.session_restore import (
+            _bootstrap_cron_slot_witnesses,
+        )
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        # A closed cron tab the boot restore would skip, persisted on disk.
+        (tmp_path / "dashboard_nightly-report.jsonl").write_text(
+            _json.dumps({"_type": "metadata", "title": "Report", "created_by": "cron:nightly"})
+            + "\n"
+            + _json.dumps({"role": "user", "content": "run"})
+            + "\n",
+            encoding="utf-8",
+        )
+        state = _make_state(tmp_path)
+
+        assert cron_slot_witness.migration_window_open() is True
+        _bootstrap_cron_slot_witnesses(state)
+
+        assert cron_slot_witness.witnessed_cron_creator("nightly-report") == "cron:nightly"
+
+    def test_the_scan_leaves_a_non_cron_tab_alone(self, tmp_path, monkeypatch):
+        import kiro_crew.dashboard.server  # noqa: F401
+        from kiro_crew.dashboard.server_runtime.session_restore import (
+            _bootstrap_cron_slot_witnesses,
+        )
+
+        monkeypatch.setattr("kiro_crew.dashboard.state.config_dir", lambda: tmp_path)
+        (tmp_path / "dashboard_chat-1-mine.jsonl").write_text(
+            _json.dumps({"_type": "metadata", "title": "Mine", "created_by": "member-x"})
+            + "\n"
+            + _json.dumps({"role": "user", "content": "hi"})
+            + "\n",
+            encoding="utf-8",
+        )
+        state = _make_state(tmp_path)
+        _bootstrap_cron_slot_witnesses(state)
+
+        assert cron_slot_witness.witnessed_cron_creator("chat-1-mine") == ""
+
+
 class TestSessionClaimsUnchanged:
     @pytest.mark.parametrize("recorded", ["", "chat-conductor"], ids=["no-record", "another"])
     def test_a_session_claim_the_crew_log_does_not_record_is_still_fenced(

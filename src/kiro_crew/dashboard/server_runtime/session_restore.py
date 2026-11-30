@@ -17,6 +17,52 @@ if TYPE_CHECKING:
     )
 
 
+def _bootstrap_cron_slot_witnesses(state: DashboardState) -> None:
+    """Record a witness for every pre-upgrade ``cron:`` tab, once, at the first start.
+
+    Runs only while the migration window is open. Scans every persisted transcript,
+    not just the ones the boot restore rebuilt, so a cron whose own tab is closed or
+    older than ``restore_window_minutes`` keeps it: without this such a tab would
+    have no witness and the cron's next run would be refused ``not_creator`` on its
+    own session (``cron_slot_witness``, finding R6-2). Blocking file IO, so the
+    caller runs it off the loop. Best effort: a transcript it cannot read is left
+    for its own reopen to re-stamp, the fail-closed direction. A stamp forged before
+    this first start is vouched here once -- the accepted first-start-vouch limit.
+    """
+    from kiro_crew import cron_slot_witness
+    from kiro_crew.dashboard.slot_persistence.restore_inputs import _recent_session_slot_name
+
+    log = getattr(state, "conversation_log", None)
+    if log is None:
+        return
+    try:
+        sessions = log.list_sessions_indexed()
+    except Exception:
+        logger.debug("cron-witness migration: sessions unreadable", exc_info=True)
+        return
+    recorded = 0
+    for session in sessions:
+        history_key = str(session.get("key", ""))
+        slot_name = _recent_session_slot_name(history_key)
+        if not slot_name:
+            continue
+        try:
+            meta, readable = log.get_metadata_status(history_key)
+        except Exception:
+            logger.debug("cron-witness migration: metadata unreadable for %s", history_key)
+            continue
+        if not readable:
+            continue
+        created_by = str(meta.get("created_by") or "")
+        if created_by.startswith("cron:") and not cron_slot_witness.witnessed_cron_creator(
+            slot_name
+        ):
+            cron_slot_witness.record_cron_slot_creator(slot_name, created_by)
+            recorded += 1
+    if recorded:
+        logger.info("cron-witness migration: vouched %d pre-upgrade cron tab(s)", recorded)
+
+
 async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig) -> None:
     """Rebuild the dashboard's slots from the sessions it held, then surface channel ones.
 
@@ -83,12 +129,16 @@ async def _restore_dashboard_sessions(state: DashboardState, cfg: KiroCrewConfig
                 # re-mint a colliding low index (which scrambles the tab -> session map).
                 state.reseed_slot_counter()
 
-                # Close the cron-slot-witness first-start window now the boot restore
-                # has vouched every pre-upgrade ``cron:`` tab it restored. From here
-                # on, a ``cron:`` stamp with no witness is a forgery and is fenced on
-                # the next restart (``cron_slot_witness`` / ``_read_created_by``, R6-2).
+                # First start after the fix: witness every pre-upgrade ``cron:`` tab
+                # that already exists -- not only the ones this boot rebuilt, so a
+                # cron whose own tab is closed or older than the restore window still
+                # keeps it on its next run -- then close the migration window. From
+                # here on a ``cron:`` stamp with no witness is a forgery, fenced on
+                # restore and refused on reopen (``cron_slot_witness``, R6-2).
                 from kiro_crew import cron_slot_witness
 
+                if cron_slot_witness.migration_window_open():
+                    await asyncio.to_thread(_bootstrap_cron_slot_witnesses, state)
                 await asyncio.to_thread(cron_slot_witness.close_migration_window)
         finally:
             # Restart notes reconciliation owes a session land only once the slots
