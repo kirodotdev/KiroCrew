@@ -53,7 +53,6 @@ from kiro_crew.portability_archive import (
 from kiro_crew.portability_templates import MAX_TEMPLATE_WARNINGS, _clip
 from kiro_crew.security import is_sensitive_path
 from kiro_crew.snapshot import _DB_SIDECAR_GLOBS
-from kiro_crew.sqlite_uri import read_only_uri
 
 if TYPE_CHECKING:
     from typing import IO
@@ -76,6 +75,9 @@ def _sqlite_logical_size(src: Path) -> int:
     ``st_size`` when the WAL holds committed pages, so the export's pre-pass budgets by
     it and never plans an archive import would refuse. Falls back to ``st_size``.
     """
+    # Imported here so the facade does not serve the name.
+    from kiro_crew.sqlite_uri import read_only_uri
+
     try:
         conn = sqlite3.connect(read_only_uri(src), uri=True)
         try:
@@ -103,6 +105,8 @@ def _backup_sqlite(src: Path, dst: IO[bytes]) -> int:
     memory, not the database. The temp file is removed before this
     returns, whether it succeeds or fails.
     """
+    from kiro_crew.sqlite_uri import read_only_uri
+
     src_conn = sqlite3.connect(read_only_uri(src), uri=True)
     try:
         fd, tmp_name = tempfile.mkstemp(suffix=".db")

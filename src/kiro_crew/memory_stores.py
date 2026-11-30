@@ -33,7 +33,6 @@ from pathlib import Path
 
 from kiro_crew import crew_teams
 from kiro_crew.constants import WINDOWS_DEVICE_STEMS
-from kiro_crew.sqlite_uri import read_only_uri
 
 logger = logging.getLogger(__name__)
 
@@ -681,6 +680,9 @@ def _require_legacy_store_files(store: str, target: Path) -> None:
         return
     if not database.is_file():
         raise UnknownMemoryStore(f"memory store {store!r} is unreadable")
+    # Imported here: this module loads on every MCP server's listing path.
+    from kiro_crew.sqlite_uri import read_only_uri
+
     try:
         connection = sqlite3.connect(read_only_uri(database), uri=True)
         try:
@@ -1122,6 +1124,8 @@ def _legacy_member_database_identity(path: Path, store: str, alias: str) -> str:
     from kiro_crew.memory_schema import MEMBER_DATABASE_FORMAT, STORE_NAME_META_KEY
 
     _require_private_member_database(path)
+    from kiro_crew.sqlite_uri import read_only_uri
+
     try:
         connection = sqlite3.connect(read_only_uri(path.resolve()), uri=True)
     except sqlite3.Error as exc:
