@@ -17,13 +17,14 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from typing import Any
 
 import pytest
 
 import kiro_crew
 from kiro_crew.config import loosening_provenance as lp
-from kiro_crew.config.paths import config_dir
+from kiro_crew.config.paths import config_dir, run_with_data_home
 
 #: The running build every test pretends to be.
 _RUNNING = "0.13.0.2"
@@ -43,7 +44,14 @@ def _enforcing(monkeypatch):
 
 @pytest.fixture
 def _sel_events(monkeypatch) -> list[dict[str, Any]]:
-    """The security event log rows written during the test."""
+    """The security event log rows the test's own calls write.
+
+    ``kiro_crew.sel.sel`` is one name for the whole process, so a stand-in for it also
+    answers every other thread in the worker: another test's worker, whose data home is
+    pinned to that test's home, can adopt that home's file in the middle of this test.
+    Only this thread, where every call under test runs, gets the recorder; any other
+    thread gets the real log.
+    """
     events: list[dict[str, Any]] = []
 
     class _Log:
@@ -52,7 +60,11 @@ def _sel_events(monkeypatch) -> list[dict[str, Any]]:
 
     import kiro_crew.sel as sel_module
 
-    monkeypatch.setattr(sel_module, "sel", lambda: _Log())
+    real_sel = sel_module.sel
+    owner = threading.get_ident()
+    monkeypatch.setattr(
+        sel_module, "sel", lambda: _Log() if threading.get_ident() == owner else real_sel()
+    )
     return events
 
 
@@ -95,7 +107,12 @@ def test_an_older_writer_is_adopted_and_the_next_save_succeeds(
         assert lp.pending_changes() == []
 
     assert lp.endorsed_bytes("config.json") == disk
-    adoptions = [r for r in caplog.records if "Kiro Crew wrote it (writer:" in r.getMessage()]
+    # This thread's records only: the capture also holds what any other thread logs.
+    adoptions = [
+        r
+        for r in caplog.records
+        if r.thread == threading.get_ident() and "Kiro Crew wrote it (writer:" in r.getMessage()
+    ]
     assert len(adoptions) == 1 and "0.12.2.6" in adoptions[0].getMessage()
     assert [(e["operation"], e["resources"]) for e in _sel_events] == [
         (lp.OP_ADOPT_KNOWN_WRITER, "config.json=writer:0.12.2.6")
@@ -307,6 +324,39 @@ def test_an_older_stamp_carries_only_the_listed_keys(_enforcing, _sel_events, lo
     assert lp.adopt_known_writer("config.json") is None
     assert [entry["leaf"] for entry in lp.pending_changes()] == ["config.json"]
     assert lp.endorsed_bytes("config.json") == endorsed
+    assert _sel_events == []
+
+
+def test_an_adoption_by_a_worker_pinned_to_another_home_is_not_this_tests(
+    _enforcing, _sel_events, tmp_path
+) -> None:
+    """A worker whose data home is another test's adopts that file; this test records nothing."""
+    loader = _enforcing
+    other_home = tmp_path / "other-home"
+    other_home.mkdir()
+    written: list[bytes] = []
+
+    def _an_older_build_wrote_there() -> None:
+        _endorse_first(loader)
+        written.append(_older_build_writes(_stamped("0.12.2.6")))
+
+    run_with_data_home(other_home, _an_older_build_wrote_there)
+    loader._invalidate_config_cache()
+    worker = threading.Thread(
+        target=run_with_data_home, args=(other_home, loader.read_config_document), daemon=True
+    )
+    worker.start()
+    worker.join(timeout=30)
+    assert not worker.is_alive(), "the worker's config read did not finish"
+
+    # A read only: pending_changes() would adopt the file itself and hide a worker that did not.
+    endorsed_there: list[bytes | None] = []
+
+    def _read_endorsed_there() -> None:
+        endorsed_there.append(lp.endorsed_bytes("config.json"))
+
+    run_with_data_home(other_home, _read_endorsed_there)
+    assert endorsed_there == written, "the worker did not adopt the older writer's file in its home"
     assert _sel_events == []
 
 
