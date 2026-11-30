@@ -1307,7 +1307,9 @@ PATCH and DELETE routes answer 409 `workflow_definition_builtin`, and a
 `workflow.update` card is refused as `builtin`. A folder record's own `builtin`
 field is dropped on read, so only the package tier is built in. The first
 built-in, `ci-red-triage`, is read-only by instruction (every node prompt
-carries the read-only charter and marks CI text as untrusted data; the nodes run
+carries the read-only charter and marks CI text as untrusted data, inside a
+`<check>` fence whose `<` and `>` in the data are escaped so the data cannot close
+it; the nodes run
 with the default agent's tools under the usual sandbox and permission gate): a collect node lists the red checks, a
 pipeline classifies each (`pr`, `main`, `flake`, `infra`, `timeout`) and looks
 for an open fix PR when the cause is `main`, and the script maps each cause to an
