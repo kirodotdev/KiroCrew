@@ -498,12 +498,17 @@ class TestSpawnShimArgv:
         assert "--rlimits=RLIMIT_NOFILE:hard" in prefix
         assert "--oom-bias" in prefix
 
-    def test_only_the_unbounded_session_host_yields_cpu(self):
-        # No cgroup CPUWeight over the tree: nice is the only CPU share left.
-        prefix = spawn_shim_argv(RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST)
-        assert f"--nice={sandbox_rlimit._UNBOUNDED_SESSION_HOST_NICE}" in prefix
+    def test_only_a_session_host_with_no_cpu_weight_yields_cpu(self):
+        # No cgroup CPUWeight over the tree (no scope, or a scope without the cpu
+        # controller): nice is the only CPU share left.
         nice_flag = f"--nice={sandbox_rlimit._UNBOUNDED_SESSION_HOST_NICE}"
-        assert prefix.index(nice_flag) < prefix.index("--")
+        unweighted = sandbox_rlimit.RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
+        for profile in (RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST, unweighted):
+            prefix = spawn_shim_argv(profile)
+            assert nice_flag in prefix, profile
+            assert prefix.index(nice_flag) < prefix.index("--")
+        # The scope's memory.max bounds that tree, so it is not an OOM target.
+        assert "--oom-bias" not in spawn_shim_argv(unweighted)
         for profile in (RLIMIT_PROFILE_SESSION_HOST, RLIMIT_PROFILE_TOOL, RLIMIT_PROFILE_BUILD):
             assert not any(a.startswith("--nice=") for a in spawn_shim_argv(profile)), profile
 

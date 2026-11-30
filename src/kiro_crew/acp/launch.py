@@ -70,6 +70,7 @@ from kiro_crew.port_resolution import _well_formed_port, drop_foreign_inherited_
 from kiro_crew.sandbox import (
     RLIMIT_PROFILE_SESSION_HOST,
     RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST,
+    RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST,
     kiro_internal_sandbox_enabled,
     ssh_auth_sock_consent_notice,
 )
@@ -1397,11 +1398,15 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
     argv = await host._to_thread_guarding_sandbox(tools.cgroup_scope_argv, argv)
     # No scope means no memory.max over this tree, so the host OOM killer is its
     # only ceiling: bias the tree so that killer takes an agent, not the gateway.
-    session_host_profile = (
-        RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
-        if argv == unscoped_argv
-        else RLIMIT_PROFILE_SESSION_HOST
-    )
+    # A scope without CPUWeight (cpu controller not delegated) sets no CPU share,
+    # so that tree is lowered by nice instead, like an unscoped one.
+    scope_prefix = argv[: len(argv) - len(unscoped_argv)]
+    if argv == unscoped_argv:
+        session_host_profile = RLIMIT_PROFILE_UNBOUNDED_SESSION_HOST
+    elif any(arg.startswith("CPUWeight=") for arg in scope_prefix):
+        session_host_profile = RLIMIT_PROFILE_SESSION_HOST
+    else:
+        session_host_profile = RLIMIT_PROFILE_UNWEIGHTED_SESSION_HOST
     argv, scope_unit = request.scope_argv(argv)
 
     env = {**os.environ}
