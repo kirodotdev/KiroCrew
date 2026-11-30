@@ -810,6 +810,9 @@ def _collect_system_metrics() -> dict[str, object]:
     # Disk — cross-platform (shutil.disk_usage works on all platforms)
     try:
         disk_total_v, _used, disk_free_v = shutil.disk_usage("/")
+        disk_free_v = min(
+            disk_total_v, max(disk_free_v, platform_compat.macos_volume_available_bytes("/") or 0)
+        )
         data["disk_total_gb"] = round(disk_total_v / (1024**3), 1)
         data["disk_free_gb"] = round(disk_free_v / (1024**3), 1)
     except Exception:

@@ -1476,6 +1476,11 @@ class TestRuntimeTmpfs:
         # reads the four fields below.
         fake = SimpleNamespace(f_blocks=1000, f_bavail=50, f_files=2000, f_favail=200)
         monkeypatch.setattr(cli_doctor.os, "statvfs", lambda root: fake, raising=False)
+        monkeypatch.setattr(
+            cli_doctor.resource_status.platform_compat,
+            "macos_volume_available_bytes",
+            lambda root: None,
+        )
         free_space_pct, free_inode_pct, free_inodes, tmp_entries = cli_doctor._tmpfs_usage(
             str(tmp_path)
         )
@@ -1490,6 +1495,11 @@ class TestRuntimeTmpfs:
         # trip the absolute floor.
         fake = SimpleNamespace(f_blocks=1000, f_bavail=900, f_files=0, f_favail=0)
         monkeypatch.setattr(cli_doctor.os, "statvfs", lambda root: fake, raising=False)
+        monkeypatch.setattr(
+            cli_doctor.resource_status.platform_compat,
+            "macos_volume_available_bytes",
+            lambda root: None,
+        )
         usage = cli_doctor._tmpfs_usage(str(tmp_path))
         assert usage is not None
         _, free_inode_pct, free_inodes, _ = usage
