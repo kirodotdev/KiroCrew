@@ -487,12 +487,12 @@ def replace_with_retry(src: Path | str, dst: Path | str, *, budget_s: float | No
     This arm exists because a transcript rewrite loses the rename to a READER
     that holds the file for as long as it parses, not to a scanner's momentary
     touch, so an elapsed-time bound covers it where an attempt count cannot. On
-    exhaustion the budget arm logs one WARNING with the path, the attempts made
-    and the elapsed time (the count arm stays silent, as before, since its
-    callers' comments already own that trade-off). The POSIX and on-loop
-    re-raises are unchanged: both arms re-raise at once there, so neither waits
-    for a budget on a path where a ``PermissionError`` is genuine or the single
-    loop must not sleep.
+    exhaustion the budget arm logs one WARNING with the path, the destination's
+    size, the attempts made and the elapsed time (the count arm stays silent,
+    as before, since its callers' comments already own that trade-off). The
+    POSIX and on-loop re-raises are unchanged: both arms re-raise at once
+    there, so neither waits for a budget on a path where a ``PermissionError``
+    is genuine or the single loop must not sleep.
     """
     if budget_s is not None:
         _replace_with_budget(src, dst, budget_s)
@@ -606,9 +606,16 @@ def _replace_with_budget(src: Path | str, dst: Path | str, budget_s: float) -> N
     try:
         os.replace(str(src), str(dst))
     except PermissionError:
+        # The size records how big the file was when a reader outlasted the
+        # budget, so later sightings show whether long holds follow its size.
+        try:
+            size = f"{os.stat(dst).st_size} bytes"
+        except OSError:
+            size = "size unknown"
         logger.warning(
-            "atomic rename at %s still contended after %.2fs and %d attempts; giving up",
+            "atomic rename at %s (%s) still contended after %.2fs and %d attempts; giving up",
             dst,
+            size,
             time.monotonic() - started,
             attempts + 1,
         )
@@ -1053,8 +1060,8 @@ def refuse_linked_parent(path: Path | str) -> None:
 
     ``atomic_write(restrict_to_owner=True)`` applies this automatically, and
     that chokepoint is where the guard normally lives. A secret writer that
-    must stage its temp OUTSIDE the target's parent (md-notebook's masked
-    top-level staging directory) cannot route through ``atomic_write`` itself, so it
+    must stage its temp OUTSIDE the target's parent (a masked staging
+    directory beside the target's) cannot route through ``atomic_write`` itself, so it
     calls this on the same paths its ``mkdir``/``mkstemp``/``replace`` will
     walk — BEFORE the mkdirs, which follow a planted link and would build the
     tree under its target. Raises ``OSError`` on refusal, like the private
@@ -1643,11 +1650,10 @@ def _stage_temp(
         fd, open_fd = -1, fd
         os.close(open_fd)
     except BaseException:
-        # BaseException, not Exception. Three of the hand-rolled writers this
-        # helper replaces already cleaned up under ``except BaseException``:
-        # ``webhooks.write_json_atomic`` and both md_notebook temp writers. So
-        # catching only ``Exception`` would leave a temp file behind on Ctrl-C
-        # where the original removed it.
+        # BaseException, not Exception. Hand-rolled writers this helper
+        # replaced (``webhooks.write_json_atomic`` among them) already cleaned
+        # up under ``except BaseException``, so catching only ``Exception``
+        # would leave a temp file behind on Ctrl-C where the original removed it.
         #
         # Propagation is unchanged: the exception is re-raised untouched, so
         # KeyboardInterrupt and SystemExit still reach the caller. A close of

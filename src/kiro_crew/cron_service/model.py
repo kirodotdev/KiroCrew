@@ -168,6 +168,11 @@ class CronJob:
     last_run_ts: float | None = None
     last_status: str | None = None  # "ok" | "error"
     last_error: str | None = None
+    # Which kind of failure ``last_error`` is, never read from its text: from the
+    # error's own transport tags, "throttle" or "capacity" (the model was
+    # unavailable on the backend); "never_started" when the job callback returned
+    # with ``run_never_started`` set; "" for any other failure and for a success.
+    last_error_kind: str = ""
     created_ts: float = 0.0
     delete_after_run: bool = False
     # Runtime-only (never serialized): set by the gateway when THIS run was
@@ -199,13 +204,23 @@ class CronJob:
     refusal_cannot_clear: bool = False
     # Runtime-only (never serialized): set by the gateway when THIS run did
     # nothing a person would look for in the run history (a gateway job's quiet
-    # tick, which woke no one), so the run writes no history row. Reset at the
-    # start of every run.
+    # tick, which woke no one, or a wait for the host sign-in that its notice
+    # already reports), so the run writes no history row. Reset at the start of
+    # every run.
     quiet_run: bool = False
     # Runtime-only (never serialized): set by the gateway when THIS run was a
     # script's Skip(), so its history row is marked idle and the Logs tab can
     # hide it. Reset at the start of every run.
     idle_run: bool = False
+    # Runtime-only (never serialized): the end of what THIS script run printed,
+    # already redacted, so its history row's trace shows it whatever the run's
+    # outcome. Reset at the start of every run.
+    run_output: str = ""
+    # Runtime-only (never serialized): the redacted title of the tool call whose
+    # approval THIS run is waiting on, set by the gateway's cron approver
+    # (``fields.approval_wait_marker``) while the prompt is open, so a deadline
+    # that ends the run during the wait names it. Reset at the start of every run.
+    awaiting_approval: str = ""
     last_result: str | None = None
     # Epoch at which ``last_result`` was produced, written by
     # :meth:`set_run_result` and PERSISTED. Carries the run's identity for
@@ -331,6 +346,9 @@ class CronJob:
     # one run alone. The store refuses it with ``persistent_session=True``, whose
     # one tab already holds every run. ``hide_in_chat`` still wins.
     new_chat_per_run: bool = False
+    # True → a reminder: each run delivers ``message`` to the user as written and
+    # starts no agent turn, so no tool runs (``cron_reminder``).
+    notify_only: bool = False
     # ``fresh`` → the first run after the person closed the job's tab reopens it
     # empty: the rows stay in ``cron:<id>`` below the tab's display floor
     # (``cron_inject.start_fresh_cron_tab``). ``resume`` shows them again.
@@ -344,8 +362,11 @@ class CronJob:
     model: str = ""  # per-job model override (canonical key or provider id); "" = inherit
     # The CHAT sidebar folder (``folders.json``) the job's ``cron-{id}`` tab is
     # filed into; "" = not filed. Independent of ``folder_id``, which groups the
-    # job's ROW on the Schedule page. PERSISTENT jobs only: the store refuses it
-    # with ``persistent_session=False`` (no job-wide tab). Filing adds to
+    # job's ROW on the Schedule page. A ``new_chat_per_run`` job files each
+    # run's newly minted ``cron-<id>-<run>`` tab here instead (later runs only;
+    # tabs earlier runs opened are never moved). The store refuses it on any
+    # other stateless job (no tab), and clears it when an update leaves a filed
+    # job with no tab without naming the folder. Filing adds to
     # delivery, never replaces it. CONTRACT: an id with no matching folder MUST
     # be treated as "not filed"; the run still delivers and the skip is recorded
     # once (``cron_inject.chat_folder_for_minted_tab``).

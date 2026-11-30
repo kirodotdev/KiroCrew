@@ -19,6 +19,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 import pytest
+from image_destination_helpers import md_image_dest
 
 from kiro_crew import members
 from kiro_crew.acp.prompt_blocks import build_prompt_blocks
@@ -161,7 +162,7 @@ class TestTheInvariant:
         b = _png(tmp_path, "b.png")
         mine = _png(tmp_path, "mine.png")
         head = f"memory: {a} and `{b}` and x={a}\nrule: never touch {b}\n"
-        tail = f"\n![alt]({b})\n"
+        tail = f"\n![alt]({md_image_dest(b)})\n"
         prompt = SegmentedPrompt(
             [
                 (SOURCE_INJECTED, head),

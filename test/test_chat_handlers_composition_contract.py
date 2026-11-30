@@ -242,6 +242,7 @@ _BASE_ROUTES = (
     ("GET", "/api/chat/slots/unrestored", "api_chat_slots_unrestored"),
     ("GET", "/api/chat/slots/{slot}", "api_chat_slot_detail"),
     ("GET", "/api/chat/slots/{slot}/autocompact", "api_chat_slot_autocompact"),
+    ("GET", "/api/chat/slots/{slot}/close-preview", "api_chat_slot_close_preview"),
     (
         "GET",
         "/api/chat/slots/{slot}/selection-capabilities",
@@ -669,8 +670,8 @@ slot_settings | api_chat_slot_color | async function
 chat_send | _sweep_stale_permissions | function
 chat_send | _send_binds_agent | function
 chat_send | _send_harness_command | async function
-chat_send | steer_is_auto | function
-chat_send | decided_message_handling | async function
+send_decision | steer_is_auto | function
+send_decision | decided_message_handling | async function
 chat_send | api_chat | async function
 sse_write | write_sse_or_abort | async function
 app_admission | _app_slot_acquisition_denial | async function

@@ -219,6 +219,10 @@ describe('query-string builders', () => {
     expect(call(2).url).toBe('/api/mcp/active')
     await api.mcpActive('kirocrew')
     expect(call(3).url).toBe('/api/mcp/active?agent=kirocrew')
+    await api.mcpActive('kirocrew', 'chat 1')
+    expect(call(4).url).toBe('/api/mcp/active?agent=kirocrew&slot=chat+1')
+    await api.mcpActive(undefined, 'chat-1')
+    expect(call(5).url).toBe('/api/mcp/active?slot=chat-1')
   })
 
   it('browse/project helpers encode the path they were handed', async () => {
@@ -432,6 +436,8 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call(1).body).toEqual({ at_message_index: 0, prompt: 'why', mode: 'plan', direction: 'down' })
     await api.forkChatSlot('chat-1', 7, undefined, undefined, 'head', 'row-42')
     expect(call(2).body).toEqual({ at_message_index: 7, at_message_id: 'row-42', direction: 'head' })
+    await api.forkChatSlot('chat-1', 7, undefined, undefined, 'head', undefined, 'incognito')
+    expect(call(3).body).toEqual({ at_message_index: 7, direction: 'head', memory_mode: 'incognito' })
   })
 
   it('slackLink sends no body at all when it is only asking for the existing link', async () => {
@@ -559,6 +565,10 @@ describe('request bodies with conditionally-omitted keys', () => {
     expect(call(1).body).toEqual({ name: 'fs', stub: true, expected_launch: 'command-hash:env-hash' })
     await api.mcpGatewaySetStubMany(['fs', 'git'], false)
     expect(call(2).body).toEqual({ names: ['fs', 'git'], stub: false })
+    await api.mcpGatewaySetStub('fs', true, 'command-hash:env-hash', true, undefined, false, true)
+    expect(call(3).body).toEqual({ name: 'fs', stub: true, expected_launch: 'command-hash:env-hash', resolve_eligibility: true, defer_apply: true })
+    await api.mcpGatewayApplyStubs()
+    expect(call(4).body).toEqual({ apply: true })
   })
 
   it('createTagColumn/updateTagColumn pass the filter mode straight through', async () => {

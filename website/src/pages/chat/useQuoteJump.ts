@@ -4,6 +4,7 @@ import type { JumpReveal } from '../../hooks/JumpRevealContext'
 import { i18nT } from '../../i18n/t'
 import type { ChatMessage } from '../../types'
 import { buildMessageToDisplayIdx, supersededSuccessorIdx } from './groupDisplayItems'
+import { findQuotedReply } from './quotedReply'
 import type { DisplayItem } from './types'
 
 /** How long the landed row wears its ring; the main chat's pin and quote
@@ -17,7 +18,7 @@ const QUOTE_NOTICE_MS = 8000
  *  `ts` only when it does not, as the main chat's jump resolves it (a ts match
  *  with a mid in hand can take a same-tick twin). Lands on the row that ran in
  *  a superseded steer's place. -1 when the quoted row is not loaded. */
-function quotedMessageIndex(messages: readonly ChatMessage[], quote: MessageQuote): number {
+function quotedMessageIndex(messages: readonly ChatMessage[], quote: Pick<MessageQuote, 'ts' | 'mid'>): number {
   const at = quote.mid
     ? messages.findIndex((m) => (m.meta as Record<string, unknown> | undefined)?.mid === quote.mid)
     : messages.findIndex((m) => !!quote.ts && m.ts === quote.ts)
@@ -57,16 +58,20 @@ export interface QuoteJumpOptions {
  * away (`fold`) opens the fold and lands once `messages` draws it. No paging:
  * the surface reports what it holds. `reveal` is the landed row for the
  * surface's JumpRevealContext, so a turn whose step fold holds it opens.
+ * `quoteJumpFor` is a sent `>` quote's jump: the reply the quote was selected
+ * from, found by its words as the main chat finds it (`findQuotedReply`) among
+ * the rows this surface holds, landed the same way, its words named in
+ * `reveal` for the row to mark while it rings.
  */
 export function useQuoteJump({ messages, getDisplayItems, land, resetKey, fold, scrollerEl, claimScroll }: QuoteJumpOptions) {
-  const [target, setTarget] = useState<{ ts: string; mid: string | null } | null>(null)
+  const [target, setTarget] = useState<{ ts: string; mid: string | null; quoted: string | null } | null>(null)
   const [seq, setSeq] = useState(0)
   const [notice, setNotice] = useState<string | null>(null)
   // Refs, so the handler keeps one identity across streamed frames: it rides
   // into every user row, and a new identity per frame would redraw them all.
   const live = useRef({ messages, getDisplayItems, land, fold, scrollerEl, claimScroll })
   live.current = { messages, getDisplayItems, land, fold, scrollerEl, claimScroll }
-  const pending = useRef<MessageQuote | null>(null)
+  const pending = useRef<{ quote: Pick<MessageQuote, 'ts' | 'mid'>; quoted: string | null } | null>(null)
   const ringTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
   const clearRing = useCallback(() => {
     if (ringTimer.current) clearTimeout(ringTimer.current)
@@ -80,14 +85,14 @@ export function useQuoteJump({ messages, getDisplayItems, land, resetKey, fold, 
     return () => clearTimeout(timeout)
   }, [notice])
 
-  const resolve = useCallback((quote: MessageQuote, mayUnfold: boolean) => {
+  const resolve = useCallback((quote: Pick<MessageQuote, 'ts' | 'mid'>, mayUnfold: boolean, quoted: string | null) => {
     const { messages: msgs, getDisplayItems: items, land: landRow, fold: held } = live.current
     pending.current = null
     const idx = quotedMessageIndex(msgs, quote)
     const di = idx < 0 ? undefined : buildMessageToDisplayIdx([...items()]).get(idx)
     if (di === undefined) {
       if (mayUnfold && idx < 0 && held && quotedMessageIndex(held.messages, quote) >= 0) {
-        pending.current = quote
+        pending.current = { quote, quoted }
         held.open()
         return
       }
@@ -99,23 +104,32 @@ export function useQuoteJump({ messages, getDisplayItems, land, resetKey, fold, 
     clearRing()
     const ts = msgs[idx].ts ?? quote.ts
     const mid = (msgs[idx].meta as Record<string, unknown> | undefined)?.mid
-    setTarget(ts ? { ts, mid: typeof mid === 'string' ? mid : null } : null)
+    setTarget(ts ? { ts, mid: typeof mid === 'string' ? mid : null, quoted } : null)
     setSeq((n) => n + 1)
     ringTimer.current = setTimeout(() => { ringTimer.current = null; setTarget(null) }, QUOTE_JUMP_RING_MS)
   }, [clearRing])
-  const onJumpToQuote = useCallback((quote: MessageQuote) => resolve(quote, true), [resolve])
+  const onJumpToQuote = useCallback((quote: MessageQuote) => resolve(quote, true, null), [resolve])
+  const quoteJumpFor = useCallback((quoted: string, fromTs: string): (() => void) | null => {
+    const { messages: msgs, fold: held } = live.current
+    const rows = held?.messages ?? msgs
+    const reply = findQuotedReply(rows, quoted, rows.findLastIndex((m) => m.ts === fromTs))
+    if (!reply?.ts) return null
+    const mid = reply.meta?.mid
+    const quote = { ts: reply.ts, mid: typeof mid === 'string' ? mid : undefined }
+    return () => resolve(quote, true, quoted)
+  }, [resolve])
   // Passive, so the list's layout-effect `onDisplayItems` has already reported
   // the unfolded rows `getDisplayItems` reads.
   useEffect(() => {
-    if (pending.current) resolve(pending.current, false)
+    if (pending.current) resolve(pending.current.quote, false, pending.current.quoted)
   }, [messages, resolve])
   const dismissNotice = useCallback(() => setNotice(null), [])
   const revealClaimScroll = useCallback(() => live.current.claimScroll?.(), [])
   const revealScrollerEl = useCallback(() => live.current.scrollerEl(), [])
   const reveal = useMemo<JumpReveal>(
-    () => ({ ts: target?.ts ?? null, mid: target?.mid ?? null, seq, claimScroll: revealClaimScroll, scrollerEl: revealScrollerEl }),
+    () => ({ ts: target?.ts ?? null, mid: target?.mid ?? null, quoted: target?.quoted ?? null, seq, claimScroll: revealClaimScroll, scrollerEl: revealScrollerEl }),
     [target, seq, revealClaimScroll, revealScrollerEl],
   )
 
-  return { onJumpToQuote, reveal, notice, dismissNotice }
+  return { onJumpToQuote, quoteJumpFor, reveal, notice, dismissNotice }
 }

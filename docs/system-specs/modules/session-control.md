@@ -137,9 +137,13 @@ outright.
 A send from a work-ledger conductor to the worker it bound also hands that
 worker's waiting item back (`work_ledger.read_send_handback` before delivery,
 `stamp_send_handback` after). It writes only when the target's binding resolves
-to the caller, the item is `blocked` or `question` with no `reason` (a report
-with `approval` / `needs_human` waits on a person), and no `decide` has
-answered its last report yet. Under the board lock it re-reads the item and writes only
+to the caller, the item is `blocked`, `question` or `done` with no `reason` (a
+report with `approval` / `needs_human` waits on a person), and no `decide` has
+answered its last report yet. A `done` also needs no standing `ask` record and a
+verdict other than `pending`, since either one means it is waiting on a person or
+an evaluation and there is no fix to steer. `done` is included because the
+`decision` event lets the worker's next `done` pass `ledger_wake.repeats_status`
+and wake the conductor that steered it. Under the board lock it re-reads the item and writes only
 if that report is unchanged, so a report filed while the message was in flight
 stays the conductor's move. The decision is the message redacted through
 `safe_work_fields`, clipped to `MAX_DECISION_CHARS` with a marker, and recorded
@@ -999,6 +1003,26 @@ before any other check, so nothing is created. Only creation is gated: a slot
 already carrying a pick keeps running on it and hands it to its spawns, and
 `spawn_run(backend=...)` and a Bot's own harness pin work either way.
 
+`session_create` and `work_dispatch` also take an optional `skills`: up to 32
+skill keys whose triggers may fire in the new worker
+(`kiro_crew.worker_trigger_skills`). Only `kirocrew-worker` and a Bot's own worker
+take one; any other child is refused `skills_not_for_agent`. Each key is checked
+before the dry-run return against the scope the child will have
+(`worker_skills.trigger_skills_for_child`, through `child_skill_globs`, which
+reads a Bot's worker from that Bot's kit by member id). While that scope's catalog
+is still loading, validation refuses `skills_catalog_building` (503) and asks the
+caller to retry shortly, with nothing created. Once complete, an unknown key is
+refused `unknown_skills`, naming it, with nothing created. With no explicit
+`backend` the scope is read as on a harness that lends no inherited skill trees,
+so an unmapped Bot worker that runs on Kiro CLI can accept a key it cannot load;
+that key never triggers. An empty list, a non-list and an over-long key are
+refused (`invalid_skills`, `invalid_field_type`). An accepted list is set on the
+slot (`slot.trigger_skills`) and rides the birth metadata line as
+`trigger_skills`, a codec row that is set once and never cleared, like `backend`,
+so restore brings it back. With `crew` the remote create refuses it as a
+local-only field. What the list does at each turn is in
+[context-management](../../architecture/context-management.md).
+
 ### `session_fork`: a created child that carries a transcript
 
 `session_create` opens an empty session, and the case it cannot serve is the
@@ -1034,7 +1058,7 @@ two routes answer them differently:
 | `count_user_session` | `True` — a human request-layer session for the pulse survey | `False` — an agent-made session is not one (`test_session_pulse_session_count` sweeps for the literal, so the core takes it as a parameter and the only literal `True` stays in `chat_fork.py`) |
 | `jev_route_allowed` | `is_owner_dashboard_request` | `False` — arming a second routed session is the owner's own click, which no agent caller made; the child keeps the parent's pinned `model` |
 | SEL operation | `chat.slot_fork` | `session_control.fork`, on the core's rows and on this module's own `_audit` row (`session_fork`), so the two entry points stay distinguishable |
-| Sidebar pin (`stamp`) | `_inherit_pin(source.slot)` copies the parent's `pinned` onto the child before its birth save, so the fork stays beside its parent in the pinned group; the response carries `pinned` | Never pinned: `pinned` marks a session as human-owned |
+| Sidebar pin (`stamp`) | `_inherit_pin(source.slot)` copies the parent's `pinned` onto the child before its birth save, so the fork stays beside its parent in the pinned group; the response carries `pinned`. With `dashboard.fork_inherits_pin` off (default on), no stamp is passed and the fork starts unpinned | Never pinned: `pinned` marks a session as human-owned |
 
 The core's refusals are `web.json_response` objects — that is the module's
 refusal shape and its coded sites are what the error-code ratchet
@@ -1085,6 +1109,10 @@ plus `_created_by_sid` / `_lineage_minted` as at a create, so the other verbs
 reach the child and the per-creator ceiling counts it), and the caller's
 session posture — `_trust` and `_trust_reads`, with `_trusted_patterns` and
 `_trust_scope` excluded for the reasons "What a created child inherits" gives.
+A fork that conducts (a Bot's thread forking its own worker while the Bot's
+`worker_conducts` switch is on, `mate_worker_conducts.thread_fork_conducts`)
+carries neither: like a created worker it is seeded from its Bot's Profile
+Permissions once its record is bound (`crewmate_approval.seed_new_worker`).
 A fork spends the `session_create` rate budget and is bounded by the same live
 and per-creator slot ceilings; it is a session the caller manufactured, whatever
 it starts with.
@@ -1108,16 +1136,46 @@ waits for the owner's Apply, and a hand-edited value above the range is clamped 
 load (`_SECURITY_BOUNDED_FIELDS`) with a SEL `config_bounds_clamped` event.
 
 **A Bot's own worker cap.** `agents.<name>.max_workers` (default 0 = no limit,
-else 1-32, `BOT_MAX_WORKERS_MAX` in `config/sections_session.py`) bounds how many of
-one Bot's own worker sessions, the ones on its worker template, are live at once.
-`session_create` (from the Bot's chat or a worker), `session_revive` and
-`session_fork` ask `worker_cap_refusal` (`dashboard/state_parts/bot_worker_cap.py`)
-with the execution record the new slot will run under, and a create past it is
+else 1-32, `BOT_MAX_WORKERS_MAX` in `config/sections_session.py`) bounds how many
+sessions that run as one Bot, and that a session-control verb opened, are live at
+once.
+While the Bot's `worker_conducts` switch is on, 0 reads as
+`BOT_MAX_WORKERS_CONDUCTING` (4), so a tree of conducting workers is bounded when
+the owner chose no number; a limit the owner set is used as is.
+`session_create` (from the Bot's chat, a worker, or any session those opened),
+`session_revive` and `session_fork` ask
+`mate_worker_conducts.effective_worker_cap_refusal` with the execution record the
+new slot will run under, for any record that carries a member id. It is `worker_cap_refusal`
+(`dashboard/state_parts/bot_worker_cap.py`) except for a Bot with no limit whose
+switch is on, or whose caller holds the conducting kit
+(`mate_worker_conducts.holds_conducting_kit`: a conducting worker keeps the bound
+it started under until its next start), which it asks `bot_worker_cap_refusal`
+under the bound. A create past it is
 refused `bot_worker_cap_reached` (409) with nothing minted; a handoff opens nothing
-and is not asked. A worker counts while its slot is live, from its mint (so two
-parallel creates cannot both pass) until it is closed, and workers a restart brought
-back are counted from their saved records. A session a worker opens on another
-template is not counted here; the per-creator ceiling bounds it. The owner sets it
+and is not asked. A slot counts while it is live in `state._slots` and its key is
+one of the Bot's own workers (`members.crewmate_worker_member_id`, unchanged: that
+registry also picks the worker's harness) or in `bot_worker_cap._BOT_SESSIONS`,
+which `note_new_worker` writes at the mint of every slot one of those verbs opened
+under a record carrying the Bot's member id, whatever its `selection_kind`: a
+`template` child on any template, and a `member` selection such as a worker's
+`session_create(agent="<its own Bot>")`. It counts from its mint (so two parallel
+creates cannot both pass) until it is closed; a fork child `_withdraw_fork_child`
+pops stops counting with it. The Bot's own thread and the chats a person opens are
+not minted by those verbs and are not counted, nor is a session with no member id.
+A person's agent selection that rewrites a counted slot's record refreshes its
+entry (`refresh_bot_session`), so a session moved onto a record with no member id
+frees its seat. After a restart `count_restored_workers` reads, off the loop and one
+record at a time, the saved record of each live slot on the worker template, or
+that a verb opened (a non-empty `_created_by`, `UNVERIFIED_CREATOR` included, but
+not the `cron:<job id>` stamp a script cron's chat carries, which no verb wrote) on a
+non-default memory store, that is in neither registry and not read yet; a record
+carrying a member id enters the count, a record read is never read again, and an
+unreadable or absent one leaves only that slot uncounted and is read again at the
+next pass. Each pass first prunes both tables to the live keys. `fork_slot` hands its post-bind `recheck` the minted child, and
+`session_tree`'s recheck leaves that key out of the count (`exclude`), so a fork one
+below the limit is not refused by its own child. Runs a session starts with
+`spawn_run` / `spawn_sub_agents` are not counted; `agent.max_subagents` (a spawn past
+it waits in the queue) and the spawn depth limit bound them. The owner sets it
 on the Bot's settings page (**Workers at once**); no Bot tool writes it, and an
 unreadable value never refuses.
 
@@ -1161,7 +1219,14 @@ the caller's execution record through `_dispatching_crewmate`; the one
 exception is a name-first `agent` naming another `config.agents` row, which
 keeps its own resolution and so stays refused as a cross-workspace peer; a
 worker it already opened is a template
-selection, so the worker's own unnamed children inherit the worker; see
+selection, so the worker's own unnamed children inherit the worker, unless that
+worker conducts: when the Bot's thread opened the worker and its session started
+with the session-control mount (the Bot's owner had `worker_conducts` on at that
+start), `_dispatching_crewmate` answers the Bot's record for it too
+(`mate_worker_conducts.holds_conducting_kit`, the caller slot's thread-born mark and
+its live provider's `member_dispatch_mounted`, never the live switch), so until
+that session next starts its child is forced onto the Bot's worker exactly as the
+thread's is, and that child, created by a `chat-` key, is never a conductor itself; see
 crew-mode.md, "Conductor and worker") -- takes that workspace's project directory as its cwd, and is attributed to
 the caller via `created_by` so the per-creator slot ceiling is countable. The
 caller's ACP session id is also frozen onto the child at this mint
@@ -1227,7 +1292,8 @@ creator's posture rather than unexplained.
 **A later mode change follows the creation tree** (`approval_inheritance`).
 Inheritance is transitive (a trusted child is itself an eligible creator). A child
 made by `session_create` or `session_fork`, or revived by its own creator, is
-marked `_posture_inherited`, and so is every restored child with a `created_by`:
+marked `_posture_inherited` (a fork that conducts is not: its Profile seeds it),
+and so is every restored child with a `created_by`:
 no mode a person set survives a restart. When one slot is set to Normal, Reads
 or Trust, `apply_approval_mode` walks `_created_by` below it, and every
 descendant still marked inherited takes exactly what that slot now carries,
@@ -1851,7 +1917,14 @@ original member — without the operator's global `session_control` switch. This
 INTENDED, not an accidental widening: the conductor model is recursive by design (a
 `kirocrew-conductor` dispatches a `kirocrew-conductor` child for a sub-goal that
 itself decomposes), and depth is bounded elsewhere — the conductor agent caps
-nesting (children may conduct, grandchildren may not), not this fence. Every node
+nesting (children may conduct, grandchildren may not), not this fence. For a Bot
+the client side opts in per Bot and bounds the depth by lineage: a worker
+receives the session-control mount, the conductor grants and the conductor rules
+only when the Bot's owner set `worker_conducts` AND the Bot's own thread created
+it (`members.conducting_worker_session`; crew-mode.md, "A Bot's worker conducts
+only when its owner says so"), and a conducting worker's own children, created
+by a `chat-` key, are never marked, so the server-side admission below is what
+they keep and the mount is what they never get. Every node
 in that tree stays bounded by the SAME ownership fence: a worker reaches only the
 grandchildren it created itself, never the user's own sessions and never a sibling
 worker's, because `_created_by` is checked at each hop. The population the
@@ -2142,10 +2215,12 @@ parent's sibling sessions. A caller the gateway issued no key to is refused with
 an explanation rather than silently borrowing one.
 
 The routes are **strict-internal** (`_STRICT_INTERNAL_API_PATHS`): loopback plus
-`X-Internal-Secret`, with no cookie fall-through. No browser calls them, and they
-are the entry point to opening, stopping, and reading another live conversation —
-a cookie path there would be a new authorization surface rather than a
-convenience. The MCP process holds the secret; an agent's own sandbox does not
+`X-Internal-Secret`. No browser calls them, and they are the entry point to
+opening, stopping, and reading another live conversation. A loopback request with
+no secret falls through to cookie auth, which admits only the owner's or a
+teammate's dashboard session (`require_owner_dashboard_request`; any other gets
+403 `owner_only`) and keeps an app token under its own scope
+(`token_auth.token_auth_middleware`). The MCP process holds the secret; an agent's own sandbox does not
 (the gateway mints the secret in-process and never puts it in an agent's env),
 which is why these are tools rather than something an agent can curl.
 
@@ -2605,9 +2680,9 @@ bound to a dashboard slot, kept in the store's `thread_bindings` table (keyed `<
 store's `session_keys` (so `code_channel_root`), the anchor guard (`anchor_owner_by_ts`) and the
 shared-user refusals (`shared_user_refused_in(channel, thread_ts)`, `shared_user_refused_for_slot`)
 cover threads too. Its *switch* is `binding.thread_conductor_on`: `slack.thread_conductor is True`
-AND `THREAD_CONDUCTOR_RUNTIME_BUILT`, which stays false until Slack shows the thread's approval
-cards, Stop and resume (the RFC's part D, #41322, which also declares both config keys; until then
-the reads find no key and answer off); it needs no
+AND `THREAD_CONDUCTOR_RUNTIME_BUILT`, which part D (#41322, which also declares both config keys,
+default off) set true once Slack showed the thread's approval cards, Stop and resume, so the key
+alone turns the feature on (and the constant stays a kill switch); it needs no
 code-channel scope, and the degradation and torn-file readings apply as above. Its *channel state*
 adds: an ended thread refuses, and the room must be admitted -- the owner's DM (`room=im`, a `D` id,
 which skips the share and archive readings), a private channel whose fresh `conversations.info`
@@ -3033,7 +3108,7 @@ Each call is checked in this order, and each refusal has its own code:
    **The patrol-wake exception (wave 4, maintainer decision).** Two wave 4 paths are NOT held to the owner-sent arm: the pull `work_ledger_read` runs for a remote item, and the decide forward a recorded `decide` on a remote item sends. Both may run on a turn the owner did not send, such as a patrol wake, because the conductor's own patrol is what drives them. Their reach is the one remote item bound on the caller's own ledger: the pull reads only that item's crew and slot, and the forward PATCHes only that slot's `work-item`. Both run only with `work_ledger.remote_dispatch` on, which defaults to off. This is a deliberate exception, not a precedent: any later crew-scoped read still applies the owner-sent arm above.
 3. **Crew.** An exact id wins over any name; a name resolves only when one crew carries it (`crew_unknown`, `crew_ambiguous`, `crew_invalid`).
 4. **Target fence.** send/read/stop/close reach only a peer slot this caller's slot created with `session_create(crew=)` on that same crew (`crew_target_not_dispatched`). The record lives in gateway memory, at most 64 slots per caller (`crew_dispatch_limit`), and a close forgets the slot. It does not survive a hub restart. An open item on the caller's own ledger bound to that slot on that crew (`worker_session_key` + `worker_instance_id`, wave 4) also admits the slot, and that pair does survive a restart.
-5. **Version.** The crew's `major.minor` must match this hub's (`crew_version_mismatch`); a disconnected crew answers `proxy_peer_not_connected`.
+5. **Version.** The hub reads the crew's version (`remote_dispatch_routes.check_version`) but never refuses on it: a `major.minor` that differs from this hub's logs one warning per crew and version, and the call goes ahead. A crew reply that shows it does not know the call (a plain non-JSON 404 on the route) is refused `crew_peer_incompatible` (502), naming both versions (`skewed_reply`, `incompatible_error`); a JSON 404, a 5xx and a network fault keep their own codes. A disconnected crew answers `proxy_peer_not_connected`, and a version read that fails `crew_version_unknown`. One deliberate exception, keyed to a parameter an old crew silently ignores: a `send` to a crew whose known version is below 0.12.0 (`TURN_ORIGIN_SINCE`, the first release that honours `turn_origin: agent`) is refused `crew_peer_incompatible` before any peer call, because that crew would run the agent's turn with a person's rights. An unknown or unparseable version is not refused.
 6. **Path fence and redaction.** Every peer path is built from the table above, its slot key held to one plain segment, and passes `_proxy_canonical_path` before `SshTunnelManager.proxy_request` sees it (`proxy_path_denied`). A reply cut off mid-body is refused `crew_peer_interrupted`. A peer reply must be JSON within `PROXY_REDACT_BUFFER_MAX_BYTES` and is run through `_redact_peer_payload` before any field is read. A create reply whose `key` is not one plain segment is refused `crew_reply_malformed` and nothing is recorded.
 
 A crew read returns each row's `index` and a `next_since`, like the local read, whenever the crew's page carries `next_before` and `total`, except a tail read (no `since`) of a running crew session, which carries no `next_since`: a deferred segment cut can keep an in-flight chunk run below the page, and its later deletion moves every row after it down one, so no position that page sees is safe to resume from. The positions are the crew's own collapsed wire rows: row `i` of its page is `next_before + i`. `since=S` is the crew's older-page read for rows `[S, S+N)`; the hub drops rows below `S`, so it is one peer GET like a tail read, and the crew's `from`/`since`/`digest` cursor is not used because only the crew can compute its digest. `next_since` stops before the first in-flight row (a role in `chat_persistence._TRANSIENT_ROLES`, `streaming` included) and the reply then carries `streaming: true`; a since read sends no row at or past it. A row the crew renders as nothing holds a position it does not send, so later positions read low and the next read re-sends a row rather than skipping one. Refusals: `since` not an integer `invalid_pagination`, below 0 `invalid_since` (both 400, before any peer call); past the crew's `total` `cursor_unavailable` (409); a page the crew cut by bytes so it starts after `S` `crew_page_cut` (409, read again with a smaller `limit`; `limit=1` always fits); a since read whose crew reply carries no positions `crew_reply_malformed` (502).
@@ -3046,7 +3121,7 @@ A crew create takes only `title`, `agent`, `agent_kind`, `model`, `work_item` an
 
 `session_create(crew=, work_item=<item id>)` creates the crew session already bound to one of the caller's own items (`dashboard/handlers/remote_ingest.py` `create_bound`). The item must be on the ledger the caller's key names, open and unbound (`unknown_item`, `item_closed`, `already_bound`). The peer create carries `work_item {conductor_key, item_id, title, acceptance, decision}`; a reply without the matching `work_item_id` has its slot closed at once and is refused `crew_peer_lacks_work_items`. Then a recorded `bind` stores `worker_session_key` (the peer's slot key) and `worker_instance_id` (the crew) on the item, writes no binding file, and arms the patrol a local bind arms. A bind that does not record closes the peer slot. With the switch off the tool refuses `work_item` without `crew`; the MCP schema advertises it on `session_create` only while the switch is on.
 
-With the switch on, a peer's `crew_busy` refusal of the create keeps its code (`crew_busy`, 503) instead of `crew_peer_refused`.
+With the switch on, a peer's `crew_busy` refusal of the create keeps its code (`crew_busy`, 503) instead of `crew_peer_refused`. Its message names the short resource and what the peer measured, read from the typed fields of the reply's `headroom` only (`remote_dispatch_headroom.busy_detail`: `mem_free_gb`, `disk_free_gb` or `load_per_cpu` by the short word, and `open_workers`), as `short on memory (23.4 GB available, 4 open hub workers each holding one estimate)`: the gate refuses memory or disk when the free reading minus one estimate per open hub worker leaves no room for one more, so a host with ample memory is refused once enough workers are open, and the bare word would send the operator to the wrong place. A field that is missing or not a reading is left out, and a `load_per_cpu` under the 1.0 threshold too, since the execution cap refused then and the snapshot does not carry it. The peer logs the same line at info when it refuses (`crew_busy_response`); without it the refusal left only an audit event.
 
 With the switch on, `work_ledger_read` first pulls each open remote item (at most 32 per read, 4 s each and 6 s per read, tried longest-ago first), reading the roster under the board lock: the crew's slot list (`running`, `pending_approval`, and `closed` when a complete list lacks the slot) and `GET api/chat/slots/{s}/work-item`. The work-item read asks for the newest 50 events (`PULL_EVENT_LIMIT`); when that tail holds none of the peer event ids already filed and is not the peer's whole log, it asks again for the whole log (`work_ledger.MAX_EVENTS_PER_ITEM`). Under the board lock, and only while the item still names the same crew and slot, every peer report event after where ingest stands is filed, oldest first, as an ordinary recorded `report` (actor `worker`, `by` the peer slot, `board_copy`) carrying the peer's own event id verbatim as `peer_event_id` and as the hub event's id (`dashboard/handlers/remote_ingest_peer.py`). Where ingest stands is never stored: it is folded from the crew log, as the newest report in the peer's log whose id the work fold holds as filed on the item's current binding (`projection_work._work_peer_report`, reset by `bind` and `retire`), so a kill, a refused append or a ledger rebuild leaves it where the crew log says. The fold files each peer event id once, so a repeat is a no-op, and, as the peer coalesces, a progress id replaces the progress id filed just before it (a `decide` in between stops that), so progress churn never pushes a question, blocked or done id out of the fold's 200-id window. Earlier events carry only `status` and `summary` (stamped with the event's `ts`, never later than the peer item's `last_report_at`); the newest, when it says what the peer item says, is filed with the item's latest fields (`artifacts`, `pr`, `reason`, its `last_report_at`). Once a binding has filed by peer id, only peer ids decide where ingest stands, never stamps (the binding's stamp floor no longer gates the pull), so a peer clock that steps back reorders nothing; a peer log that holds none of the filed ids makes every report in it new. A pull whose paging choice could not read the fold files nothing from its short tail (`work_fold_unreadable`); the next pull pages. A filing that fails with `crew_log_unrecorded` or `ledger_write_failed` stops the pull before any later report; one that can never file is passed over, and its id rides as seen (`peer_seen`) on the next filing that lands, so it is never counted again. Each passed-over report, and a peer log at its cap that holds no filed id (it may have rolled past), is counted once on the next filing that lands (`peer_skipped`) and shown as the row's `remote_reports_skipped`. A binding whose reports were filed before peer ids (a floor but no id) files only the newest report, and that filing records the ids of the retained reports before it as seen (`peer_seen`). When the item still lacks the peer's latest fields after that (a same-second repeat with a new reason, artifacts or pr keeps its event id), they are filed alone, deduped against the item. The report passes the peer's own report schema, redaction and one-line fit; one that fails is not filed and the row says why. What the pull learnt is kept in `work-ledger/remote/<board>/<item>.json`, outside the board directory, so a rebuild never prunes it. A crew that is down, skewed or unreadable keeps the last answers and sets `crew_state`, `crew_down_since` and `remote_error`; nothing is ever invented as a status.
 
@@ -3058,13 +3133,13 @@ A remote row adds `worker_instance_id`, `crew_state`, `crew_down_since`, `pendin
 
 ### Wave 5: the hub picks the crew
 
-With the switch on, `session_create(work_item=)` without `crew` places the item (`dashboard/handlers/remote_placement.py`). The caller passes the same owner checks as `crew=`. A registered crew is eligible when its tunnel is `connected`, its `major.minor` matches, and a fresh `GET api/chat/headroom` shows `mem_free_gb` and `disk_free_gb` of at least one estimate each (`work_ledger.remote_dispatch_memory_gb`, default 5, and `remote_dispatch_disk_gb`, default 5; see Wave 6) and `load_per_cpu` under 1.0. A crew whose route answers 404, whose memory or disk reading is missing, or whose version and headroom reads take over 5 s is skipped; a missing `load_per_cpu` does not skip it, as the peer gate also passes an unknown load. On Windows that reading is always missing (`resource_status._read_load_per_cpu` reads `os.getloadavg`, which Windows lacks), so no Windows crew is skipped or refused for CPU load: the peer gate's one `cpu` refusal there is the execution cap (running agents at or above `adaptive_exec_cap()`). The item is checked open and unbound on the caller's ledger before any crew is probed (`unknown_item`, `item_closed`, `already_bound`).
+With the switch on, `session_create(work_item=)` without `crew` places the item (`dashboard/handlers/remote_placement.py`). The caller passes the same owner checks as `crew=`. A registered crew is eligible when its tunnel is `connected`, its version can be read (a `major.minor` skew only warns), and a fresh `GET api/chat/headroom` shows `mem_free_gb` and `disk_free_gb` of at least one estimate each (`work_ledger.remote_dispatch_memory_gb`, default 5, and `remote_dispatch_disk_gb`, default 5; see Wave 6) and `load_per_cpu` under 1.0. A crew whose route answers 404, whose memory or disk reading is missing, or whose version and headroom reads take over 5 s is skipped; a missing `load_per_cpu` does not skip it, as the peer gate also passes an unknown load. On Windows that reading is always missing (`resource_status._read_load_per_cpu` reads `os.getloadavg`, which Windows lacks), so no Windows crew is skipped or refused for CPU load: the peer gate's one `cpu` refusal there is the execution cap (running agents at or above `adaptive_exec_cap()`). The item is checked open and unbound on the caller's ledger before any crew is probed (`unknown_item`, `item_closed`, `already_bound`).
 
 Requires (audit D2): the create may carry `requires: {"tags": [...], "logins": [...]}`, parsed by `remote_placement.parse_requires` before any crew is probed. Each name is 1-32 of `a-z0-9_-`, not starting with `_` or `-`, with a letter, at most 16 per list, logins only a tool `git_gateway.readiness_tool` names (`az`, `gh`, `glab`); anything else, or another key, is `requires_invalid` (400). A crew whose headroom lacks a required word in `tags`, or does not report exactly `valid` for a required login in `logins`, is filtered out before ranking, whatever its room. When no crew that answered meets `requires` and none that meets it was only short on room, the reply is `crew_requirements_unmet` (503) naming what each crew lacked, and the item stays open and unbound. When a crew meets it but has no room, the reply stays `crew_none_available`, and its message adds what the other crews lacked. A named `crew=` create with `requires` reads that crew's headroom first (`remote_placement.check_crew_requires`) and is refused `crew_requirements_unmet` when it lacks any, or when its headroom cannot be read. `requires` is never forwarded to the peer. The peer's headroom carries `tags` (`work_ledger.remote_dispatch_tags`, same word shape, others dropped, and a tag the credential redactor would change dropped too) and, on `GET api/chat/headroom` only, `logins` (left out, with no login check run, when the read carries `logins=0`: the hub sends `logins=1` for an item whose `requires.logins` is set and for a `crew_list` call with `logins: true`, and `logins=0` for every other placement and `crew_list` read, so a hub that predates the query still gets `logins` and a peer that predates it ignores it; `remote_dispatch_headroom.peer_logins`: `git_gateway.login_status` per host, the probe `git_readiness` runs, keyed by `git_gateway.readiness_tool`; `signed_in` is `valid`, `not_signed_in` is `expired`, other answers absent, `unknown` while a first check runs; none while `git_gateway.lending_refusal` answers, a gate read on every request; each host cached 120 s, refreshed on its own, at most 3 s wait). A required login reported `unknown` is named `still checking; retry shortly` in the refusal. The redaction sink row "Crew tags a peer advertises to a dispatching hub" covers the tags. `crew_list` (`remote_crew_list._tags`, `_logins`) shows both per row: `tags` re-held to the same word shape (`work_vocab.coerce_dispatch_tags`, which stops at 16 so a long peer list costs one pass), and, only when called with `logins: true`, `logins` as a known tool mapped to `valid`, `expired` or `unknown`, any other key or word dropped; `logins` is `null` otherwise, and a peer whose reply carries no `logins` object is named `logins` in `unread`.
 
-Unread crews (audit D2): a placement refusal `crew_requirements_unmet` also names each connected crew whose version or headroom read failed, timed out or answered non-2xx (or not an object), as `<name> could not be checked`, after what the others lacked (`remote_placement._candidate` answers `_UNREAD` for it). Such a crew counts as lacking nothing, so it never changes which refusal is given: a qualifying crew short on room still answers `crew_none_available`, whose text is unchanged. A crew that is not connected is not named, and a named `crew=` create keeps its own refusal (`check_crew_requires`).
+Unread crews (audit D2): a placement refusal `crew_requirements_unmet` also names each connected crew whose version or headroom read failed, timed out or answered non-2xx (or not an object), as `<name> could not be checked`, after what the others lacked (`remote_placement._candidate` answers `_UNREAD` for it). Such a crew counts as lacking nothing, so it never changes which refusal is given: a qualifying crew short on room still answers `crew_none_available`, whose text D2 leaves unchanged. A crew that is not connected is not named, and a named `crew=` create keeps its own refusal (`check_crew_requires`).
 
-Reservations: each open item on any ledger here bound to a worker on that crew (`work_ledger.open_remote_bindings`, a `done` worker kept open included) and each work-item create to that crew still in flight on this hub (placed, or named with `crew=`) reserve one estimate. The choice and the in-flight count are taken under one lock, so two dispatches at once never both rank the same crew first. The hub picks the crew whose scarcer of memory and disk, after reservations and counted in estimates, is largest (ties by instance id). A `crew_busy` reply moves on to the next crew, and so does a 409 `duplicate_item` (that crew already holds a worker for this item, for example from a create whose reply was lost; it made nothing, and placement leaves that worker alone). A placed reply names each crew skipped this way under `skipped`, and `crew_none_available` names them too. The 15 s limit is best effort: once 15 s have passed since placement began, no new crew is tried. A create already started (its config load, board-lock wait and peer POST included) runs to the end, so it can outlast the tool's 30 s wait and bind after the caller gave up; the next `work_ledger_read` shows the binding. A probe that fails in any way skips that crew; any other refusal ends the placement, because that create may have reached the peer. With no crew left the reply is `crew_none_available` (503) and the item stays open and unbound. A retry must come from a turn the owner sends: like every `crew=` call, placement refuses a patrol or loop wake (`crew_owner_unverifiable`). A placed reply carries `placed: true` and the crew it chose. With the switch off the create route never enters this path.
+Reservations: each open item on any ledger here bound to a worker on that crew (`work_ledger.open_remote_bindings`, a `done` worker kept open included) and each work-item create to that crew still in flight on this hub (placed, or named with `crew=`) reserve one estimate. The choice and the in-flight count are taken under one lock, so two dispatches at once never both rank the same crew first. The hub picks the crew whose scarcer of memory and disk, after reservations and counted in estimates, is largest (ties by instance id). A `crew_busy` reply moves on to the next crew, and so does a 409 `duplicate_item` (that crew already holds a worker for this item, for example from a create whose reply was lost; it made nothing, and placement leaves that worker alone). A placed reply names each crew skipped this way under `skipped`, and `crew_none_available` names them too, each busy crew with its short word and measurements (`a answered crew_busy: short on memory (23.4 GB available, 4 open hub workers each holding one estimate)`). The 15 s limit is best effort: once 15 s have passed since placement began, no new crew is tried. A create already started (its config load, board-lock wait and peer POST included) runs to the end, so it can outlast the tool's 30 s wait and bind after the caller gave up; the next `work_ledger_read` shows the binding. A probe that fails in any way skips that crew; any other refusal ends the placement, because that create may have reached the peer. With no crew left the reply is `crew_none_available` (503) and the item stays open and unbound. A retry must come from a turn the owner sends: like every `crew=` call, placement refuses a patrol or loop wake (`crew_owner_unverifiable`). A placed reply carries `placed: true` and the crew it chose. With the switch off the create route never enters this path.
 
 ### Wave 6: estimate defaults
 
@@ -3187,7 +3262,9 @@ the slot is minted with `origin` `CRON` and `_created_by` set to that
 `cron:<job id>` key. It is not counted as a user-created session, the
 `slots:user` scope does not expose it, and the owner sees it in the sidebar as
 any cron tab. The seeded first message is still queued as a user-role turn, a
-trade-off the PR that added these methods records. A slot that already exists
+trade-off the PR that added these methods records, but it is not a person's
+turn: `chat_send` reads the same attested key into `_person_send` (session.md,
+"A script cron's send is not a person's either"). A slot that already exists
 under the name a cron sends is never re-labelled.
 
 `agent.member_dispatch` (bool, default **true**). The operator ceiling on the
@@ -3260,6 +3337,11 @@ goes to its owner, and the owners import each other lowest layer first, in this 
   conductor mode tree, and the `folder_ignored` / `crew_mode` reply keys.
 - `src/kiro_crew/dashboard/session_control_parts/session_create.py`: `session_create` and
   the spawn record a created or forked child gets.
+- `src/kiro_crew/dashboard/session_control_parts/session_create_pins.py`: the model-pin
+  checks `session_create` runs: the refusal of an explicit pin, and whether an inherited
+  pin can follow the child onto its harness.
+- `src/kiro_crew/dashboard/session_control_parts/worker_skills.py`: the create route's
+  check of a worker's trigger list (`skills`).
 - `src/kiro_crew/dashboard/session_control_parts/session_tree.py`: `session_fork`,
   `session_adopt` and `session_release`, the tree-mutation lock and append fence, and
   the transcript notice adopt, release and handoff write.

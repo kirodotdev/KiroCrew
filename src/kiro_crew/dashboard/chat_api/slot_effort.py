@@ -56,8 +56,11 @@ if TYPE_CHECKING:
         own_models_backend,
         read_bounded_json,
         relay_archive_refusal,
+        resolve_agent_bindings,
         resolve_effective_model,
+        resolve_session_agent_bindings,
         sel,
+        set_effort_overlay_clear_mark,
         slot_not_found,
     )
 
@@ -103,6 +106,57 @@ async def _own_models_field(backend: str, config: Any = None) -> dict[str, str]:
     config = config if config is not None else await asyncio.to_thread(KiroCrewConfig.load)
     own = own_models_backend(backend, config.agent.acp_backend)
     return {} if own is None else {"models_backend": own}
+
+
+def _effort_unapplied_fields(unapplied: object, inherited: bool = False) -> dict[str, str | bool]:
+    """``effort_unapplied`` / ``effort_running`` for ``effort_left_unapplied``'s answer.
+
+    Both values reach the composer chip, so each must be a level the dashboard
+    knows (``""`` for the model's own); anything else reports nothing.
+    ``effort_inherited`` marks a pair checked for the inherited level rather
+    than the slot's own pick, so a chip with no pick trusts only such a pair.
+    """
+    if not (isinstance(unapplied, tuple) and len(unapplied) == 2):
+        return {}
+    stored, running = unapplied
+    known = get_reasoning_effort_values()
+    if not (isinstance(stored, str) and stored and stored in known):
+        return {}
+    if not (isinstance(running, str) and running in known):
+        running = ""
+    fields: dict[str, str | bool] = {"effort_unapplied": stored, "effort_running": running}
+    if inherited:
+        fields["effort_inherited"] = True
+    return fields
+
+
+def _inherited_effort(config: KiroCrewConfig, slot: _ChatSlot) -> str:
+    """The level a session on *slot* inherits, or ``""`` when its selection does not resolve.
+
+    The selection resolves as turn admission resolves it, and the level as
+    the provider factory then resolves it: a template selection runs under
+    no crew, so a crewmate that shares the template's name lends it no pin.
+    Reads files, so callers run it off the event loop. A failure checks no
+    level and leaves the response intact.
+    """
+    try:
+        bindings = resolve_session_agent_bindings(
+            resolve_agent_bindings,
+            config,
+            effective_session_key(slot),
+            slot.agent or None,
+            slot.project or None,
+            agent_kind=slot.agent_kind,
+        )
+        crew = "" if bindings.selection_kind == "template" else bindings.resolved_alias
+        return config.resolve_session_effort(bindings.kiro_agent or slot.agent or None, crew)
+    except Exception:
+        logger.debug(
+            "selection capabilities: could not resolve slot %s's inherited effort",
+            slot.key,
+            exc_info=True,
+        )
+        return ""
 
 
 async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Response:
@@ -164,7 +218,8 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
                     state,
                     backend,
                     model,
-                    slot.agent or "",
+                    # A template pick runs no crew, whatever crew shares its name.
+                    "" if slot.agent_kind == "template" else slot.agent or "",
                     model_answers=backend not in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
                 ),
             }
@@ -194,6 +249,19 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             ),
             source="local fallback",
         )
+    # The slot's level stays picked when this model does not offer it; the
+    # composer chip names the level that runs instead. With no pick the chip
+    # names the level a session on this slot inherits, from the crew its
+    # selection resolves to (none for a template), so that level is checked
+    # the same way.
+    live_config: KiroCrewConfig | None = None
+    stored_effort = slot.reasoning_effort
+    if supported and not stored_effort:
+        live_config = await asyncio.to_thread(KiroCrewConfig.load)
+        stored_effort = await asyncio.to_thread(_inherited_effort, live_config, slot)
+    unapplied = (
+        provider.effort_left_unapplied(stored_effort) if supported and stored_effort else None
+    )
     ultracode = provider.ultracode_enabled()
     fast = provider.fast_mode_enabled()
     # Asked only of a switch that reads off: the harness names no blocker for one on.
@@ -205,7 +273,11 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             "effort_supported": supported and bool(levels),
             "effort_levels": levels,
             "model_effort_pair_ids": backend in ACP_BACKENDS_MODEL_EFFORT_PAIR_IDS,
-            **await _own_models_field(backend),
+            **await _own_models_field(backend, live_config),
+            # Present only while the session runs another level than the slot's
+            # (or the inherited one), because this model does not offer it: that
+            # level and the one that runs (``""``: the model's own, no name).
+            **_effort_unapplied_fields(unapplied, inherited=not slot.reasoning_effort),
             # Each present only while the session advertises that switch.
             **({} if ultracode is None else {"ultracode": ultracode}),
             **({} if fast is None else {"fast": fast}),
@@ -215,6 +287,59 @@ async def api_chat_slot_selection_capabilities(request: web.Request) -> web.Resp
             **_approve_for_me_field(state, slot, backend),
         }
     )
+
+
+async def _push_live_effort(provider: AcpProvider, effort: str, slot_name: str) -> str:
+    """Push *effort* to the live *provider*: the one live push both effort routes share.
+
+    ``change_effort`` for a level, ``clear_effort(every_model=True)`` for ``""``
+    (Default), so Default never pins the configured level. Used by
+    ``api_chat_slot_reasoning_effort`` and the bulk model switch's
+    :func:`_bulk_effort_only_switch`. The caller has checked that *provider*
+    supports effort, offers the level and runs no turn, since a push during a
+    turn would race the streaming prompt loop.
+
+    Returns ``"applied"`` (the session runs the level now), ``"not_applied"``
+    (the session takes it only on a restart), ``"overlay_busy"`` (nothing
+    changed: another writer holds the workspace effort overlay), ``"refused"``
+    (the harness refused the level and kept its prior one) or ``"failed"`` (the
+    push raised for another reason). The exception text of the last two stays
+    in the log line: it can carry agent-authored words, a path or a host.
+    """
+    try:
+        if effort:
+            pushed: bool | None = await provider.change_effort(effort)
+        else:
+            pushed = await provider.clear_effort(every_model=True)
+    except Exception as exc:
+        # change_effort rolls back its own override and overlay before raising.
+        if provider.switches_by_relaunch is True or (
+            effort and getattr(exc, "command_refused", False) is True
+        ):
+            # The relaunch refused the level and put the prior one back, or
+            # kiro-cli refused it and change_effort rolled back. Committing it,
+            # or cold-starting on it, would only fail the same way on every
+            # later message.
+            logger.warning(
+                "change_effort(%s) refused for slot %s: %s: %s",
+                effort,
+                slot_name,
+                type(exc).__name__,
+                exc,
+            )
+            return "refused"
+        logger.warning(
+            "change_effort(%s) failed for slot %s: %s: %s",
+            effort,
+            slot_name,
+            type(exc).__name__,
+            exc,
+        )
+        return "failed"
+    if pushed is None:
+        # clear_effort changed nothing: neither the overlay nor the provider's map.
+        return "overlay_busy"
+    return "applied" if pushed else "not_applied"
 
 
 async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
@@ -363,6 +488,9 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
         logger.info("Slot %s reasoning_effort switched to %r", name, effort or "default")
 
         _updated_live: bool | None = False
+        # Whether ``clear_effort`` handled the workspace overlay for a Default.
+        # A Default committed without it marks the slot for its next spawn.
+        _live_cleared = False
         if isinstance(provider, AcpProvider) and provider.supports_effort():
             # Guard against racing the in-flight prompt read loop: a live
             # change_effort issues session/set_config_option and its response wait
@@ -372,9 +500,28 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
             # turn instead of pushing now or resetting (effort is a cheap knob).
             if provider.has_active_turn():
                 logger.info("Slot %s deferred live effort push: turn active", name)
+                if not effort:
+                    # Default does now what a respawn reads, with no RPC under the
+                    # turn: the stored levels and the model's workspace cli.json
+                    # entry go, so neither this provider's respawn nor a reset
+                    # successor brings the old level back.
+                    if not await provider.forget_effort():
+                        return web.json_response(
+                            {
+                                "error": "the workspace effort overlay is locked by another writer",
+                                "code": "effort_overlay_busy",
+                            },
+                            status=409,
+                        )
+                    state.sessions.record_effort_override(session_key, "")
                 # This path's success point: the override is recorded on the
-                # slot now and pushed to the live session next turn.
+                # slot now and pushed to the live session next turn. A rebind
+                # during the await above leaves the Default to the new binding's
+                # next spawn.
                 slot.reasoning_effort = effort
+                set_effort_overlay_clear_mark(
+                    slot, not effort and effective_session_key(slot) != session_key
+                )
                 normalized = normalize_legacy_model()
                 state.push_slots_update()
                 return web.json_response(
@@ -383,43 +530,24 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
             # change_effort handles both backends and persists the per-model
             # override + overlay. "" clears the slot's level → fall back to the
             # model default (kiro: /effort with the workspace default; claude: the
-            # adapter's ``default`` live), else False asks for the reset below.
-            try:
-                if effort:
-                    _updated_live = await provider.change_effort(effort)
-                else:
-                    _updated_live = await provider.clear_effort(every_model=True)
-            except Exception as exc:
-                if provider.switches_by_relaunch is True or (
-                    effort and getattr(exc, "command_refused", False) is True
-                ):
-                    # The relaunch refused the level and put the prior one back,
-                    # or kiro-cli refused it and change_effort rolled back.
-                    # Committing it, or resetting to cold-start on it, would only
-                    # fail the same way on every later message.
-                    logger.warning(
-                        "change_effort(%s) refused for slot %s: %s: %s",
-                        effort,
-                        name,
-                        type(exc).__name__,
-                        exc,
-                    )
-                    # A fixed sentence: the exception text can carry agent-authored
-                    # words, a path or a host. The log line above keeps the detail.
-                    return web.json_response(
-                        {
-                            "error": "The agent did not accept the reasoning effort change.",
-                            "code": "effort_refused",
-                        },
-                        status=400,
-                    )
-                logger.warning(
-                    "change_effort(%s) failed for slot %s: %s: %s — falling back to reset",
-                    effort,
-                    name,
-                    type(exc).__name__,
-                    exc,
+            # adapter's ``default`` live). A push the session cannot take live,
+            # or one that failed, leaves _updated_live False for the reset below.
+            outcome = await _push_live_effort(provider, effort, name)
+            _live_cleared = not effort and outcome in ("applied", "not_applied")
+            if outcome == "refused":
+                # A fixed sentence: the exception text can carry agent-authored
+                # words, a path or a host. The push's log line keeps the detail.
+                return web.json_response(
+                    {
+                        "error": "The agent did not accept the reasoning effort change.",
+                        "code": "effort_refused",
+                    },
+                    status=400,
                 )
+            if outcome == "applied":
+                _updated_live = True
+            elif outcome == "overlay_busy":
+                _updated_live = None
         elif not effort_commit_needs_reset(provider):
             # Model does not support effort: persist the slot value for when the
             # user switches to a capable model, but do not touch the live session.
@@ -457,6 +585,7 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
             # override. Commit the slot value (it is what the new binding's
             # next cold start reads) and report the rebind as a warning.
             slot.reasoning_effort = effort
+            set_effort_overlay_clear_mark(slot, not effort)
             normalized = normalize_legacy_model()
             state.push_slots_update()
             return web.json_response(
@@ -516,7 +645,11 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
             # would make the acting tab keep the OLD store value for a
             # switch that actually happened.
             prior_effort = slot.reasoning_effort
+            prior_mark = slot._effort_overlay_clear
+            # A rebind during the reset can adopt a peer's binding; roll back only into this one.
+            binding = slot._binding
             slot.reasoning_effort = effort
+            set_effort_overlay_clear_mark(slot, not effort and not _live_cleared)
             teardown_incomplete = False
             reset_ok = True
             try:
@@ -547,8 +680,9 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
                 # effort (only if this request's write still stands) and
                 # re-push so clients and persisted state land on the truth,
                 # then let the raise escape as a 500.
-                if slot.reasoning_effort == effort:
+                if slot._binding is binding and slot.reasoning_effort == effort:
                     slot.reasoning_effort = prior_effort
+                    set_effort_overlay_clear_mark(slot, prior_mark)
                 slot._dirty = True
                 state.push_slots_update()
                 raise
@@ -565,7 +699,11 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
                 busy_provider = state.sessions.get_provider(session_key)
                 if isinstance(busy_provider, LLMProvider):
                     if busy_provider.has_active_turn():
-                        slot.reasoning_effort = prior_effort
+                        # Only this request's own write: a tab sharing the level may
+                        # have written a newer one during the reset await.
+                        if slot._binding is binding and slot.reasoning_effort == effort:
+                            slot.reasoning_effort = prior_effort
+                            set_effort_overlay_clear_mark(slot, prior_mark)
                         return web.json_response(
                             {"error": "a turn is in flight", "code": "turn_in_flight"},
                             status=409,
@@ -582,8 +720,9 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
                             switch_kind="reasoning_effort",
                         )
                     except Exception:
-                        if slot.reasoning_effort == effort:
+                        if slot._binding is binding and slot.reasoning_effort == effort:
                             slot.reasoning_effort = prior_effort
+                            set_effort_overlay_clear_mark(slot, prior_mark)
                         slot._dirty = True
                         state.push_slots_update()
                         raise
@@ -596,7 +735,9 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
                         and not teardown_incomplete
                         and state.sessions.get_provider(session_key) is not None
                     ):
-                        slot.reasoning_effort = prior_effort
+                        if slot._binding is binding and slot.reasoning_effort == effort:
+                            slot.reasoning_effort = prior_effort
+                            set_effort_overlay_clear_mark(slot, prior_mark)
                         return web.json_response(
                             {"error": "a turn is in flight", "code": "turn_in_flight"},
                             status=409,
@@ -608,7 +749,9 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
                 # the switch does not run. The teardown itself was harmless
                 # (that session was idle and already unbound); roll back and
                 # let the retry resolve the current binding.
-                slot.reasoning_effort = prior_effort
+                if slot._binding is binding and slot.reasoning_effort == effort:
+                    slot.reasoning_effort = prior_effort
+                    set_effort_overlay_clear_mark(slot, prior_mark)
                 return web.json_response(
                     {
                         "error": "slot session was rebound during the switch",
@@ -633,9 +776,11 @@ async def api_chat_slot_reasoning_effort(request: web.Request) -> web.Response:
                         "warning": _TEARDOWN_INCOMPLETE_WARNING,
                     }
                 )
-        # Live-update and deferral paths commit here (the reset path already
-        # committed before its reset, and assigning again is a no-op).
+        # Live-update and not-effort-capable paths commit here. The reset
+        # path commits before its reset, and assigning again is a no-op.
         slot.reasoning_effort = effort
+        if _updated_live:
+            set_effort_overlay_clear_mark(slot, not effort and not _live_cleared)
         normalized = normalize_legacy_model()
     state.push_slots_update()
     return web.json_response({"ok": True, "reasoning_effort": effort, **normalized})

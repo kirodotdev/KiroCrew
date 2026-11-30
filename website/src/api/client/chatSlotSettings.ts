@@ -81,6 +81,15 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
         /** `null` before a session reports, where only a live session on its harness can say. */
         effort_supported?: boolean | null
         effort_levels?: string[]
+        /** The slot's level when this model does not offer it, so the session runs
+         *  another one; present only then. The slot keeps it for a model that does. */
+        effort_unapplied?: string
+        /** The level the session runs instead (`''`: the model's own, which has no
+         *  name); present only beside `effort_unapplied`. */
+        effort_running?: string
+        /** `true` when that pair was checked for the level a slot with no pick
+         *  inherits; absent for a pair checked for the slot's own pick. */
+        effort_inherited?: boolean
         model_effort_pair_ids?: boolean
         /** Present when this session's harness lists other models than the configured backend. */
         models_backend?: string
@@ -143,8 +152,11 @@ export function createChatSlotSettingsEndpoints({ get, post, put, j, jfetch: fet
     /** Give this slot its own turn time limit (whole seconds), or null to follow the global. */
     setChatSlotTurnTimeout: (slot: string, secs: number | null) =>
       post('/api/chat/slots/' + encodeURIComponent(slot) + '/turn-timeout', { secs }).then(j) as Promise<SlotTurnTimeout & { ok?: boolean }>,
-    chatSlotsModel: (model: string, skip_running: boolean) =>
-      post('/api/chat/slots/model', { model, skip_running }).then(j) as Promise<{ ok: boolean; model: string; switched: string[]; skipped_running: string[]; unchanged: string[]; failed: string[] }>,
+    /** `reasoning_effort` undefined leaves every session's effort alone; a level
+     *  sets it, and `''` is refused (400). `effort_deferred` names the switched
+     *  sessions that keep their current effort until they next start. */
+    chatSlotsModel: (model: string, skip_running: boolean, reasoning_effort?: string) =>
+      post('/api/chat/slots/model', { model, skip_running, ...(reasoning_effort === undefined ? {} : { reasoning_effort }) }).then(j) as Promise<{ ok: boolean; model: string; switched: string[]; skipped_running: string[]; unchanged: string[]; failed: string[]; effort_deferred?: string[] }>,
     /** How many chats a person started keep a model of their own, and a digest of
      *  exactly that set for `chatSlotsFollowDefault` to confirm. Changes nothing.
      *  Also what the confirm names: the saved Default Model (`''` on Auto), how

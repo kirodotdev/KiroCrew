@@ -356,11 +356,13 @@ the credential records of its `[REDACTED: credential]` placeholders, bounded as 
 chat row's are (`chat_utils.with_bounded_redaction_records`); a streamed delta, a
 notice and an answer the sidecar did not store carry none. The records come from
 the main chat's own credential pass (`_redact_segment_text`, through
-`chat_runner`): `_run_side_turn` stores that pass's text, which is `redact(raw)`
+`chat_runner`): `_run_side_turn` stores that pass's text, which is `redact()` of the
+marker-stripped answer
 (both splice one plan), the text it had without records, with the records beside
 it. The removed values are kept for the owner's
 reveal (`_commit_reveals`, scoped to the parent slot) only when the row is
-stored, before it is appended. The prompt-busy partial answer gets the same.
+stored, before it is appended. The prompt-busy partial answer gets the same credential pass and reveal rule, without
+the marker strip.
 Nothing is persisted.
 
 `message_id` names the `SideState.messages` row the frame announces: a question,
@@ -709,7 +711,7 @@ Any other composition, unknown owner, or shadow makes each DeepSeek side turn
 `REJECT_ALL` (`deepseek_read_only_issue`, refused in `llm_helpers`). strands
 has no pre-approval store in project mode: Crew's gate module makes every Strands
 `Agent` ask once per tool call, and its envelope names the tool's owner, read off
-the tool object Strands resolved. Captured live on Strands CLI 0.2.3 through a real
+the tool object Strands resolved. Captured live on Strands CLI 0.6.0 through a real
 `side_read_only` session under `READ_ONLY` (`acp_frames/strands/side-read-only-live.jsonl`):
 the built-in `read` ran, `shell` running `ls` and `write` were refused.
 A side session (`side_read_only`) launches with no MCP server. Only the
@@ -730,7 +732,11 @@ empty-output fallback and the footer
 `SideChat.tsx` from `GET /api/chat/side/tools`) say tools are unavailable there. Never
 `not is_claude_backend`: a harness joins by demonstrating that every tool call
 it serves either runs natively as a read or reaches `session/request_permission`,
-under a confinement the harness itself enforces.
+under a confinement the harness itself enforces. On every posture a finished reply loses
+each line that only quotes a directive tool's marker
+(`session_directive.strip_quoted_markers`) before it is redacted, stored and sent as
+the final frame: under the `REJECT_ALL` fallback the base agent's spec runs, and a
+directive tool it pre-grants runs without a permission request.
 
 **On claude the confinement is the session's own options.** claude-agent-acp
 reads no kiro agent spec, and its settings (the user's allow rules and default
@@ -775,7 +781,7 @@ session confined (`ClaudeAcpClient._claude_session_meta`):
 
 In `default` mode Claude Code runs Read, Grep and Glob inside the work dir
 without asking; the `ask` rules above override that, so each such call reaches
-the gate and gets an SEL row (captured on claude-agent-acp 0.94.0,
+the gate and gets an SEL row (captured on claude-agent-acp 0.107.0,
 `test/fixtures/acp_frames/claude/side-read-ask-live.jsonl` and
 `side-read-no-ask-live.jsonl`). A call under a denied path is refused
 by claude before it asks. A call that reaches the gate is proven read-only by `harness_builtin_tool`: the kiro-cli
@@ -1106,6 +1112,15 @@ one, copies the path and says so; a path link stays a plain link; an artifact
 link navigates away).
 `website/src/test/SideChat.fileOpen.test.tsx` pins both the wired and the
 unwired behaviour.
+
+Selected text in a side reply offers the main chat's Quote: `SideChat` binds the
+shared `chat-core/composer/selectionActions` seam to its own composer and hands
+its `onQuote` to the transcript, so the quote lands in the Side Chat draft as the
+same blockquote with the same flight, unsent. It offers no Ask, which would seed
+the panel the reader is already in, and its renderer passes the bubble a
+`quoteHint` that names the Side Chat composer, since the main-chat hint says the
+reply goes to the main chat. `website/src/test/SideChat.quoteSelection.test.tsx`
+pins the action, its hint, the missing Ask and the unsent quote.
 
 An answer's `link_blocks` and `redactions` ride in the row's `meta`, where the
 shared bubble reads a main chat row's, and `SideChat` draws `assistant` and

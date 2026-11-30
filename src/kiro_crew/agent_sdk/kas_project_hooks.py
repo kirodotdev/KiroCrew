@@ -20,9 +20,10 @@ logger = logging.getLogger("kiro_crew.agent_sdk.spec_hooks")
 def _live_bot_owns(agent_id: str) -> bool:
     """Whether a live Bot's own crewmate file answers *agent_id* before the checkout.
 
-    The rule the KAS projection applies (``acp.harness.kas._bot_owns_mate_file``):
-    a file a deleted Bot left behind yields to a checkout spec of the same name, so
-    its presence alone must not withhold that folder agent's hooks.
+    The rule the KAS projection applies
+    (``acp.harness.kas_spec_projection._bot_owns_mate_file``): a file a deleted Bot
+    left behind yields to a checkout spec of the same name, so its presence alone
+    must not withhold that folder agent's hooks.
     """
     from kiro_crew.acp.kas_agents import agent_spec_absent
     from kiro_crew.config.paths import mate_agents_dir
@@ -132,7 +133,7 @@ def kas_hook_checkout(provider: object) -> str | None:
     from kiro_crew.agent_sdk import spec_hooks
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
 
-    if spec_hooks.capabilities_of(provider).backend == ACP_BACKEND_KAS:
+    if spec_hooks.capabilities_of(provider).backend == ACP_BACKEND_KAS:  # harness-ok: KAS hooks
         if spec_hooks.provider_session_key(provider).startswith(
             CRON_SESSION_KEY_PREFIX
         ) and not getattr(provider, "kas_folder_hooks_projected", False):
@@ -209,7 +210,7 @@ async def person_turn_reprojects(
     key = spec_hooks.provider_session_key(provider)
     if not (
         key.startswith(CRON_SESSION_KEY_PREFIX)
-        and spec_hooks.capabilities_of(provider).backend == ACP_BACKEND_KAS
+        and spec_hooks.capabilities_of(provider).backend == ACP_BACKEND_KAS  # harness-ok: KAS hooks
         and not getattr(provider, "kas_folder_hooks_projected", False)
     ):
         return False

@@ -115,7 +115,7 @@ def _kiro_home_servers(notices: list[str]) -> dict[str, Any]:
     path = kiro_home() / "settings" / "mcp.json"
     # ``kiro_home`` resolves links; compare like with like so one file is read once.
     try:
-        if path == agent_mod._KIRO_MCP_JSON.resolve():
+        if path == agent_mod._kiro_mcp_json().resolve():
             return {}
     except (OSError, RuntimeError):
         # An unresolvable Crew file must not hide the distinct Kiro home settings.
@@ -207,7 +207,7 @@ def _init_timeout_ms(work_dir: str | Path | None) -> int | None:
     from kiro_crew.acp.session_mcp import _read_mcp_settings
 
     # Beside the global mcp.json: kiro-cli keeps both in ``~/.kiro/settings``.
-    paths = [agent_mod._KIRO_MCP_JSON.parent / "cli.json"]
+    paths = [agent_mod._kiro_mcp_json().parent / "cli.json"]
     if work_dir:
         paths.append(Path(work_dir) / ".kiro" / "settings" / "cli.json")
     found: int | None = None
@@ -363,10 +363,10 @@ def finish_settings_mcp(agent: dict[str, Any]) -> dict[str, Any]:
     KAS cannot match is carried as written (the session-start notice names it).
     An entry without a stamp is returned as is.
 
-    Only Crew's own servers are hoisted into the session-level array, on
-    ``session/new`` and ``session/load`` alike, so every user server the block
-    keeps gets the ``timeout`` here (the hoist stamps Crew's own, and each pooled
-    broker stub with this same budget, in their ``_meta.kiro``).
+    Every user server the block keeps gets the ``timeout`` here. A server the
+    hoist moves to the session-level array carries a ``_meta.kiro.timeout``
+    instead: Crew's own 120 s, and this same budget for each pooled broker stub
+    and, on an engine that reads it there, each of the agent's stdio servers.
     """
     stamp = agent.get(CREW_SETTINGS_MCP_KEY)
     if not isinstance(stamp, dict):

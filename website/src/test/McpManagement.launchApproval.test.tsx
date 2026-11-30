@@ -16,6 +16,10 @@
 //   Remove button that takes the mark off (stub=false), never an approval;
 //   one over the per-server launch cap names the cap
 // - an older gateway that sends no `launch_refused` keeps the plain states
+// - a shared row whose launch is approved keeps "Always trust changes" drawn:
+//   unticking takes trust off and leaves the box unchecked, ticking it sends
+//   the grant, and a refused grant says what to do first; a paused row draws
+//   no box
 //
 // Every label is read from the catalog.
 import { QueryClient, QueryClientProvider } from '@tanstack/react-query'

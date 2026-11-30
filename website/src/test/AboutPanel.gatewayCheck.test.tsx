@@ -120,6 +120,19 @@ describe('AboutPanel gateway update check', () => {
     expect(await screen.findByText('v0.4.0rc14')).toBeTruthy()
   })
 
+  it('the Check button POSTs, so the gateway runs the manual check', async () => {
+    // GET is the isolated check every other caller shares; only the click's POST
+    // may sign in with the owner's own git config (their credential helper).
+    const spy = stubFetch({ check_status: 'succeeded', update_available: false, error_code: null })
+    mountWeb()
+    await pressCheck()
+    await waitFor(() => {
+      const posts = spy.mock.calls.filter(([input, init]) =>
+        String(input).includes('/api/update/check') && init?.method === 'POST')
+      expect(posts.length).toBe(1)
+    })
+  })
+
   it('a check that could not run reports the failure, not "up to date"', async () => {
     stubFetch({ check_status: 'failed', update_available: null, error_code: 'feed_unreachable', managed_by: 'kirocrew' })
     mountWeb()
@@ -943,8 +956,9 @@ describe('AboutPanel gateway update check', () => {
   })
 
   it('carries both deep-link anchors from the first paint, before the saved value is read', async () => {
-    // `key:auto_update` (the agent's route) resolves on the key, the palette's id
-    // form on the registry label; a search that probes once must find the row.
+    // `key:auto_update` (the agent's route) and the palette's id form both resolve
+    // on the key; the registry label is the row's other anchor. Both are on the
+    // row before the saved value is read.
     stubFetch({}, { config: () => new Promise(() => {}) })
     pushStatus({ update_auto_effect: 'install' })
     mountWeb()

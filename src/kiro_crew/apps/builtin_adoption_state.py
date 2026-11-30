@@ -54,14 +54,21 @@ def read_adoption_markers() -> dict[str, AdoptionMarker]:
     The base file wins for a name in both: it is where the gateway writes them, so
     an overlay can add a name but never hide a tombstone. Raises when the base file
     exists and cannot be read: "unknown" must never read as "no marker".
+
+    Boot asks once per builtin app, so the effective half is reused while the config
+    files are unchanged (``config.load_memo``); each caller gets its own copies.
     """
+    from kiro_crew.config import load_memo
     from kiro_crew.config.loader import KiroCrewConfig
 
-    out: dict[str, AdoptionMarker] = dict(
-        coerce_adoption_markers(getattr(KiroCrewConfig.load().agent, MARKER_KEY, {}))
-    )
+    effective = load_memo.memoized("agent.apps_builtin_adoption", KiroCrewConfig.load, _markers_of)
+    out = {name: marker.copy() for name, marker in effective.items()}
     out.update(read_base_adoption_markers())
     return out
+
+
+def _markers_of(config: Any) -> dict[str, AdoptionMarker]:
+    return coerce_adoption_markers(getattr(config.agent, MARKER_KEY, {}))
 
 
 def read_base_adoption_markers() -> dict[str, AdoptionMarker]:

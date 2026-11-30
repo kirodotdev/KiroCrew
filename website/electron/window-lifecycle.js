@@ -21,6 +21,7 @@ const {
   getCloseAction,
   setCloseAction,
 } = require("./close-action");
+const { createCloseHideWiring } = require("./close-hide-notice");
 const { getTrayIcon, setTrayIcon } = require("./tray-icon");
 const { createMinimizeToTray } = require("./minimize-to-tray");
 const { attachHtmlFullScreen } = require("./html-fullscreen");
@@ -29,7 +30,12 @@ const {
   watchFullScreenTransitions,
   repairStalledFullScreenExit,
 } = require("./fullscreen-transition-watch");
-const { createNavigationGuard, createRedirectGuard, createWindowOpenHandler } = require("./external-scheme");
+const {
+  classifyNavigation,
+  createNavigationGuard,
+  createRedirectGuard,
+  createWindowOpenHandler,
+} = require("./external-scheme");
 const { sanitizeWindowState, captureWindowState } = require("./window-state");
 const { stepZoomFactor } = require("./zoom");
 const { registerCaptureSurface } = require("./capture-trust");
@@ -58,6 +64,7 @@ const { DEFAULT_REMOTE_BIN, DEFAULT_REMOTE_PATH } = require("./remote-token");
 const { identityFamily } = require("./instance-guard");
 const { decideLinuxFrame, applyWindowControl } = require("./linux-frame");
 const { buildMenuTemplate } = require("./app-menu");
+const { TEXT_SIZE_TIERS } = require("./text-size");
 const { serializeMenuItems, executeMenuItem } = require("./windows-menu-model");
 const {
   SYMBOL_DARK: WINDOWS_TITLEBAR_SYMBOL_DARK,
@@ -65,6 +72,7 @@ const {
   OVERLAY_BACKGROUND: WINDOWS_TITLEBAR_BACKGROUND,
 } = require("./windows-titlebar");
 const { attachFrameLoadLogging } = require("./frame-load-log");
+const { attachWindowFocusLog } = require("./window-focus-log");
 const { attachPaneAssetJournal } = require("./pane-asset-journal");
 const { createMemoryWatchLog } = require("./memory-watch-log");
 const { createCageTrace } = require("./cage-trace");
@@ -155,6 +163,7 @@ function createWindowLifecycle(options) {
     fetchRemoteToken,
     isQuitting = () => false,
     requestQuit,
+    stopsGatewayOnQuit = () => false, // a gateway this app started is running
     connectWindow,
     // Re-apply the launch port's managed-tunnel choice after a save here, so
     // ticking or un-ticking it takes effect without a relaunch.
@@ -254,6 +263,9 @@ function createWindowLifecycle(options) {
     getZoom,
     setZoom,
     stepZoom,
+    getFontSize,
+    setFontSize,
+    trackFontSizeChrome,
   } = createWindowChrome({
     BaseWindow,
     nativeTheme,
@@ -348,6 +360,10 @@ function createWindowLifecycle(options) {
         // Frameless Linux is a launch-time decision, not a platform constant.
         // The preload reads this argument to reserve caption-control space.
         additionalArguments: LINUX_FRAMELESS ? ["--kc-linux-frameless"] : [],
+        // Content text size, the durable half (chrome.js holds the why). Both
+        // keys: standard alone leaves monospace at Chromium's 13px.
+        defaultFontSize: getFontSize(),
+        defaultMonospaceFontSize: getFontSize(),
       },
     });
     // The preload asks this on every load, so a crew configured or cleared for
@@ -388,6 +404,9 @@ function createWindowLifecycle(options) {
       isAlive: () => !win.isDestroyed() && !view.webContents.isDestroyed(),
       readNatural: () => readNaturalScrolling(systemPreferences),
     });
+    // A replaced renderer reads the font size captured in webPreferences above,
+    // which predates any pick the user has made since. Re-push it per load.
+    trackFontSizeChrome(view);
 
     // Teardown order is load-bearing: no embedded view may outlive the page it
     // is composited over. Close the dashboard WebContents only after releasing
@@ -418,8 +437,11 @@ function createWindowLifecycle(options) {
     // menu bar (a notched built-in display).
     const sendFullScreen = () => {
       if (win.isDestroyed() || view.webContents.isDestroyed()) return;
+      // `pageRaised`: a video raised this fullscreen and leaves it on Esc, so
+      // the renderer's "Press F11 to exit" hint stays out of its way.
       view.webContents.send("fullscreen-changed", win.isFullScreen(), {
         menuBarOverlap: menuBarCanOverlap(win, screen),
+        pageRaised: win._mcHtmlFullScreen?.raisedWindow() === true,
       });
     };
 
@@ -442,7 +464,12 @@ function createWindowLifecycle(options) {
     });
     win.on("enter-full-screen", () => {
       updateViewBounds();
-      sendFullScreen();
+      // Windows and Linux emit this before the page's `enter-html-full-screen`
+      // (html-fullscreen.js), so a video's claim, and with it `pageRaised`, is
+      // only readable on the next turn. macOS emits it after, and its layout
+      // wants the state at once.
+      if (IS_MAC) sendFullScreen();
+      else setImmediate(sendFullScreen);
       scheduleFullscreenSettle();
     });
     win.on("leave-full-screen", () => {
@@ -537,6 +564,7 @@ function createWindowLifecycle(options) {
       WebContentsView,
       shell,
       partition: BROWSER_PARTITION,
+      log: glog,
     });
 
     // The dashboard's own webContents, so the link block also gets the origin --
@@ -621,6 +649,8 @@ function createWindowLifecycle(options) {
     win.on("focus", () => {
       for (const entry of browserPanels.values()) entry.manager.reclaimFocus();
     });
+    // After the browser panels' hand-back above, so a focus line shows where it left focus.
+    attachWindowFocusLog(win, view, { window: win === mainWindow ? "main" : "connection", log: glog });
 
     // Same-origin windows remain in-app. Cross-origin web URLs and the audited
     // custom-scheme allowlist go to the OS; every other target fails closed.
@@ -673,6 +703,18 @@ function createWindowLifecycle(options) {
       });
     };
     armWindowOpen(view.webContents, navigationGuard);
+    // The token prompt hands a pasted token over by navigating to the dashboard
+    // with it in the address; sign in the way the shell's own loads do instead.
+    // Every other navigation is left to the guard, whose allow test this repeats.
+    view.webContents.on("will-navigate", (event, url) => {
+      if (fileShellPageBasename(view.webContents.getURL()) !== "token-prompt.html") return;
+      if (classifyNavigation(url, windowBackendUrl) !== "allow") return;
+      const token = new URL(url).searchParams.get("token");
+      if (!token) return;
+      event.preventDefault();
+      const target = dashboardUrlFor(windowBackendUrl, dashboardRetryPath(url, windowBackendUrl));
+      void loadDashboardWithToken(view.webContents, target, token);
+    });
 
     // Do not leak the dashboard URL/token as a Referer (dashboardRequestHeaders).
     // This listener remains attached at the same per-window setup point; moving
@@ -757,6 +799,8 @@ function createWindowLifecycle(options) {
       })),
       defaults: { width: 1280, height: 860 },
       minSize: { width: 550, height: 600 },
+      // Only macOS shows a way out of fullscreen (window-state.js explains).
+      restoreFullScreen: IS_MAC,
     });
 
     const opts = applyDashboardChrome({
@@ -1032,6 +1076,7 @@ function createWindowLifecycle(options) {
             fullScreenWatch ? fullScreenWatch.exitSettlingFor() : Infinity
           ),
         });
+        closeHide.noticeOnHide(); // once per install (close-hide-notice.js)
       },
       persist: () => {
         if (saveTimer) {
@@ -1098,10 +1143,14 @@ function createWindowLifecycle(options) {
     return true;
   }
 
+  const showFromTray = () => { showMainWindow({ focus: true }); }; // tray Show item and icon click
+  const closeHide = createCloseHideWiring({
+    app, Menu, Notification: electron.Notification, store, platform, log: glog, stopsGatewayOnQuit,
+    getMainWindow: () => mainWindow, getTray: () => tray, showMainWindow, onShow: showFromTray, onQuit: requestQuit,
+    onNewConnection: () => openNewConnectionWindow(), onOpenConfig: () => openPathHardened(shell, store.path),
+  });
+
   function createTray() {
-    const showFromTray = () => {
-      showMainWindow({ focus: true });
-    };
     const nightly = identityFamily(app.getVersion()) === "nightly";
     const iconFile = nightly && fs.existsSync(path.join(__dirname, "icon-nightly.png"))
       ? "icon-nightly.png"
@@ -1123,15 +1172,7 @@ function createWindowLifecycle(options) {
     }
     tray = new Tray(icon);
     tray.setToolTip(app.name);
-    tray.setContextMenu(Menu.buildFromTemplate([
-      { label: `Show ${app.name}`, click: showFromTray },
-      { type: "separator" },
-      { label: "New Connection Window…", click: () => openNewConnectionWindow() },
-      { type: "separator" },
-      { label: "Open Config File", click: () => openPathHardened(shell, store.path) },
-      { type: "separator" },
-      { label: "Quit", click: requestQuit },
-    ]));
+    closeHide.refreshTrayMenu();
     tray.on("click", showFromTray);
     return tray;
   }
@@ -1546,6 +1587,21 @@ function createWindowLifecycle(options) {
     };
   }
 
+  function pickFontSize(px) {
+    const chosen = setFontSize(px);
+    try {
+      const tier = TEXT_SIZE_TIERS.find((candidate) => candidate.px === chosen);
+      const menu = Menu.getApplicationMenu();
+      const item = tier && menu && menu.getMenuItemById(tier.id);
+      // Only the chosen item. Writing `checked = false` over the siblings
+      // fights Electron's own radio-group handling, and the symptom was the
+      // menu showing the last tier whatever the user picked.
+      if (item) item.checked = true;
+    } catch {
+      // Menu is mid-rebuild; the next build seeds checked from the store.
+    }
+  }
+
   function buildApplicationMenu() {
     appMenu = Menu.buildFromTemplate(buildMenuTemplate({
       isMac: IS_MAC,
@@ -1577,6 +1633,8 @@ function createWindowLifecycle(options) {
       zoomOut: zoomMenuItem((wc) => {
         wc.setZoomFactor(stepZoomFactor(wc.getZoomFactor(), -1));
       }),
+      currentFontSize: getFontSize(),
+      setFontSize: pickFontSize,
       alwaysOnTop: !!(store.get("windowState") || {}).alwaysOnTop,
       toggleAlwaysOnTop,
       toggleFocusMode: () => {
@@ -1847,6 +1905,7 @@ function createWindowLifecycle(options) {
       set: setCloseActionAndLog,
     },
     syncTray,
+    refreshTrayMenu: closeHide.refreshTrayMenu, closeHideNavigation: closeHide.navigation,
     trayIcon: {
       get: () => getTrayIcon(store, { isMac: IS_MAC }),
       set: setTrayIconAndLog,

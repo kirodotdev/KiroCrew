@@ -130,8 +130,12 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
     """Say how an app installed from a git URL is updated later."""
     if fetched is None:
         return
+    # Call-time import, as in ``_resolve_install_source``: the ``cli_commands``
+    # facade serves this module's names and does not own this one.
+    from kiro_crew.shell_quoting import shell_quoted
+
     # Quoted, so a data home with a space in its path still pastes as one argument.
-    checkout = _shell_quoted(str(fetched.checkout))
+    checkout = shell_quoted(str(fetched.checkout))
     if fetched.branch:
         print(
             f"   To update it later: git -C {checkout} pull, "
@@ -144,20 +148,6 @@ def _print_git_update_hint(fetched: FetchedApp | None) -> None:
         f"git -C {checkout} fetch --depth 1 origin tag <tag>, "
         f"git -C {checkout} checkout <tag>, then kirocrew app update {fetched.name}"
     )
-
-
-def _shell_quoted(path: str) -> str:
-    """*path* as one argument of the operator's shell: POSIX quoting, else Windows'."""
-    # Call-time imports, as in ``_resolve_install_source``: the ``cli_commands``
-    # facade serves this module's names and does not own these.
-    import shlex
-    import subprocess
-
-    from kiro_crew import platform_compat
-
-    if platform_compat.IS_WINDOWS:
-        return subprocess.list2cmdline([path])
-    return shlex.quote(path)
 
 
 def _install_app_through_gateway(source: str) -> bool:
@@ -190,6 +180,13 @@ def _apply_through_gateway(
     except app_lifecycle_client.AppGatewayError as exc:
         if action == "enable" and exc.code == _SESSION_APPROVAL_CONSENT_REQUIRED:
             _refuse_session_approval_from_cli(subject)
+        if exc.code == "bot_chat_stop_incomplete":
+            # The action landed (or the app was already gone); only the Bot chats
+            # running its tools did not stop. Say which, and how to stop them.
+            lines = app_lifecycle_client.bot_chat_stop_lines(action, subject, exc.bots)
+            for line in lines or [f"⚠  {str(exc).rstrip('.')}."]:
+                print(line, file=sys.stderr)
+            sys.exit(1)
         # A refusal that already ends its sentence would otherwise print "..".
         print(f"❌ gateway refused: {str(exc).rstrip('.')}. {hint}", file=sys.stderr)
         for line in app_lifecycle_client.gateway_version_lines(exc.gateway_version, refused=True):
@@ -199,7 +196,8 @@ def _apply_through_gateway(
         return False
     name = result.get("name")
     app_name = name if action == "install" and isinstance(name, str) and name else subject
-    app_lifecycle_client.print_result(action, app_name, result)
+    if not app_lifecycle_client.print_result(action, app_name, result):
+        sys.exit(1)  # landed, but a Bot chat still runs the app's tools
     return True
 
 
@@ -625,7 +623,10 @@ def _handle_app_import(args: argparse.Namespace) -> None:
     print(f"\n✅ wrote {out_dir / 'app.json'}")
 
     if not getattr(args, "install", False):
-        print(f"\n   Run: kirocrew app install {_shell_quoted(str(out_dir))}")
+        # Call-time import: the ``cli_commands`` facade does not own this name.
+        from kiro_crew.shell_quoting import shell_quoted
+
+        print(f"\n   Run: kirocrew app install {shell_quoted(str(out_dir))}")
         return
 
     result = install_app(str(out_dir))
@@ -1105,6 +1106,27 @@ def _handle_app(args: argparse.Namespace) -> None:
         else:
             print(f"✅ {args.name} dev mode off (normal caching restored)")
 
+    elif action == "startup":
+        from kiro_crew.apps.startup_modules import set_approval
+
+        approve = not getattr(args, "revoke", False)
+        startup_result = set_approval(args.name, approve)
+        if "error" in startup_result:
+            print(f"❌ {startup_result['error']}", file=sys.stderr)
+            sys.exit(1)
+        if not approve:
+            print(f"✅ {args.name}: startup approval withdrawn; it stops at each tab's next load")
+        elif startup_result["state"] == "admitted":
+            print(f"✅ {args.name}: {startup_result['entry']} runs in every dashboard tab")
+            print("   from each tab's next load. Withdraw with:")
+            print(f"   kirocrew app startup {args.name} --revoke")
+        else:
+            # Approved, but something else keeps it from running; say what.
+            print(
+                f"⚠️  {args.name}: approved, but {startup_result['state']}: "
+                f"{startup_result['reason']}"
+            )
+
     elif action == "info":
         info = get_app(args.name)
         if not info:
@@ -1141,13 +1163,16 @@ def _handle_app(args: argparse.Namespace) -> None:
             sys.exit(1)
         print(f"✅ Scaffolded app: {app_dir}")
         print("   Edit app.json, add agents and skills, then:")
+        # Call-time import: the ``cli_commands`` facade does not own this name.
+        from kiro_crew.shell_quoting import shell_quoted
+
         # Quoted, so a folder with a space in its path still pastes as one argument.
         if include_ui:
             # One command per line: Windows PowerShell 5.1 rejects `&&`.
-            print(f"   cd {_shell_quoted(f'{app_dir}/ui')}")
+            print(f"   cd {shell_quoted(f'{app_dir}/ui')}")
             print("   npm install")
             print("   npm run build")
-        print(f"   kirocrew app install {_shell_quoted(str(app_dir))}")
+        print(f"   kirocrew app install {shell_quoted(str(app_dir))}")
 
     else:
         # No sub-action (the subparser is not `required`, matching every CLI
@@ -1155,7 +1180,7 @@ def _handle_app(args: argparse.Namespace) -> None:
         # 2, the argparse convention, so `kirocrew app && …` stops instead of
         # proceeding on a 0 after a typo.
         print(
-            "Usage: kirocrew app {install|list|enable|update|disable|uninstall|info|init}",
+            "Usage: kirocrew app {install|list|enable|update|disable|uninstall|info|startup|init}",
             file=sys.stderr,
         )
         sys.exit(2)

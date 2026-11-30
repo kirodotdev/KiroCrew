@@ -784,7 +784,7 @@ async def api_crons_create(request: web.Request) -> web.Response:
     at_ts, at_err = _resolve_one_shot_at(body, timezone_val)
     if at_err is not None:
         return at_err
-    if channel and not CHANNEL_ID_RE.match(channel):
+    if channel and not CHANNEL_ID_RE.fullmatch(channel):
         return web.json_response({"error": "invalid channel ID format"}, status=400)
     channel_target, channel_target_err = await _channel_target_kwargs(request, state, body)
     if channel_target_err is not None:
@@ -1342,9 +1342,10 @@ async def api_cron_update(request: web.Request) -> web.Response:
             )
             if refused is not None:
                 return refused
-    if "chat_folder_id" in kwargs or "persistent_session" in kwargs:
-        # Turning persistence off clears a filed job's folder in the store, so
-        # that edit moves the tab through the same path an explicit clear does.
+    if "chat_folder_id" in kwargs or "persistent_session" in kwargs or "new_chat_per_run" in kwargs:
+        # Turning persistence off, or a new chat per run off, clears a filed job's
+        # folder in the store, so that edit moves the tab through the same path an
+        # explicit clear does.
         kwargs["chat_folder_transition_out"] = chat_folder_transition
     # UI sends "agent"; internal kwarg is "agent_id". Accept "agent_id" for scripted callers.
     if "member_id" in body:
@@ -1399,7 +1400,7 @@ async def api_cron_update(request: web.Request) -> web.Response:
     if "channel" in kwargs:
         ch = (kwargs["channel"] or "").strip() or None
         kwargs["channel"] = ch
-        if ch and (len(ch) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.match(ch)):
+        if ch and (len(ch) > CHANNEL_MAX_LEN or not CHANNEL_ID_RE.fullmatch(ch)):
             return web.json_response({"error": "invalid channel ID format"}, status=400)
     channel_target, channel_target_err = await _channel_target_kwargs(request, state, body)
     if channel_target_err is not None:

@@ -219,14 +219,14 @@ async def test_a_refused_session_is_sent_nothing_and_destroyed():
 
 
 @pytest.mark.asyncio
-async def test_image_paths_in_the_prompt_are_not_sent_as_attachments(tmp_path):
+async def test_image_paths_in_the_prompt_are_not_sent_as_attachments():
     """A one-liner quotes session history; a pasted screenshot's path in it must
     reach the builder as the history marker, never as a readable path it would
     inline as an image block (a text-only model rejects the whole request)."""
     from kiro_crew.image_refs import STRIPPED_IMAGE_MARKER
 
-    shot = tmp_path / "pasted-image-1.png"
-    shot.write_bytes(b"\x89PNG\r\n\x1a\n")
+    # Nothing reads it: a fixed path, since a bare path holding a space is kept as prose.
+    shot = pathlib.Path(os.path.abspath(os.sep)) / "r" / "pasted-image-1.png"
     sent: list[str] = []
 
     class _Capturing(_FakeSession):
@@ -316,7 +316,7 @@ async def test_permission_denial_is_sel_logged_even_without_sel_source(monkeypat
             SimpleNamespace(kind=EVENT_COMPLETE, text=""),
         ]
     )
-    # No sel_source passed — mirrors chat_title / _summarize_one call sites.
+    # No sel_source passed: the generic default applies.
     out = await run_bg_oneliner(_FakeSessions(sess), "p")
     assert out == ""
     assert sess.rejected == ["r1"]

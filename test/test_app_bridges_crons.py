@@ -13,6 +13,7 @@ import pytest
 from app_bridges_helpers import _stub_venv_probe  # noqa: F401
 from app_bridges_helpers import app_env_fixture  # noqa: F401
 from app_bridges_helpers import _make_app_source
+from pin_table_helpers import pin_nothing
 
 from kiro_crew.apps.bridges import (
     _app_crons_path,
@@ -650,6 +651,7 @@ class TestCronServiceBridge:
             )
         )
         monkeypatch.setattr(execution_mod, "_BUILTINS_DIR", shipped)
+        pin_nothing(monkeypatch, tmp_path / "pins")
         monkeypatch.setattr(
             execution_mod,
             "third_party_execution_allowed",

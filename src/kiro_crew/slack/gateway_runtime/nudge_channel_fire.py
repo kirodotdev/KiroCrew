@@ -54,8 +54,8 @@ if TYPE_CHECKING:
         is_thread_temporary,
         logger,
         nudge_cycle_header,
+        post_reply_text,
         provider_last_turn_usage,
-        render_for_slack,
         reset_current_trigger,
         run_in_embed_pool,
         save_conversation_turn_off_loop,
@@ -297,6 +297,8 @@ async def _fire_slack_inner_nudge(
                 ),
                 audit_caller="slack_nudge",
             )
+            from kiro_crew.channel_spec_hooks import SessionSpecGate
+
             response = await asyncio.wait_for(
                 stream_and_collect(
                     client,
@@ -315,6 +317,8 @@ async def _fire_slack_inner_nudge(
                     on_complete=_capture_raw_completion,
                     undelivered_watch_key=key,
                     on_event=directive_event_observer(_directives),
+                    # The thread agent's own spec PreToolUse hooks, asked first.
+                    spec_hooks=SessionSpecGate(client, key),
                 ),
                 timeout=_NUDGE_TURN_TIMEOUT,
             )
@@ -497,8 +501,7 @@ async def _fire_slack_inner_nudge(
     # turn itself already ran, so failures here don't fail the cycle).
     try:
         if response:
-            for part in render_for_slack(response):
-                await self.slack.post_message(channel, part, thread_ts)
+            await post_reply_text(self.slack, channel, response, thread_ts)
     except Exception:
         logger.exception("AutoNudge: slack posting failed for %s (turn ran)", key)
     # Persist for dashboard replay (mirrors subagent Slack injection).

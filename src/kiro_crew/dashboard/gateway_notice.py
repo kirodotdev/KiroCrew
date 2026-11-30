@@ -193,6 +193,10 @@ GATEWAY_NOTICE_HARNESS_TASK_STOPPED = "harness_task_stopped"
 # ``status``, the HTTP status (int), absent for a request that got no response.
 GATEWAY_NOTICE_HARNESS_API_RETRY = "harness_api_retry"
 
+# A turn whose stream sent no event for the first minute after the prompt went
+# out (``chat_turn/first_event_wait``). ``notice_args`` holds ``seconds`` (int).
+GATEWAY_NOTICE_FIRST_EVENT_WAIT = "first_event_wait"
+
 # The resource-subscription wake budget row (``dashboard/resource_wakes``).
 GATEWAY_NOTICE_RESOURCE_WAKE_BUDGET_PAUSED = "resource_wake_budget_paused"
 

@@ -66,10 +66,13 @@ from typing import Any, Mapping
 
 from kiro_crew.acp import session_mcp
 from kiro_crew.acp.session_mcp import CONTROL_PLANE_SERVERS, session_mcp_projection
-from kiro_crew.acp_backends import ACP_BACKEND_CODEX
+from kiro_crew.acp_backends import (
+    ACP_BACKEND_CODEX,
+    ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
+    ACP_BACKENDS_MATE_WORKER_KIT,
+)
 from kiro_crew.mcp_cleanup import KIROCREW_BIN_MCP_SERVERS
 from kiro_crew.mcp_gateway import STUB_MODULE
-from kiro_crew.mcp_gateway.claim import STUB_SESSION_TOKEN_ENV
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags
 from kiro_crew.members import MEMBER_DISPATCH_SERVER
 from kiro_crew.providers.mirrors.base import (
@@ -147,9 +150,9 @@ def is_session_bound_crew_stub(stub: Mapping[str, Any], session_token: str) -> b
       session from a pooled backend, so it is not admitted;
     * it is a stdio element whose argv runs the broker stub module and registers
       under exactly one ``--server``, that same name;
-    * its ``env`` is exactly one pair: :data:`STUB_SESSION_TOKEN_ENV` carrying
-      *session_token*, which must be nonempty. The gateway clears a stub's env and
-      the client adds only that token, so any other pair, a second token, or a
+    * its ``env`` is one ``STUB_SESSION_TOKEN_ENV`` pair carrying *session_token*,
+      which must be nonempty, plus only ``PER_CHAT_ENV=1`` for a confined session
+      (``session_servers.stub_env_binds``). Any other pair, a second token, or a
       token naming another session means the element is not this session's stub.
 
     Fails closed: anything unreadable answers ``False``. Grants and restrictions
@@ -180,16 +183,10 @@ def _is_stub_for(stub: Mapping[str, Any], server: str, session_token: str) -> bo
         return False
     if _stub_registered_servers(stub.get("args")) != [server]:
         return False
-    env = stub.get("env")
-    if not isinstance(env, list) or len(env) != 1:
-        return False
-    pair = env[0]
-    return (
-        isinstance(pair, Mapping)
-        and set(pair) == {"name", "value"}
-        and pair.get("name") == STUB_SESSION_TOKEN_ENV
-        and pair.get("value") == session_token
-    )
+    from kiro_crew.mcp_gateway.session_servers import stub_env_binds
+
+    # The token, and for a confined session exactly the per-chat mark after it.
+    return stub_env_binds(stub.get("env"), session_token)
 
 
 def drop_unadvertised_transports(
@@ -419,6 +416,7 @@ def codex_projection(
     session_key: str = "",
     channel_id: str = "",
     session_token: str = "",
+    session_control_mounted: bool | None = None,
 ) -> SessionProjection:
     """The whole codex array -- spec translation AND pooled stubs -- plus the deny set.
 
@@ -460,8 +458,12 @@ def codex_projection(
         agent,
         stub_server_names=stub_server_names,
         work_dir=work_dir,  # type: ignore[arg-type]
-        # A crewmate's worker reads its own spec by its session's record.
+        # A crewmate's worker reads its own spec by its session's record, and its
+        # conducting kit follows what the runtime decided this start mounts.
         session_key=session_key,
+        default_crew_servers=ACP_BACKEND_CODEX in ACP_BACKENDS_DEFAULT_CREW_SERVERS_IN_ARRAY,
+        session_control_mounted=session_control_mounted,
+        bot_app_tools_carried=ACP_BACKEND_CODEX in ACP_BACKENDS_MATE_WORKER_KIT,
     )
     withheld = codex_withheld_servers(projection.restricted)
     kept: list[dict[str, Any]] = []
@@ -799,6 +801,7 @@ class CodexMirror(AgentConfigMirror):
         session_key: str = "",
         channel_id: str = "",
         session_token: str = "",
+        session_control_mounted: bool | None = None,
         **kwargs: object,
     ) -> SessionProjection:
         """The structured face: :func:`codex_projection`, with ``kwargs`` ignored as
@@ -812,4 +815,5 @@ class CodexMirror(AgentConfigMirror):
             session_key=session_key,
             channel_id=channel_id,
             session_token=session_token,
+            session_control_mounted=session_control_mounted,
         )

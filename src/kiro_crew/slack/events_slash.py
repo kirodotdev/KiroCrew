@@ -48,6 +48,7 @@ from kiro_crew.slack.handler import (
     describe_grant_lifetime,
     is_allowed_user,
     is_owner,
+    is_shared_user,
     slack_cfg,
 )
 from kiro_crew.slack.sessions_view import (
@@ -56,6 +57,7 @@ from kiro_crew.slack.sessions_view import (
     _message_surface_limit,
     sessions_include_ended,
 )
+from kiro_crew.slack.shared_access import ADD_PEOPLE_TEXT, prime_shared_user
 from kiro_crew.stats import Stats
 
 if TYPE_CHECKING:
@@ -193,11 +195,12 @@ async def _handle_voice(
     orch: GatewayOrchestrator, caller_id: str, args: str, respond: Callable
 ) -> None:
     """Open voice config modal with current TTS settings."""
+    from kiro_crew.slack import slash_context  # local: see its docstring
     from kiro_crew.slack.handler import (
         _vc,  # circular import: handler.py imports events.py for command dispatch
     )
 
-    trigger_id = getattr(orch, "_last_trigger_id", "")
+    trigger_id = slash_context.trigger_id.get()
     if not trigger_id:
         await respond("❌ Missing trigger_id — cannot open modal.")
         return
@@ -257,17 +260,22 @@ async def _handle_conductor(
     that message's thread a Conductor thread (``kiro_crew.slack.conductor_thread``).
 
     Slack does not run a slash command typed inside a thread and names no thread, so
-    an existing thread is made one with ``!conductor`` sent in it. Owner only, by
-    identity; every refusal is ephemeral and posts nothing.
+    an existing thread is made one with ``!conductor`` sent in it. The owner, or a
+    shared user Slack confirms (recorded as the thread's opener); every refusal is
+    ephemeral and posts nothing.
     """
     from kiro_crew.dashboard.session_control_parts.code_channel_exemption import published_goal
-    from kiro_crew.slack import conductor_thread
+    from kiro_crew.slack import conductor_thread, slash_context  # local: see its docstring
     from kiro_crew.slack.code_channels.binding import live_config, thread_conductor_on
+    from kiro_crew.slack.features import conductor_mode_offered
 
     goal = args.strip()
-    channel, team = getattr(orch, "_last_slash_room", ("", ""))
-    if not is_owner(caller_id):
+    channel, team = slash_context.room.get()
+    if not is_owner(caller_id) and not conductor_thread.opener_for(caller_id):
         await respond("⛔ Owner-only command.")
+        return
+    if not conductor_mode_offered():
+        await respond(f"❌ {conductor_thread.NO_CONDUCTOR_MODE_TEXT}")
         return
     if not thread_conductor_on(live_config(orch)):
         await respond(f"❌ {conductor_thread.OFF_TEXT}")
@@ -281,9 +289,10 @@ async def _handle_conductor(
         return
     # Refused before the parent message is posted, so a refusal leaves nothing behind.
     why, _room = await conductor_thread.refusal(
-        slack, channel, "", caller_id, "", in_thread=True, new_thread=True
+        slack, channel, "", caller_id, "", in_thread=True, new_thread=True, goal=goal
     )
     if why:
+        conductor_thread._audit(caller_id, "denied", f"channel={channel}", why)
         await respond(f"❌ {why}")
         return
     try:
@@ -353,6 +362,7 @@ async def _handle_yolo(
             f"🟢 YOLO mode *ON* ({describe_grant_lifetime()})" f" — all tools auto-approved."
         )
     elif arg == "off":
+        from kiro_crew import kept_grants
         from kiro_crew.slack.handler import (
             disable_yolo,  # circular import: handler.py imports events.py for command dispatch registration
         )
@@ -367,7 +377,10 @@ async def _handle_yolo(
         )
         if orch.dashboard_state:
             orch.dashboard_state.push_slots_update()
-        await respond("🔴 YOLO mode *OFF* — tools require approval.")
+        reply = "🔴 YOLO mode *OFF* — tools require approval."
+        if not await kept_grants.settle():  # the answer waits for the disk
+            reply = f"{reply}\n⚠️ {kept_grants.NOT_SAVED}"
+        await respond(reply)
     elif arg == "renew":
         # renew() audits fail-closed with a synchronous SEL write; keep that
         # filesystem I/O off the event loop.
@@ -402,6 +415,8 @@ async def _handle_config(
     orch: GatewayOrchestrator, caller_id: str, args: str, respond: Callable
 ) -> None:
     """Open config modal (owner-only) — users and channels."""
+    from kiro_crew.slack import slash_context  # local: see its docstring
+
     if not is_owner(caller_id):
         await respond("⛔ Only the owner can change config.")
         return
@@ -413,7 +428,7 @@ async def _handle_config(
             "type": "section",
             "text": {
                 "type": "mrkdwn",
-                "text": "⚠️ Multi-user access is disabled for security. Only the owner can interact via Slack.",
+                "text": ADD_PEOPLE_TEXT,
             },
         },
         {
@@ -439,7 +454,7 @@ async def _handle_config(
         "blocks": blocks,
     }
 
-    trigger_id = getattr(orch, "_last_trigger_id", "")
+    trigger_id = slash_context.trigger_id.get()
     if not trigger_id:
         await respond("⚠️ Cannot open modal — missing trigger_id.")
         return
@@ -459,10 +474,8 @@ register_slash_command("config", _handle_config, "manage users and channels (own
 async def _handle_allowlist_cmd(
     orch: GatewayOrchestrator, caller_id: str, args: str, respond: Callable
 ) -> None:
-    """Multi-user access disabled — user management is blocked."""
-    await respond(
-        "⛔ Multi-user access is disabled for security. Only the owner can use Kiro Crew via Slack."
-    )
+    """Say where people are added: the dashboard's sharing page."""
+    await respond(ADD_PEOPLE_TEXT)
 
 
 def _get_agent_names() -> list[str]:
@@ -523,6 +536,8 @@ async def _handle_channel_cmd(
     orch: GatewayOrchestrator, caller_id: str, args: str, respond: Callable
 ) -> None:
     """Open modal showing tracked channels with per-channel activation mode."""
+    from kiro_crew.slack import slash_context  # local: see its docstring
+
     if not is_owner(caller_id):
         await respond("⛔ Only the owner can manage tracked channels.")
         return
@@ -540,7 +555,7 @@ async def _handle_channel_cmd(
     agent_names = await asyncio.to_thread(_get_agent_names)
     modal = channels_modal(channels, agent_names=agent_names)
 
-    trigger_id = getattr(orch, "_last_trigger_id", "")
+    trigger_id = slash_context.trigger_id.get()
     if not trigger_id:
         await respond("⚠️ Cannot open modal — missing trigger_id.")
         return
@@ -552,7 +567,7 @@ async def _handle_channel_cmd(
         await respond("❌ Failed to open channels modal.")
 
 
-register_slash_command("users", _handle_allowlist_cmd, "manage allowed users")
+register_slash_command("users", _handle_allowlist_cmd, "where to add people")
 register_slash_command("channels", _handle_channel_cmd, "manage tracked channels")
 
 
@@ -727,7 +742,9 @@ async def _handle_restart(
     from kiro_crew.cron import stop_cron_before_restart
 
     await stop_cron_before_restart(getattr(orch, "cron_svc", None))
-    # A planned restart: the turns close_all() cuts resume on the next boot.
+    # A planned restart: record the chats with a running turn that close_all() is
+    # about to cut, so the next start tries to resume them, and wait for Owner
+    # approval records still being written.
     from kiro_crew.dashboard import restart_resume
 
     await restart_resume.record_running_slots(orch.dashboard_state)
@@ -820,7 +837,7 @@ def _safe_log(text: str) -> str:
 async def _handle_slash(orch: GatewayOrchestrator, payload: dict) -> None:
     """Route ``/kirocrew <sub-command>`` via :data:`SLASH_REGISTRY`.
 
-    Falls back to @user / #channel mention handling, then help text.
+    Falls back to #channel mention handling, then help text.
     """
     cmd = payload.get("command", "")
     cmd_text = payload.get("text", "").strip()
@@ -856,9 +873,16 @@ async def _handle_slash(orch: GatewayOrchestrator, payload: dict) -> None:
     if not slack_manifest.is_app_command(cmd, orch.slack_command, configured):
         return
 
-    # Deny-by-default — only the owner can invoke slash commands (a shared user,
-    # slack.shared_access, drives work by message, never through the slash command)
-    if not is_allowed_user(caller_id):
+    parts = cmd_text.split(maxsplit=1)
+    sub_cmd = parts[0].lower() if parts else ""
+    args = parts[1] if len(parts) > 1 else ""
+
+    # Deny-by-default — only the owner can invoke slash commands. A shared user,
+    # slack.shared_access, drives work by message, and may use the slash command only
+    # to start a Conductor thread (``conductor``), which records them as its opener.
+    if sub_cmd == "conductor" and not is_allowed_user(caller_id):
+        await prime_shared_user(caller_id, orch)
+    if not (is_allowed_user(caller_id) or (sub_cmd == "conductor" and is_shared_user(caller_id))):
         sel().log_api_access(
             caller=caller_id,
             operation="slack.slash_command",
@@ -884,33 +908,20 @@ async def _handle_slash(orch: GatewayOrchestrator, payload: dict) -> None:
     # The owner typed a name this app registered: adopt it, so usage replies,
     # the Home tab and the code-channel pickers name a command that exists even
     # while slack.command is still the default. A slack.command change sets it.
-    orch.slack_command = cmd[1:]
-
-    parts = cmd_text.split(maxsplit=1)
-    sub_cmd = parts[0].lower() if parts else ""
-    args = parts[1] if len(parts) > 1 else ""
+    if is_allowed_user(caller_id):
+        orch.slack_command = cmd[1:]
 
     entry = SLASH_REGISTRY.get(sub_cmd)
     if entry is not None:
         handler, _ = entry
-        # Stash trigger_id so modal-opening handlers can use it
-        orch._last_trigger_id = payload.get("trigger_id", "")  # type: ignore[attr-defined]
-        # And where it was typed: ``conductor`` posts its parent message there.
-        orch._last_slash_room = (  # type: ignore[attr-defined]
-            str(payload.get("channel_id") or ""),
-            str(payload.get("team_id") or ""),
+        from kiro_crew.slack import slash_context  # local: see its docstring
+
+        # For this command's handler task alone (``slash_context``).
+        slash_context.trigger_id.set(payload.get("trigger_id", ""))
+        slash_context.room.set(
+            (str(payload.get("channel_id") or ""), str(payload.get("team_id") or ""))
         )
         _spawn(handler(orch, caller_id, args, _respond))
-        return
-
-    # Fallback: @user mention — multi-user access disabled for security
-    user_match = re.search(r"<@([A-Z0-9]+)(?:\|([^>]+))?>", cmd_text)
-    if user_match:
-        _spawn(
-            _respond(
-                "⛔ Multi-user access is disabled. Only the owner can use Kiro Crew via Slack."
-            )
-        )
         return
 
     # Fallback: #channel mention — Slack sends <#C1234|name> or <#C1234>

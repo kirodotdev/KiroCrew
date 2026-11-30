@@ -42,6 +42,7 @@ function sourceFiles(dir: string): string[] {
 describe('ChatPane module boundary', () => {
   it('names its owners', () => {
     expect(OWNERS).toEqual([
+      'ChatPaneCrewModeChip.tsx',
       'ChatPanePickerMenus.tsx',
       'ChatPaneProps.ts',
       'ChatPaneTranscript.tsx',

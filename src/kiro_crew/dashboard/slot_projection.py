@@ -8,6 +8,7 @@ from collections.abc import Callable, Sequence
 from typing import Any
 
 from kiro_crew.apps.hidden_sessions import listed_surface
+from kiro_crew.clear_command import CLEAR_COMMAND, is_clear_command_row  # noqa: F401 - re-exported
 from kiro_crew.dashboard.agent_welcome import welcome_preview
 from kiro_crew.dashboard.relay_archive import is_cron_run_read_only
 from kiro_crew.dashboard.slot_preparing import is_preparing, preparing_caption
@@ -38,27 +39,6 @@ def summary_rows(slot: Any) -> list[Any]:
     if getattr(slot, "window_pending", False) is True:
         return slot.sidebar_messages()
     return slot.messages
-
-
-CLEAR_COMMAND = "/clear"
-
-
-def is_clear_command_row(msg: Any) -> bool:
-    """Whether *msg* is a user row that typed ``/clear``.
-
-    Matches the runner's own test (``chat_turn/slash_commands.py``): the first
-    word of the message, case-insensitive. The user row is the boundary because
-    it is durable and every harness writes it, while the confirmation row's text
-    differs per harness and a native clear empties only the in-memory window, so
-    a restore brings the earlier rows back.
-    """
-    if not isinstance(msg, dict) or msg.get("role") != "user":
-        return False
-    content = msg.get("content")
-    if not isinstance(content, str):
-        return False
-    words = content.split(maxsplit=1)
-    return bool(words) and words[0].lower() == CLEAR_COMMAND
 
 
 def stop_declined_armed(slot: Any, now: float | None = None) -> bool:
@@ -487,6 +467,10 @@ class SlotProjection:
                 # (the Crew Mode conductor's approval card) offers Trust only then.
                 if str(meta.get("trust_grantable") or "") == "1":
                     pending_approval_info["trust_grantable"] = "1"
+                # A first-use AWS card (``person_ask.aws_card_mark``): a form that
+                # relays it shows its text beside the approving choice, or offers none.
+                if meta.get("aws_first_use") == "1":
+                    pending_approval_info["aws_first_use"] = "1"
                 break
         if pending_approval_info is None and coordinator_pending:
             # No unresolved permission row supplied the card: the pending
@@ -505,6 +489,8 @@ class SlotProjection:
                 # (the Crew Mode conductor's approval card) pins its decision.
                 "request_instance": str(record.get("instance") or ""),
             }
+            if record.get("aws_first_use") == "1":
+                pending_approval_info["aws_first_use"] = "1"
             if record.get("tool_purpose"):
                 # Import after state initialization: chat_utils itself imports state.
                 from kiro_crew.dashboard.chat_utils import _MAX_TOOL_PURPOSE, _redact_tool_field
@@ -680,6 +666,7 @@ class SlotProjection:
             "pinned": slot.pinned,
             "mutes_opened": slot.mutes_opened,
             "muted": slot.muted,
+            "source_links_off": slot.source_links_off,
             "tags": list(slot.tags),
             "tags_revision": getattr(slot, "tags_revision", ""),
             "color_index": slot.color_index,

@@ -124,10 +124,13 @@ async def test_valid_link_beside_a_live_cookie_completes_and_logs_no_refusal(mon
 
 @pytest.mark.asyncio
 async def test_internal_path_cookie_fallback_logs_the_refused_link(monkeypatch) -> None:
-    """The internal-path helper adopts the cookie the same way, so it records the same row."""
+    """The internal-path helper adopts the cookie the same way, so it records the same row.
+
+    ``/api/spawn`` is a mixed internal path, as in the gateway: a strict path also
+    asks the owner gate of a cookie caller."""
     calls = _capture_sel(monkeypatch)
     link = _expired_challenge_link("intuser")
-    mw = token_auth_middleware(internal_paths=frozenset({"/api/spawn"}), internal_secret="s")
+    mw = token_auth_middleware(mixed_internal_paths=frozenset({"/api/spawn"}), internal_secret="s")
     req = _make_request(
         path="/api/spawn", query={"token": link}, cookies={_COOKIE: _live_cookie("intuser")}
     )
@@ -181,3 +184,28 @@ async def test_internal_path_row_names_the_verified_tailnet_peer(monkeypatch) ->
     assert [(r["caller"], r["error"]) for r in rows] == [("you@example.com", "token expired")]
     granted = [c for c in calls if c.get("outcome") == "granted"]
     assert granted and granted[-1]["caller"] == rows[0]["caller"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("breaker", ["%0D%0A", "%E2%80%A8", "%C2%85"])
+async def test_a_crlf_in_the_path_stays_on_one_log_line(monkeypatch, caplog, breaker) -> None:
+    """aiohttp decodes ``%0D%0A`` in the path, so the log line must not split on it."""
+    from aiohttp.test_utils import make_mocked_request
+
+    path = make_mocked_request("GET", f"/a{breaker}fake: owner signed in").path
+    assert len(path.splitlines()) == 2
+    _capture_sel(monkeypatch)
+    mw = token_auth_middleware()
+    req = _make_request(
+        path=path,
+        query={"token": _expired_challenge_link("owner")},
+        cookies={_COOKIE: _live_cookie("owner")},
+    )
+    with caplog.at_level("INFO", logger="kiro_crew.dashboard.token_auth"):
+        resp = await mw(req, _ok_handler)
+
+    assert resp.status == 200
+    lines = [r.getMessage() for r in caplog.records if "dashboard link refused" in r.getMessage()]
+    assert len(lines) == 1, caplog.records
+    assert len(lines[0].splitlines()) == 1
+    assert "fake: owner signed in" in lines[0]

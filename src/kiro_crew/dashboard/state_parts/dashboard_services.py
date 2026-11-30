@@ -48,7 +48,6 @@ from kiro_crew.dashboard.state_parts.notification_log import (
     sweep_expired_notifications,
 )
 from kiro_crew.dashboard.state_parts.transcript_rows import _mark_permission_resolved
-from kiro_crew.dashboard.turn_dispatch import BackgroundTurnAbandoned, mark_turn_unstarted
 from kiro_crew.dashboard.websocket_hub import WebSocketHub
 from kiro_crew.messaging.link import is_channel_session_key
 from kiro_crew.notifications.bus import NotificationValidationError, payload_from_legacy
@@ -350,6 +349,10 @@ async def run_background_turn(self: DashboardState, slot: "_ChatSlot", coro: Any
     """
     if not slot.unattended:
         return await coro
+    # Imported here: turn_dispatch loads the ACP client, which test_package_import_ratchet
+    # keeps out of a fresh import of the dashboard state.
+    from kiro_crew.dashboard.turn_dispatch import BackgroundTurnAbandoned, mark_turn_unstarted
+
     sema = self._background_turn_sema()
     queued = sema.locked()
     if queued:
@@ -446,13 +449,15 @@ async def request_approval(
     task_index: int | None = None,
     on_host_decision: Callable[[str], object] | None = None,
     person_only: bool = False,
+    aws_first_use: str = "",
 ) -> bool:
     """Request interactive approval and deny on timeout or cancellation.
 
     A task runner gate passes ``run_task_id`` and ``task_index``; the
     record carries them so ``GET /api/approvals`` names the gate's run
     and task. *on_host_decision* is for a caller that records who decided;
-    see ``ApprovalCoordinator.request``, which also reads *person_only*.
+    see ``ApprovalCoordinator.request``, which also reads *person_only* and
+    *aws_first_use*.
     """
     return await _approvals_for(self).request(
         self,
@@ -469,6 +474,7 @@ async def request_approval(
         task_index=task_index,
         on_host_decision=on_host_decision,
         person_only=person_only,
+        aws_first_use=aws_first_use,
     )
 
 

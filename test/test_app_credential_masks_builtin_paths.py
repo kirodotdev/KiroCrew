@@ -14,6 +14,7 @@ import pathlib
 from pathlib import Path
 
 import pytest
+from pin_table_helpers import pin_nothing
 
 from kiro_crew.apps import credential_masks
 
@@ -45,6 +46,9 @@ def test_the_listing_matches_the_shipped_tree():
     listed = [(name, str(path)) for name, path in credential_masks._builtin_manifests()]
     assert listed == _plain_listing(credential_masks._builtins_root())
     assert listed, "the shipped tree lists no built-in package"
+    # The tool gate fences a built-in's whole data while its manifest does not read cleanly.
+    for name, path in credential_masks._builtin_manifests():
+        assert credential_masks._read_declaration(path, name)[1], f"{path} does not read cleanly"
 
 
 def test_a_repeat_listing_parses_no_path(monkeypatch):
@@ -65,6 +69,7 @@ def test_a_repeat_listing_parses_no_path(monkeypatch):
 def test_packages_and_manifests_that_change_are_read_as_they_are_now(tmp_path, monkeypatch):
     root = tmp_path / "builtins"
     monkeypatch.setattr(credential_masks, "_builtins_root", lambda: root)
+    pin_nothing(monkeypatch, tmp_path / "pins")
     _ship(root, "demo_one", ["one.json"])
     assert credential_masks.declared_masks(installed=False) == {"demo-one": ("one.json",)}
 
@@ -92,6 +97,7 @@ def test_a_different_root_never_reuses_another_roots_path(tmp_path, monkeypatch)
     first, second = tmp_path / "a", tmp_path / "b"
     _ship(first, "demo", ["a.json"])
     _ship(second, "demo", ["b.json"])
+    pin_nothing(monkeypatch, tmp_path / "pins")
     monkeypatch.setattr(credential_masks, "_builtins_root", lambda: first)
     assert credential_masks.declared_masks(installed=False) == {"demo": ("a.json",)}
     monkeypatch.setattr(credential_masks, "_builtins_root", lambda: second)

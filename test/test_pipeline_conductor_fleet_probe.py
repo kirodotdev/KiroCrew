@@ -28,6 +28,8 @@ entries, classification, the sticky report, the delivery counters and the handle
 The rest of the suite sits beside it, one file per area:
 
 * ``test_pipeline_conductor_fleet_probe_ownership.py`` -- paths, process ownership and age;
+* ``test_pipeline_conductor_fleet_probe_argv_sites.py`` -- every whitespace join and split
+  in the probe, so an argv is never cut back into words;
 * ``test_pipeline_conductor_fleet_probe_host_lines.py`` -- host posture and the BANNED line;
 * ``test_pipeline_conductor_fleet_probe_cycle.py`` -- one probe cycle, dispositions, config
   and ``main``;

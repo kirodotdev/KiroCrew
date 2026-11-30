@@ -339,6 +339,15 @@ test("isNewerVersion ranks a fourth build-number part when the first three tie",
   assert.strictEqual(isNewerVersion("0.12.0-rc.6", "0.12.0-rc.5"), true);
 });
 
+test("isNewerVersion reads an edition shell's 0.13.0-11 stamp as the build 0.13.0.11", () => {
+  assert.strictEqual(isNewerVersion("0.13.0.11", "0.13.0-11"), false, "the same build is not newer");
+  assert.strictEqual(isNewerVersion("0.13.0-11", "0.13.0.11"), false);
+  assert.strictEqual(isNewerVersion("0.13.0.12", "0.13.0-11"), true);
+  assert.strictEqual(isNewerVersion("v0.13.0-12", "0.13.0-11"), true, "a leading v is the same build");
+  assert.strictEqual(isNewerVersion("0.13.0-11", "0.13.0.10"), true);
+  assert.strictEqual(isNewerVersion("0.13.0", "0.13.0-11"), false, "the bare release is not newer than its build");
+});
+
 test("isNewerVersion: unrankable input is null (fail-open, never a false 'not newer')", () => {
   assert.strictEqual(isNewerVersion("", "1.0.0"), null);
   assert.strictEqual(isNewerVersion("1.0.0", undefined), null);
@@ -1028,8 +1037,8 @@ test("the update runtime loads without Electron and without load-time effects", 
   const owners = nodeFs.readdirSync(runtimeDir).filter((name) => name.endsWith(".js")).sort();
   assert.deepStrictEqual(owners, [
     "armed-apply.js", "feed-lane.js", "freshness-gate.js", "gateway-arm.js", "gateway-probe.js",
-    "install-splash.js", "managed-exec.js", "managed-lane.js", "policy-channel.js", "policy-source.js", "startup-apply.js",
-    "state-reporter.js", "update-arm.js",
+    "install-splash.js", "linux-manifest.js", "managed-exec.js", "managed-lane.js", "policy-channel.js", "policy-source.js",
+    "startup-apply.js", "state-reporter.js", "update-arm.js",
   ]);
   // Who composes whom: the facade composes the two lanes and the reporter; the
   // feed lane composes its own freshness gate, which the facade never sees; the
@@ -1039,6 +1048,8 @@ test("the update runtime loads without Electron and without load-time effects", 
     "managed-lane.js": { file: updateFiles[0], path: "./runtime/update/managed-lane" },
     "state-reporter.js": { file: updateFiles[0], path: "./runtime/update/state-reporter" },
     "freshness-gate.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./freshness-gate" },
+    // The feed lane composes the Linux signed-manifest check.
+    "linux-manifest.js": { file: nodePath.join(runtimeDir, "feed-lane.js"), path: "./linux-manifest" },
     // The managed lane composes its executor, its arm record and the apply it
     // shares with the start-time path; the facade composes the start-time apply;
     // the IPC registrar composes the gateway client.

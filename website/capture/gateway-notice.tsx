@@ -96,6 +96,7 @@ const RECOVERY_ROWS: ChatMessage[] = [
 
 /** End-of-turn, queue, agent-switch and admission rows. */
 const TURN_ROWS: ChatMessage[] = [
+  row("notice", "ℹ️ The model sent nothing back for 60 s after the message was sent.", {"notice": "first_event_wait", "notice_args": {"seconds": 60}}),
   row("notice", "ℹ️ The model wrote a tool call as plain text instead of making it, so nothing was run. If this happens again in this chat, start a new chat (or compact this one): the text stays in this chat's context, so a plain re-send often repeats it.", {"notice": "tool_call_as_text"}),
   row("notice", "ℹ️ The model wrote its last tool call as plain text instead of making it, so that call did not run — the 3 call(s) before it were attempted and may already have taken effect, so part of this turn may have landed and part did not. Check what landed before re-sending. If this happens again in this chat, start a new chat (or compact this one).", {"notice": "tool_call_as_text_partial", "notice_args": {"tool_calls": 3}}),
   row("notice", "ℹ️ A tool call leaked into the reply text instead of executing, just before the context was compacted — that call did not run. Any raw `<invoke>` text above is that leak, not a reply.", {"notice": "tool_call_leaked_at_compaction"}),

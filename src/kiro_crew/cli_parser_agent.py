@@ -23,6 +23,7 @@ from kiro_crew.cron_service.model import (
     _ALERT_AFTER_DEFAULT,
     _AUTO_PAUSE_MAX,
     _AUTO_PAUSE_THRESHOLD,
+    ON_TAB_CLOSE_VALUES,
 )
 from kiro_crew.lesson_validation import LESSON_APPLIES_VALUES
 
@@ -43,6 +44,10 @@ _ALERT_AFTER_HELP = (
     f"default {_ALERT_AFTER_DEFAULT}). The dashboard bell still records every failure; "
     "policy denials and the run that auto-pauses the job always alert"
 )
+_ON_TAB_CLOSE_HELP = (
+    "What the job's chat tab shows when a run reopens it after you closed it: "
+    "'resume' (a new job's default) brings its history back, 'fresh' opens it empty"
+)
 
 # Helper for commands with examples
 _fmt = argparse.RawDescriptionHelpFormatter
@@ -59,6 +64,8 @@ Examples:
   git diff | kirocrew chat -m -      # Single message read from stdin
   kirocrew chat --model claude-opus  # Use specific model
   kirocrew chat --continue           # Reopen your last chat in this directory
+  kirocrew chat --resume ID          # Reopen the chat --list shows with this id
+  kirocrew chat --continue --or-new  # Continue, or start a new chat when there is none
   kirocrew chat --list               # Recent terminal chats, newest first
 
 Tool permission prompt (same keys as kiro-cli chat):
@@ -94,7 +101,22 @@ Tool permission prompt (same keys as kiro-cli chat):
         dest="continue_chat",
         action="store_true",
         help="Reopen the newest terminal chat started in this directory with the same --agent, "
-        "on KAS or Kiro CLI. Exits 1, starting no new chat, when it cannot be restored",
+        "on KAS or Kiro CLI. Exits 1, starting no new chat, when it cannot be restored "
+        "(unless --or-new)",
+    )
+    earlier.add_argument(
+        "--resume",
+        metavar="ID",
+        help="Reopen the terminal chat --list shows with this id, from any directory, as "
+        "--continue does (same --agent, KAS or Kiro CLI, exits 1 when it cannot be restored "
+        "unless --or-new)",
+    )
+    chat_parser.add_argument(
+        "--or-new",
+        dest="or_new",
+        action="store_true",
+        help="With --continue or --resume: when the chat cannot be reopened, say why and "
+        "start a new chat instead of exiting 1",
     )
     # --headless (rfc-builtin-eval.md §12): one unattended run on the local gateway.
     headless = chat_parser.add_argument_group("headless run (kirocrew chat --headless)")
@@ -139,7 +161,11 @@ Tool permission prompt (same keys as kiro-cli chat):
     )
     headless.add_argument("--cwd", metavar="DIR", help="Project directory for the chat (absolute)")
     headless.add_argument(
-        "--timeout", type=float, default=0, metavar="SECS", help="Wall-clock cap (exit 4)"
+        "--timeout",
+        type=float,
+        default=None,
+        metavar="SECS",
+        help="Wall-clock cap (exit 4); default 6 hours, 0 turns it off",
     )
     headless.add_argument(
         "--budget", type=float, default=0, metavar="CREDITS", help="Kiro credit cap (exit 5)"
@@ -194,7 +220,7 @@ Examples:
         "--folder",
         default=None,
         help='Only list jobs in this existing Schedule-page folder, by name or id; "-" '
-        'or "" lists jobs in no folder.',
+        "or --folder= lists jobs in no folder.",
     )
     cron_add = cron_sub.add_parser(
         "add",
@@ -232,7 +258,9 @@ Examples:
         dest="at",
         help="One-shot: fire once at this time and then delete the job. A Unix timestamp, "
         "or a time string ('5pm', 'in 30 minutes', 'tomorrow 9am', '2026-10-01 09:00') "
-        "read in --timezone, or in the default timezone when --timezone is omitted.",
+        "read in --timezone, or in the default timezone when --timezone is omitted. "
+        "An ISO 8601 time with its own zone ('2026-10-01T09:00:00Z', "
+        "'2026-10-01T09:00+02:00') names an instant and ignores --timezone.",
     )
     cron_add.add_argument(
         "--timezone",
@@ -343,6 +371,13 @@ Examples:
         help="Keep the job's wakes out of the chat sidebar",
     )
     cron_add.add_argument(
+        "--on-tab-close",
+        dest="on_tab_close",
+        choices=ON_TAB_CLOSE_VALUES,
+        default=None,
+        help=_ON_TAB_CLOSE_HELP,
+    )
+    cron_add.add_argument(
         "--silent",
         action="store_true",
         help="Suppress auto-delivery; agent controls notifications",
@@ -407,12 +442,12 @@ Examples:
         help=_ALERT_AFTER_HELP,
     )
     cron_update.add_argument("--cron", dest="cron_expr", help="New cron expression")
-    cron_update.add_argument("--channel", help='New channel ID ("" clears it)')
+    cron_update.add_argument("--channel", help="New channel ID (--channel= clears it)")
     cron_update.add_argument(
         "--agent",
         dest="agent",
         default=None,
-        help="New agent name (empty string resets to agent.default_agent, "
+        help="New agent name (--agent= resets to agent.default_agent, "
         "or the kirocrew agent when that is unset or not eligible)",
     )
     cron_update.add_argument(
@@ -420,7 +455,7 @@ Examples:
         dest="project_path",
         default=None,
         metavar="DIR",
-        help="New project directory for the job's agent session (empty string "
+        help="New project directory for the job's agent session (--project-path= "
         "clears it, back to the default directory)",
     )
     cron_update.add_argument(
@@ -433,21 +468,21 @@ Examples:
     cron_update.add_argument(
         "--folder",
         default=None,
-        help='Move the job to this Schedule-page folder, by name or id; "" moves it '
+        help="Move the job to this Schedule-page folder, by name or id; --folder= moves it "
         "out of its folder. A missing name is created through the running gateway.",
     )
     cron_update.add_argument(
         "--model",
         dest="model",
         default=None,
-        help='New model id for the agent wake; "" clears it, back to the default model',
+        help="New model id for the agent wake; --model= clears it, back to the default model",
     )
     cron_update.add_argument(
         "--timezone",
         dest="timezone",
         default=None,
         help="New IANA timezone the job's wall clock is read in (e.g. America/New_York, "
-        "or 'local'); \"\" resets it to the configured timezone, else 'local'",
+        "or 'local'); --timezone= resets it to the configured timezone, else 'local'",
     )
     cron_update.add_argument(
         "--persistent-session",
@@ -469,6 +504,13 @@ Examples:
         action=argparse.BooleanOptionalAction,
         default=None,
         help="Keep the job's wakes out of the chat sidebar, or show them again",
+    )
+    cron_update.add_argument(
+        "--on-tab-close",
+        dest="on_tab_close",
+        choices=ON_TAB_CLOSE_VALUES,
+        default=None,
+        help=_ON_TAB_CLOSE_HELP,
     )
     cron_update.add_argument(
         "--silent",
@@ -766,8 +808,8 @@ Examples:
             "Only remove lessons carrying this repo scope. A lesson's "
             "identity is (rule, repo_scope), so a scoped and a global lesson can "
             "share rule text; without this flag a matching substring removes both. "
-            "Omit to match every scope (the default). Pass an empty string to "
-            'target only the unscoped (global) rows: --repo-scope "".'
+            "Omit to match every scope (the default). Pass an empty value, "
+            "--repo-scope=, to target only the unscoped (global) rows."
         ),
     )
 
@@ -785,6 +827,8 @@ Examples:
   kirocrew artifact show cr-queue
   kirocrew artifact show cr-queue --version 2
   kirocrew artifact show cr-queue --meta
+  kirocrew artifact show cr-queue --docx cr-queue.docx
+  kirocrew artifact show cr-queue --xlsx cr-queue.xlsx
   kirocrew artifact update cr-queue --content-file widget.html
   kirocrew artifact versions cr-queue
   kirocrew artifact delete cr-queue
@@ -807,10 +851,27 @@ Examples:
     art_show.add_argument(
         "--version", type=positive_int, help="Specific version, 1 or more (default: current)"
     )
-    art_show.add_argument(
+    show_form = art_show.add_mutually_exclusive_group()
+    show_form.add_argument(
         "--meta",
         action="store_true",
         help="Print metadata as JSON instead of the content body",
+    )
+    show_form.add_argument(
+        "--docx",
+        metavar="FILE",
+        help=(
+            "Write a markdown or text artifact to a NEW Word file, one paragraph per source "
+            "line with only headings styled; an existing file is refused"
+        ),
+    )
+    show_form.add_argument(
+        "--xlsx",
+        metavar="FILE",
+        help=(
+            "Write the tables of a markdown or text artifact to a NEW spreadsheet file, one "
+            "sheet per table with every cell as text; an existing file is refused"
+        ),
     )
 
     art_save = art_sub.add_parser("save", help="Save a new artifact")
@@ -923,6 +984,17 @@ def register_memory_parser(sub: _Commands) -> None:
         action="store_true",
         help="Cancel a staged memory restore without changing active memory",
     )
+    mem_restore_choice.add_argument(
+        "--merge-from",
+        default=None,
+        help=(
+            "Add back only the rows a member store is missing, from a memory.db of the same "
+            "store (such as the one in a superseded-* copy); dry run unless --apply"
+        ),
+    )
+    mem_restore.add_argument(
+        "--apply", action="store_true", help="With --merge-from: write the merge"
+    )
     mem_create = mem_sub.add_parser(
         "create-store",
         help="Create a declared memory store's directory (use never creates it)",
@@ -982,14 +1054,23 @@ def register_memory_parser(sub: _Commands) -> None:
     )
     mem_forget = mem_sub.add_parser(
         "forget",
-        help="Delete one semantic memory key after you confirm it (owner only; "
-        "needs a terminal and the running gateway; not on native Windows)",
-        description="Delete one semantic memory key after you confirm it. Owner only: "
-        "it needs an interactive terminal and the running gateway, and it is not "
-        "available on native Windows, which has no dashboard Unix socket. There, "
-        "delete the key from the dashboard Memory page.",
+        help="Delete one semantic memory key, or every key a file lists, after you "
+        "confirm (owner only; needs a terminal and the running gateway; not on native Windows)",
+        description="Delete one semantic memory key, or every key a file lists, after you "
+        "confirm. Owner only: it needs an interactive terminal and the running gateway, "
+        "and it is not available on native Windows, which has no dashboard Unix socket. "
+        "There, delete the key from the dashboard Memory page.",
     )
-    mem_forget.add_argument("key", help="Semantic memory key to forget")
+    forget_target = mem_forget.add_mutually_exclusive_group(required=True)
+    forget_target.add_argument("key", nargs="?", help="Semantic memory key to forget")
+    forget_target.add_argument(
+        "--file",
+        dest="key_file",
+        default=None,
+        metavar="PATH",
+        help="File with one key per line (pref.* and lesson.* alike); shown once, "
+        "confirmed once by typing how many there are",
+    )
     mem_forget.add_argument(
         "--superseded-by",
         dest="superseded_by",
@@ -997,7 +1078,13 @@ def register_memory_parser(sub: _Commands) -> None:
         help="Live key that replaces this one; recorded on the tombstone",
     )
     mem_import = mem_sub.add_parser("import", help="Import memory from JSON file")
-    mem_import.add_argument("file", help="Path to JSON file (export format)")
+    mem_import.add_argument(
+        "file",
+        help=(
+            "Path to a JSON file written by `kirocrew memory export`: an object with "
+            "'semantic' and/or 'episodic' lists"
+        ),
+    )
     mem_import.add_argument(
         "--store", default=None, help="Store to import into (default: the default store)"
     )
@@ -1040,12 +1127,13 @@ def register_memory_parser(sub: _Commands) -> None:
         "--stage",
         default=None,
         choices=[
-            "relevance_rule",
             "lesson_origin_gate",
             "lesson_tier_policy",
             "fact_origin_gate",
             "member_lesson_dedup",
             "dream",
+            "inject_lessons_per_turn",
+            "lesson_topic_index",
         ],
         help="Only this stage, with its counts by day",
     )
@@ -1098,13 +1186,21 @@ def register_agent_parser(sub: _Commands) -> None:
             "the template's pinned model, then agent.model"
         ),
     )
+    agent_create.add_argument(
+        "--backend",
+        default=None,
+        help=(
+            "Agent harness the agent's own chat and its workers run on (kas, claude, "
+            "codex, ...); omitted, it inherits the harness Settings names for crew agents"
+        ),
+    )
     agent_update = agent_sub.add_parser("update", help="Update a Kiro Crew agent")
     agent_update.add_argument("name", help="Agent name to update")
     agent_update.add_argument("--kiro-agent", help="New kiro agent name")
     agent_update.add_argument("--workspace", help="New workspace name")
     agent_update.add_argument(
         "--display-name",
-        help='New label the dashboard shows; "" clears it back to the agent name',
+        help="New label the dashboard shows; --display-name= clears it back to the agent name",
     )
     agent_update.add_argument(
         "--memory-store",
@@ -1113,8 +1209,15 @@ def register_agent_parser(sub: _Commands) -> None:
     agent_update.add_argument(
         "--model",
         help=(
-            "New default model for the agent's sessions; \"\" or 'auto' clears the pin "
+            "New default model for the agent's sessions; --model= or 'auto' clears the pin "
             "so it follows the template's pinned model, then agent.model"
+        ),
+    )
+    agent_update.add_argument(
+        "--backend",
+        help=(
+            "New agent harness for the agent's own chat and its workers; --backend= clears "
+            "the pin so it inherits the harness Settings names for crew agents"
         ),
     )
     agent_delete = agent_sub.add_parser("delete", help="Delete a Kiro Crew agent")
@@ -1356,6 +1459,13 @@ Examples:
             "app's install directory (e.g. a ui/ symlinked to your source tree)"
         ),
     )
+    app_startup = app_sub.add_parser(
+        "startup",
+        help="Approve an app's ui.startup module to run on every dashboard load",
+        allow_abbrev=False,
+    )
+    app_startup.add_argument("name", help="App name")
+    app_startup.add_argument("--revoke", action="store_true", help="Withdraw the approval")
     app_init = app_sub.add_parser("init", help="Scaffold a new app")
     app_init.add_argument("name", help="App name (kebab-case)")
     app_init.add_argument("--dir", default=".", help="Output directory (default: current)")

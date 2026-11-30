@@ -77,7 +77,7 @@ import torch  # noqa: E402
 import uvicorn  # noqa: E402
 from fastapi.responses import PlainTextResponse  # noqa: E402
 from strands_decider import modeling  # noqa: E402
-from strands_decider.server import create_app  # noqa: E402
+from strands_decider.server import create_app, get_engine  # noqa: E402
 
 torch.set_num_threads(TORCH_THREADS)
 torch.set_num_interop_threads(1)
@@ -165,16 +165,26 @@ class _OneAtATime:
     Strands' endpoint is synchronous, so its framework runs each request on a
     thread pool of about 40 with no lock, and every inference uses
     ``TORCH_THREADS`` cores. Concurrent requests then oversubscribe the CPU until
-    each takes longer than the client waits, and an abandoned request is still
-    computed to the end. A request that cannot start within ``QUEUE_WAIT_SECS``
-    is answered 503 at once; the gate records it as a provider error and the
-    caller falls back as it does for any refused decision.
+    each takes longer than the client waits, and an abandoned request would
+    still be computed to the end. A request that cannot start within
+    ``QUEUE_WAIT_SECS`` is answered 503 at once; the gate records it as a
+    provider error and the caller falls back as it does for any refused
+    decision. ``stop_if_client_gone``, registered on each model layer, stops
+    the decision in progress before its next layer once its client has closed
+    the connection, so the lock is free for the next one.
     """
 
     def __init__(self, inner: Any, wait_secs: float) -> None:
         self.inner = inner
         self.wait_secs = wait_secs
         self.lock = asyncio.Lock()
+        # Set once the client of the decision in progress has gone.
+        self.client_gone = threading.Event()
+
+    def stop_if_client_gone(self, _layer: object, _inputs: object) -> None:
+        # Runs on the endpoint's worker thread before each model layer.
+        if self.client_gone.is_set():
+            raise ConnectionAbortedError("the client closed the connection")
 
     async def __call__(self, scope, receive, send):  # type: ignore[no-untyped-def]
         if scope["type"] != "http" or scope.get("path") != "/v1/systemone":
@@ -195,15 +205,36 @@ class _OneAtATime:
             )
             await send({"type": "http.response.body", "body": body})
             return
+        gone = self.client_gone = threading.Event()
+        watching: list[asyncio.Task[None]] = []
+
+        async def watch_client() -> None:
+            # Once the body is in, the server's next message is the disconnect.
+            await receive()
+            gone.set()
+
+        async def receive_then_watch():  # type: ignore[no-untyped-def]
+            message = await receive()
+            if not message.get("more_body") and not watching:
+                watching.append(asyncio.create_task(watch_client()))
+            return message
+
         try:
-            await self.inner(scope, receive, send)
+            await self.inner(scope, receive_then_watch, send)
+        except ConnectionAbortedError:
+            # Its client has gone: there is no one to answer and no error to log.
+            pass
         finally:
+            for task in watching:
+                task.cancel()
             self.lock.release()
 
 
-uvicorn.run(
-    _OneAtATime(_NullCriteriaToEmpty(app), QUEUE_WAIT_SECS),
-    host="127.0.0.1",
-    port=args.port,
-    log_level="warning",
-)
+gate = _OneAtATime(_NullCriteriaToEmpty(app), QUEUE_WAIT_SECS)
+# Strands has no step of its own to stop a decision at, but the Qwen base it
+# adapts calls each decoder layer as a module, so torch runs this check before
+# every layer.
+for layer in get_engine().model.torso.get_base_model().layers:
+    layer.register_forward_pre_hook(gate.stop_if_client_gone)
+
+uvicorn.run(gate, host="127.0.0.1", port=args.port, log_level="warning")

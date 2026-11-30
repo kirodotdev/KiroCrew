@@ -28,6 +28,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import shutil
 import subprocess
@@ -47,8 +48,26 @@ def _fail(msg: str, code: int = 2) -> NoReturn:
     raise SystemExit(code)
 
 
+def _which(name: str) -> str | None:
+    """shutil.which, except that on Windows only PATH's absolute entries are asked.
+
+    Windows' shutil.which tries the current directory before PATH, so a same-named
+    file in the folder the script runs from would be started instead.
+    """
+    if os.name != "nt":
+        return shutil.which(name)
+    exts = [e for e in (os.environ.get("PATHEXT") or ".COM;.EXE;.BAT;.CMD").split(";") if e]
+    for entry in os.environ.get("PATH", "").split(os.pathsep):
+        if os.path.isabs(entry):
+            for ext in exts:
+                candidate = os.path.join(entry, name + ext)
+                if os.path.isfile(candidate):
+                    return candidate
+    return None
+
+
 def _probe_node() -> str:
-    node = shutil.which("node")
+    node = _which("node")
     if not node:
         _fail(
             "node not found on PATH. Install Node.js (https://nodejs.org) — the "
@@ -71,7 +90,7 @@ def _probe_playwright(project: Path) -> None:
 
 
 def _ffmpeg() -> str | None:
-    return shutil.which("ffmpeg")
+    return _which("ffmpeg")
 
 
 def _convert(ffmpeg: str, webm: Path, out_dir: Path, name: str) -> tuple[Path, Path]:

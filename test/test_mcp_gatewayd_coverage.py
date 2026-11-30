@@ -30,7 +30,7 @@ import logging
 import os
 import sys
 from pathlib import Path
-from typing import Any, Optional, cast
+from typing import Any, Iterator, Optional, cast
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -1133,7 +1133,9 @@ class TestZombieDiagnostic:
         task = asyncio.create_task(
             gw._zombie_diagnostic(cast(Any, server), BackendPool(max_backends=1), set(), stop)
         )
-        await async_wait_until(lambda: diag.exists(), off_loop=True)
+        await async_wait_until(
+            diag.read_text, off_loop=True, ignoring=(FileNotFoundError, PermissionError)
+        )
         stop.set()
         await await_until(task)
 
@@ -1422,6 +1424,14 @@ class TestAmain:
 
 
 class TestMain:
+    @pytest.fixture(autouse=True)
+    def _forget_primed_config_keys(self) -> Iterator[None]:
+        from kiro_crew.config import validation
+
+        yield
+        for source in ("apps", "plugins"):
+            validation.replace_extension_config_keys(source, ())
+
     def test_exits_with_the_amain_return_code(self, monkeypatch):
         async def _rc() -> int:
             return 3
@@ -1439,6 +1449,30 @@ class TestMain:
         with pytest.raises(SystemExit) as excinfo:
             gw.main()
         assert excinfo.value.code == 0
+
+    def test_a_plugin_owned_section_is_known_before_the_first_config_load(
+        self, monkeypatch, caplog: pytest.LogCaptureFixture
+    ):
+        from kiro_crew.config import validation
+        from kiro_crew.platform import discovery
+        from kiro_crew.platform.admission import PluginManifest
+
+        monkeypatch.setattr(
+            discovery,
+            "refresh_installed_plugin_config_keys",
+            lambda: discovery.refresh_plugin_config_keys(
+                [PluginManifest(name="companion", config_keys=["companion-owned"])]
+            ),
+        )
+
+        async def _validate() -> int:
+            validation.validate_config_data({"companion-owned": {"enabled": True}})
+            return 0
+
+        monkeypatch.setattr(gw, "_amain", _validate)
+        with caplog.at_level(logging.WARNING), pytest.raises(SystemExit):
+            gw.main()
+        assert "unrecognized top-level keys" not in caplog.text
 
 
 # --- metric emitters ---------------------------------------------------------

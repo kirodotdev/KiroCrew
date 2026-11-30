@@ -1,5 +1,6 @@
 """Ordinary authentication stays independent of canonical memory routing."""
 
+import asyncio
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -90,7 +91,7 @@ async def test_missing_canonical_member_is_not_global(env):
     from kiro_crew.history import ConversationLog
 
     key = "dashboard:missing"
-    ConversationLog().update_metadata(key, {"memory_store": "member-bob"})
+    await asyncio.to_thread(ConversationLog().update_metadata, key, {"memory_store": "member-bob"})
     scope = await _shared.member_request_scope(request(env, session=key, internal=True))
     assert not scope.verified
     assert scope.store is None

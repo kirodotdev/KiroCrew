@@ -9,7 +9,7 @@ binds it by name.
 
 Instance fields written: ``_configured_extra_paths``, ``_extra_paths``.
 
-Instance fields read: ``_edition_extra_paths``.
+Instance fields read: ``_edition_extra_paths``, ``_roots_lock``.
 """
 
 from __future__ import annotations
@@ -33,9 +33,10 @@ from kiro_crew import skill_trust
 from kiro_crew.config import live
 from kiro_crew.config.loader import KiroCrewConfig, config_dir
 from kiro_crew.dep_sync import normalize as normalize_distribution_name
-from kiro_crew.platform_compat_links import is_link_or_junction
+from kiro_crew.platform_compat_links import is_link_or_junction, strip_extended_length_prefix
 from kiro_crew.release_channel import distribution_name
 from kiro_crew.security import is_sensitive_path, is_sensitive_resolved_path
+from kiro_crew.skill_runtime import catalog as _catalog
 
 #: The facade's logger, so a filter or a capture on ``kiro_crew.skills`` sees these records.
 logger = logging.getLogger("kiro_crew.skills")
@@ -416,11 +417,16 @@ def _recorded_bytes_match(path: str, data: bytes) -> bool:
 
 
 def _within_any(candidate: str, roots: tuple[str, ...]) -> bool:
-    """True when the already-resolved *candidate* equals one of *roots* or sits under it."""
-    cand = Path(candidate)
+    r"""True when the already-resolved *candidate* equals one of *roots* or sits under it.
+
+    Both sides lose Windows' extended-length prefix first, lexically, so a data
+    home spelled ``\\?\C:\...`` is the same root as its plain spelling.
+    """
+    cand = Path(strip_extended_length_prefix(candidate))
     for root in roots:
+        plain_root = Path(strip_extended_length_prefix(root))
         try:
-            if cand == Path(root) or cand.is_relative_to(root):
+            if cand == plain_root or cand.is_relative_to(plain_root):
                 return True
         except (OSError, ValueError):
             continue
@@ -879,9 +885,8 @@ def skills_dir() -> Path:
 async def _on_config_change(self, change: "live.ConfigChange") -> None:
     # Both halves run off-loop. The screening stats every configured root
     # (resolve + is_dir), and a root on a slow or network mount would stall the
-    # loop; the adoption then invalidates the persisted catalog, which takes
-    # SQLite's write lock and can wait out the busy timeout when another process
-    # holds it. Neither belongs on the gateway's event loop.
+    # loop; the adoption, which only retires in-memory lists, takes the next
+    # worker hop so the catalog bookkeeping stays off the loop as well.
     screened = await asyncio.to_thread(self._screen_extra_paths, change.new)
     await asyncio.to_thread(self._adopt_extra_paths, screened)
 
@@ -938,15 +943,16 @@ def _adopt_extra_paths(self, resolved_paths: list[Path]) -> None:
 
     Edition-contributed roots are preserved and stay LAST (lowest precedence);
     they come from the platform context, not config, so a config write must not
-    drop them. A root-set change is a full catalog invalidation, not just a
-    cleared list: the stored snapshot belongs to the OLD root set, and a walk
-    already in flight over those roots must not publish under the new scope, so
-    the persisted rows are dropped and the generation moved as well.
+    drop them. The adoption retires this loader's lists and moves the
+    generation, so no walk in flight over the old roots publishes under the new
+    scope; the stored rows stay, because they are filed by root set and no file
+    changed (see ``catalog._retire_root_set``).
     """
-    self._configured_extra_paths = resolved_paths
-    merged = list(resolved_paths)
-    for edition_path in self._edition_extra_paths:
-        if edition_path not in merged:
-            merged.append(edition_path)
-    self._extra_paths = merged
-    self._invalidate_iter_cache()
+    with self._roots_lock:
+        self._configured_extra_paths = resolved_paths
+        merged = list(resolved_paths)
+        for edition_path in self._edition_extra_paths:
+            if edition_path not in merged:
+                merged.append(edition_path)
+        self._extra_paths = merged
+        _catalog._retire_root_set(self)

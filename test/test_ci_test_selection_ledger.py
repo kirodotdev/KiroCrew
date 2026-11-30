@@ -87,8 +87,117 @@ def test_a_failing_file_the_verdict_would_skip_is_a_diff_caused_miss(
     assert fitted["tiers"]["B"]["rate"] == 0.0 and set(fitted["tiers"]["B"]) == {"rate", "upper95"}
     text = summary(tmp_path)
     assert "Misses caused by the diff: 1." in text and "Misses not caused by it: 0." in text
+    # The selected test_gate.py failed in the same run: selection would have left it red.
+    assert "In 1 run: 1 stayed red (a selected file failed too), 0 would have gone green." in text
+    # Only the line of misses caused by the diff counts runs.
+    assert text.count("stayed red") == 1
     assert "| #7 | aaaaaaaaaaaa | 1 | test/test_a.py | G |" in text
     assert "| G | 4 | 1 | 0 |" in text and "Days of data: 0.0." in text
+
+
+def test_a_rerun_held_red_only_by_a_selected_failure_is_left_to_read_by_hand(
+    gh: FakeGh, tmp_path: Path
+) -> None:
+    # Attempt 1: the selected test_gate.py and the skipped test_a.py fail in shard 2.
+    # Attempt 2: only test_a.py fails, so under selection the last attempt goes green.
+    gh.add(1, 7, [[job(11, 1), job(12, 2, "failure")], [job(13, 1), job(14, 2, "failure")]])
+    gh.logs[12] = ["test/test_gate.py", "test/test_a.py"]
+    gh.logs[14] = ["test/test_a.py"]
+
+    assert run_main(tmp_path) == 0
+
+    # A run's rows hold every attempt's failures under its newest attempt, so they
+    # cannot say which attempt test_gate.py failed in.
+    failures = {row["file"]: row for row in rows(tmp_path, "failure")}
+    assert {row["attempt"] for row in failures.values()} == {2}
+    assert failures["test/test_a.py"]["miss"] and not failures["test/test_gate.py"]["miss"]
+    assert (
+        "In 1 run: 0 stayed red (a selected file failed too), 0 would have gone green,"
+        " 1 rerun to read by hand (run 1)." in summary(tmp_path)
+    )
+
+
+def test_a_run_and_its_misses_carry_the_statuses_the_verdict_covered(
+    gh: FakeGh, tmp_path: Path
+) -> None:
+    covered = {"M": 2, "A": 1, "added_test": 3}
+    failed_run(gh, 1, 7, ["test/test_a.py"], verdict={**VERDICT, "covered": covered})
+    # A verdict written before the scorer had the field: it reads as none covered.
+    assert "covered" not in VERDICT
+    failed_run(gh, 2, 8, ["test/test_c.py"])
+    gh.add(3, 9, [[job(31, 1), job(32, 2)]])
+
+    assert run_main(tmp_path) == 0
+
+    by_run = {row["run"]: row["covered"] for row in rows(tmp_path, "run")}
+    assert by_run == {1: {"A": 1, "M": 2, "added_test": 3}, 2: {}, 3: {}}
+    assert all(ledger.valid_row(row) for row in rows(tmp_path))
+    text = summary(tmp_path)
+    assert "(a run counts under each it has): none 2; A: 1; M: 1; added_test: 1." in text
+    assert "| #7 | aaaaaaaaaaaa | 1 | test/test_a.py | G |  | A:1 M:2 added_test:3 |" in text
+    assert "| #8 | aaaaaaaaaaaa | 2 | test/test_c.py | G |  |  |" in text
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [[], "M", {"": 1}, {"M-1": 1}, {"M" * 21: 1}, {"M": 0}, {"M": True}, {"M": "1"}, {"M": 1.0}],
+)
+def test_a_covered_table_of_another_shape_is_no_verdict_and_no_row(bad: object) -> None:
+    assert ledger.parse_verdict(json.dumps({**VERDICT, "covered": bad})) is None
+    good = ledger.parse_verdict(json.dumps({**VERDICT, "covered": {"R": 1, "A": 3}}))
+    assert good is not None and good["covered"] == {"A": 3, "R": 1}
+    absent = ledger.parse_verdict(json.dumps(VERDICT))
+    assert absent is not None and absent["covered"] == {}
+    row = {**SKIP, "kind": "run", "verdict": "select", "tiers": {"A": 1}}
+    del row["reason"]
+    # A row an earlier pass wrote has no `covered`; it still reads.
+    assert ledger.valid_row(row) and ledger.valid_row({**row, "covered": {"D": 1}})
+    assert not ledger.valid_row({**row, "covered": bad})
+
+
+def test_a_run_carries_the_verdicts_unknown_files_and_timings_and_the_summary_totals_them(
+    gh: FakeGh, tmp_path: Path
+) -> None:
+    def scored(new: int, held: int, score: float) -> dict[str, Any]:
+        unknown = {"new": new, "never_runs": 0, "held": held}
+        return {**VERDICT, "unknown": unknown, "timings": {"fetch": 0.5, "score": score}}
+
+    failed_run(gh, 1, 7, ["test/test_a.py"], verdict=scored(2, 1, 1.25))
+    gh.add(2, 8, [[job(21, 1), job(22, 2)]], verdict=scored(0, 0, 3.0))
+    gh.add(3, 9, [[job(31, 1), job(32, 2)]], verdict=scored(5, 4, 0.75))
+    # A verdict written before the scorer had either field still makes a row.
+    assert "unknown" not in VERDICT and "timings" not in VERDICT
+    gh.add(4, 10, [[job(41, 1), job(42, 2)]])
+    gh.add(5, 11, [[job(51, 1), job(52, 2)]], verdict=scored(9, 9, 99.0), fork=True)
+    failed_run(gh, 6, 12, ["test/test_c.py"], verdict={**scored(9, 0, 99.0), **FULL})
+
+    assert run_main(tmp_path) == 0
+
+    by_run = {row["run"]: (row["unknown"], row["timings"]) for row in rows(tmp_path, "run")}
+    assert by_run[1] == ({"held": 1, "never_runs": 0, "new": 2}, {"fetch": 0.5, "score": 1.25})
+    assert by_run[6][1] == {"fetch": 0.5, "score": 99.0}
+    assert by_run[4] == ({}, {}) and all(ledger.valid_row(row) for row in rows(tmp_path))
+    text = summary(tmp_path)
+    # Over the fitted runs (same-repository `select` ones): no fork's, no `full` one's.
+    assert "| unknown.held | 3 | 5 | 1 | 4 | 4 |" in text
+    assert "| timings.fetch | 3 | 1.5 | 0.5 | 0.5 | 0.5 |" in text
+    assert "| timings.score | 3 | 5.0 | 1.25 | 3.0 | 3.0 |" in text
+    ten = [{"timings": {"score": n}} for n in range(10, 0, -1)]
+    assert ledger.measures.rows(ten) == [["timings.score", 10, 55, 5, 9, 10]]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [[], {"": 1}, {"new": -1}, {"new": True}, {"new": "1"}, {"new": float("nan")}, {"new": 10**7}],
+)
+def test_an_unknown_or_timings_table_of_another_shape_reads_as_none(bad: object) -> None:
+    for field in ledger.measures.FIELDS:
+        verdict = ledger.parse_verdict(json.dumps({**VERDICT, field: bad}))
+        assert verdict is not None and verdict[field] == {}
+        key = {name: value for name, value in SKIP.items() if name not in ("kind", "reason")}
+        row = ledger.run_rows(key, verdict, {}, set())[0]
+        assert ledger.valid_row(row) and row[field] == {}
+        assert not ledger.valid_row({**row, field: bad})
 
 
 def test_a_file_failing_on_another_pr_in_the_window_is_shared_and_reported_apart(
@@ -725,7 +834,7 @@ def test_no_summary_cell_can_carry_markup(gh: FakeGh, tmp_path: Path) -> None:
     assert run_main(tmp_path) == 0
 
     line = next(text for text in summary(tmp_path).splitlines() if "test/test_a.py" in text)
-    assert line == "| 1:x???b??team?? y | aaaaaaaaaaaa | 1 | test/test_a.py | G |  |"
+    assert line == "| 1:x???b??team?? y | aaaaaaaaaaaa | 1 | test/test_a.py | G |  |  |"
 
 
 # -- WINDOWS ------------------------------------------------------------------
@@ -752,7 +861,7 @@ def test_a_windows_only_failure_outside_windows_run_is_a_windows_miss_and_inside
     text = summary(tmp_path)
     assert "Windows misses caused by the diff: 1; on fork runs, not counted: 0." in text
     assert "| #7 | aaaaaaaaaaaa | 1 | test/test_win.py | os | shadow |  |  |" in text
-    assert "Windows-only failures: 2; os: 1; timing: 1; unclear: 0." in text
+    assert "Windows-only failures: 2; os: 1; timing: 1; unclear: 0; poisoned_shard: 0." in text
     # The Linux numbers hold the Linux failure alone.
     assert "Misses caused by the diff: 0." in text and "| A | 1 | 1 | 0 |" in text
 

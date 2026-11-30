@@ -157,6 +157,8 @@ _USER_AGENT = "AmazonQ-For-CLI/1.24.0 ua/2.0 os/linux lang/rust KiroCrew"
 # picks its authenticator from it and refuses such a token without it, as
 # ``auth/login/control_plane.cps_headers`` and kiro-cli both send it.
 TOKEN_TYPE_EXTERNAL_IDP = "EXTERNAL_IDP"
+#: The ``TokenType`` for a ``KIRO_API_KEY`` (``kiro_usage_api_key``), as kiro-cli sends it.
+TOKEN_TYPE_API_KEY = "API_KEY"
 _TIMEOUT_SECS = 15
 # Aggregate wall-clock budget across ALL candidate tokens. Each token can cost
 # several 15s requests (paged ListAvailableProfiles + GetUsageLimits), so without
@@ -1273,6 +1275,9 @@ def _get_usage(
         "origin": "AI_EDITOR",
         "profileArn": arn or _BUILDER_ID_PROFILE_ARN,
     }
+    if token_type == TOKEN_TYPE_API_KEY:
+        # The service finds a key's own profile: kiro-cli names none, under its own origin.
+        payload = {"origin": "KIRO_CLI"}
     if want_email:
         payload["isEmailRequired"] = True
     try:
@@ -1304,8 +1309,9 @@ def _get_usage(
         )
         return _Attempt(UsageResult(None, AUTH_OTHER, plan_without_limit=without_limit))
     # WHO the plan belongs to: the profile display name the ARN probe cached.
-    # Absent for individual Builder ID accounts, which have no profile.
-    account = _account_name(token, name_anchor)
+    # Absent for individual Builder ID accounts, which have no profile, and for
+    # a key, which is never probed (so no digest of it is made for the lookup).
+    account = None if token_type == TOKEN_TYPE_API_KEY else _account_name(token, name_anchor)
     if account:
         mapped["account"] = account
     if want_email:

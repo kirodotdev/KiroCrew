@@ -23,6 +23,7 @@ from kiro_crew.context import (
     prepare_store_vectors,
     reserve_memory_prefetch,
 )
+from kiro_crew.context_assembly.turn import recall_query
 from kiro_crew.dashboard.chat_folders import _resolve_folder_steering_dirs, slot_steering_principal
 from kiro_crew.dashboard.chat_tag_grants import refresh_cache as refresh_tag_grants_cache
 from kiro_crew.dashboard.chat_tags import resolve_board_tags
@@ -46,7 +47,7 @@ from kiro_crew.messaging.dispatch import (
     rearm_reinjection,
     rollback_skill_bodies,
 )
-from kiro_crew.prompt_segments import segments_of
+from kiro_crew.prompt_segments import SOURCE_INJECTED, SegmentedPrompt, segments_of
 
 if TYPE_CHECKING:
     from kiro_crew.context import ContextBuilder
@@ -1073,15 +1074,21 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                     raise
                 # The builder keeps essentials and reports unavailable learned memory.
                 logger.info("Member learned memory unavailable for context preparation")
-        # Every session-start build starts its message's embedding here, just
+        # Every session-start build starts its recall query's embedding here, just
         # ahead of itself, so the build joins it and waits within its deadline. A
         # pre-warmed session gets its only early embed here; after the cold-start embed in
         # `_turn_admit` (turn_admission), the same text is a cache hit or joins that inference.
+        _user_range = user_text_span(
+            _user_prepend_offset,
+            user_typed_len,
+            quick_prompt=_is_quick_prompt,
+            prompt_expanded=prompt_expanded,
+        )
         if _context_is_new and not _provider_has_history and not is_slash:
             await _prewarm_startup_query(
                 state,
                 slot,
-                message,
+                recall_query(message, _user_range),
                 memory_store=memory_store,
                 execution_context=execution_context,
             )
@@ -1098,6 +1105,19 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             _trigger_text = _jev_route_text
         else:
             _trigger_text = turn._skill_trigger_text
+        # On a Crew several people use, memory is everyone's. Who sent the
+        # message is already said by the ``[from: ...]`` line above; this adds
+        # the note that a remembered fact about a person may be another's. A
+        # turn no person sent (a wake, or one an app, a cron job, a subagent or
+        # the gateway drives) says nothing. "Shared" is the answer memory
+        # notices use. No writer is passed: a stored row's author is the public
+        # label with no provenance, which would read the owner as a network person.
+        _shared_crew = False
+        if turn._directive_user_origin and not _is_synthetic and not turn._turn_actor:
+            from kiro_crew.shared_crew.contracts import Principal
+            from kiro_crew.shared_crew.memory_changes import crew_is_shared
+
+            _shared_crew = crew_is_shared(state, Principal.unknown())
         # The budgets that cut a block record the cut as they write its notice;
         # the collection gathers them for the ``context/composed`` _turn_dispatch_gates writes.
         # It opens around the build alone, so only THIS turn's composition lands in
@@ -1137,21 +1157,22 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
                 # why the member identity travels separately.
                 member=slot.agent if slot.mode == "member" and slot.agent else "",
                 execution_context=execution_context,
-                user_text_range=user_text_span(
-                    _user_prepend_offset,
-                    user_typed_len,
-                    quick_prompt=_is_quick_prompt,
-                    prompt_expanded=prompt_expanded,
-                ),
+                user_text_range=_user_range,
                 user_span_out=_user_span,
                 needs_reinjection=_needs_reinjection,
                 steering_dirs=_folder_steering_dirs,
                 context_provider=client,
                 skill_trigger_text=_trigger_text,
+                trigger_skills=slot.trigger_skills,
                 # The same provenance the directive applier reads, so the
                 # prompt offers no tool that applier would refuse.
                 directive_user_origin=bool(turn._directive_user_origin),
                 **_thread_parent_kwargs,
+                # A chat option tap's leading ``/token`` stays the label it is.
+                quick_prompts=not turn._expansions_off,
+                # Passed only when set, so a Crew one person uses builds its
+                # message with exactly the arguments it always did.
+                **({"shared_crew": True} if _shared_crew else {}),
             )
             turn.full_message = full_message
         slot_ctx_omitted = dict(_ctx_omitted)
@@ -1172,6 +1193,12 @@ async def _turn_build_prompt(turn: _ChatTurn) -> None:
             turn._span_probe = _span_probe
             _span_base_len = len(full_message)
             turn._span_base_len = _span_base_len
+        if _synthetic_recovery_turn and turn._synthetic_payload:
+            # The runner wrote this turn's text (a tool-stall or refusal recovery
+            # naming the call's model-written title, a Stop hook's reason), so none
+            # of it is the person's: a picture it names stays a path.
+            full_message = SegmentedPrompt([(SOURCE_INJECTED, full_message)])
+            turn.full_message = full_message
         # The prompt's provenance as build_message marked it; the runner
         # re-applies it under the prefixes added below (chat_runner).
         _prompt_segments = segments_of(full_message)

@@ -10,6 +10,7 @@ import sys
 from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+from urllib.parse import urlencode
 
 import pytest
 from aiohttp import web
@@ -815,7 +816,8 @@ async def test_a_live_local_shell_is_closed_when_its_chat_is_bound(tmp_path, mon
     await client.start_server()
     try:
         ws = await client.ws_connect(
-            f"/api/ws/terminal/abc123?slot=main&cwd={tmp_path}",
+            "/api/ws/terminal/abc123",
+            params={"slot": "main", "cwd": str(tmp_path)},
             headers={"Origin": "http://localhost:5476"},
         )
         registry = app["state"]._terminal_sessions
@@ -861,7 +863,8 @@ async def test_a_shell_still_opening_when_its_chat_is_bound_is_closed(tmp_path, 
     await client.start_server()
     try:
         ws = await client.ws_connect(
-            f"/api/ws/terminal/abc123?slot=main&cwd={tmp_path}",
+            "/api/ws/terminal/abc123",
+            params={"slot": "main", "cwd": str(tmp_path)},
             headers={"Origin": "http://localhost:5476"},
         )
         assert await _error_code_of(ws) == "terminal_wrong_machine"
@@ -909,7 +912,7 @@ async def test_a_terminal_reconnects_to_its_shell_after_its_chat_is_closed(tmp_p
     app["state"]._slots = {"main": SimpleNamespace(key="main")}
     client = TestClient(TestServer(app))
     await client.start_server()
-    url = f"/api/ws/terminal/abc123?slot=main&cwd={tmp_path}"
+    url = "/api/ws/terminal/abc123?" + urlencode({"slot": "main", "cwd": str(tmp_path)})
     origin = {"Origin": "http://localhost:5476"}
     try:
         ws = await client.ws_connect(url, headers=origin)
@@ -969,7 +972,7 @@ async def test_a_gone_chats_shell_dying_mid_dial_opens_no_new_local_shell(tmp_pa
     app["state"]._slots = {"main": SimpleNamespace(key="main")}
     client = TestClient(TestServer(app))
     await client.start_server()
-    url = f"/api/ws/terminal/abc123?slot=main&cwd={tmp_path}"
+    url = "/api/ws/terminal/abc123?" + urlencode({"slot": "main", "cwd": str(tmp_path)})
     origin = {"Origin": "http://localhost:5476"}
     try:
         ws = await client.ws_connect(url, headers=origin)
@@ -1017,7 +1020,8 @@ async def test_a_failing_pty_test_leaves_no_shell_running(tmp_path, monkeypatch)
     with pytest.raises(AssertionError, match="a test failing mid-way"):
         try:
             await client.ws_connect(
-                f"/api/ws/terminal/abc123?cwd={tmp_path}",
+                "/api/ws/terminal/abc123",
+                params={"cwd": str(tmp_path)},
                 headers={"Origin": "http://localhost:5476"},
             )
             await async_wait_until(

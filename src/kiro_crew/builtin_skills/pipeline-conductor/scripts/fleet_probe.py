@@ -688,11 +688,13 @@ def _host_lines(cfg: dict[str, Any]) -> tuple[list[str], str]:
                 start_tok = _proc_starttime_ticks(proc_root, entry.name)
                 # argv is kept as a LIST, not just the space-joined string. The
                 # banned-operation rules are arg-shaped and must still see the
-                # joined form, but deciding whether this pid is a shell wrapper is
-                # a question about ARGUMENTS -- and once the NUL separators are
-                # replaced by spaces, an argument containing a space is
-                # indistinguishable from two arguments, so `-o pipefail -c` cannot
-                # be parsed back out of it.
+                # joined form, but deciding whether this pid is a shell wrapper, or
+                # which program it runs, is a question about ARGUMENTS -- and once
+                # the NUL separators are replaced by spaces, an argument containing
+                # a space is indistinguishable from two arguments, so neither
+                # `-o pipefail -c` nor a program path holding a space can be parsed
+                # back out of it. The joined form is read by the rules and nothing
+                # else.
                 #
                 # Only the TRAILING empty is dropped, and only because
                 # ``/proc/<pid>/cmdline`` is NUL-TERMINATED: its final split element
@@ -706,12 +708,25 @@ def _host_lines(cfg: dict[str, Any]) -> tuple[list[str], str]:
                 while argv and argv[-1] == "":
                     argv.pop()
                 cmd = " ".join(argv).strip()
+                # A built-in rule reads argv[0] by its file name alone. argv[0] is one
+                # path and never shell text, so a folder on it can supply neither the
+                # runner's name nor a token boundary: ``/work/pytest dir/.venv/bin/python
+                # tool.py -n 8`` runs no pytest. A lone element may be a title the process
+                # rewrote into a whole command line, so it is read as written. An
+                # operator's rule is a statement about the command line as written, and
+                # keeps the whole of it.
+                builtin_argv = argv
+                if len(argv) > 1:
+                    builtin_argv = [argv[0].replace("\\", "/").rpartition("/")[2], *argv[1:]]
+                builtin_cmd = " ".join(builtin_argv).strip()
             except OSError:
                 continue
             if cmd:
                 hit = None
                 for rx in banned_res:
-                    hit = rx.search(cmd)
+                    hit = (
+                        rx.search(builtin_cmd) if rx.pattern in _BUILTIN_SHAPES else rx.search(cmd)
+                    )
                     if hit is not None:
                         break
                 if hit is None:
@@ -788,7 +803,7 @@ def _host_lines(cfg: dict[str, Any]) -> tuple[list[str], str]:
                 # stop a worker that was not the offender -- so the cwd decides
                 # which counter it lands in, and only fleet-owned or unreadable
                 # matches are printed at all.
-                cwd_class = _owner_class(entry, fleet, cmd)
+                cwd_class = _owner_class(entry, fleet, argv)
                 if cwd_class == "foreign":
                     foreign += 1
                     continue

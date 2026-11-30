@@ -37,6 +37,8 @@ import urllib.parse
 from dataclasses import dataclass
 from typing import Any
 
+from kiro_crew.connections.callback_timing import _CALLBACK_PAGE_WAIT_SECS
+
 logger = logging.getLogger(__name__)
 
 #: The switch: the feature preview ``dashboard.feature_previews.crew_oauth``
@@ -130,6 +132,9 @@ _REFRESH_SKEW_SECS = 120.0
 #: How long one consent may stay open.
 SIGN_IN_TTL_SECS = 600.0
 _HTTP_TIMEOUT_SECS = 20.0
+_PAGE_SIGNED_IN = "Signed in. You can close this tab and return to Kiro Crew."
+_PAGE_NOT_FINISHED = "Sign-in did not finish. Return to Kiro Crew to see why, then connect again."
+_PAGE_PENDING = "Kiro Crew is still finishing the sign-in. Return to Kiro Crew to see the result."
 #: Refresh errors that mean the stored refresh token is dead (after one re-read).
 _DEAD_GRANT_ERRORS = frozenset(
     {"bad_refresh_token", "invalid_grant", "invalid_refresh_token", "unauthorized_client"}
@@ -501,6 +506,19 @@ def configured_entry_routed(slug: str) -> bool | None:
     return None
 
 
+def routed_custom_key(name: str, url: str, headers: Any, declared_type: str) -> str:
+    """The :func:`custom_key` a chat reaches this owner-added row through, else ``""``. Blocking.
+
+    :func:`routed_slug` for the chat backend over the row's url, headers and
+    type (a legacy SSE server keeps its own path), so the row agrees with the bridge.
+    """
+    from kiro_crew.connections.oauth_clients import provider_for_server
+
+    entry = {"url": url, "headers": headers, "type": declared_type}
+    key = routed_slug(name, entry, provider_for_server)
+    return key if is_custom_key(key) else ""
+
+
 def owns(slug: str) -> bool:
     """Whether Crew's sign-in serves *slug* on this gateway: Connect, status. Blocking."""
     return manages(slug) and configured_entry_routed(slug) is not False
@@ -677,14 +695,19 @@ async def _post_token(slug: str, form: dict[str, str]) -> dict[str, Any]:
     """POST the token endpoint; the decoded JSON answer. Never logs a value."""
     import aiohttp
 
+    from kiro_crew.http_proxy import resolve_proxy
+
     timeout = aiohttp.ClientTimeout(total=_HTTP_TIMEOUT_SECS)
+    url = _ENDPOINTS[slug]["token"]
     try:
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.post(
-                _ENDPOINTS[slug]["token"],
+                url,
                 data=form,
                 headers={"Accept": "application/json"},
                 allow_redirects=False,
+                proxy=proxy,
             ) as resp:
                 if resp.status >= 400:
                     # Google and Asana answer a dead refresh token with a 400 whose
@@ -760,6 +783,9 @@ class SignIn:
         self._verifier = generate_code_verifier()
         self._challenge = generate_code_challenge(self._verifier)
         self._done: asyncio.Future[str] = asyncio.get_running_loop().create_future()
+        # True once the swap and the write landed, False when they did not: what
+        # the consent tab says after the code arrives.
+        self._settled: asyncio.Future[bool] = asyncio.get_running_loop().create_future()
         self._runner: Any = None
         self.url = ""
         self.bound_port = 0
@@ -824,8 +850,13 @@ class SignIn:
         """Hold this consent's own callback listener on loopback *port*."""
         from aiohttp import web
 
+        from kiro_crew.connections.crew_oauth_dcr import titled_page
+
+        async def _answer(request: Any) -> Any:
+            return titled_page(await self._callback(request))
+
         app = web.Application()
-        app.router.add_get(path, self._callback)
+        app.router.add_get(path, _answer)
         self._runner = web.AppRunner(app, access_log=None)
         await self._runner.setup()
         # Loopback only, the exact host and port the operator registered, and only
@@ -878,7 +909,15 @@ class SignIn:
             self._done.set_exception(CrewOAuthError(callback_refusal(request.query.get("error"))))
             return web.Response(text="Sign-in was not completed. You can close this tab.")
         self._done.set_result(code)
-        return web.Response(text="Signed in. You can close this tab and return to Kiro Crew.")
+        try:
+            ok = await asyncio.wait_for(asyncio.shield(self._settled), _CALLBACK_PAGE_WAIT_SECS)
+        except asyncio.TimeoutError:
+            return web.Response(text=_PAGE_PENDING)
+        return web.Response(text=_PAGE_SIGNED_IN if ok else _PAGE_NOT_FINISHED)
+
+    def _settle(self, ok: bool) -> None:
+        if not self._settled.done():
+            self._settled.set_result(ok)
 
     async def finish(self, store: TokenStore | None = None) -> None:
         """Wait for the callback, swap the code, store the pair. Raises :class:`CrewOAuthError`."""
@@ -930,12 +969,17 @@ class SignIn:
                     await asyncio.to_thread(target.replace, self.slug, tokens)
 
         self._write = asyncio.ensure_future(_swap_and_write())
-        await asyncio.shield(self._write)
-        if self._dcr is not None:
-            # One custody: the harness's own grant for this URL goes (RFC §4.2).
-            from kiro_crew.connections.crew_oauth_dcr import drop_harness_grants
+        try:
+            await asyncio.shield(self._write)
+            if self._dcr is not None:
+                # One custody: the harness's own grant for this URL goes (RFC §4.2).
+                from kiro_crew.connections.crew_oauth_dcr import drop_harness_grants
 
-            await drop_harness_grants(self.slug, self._project_dirs)
+                await drop_harness_grants(self.slug, self._project_dirs)
+        except BaseException:
+            self._settle(False)
+            raise
+        self._settle(True)
 
     async def _dcr_exchange(self, code: str) -> dict[str, Any]:
         """The DCR code swap; a client the vendor does not know is forgotten."""
@@ -958,6 +1002,8 @@ class SignIn:
         self._closing = True
         if not self._done.done():
             self._done.cancel()
+        # A tab still waiting is answered before its listener closes.
+        self._settle(False)
         runner, self._runner = self._runner, None
         if runner is not None:
             await runner.cleanup()
@@ -1104,6 +1150,8 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
     """Upstream revoke of *tokens* in the vendor's shape; best effort, never raises."""
     import aiohttp
 
+    from kiro_crew.http_proxy import resolve_proxy
+
     if slug in DCR_SLUGS or is_custom_key(slug):
         from kiro_crew.connections.crew_oauth_dcr import revoke
 
@@ -1124,11 +1172,13 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
             values = {"token": token or tokens.refresh or tokens.access}
             if client is not None:
                 values.update(client_id=client.client_id, client_secret=client.client_secret)
+            proxy = await asyncio.to_thread(resolve_proxy, endpoint["revoke"])
             async with aiohttp.ClientSession(timeout=timeout) as session:
                 async with session.post(
                     endpoint["revoke"],
                     data={k: values[k] for k in form_fields},
                     allow_redirects=False,
+                    proxy=proxy,
                 ) as resp:
                     ok_field = endpoint.get("revoke_ok_field")
                     if resp.status != 200 or not ok_field:
@@ -1140,15 +1190,18 @@ async def _revoke(slug: str, tokens: Tokens) -> bool:
                         return False
                     return isinstance(body, dict) and body.get(ok_field) is True
         auth = aiohttp.BasicAuth(client.client_id, client.client_secret)
+        url = _ENDPOINTS[slug]["revoke"].format(
+            client_id=urllib.parse.quote(client.client_id, safe="")
+        )
+        proxy = await asyncio.to_thread(resolve_proxy, url)
         async with aiohttp.ClientSession(timeout=timeout) as session:
             async with session.delete(
-                _ENDPOINTS[slug]["revoke"].format(
-                    client_id=urllib.parse.quote(client.client_id, safe="")
-                ),
+                url,
                 json={"access_token": tokens.access},
                 auth=auth,
                 headers={"Accept": "application/vnd.github+json"},
                 allow_redirects=False,
+                proxy=proxy,
             ) as resp:
                 return resp.status in (204, 404)
     except (CrewOAuthError, aiohttp.ClientError, asyncio.TimeoutError, OSError):

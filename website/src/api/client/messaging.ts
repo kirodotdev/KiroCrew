@@ -71,11 +71,16 @@ export interface SlackConfigData extends SlackCodeSwitchFields {
   /** What an unset default folder means: the auto folder (top level), its id
    *  once it exists, and the agent an earlier release created it with. */
   code_channel_auto_folder?: SlackCodeAutoFolder
+  /** `slack.conductor_mode`, "Always use conductor mode", as chosen: new threads
+   *  open as Conductor threads and new code channels run in conductor mode. null
+   *  (or absent) is never chosen: threads start as normal chats, and new code
+   *  channels follow `code_channel_defaults.conductor_mode`. */
+  conductor_mode?: boolean | null
   /** The conductor mode agent (`agent.crew_mode_agent`) "Always use conductor mode" runs. */
   code_channel_conductor_agent?: string
-  /** Whether `config.local.json` sets `slack.code_channel_defaults.conductor_mode`:
+  /** Whether `config.local.json` sets `slack.conductor_mode`:
    *  `pinned` or `unreadable` disables the switch (the PUT refuses a change). */
-  code_channel_conductor_mode_overlay_state?: 'pinned' | 'unreadable' | 'absent'
+  conductor_mode_overlay_state?: 'pinned' | 'unreadable' | 'absent'
   /** The agents the code-channel default-agent picker offers; null when they
    *  could not be listed. */
   code_channel_agents?: string[] | null
@@ -108,7 +113,8 @@ export interface SlackCodeChannelDefaults {
   reasoning_effort: string | null
   /** "trust_reads" | "trust"; null is "ask" (Normal). */
   approval_mode?: string | null
-  /** "Always use conductor mode": true when on; null/absent is off. */
+  /** Read-only: "Always use conductor mode" as a new code channel reads it, which
+   *  is the earlier code-channel key while `slack.conductor_mode` is unset. */
   conductor_mode?: boolean | null
 }
 
@@ -175,21 +181,24 @@ export interface SlackManifestStatus {
   app_dm_url?: string | null
 }
 
-/** One person on `slack.shared_access.user_ids`, as Slack answered for them. */
+/** One person on `slack.shared_access.user_ids`, and whether they are admitted. */
 export interface SlackSharedUser {
   user_id: string
-  /** Slack display or real name; "" when Slack gave none. */
+  /** Slack display or real name; "" when Slack gave none or was not asked. */
   name: string
-  /** Slack confirmed the id: same workspace, a person, not deactivated, not the owner. */
+  /** Admitted: on the list ("listed"), or confirmed by Slack ("ok") when
+   *  `verify_with_slack` is on. */
   confirmed: boolean
-  /** "ok" | "user_not_found" | "bot_user" | "deactivated" | "other_workspace" |
-   *  "owner" | "unverifiable" | "malformed_id" */
+  /** "listed" | "ok" | "user_not_found" | "bot_user" | "deactivated" |
+   *  "other_workspace" | "owner" | "unverifiable" | "malformed_id" */
   reason: string
 }
 
 /** GET /api/slack/shared-access. */
 export interface SlackSharedAccessData {
   enabled: boolean
+  /** Slack checks each listed id (`slack.shared_access.verify_with_slack`); absent on an older gateway. */
+  verify_with_slack?: boolean
   users: SlackSharedUser[]
   /** True on a remote session: writes are accepted from this machine only. */
   read_only: boolean
@@ -219,8 +228,11 @@ export interface SlackConfigSave extends Partial<Record<SlackCodeSwitchKey, bool
   show_in_session_list?: boolean
   /** Sent only when changed; turning Code channels on never sends it. */
   code_channel_dispatch?: boolean
+  /** `slack.conductor_mode`, "Always use conductor mode". Sent only when changed;
+   *  an off is stored as false. */
+  conductor_mode?: boolean
   /** Keys sent replace the stored value (null clears); omitted keys are kept. */
-  code_channel_defaults?: Partial<SlackCodeChannelDefaults>
+  code_channel_defaults?: Partial<Omit<SlackCodeChannelDefaults, 'conductor_mode'>>
 }
 
 /** Discord config as returned by GET /api/discord/config (secret masked). */
@@ -243,8 +255,27 @@ export interface DiscordConfigData {
   reactions_enabled: boolean
   /** Surface the model's reasoning as a Discord subtext note. Default off. */
   show_thinking: boolean
+  /** The "Finished in … · ctx …%" line under each reply. Default on. */
+  show_timing_footer?: boolean
   /** Sidebar folder this channel's sessions are filed into ("" = off, the default). */
   session_folder?: string
+  /**
+   * The connected bot's invite links (OAuth authorize URLs): server threads, and
+   * DMs only. Empty while the bot is not connected, since the application id comes
+   * from the live connection.
+   */
+  install_url?: string
+  install_url_dm_only?: string
+}
+
+/** GET /api/discord/intents: what Discord says the bot's Message Content intent is set to. */
+export interface DiscordIntentsData {
+  /** "limited" is on, capped at 100 servers until the app is verified. */
+  message_content: 'enabled' | 'limited' | 'disabled' | 'unknown'
+  /** The app's id (a snowflake), or "" when the check got no answer. */
+  application_id: string
+  /** Why the check got no answer: a status code or an error type. */
+  error: string
 }
 
 /** Telegram config as returned by GET /api/telegram/config (secret masked). */
@@ -283,6 +314,7 @@ export interface DiscordConfigSave {
   soft_threshold_pct: number
   reactions_enabled: boolean
   show_thinking: boolean
+  show_timing_footer?: boolean
   /** Sidebar folder this channel's sessions are filed into ("" = off, the default). */
   session_folder?: string
 }
@@ -624,7 +656,8 @@ export function createMessagingEndpoints({ get, post, put, del, j }: ClientTrans
     removeSlackSharedUser: (userId: string) => del('/api/slack/shared-access/users/' + encodeURIComponent(userId)).then(j) as Promise<{ ok: boolean }>,
     // Discord integration config
     getDiscordConfig: () => get('/api/discord/config').then(j) as Promise<DiscordConfigData>,
-    saveDiscordConfig: (body: Partial<DiscordConfigSave>) => put('/api/discord/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; verify_warning: string }>,
+    getDiscordIntents: () => get('/api/discord/intents').then(j) as Promise<DiscordIntentsData>,
+    saveDiscordConfig: (body: Partial<DiscordConfigSave>) => put('/api/discord/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; verify_warning: string; reconnect_error?: string }>,
     // Telegram integration config
     getTelegramConfig: () => get('/api/telegram/config').then(j) as Promise<TelegramConfigData>,
     saveTelegramConfig: (body: Partial<TelegramConfigSave>) => put('/api/telegram/config', body).then(j) as Promise<{ ok: boolean; restart_required: boolean; verify_warning: string }>,

@@ -59,9 +59,12 @@ _WEBSITE = "website"
 # The offline browser floor adds ten member memory scenarios to the base floor,
 # one that opens the link `dashboard_preview` hands a crewmate, seven resize
 # sequences across the phone breakpoint (chat-form-switch-anchor.spec.ts), and
-# one that keeps an SVG artifact's own stylesheet inside it, and one that sizes
-# an SVG drawn from its view box alone (both artifacts.spec.ts).
-MIN_EXECUTED_SPECS = 253
+# one that keeps an SVG artifact's own stylesheet inside it, one that sizes
+# an SVG drawn from its view box alone (both artifacts.spec.ts), and one that
+# walks the transcript's speaker headings (chat-heading-walk.spec.ts), and eight
+# that list what still needs an inline-permitting script policy
+# (strict-script-policy.spec.ts).
+MIN_EXECUTED_SPECS = 262
 
 # Skips are silent passes. A spec should seed its preconditions rather than skip
 # when they are absent, so the intended steady state is zero. Specs excluded by
@@ -564,9 +567,15 @@ def _run_playwright(
 
 def _node_major(node_bin: str) -> int | None:
     """Return the major version of ``node_bin``, or None if it can't run."""
+    from kiro_crew.testing.wait import default_timeout
+
     try:
         out = subprocess.check_output(
-            [node_bin, "--version"], text=True, encoding="utf-8", stderr=subprocess.DEVNULL
+            [node_bin, "--version"],
+            text=True,
+            encoding="utf-8",
+            stderr=subprocess.DEVNULL,
+            timeout=default_timeout(),
         ).strip()
     except (OSError, subprocess.CalledProcessError):
         return None

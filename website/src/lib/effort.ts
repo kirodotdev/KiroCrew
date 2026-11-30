@@ -8,6 +8,7 @@
 
 import { isNotFoundError } from '../api/apiError'
 import { i18nT } from '../i18n/t'
+import { supportsEffort } from '../providers/modelRegistry'
 
 /**
  * Catalog KEY for each effort level's display label. '' = provider/model default.
@@ -72,12 +73,14 @@ const HAIKU_VERSION_RE = /haiku[-_.]?(\d{1,2})(?:[-_.](\d{1,2}))?(?!\d)/
 
 /**
  * True when the Haiku id `model` is version 5.5 or later — mirrors the backend
- * `haiku_supports_effort`. A missing minor counts as 0; an id whose version
- * cannot be read answers false, so an unknown Haiku keeps the control hidden.
+ * `haiku_supports_effort`. A missing minor counts as 0. An id with no readable
+ * version is the bare `haiku` alias Claude Code resolves to its current Haiku,
+ * so the registry row that owns the alias answers; a spelling no row owns
+ * answers false, so an unknown Haiku keeps the control hidden.
  */
 export function haikuSupportsEffort(model: string): boolean {
   const match = HAIKU_VERSION_RE.exec(model.toLowerCase())
-  if (!match) return false
+  if (!match) return supportsEffort(model) === true
   const major = Number(match[1])
   const minor = Number(match[2] ?? 0)
   const [minMajor, minMinor] = HAIKU_EFFORT_MIN_VERSION
@@ -123,6 +126,30 @@ export function effortOffOnAuto(
 ): boolean {
   return providerTakesEffort && !capabilitiesFailed && !effortSupported
     && (shownModel || '').trim().toLowerCase() === 'auto'
+}
+
+/**
+ * The level a chip names in place of `shown` (the slot's level, else the
+ * default), and the level the serving model does not offer.
+ *
+ * The slot keeps a level the model does not offer, for a model that does, and
+ * the live session reports `effort_unapplied` (that level) with `effort_running`
+ * (what runs, `''` when the model decides and the level has no name). The chip then names
+ * what runs. For a slot's own pick, the report must name `shown` so a stale
+ * capability answer cannot replace a newer pick. For an inherited level, the
+ * chip trusts only a pair the server computed for an inherited level
+ * (`effort_inherited`), because the server resolves crew pins that `shown`
+ * may not include, and a pair it computed for a pick says nothing about the
+ * level a slot with no pick inherits. Anything else leaves `shown` as it is.
+ */
+export function effortInForce(
+  shown: string,
+  caps: { effort_unapplied?: string; effort_running?: string; effort_inherited?: boolean } | undefined,
+  shownIsOwnPick: boolean,
+): { level: string; notOffered: string } {
+  const unapplied = caps?.effort_unapplied
+  if (!unapplied || (shownIsOwnPick ? unapplied !== shown : !caps?.effort_inherited)) return { level: shown, notOffered: '' }
+  return { level: caps?.effort_running || '', notOffered: unapplied }
 }
 
 /**

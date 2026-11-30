@@ -6,6 +6,7 @@ from __future__ import annotations
 import base64
 
 import pytest
+from named_cases_helpers import named_cases
 from redaction_structured_cases import (
     HEX,
     PEM_BEGIN,
@@ -154,7 +155,8 @@ def test_a_long_lower_case_value_is_generated_and_masked() -> None:
     assert redact("SMTP_PASSWORD=qwhzkxmvbnlptrsd")[0] == f"SMTP_PASSWORD={TAG}"
 
 
-@pytest.mark.parametrize(
+_DOCUMENTED_TOKEN_EXAMPLE = named_cases(
+    "test_a_documented_token_example_stays",
     "text",
     [
         "SLACK_BOT_TOKEN=xoxb-your-bot-token",
@@ -164,8 +166,6 @@ def test_a_long_lower_case_value_is_generated_and_masked() -> None:
         "STRIPE_SECRET_KEY=sk_test_YOUR_KEY_HERE",
     ],
 )
-def test_a_documented_token_example_stays(text: str) -> None:
-    assert redact(text)[0] == text
 
 
 def test_an_unlisted_name_in_a_url_query_stays() -> None:
@@ -207,7 +207,8 @@ def test_a_command_line_password(text: str, expected: str, rule: str) -> None:
     assert _secret_rules(text) == [rule]
 
 
-@pytest.mark.parametrize(
+_FLAG_THAT_IS_NO_PASSWORD = named_cases(
+    "test_a_flag_that_is_no_password_stays",
     "text",
     [
         "mysql -u root -p mydb",
@@ -221,8 +222,6 @@ def test_a_command_line_password(text: str, expected: str, rule: str) -> None:
         "docker login --password-stdin r.example.test",
     ],
 )
-def test_a_flag_that_is_no_password_stays(text: str) -> None:
-    assert redact(text)[0] == text
 
 
 def test_a_netrc_default_entry() -> None:
@@ -231,7 +230,8 @@ def test_a_netrc_default_entry() -> None:
     assert _secret_rules(text) == ["netrc.password"]
 
 
-@pytest.mark.parametrize(
+_TEXT_THAT_IS_NO_NETRC_PASSWORD = named_cases(
+    "test_text_that_is_no_netrc_password_stays",
     "text",
     [
         "machine h.example.test login bob password",
@@ -240,8 +240,6 @@ def test_a_netrc_default_entry() -> None:
         "machine h.example.test login bob password your-password",
     ],
 )
-def test_text_that_is_no_netrc_password_stays(text: str) -> None:
-    assert redact(text)[0] == text
 
 
 def test_a_basic_value_with_a_placeholder_password_stays() -> None:
@@ -304,7 +302,8 @@ def test_a_four_character_curl_user_password_is_masked() -> None:
     assert redact("curl -u u:Zx9a http://h/")[0] == f"curl -u u:{TAG} http://h/"
 
 
-@pytest.mark.parametrize(
+_ORDINARY_TEXT = named_cases(
+    "test_ordinary_text_is_not_masked",
     "text",
     [
         "token count=5",
@@ -313,7 +312,18 @@ def test_a_four_character_curl_user_password_is_masked() -> None:
         "token=words like this",
     ],
 )
-def test_ordinary_text_is_not_masked(text: str) -> None:
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        *_DOCUMENTED_TOKEN_EXAMPLE,
+        *_FLAG_THAT_IS_NO_PASSWORD,
+        *_TEXT_THAT_IS_NO_NETRC_PASSWORD,
+        *_ORDINARY_TEXT,
+    ],
+)
+def test_text_that_holds_no_credential_stays(text: str) -> None:
     assert redact(text)[0] == text
 
 
@@ -326,27 +336,18 @@ def test_a_short_elided_example_stays(name: str) -> None:
     assert redact(f"{name}=sk-...")[0] == f"{name}=sk-..."
 
 
-@pytest.mark.parametrize("ellipsis", ["...", "\u2026"])
-@pytest.mark.parametrize("name", ["password", "secret"])
-@pytest.mark.parametrize("head", ["hunter2", "Ab3xY9q", "Zq81Lm"])
-def test_a_short_real_looking_value_cut_by_an_ellipsis_is_masked(
-    name: str, head: str, ellipsis: str
-) -> None:
-    assert redact(f"{name}={head}{ellipsis}")[0] == f"{name}={TAG}"
+_SHORT_REAL_LOOKING_HEAD = named_cases(
+    "test_a_short_real_looking_value_cut_by_an_ellipsis_is_masked",
+    "head",
+    ["hunter2", "Ab3xY9q", "Zq81Lm"],
+)
 
+_VERY_SHORT_HEAD = named_cases(
+    "test_a_very_short_value_cut_by_an_ellipsis_is_masked", "head", ["lemon", "abc12", "a.b.c"]
+)
 
-@pytest.mark.parametrize("ellipsis", ["...", "\u2026"])
-@pytest.mark.parametrize("name", ["password", "secret"])
-@pytest.mark.parametrize("head", ["lemon", "abc12", "a.b.c"])
-def test_a_very_short_value_cut_by_an_ellipsis_is_masked(
-    name: str, head: str, ellipsis: str
-) -> None:
-    assert redact(f"{name}={head}{ellipsis}")[0] == f"{name}={TAG}"
-
-
-@pytest.mark.parametrize("ellipsis", ["...", "\u2026"])
-@pytest.mark.parametrize("name", ["password", "secret"])
-@pytest.mark.parametrize(
+_SHORT_WORD_AND_SEPARATOR_HEAD = named_cases(
+    "test_a_short_word_and_separator_cut_by_an_ellipsis_is_masked",
     "head",
     [
         "lemon-",
@@ -358,9 +359,14 @@ def test_a_very_short_value_cut_by_an_ellipsis_is_masked(
         "sk--lemon",  # a doubled separator after the stub
     ],
 )
-def test_a_short_word_and_separator_cut_by_an_ellipsis_is_masked(
-    name: str, head: str, ellipsis: str
-) -> None:
+
+
+@pytest.mark.parametrize("ellipsis", ["...", "\u2026"])
+@pytest.mark.parametrize("name", ["password", "secret"])
+@pytest.mark.parametrize(
+    "head", [*_SHORT_REAL_LOOKING_HEAD, *_VERY_SHORT_HEAD, *_SHORT_WORD_AND_SEPARATOR_HEAD]
+)
+def test_a_short_head_cut_by_an_ellipsis_is_masked(name: str, head: str, ellipsis: str) -> None:
     assert redact(f"{name}={head}{ellipsis}")[0] == f"{name}={TAG}"
 
 

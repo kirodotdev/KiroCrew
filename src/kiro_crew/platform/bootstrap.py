@@ -12,6 +12,7 @@ the default context under the enterprise profile (see
 
 from __future__ import annotations
 
+import dataclasses
 import logging
 import threading
 import time
@@ -38,7 +39,6 @@ from kiro_crew.platform.defaults import (
     DefaultCapabilityManager,
     DefaultCloudInstancePolicyProvider,
     DefaultCredentialPolicy,
-    DefaultDashboardContributor,
     DefaultDeniedRuleProvider,
     DefaultEmbeddingSource,
     DefaultExternalAccessPolicy,
@@ -55,7 +55,6 @@ from kiro_crew.platform.defaults import (
     DefaultPromptSourceProvider,
     DefaultProviderRegistry,
     DefaultPublishRegistry,
-    DefaultRemoteProvisionerProvider,
     DefaultSandboxPolicy,
     DefaultSkillDiscoveryProvider,
     DefaultSlackEnterpriseGate,
@@ -112,6 +111,69 @@ def boot_platform(cfg: "KiroCrewConfig") -> PlatformContext:
             return current_context()
         ctx = bootstrap_context(cfg)
         _BOOTED = True
+        return ctx
+
+
+#: The slots the backend SDK's own controls read, and so the only edition parts a
+#: process that runs no boot installs: the sandbox's dirs and session masks, the
+#: credential PATTERNS the redaction applies (a policy that holds no secret), the
+#: security floor, the operator-switchable denied rules, the executable resolver
+#: the sandbox wrapper asks, and the governance ceiling. Every other slot is the
+#: public default, so no edition identity, token-vending, browser-cookie, model,
+#: speech, tunnel or remote-launch provider is reachable through that process's
+#: context.
+UNBOOTED_POLICY_SLOTS: tuple[str, ...] = (
+    "sandbox",
+    "credentials",
+    "security",
+    "denied_rules",
+    "agent_executable",
+    "governance",
+)
+
+
+def _policy_only(composed: PlatformContext, cfg: "KiroCrewConfig") -> PlatformContext:
+    """The public default context carrying only *composed*'s :data:`UNBOOTED_POLICY_SLOTS`."""
+    default = build_default_context(cfg, profile=composed.profile)
+    kept = {slot: getattr(composed, slot) for slot in UNBOOTED_POLICY_SLOTS}
+    return dataclasses.replace(default, **kept)
+
+
+def resolve_context_unbooted() -> PlatformContext:
+    """The active context for a process that runs no boot, composing it if needed.
+
+    For code that reaches the sandbox and redaction chokepoints in a process that is
+    not a gateway: a spawned app backend calling the backend SDK. An installed
+    context, or the standalone default :func:`current_context` builds, is returned
+    as it is. On a profile with no installed context, where :func:`current_context`
+    refuses, the context boot would install is composed and checked exactly as boot
+    does it (:func:`_composed_and_checked`: discovery, the contract version, the
+    security floor and every ceiling gate), and only its
+    :data:`UNBOOTED_POLICY_SLOTS` are installed, over the public default for every
+    other slot: the process gets the edition's policy and none of its credential
+    providers. None of boot's registrations run, so this process gains no edition
+    ACP backend, no ``agent_backend`` narrowing and no publish provider, and
+    ``_BOOTED`` stays unset: a later :func:`boot_platform` still boots in full. A composition boot
+    would refuse raises the same ``PlatformCompositionError``, and nothing is
+    installed. Blocking (it loads config and may load the companion): call it off
+    the event loop.
+    """
+    try:
+        return current_context()
+    except PlatformCompositionError:
+        pass
+    with _BOOT_LOCK:
+        # Another thread may have installed one while this one waited.
+        try:
+            return current_context()
+        except PlatformCompositionError:
+            pass
+        # deferred (not a cycle): the config loader stays off this module's import path.
+        from kiro_crew.config.loader import KiroCrewConfig
+
+        cfg = KiroCrewConfig.load()
+        ctx = _policy_only(_composed_and_checked(cfg), cfg)
+        set_context(ctx)
         return ctx
 
 
@@ -338,6 +400,11 @@ class LazyRelayTunnelProvider:
     def public_url(self) -> str:
         return self._loaded.public_url() if self._loaded is not None else ""
 
+    def own_endpoint_id(self) -> str:
+        """The relay provider's ``own_endpoint_id``, or "" while no tunnel has started."""
+        own = getattr(self._loaded, "own_endpoint_id", None)
+        return own() if own is not None else ""
+
     def enabled(self) -> bool:
         # Built only once relay_selected said yes, which is what the provider's
         # own settings answer (RelaySettings.from_config).
@@ -373,6 +440,13 @@ def build_default_context(
     the standalone load does not consult a bundled resource here.
     """
     governance = load_security_policy()
+    # circular import: the lane's provider module subclasses this package's defaults, so it is
+    # read here, at composition, rather than while ``kiro_crew.platform`` initialises.
+    from kiro_crew.managed_env.provider import (
+        ManagedEnvDashboardContributor,
+        ManagedEnvProvisionerProvider,
+    )
+
     return PlatformContext(
         contract_version=CONTRACT_VERSION,
         profile=profile,
@@ -405,10 +479,13 @@ def build_default_context(
         memory_files=DefaultMemoryFilesProvider(),
         tunnel=_public_tunnel_provider(cfg),
         telemetry=DefaultTelemetryProvider(),
-        dashboard=DefaultDashboardContributor(),
+        # The default contributor plus the managed-environment lane, which mounts its
+        # routes always and stays inert (404, no sign-in profile) while the crew_client
+        # preview is off.
+        dashboard=ManagedEnvDashboardContributor(),
         jail=DefaultJailProvider(),
         mobile_connect=DefaultMobileConnectProvider(),
-        remote_provisioners=DefaultRemoteProvisionerProvider(),
+        remote_provisioners=ManagedEnvProvisionerProvider(),
         cloud_instance_policy=DefaultCloudInstancePolicyProvider(),
         feedback=DefaultFeedbackTrackerProvider(),
         browser_credentials=DefaultBrowserCredentialProvider(),
@@ -460,14 +537,14 @@ def _refresh_stt_for_edition(cfg: "KiroCrewConfig") -> None:
         )
 
 
-def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
-    """Build, validate, install, and return the active platform context.
+def _composed_and_checked(cfg: "KiroCrewConfig") -> PlatformContext:
+    """The context boot installs, built and validated, with nothing installed yet.
 
-    Standalone: returns the all-defaults context.  LTS build with no
-    companion: the all-defaults context under the enterprise profile.  Otherwise
-    non-standalone: discovers the companion context (fail-closed), validates the
-    contract version and the ADD-only security floor, then installs it as the
-    process-global context.
+    Standalone: the all-defaults context.  LTS build with no companion: the
+    all-defaults context under the enterprise profile.  Otherwise non-standalone:
+    the companion context (fail-closed discovery), with the contract version and
+    the ADD-only security floor checked.  Every gate below runs on the final
+    context, so a caller that installs the answer installs only what boot would.
     """
     eps = plugin_entry_points()
     profile = resolve_profile(cfg, entry_points=eps)
@@ -511,7 +588,17 @@ def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
     from kiro_crew.speech_providers import validate_speech_registry
 
     validate_speech_registry(ctx.speech)
+    return ctx
 
+
+def bootstrap_context(cfg: "KiroCrewConfig") -> PlatformContext:
+    """Build, validate, install, and return the active platform context.
+
+    :func:`_composed_and_checked`, installed as the process-global context, then
+    the registrations a booted process runs once (edition ACP backends, the
+    ``agent_backend`` narrowing, publish providers) and the edition's STT re-read.
+    """
+    ctx = _composed_and_checked(cfg)
     set_context(ctx)
 
     from kiro_crew.config.sections_stt import warn_deferred_stt_providers
@@ -602,13 +689,14 @@ def _unknown_verdict_reason(*, start: bool = False) -> str:
     *start* is whether the help probe answered and the v3 start after it did not.
     """
     from kiro_crew.agent_sdk.drivers.acp import kiro_cli_spawn_binary
+    from kiro_crew.shell_quoting import shell_quoted
 
     binary = kiro_cli_spawn_binary()
     if binary is None:
         return "no trusted kiro-cli was found"
     if start:
-        return f"`{binary} acp --agent-engine v3` did not finish"
-    return f"`{binary} acp --help` did not run"
+        return f"`{shell_quoted(binary)} acp --agent-engine v3` did not finish"
+    return f"`{shell_quoted(binary)} acp --help` did not run"
 
 
 def _gap_reason(reason: str) -> str:
@@ -617,11 +705,12 @@ def _gap_reason(reason: str) -> str:
     Stats only; never raises.
     """
     from kiro_crew.agent_sdk.drivers.acp import kiro_cli_spawn_binary
+    from kiro_crew.shell_quoting import shell_quoted
 
     binary = kiro_cli_spawn_binary()
     if binary is None:
         return reason
-    return f"{reason} (read from the help `{binary} acp --help` printed)"
+    return f"{reason} (read from the help `{shell_quoted(binary)} acp --help` printed)"
 
 
 def apply_kas_cli_floor(

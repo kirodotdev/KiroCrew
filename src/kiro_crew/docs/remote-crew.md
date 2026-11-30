@@ -50,6 +50,9 @@ differently.
 | Needed on the remote | `sshd` | the SSM agent and an instance role for SSM |
 | Revoking access | rotate or remove the key | edit the IAM policy |
 
+On a Windows gateway the add form starts on **AWS SSM**, because the SSH tunnel is
+not supported there. A form filled in from an add link stays on SSH.
+
 Choose **SSH** for a machine you already `ssh` into — a dev host, a home server,
 anything with an `~/.ssh/config` entry. It is the shorter path: if
 `ssh <host>` works without a password prompt, so does this.
@@ -91,6 +94,17 @@ launcher registers that record for you, and the task runs no gateway to reach.
    (`ec2-user` by default — an Ubuntu image usually needs `ubuntu` here).
    Only the profile **name** is stored; credentials come from the AWS CLI's own
    chain.
+
+   For an instance that an Auto Scaling group replaces from time to time, the
+   target can say where to find the current id instead: `asg:<group name>` (the
+   group's one `InService` instance) or `param:<parameter name>` (an SSM
+   parameter whose value is the id). The hub looks it up with the crew's own
+   profile and region each time it builds the tunnel, and never saves the
+   answer, so the next reconnect reaches the replacement on its own. The lookup
+   needs `autoscaling:DescribeAutoScalingGroups` or `ssm:GetParameter`. While the
+   group has no `InService` instance, or more than one (for a moment during a
+   rolling replacement), the crew does not connect: **Connect** says why, and a
+   crew whose tunnel dropped keeps retrying on its own for up to an hour.
 3. Click **Connect**. The hub opens the tunnel and mints the token.
 
 The registry file (`~/.kiro/crew/instances.json`) holds connection coordinates
@@ -181,7 +195,9 @@ The window shows the remote's own transcript, running state and pending approval
 Send, stop, approve, continue, regenerate and rewind call the remote's own routes,
 so its prompts, tools and model all run over there, against its agents and
 workspace. Nothing is stored on this machine, and every reply is redacted before
-it renders.
+it renders. When a security rule blocks a command there and the crew offers to
+override it, the window offers only Reject; to run the command anyway, allow it on
+that machine's own dashboard.
 
 Two things follow from the split:
 
@@ -323,7 +339,8 @@ viewer answers that it is not set up.
 
 Once a list is loaded, the Crew switcher in the top header gains a **Remote Crews**
 group. It lists the Crews the control plane lists for you, each with its name,
-**Shared** or **Private**, and its status. It is one list with the SSH, SSM and
+**Shared** or **Private**, and its status. Your own Crew on this machine is not a
+remote one, so it is left out here; it shows in the list on your other machines. It is one list with the SSH, SSM and
 Fargate Crews this dashboard reaches itself: those sit above the relay rows under
 the same heading, each reading **Private** with its source and its host. A Crew is **online**, and choosing its
 row opens it, only while the relay reports its tunnel connected. A Crew whose host
@@ -546,6 +563,22 @@ first time such a Crew connects, the log and the bell say once that people the r
 lets open it can now reach it. Without the key, a Shared Crew does not connect, and
 the tunnel status names `tunnel.relay_lease_credential`. A host with a workload
 identity never falls back to the sign-in.
+
+The lease key does not run the Crew's chats. For the Crew's model turns to use
+the same key, put it in the data home's `.env` as `KIRO_API_KEY`, turn on
+`agent.kas_api_key_sign_in`, and restart:
+
+```bash
+kirocrew config set agent.kas_api_key_sign_in true
+kirocrew restart
+```
+
+Without the setting, Kiro Crew's own engine ignores the key and a chat asks for a
+Kiro sign-in; only kiro-cli's route reads the key unasked. A stored Kiro Crew
+sign-in, even an expired one, still wins over the key (`kirocrew kas logout`
+removes it). On this route the agent's own commands can read the key, so anyone
+who can chat on the Crew can read it.
+
 A Shared Crew pod under the Restricted Pod Security Standard has no inner sandbox;
 set `agent.sandbox_allow_unsandboxed_exec=true` and the container is the only
 boundary; `agent.sandbox_allow_no_isolation=true` quiets the per-process warning
@@ -630,7 +663,8 @@ reports the first broken link, which is usually the whole answer.
 | `ssh_unreachable` / `ssm_unreachable` | The hub cannot reach the machine at all. Check the host alias and your key, or that the SSM agent is online. |
 | `ssh_unreachable` or a connect error that names a refused `session-manager-plugin` | The host's `ProxyCommand` runs the plugin, and the hub will not run the installed copy, for example one that AWS's macOS package left owned by another account. Apply the fix the message names, then reconnect. Each connect checks the plugin again, so no restart is needed. |
 | `ssh_client_missing` | The machine running Kiro Crew has no usable `ssh`, so nothing reached the remote host. Install the OpenSSH client (on Windows, the optional OpenSSH Client feature) or put `ssh` on the gateway's PATH, then reconnect. |
-| `ssm_target_missing` | SSM lists no managed node with this crew's `ssm_target`. If the instance was terminated or replaced (an Auto Scaling instance refresh gives it a new id), edit the crew and set `ssm_target` to the new id. Otherwise check the AWS profile and region, and that the instance has registered with SSM (agent running, instance profile granting `AmazonSSMManagedInstanceCore`). |
+| `ssm_target_missing` | SSM lists no managed node with this crew's `ssm_target`. If the instance was terminated or replaced (an Auto Scaling instance refresh gives it a new id), edit the crew and set `ssm_target` to the new id, or name its group with `asg:` (see [Adding an instance](#adding-an-instance)); for an `asg:` or `param:` crew, wait until the new instance's agent registers, or update the parameter. Otherwise check the AWS profile and region, and that the instance has registered with SSM (agent running, instance profile granting `AmazonSSMManagedInstanceCore`). |
+| `ssm_target_unresolved` | The crew's `asg:` or `param:` target did not name exactly one instance: the reason says whether the group or parameter is missing, the group has no or several `InService` instances, the parameter holds something other than an instance id, or the read was refused (the profile needs `autoscaling:DescribeAutoScalingGroups` or `ssm:GetParameter`). |
 | `ssm_access_denied` | Your AWS profile was refused `ssm:SendCommand` on the instance. Add the three SSM permissions under [SSH or SSM](#ssh-or-ssm-which-transport) to the profile's IAM policy. |
 | `ssm_user_unknown` | The **Remote user** does not exist on the instance (Ubuntu images use `ubuntu`, not `ec2-user`). Set **Remote user** in **Edit settings**. |
 | `remote_wrong_port` | A Kiro Crew gateway answers on the instance, on another port than the one you configured. Set **Remote port** to the port the reason names. |
