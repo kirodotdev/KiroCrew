@@ -87,6 +87,8 @@ def test_a_failing_file_the_verdict_would_skip_is_a_diff_caused_miss(
     assert fitted["tiers"]["B"]["rate"] == 0.0 and set(fitted["tiers"]["B"]) == {"rate", "upper95"}
     text = summary(tmp_path)
     assert "Misses caused by the diff: 1." in text and "Misses not caused by it: 0." in text
+    # The selected test_gate.py failed in the same run: selection would have left it red.
+    assert "In 1 run: 1 stayed red (a selected file failed too), 0 would have gone green." in text
     assert "| #7 | aaaaaaaaaaaa | 1 | test/test_a.py | G |" in text
     assert "| G | 4 | 1 | 0 |" in text and "Days of data: 0.0." in text
 

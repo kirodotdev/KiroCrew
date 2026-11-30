@@ -353,6 +353,35 @@ def events(rows: list[Row]) -> list[Row]:
     return out
 
 
+def miss_line(title: str, misses: list[Row], failures: list[Row], by_run: bool) -> str:
+    """A summary line of misses: their count, and with `by_run` the runs they fall in."""
+    return f"{title}: {len(misses)}." + (run_outcomes(misses, failures) if by_run else "")
+
+
+def run_outcomes(misses: list[Row], failures: list[Row]) -> str:
+    """The runs `misses` fall in, and what selection would have left each of them, as one sentence.
+
+    The Linux bar asks whether selection ever turns a red run green, so a run counts once
+    however many files it missed. A run stays red when, in the same attempt, a file selection
+    would have run failed too and did not pass on a rerun; otherwise it would have gone green.
+    Empty when there is no miss.
+    """
+    runs = sorted({(str(row["run"]), str(row["attempt"])) for row in misses})
+    if not runs:
+        return ""
+    held_red = {
+        (str(row["run"]), str(row["attempt"]))
+        for row in failures
+        if not row.get("miss") and not row.get("rerun_green")
+    }
+    red = sum(1 for run in runs if run in held_red)
+    noun = "run" if len(runs) == 1 else "runs"
+    return (
+        f" In {len(runs)} {noun}: {red} stayed red (a selected file failed too),"
+        f" {len(runs) - red} would have gone green."
+    )
+
+
 def reasons(row: Row) -> str:
     """The reasons a classified row is not diff-caused, as one table cell."""
     named = [key for key in REASONS if row.get(key)]

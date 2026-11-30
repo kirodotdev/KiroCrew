@@ -852,6 +852,11 @@ Turning selection off on them is safe.
   show the shard as one event. A Windows miss that stays counted, was never
   rerun and is its file's only failure in 14 days carries the note `one_off` in
   the Windows miss table: it changes no count, and a person reads those rows.
+- **The Linux misses are also counted by run.** The bar asks whether selection
+  would ever turn a red run green, so the summary's line of misses caused by the
+  diff also gives the runs they fall in. A run stayed red when a file selection
+  would have run failed in the same attempt and did not pass on a rerun;
+  otherwise it would have gone green.
 - **The Windows auto-off line says whether the pass settled.** A pass reads the
   newest runs first and stops at its budget, so what clears a failure may sit
   in a run it has not reached. A pass that left a listed run unread is not
