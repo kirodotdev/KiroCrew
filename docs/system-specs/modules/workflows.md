@@ -1835,9 +1835,15 @@ caller class:
   `/run_intent`, `/definitions/{ref}/run`, `/runs/{run_id}/rerun`): a dashboard-user request (no
   `internal_auth`, `app == ""`) must be the dashboard owner
   (`require_owner_dashboard_request`, 403 `owner_only`). An `X-Internal-Secret`
-  loopback caller (the chat `workflow_*` MCP tools) and a manifest-scoped app token
-  keep the controls that already govern them. `POST /api/spawn` and
-  `POST /api/crons` gate the dashboard-user class the same way.
+  loopback caller (the chat `workflow_*` MCP tools) keeps the controls that already
+  govern it. `POST /api/spawn` and `POST /api/crons` gate the dashboard-user class
+  the same way.
+- **App-owned callers** are refused on every workflow route that runs
+  `_private_memory_refusal` (launch, author, list, detail, cancel, rerun) with 403
+  `dashboard_user_required` and an error that says why: an app token, and an
+  internal caller whose session an app owns, such as a script cron the app
+  registered with `ctx.cron.add_job` (`derive_caller_app` reads the job's
+  `created_by="app:<name>"`). Pinned by `test/test_workflow_definition_handlers.py`.
 - **Definition create and update, run promotion, and update from a run** (its
   preview included) are owner-only for every caller.
 - **Run list, detail, cancel and rerun** go through `workflow_memory.authorize_run`
