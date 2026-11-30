@@ -536,6 +536,16 @@ def glob_matches(rel: str, pattern: str) -> bool:
         return False
 
 
+def _glob_max_depth(pattern: str) -> Optional[int]:
+    """The deepest folder level, below the search root, that can hold a match for ``pattern``,
+    or ``None`` when any level can: a pattern with no ``/`` matches the file name anywhere and
+    ``**`` spans segments. Otherwise each ``/`` is one level, and each ``[`` may open a class
+    that matches one more ``/``."""
+    if "/" not in pattern or "**" in pattern:
+        return None
+    return pattern.count("/") + pattern.count("[")
+
+
 class Workspace:
     def __init__(
         self,
@@ -725,16 +735,21 @@ class Workspace:
             lines.append(f"[{len(entries) - MAX_LIST_ENTRIES} more entries not shown]")
         return "\n".join(lines) or "(empty)"
 
-    def _walk(self, base: str):
+    def _walk(self, base: str, max_depth: Optional[int] = None):
+        """Yield the files below ``base``, entering at most ``max_depth`` levels of folders."""
         for dirpath, dirnames, filenames in os.walk(base):
             dirnames[:] = sorted(d for d in dirnames if d not in SKIP_DIRS)
+            if max_depth is not None:
+                rel = os.path.relpath(dirpath, base)
+                if (0 if rel == os.curdir else rel.count(os.sep) + 1) >= max_depth:
+                    dirnames.clear()
             for name in sorted(filenames):
                 yield os.path.join(dirpath, name)
 
     def glob(self, pattern: str, path: str) -> str:
         base = self.resolve(path)
         found = []
-        for full in self._walk(base):
+        for full in self._walk(base, _glob_max_depth(pattern)):
             rel = os.path.relpath(full, base).replace(os.sep, "/")
             if glob_matches(rel, pattern):
                 found.append(self.rel(full))
