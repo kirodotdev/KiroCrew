@@ -1037,3 +1037,59 @@ class TestKirocrewMcpInvocation:
             cmd, args = _kirocrew_mcp_invocation("mcp-core")
         assert cmd == sys.executable
         assert args == ["-s", "-P", "-m", "kiro_crew", "mcp-core"]
+
+    def test_chat_servers_unwrap_a_pip_console_script_to_python_oo(
+        self, tmp_path: Path, nonbundled_python_without_user_site
+    ):
+        """A console script cannot take ``-OO``, so a chat server runs its
+        shebang interpreter with it on the command line (never in the env);
+        other servers and other launcher shapes keep the console script."""
+        from kiro_crew.agent import _kirocrew_mcp_invocation
+
+        python = tmp_path / "bin" / "python3"
+        python.parent.mkdir()
+        python.write_bytes(b"")
+        python.chmod(0o755)
+        script = tmp_path / "bin" / "kirocrew"
+        script.write_text(
+            f"#!{python}\nimport sys\nfrom kiro_crew._bootstrap import main\nsys.exit(main())\n"
+        )
+        wrapper = tmp_path / "bin" / "kirocrew-wrapper"
+        wrapper.write_text('#!/bin/bash\nexec "$DIR/python3.12" -s -P -m kiro_crew "$@"\n')
+
+        resolve = "kiro_crew.agent._resolve_kirocrew_bin"
+        usable = "kiro_crew.agent._opt2_bytecode_usable"
+        with patch(resolve, return_value=str(script)), patch(usable, return_value=True):
+            assert _kirocrew_mcp_invocation("mcp-core") == (
+                str(python),
+                ["-s", "-OO", "-P", "-m", "kiro_crew", "mcp-core"],
+            )
+            assert _kirocrew_mcp_invocation("mcp-secrets") == (str(script), ["mcp-secrets"])
+        # No opt-2 bytecode to find or write: -OO would compile from source each start.
+        with patch(resolve, return_value=str(script)), patch(usable, return_value=False):
+            assert _kirocrew_mcp_invocation("mcp-core") == (str(script), ["mcp-core"])
+        with patch(resolve, return_value=str(wrapper)), patch(usable, return_value=True):
+            assert _kirocrew_mcp_invocation("mcp-core") == (str(wrapper), ["mcp-core"])
+        python.unlink()  # a dead shebang interpreter keeps the console script
+        with patch(resolve, return_value=str(script)), patch(usable, return_value=True):
+            assert _kirocrew_mcp_invocation("mcp-core") == (str(script), ["mcp-core"])
+
+    def test_opt2_bytecode_is_unusable_when_writes_are_off(self, monkeypatch):
+        from kiro_crew.agent import _opt2_bytecode_usable
+
+        monkeypatch.setattr(sys, "dont_write_bytecode", True)
+        assert _opt2_bytecode_usable() is False
+
+    def test_opt2_bytecode_is_usable_when_the_package_cache_is_writable(
+        self, tmp_path: Path, monkeypatch
+    ):
+        import kiro_crew
+        from kiro_crew.agent import _opt2_bytecode_usable
+
+        package = tmp_path / "kiro_crew"
+        (package / "__pycache__").mkdir(parents=True)
+        monkeypatch.setattr(kiro_crew, "__file__", str(package / "__init__.py"))
+        monkeypatch.setattr(sys, "dont_write_bytecode", False)
+        assert _opt2_bytecode_usable() is True
+        (package / "__pycache__").rmdir()  # no cache dir and no opt-2 pyc
+        assert _opt2_bytecode_usable() is False

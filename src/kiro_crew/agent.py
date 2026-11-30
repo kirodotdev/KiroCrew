@@ -80,12 +80,15 @@ from kiro_crew.agent_files import (
 )
 from kiro_crew.agent_parts.kirocrew_launcher import (
     _KIROCREW_BIN,
+    _OO_MCP_SUBCOMMANDS,
     _bin_is_usable,
+    _console_script_python,
     _interpreter_runnable,
     _kirocrew_bin_subpath,
     _kirocrew_mcp_invocation,
     _launcher_works,
     _migrations_dir,
+    _opt2_bytecode_usable,
     _refresh_windows_forwarder,
     _resolve_kirocrew_bin,
     _stale_mcp_purge_marker,

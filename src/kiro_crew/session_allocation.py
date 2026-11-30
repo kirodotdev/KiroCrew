@@ -1133,7 +1133,12 @@ class SessionAllocationService:
                 start_priority=start_priority,
                 runtime=runtime if host_chosen else None,
             )
-        assert won_race_session is session
+        # A real check, not an assert: under ``python -O`` the caller would go on
+        # with a session this call did not register.
+        if won_race_session is not session:
+            raise RuntimeError(
+                f"open_task_session({key!r}): registered session does not match the one returned"
+            )
         await session.semaphore.acquire()
         session.turn_owner = asyncio.current_task()
         try:

@@ -10,6 +10,7 @@ here; see :mod:`kiro_crew.agent_parts`.
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import shutil
 import sys
@@ -362,6 +363,11 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
     identity, the process tree runs ``python.exe``. When the sibling
     interpreter is missing (corrupted bundle), fall back to
     ``sys.executable``, which inside the bundle IS that interpreter.
+
+    For a chat server in :data:`_OO_MCP_SUBCOMMANDS`, a pip console script is
+    unwrapped to the interpreter its shebang names — ``<python> [-s] -OO -P -m
+    kiro_crew <sub>`` — because a console script cannot take ``-OO``. Every other
+    launcher and server keeps the forms above.
     """
     bin_path = _resolve_kirocrew_bin()
     if bin_path == "kirocrew":  # unresolved sentinel from _resolve_kirocrew_bin
@@ -381,7 +387,74 @@ def _kirocrew_mcp_invocation(subcommand: str) -> tuple[str, list[str]]:
             return argv[0], argv[1:]
         argv = platform_compat.isolated_python_argv("-P", "-m", "kiro_crew", subcommand)
         return argv[0], argv[1:]
+    if subcommand in _OO_MCP_SUBCOMMANDS and _opt2_bytecode_usable():
+        script_python = _console_script_python(Path(bin_path))
+        if script_python is not None:
+            argv = platform_compat.isolated_python_argv(
+                "-OO", "-P", "-m", "kiro_crew", subcommand, executable=script_python
+            )
+            return argv[0], argv[1:]
     return bin_path, [subcommand]
+
+
+#: The chat MCP servers that start with ``python -OO`` (asserts and docstrings
+#: dropped): about 35 MB less per chat on a pip or source install. Each was
+#: audited: none reads ``__doc__``, no assert in its loaded code is the only check
+#: on input, and its ``tools/list`` is byte-identical. The flag goes on the
+#: command line, never ``PYTHONOPTIMIZE``, so the helper scripts a server runs
+#: (some call ``__doc__.splitlines()``) do not inherit it. Only ``multiprocessing``
+#: spawn children copy it (``memory_reconcile_child``, audited: no asserts, no
+#: ``__doc__``).
+#: Never ``-O`` alone, which saves nothing and compiles opt-1 bytecode nobody ships.
+_OO_MCP_SUBCOMMANDS = frozenset(
+    {"mcp-core", "mcp-work", "mcp-panel", "mcp-dashboard", "mcp-cron", "mcp-mate", "mcp-guide"}
+)
+
+
+def _opt2_bytecode_usable() -> bool:
+    """Whether a ``-OO`` server can find or write opt-2 bytecode for ``kiro_crew``.
+
+    Without it (a root-owned ``pip install``, a read-only image, bytecode writes
+    turned off) every start would compile the package from source, so the
+    servers keep their plain launch there.
+    """
+    if sys.dont_write_bytecode:
+        return False
+    import kiro_crew as _mc  # noqa: PLC0415  circular import (see _resolve_kirocrew_bin)
+
+    package = Path(_mc.__file__).resolve().parent
+    cached = importlib.util.cache_from_source(str(package / "__init__.py"), optimization=2)
+    return os.path.isfile(cached) or os.access(package / "__pycache__", os.W_OK)
+
+
+def _console_script_python(path: Path) -> Path | None:
+    """The interpreter of a pip ``kirocrew`` console script, else ``None``.
+
+    Only the plain shape pip writes: ``#!<absolute python>`` on line one and the
+    ``kiro_crew._bootstrap`` import below it, so ``<python> -m kiro_crew`` runs
+    the same install the script would. Anything else (a shell wrapper such as the
+    desktop bundle's, a compiled Windows ``.exe``, a shebang with flags or
+    ``/usr/bin/env``) returns ``None`` and keeps the console-script launch.
+    shortcut: the desktop bundles stay on their launcher because they ship no
+    opt-2 bytecode and bar bytecode writes; give them ``-OO`` once their build
+    compiles with ``compileall -o 2``.
+    """
+    try:
+        with open(path, "rb") as stream:
+            head = stream.read(4096)
+    except OSError:
+        return None
+    first, _, rest = head.partition(b"\n")
+    if not first.startswith(b"#!") or b"kiro_crew._bootstrap" not in rest:
+        return None
+    parts = first[2:].decode("utf-8", errors="replace").split()
+    if len(parts) != 1:
+        return None
+    candidate = Path(parts[0])
+    if candidate.is_absolute() and candidate.name.startswith("python"):
+        if _interpreter_runnable(candidate):
+            return candidate
+    return None
 
 
 def ensure_kirocrew_on_path(
