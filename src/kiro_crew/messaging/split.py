@@ -54,6 +54,11 @@ path is what made this ladder bypassable at budgets a fence's scaffolding
 consumes whole, and an exhaustive small-space oracle in the tests pins the
 property rather than the instances.
 
+Outside a fence a hard cut that would end inside a link, ``[label](url)``, moves
+back to its ``[`` when that keeps a quarter of the chunk and the cut there is
+clean: each chunk is posted on its own, so neither half of a torn link would
+read as one.
+
 Byte-capped platforms wrap the character splitter with
 :func:`split_markdown_bytes`, which measures the produced chunks and shrinks the
 character budget until they fit. Still out of scope for callers to wrap: pipe
@@ -164,6 +169,13 @@ _CLOSE_RE = re.compile(r"^ {0,3}((?:`{3,})|(?:~{3,}))[ \t]*$")
 # opening with any other character can never be one — the test a hard cut applies
 # to the remainder it defers.
 _DELIM_LEAD = frozenset(" `~")
+
+# A line starting like this may open a fence, and the rest of it is an info string.
+_OPENER_LEAD = re.compile(r" {0,3}(?:`{3}|~{3})")
+
+# A link cut short: ``[label``, ``[label](`` or ``[label](url``, the url holding any
+# parenthesis pair it has closed. A label with a bracket of its own is not read.
+_OPEN_LINK = re.compile(r"\[[^\[\]]*(?:\]\((?:[^()]|\([^()]*\))*(?:\([^()]*)?)?\Z")
 
 
 # Characters a GFM separator row may contain (``| --- |``, ``|:--|--:|``).
@@ -858,6 +870,9 @@ def split_markdown_safe_with_tier(
         # only ``frag[: take + 1]``, which is already complete whenever a cut is
         # on the table, so neither answer moves as a still-arriving line grows.
         width = 0 if fits else _safe_cut(fence, frag, take)
+        if width and not _OPENER_LEAD.match(line):
+            # A cut inside a link moves back to its ``[``.
+            width = _before_an_open_link(fence, frag, width, max(1, cap // 4 - used))
         clean = width if width and frag[width] not in _DELIM_LEAD else 0
         if buf and (fence is not None or used >= cap // 4 or fits or not clean):
             # Seal at a boundary. This empties the buffer, so the next iteration
@@ -1314,6 +1329,30 @@ def _safe_cut(fence: _Fence | None, frag: str, room: int) -> int:
         if frag[width] not in _DELIM_LEAD and not joins_previous(frag, width):
             return width
     return widest
+
+
+def _before_an_open_link(fence: _Fence | None, frag: str, width: int, floor: int) -> int:
+    """*width*, or the ``[`` of the link a cut there would tear, when moving back is clean.
+
+    Each chunk is posted on its own, so a cut inside ``[label](url)`` ends one post with a
+    dead ``[label](https://exa`` and opens the next with the url's tail. The cut stays at
+    *width* inside a fence, after a backslash or ``!``, inside a code span, when fewer than
+    *floor* characters would remain, and where :func:`_safe_cut` calls a cut unclean, so a
+    link near the start of a chunk, or longer than one, is still cut at the budget. Only
+    ``frag[:width + 1]`` is read: no look-ahead, so the cut stays prefix-stable.
+    """
+    start = frag.rfind("[", 0, width)
+    if fence is not None or start < floor or frag[start - 1] in "\\!":
+        return width
+    end = width + 1 if frag[width] == "(" else width
+    if (
+        frag.count("`", 0, start) % 2
+        or not _OPEN_LINK.match(frag, start, end)
+        or _advance(fence, frag[:start]) is not fence
+        or joins_previous(frag, start)
+    ):
+        return width
+    return start
 
 
 def _seal_cost(fence: _Fence | None) -> int:
