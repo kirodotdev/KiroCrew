@@ -202,6 +202,10 @@ Usage: <credits> credits · <elapsed>
   carries the run's tallies, and releases the spawn-discipline gate.
 - The runner appends it with role `subagent`, so it renders as its own message kind
   rather than a user bubble.
+- Its turn goes out as injected context, so a picture the completion names reaches
+  the model as its path, never as an attached image: in a dashboard chat the queued
+  entry carries `TEXT_INJECTED_META_KEY`, and a channel, session or cron parent with
+  no tab is sent the prompt by `_inject_with_retry` as one injected segment.
 - Orchestration guards append to the same envelope when a stage has burned its
   spawn-round budget, telling the parent to stop spawning and ask the user.
 
