@@ -218,6 +218,13 @@ def _seam_level_uses(tree: Path) -> dict[str, int]:
         isinstance(entry, str) and entry.strip().startswith(EXACT_API_ENTRY_MARK) for entry in api
     ):
         uses["app.json permissions.api exact entry"] = 7
+    if isinstance(api, list) and any(
+        isinstance(entry, str)
+        and not entry.strip().startswith(EXACT_API_ENTRY_MARK)
+        and "*" in entry.strip().split("/")[:-1]
+        for entry in api
+    ):
+        uses["app.json permissions.api one-segment wildcard"] = 23
     if permissions.get("chatSlots") is True:
         uses["app.json permissions.chatSlots"] = 7
     if permissions.get("desktopCapabilities"):

@@ -2137,6 +2137,7 @@
         "host_api_heading": "It can also use parts of {{productName}} outside the app",
         "host_api_chat": "It can start its own chats with the agent and send messages in them.",
         "host_api_paths": "Paths it calls",
+        "host_api_one_segment": "A * in the middle of a path stands for any one part of it, such as one job's ID.",
         "webhook_source_heading": "This app also accepts requests from outside services",
         "webhook_source_desc": "Other services can send it requests, and a request can start work. If you set up a security policy, it controls this app under the name {{source}}.",
         "session_approval_desc": "Sending messages or choosing response options in your chats, approving or denying tool prompts, and switching a chat's approval mode.",

@@ -931,6 +931,16 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"app.json permissions.api exact entry": 7},
         ),
         ({"permissions": {"api": ["/api/apps/demo", "/api/a=b"]}}, {}, {}),
+        (
+            {"permissions": {"api": ["/api/crons/*", " /api/crons/*/enable "]}},
+            {},
+            {"app.json permissions.api one-segment wildcard": 23},
+        ),
+        (
+            {"permissions": {"api": ["=/api/crons/*/enable", "/api/crons/j*/run"]}},
+            {},
+            {"app.json permissions.api exact entry": 7},
+        ),
         ({"permissions": {"chatSlots": True}}, {}, {"app.json permissions.chatSlots": 7}),
         ({"permissions": {"chatSlots": "true"}}, {}, {}),
         (

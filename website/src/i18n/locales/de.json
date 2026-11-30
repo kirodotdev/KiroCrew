@@ -6141,6 +6141,7 @@
         "host_api_heading": "Die App kann auch Teile von {{productName}} außerhalb der App nutzen",
         "host_api_chat": "Sie kann eigene Chats mit dem Agenten starten und darin Nachrichten senden.",
         "host_api_paths": "Pfade, die sie aufruft",
+        "host_api_one_segment": "Ein * in der Mitte eines Pfads steht für genau einen beliebigen Teil davon, etwa die ID eines Jobs.",
         "webhook_source_heading": "Diese App nimmt außerdem Anfragen von externen Diensten an",
         "webhook_source_desc": "Andere Dienste können ihr Anfragen senden, und eine Anfrage kann Arbeit starten. Wenn du eine Sicherheitsrichtlinie einrichtest, regelt sie diese App unter dem Namen {{source}}.",
         "session_approval_desc": "Nachrichten senden oder Antwortoptionen in deinen Chats auswählen, Tool-Anfragen genehmigen oder ablehnen und den Genehmigungsmodus eines Chats wechseln.",
