@@ -11626,6 +11626,19 @@ that took a held `_trust` away writes one `mode_change:normal` / `disabled` row 
 `app:<ctx.name>`, the operation the mode picker's own revoke records; a failed row is
 logged and the revoke stands.
 
+**Close hooks** (level 23). `set_close_hooks(on_closed, on_undone)` registers both of
+`apps.teardown`'s slot-close hooks under `ctx.name`, together, as the registry's own
+contract asks (a stop that cannot be taken back is the half-applied state the undo
+exists to avoid), replacing an earlier pair; `clear_close_hooks` drops both. The close
+path dispatches on the closed slot's own `_app` (`notify_slot_closed`,
+`notify_slot_close_undone`, §10), so the pair hears only of slots stamped with the app's
+name, by key, and never of a person's chat or another app's slot. Each hook is wrapped
+so a plain function serves as well as a coroutine function (`chat_slot_controls._awaiting`):
+an unawaitable hook would otherwise raise in the registry's `await`, and a raising close
+hook fails the close (`app_close_hook_failed`), so the tab stays. The
+registries stay process memory: a restart empties them, an uninstall drops them
+(`forget_app_hooks`), and an app registers again from its own startup.
+
 **Legacy keys** (level 23). A former built-in opened its worker slots under a prefix of
 its own before this seam existed (Research Lab's workers under `research-<cid>`, Issue
 Radar's crews under `crew-<id>`), and its pin row may carry those prefixes
@@ -11746,7 +11759,8 @@ Writers: `apps/chat_slot_sdk.py`, `apps/chat_slot_status.py`, `apps/chat_slot_co
 `test/test_app_chat_slot_sdk_open_agent.py`, `test/test_app_chat_slot_sdk_own_slots.py`,
 `test/test_app_chat_slot_sdk_legacy_keys.py`,
 `test/test_app_chat_slot_sdk_set_model.py`,
-`test/test_app_chat_slot_sdk_revoke_trust.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
+`test/test_app_chat_slot_sdk_revoke_trust.py`,
+`test/test_app_chat_slot_sdk_close_hooks.py`, `test/test_builtin_adoption_pins.py`, `test/test_builtin_adoption_apply.py`,
 `website/src/test/TrustAppModalChatSlots.test.tsx`.
 
 ## 42. An app's inbound webhook is a `webhooks` source under its own name (seam level 7)

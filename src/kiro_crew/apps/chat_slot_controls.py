@@ -9,6 +9,8 @@ call time, and held to the narrower half of what the dashboard's own control all
   model id the model picker would take from a caller that is not the owner.
 * :func:`revoke_trust` only removes: it clears the slot's trust and the session's
   cached auto policy, and never grants or raises an approval mode.
+* :func:`set_close_hooks` registers under the app's own name, so the gateway calls
+  them only for a slot stamped with that name.
 
 ``ChatSlotSDK`` is the one caller, after its own ownership checks.
 
@@ -18,7 +20,9 @@ Owning spec: ``docs/system-specs/modules/app-kit-platform.md`` § 41.
 from __future__ import annotations
 
 import importlib
+import inspect
 import logging
+from collections.abc import Awaitable, Callable
 from typing import Any
 
 from kiro_crew.apps.chat_slot_sdk import ChatSlotRefused
@@ -135,9 +139,55 @@ def revoke_trust(state: Any, slot: Any, *, app: str) -> bool:
     return held
 
 
+#: A close or undo hook: called with the slot's key, a coroutine function or a plain one.
+SlotKeyHook = Callable[[str], Awaitable[None] | None]
+
+_TEARDOWN = "kiro_crew.apps.teardown"
+
+
+def _awaiting(hook: SlotKeyHook) -> Callable[[str], Awaitable[None]]:
+    """*hook* as the coroutine function the teardown registry awaits."""
+
+    async def _call(slot_key: str) -> None:
+        result = hook(slot_key)
+        if inspect.isawaitable(result):
+            await result
+
+    return _call
+
+
+def set_close_hooks(app: str, on_closed: SlotKeyHook, on_undone: SlotKeyHook) -> None:
+    """Register *app*'s slot-close hook and its undo, together, replacing any earlier pair.
+
+    By reference to ``apps.teardown``'s registries, keyed by *app*: the dashboard's close
+    calls the hook for a slot whose ``_app`` is *app* and nothing else, so neither hook
+    ever hears of another app's slot or a person's chat. *on_closed* runs when a person
+    closes one of the app's tabs (or ``ChatSlotSDK.archive`` closes it), before the
+    close commits; one that raises fails the close, and the tab stays, because for a
+    worker the hook is the write that stops it. *on_undone* runs when a close that
+    already told the app then fails, so the app takes its stop back. Both are needed:
+    a stop that cannot be taken back is the half-applied state the pair exists to
+    avoid. The registries are process memory, emptied by a restart and by an uninstall
+    (``forget_app_hooks``), so an app registers again from its own startup or watchdog.
+    """
+    if not callable(on_closed) or not callable(on_undone):
+        raise TypeError("a close hook and its undo must both be callables")
+    _host(_TEARDOWN, "register_slot_close_hook")(app, _awaiting(on_closed))
+    _host(_TEARDOWN, "register_slot_close_undo_hook")(app, _awaiting(on_undone))
+
+
+def clear_close_hooks(app: str) -> None:
+    """Drop *app*'s slot-close hook and its undo. Safe when none is registered."""
+    _host(_TEARDOWN, "unregister_slot_close_hook")(app)
+    _host(_TEARDOWN, "unregister_slot_close_undo_hook")(app)
+
+
 __all__ = [
     "MODEL_SWITCH_PICK_PENDING",
     "MODEL_SWITCH_TURN_RUNNING",
+    "SlotKeyHook",
+    "clear_close_hooks",
     "revoke_trust",
+    "set_close_hooks",
     "switch_model",
 ]

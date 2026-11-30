@@ -551,6 +551,28 @@ class ChatSlotSDK:
         revoke = _host("kiro_crew.apps.chat_slot_controls", "revoke_trust")
         return bool(revoke(state, slot, app=self._app))
 
+    def set_close_hooks(
+        self,
+        on_closed: Callable[[str], Awaitable[None] | None],
+        on_undone: Callable[[str], Awaitable[None] | None],
+    ) -> None:
+        """Be told, by slot key, when one of this app's slots is closed and when that is undone.
+
+        Seam level 23, by reference to the teardown registry under this app's name, so
+        the gateway calls the pair only for a slot stamped with it. *on_closed* runs
+        before a person's close (or :meth:`archive`) commits, and one that raises fails
+        the close; *on_undone* runs when a close that already told the app fails after
+        all. Registered together, replacing an earlier pair; the registry is process
+        memory, so register again after a restart (``chat_slot_controls.set_close_hooks``).
+        """
+        _host("kiro_crew.apps.chat_slot_controls", "set_close_hooks")(
+            self._app, on_closed, on_undone
+        )
+
+    def clear_close_hooks(self) -> None:
+        """Drop this app's close hook pair (seam level 23). Safe when none is registered."""
+        _host("kiro_crew.apps.chat_slot_controls", "clear_close_hooks")(self._app)
+
     def track(self, state: Any, task: asyncio.Task[Any]) -> None:
         """Hold *task* with the gateway's background work until it finishes.
 
