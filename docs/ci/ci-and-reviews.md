@@ -368,7 +368,54 @@ Three structural facts explain most of the rest:
   and not at all when the reset is further away than that. A 403 that names no
   rate limit is a permission error and is not retried. The `Main-red skip:` line
   of the step says which of these happened. `test/test_ci_main_red_skip.py`
-  pins each case.
+  pins each case. So that `Coverage Gate` still reads what those tests cover,
+  shard 1 of a full-suite run on the CodeBuild fleet runs them once more after
+  its own tests, serially, with the same coverage targets and at most 5
+  minutes, outcome ignored (`scripts/ci_main_red_skip.py measure`). What they
+  cover is added only when that pytest run exits 0, since a failing test can
+  reach lines a passing one does not; a failure, a timeout or an id that no
+  longer exists adds nothing, and a file only they reach then reads as low as
+  before. A run off the fleet has no budget for the pass and skips it.
+- **A shard can retry its few failed tests once, and records each flaky pass.**
+  `scripts/ci_shard_retry.py` is a pytest plugin (`-p scripts.ci_shard_retry`)
+  that the Windows backend shards load (`backend-test-windows` in `ci.yml`) in
+  the full-suite run, the reduced run and the leaf run's corpus gates. The leaf
+  run's changed-files loop does not load it: on a test-only pull request that
+  loop, run on every shard, is the flake check for the changed tests, and a
+  retry would turn a test that fails on some shards green. The Linux and macOS
+  shards do not load it: their runs collect coverage, which the retry pass
+  drops. It
+  does nothing unless `CI_SHARD_RETRY=1` and
+  `CI_SHARD_RETRY_EVENT=pull_request`, so main keeps every flaky red. When 1 to 5
+  tests failed in setup, call or teardown, one fresh serial pytest pass with the
+  session's own arguments runs only those tests; the job turns green only if all
+  of them pass. More than 5 failures, a crashed worker, a collection error, a
+  session stopped by `-x` / `--maxfail`, or a failure a plugin counted beside the
+  tests (a `--cov-fail-under` miss) retries nothing. Nor does a session in which
+  a failed test is the pull request's own: its file is among the paths the pull
+  request changed (a renamed file under either name), or a `conftest.py` in its
+  folder or a folder above it is, or any Python file under `test/` that is not a
+  test module is (a shared helper or fixture; imports are not traced). A pull
+  request's own test must pass without a retry. The job lists the changed paths
+  before the tests (`git diff --no-renames --name-only HEAD^1 HEAD` on the
+  merge commit, after a marker line; a deleted path is listed, so a deleted or
+  moved `conftest.py` still counts) and names the list in
+  `CI_SHARD_RETRY_CHANGED_FILES`; with no list, or one without the marker,
+  nothing is retried. A change to product code that makes an unchanged test
+  flaky is not caught by this rule: that test is retried, and the record and the
+  job summary are its trace. Report-writing options
+  (`--junitxml`, `--report-log`, `--cov*`, `--json-report*`) are dropped from the
+  retry so the first session's reports stay whole. Each retried test is one JSON
+  line (`nodeid`, `first_failure`, `outcome`, `shard`, `head_sha`) in
+  `CI_SHARD_RETRY_RECORD`, default `ci-shard-retry.jsonl` under `$RUNNER_TEMP`;
+  `outcome` is `passed` for a test that passed only on retry and `failed` for one
+  that did not pass it, and `CI_SHARD_RETRY_SHARD` and `CI_SHARD_RETRY_HEAD_SHA`
+  fill the last two. `python scripts/ci_shard_retry.py summary` writes both
+  counts and one job summary line per retried test. Each Windows shard runs that
+  command and uploads its record as the artifact `windows-shard-retry-<group>`,
+  both from a red shard too; removing the `CI_SHARD_RETRY: "1"` line from the
+  step turns the retry off. `test/test_ci_shard_retry.py` pins each case of the
+  plugin and `test/test_ci_windows_shard_retry.py` the wiring.
 - **Do not merge a feature PR past a non-green `PR Readiness`.** The ruleset's
   bypass actors can, and a `pending` readiness is not a judgement about a red
   lane: it skips lanes that have not reported yet. #11947 merged 14 s after its
@@ -397,7 +444,10 @@ Out-of-band lanes that never gate a PR:
 - **Verification that is too slow or too expensive for a PR:** `ota-test.yml`
   builds two real app bundles and performs an actual update swap, because the
   Electron unit suite stops at the `autoUpdater` handoff and never proves a real
-  bundle is replaced on disk and relaunches.
+  bundle is replaced on disk and relaunches. `verify-cli-publish.yml`
+  (`workflow_dispatch` only) builds the pure and platform wheels the way the
+  nightly does and runs `publish-cli.yml` with `verify_only: true`: the platform
+  wheel gate runs, the publish job is skipped, and no secret is passed.
 - **The ratchet verdict `main` otherwise never gets:** `main-ratchet-audit.yml`
   re-runs only the cheap ratchet, ceiling and baseline gates (the file line cap
   among them, on the whole tree) on every push to `main` and on every merge group, where it is one of the runs the queue's
@@ -523,14 +573,17 @@ opens the Actions tab. `scheduled-failure-watch.yml` is the one messenger for
 every scheduled workflow that does not already file its own failure issue. It
 runs on `workflow_run: completed` of each listed workflow, only when that run was
 a *scheduled* one (a manual dispatch has a human watching; a `workflow_call` run
-is surfaced by its caller) that ended `failure` or `timed_out` (a run that hit
-its workflow-level clock is as invisible as a red one). `cancelled` is deliberately
-not a trigger: `pr-merge-conflict-label.yml`, `nightly.yml` and
-`memory-benchmark.yml` cancel their own in-flight scheduled run by design
-(`cancel-in-progress: true`), so a cancelled scheduled run is a collapse, not a
-failure, and filing on it would make every merge to `main` during a sweep a false
-report. It opens
-ONE issue per source workflow titled `<workflow name> scheduled run is failing`,
+is surfaced by its caller) that ended `failure` or `timed_out`, or `cancelled`
+because a job reached its `timeout-minutes`. A job that reaches its limit ends
+the job and the run `cancelled`, not `failure`, and a run cut off by its clock is
+as invisible as a red one. `cancelled` is also what a by-design collapse reports:
+`pr-merge-conflict-label.yml`, `nightly.yml` and `memory-benchmark.yml` cancel
+their own in-flight scheduled run (`cancel-in-progress: true`), and filing on
+those would make every merge to `main` during a sweep a false report. So a
+cancelled run is filed only when one of its cancelled check-runs carries GitHub's
+time-limit annotation (`The job has exceeded the maximum execution time of
+10m0s`); any other cancel is logged in the watcher's run and files nothing. It
+opens ONE issue per source workflow titled `<workflow name> scheduled run is failing`,
 deduped by that fixed title compared for *equality* over the open issues
 carrying its `scheduled-failure` label. The lookup reads the issues API by label
 and never `--search`: the search index lags a create by minutes while two watched
@@ -544,20 +597,21 @@ unthrottled bump would bury those links under ~144 comments a day. Closing the
 issue resets the cycle on the same window: a red run within 6 hours of the close
 is logged in the watcher's run, not filed, so a maintainer closing the issue
 while a 10-minute lane is still red does not get a fresh issue every tick. It
-holds `issues: write` and nothing else, never checks out code, and runs at most
+holds `issues: write` and `checks: read` (to read a cancelled run's check-run
+annotations) and nothing else, never checks out code, and runs at most
 one watcher per source workflow at a time without ever killing the one in
 progress (GitHub evicts an older *pending* run when a newer one queues, which
 costs nothing: the newest completion still runs after the incumbent and finds
 its issue).
 
 The rule for a new `schedule:` workflow is one line: add its `name:` to the
-watcher's `workflows:` list. Three scheduled workflows are deliberately NOT
-listed because each already files its own issue on failure and watching them too
-would report every red run twice: `add-contributor.yml` and
-`fix-loop-analysis.yml` (each carries a per-workflow "Surface failure as an
-issue" step, the hand-copied ancestor of this watcher) and `gui-user-test.yml`
-(its nightly report issue). `test/test_scheduled_failure_watch.py` fails when a
-`schedule:` workflow is neither listed nor self-reporting, when one is both, or
+watcher's `workflows:` list. Two workflows are deliberately NOT listed because
+each already files its own issue on failure and watching them too would report
+every red run twice: `fix-loop-analysis.yml` (it carries a per-workflow "Surface
+failure as an issue" step, the hand-copied ancestor of this watcher) and
+`gui-user-test.yml` (its nightly report issue).
+`test/test_scheduled_failure_watch.py` fails when a `schedule:` workflow is
+neither listed nor self-reporting, when one is both, or
 when a listed name matches no workflow -- a `workflow_run` trigger on a misspelt
 name never fires and never says so.
 
@@ -607,6 +661,17 @@ use it, both with a floor of 100 requests and a 30-minute budget:
   request it cannot do without. A wrong value would file the results under
   another configuration, so `test/test_gh_rate_limit_wait.py` holds it to the
   file's path and the job's id.
+  `init` makes the same two requests for a different reason: it lints the
+  workflow file it runs from, and a finding is only a warning in the log. The
+  job sets `CODEQL_ACTION_SKIP_WORKFLOW_VALIDATION` to `true`, which `init`
+  reads before it asks, so each job makes two requests fewer (six per run). The
+  action's source describes the variable as for internal use, so
+  `test/test_ci_codeql_workflow_lint.py` fails when the pinned action commit
+  moves until the variable is read again in the new source. Nothing in the
+  repository stands in for the lint, which warned of four things:
+  `github/codeql-action` steps on more than one version, `pull_request` with no
+  `push` trigger, a `git checkout HEAD^2` step, and one language under two
+  entries of the `language` matrix.
   The second is the results upload, at the end of a scan that can run past 20
   minutes, so a wait before the scan would not help. `analyze` runs with
   `upload: failure-only` and the upload is a separate `upload-sarif` step,
@@ -646,8 +711,16 @@ both with `read` permissions only; it opens no issue and posts no comment.
   `scripts/ci_red_cause_census.py --last-days 1`, which gives every red job of
   yesterday (UTC) one cause, writes the day's summary and the script's call
   counts to the job summary, and uploads `red-jobs.csv`, `ci-pushes.csv`,
-  `summary.md`, `summary.json` and the printed output as the artifact
-  `ci-red-census-day`, kept 90 days.
+  `workflows.csv`, `summary.md`, `summary.json` and the printed output as the
+  artifact `ci-red-census-day`, kept 90 days. It lists `CI`'s runs, then the
+  runs of every other workflow, and then reads the check suites of `CI`'s
+  runs to their end before the workers start on any other workflow's suites,
+  in the same calls, so a night the
+  budget cuts short after that still has every `CI` row: the first and third
+  numbers are counted from those alone. A stop while the other workflows' runs
+  are still being listed leaves every check suite unread, `CI`'s included. A
+  partial summary says whether `CI` was read in full and how many workflows
+  were; `workflows.csv` names each one with `yes` or `no`.
 - **`week`, on Sunday after that night's read**: runs
   `scripts/ci_red_census_week.py`, which takes the day its own run has just
   read with `actions/download-artifact` and the six days before it from the
@@ -680,7 +753,7 @@ limits to it:
 
 | Limit | Rule | On 10,000 points | What it bounds |
 |---|---|---|---|
-| reserve (`--reserve-points`) | half the bucket, plus 120 | 5,120 | The census stops, and says Partial, before a call that would start with less: other workflows keep half of every hour's bucket |
+| reserve (`--reserve-points`) | half the bucket, plus 120 | 5,120 | Before a call that would start with less, the census waits for the bucket's reset if it comes within the 30 minutes a run may wait in all (`--wait-for-reset-seconds 1800`), and otherwise stops and says Partial: other workflows keep half of every hour's bucket |
 | most (`--max-points`) | two fifths of the bucket, less 120 | 3,880 | The most one run spends. A weekday is about 3,000 |
 
 The 120 points are one call for each of the 4 workers at about 30 points, the
@@ -697,8 +770,13 @@ wrapper may sleep inside it on a spent limit and 300 for the call itself: the
 wrapper charges a sleep before it starts, so a call ended mid-sleep would have
 spent the wait budget and read nothing.
 
-The census never waits for a bucket: a job that sleeps holds a
-runner. A `schedule` event carries no inputs and no `repository` object, so
+The census waits for a bucket only at the reserve, and only for a reset that
+is near: it starts late in the bucket's hour while the rest of CI draws on the
+same bucket, and both weekday reads before the wait (2026-11-23 and
+2026-11-24) stopped Partial minutes before the reset (#39700). A reset further
+away than the time left of the 30 minutes still ends the census Partial, and
+the day job's 90-minute limit holds the wait. A `schedule` event carries no
+inputs and no `repository` object, so
 an empty `day` means yesterday and the default branch falls back to
 `github.ref_name`; a test evaluates every step's `env:` under both events.
 
@@ -741,6 +819,91 @@ budget against the bucket, each deadline against the wait inside it and each
 step's handling of every exit code; `test/test_ci_red_census_week.py` holds the
 sum to what one census of all seven days gives.
 
+### Scheduled workflows: the test-selection miss ledger
+
+`test-selection-ledger.yml` keeps the miss ledger of diff-based test selection:
+what each pull request's shadow verdict (`test-selection-verdict`, from the
+`changes` job) would have skipped, joined with what its run really failed. It is
+shadow only. One job on a standard hosted runner, `read` permissions only
+(`contents`, `actions`, `checks`, `issues`), in this repository only; it opens
+no issue and posts no comment. A verdict is uploaded by the pull request's own
+run, so the ledger's numbers are evidence for a person: nothing may turn
+selection on, make a tier skippable or pass the enforcement gate on them alone.
+Turning selection off on them is safe.
+
+- **Five passes a night, 05:11 to 08:11 UTC.** Each runs
+  `scripts/ci_test_selection_ledger_night.py`: restore the ledger, read at most
+  700 REST requests' worth of the last two days' pull-request runs with
+  `scripts/ci_test_selection_ledger.py`, report on the whole ledger, and upload
+  `ledger.jsonl`, `notes.jsonl`, `unread.jsonl`, `rates.json` and `summary.md`
+  as the artifact `test-selection-ledger`, kept 90 days. The summary goes to
+  the job summary. Beside the tier rates it gives the total, the nearest-rank
+  p50 and p90, and the maximum of each `unknown` count and `timings` entry the
+  verdicts of the fitted runs (same-repository `select` runs) carried: each
+  run row keeps both from the verdict the pass already reads.
+- **A failure is not counted against the diff for one of six reasons.** Its
+  shard went green on a rerun (`rerun_green`); one setup error poisoned its
+  shard (`poisoned_shard`: the shard job failed 50 test files or more, 90% or
+  more of its messages are one text once numbers and addresses are masked, and
+  another shard of its OS in the same attempt does not show that text); the
+  watcher's main-red issue was open and named its file when the row was
+  recorded (`main_red`); the file failed on another branch within three days
+  (`shared`); another branch failed the file and passed it on a rerun within 14
+  days (`flake`); or a main-red issue the watcher wrote named the file while the
+  run was created, open or closed since (`from_main`). The last two are decided
+  at report time by `scripts/ci_test_selection_ledger_causes.py`, from the
+  ledger and from `notes.jsonl`, where each pass writes the spans of the
+  main-red issues it listed in its one issues request. A rerun on the failure's
+  own branch is no flake, and notes that do not read as notes label nothing. A
+  poisoned shard's rows stay in the ledger and are no evidence that their files
+  fail elsewhere, and the summary's miss tables and Windows-only failure count
+  show the shard as one event. A Windows miss that stays counted, was never
+  rerun and is its file's only failure in 14 days carries the note `one_off` in
+  the Windows miss table: it changes no count, and a person reads those rows.
+- **The Windows auto-off line says whether the pass settled.** A pass reads the
+  newest runs first and stops at its budget, so what clears a failure may sit
+  in a run it has not reached. A pass that left a listed run unread is not
+  `settled`: its line holds the answer of the newest settled pass of the last
+  36 hours (`held_from`), and with none that recent it is judged on the rows
+  as they stand. `test/test_ci_test_selection_ledger_causes.py` pins both.
+- **A run GitHub will not let a pass read does not hold every pass open.** The
+  pass prints what `gh` said of each run it could not read. When the newest
+  attempt of a run that ended in success answers a server error to its job
+  listing, the pass reads the attempts below it and the summary says which:
+  success means every job run again ended green, so a shard that failed below
+  counts as green on a rerun. A run that answered a server error on passes of
+  two different nights is given up on: it no longer keeps a pass from being
+  settled, it is tried once a night, and the summary lists it by id and status
+  until it reads or a pass no longer lists it. Both are kept in `unread.jsonl`
+  (`scripts/ci_test_selection_ledger_causes.py`, "Unread runs").
+- **A pass keeps out of a low pool.** It reads nothing unless the hour's pool
+  holds 7,500 requests beyond what it may spend. Under that it uploads nothing
+  and ends green with a notice; it never waits for a reset, and a later pass
+  reads the rest.
+- **The history is the artifact chain.** Verdicts are kept a week, so the days
+  of data live only in this workflow's own artifacts. A pass restores the
+  ledger from the newest successful `schedule` or `workflow_dispatch` run of
+  this workflow on the default branch of this repository that holds one,
+  looking back through at most 20 runs: any run can upload an artifact of the
+  same name. It starts an empty ledger unasked only when every successful run
+  of the workflow was looked at and none lists the artifact at all, live or
+  expired; the summary's first line then says so. In every other case where no
+  ledger is found, and when a read fails or the restored file is not a ledger,
+  the pass fails and uploads nothing. Rows older than 90 days are dropped at
+  restore.
+- **A red pass is filed.** A pass that fails (a read that failed, a restored
+  file that is not a ledger, no ledger found where one was kept, a script
+  error, the job's timeout) is a red scheduled run, and
+  `scheduled-failure-watch.yml` opens or bumps one issue for the workflow. A
+  pass that kept out of a low pool is green and files nothing: it is the
+  intended outcome, several times on a busy night.
+
+A dispatch takes `since` (the first UTC day of runs to list; verdicts older
+than a week are gone), `restore_run` (restore from that run of this workflow,
+held to the same rule) and `start_empty` (start an empty ledger on purpose).
+The summary's first line records either. `test/test_ci_test_selection_ledger_night.py`
+pins each rule.
+
 ### A red that is not your diff: external, or self-inflicted?
 
 Before re-running, read the failing step's `##[error]` line and match it here.
@@ -751,9 +914,9 @@ even if it looks like an outage.
 | Signature in the failing step | What it is | Bound |
 |---|---|---|
 | `The runner has received a shutdown signal` / `lost communication with the server` | Runner loss (hosted or CodeBuild). If it keeps hitting the same heavy shard, suspect memory pressure before blaming the host. | Re-run the failed jobs once. A second loss on the same job is a resource question, not luck. |
-| `Unexpected HTTP response: 429` (or `504`) in `setup-python` | Tool download throttled, or the GitHub release host timing out. `setup-python` already retries the download three times with a backoff, so a red after that is an upstream outage. CodeBuild has no tool cache, so every job downloads Python at the same moment (Node is pre-seeded by `seed-node-tool-cache`, Python is not). | Re-run once. A repeat means the Python download needs the same seeding. |
+| `Unexpected HTTP response: 429` (or `504`) in `setup-python` | Tool download throttled, or the GitHub release host timing out. `setup-python` already retries the download three times with a backoff, so a red after that is an upstream outage. CodeBuild has no tool cache, so every job downloads Python at the same moment. `seed-python-tool-cache` makes the same download first, so this line in a CodeBuild job means the seed fell through; its `::warning::` in the same log says why. | Re-run once. A repeat with the seed's warning naming a failed download is an upstream outage; a warning naming a missing row means `python-versions.txt` needs a row for that runner. |
 | `E: Failed to fetch ... Mirror sync in progress?` before `could not install lsof` | An apt index, often a third-party list, caught mid-sync. `run-as-runner` retries the install itself. | That composite carries the bound. A failure after its retries is a real mirror outage. |
-| `API rate limit exceeded for installation` (or the fail-closed wrappers that quote it: `Could not read this PR`, `could not query open PRs`, `could not publish it`) | The shared installation token is drained. This is the **primary** hourly limit, so a retry within seconds cannot succeed. The fork Opus 5.5 Review validation pass handles this itself: when it fails before the model runs and `GET /rate_limit` reports a spent bucket (or `Retry-After`), it waits for the reset, up to 20 minutes, and retries once. Past that wait it fails closed and names the reset time. The PR resolver (`gh_read`) in the fork GPT 6.1, Opus 5.5 and Security Scope lanes does the same for each query: a failure whose error names a rate limit reads `GET /rate_limit`, and when the REST (`core`) bucket its queries draw on is spent it waits for the reset, up to 10 minutes (8 in Security Scope, whose resolver step times out at 10), then retries. Past that wait it fails at once with an `::error::` naming the reset time. Any other failure, including a secondary limit `GET /rate_limit` does not report as spent, keeps the seconds-long backoff. `test/test_fork_review_gh_read_rate_limit.py` runs it. Await Fast Gate (`.github/scripts/await-fast-gate.sh`) reads `GET /rate_limit` the same way when its listing read names a rate limit: a spent REST bucket that resets inside what is left of its 2100 s budget is waited out once, and one that resets later fails the job at once naming the reset, instead of retrying every 10 s until the budget runs out; `test/test_await_fast_gate_poll.py` runs it. | Wait for the reset. Do not mass re-run, because each re-run spends the same quota. A failed fork lane is cleared by re-running that lane's job after the reset; it needs no new push. A step that lists PR files through the API instead of local git is a defect: `test/test_paths_filter_local_git.py`. |
+| `API rate limit exceeded for installation` (or the fail-closed wrappers that quote it: `Could not read this PR`, `could not query open PRs`, `could not publish it`) | The shared installation token is drained. This is the **primary** hourly limit, so a retry within seconds cannot succeed. The fork Opus 5.5 Review validation pass handles this itself: when it fails before the model runs and `GET /rate_limit` reports a spent bucket (or `Retry-After`), it waits for the reset, up to 20 minutes, and retries once. Past that wait it fails closed and names the reset time. The PR resolver (`gh_read`) in every fork review lane (GPT 6.1, Opus 5.5, Security Scope, Design, UX, First Principles and Internal Content Scan) does the same for each query: a failure whose error names a rate limit reads `GET /rate_limit`, and when the REST (`core`) bucket its queries draw on is spent it waits for the reset, up to 10 minutes (8 in Security Scope, whose resolver step times out at 10), then retries. Past that wait it fails at once with an `::error::` naming the reset time. Any other failure, including a secondary limit `GET /rate_limit` does not report as spent, keeps the seconds-long backoff. `test/test_fork_review_gh_read_rate_limit.py` runs it. Await Fast Gate (`.github/scripts/await-fast-gate.sh`) reads `GET /rate_limit` the same way when its listing read names a rate limit: a spent REST bucket that resets inside what is left of its 2100 s budget is waited out once, and one that resets later fails the job at once naming the reset, instead of retrying every 10 s until the budget runs out; `test/test_await_fast_gate_poll.py` runs it. | Wait for the reset. Do not mass re-run, because each re-run spends the same quota. A failed fork lane is cleared by re-running that lane's job after the reset; it needs no new push. A step that lists PR files through the API instead of local git is a defect: `test/test_paths_filter_local_git.py`. |
 | `curl: (7) Failed to connect to <host> port 443 after 1 ms` behind `egress-policy: block` | **Self-inflicted**: our own harden-runner allowlist refused the host. A 1 ms connect failure is a local refusal, not an outage. | Never re-run. Add the host the bootstrap actually fetches; `TestForkLaneBubblewrapBootstrapEgress` covers the claude-code-action install. |
 | `dial tcp <ip>:443: connect: connection refused` for `api.github.com` in a fork lane (`failed on all 6 attempts`, `could not publish the check-run`) | Intermittent, not a missing allowlist entry: `api.github.com` is allowlisted, other runs in the same hour pass, and the refusal usually clears within a minute. The fork lanes' PR resolver and the Security Scope publish keep retrying for 75 s first. | Re-run that lane's failed job once; it needs no new push. A fork author cannot re-run it, so a maintainer does. |
 | `result is_error:true` with `num_turns: 1` and `total_cost_usd: 0` | **Self-inflicted** until shown otherwise: the model id is not invokable by this role, or the role lacks `bedrock:InvokeModelWithResponseStream`. A real provider outage spends tokens. | Never re-run. Revert the model change, or fix the role. Before re-landing a model bump, run a real invocation with the lane's role (the revert in `a8f13b7324` records this requirement). |
@@ -892,10 +1055,13 @@ names a file or a symbol precisely BECAUSE it is not there yet. `fenced-path` al
 skips the packaged user docs under `src/kiro_crew/docs/`, where a task-spec path is
 a template for the reader's own project rather than a file in this checkout.
 
-`dead-identifier` has two more exemptions. A doc anywhere else that specifies
+`dead-identifier` has three more exemptions. A doc anywhere else that specifies
 something not built yet puts a `Status: planned` line in its first twelve lines;
 only this check honours it, so the paths such a doc cites into today's code are
-still checked. A name defined outside this repository (a vendor API, another
+still checked. A record of a past state keeps the names that held when it was
+written: the `docs/decisions/` entries (immutable) and their index, `CHANGELOG.md`,
+and `docs/system-specs/common/testing-sweep-findings.md`. Only this check skips
+them, for the same reason. A name defined outside this repository (a vendor API, another
 harness, an OS facility) goes in `.github/docs-lint-external-identifiers.txt`,
 under a comment naming its source. Never list a name this repo defines: the list
 would hide its rename. docs-lint holds the list to that rule: a listed name the code
@@ -937,6 +1103,19 @@ the finding shapes, the walk helpers, the structural checks, the run, the report
 the entry point, and re-exports every name of its two owners beside it. New work on a
 fact check or on the baseline goes to `scripts/docs_lint_fact_checks.py`, and a new
 self-test probe goes to `scripts/docs_lint_selftest.py`.
+
+### The route label baseline is read by a backend test
+
+[`.github/route-access-baseline.txt`](../../.github/route-access-baseline.txt) lists
+the gateway routes that have no entry in `kiro_crew.dashboard.route_access.ROUTES`.
+No script reads it: `test/test_route_access_labels.py` does, in the Backend Tests
+shards, and fails on a registered route that has neither an entry nor a line. It is
+shrink-only like the baselines above, with one difference: there is no refresh
+command. A line is deleted by hand in the change that labels or removes its route,
+and the same test fails on a line whose route has an entry. A line ADDED to it is
+caught in review, by `a-ratchet-may-only-tighten` and
+`a-route-declares-its-action-and-tier` in `AUTOSDE.yaml`. What a route declares:
+[route-access](../system-specs/modules/route-access.md).
 
 ## `ci.yml`: correctness
 
@@ -997,9 +1176,11 @@ pushes whose red jobs included a lint job.
 
 A pull request whose every changed path is a prose doc skips the expensive lanes
 and still gets a green `PR Readiness`. Prose docs are exactly `docs/**/*.md`,
-`src/kiro_crew/docs/**/*.md`, `website/docs/**/*.md`, the root `README.md` and
+`website/docs/**/*.md`, the root `README.md` and
 the root `CONTRIBUTING.md`. Anything else, a script or an image under `docs/`
-included, runs everything. A rename counts both paths. One script,
+included, runs everything. Markdown under `src/` is package data, not prose: the
+user docs in `src/kiro_crew/docs/` ship in the wheel and product code reads them
+at run time, so a change there runs everything too. A rename counts both paths. One script,
 `.github/scripts/docs_only.py`, decides it for every workflow below.
 
 | What | On a docs-only pull request |
@@ -1042,27 +1223,27 @@ yet decided: install from a committed constraints file, or set
 
 | Job | What it enforces |
 |---|---|
-| `changes` | "Detect changed surface". Resolves the path filters every other job reads, so a diff that cannot affect a surface does not pay for it |
-| `await-fast-gate` | Polls the `Fast Gate` run for this exact head commit and **fails closed** in all three ways it can go wrong: a run that never appears (180s budget), one that never completes, and one whose conclusion is a decided non-success. It has two wait budgets. A wait it can see moving gets 2100s (`TOTAL_BUDGET`): a listed gate run that is `pending`, `queued` or `in_progress`, and a spent rate limit whose reset falls inside that time. On a push to `main` a gate run often sits `pending` behind the previous one in its concurrency group and then passes, or is evicted by the next push and ends `cancelled` (below), so a shorter ceiling reported green commits red. A wait with no news gets 720s (`STALL_BUDGET`): failed listing reads in a row, retried after 10s and doubling to 60s, and a fork run awaiting approval. `action_required` is not a decided conclusion: GitHub reports a fork run still awaiting maintainer approval as `completed`/`action_required`, so the barrier polls it as pending under the 720s budget rather than letting approval order decide whether the matrix runs. A listing read that errors is not a run that never appeared: the error is logged, it never spends the appear budget, and the barrier fails closed at the 720s budget with a message saying the code was never judged. Every budget that runs out says `CI infrastructure, not a test failure` in its error, so a reader knows to re-run rather than to fix code. The job's `timeout-minutes` (40) covers the long budget plus the cancel wait, and is no longer than `changes` plus `backend-lint` (15 + 25), so `ci.yml`'s longest `needs` chain, which `merge-queue-readiness.yml` budgets for, does not grow. A run still reading `in_progress` at 720s, and again at 2100s, on its first attempt is checked against its own jobs first (a rerun's job list leaves out the jobs it did not rerun, so a later attempt fails closed): GitHub can lag minutes behind finished jobs when it rolls them up into the run, so when every job of the attempt is `completed` with `success` or `skipped`, at least one is `success`, and the newest finished at least 60s ago, the barrier releases the matrix with a warning naming the lag; anything else, including an unreadable jobs list, still fails closed. A barrier that passed when it could not read its subject would be worse than none, because the matrix would run anyway and the log would claim it was cleared to. One exception concludes `cancelled` rather than `failure`: on a push to `main`, a Fast Gate run evicted from its concurrency group before it started judged nothing, so when the barrier proves that (the run's attempt has no jobs, and another Fast Gate push run on the branch started between its creation and its cancellation) it waits up to 150s while `cancel-superseded-run` cancels the CI run, the outcome a CI run evicted from its own group gets. It never releases the matrix on that path, and a failed read, an unproven eviction or a cancel that does not land still fails closed. It holds only `actions: read`. One extra ~1-minute job buys the whole matrix the right to not start |
+| `changes` | "Detect changed surface". Resolves the path filters every other job reads, so a diff that cannot affect a surface does not pay for it. On a pull request its last two steps are shadow only: `scripts/ci_test_selection_step.py` scores the diff for test selection and the verdict is uploaded as `test-selection-verdict` for `scripts/ci_test_selection_ledger.py`. Nothing reads the verdict to skip a test, the steps set no output and cannot fail the job, and every failure is verdict `full` with its reason. The bundle is taken only from a successful `schedule` or `workflow_dispatch` run of `test-map.yml` on `main` of this repository, in three API reads with the job's token (`actions: read`); a refused read, a rate limit included, is never retried or waited for. The job's outputs are published when the job ends, so the steps add their own time to every job that waits on it: seconds as a rule, the script's 60 s at most, and the step's 2-minute timeout if the interpreter hangs |
+| `await-fast-gate` | Polls the `Fast Gate` run for this exact head commit and **fails closed** in all three ways it can go wrong: a run that never appears (180s budget), one that never completes, and one whose conclusion is a decided non-success. It has two wait budgets. A wait it can see moving gets 2100s (`TOTAL_BUDGET`): a listed gate run that is `pending`, `queued` or `in_progress`, and a spent rate limit whose reset falls inside that time. On a push to `main` a gate run often sits `pending` behind the previous one in its concurrency group and then passes, or is evicted by the next push and ends `cancelled` (below), so a shorter ceiling reported green commits red. A wait with no news gets 720s (`STALL_BUDGET`): failed listing reads in a row, retried after 10s and doubling to 60s, and a fork run awaiting approval. `action_required` is not a decided conclusion: GitHub reports a fork run still awaiting maintainer approval as `completed`/`action_required`, so the barrier polls it as pending under the 720s budget rather than letting approval order decide whether the matrix runs. A listing read that errors is not a run that never appeared: the error is logged, it never spends the appear budget, and the barrier fails closed at the 720s budget with a message saying the code was never judged. Every budget that runs out says `CI infrastructure, not a test failure` in its error, so a reader knows to re-run rather than to fix code. While a gate run is listed and undecided, the barrier reads the listing every 60s (`POLL_INTERVAL`), one call on the shared REST quota each time, so a finished gate is seen up to 60s after it concludes; the wait is cut short so that the reads at 720s and at 2100s happen on time. Run as the probe in `cancel-superseded-run` the same script reads every 30s (`PROBE_POLL_INTERVAL`), because the cancel it sends has to land inside the barrier's 150s wait. The job's `timeout-minutes` (40) covers the long budget plus the cancel wait, and is no longer than `changes` plus `backend-lint` (15 + 25), so `ci.yml`'s longest `needs` chain, which `merge-queue-readiness.yml` budgets for, does not grow. A run still reading `in_progress` at 720s, and again at 2100s, on its first attempt is checked against its own jobs first (a rerun's job list leaves out the jobs it did not rerun, so a later attempt fails closed): GitHub can lag minutes behind finished jobs when it rolls them up into the run, so when every job of the attempt is `completed` with `success` or `skipped`, at least one is `success`, and the newest finished at least 60s ago, the barrier releases the matrix with a warning naming the lag; anything else, including an unreadable jobs list, still fails closed. A barrier that passed when it could not read its subject would be worse than none, because the matrix would run anyway and the log would claim it was cleared to. One exception concludes `cancelled` rather than `failure`: on a push to `main`, a Fast Gate run evicted from its concurrency group before it started judged nothing, so when the barrier proves that (the run's attempt has no jobs, and another Fast Gate push run on the branch started between its creation and its cancellation) it waits up to 150s while `cancel-superseded-run` cancels the CI run, the outcome a CI run evicted from its own group gets. It never releases the matrix on that path, and a failed read, an unproven eviction or a cancel that does not land still fails closed. From the 180s budget on, an empty listing is read through the commit's check-runs before it is called missing, and a check-runs or named-run read that fails counts as a failed listing read (see "An empty runs listing is not "no runs"" below). It holds only `actions: read`, `checks: read` and the checkout's `contents: read`. One extra ~1-minute job buys the whole matrix the right to not start |
 | `lint-gate` | "Lint Gate". Aggregates `backend-lint` and `frontend-lint` for the heavy jobs (see [Lint first](#lint-first)). Runs when both ended `success` or `skipped`; SKIPPED when either failed or was cancelled, so the lint job is the one red and the heavy jobs skip behind it. Also SKIPPED when `ai-block-hold` reports a hold, and on a [docs-only pull request](#docs-only-pull-requests) |
 | `docs-contract-tests` | "Docs Contract Tests", a 3-shard matrix. Runs only on a [docs-only pull request](#docs-only-pull-requests): the tests that read the changed docs, in place of the matrix |
 | `ai-block-hold` | "AI Review Hold". Skipped unless the repository variable `CI_AI_BLOCK_HOLD` is `shadow` or `enforce`, and only on a same-repository pull request. After the lint jobs pass it reads, once, the `Opus 5.5 Review` and `GPT 6.1 Review` check-runs already published for the head; in `enforce` it fails with the `hold` output when one of them is a BLOCK, and `lint-gate` skips. It holds `checks: read` and `contents: read`. See [AI review hold](#ai-review-hold) |
 | `cancel-superseded-run` | "Cancel Superseded Run". Runs only on a push to `main` (and not on a queue-landed push, like the barrier), beside `await-fast-gate` rather than behind it. It runs the barrier's script as a probe and, only when that proves this commit's Fast Gate run was evicted before it started, makes the workflow's one write: `POST /actions/runs/{run_id}/cancel` on its own run, so the run concludes `cancelled` instead of `failure`. Any other outcome cancels nothing and exits 0, leaving the verdict to the barrier. It is the only job in `ci.yml` with `actions: write`; pull requests and merge groups never start it. Nothing needs it, so it cannot release the matrix, and a cancelled run is never a green one |
 | `backend-lint` | `isort --check-only`, `flake8`, `mypy` on Python 3.12, plus `scripts/check_black_formatting.py` — black enforced on every file outside `.github/black-baseline.txt`, which can only shrink; on a PR it runs only on the changed `src/` and `test/` Python files (a baseline edit that only deletes entries adds those paths), and an edit to `pyproject.toml` or an added baseline entry forces the whole tree, as does `main-ratchet-audit.yml`. Black here and the four scope-resolving gates in `backend-ratchets` read their diff scope from the one shared resolver in `scripts/ratchet_scope.py`, so they cannot disagree about which lines a change added; the env-base gates (`check_brand_name.py`, `check_harness_parity.py`, `check_focus_cue.py`) share the same diff parsing through its explicit-base entry points while keeping their `*_BASE_REF` base semantics. `flake8` and `mypy` run side by side in one step, "Lint and type check (flake8 and mypy, side by side)", after the mypy cache restore: both are started together, each exit status is read from its own PID, and the step fails when either is non-zero, a tool killed by a signal included. Each tool writes to its own file under `$RUNNER_TEMP/backend-lint`, printed after both finish as a `flake8` log group then a `mypy` one, each titled with how many seconds into the step that tool finished (the step lasts only as long as the slower one), followed by an error line titled `Lint (flake8)` or `Type check (mypy)` for each tool that failed; a step interrupted by the job timeout or a cancellation prints what each had written so far. The main-only mypy cache save is the next step, so it runs only when both passed |
-| `backend-test` | 8 whole-file shards on Python 3.12, assigned before import, an explicit xdist worker count within each (`-n "$WORKERS"`: one per 2 GiB after 2 GiB for the host, capped at the core count, so 6 on the 15 GiB fleet runner; the memory budget behind `-n auto` reserves 5 GiB a worker for a full-suite collection (it granted a file shard 4 when it reserved 3); the job logs its peak memory); 60-minute job budget on CodeBuild, 70 off the fleet where the shards run four-wide, both including coverage upload, with the 120-second per-test timeout retained. The full-suite run passes `--cov-report=`, so a shard writes its coverage data file and prints no terminal coverage table (the table cost 227-326 s a shard after the last test); the report is `coverage-combine`'s. A test still running 30 seconds past its own pytest-timeout has every thread's stack dumped to the log (`scripts/ci_faulthandler_budget.py`, `--faulthandler-grace=30`), so a hang that timeout's `SIGALRM` could not end names its frame. The dump never fires inside a test's budget: faulthandler walks threads without the GIL, and a walk of a thread still running Python can segfault the worker. Large CodeBuild compute with the non-root boundary for eligible actors; hosted fallback. Installs the `voice`, `desktop` and `otlp` extras, as `backend-test-windows` and `platform-tests.yml` do, so the `requires_otlp` wire tests run instead of skipping |
-| `backend-test-windows` | All 8 whole-file shards use large CodeBuild compute for eligible actors, windows-latest otherwise; an explicit xdist worker count within each (`-n "$WORKERS"`: one per 2 GiB after 2 GiB for the host, capped at the core count, so 6 on the 16 GiB fleet runner and 4 on a 4-core hosted runner; the shards are CPU-bound, and 6 workers peaked at 9,858-11,234 of 16,111 MiB; the job logs its peak memory); `--no-cov`, 180s per-test timeout. On a fork pull request it runs only when the `changes` job finds a Windows path (including `.github/actions/setup-windows-tests/**`, `**/*.ps1`, `**/conftest.py` and the platform shims), an added or removed `*.py` line that branches on Windows, the `ci:windows` label or `ci-full-run` (the label takes effect on the next push); main's own CI always runs it. See the migration contract below |
-| `backend-test-ipv6` | Five native IPv6 cases on hosted Linux and Windows; fail-closed report check, Linux full-run coverage merged with the ordinary shards |
+| `backend-test` | 8 whole-file shards on Python 3.12, assigned before import, an explicit xdist worker count within each (`-n "$WORKERS"`: one per 2 GiB after 2 GiB for the host, capped at the core count, so 6 on the 15 GiB fleet runner; the memory budget behind `-n auto` reserves 5 GiB a worker for a full-suite collection (it granted a file shard 4 when it reserved 3); the job logs its peak memory); 65-minute job budget on CodeBuild (5 of them for shard 1's measure step, in the main-red skip bullet above), 70 off the fleet where the shards run four-wide, both including coverage upload, with the 120-second per-test timeout retained. The full-suite run passes `--cov-report=`, so a shard writes its coverage data file and prints no terminal coverage table (the table cost 227-326 s a shard after the last test); the report is `coverage-combine`'s. On a pull-request run the shard measures with coverage.py's `sysmon` core and records lines only (`scripts/ci/coverage_core.py` exports `COVERAGE_CORE=sysmon` and `KC_COV_BRANCH=false`, which `[coverage:run] branch` in `setup.cfg` reads); a merge-queue run and a push to `main` or a release branch keep the C tracer and branch arcs. The repository variable `CI_COVERAGE_SYSMON` set to `off` (Settings, Secrets and variables, Actions, Variables) turns the switch off without a pull request: every run then measures as a push does; unset, or any other value, leaves it on. The step fails when coverage.py reports `no-sysmon` (another core measured) or when the pytest log it checks is missing or empty. Under `sysmon` it deselects the `at_recursion_limit` marker: a test that fills the stack to the recursion limit leaves a `sys.monitoring` callback no frame to run in, and a `with` block can then end without its exit, so shard 1 runs exactly those tests in a second step on the C tracer and appends their data to its own; on the C tracer (a push, or the variable `off`) nothing is deselected and that step has no work (`test/test_at_recursion_limit_marker.py` fails on a test with that shape and no marker). A test still running 30 seconds past its own pytest-timeout has every thread's stack dumped to the log (`scripts/ci_faulthandler_budget.py`, `--faulthandler-grace=30`), so a hang that timeout's `SIGALRM` could not end names its frame. The dump never fires inside a test's budget: faulthandler walks threads without the GIL, and a walk of a thread still running Python can segfault the worker. Large CodeBuild compute with the non-root boundary for eligible actors; hosted fallback. Installs the `voice`, `desktop` and `otlp` extras, as `backend-test-windows` and `platform-tests.yml` do, so the `requires_otlp` wire tests run instead of skipping |
+| `backend-test-windows` | All 8 whole-file shards use large CodeBuild compute for eligible actors, windows-latest otherwise; an explicit xdist worker count within each (`-n "$WORKERS"`: one per 1.5 GiB after 2 GiB for the host, capped at the core count, so 8 on the 16 GiB fleet runner and 4 on a 4-core hosted runner; the shards are CPU-bound: on an 8 vCPU / 16 GiB host, shard 7 took a median 846 s at 8 workers against 921 s at 6, peaking at 12,109 MiB; the job logs its peak memory); `--no-cov`, 180s per-test timeout. On a fork pull request it runs only when the `changes` job finds a Windows path (including `.github/actions/setup-windows-tests/**`, `**/*.ps1`, `**/conftest.py` and the platform shims), an added or removed `*.py` line that branches on Windows, the `ci:windows` label or `ci-full-run` (the label takes effect on the next push); main's own CI always runs it. See the migration contract below |
+| `backend-test-ipv6` | Two native IPv6 cases on hosted Linux and Windows; fail-closed report check, Linux full-run coverage merged with the ordinary shards |
 | `backend-test-kernel-lock-owner` | Runs the two strict live-holder/orphan flock cases on an uncontainerized hosted VM (the `kirocrew-runners` group here, `ubuntu-latest` in a fork) with `KIROCREW_LOCK_OWNER_STRICT=1`; full-scope coverage is merged with the shard and IPv6 artifacts. **Skipped on a frontend-only diff** (`only_frontend`); Coverage Gate accepts `skipped` in that case |
 | `pod-boot-windows` | Boots a real worktree Pod under Windows Task Scheduler and pins three canary tests. A PR carrying `ci:pod-scenarios` before its next push also runs the 55-test Pod scenario suite against a built SPA |
 | `backend-test-windows-fail-closed` | Same actor-gated Windows routing, single `-n0` run of `test/test_windows_fail_closed_optin.py` BY NODE ID with the pass count grepped, so a silent skip cannot go green. It boots a real gateway and drives one ACP prompt turn on Windows against real filesystem state |
 | `new-test-stability` | Two matrix jobs on GitHub-hosted Linux (the `kirocrew-runners` group here, `ubuntu-latest` in a fork) and `windows-latest` (never CodeBuild). On a pull request where `changes.outputs.leaf_tests` is not already `true` (leaf PRs are already covered by `backend-test`'s LEAF_REPEAT loop), selects `test_*.py` files directly under `test/` that the PR adds or modifies (`scripts/new_test_stability_scope.py`), excluding corpus-scanning gates and — on Windows — `test/windows-collect-ignore.txt` via `platform_ignore_names("win32")`. Scope uses `HEAD^1..HEAD` on a merge-commit checkout (where `HEAD^1` is the base-branch tip and `HEAD` is the merge commit), so main-branch commits landing after the PR was opened do not inflate the scope. Runs the file list `LEAF_REPEAT` (= 3) times with `-q -n auto --timeout=120` (Linux) / `--timeout=180` (Windows) `--no-cov -m "not ipv6_required and not real_venv" --max-worker-restart=0`. Exits 0 immediately when the filtered list is empty. A failure fails the CI workflow, which PR Readiness reads as blocking |
-| `backend-test-sandbox` | The one job that clears the AppArmor userns restriction, so the tests guarded by `skipif(not userns_available())` EXECUTE instead of skipping. Runs all eleven sandbox-dependent suites. The shards collect the same files — nothing is deselected — but there the sandbox-guarded tests skip, so this is the only lane where those assertions (the `~/.kiro/crew` keystone among them) actually execute. **Skipped on a frontend-only diff** (`only_frontend`) |
+| `backend-test-sandbox` | The one job that clears the AppArmor userns restriction, so the tests guarded by `skipif(not userns_available())` EXECUTE instead of skipping. Runs the explicitly listed sandbox-dependent suites, including the real Connected computers bubblewrap/seccomp self-test and outside-write refusal. Installs the Ubuntu bubblewrap package before these tests; a capable runner missing it fails rather than skipping. The shards collect the same files — nothing is deselected — but there the sandbox-guarded tests skip, so this is the only lane where those assertions (the `~/.kiro/crew` keystone among them) actually execute. **Skipped on a frontend-only diff** (`only_frontend`) |
 | `backend-test-crew-container` | "Backend Tests (crew container)". The only lane that runs the crew container image's suite (`aws_control/crew/runtime/container_tests/`). It is separate from the shards because it installs the image's own runtime pins (`container/requirements.txt`: fastapi, uvicorn, httpx, boto3), which that file's header forbids becoming dependencies of the application, and the shards' environment IS the application's, so there the suite's conftest collects nothing. Sets `CREW_CONTAINER_TESTS_REQUIRED=1`, which turns every reason that conftest would decline to collect into a hard error and checks the collection against the tree: every module and every named test the source declares must yield an item, and the total must be at or above `_MIN_COLLECTED` and no more than `_FLOOR_MARGIN` above it. A declared module or test name that stops yielding an item reds on its own name, with no number involved; the count is what catches a test whose parametrize cases drain while its name is still collected. `_MIN_COLLECTED`'s own comment states what that does and does not catch, and is the only place that bound is spelled out. **Skipped on a frontend-only diff** (`only_frontend`) |
 | `real-adapter-contract` | "Real Adapter Contract Tests". The one lane that INSTALLS the adapters the codex and opencode projections were measured against — `@agentclientprotocol/codex-acp` and `opencode-ai`, `npm ci` from the locked manifest in `test/real_adapters/` (its own manifest, not the product's; Dependabot bumps it weekly so drift shows up in the bump PR) — so the four contract tests that drive a real adapter execute instead of skipping. Everywhere else they skip, which left the element shape, the child environment, the refused transports and the eviction verb resting on one local run. Selects them by the `real_adapter` marker, so one added later is included rather than left out of a list. Sets `KIROCREW_E2E_REQUIRE=1` — the repository's existing "this job declared its preconditions must hold" switch, shared with the E2E suites — which turns an absent adapter into a failure, and then asserts on the junit report that at least the known contracts ran and none was skipped, so a broken install cannot report a green lane that measured nothing. The codex inner-sandbox tests decide which result to require from an up-front host probe, never from the step's output: codex's own bubblewrap preflight (`bwrap --unshare-user --unshare-net --ro-bind / / /bin/true`), run with the bubblewrap codex picks (the first `bwrap` on PATH, else the one it bundles). Crew's own userns probe answers only when that preflight gives no verdict, because AppArmor judges each binary by its own profile: on an `ubuntu-26.04` image Crew's probe is refused while codex's sandbox runs every step. A runner whose preflight is refused loopback or uid-map setup must show codex's fail-closed `bwrap:` refusal; any other runner must run the step. It also runs the harness probe (`test/test_real_adapter_harness_probe.py`): claude, codex, opencode, goose, pi, DeepSeek Harness and Strands, each through Crew's own session code against a loopback model, checked against `test/real_adapters/harness_probe/expectations.json` for literal-env mounts, `${VAR}` expansion, the harness's own user/project MCP config leaking in, and the bytes of Crew's tool specs on a request. goose comes from a pinned release checked by sha256 (`goose.json`), Strands' Python project from a hash-locked `strands-requirements.txt`. A probe check that matches its expectation and records a known defect is xfail with its tracking issue; the junit check accepts that xfail from that one module only |
-| `coverage-combine` then `coverage-gate` | Combines the 3.12 shard data, then enforces the project line-rate floors, plus a per-file floor with a shrink-only baseline (all floors live in the job's `env:` block). **CodeBuild-hosted runner** (pilot, below) except for forks. Each uses a sparse checkout of only what it reads: `src/`, `setup.cfg` and `pyproject.toml` for the combine; the gate script, `.github/coverage-baselines/` and `pyproject.toml` for the gate. A measured file outside the combine list fails `coverage xml` and `coverage report` with "No source for code"; `test/test_ci_coverage_sparse_checkout.py` holds both lists against what the jobs read |
+| `coverage-combine` then `coverage-gate` | Combines the 3.12 shard data, then enforces the project line-rate floors, plus a per-file floor with a shrink-only baseline (all floors live in the job's `env:` block). **CodeBuild-hosted runner** (pilot, below) except for forks. The combine analyses the coverage data once, with `scripts/ci/coverage_chunked_report.py`: it deals the measured files into one contiguous range per CPU (at most 8) of about equal source size, runs `coverage xml` on every range side by side, merges the XML into the file the gate reads, and derives the per-file table in the log from that merged XML, in the layout `coverage report` prints; `coverage report` itself does not run. The log also names the CPU count and each range's time. The script exits non-zero when a command does, when a range's XML does not parse or disagrees with its own lines, when the merged XML does not hold every measured file exactly once, and when the table's totals differ from the XML's (`test/test_ci_coverage_chunked_report.py`). Each uses a sparse checkout of only what it reads: `src/`, `setup.cfg`, `pyproject.toml` and that script for the combine; the gate script, `.github/coverage-baselines/` and `pyproject.toml` for the gate. A measured file outside the combine list fails the script's `coverage xml` with "No source for code"; `test/test_ci_coverage_sparse_checkout.py` holds both lists against what the jobs read |
 | `frontend-lint` | `tsc -p tsconfig.app.json` and `eslint` under a hard-zero warning ceiling. These two are the whole job: a type error or a lint failure makes a test result meaningless, so they are what `lint-gate` waits on. The frontend ratchets run in `frontend-ratchets` |
 | `frontend-ratchets` | "Frontend Ratchets & i18n". `jscpd`, `npm run i18n:check`, the find_ui index freshness check and the find_ui goldens that need the real generator, the phantom-classes and `ui/` restyle ratchets, and `scripts/check_file_line_cap.py` on a full-history checkout (its only home on a frontend-only diff, where `backend-ratchets` is skipped). Carries `frontend-lint`'s surface condition verbatim and is NOT in `lint-gate`'s `needs:` — a failure here reds the pull request alongside the heavy matrix rather than skipping it |
-| `backend-ratchets` | "Backend Ratchets & Boundaries". The baselined ratchets that judge a CHANGE rather than a build: `scripts/check_subprocess_encoding.py` (self-test first) — no text-mode subprocess call without an explicit `encoding=`, `**UTF8_TEXT`, or a `# subprocess-encoding: locale` marker, outside `.github/subprocess-encoding-baseline.txt`, which can only shrink — and `scripts/check_sync_io_in_async.py` (self-test first) — no blocking db / subprocess / http / `time.sleep` call inside an `async def` under `src/`, outside `.github/sync-io-in-async-baseline.txt`, and no blocking fs call there (`os.stat` / `listdir` / `walk`, `os.path.realpath` / `exists`, bare `open()`, zero-argument `.resolve()` / `.stat()` / `.exists()` and kin, zero-argument `.read_text()` / `.read_bytes()` / `.open()`, one-argument `.write_text()` / `.write_bytes()`) outside `.github/sync-io-in-async-fs-baseline.txt`; each ledger can only shrink. A stall past `dashboard.loop_stall_exit_after_secs` (25s) makes the watchdog kill the gateway and drop every in-flight turn (#3057, #1572); the escape is an offload (`await asyncio.to_thread(...)`, or a named lane from `src/kiro_crew/executors.py`) or a `# on-loop-io-ok: <why it cannot block>` marker whose reason is mandatory — and `scripts/check_file_line_cap.py` (self-test first) — no tracked code file over 2,000 lines outside `.github/file-line-cap-baseline.txt`, which can only shrink; a file the change does not touch is reported as main drift, not failed; plus `scripts/check_acp_frame_host_data.py`, `scripts/check_agent_sdk_boundary.py` and `scripts/check_lockdown_before_publish.py`. On a pull request it also runs `scripts/ci_guard_tier_membership.py`: the guard tier (`scripts/ci_test_map.py guard-tier`) of the merge commit against the tier of its first parent. A file that joins is listed in the job summary; a file that leaves while it still exists fails unless it carries a `# guard-tier: not a member -- <reason>` line of its own, and a tier member carrying that line fails too. Both sides come from the pull request and its own base, so no other change can alter the verdict. Full-history checkout, because four of them scope themselves by ancestry through `scripts/ratchet_scope.py`. Stdlib only, so no dependency install. Carries `backend-lint`'s surface condition verbatim and is likewise NOT in `lint-gate`'s `needs:` |
+| `backend-ratchets` | "Backend Ratchets & Boundaries". The baselined ratchets that judge a CHANGE rather than a build: `scripts/check_subprocess_encoding.py` (self-test first) — no text-mode subprocess call without an explicit `encoding=`, `**UTF8_TEXT`, or a `# subprocess-encoding: locale` marker, outside `.github/subprocess-encoding-baseline.txt`, which can only shrink — and `scripts/check_sync_io_in_async.py` (self-test first) — no blocking db / subprocess / http / `time.sleep` call inside an `async def` under `src/`, outside `.github/sync-io-in-async-baseline.txt`, and no blocking fs call there (`os.stat` / `listdir` / `walk` / `access` / `open`, `os.path.realpath` / `exists` / `getsize`, bare `open()`, zero-argument `.resolve()` / `.stat()` / `.exists()` and kin, zero-argument `.read_text()` / `.read_bytes()` / `.open()`, one-argument `.write_text()` / `.write_bytes()`, and `.read_text()` / `.open()` / `.write_text()` with more positionals when the first extra one is a literal codec name or open mode, `p.read_text("utf-8")`) outside `.github/sync-io-in-async-fs-baseline.txt`; each ledger can only shrink. A stall past `dashboard.loop_stall_exit_after_secs` (25s) makes the watchdog kill the gateway and drop every in-flight turn (#3057, #1572); the escape is an offload (`await asyncio.to_thread(...)`, or a named lane from `src/kiro_crew/executors.py`) or a `# on-loop-io-ok: <why it cannot block>` marker whose reason is mandatory — and `scripts/check_file_line_cap.py` (self-test first) — no tracked code file over 2,000 lines outside `.github/file-line-cap-baseline.txt`, which can only shrink; a file the change does not touch is reported as main drift, not failed; plus `scripts/check_acp_frame_host_data.py`, `scripts/check_agent_sdk_boundary.py` and `scripts/check_lockdown_before_publish.py`. On a pull request it also runs `scripts/ci_guard_tier_membership.py`: the guard tier (`scripts/ci_test_map.py guard-tier`) of the merge commit against the tier of its first parent. A file that joins is listed in the job summary; a file that leaves while it still exists fails unless it carries a `# guard-tier: not a member -- <reason>` line of its own, and a tier member carrying that line fails too. Both sides come from the pull request and its own base, so no other change can alter the verdict. Full-history checkout, because four of them scope themselves by ancestry through `scripts/ratchet_scope.py`. Stdlib only, so no dependency install. Carries `backend-lint`'s surface condition verbatim and is likewise NOT in `lint-gate`'s `needs:` |
 | `electron-test` | The Electron shell's own node:test suite (`website/electron`). NOT diff-gated: the test suite reads `packaging/` paths and `src/kiro_crew/` files classified as backend by the catch-all filter, so any `only_backend` gate would skip it on exactly the backend-only diffs that can break it |
 | `electron-test-windows` | Runs the native Windows port-owner identity tests against real NTFS junction and `Win32_Process` behavior, and `find-bin-real-ssh.test.js`, which resolves the in-box OpenSSH client through the kernel's real `\SystemRoot` link; no npm install is needed because the tested modules use Node's standard library only. NOT diff-gated for the same reason as `electron-test` |
 | `frontend-test` | `vitest run --coverage`. **CodeBuild-hosted runner, `instance-size:large`** (pilot, below) except for forks. A test file a dead fork never started is run once on its own and must pass; its blob joins the merge, and only then are the worker-exit errors dropped from the shard blob. Any other failure, or a failing re-run, stays red (procedure and limits: [website/docs/testing.md, CI gates](../../website/docs/testing.md#ci-gates)). A failed or recovered shard also prints `free -m` and any kernel OOM-kill line ("Kernel log on a failed or recovered shard"), because Vitest 4's "Worker exited unexpectedly" names no signal (#23640). A clean kernel log does not rule out a native crash: Node re-raises SIGSEGV from its own handler, so the kernel logs no `segfault at` line for it |
@@ -1074,11 +1255,11 @@ yet decided: install from a committed constraints file, or set
 | `lockfile-engines-floor` | "Lockfile Installs On Declared Node Floor". Runs a real `npm ci` in `website/` on the LOWEST Node version `engines.node` declares, so a lockfile that only resolves under the newer npm major cannot land. The version is a literal pinned to that floor by `test_the_engines_floor_job_pins_the_declared_floor` rather than a range, because resolving a range picks the newest match and makes the job vacuous |
 | `bundle-size` | "Bundle Size Gate". Builds the frontend with `--mode analyze` (which is the only build that emits `dist/bundle-report.json`) and then runs TWO checks over that one build: per-chunk ceilings from `website/scripts/check-bundle-size.mjs`, with a 500 KB default for any chunk not named there, plus a ceiling on the first-load total (`FIRST_LOAD_BUDGET_BYTES`: raw bytes of the `main` entry and every chunk it statically imports), and an acyclic-graph check from `website/scripts/check-chunk-cycles.mjs`. The job name is narrower than its scope on purpose — it is a required check, so renaming it would silently stop satisfying branch protection. **An acyclic chunk graph is a deliberate invariant and the cycle check has no allowlist**, unlike the size ceilings: a chunk cycle has no valid initialization order, so a body can run against a binding that is still uninitialized and blank the page before React mounts, and whether a given cycle does that is not decidable from the chunk graph. Fix the chunking rather than waiving it. Skipped on a backend-only diff, which cannot change the bundle |
 | `i18n-render` | "i18n Render Gate (en-XA, head vs base)". Runs `npm run i18n:render` in `website/`: builds the SPA in DEV mode for HEAD and for the base commit, renders every surface under the `en-XA` pseudolocale in Chromium and fails on any per-surface increase. No gateway, no token, no backend. Default-size Linux runner, skipped on a backend-only diff. Its own job because the ~13 minutes of CPU it takes on a hosted 4-vCPU runner starved the `e2e` Playwright suite past its ceiling on fork PRs. Details: [i18n-gates.md](i18n-gates.md) |
-| `e2e` | Runs `python scripts/ci_e2e_parallel.py`, which awaits `python setup.py test_e2e` and the dedicated Memory UI pytest command in parallel. **CodeBuild-hosted large runner where eligible**, behind the same `run-as-runner` boundary as the backend shards. The suite's disposable gateway takes `agent.sandbox_allow_unsandboxed_exec` (seeded in `test/test_playwright_e2e.py`) because the fleet container refuses `CLONE_NEWUSER` at the runtime policy level and the agent binary is a stdlib echo stub; a sandboxed spawn doing real work stays proven by `e2e-private-namespace` and `e2e-boot-matrix`. Details: [e2e-gate.md](e2e-gate.md) |
+| `e2e` | A matrix of shards, "E2E (stub ACP backend, offline, i/K)", each with its own gateway and one Playwright worker. Every leg runs `python scripts/ci_e2e_parallel.py`: leg 1 awaits `python setup.py test_e2e` and the dedicated Memory UI pytest command in parallel and also runs the asserting harness steps, the other legs run `test_e2e` alone. `test_e2e` takes the leg's part of the suite from `KIROCREW_E2E_SHARD` and fails unless the K shards divide the suite exactly and the leg ran exactly its own list. **CodeBuild-hosted large runner where eligible**, behind the same `run-as-runner` boundary as the backend shards. The suite's disposable gateway takes `agent.sandbox_allow_unsandboxed_exec` (seeded in `test/test_playwright_e2e.py`) because the fleet container refuses `CLONE_NEWUSER` at the runtime policy level and the agent binary is a stdlib echo stub; a sandboxed spawn doing real work stays proven by `e2e-private-namespace` and `e2e-boot-matrix`. Details: [e2e-gate.md](e2e-gate.md) |
 | `e2e-private-namespace` | "E2E (private member namespace, hosted)". The one E2E step the fleet cannot host: `test/e2e/test_private_workflow_memory.py` runs a Crew Member's private workflow MCP inside the member sandbox, which needs `unshare --map-root-user`. Hosted off the fleet (the `kirocrew-runners` group here, `ubuntu-latest` in a fork), clears the AppArmor userns restriction first, no SPA or browser |
 | `integration` | "Integration (in-process gateway)". The middle layer: `test/integration/` boots the real `GatewayOrchestrator.run()` inside the pytest process on a scratch `KIROCREW_HOME` with the packaged fake ACP backend and talks HTTP to the port it bound, so one test can assert across a restart, across two concurrent requests on one event loop, or on a file the boot itself wrote. Opt-in by `KIROCREW_INTEGRATION=1`, so the unit shards collect and skip it; Linux only. Gated on ROUTE coverage -- `scripts/check_integration_route_coverage.py` reports the share of registered dashboard routes the suite requested (`--min` is a ratchet kept a little under what `main` measures) and the report is uploaded as the `integration-route-coverage` artifact. Details: `docs/system-specs/common/testing-conventions.md`, "The integration layer" |
 | `wheel-engine-real-venv` | "Wheel Engine (real venv build)". Runs the one `real_venv`-marked test (`test/test_wheel_engine_lifecycle.py::TestBuildChildEnvironment::test_build_and_verify_a_real_shadow_venv`) on `ubuntu-latest`; the shards deselect that marker |
-| `e2e-boot-matrix` | Boots a real fake-backed gateway and pins seven tests on Linux and Windows for PRs and merge groups; a queue-landed push to `main` runs `macos-15` alone, and any other push to `main` runs all three. Every leg is fail-closed on missing prerequisites or a collapsed pass count |
+| `e2e-boot-matrix` | Boots a real fake-backed gateway and pins seven tests on Linux and Windows for PRs and merge groups; a queue-landed push to `main` runs `macos-15` alone, and any other push to `main` runs all three. Every leg is fail-closed on missing prerequisites or a collapsed pass count. The Linux leg then runs the Crew API contract cases on one more gateway ([e2e-gate.md](e2e-gate.md#the-crew-api-contract-cases)) |
 
 `backend-lint` also runs `scripts/check_python_audit.py` (report-only findings,
 fail-closed execution). It is on the gate path because it is
@@ -1319,15 +1500,13 @@ including hosted fallback, frontend-only scope and leaf gates/repeats. The
 Windows. No fleet network or privilege setting changes. Local pytest
 has no default marker filter; macOS keeps its existing hosted selection.
 
-Five nodes are routed: the three real DNS-rebinding tests in
-`TestDnsRebindingIsRefused`, only the IPv6 parameter of
+Two nodes are routed: only the IPv6 parameter of
 `test_native_tcp_peer_identifies_client_process_not_server`, and
 `TestFindListeningPidsErrors.test_windows_finds_real_ipv6_loopback_listener`.
-The IPv4 peer parameter, stable-host and off-event-loop DNS tests, and mocked
-IPv6 tests stay in the ordinary shards. The listener test keeps its Windows-only
+The IPv4 peer parameter and mocked IPv6 tests stay in the ordinary shards. The listener test keeps its Windows-only
 platform guard. Native bind failures remain hard failures, not capability skips.
 
-The hosted lane asserts exactly five reported cases, with only the Windows-only
+The hosted lane asserts exactly two reported cases, with only the Windows-only
 listener allowed to skip on Linux. It always runs this bounded population, even
 on frontend-only diffs, and repeats it three times on leaf-test diffs. Ordinary
 leaf corpus gates still run once. The collection contract compares actual pytest
@@ -1336,7 +1515,14 @@ the affected files' shard owners.
 
 Full-run Linux IPv6 coverage uses exactly the ordinary shards' two package names
 and two bounded directory selectors. Windows remains trace-free. Frontend-only
-and leaf runs remain coverage-free. Coverage Combine needs both test lanes and
+and leaf runs remain coverage-free. The IPv6 lane and the kernel lock owner
+lane make the same `scripts/ci/coverage_core.py` call as the ordinary shards, so
+all three record lines only on a pull-request run and branch arcs on a
+merge-queue run or a push: `coverage combine` stops on a mix of the two. Coverage Gate reads the
+line rate and the per-file line verdict, which both kinds of data carry; the
+combined report has no branch columns on a lines-only run. Neither variable is
+set in an `env:` block, where an expression can evaluate to an empty string that
+coverage.py refuses. Coverage Combine needs both test lanes and
 explicitly downloads `coverage-ipv6`, separate from `coverage-shard-*`; it refuses
 a missing `.coverage.ipv6` before combining. Coverage Gate always requires the
 IPv6 matrix to succeed, including reduced and leaf runs. Failed, skipped or
@@ -1552,6 +1738,40 @@ runners the composite does nothing. It changes no pin: the version input must
 match the following `setup-node` step, an authoring obligation that no test
 checks, and `test_node_version_pins.py` governs the `setup-node` pins
 themselves.
+
+`setup-python` has the same gap and a larger cost: a miss there reads
+`actions/python-versions`' manifest with two authenticated `api.github.com`
+calls (the repository tree, then the manifest blob). The composite
+`.github/actions/seed-python-tool-cache` runs directly before every
+`setup-python` step of a job whose `runs-on` can name a CodeBuild project,
+except in `fast-gate.yml`: that workflow's own contract
+(`test_fast_gate_barrier.py`) puts `setup-python` directly after the checkout,
+so its jobs are not seeded and still make the two calls each. In a workflow
+another repository can call (`workflow_call`), the checkout is the caller's
+tree, which does not hold the action, so there the seed step carries `if:
+github.repository == 'kirodotdev/KiroCrew'` and is skipped before the action is
+loaded. On
+`runner.environment == 'self-hosted'` it looks up the runner (OS, OS version,
+architecture) and the requested version in `python-versions.txt` beside it,
+downloads that row's archive -- the release asset `setup-python` itself would
+download -- without a token, checks it against the row's SHA-256 before
+opening it, and runs the archive's own installer, which writes
+`RUNNER_TOOL_CACHE/Python/<version>/<arch>` and the `<arch>.complete` marker.
+`setup-python` then logs `Successfully set up CPython` with no `Version 3.12
+was not found in the local cache` line before it. A SHA-256 mismatch fails the
+job with nothing unpacked. Any other stop (no row for the runner, an install
+already present, a failed download, an installer that fails) prints one
+`::warning title=seed-python-tool-cache::` naming the reason and leaves
+`setup-python` to install Python as it does without the seed, so a lost saving
+is visible in the log and never a new failure. On GitHub-hosted runners the
+composite does nothing. The version a runner gets is the row's until the row
+changes: a new upstream patch release reaches CodeBuild jobs only when
+`python-versions.txt` is updated (new version, URL and SHA-256 together).
+`test_ci_seed_python_tool_cache.py` derives the seeded steps from `runs-on`,
+holds each to the seed, its version and a checkout that contains the action,
+holds the Fast Gate jobs to carrying no seed,
+checks the table against every version those steps request, and runs the Linux
+step against a fixture archive.
 
 Rollback needs no AWS change: set Linux resolver outputs to `ubuntu-latest` and
 Windows to `windows-latest`, and return the two direct routes (`changes` and
@@ -2518,10 +2738,18 @@ Details worth knowing:
     itself so its row reads `cancelled`, and `cancelled`/`skipped` rows and
     `queued` siblings (held by the concurrency group) are ignored -- otherwise
     kicks arriving less than an interval apart would stand down for each other
-    and no full tick would run between crons. A `workflow_run`
+    and no full tick would run between crons. Every stood-down kick is a row
+    ahead of the tick that ran, so that read asks for the API's largest page (100
+    rows, `KICK_DEBOUNCE_ROWS`): a shorter one ends before the tick, and the kick
+    then runs a full tick inside the interval. A full page that holds no tick and
+    does not reach back one interval (about 600 kicks an hour) cannot tell; the
+    tick runs and the log carries a `debounce blind` warning. A `workflow_run`
     run carries the triggering run's head, so the kick's step runs with
     `continue-on-error` and never reds an unrelated pull request's checks; its
     verdict is in the step log and summary, and the scheduled ticks stay loud.
+    A kicked tick that exits 1 therefore shows a green job, so it says so itself:
+    one `::error::` line and a "Kicked tick failed" section of the step summary
+    name the failed outcomes and state that the green is by design.
     It lists the queued and in-progress runs
     REPO-WIDE — one paginated `GET /repos/{repo}/actions/runs?status=…` per
     status returns runs of every workflow at once — and keeps only those whose
@@ -2687,7 +2915,20 @@ Details worth knowing:
     FAILED outcome: most of the watched set is exempt, so reporting a stuck run
     there as a warning inside a passing scheduled run would leave the shape of the
     incident this watchdog exists for — a stuck run nobody is told about — intact
-    for the majority of the repository. The
+    for the majority of the repository. One case is a warning instead: while
+    CodeBuild is dispatching slowly (a start served after the orphaned job queued
+    waited the saturation line or more, judged on the orphan's own queue first), the
+    queued job may only be slow, so the run is reported with
+    `human-held-heal-exempt-fleet-saturated`, which does not fail the tick, and the
+    tick prints how many runs it held that way. That ends once a job of the run has
+    queued 60 minutes: from then on it is `human-required-heal-exempt-workflow`
+    whatever the fleet does, so saturation cannot hide a run that has waited for
+    hours. So that such a run is judged at all, 5 of the per-tick classify reads are
+    held for runs of a workflow that is not heal-safe for their event and whose
+    attempt started past the orphan threshold (`queued` runs first, then the oldest
+    attempt); the rest of the bound goes to heal-eligible runs first, and on a
+    saturated fleet those alone fill it. The held reads displace reads of the same
+    bound and add none. The
     watchdog never cancels or fully re-runs them. Immediately before a live
     orphan is cancelled, the watchdog reads the workflow file from that run's
     `head_sha` through the repository contents API and re-derives heal-safety.
@@ -2740,7 +2981,14 @@ Details worth knowing:
     unread run that could hold such a start, up to 200 more reads (all or nothing:
     a partial read cannot lift the hold, so a larger set is not read at all), so the
     hold is reached only past that top-up bound; a tick with no orphan spends none
-    of those reads, which is why they are not folded into the per-tick bound.
+    of those reads, which is why they are not folded into the per-tick bound. A run
+    read by the top-up is classified from that same read, so it gets a verdict like
+    a run inside the bound. Every tick also prints one line counting, and naming up
+    to 20 of, the listed runs in status `queued` whose attempt started past the
+    orphan threshold and that got no verdict. It is read from the listing rows, costs
+    no call, and carries no outcome: the row cannot say whether the waiting job is
+    CodeBuild-routed or lost rather than slow, so the line means "not judged", and it
+    is there to be read across ticks before any rule is hung on it.
     The unread runs are retained
     with their creation times and re-judged on age at each cancel, not counted once:
     the cancel phase re-reads the listing once and then judges several cancels
@@ -3164,7 +3412,8 @@ scheduled nightly, after merge. A PR that adds or changes such a job says in its
 description how the changed job was exercised: a test that extracts and runs the
 `run:` block, the exact local reproduction of the step against the same
 interpreter and inputs, or, for a workflow that publishes nothing, a
-`workflow_dispatch` run of the branch (link it). Never dispatch a publishing
+`workflow_dispatch` run of the branch (link it; for the CLI lane that is
+`gh workflow run verify-cli-publish.yml --ref <branch>`). Never dispatch a publishing
 workflow from a branch to prove a change. If none
 of these was possible, the description says so. A change that only edits
 comments or a guard already covered by a test needs no extra proof.
@@ -3359,7 +3608,8 @@ the PR's head with `gh run rerun --failed` if, and only if, that run failed. The
 run is matched on the head's repository and branch as well as its SHA, because two
 open PRs can share a head SHA and the newest run on it may be the other PR's. The
 re-run reads the body and the labels from the API, so it judges today's state; a
-green, running or absent run is left alone. The new attempt reaches `PR Readiness`
+green, running or absent run is left alone, and an absent run is one the head's
+check-runs do not name either. The new attempt reaches `PR Readiness`
 through `pr-readiness-sweep.yml`'s re-run path. GitHub refuses a re-run more than
 30 days after the run started; that PR, like one whose run was still in flight
 when the label landed, goes green on a description edit. The job checks out
@@ -3543,6 +3793,17 @@ Its three diff jobs read the diff and nothing else. `pr-hygiene`, which judges
 the title and body, is the whole of `pr-hygiene.yml`. Both are readiness lanes;
 only `pr-hygiene.yml` hears `edited`.
 
+Every one of those jobs diffs from the merge-base its first step,
+`.github/scripts/code-review-history.sh`, resolves. The base tip that merge-base
+is taken against is the checked-out merge commit's first parent, the base the
+merge was built on, not the event's `pull_request.base.sha`: GitHub pins that
+value when the PR opens and does not refresh it on `synchronize`, so once a
+branch is rebased past it the merge-base with it is that stale tip and the diff
+charges every base commit since to the PR. `base.sha` stays the fallback for a
+checkout that is not a merge commit of the PR head, and the base-owned scripts
+PR Hygiene runs (`proof_line_check.py`, `adopted_wheel_copy_check.py`,
+`sibling_list_check.py`) are still read from it.
+
 A title or body edit starts no Code Review run, so the last scan stays the
 lane's verdict, a failed one included. A base retarget is an `edited` event too,
 and it moves the diff the scans read. So each run records the base it scanned in
@@ -3615,7 +3876,7 @@ ref; see app-kit-platform.md § Former built-in adoption). The same step holds a
 that adds or changes a pin row to a `Wheel-copy base: <name>@<sha>` line per changed
 row, naming the core commit the pinned app-repo commit was ported from, and fails it
 while that app's non-test wheel copy at the base tip differs from the one at the
-base. The base tip is the one at the PR's last event: nothing re-runs the check when
+base; a row whose app ships no wheel copy at the base tip needs no line. The base tip is the one at the PR's last event: nothing re-runs the check when
 main moves, so whoever approves a pin PR edits its body (or pushes) right before
 approving, which re-runs it against the current tip. Last, a
   `fix`/`revert` PR is checked for a `## Sibling sweep` section listing the other
@@ -3712,6 +3973,101 @@ design axis is **what each is allowed to read** (its prompt-injection surface) a
 | Design Review | `Design Review` | Agentic Opus 5.5, with Sonnet 5.5 as the overload fallback | **Code only, and no shell**: `Read`, `Grep`, `Glob`. The diff and the PR title/description are prefetched to the data files `authentic.patch` and `pr-intent.txt`, so no `Bash(...)` is granted -- every such grant is prefix-matched, so one admits `<verb> ... > <path>`, which a directive in the PR-authored diff could use to overwrite this job's own inputs | Should we build this, and is it the right *shape*? | Advisory; red only on a genuine `BLOCK` |
 | UX Review | `UX Review` | Agentic Opus 5.5, with the same fallback; **two real invocations** on same-repo PRs (blind read -> reconcile) | Pass 1: the PR's screenshots **only** -- the attachments its body links, downloaded, plus any committed image; pass 2: **no shell** (`Read`, `Grep`, `Glob`), reading pass 1's report plus the prefetched `authentic.patch` and `pr-intent.txt` | Can a first-time user who has read nothing tell what each new element is and does, and do state changes stay one continuous element? | Advisory; red only on a genuine `BLOCK` |
 | First Principles | `First Principles Review` | Agentic Opus 5.5, same fallback, `--max-turns 120` (inventorying and counting is grep-heavy) | **The whole repository, and no shell**: `Read`, `Grep`, `Glob`. The diff and the PR title/description are prefetched to `authentic.patch` and `pr-intent.txt`, for the same prefix-match reason as the rows above | What is the author trying to do, and does each thing this ships *deserve to exist*, already exist, or only patch a symptom? | Advisory; red only on a genuine `BLOCK` |
+
+### The diff a review lane reads
+
+Every review lane except the fork Security Scope lane reads one diff, built by
+`.github/scripts/review_diff.py`: Opus 5.5, GPT 6.1, Design, UX and First Principles,
+the fork twin of each, and the same-repo Security Scope lane. The builder prints `git diff --no-color <range>` for the
+lane's own range with one difference. Each whole-file deletion (`--diff-filter=D`)
+keeps its git header, through `+++ /dev/null`, and its removed lines are replaced by
+one stub line naming the path and its removed-line count from `git diff --numstat`
+(`-` for a binary file):
+
+    [review-diff] body omitted: <path> was deleted whole (removed lines: <n>)
+
+One line at the top of the diff says how many bodies were omitted. A change that
+deletes a whole tree, such as a built-in app's copy, otherwise sends a diff that is
+mostly removed lines past the 1,000,000-byte cap, and the lane fails closed on lines
+that have no behaviour left to judge. Everything else is git's own output, byte for
+byte: a modified file keeps every hunk, removed lines included, and a rename or a copy
+keeps the form git prints with its default rename detection, since a file git pairs
+as a rename is never a deletion. With nothing to omit, the output is exactly git's.
+Every git call that renders or counts content reads attributes from the base commit
+(`git --attr-source=<base>`). A git too old for that option renders the patch with
+`--text --no-textconv --no-ext-diff` instead, and the step log says so.
+
+**A deletion on a security-relevant path keeps its full body**, so the removal of a
+guard is read, not summarized. The set is the union of the lists the repository
+already keeps, read from the base commit with git and parsed, never imported:
+
+- `SENSITIVE_GLOBS` in `.github/scripts/sensitive_change_review.py`: the sandbox
+  modules, `security/` (the denied-command and sensitive-path tables and the keystone
+  path list), `hooks.py`, `hook_runtime/`, the tool gates, the redaction modules, the
+  security-conductor corpus and the gate's own files;
+- the `SCOPE-SURFACE` array in `.github/workflows/security-scope-review.yml`, the
+  surface Security Scope Review arms on;
+- `KEPT_BEYOND_THE_GATE_LISTS` in the builder, which names only what neither gate
+  covers: the route access tables (`route_access.py` and the `token_auth*.py` path
+  rules under `dashboard/`); the evaluators that read the keystone policy files
+  (`platform/governance*` and `platform/admission.py`); the CI gates and review rules
+  (everything under `.github/workflows/`, `.github/scripts/`, `.github/actions/` and
+  `.github/review-prompts/`, plus `.github/CODEOWNERS`, the `scripts/check_*.py`
+  gates, `semgrep/`, `AUTOSDE.yaml` and `website/AUTOSDE.yaml`); and the tests
+  AGENTS.md names as the pins of its invariants and gates (`test_sandbox_governance_mask.py`,
+  `test_denied_commands_security.py`, `test_security_gate_liveness.py`,
+  `test_mcp_cron_security_scripts.py`, `test_cloud_config.py` and
+  `test_flake_pattern_ratchet.py`, all under `test/`). A whole-file deletion of any
+  of them removes a check. They are kept out of `SENSITIVE_GLOBS` because adding them
+  there would widen what Sensitive Change Review demands.
+
+When a gate list cannot be read at the base, nothing is omitted.
+
+**The builder runs from the base commit, never from the checkout.** A same-repo
+lane's checkout is the merge ref, which is the change under review, and the program
+that decides which of a change's lines its reviewer reads must not be one that change
+can edit. So each lane's prefetch step writes the builder's blob at `$BASE_SHA` with
+`git show` to a fresh `mktemp -d` directory under `runner.temp` and runs that copy,
+the way the lanes stage `scripts/scope_redact.py`. The fork lanes,
+whose checkout is already the base, take the same path. A base tree with no builder
+is the bootstrap window and gets the raw `git diff`, which omits nothing and reads
+attributes the same way (from the base commit, or every file as text where git cannot);
+a base tree the step cannot read fails closed, and so does every write of the patch
+that git or the builder fails. Where a lane has the 1,000,000-byte cap, the cap
+applies to the builder's output. `test/test_review_diff.py` pins the omission rules
+against a real repository and pins every lane above to the builder.
+
+The GPT 6.1 reviewer has a read-only shell and no prefetched file of its own, so its
+prefetch step writes `.review-diff/pr.diff` into the workspace (removing whatever the
+checkout holds at that path first). `gpt-repo-context.md` tells the model to read that
+file when it exists, with `git show <merge-base>:<path>` for a deleted body it needs,
+and to run the plain `git diff <merge-base>..HEAD` it names when the file does not
+exist, which is the case for every reader of the prompt but this lane, the prepare-pr
+skill's local review brief (`local_review.py`) included.
+
+**Security Scope builds its diff in a job of its own.** Its `generate` job holds the
+Bedrock credential and runs no Python at all
+(`test_a_job_holding_aws_credentials_executes_no_repository_python` pins it), so on
+the same-repo lane a `diff` job ahead of it, holding `contents: read` and nothing else,
+checks out the base, runs the builder's base blob over the same three-dot range
+`generate` resolves the scope over and uploads the patch as the `security-scope-diff`
+artifact. Both ranges start at the base branch as the checkout fetched it
+(`refs/remotes/origin/<base.ref>`), not at the event's `base.sha`, which can be older
+than the commit a rebased branch sits on; `base.sha` stays the commit every base-owned
+file is read from (`test_the_scope_lane_reads_a_rebased_branch_from_its_base_branch`
+runs both steps on such a branch). `generate` downloads
+it under `runner.temp` only where it reads a diff (in scope, not Dependabot, no
+accepted override) and applies the 1,000,000-byte and empty-diff refusals to the
+downloaded file. `generate` runs whatever `diff` concluded (`!cancelled()`), and `diff`
+carries `continue-on-error`, so a failed build reds the lane exactly where the diff is
+read: a change off the security surface, a Dependabot PR and an accepted override are
+unaffected. The cost is one more runner and full-history checkout on every same-repo
+event that Dependabot did not open, ahead of `generate` on the lane's critical path.
+
+The fork Security Scope lane reads the raw diff. A credential-free job ahead of its
+`generate` would have to resolve the pull request itself, which takes
+`pull-requests: read` and a second copy of the resolver, so a deletion-heavy fork
+change that touches the security surface still meets the cap there.
 
 ### The description a verdict read, and the digest that names it
 
@@ -4774,17 +5130,19 @@ and the fork lane reads that one array from the base commit, so the two lanes
 scope one surface rather than two that drift. A change that touches nothing on the
 surface and carries no label resolves "nothing to scope" and passes.
 
-### Four jobs, split by what each may hold
+### The jobs, split by what each may hold
 
-The job graph is `generate` → `validate` → `adjudicate` → `publish`, and the split
-is a trust boundary: the job that holds the Bedrock credential runs no repository
-Python, and the job that can write a comment runs only base-committed harness.
+The job graph is `generate` → `validate` → `adjudicate` → `publish`, with `diff` ahead
+of `generate` on the same-repo lane, and the split is a trust boundary: the job that
+holds the Bedrock credential runs no repository Python, and the job that can write a
+comment runs only base-committed harness.
 
 | Job | Holds | Runs | Platform |
 |---|---|---|---|
+| `diff` (same-repo lane only) | `contents: read` | the base commit's `review_diff.py`, building the diff `generate` downloads ([The diff a review lane reads](#the-diff-a-review-lane-reads)) | ubuntu |
 | `generate` | the Bedrock credential (`id-token: write`) | Opus 5.5, which proposes `candidates.json` reading with `Read` / `Grep` / `Glob` | ubuntu |
 | `validate` | `contents: read` | `scope_candidates.py validate`, which proves the model's file is a corpus the differential can consume | ubuntu |
-| `adjudicate` | `contents: read` | `deny_diff.py`, classifying each candidate at the base ref and the head ref | ubuntu, macOS, windows |
+| `adjudicate` | `contents: read` | `deny_diff.py`, classifying each candidate at the head's fork point on the base branch and at the head ref ([denial-differential](denial-differential.md#how-it-answers)) | ubuntu, macOS, windows |
 | `publish` | `pull-requests: write` | the fold and comment assembly, staged from the base commit | ubuntu |
 
 The model is `us.anthropic.claude-opus-5-5`, with `us.anthropic.claude-sonnet-5-5` as
@@ -5071,7 +5429,18 @@ status plus one `readiness:` label**.
   required status — and a record whose author the collaborators permission API
   does not confirm as a writer is ignored, exactly as `codex-review.yml`'s
   adjudication ledger ignores it, so the gate never blocks on a record that holds
-  no downgrade power. One consequence to know: readiness has **no
+  no downgrade power. Before a read counts as failed, this gate and the
+  supersession gate below retry it by `gh_retry`'s rules: three attempts, 2 s then
+  4 s apart, and no retry for a permanent HTTP 4xx (a 429 and a rate-limit 403
+  excepted) or the exhausted primary rate limit. The supersession gate starts no
+  retry past its own time budget.
+  A comment that carries the disposition prefix but a marker
+  the gate cannot parse blocks only while it names the current head (or a head
+  the gate cannot read) and the same writer has posted no later well-formed
+  record for that lane and span. Otherwise the gate prints it under `notices`
+  and does not block, so posting a corrected disposition clears it without
+  deleting anything; its `target=` and `span=` still go through the claim
+  checks, because the ledger still reads it. One consequence to know: readiness has **no
   `issue_comment` trigger**, so correcting the offending comment fires nothing by
   itself. `pr-readiness-sweep.yml` mode 5 covers that — it treats a disposition
   record whose `updated_at` is newer than the verdict as evidence the verdict is
@@ -5215,7 +5584,7 @@ Two subtleties:
 
   So completions are delivered by `pr-readiness-sweep.yml`, every 5 minutes (GitHub's
   shortest schedule). It scans every open pull request over GraphQL -- a separate pool
-  from the REST budget the lanes share, a handful of requests for the whole open set --
+  from the REST budget the lanes share --
   and dispatches a recompute for exactly the heads on which a monitored check completed
   after the current verdict was published: 37 heads in a measured 15-minute window,
   against 282 completion events. A pending is examined once it is at least the publish
@@ -5239,6 +5608,33 @@ Two subtleties:
   as many recomputes as fit above a reserve of `RATE_RESERVE_PERCENT` of the pool's limit
   at `DISPATCH_COST` each; the rest wait for the next tick, oldest first. A stale-green
   rescue is never deferred by the reserve. `test_pr_readiness_sweep_debounce.py` pins both.
+
+  The sweep's own first pass stays off that budget too. Two of its decisions need a
+  fact per pull request that is not a check-run: which kind of pending a status is (its
+  description), and whether a disposition record changed after a terminal verdict (the
+  issue comments). The scan carries both on the query it already makes:
+  `StatusContext.description`, and the pull request's most recently updated issue
+  comment (`comments(first: 1, orderBy: {field: UPDATED_AT, direction: DESC})`). The
+  sweep classifies a pending from the row's description, and makes the REST comment read
+  only when the newest issue comment is newer than the verdict. A disposition record is
+  an issue comment and an edit moves its `updatedAt` as creation does, so a record
+  created or edited after the verdict always opens that gate; a label, a review or a
+  push, which also move the pull request's `updatedAt`, do not. The scan is read
+  minutes before the loop that uses it, so a record posted after the scan read that
+  pull request is seen on the next tick, in either direction: a green that such a
+  record contradicts can stand one tick longer. The REST read has the same race for a
+  record posted just after it, and what bounds both is the disposition rule's harm
+  model: a violating record acts only on a later review round, which takes a push, and a
+  push recomputes readiness.
+  Only an answer skips a
+  read: a row whose description key is absent, whose `comments_read` is not true, or
+  whose comment time does not parse gets the REST read. A page the query cannot get with
+  the two fields is asked once without them (`PR_PAGE_QUERY_PLAIN`), and the rest of
+  that sweep then scans without them and reads over REST. The job counts its `gh` calls
+  and ends with a `rest-calls:` line, like `pr-readiness.yml`.
+  `test_pr_readiness_sweep_scan_reads.py` runs the sweep with and without the scan's
+  answers over the same states and pins that the dispatches are identical and that a
+  record newer than the verdict is always read.
 
   One pending is re-fired without check evidence: a re-check hold (`readiness check(s)
   changed since evaluation; re-checking <lane>`) on a head whose check-runs the scan
@@ -5467,7 +5863,17 @@ Two subtleties:
   The PR lookup for a `workflow_run` event is scoped the same way: the event
   carries the head repository and branch, so `pulls?state=open&head=<owner>:<branch>`
   answers in one request; the walk over every open PR (seven pages at 600 open PRs)
-  remains only for an event that carries neither field. The default branch comes from
+  remains only for an event that carries neither field. Every `fork-*` workflow that
+  resolves its PR from a `workflow_run` head asks the same one-page question first.
+  The filter only narrows the list: each workflow's own match on head SHA, repository
+  and branch still decides, and a filtered page with no match falls through to the walk,
+  which also finds a PR whose head label differs from its head repository's owner. A
+  failed query ends the step; it is never answered by the walk. The fork review lanes
+  print the `rest-calls:` count as the same-repo lanes do (a `--paginate` read counts
+  once however many pages it took, so a walk shows in the step's "No open PR matched"
+  line, not in the count); `test_fork_pr_resolver_head_filter.py` runs every such
+  resolver against a `gh` that honours the filter and one that ignores it and requires
+  the same ending. The default branch comes from
   the event payload, and `pr_status.py --disposition-gate` reads the PR's comment pages
   once for both the disposition records and the reviewer markers (it walked them twice),
   and `pr_findings.py` uses the same shared read.
@@ -5477,14 +5883,21 @@ Two subtleties:
   reads an empty answer through the head's check-runs (every row, `filter=all`),
   fetches each run their Actions job links name, and keeps it only when it ran for
   that event on that exact head. A named run that cannot be fetched makes the
-  evaluation `could not be evaluated`, never `(not started)`. The evaluation and the
+  evaluation `could not be evaluated`, never `(not started)`. A caller that holds
+  pages of the head's runs for other events hands them over, and a run on any of
+  them is not fetched: it ran for another event, so it cannot be in the answer. The
+  lookup for a default-setup CodeQL (`dynamic`) run, empty wherever default setup
+  is off, is handed the `pull_request` and `pull_request_target` pages, which leaves
+  the check-runs read and the runs on neither page. The evaluation and the
   publish step's success re-check read runs through it, and
   `ai-review-human-override.yml`, `republish_withheld_verdict.py`,
   `pr-size-override.yml` (the PR Policy run it re-runs after an approval),
   `sensitive-change-review-comment.yml` (the Sensitive Change Review run it re-runs),
-  `merge-queue-readiness.yml` (each tick's `merge_group` listing) and
+  `merge-queue-readiness.yml` (each tick's `merge_group` listing),
   `scripts/release_promotion.py resolve` (the same-commit prerelease `release.yml`
-  run a stable promotion reuses) apply the same rule to their run lookups.
+  run a stable promotion reuses), `await-fast-gate.sh` (from the appear budget on),
+  `issue-gate-retrigger.yml` and `fix_loop_metrics.py` (the harvest denominator's
+  gate run) apply the same rule to their run lookups.
 - **A transport error during evaluation is non-terminal.** Every read-only `gh`
   call goes through a bounded retry helper (3 attempts with backoff, 120s cap per
   attempt); a non-429 HTTP 4xx is treated as permanent misconfiguration and fails
@@ -5898,9 +6311,11 @@ The two callers hang it off different layers on purpose:
 - **`release.yml`** — the release wheel and desktop builds depend directly on the gate, so all
   publish, sign, and GitHub Release jobs are transitively unreachable when it fails.
 - **`nightly.yml`** — every job that ships bytes to a nightly-channel user (`publish-cli`, the six
-  `publish-linux-*` callers, `publish-windows-x64`, `publish-docker`, and the three sign jobs
-  `sign-and-notarize`, `sign-and-notarize-arm64` and `sign-and-notarize-x64`) depends on the gate;
-  no build job does. main has no dependency gate of its own, so without this a
+  `publish-linux-*` callers, `publish-windows-x64`, `publish-docker`, and the three macOS
+  publish halves `publish-macos`, `publish-macos-arm64` and `publish-macos-x64`) depends on the
+  gate; no build job does. The three `sign-and-notarize*` calls before them run with
+  `stage: prepare` and write nothing public, so they run ungated beside the builds (see the
+  "Split calls" note in `sign-and-notarize.yml`). main has no dependency gate of its own, so without this a
   high/critical production vulnerability landing on main shipped to nightly users unaudited until
   the next tagged release. Gating the builds instead is what once failed the nightly for hours at a
   stretch — hanging it off publication means a slow registry delays publishing an already-built

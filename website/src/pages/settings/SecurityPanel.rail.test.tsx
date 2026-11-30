@@ -101,6 +101,7 @@ describe('SecurityPanel — inspector rail', () => {
       expect.stringContaining('Redaction'),
       expect.stringContaining('Message body fields'),
       expect.stringContaining('Safety switches'),
+      expect.stringContaining('SSH agent'),
       expect.stringContaining('Defense-in-Depth Architecture'),
       expect.stringContaining('Governance Policy'),
       expect.stringContaining('Documentation'),
@@ -120,6 +121,16 @@ describe('SecurityPanel — inspector rail', () => {
     expect(screen.queryByRole('button', { name: 'Expand all' })).not.toBeInTheDocument()
     expect(screen.queryByText('No enterprise policy in effect')).not.toBeInTheDocument()
     expect(screen.queryByRole('link', { name: 'Security deep dive' })).not.toBeInTheDocument()
+  })
+
+  it('the Documentation section links the security model page shipped with the user docs', async () => {
+    renderWithProviders(<SecurityPanel />, { route: '/?sub=docs' })
+
+    const link = await screen.findByRole('link', { name: 'Security Model' })
+    expect(link).toHaveAttribute(
+      'href',
+      'https://github.com/kirodotdev/KiroCrew/blob/main/src/kiro_crew/docs/security-model.md',
+    )
   })
 
   it('choosing a section swaps the pane and records it in the URL', async () => {
@@ -162,7 +173,7 @@ describe('SecurityPanel — inspector rail', () => {
     renderWithProviders(<SecurityPanel />, { route: '/?section=posture', store })
 
     const row = screen.getByRole('option', { name: /YOLO \(auto-approve\)/ })
-    expect(row).toHaveTextContent('Until restart')
+    expect(row).toHaveTextContent('Until you stop Kiro Crew')
     // The label appears once, not twice.
     expect(row.textContent!.match(/YOLO \(auto-approve\)/g)).toHaveLength(1)
   })

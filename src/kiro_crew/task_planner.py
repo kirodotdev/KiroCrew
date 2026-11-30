@@ -16,6 +16,7 @@ from kiro_crew.llm_helpers import _extract_json_of_type, _steer_host_deny
 from kiro_crew.permission_floor import OUTCOME_REJECTED_TRANSPORT_FLOOR
 from kiro_crew.platform.context import redact_log_via_context
 from kiro_crew.providers.base import EVENT_COMPLETE, EVENT_PERMISSION_REQUEST, EVENT_TEXT_CHUNK
+from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.sel import sel
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.task_models import (
@@ -40,6 +41,18 @@ _DECOMPOSITION_DENY_REASON = (
     "the planning phase runs no tools: it only decomposes the spec into steps and "
     "has no hook store to gate a tool call, so every call is refused here"
 )
+
+
+class PlanSandboxRefused(ValueError):
+    """A plan the host could not make because it cannot sandbox the planning session.
+
+    Its text is the failed plan's ordinary message; ``refusal`` is the refusal's own text,
+    the machine owner's runbook, which only a caller answering that owner shows.
+    """
+
+    def __init__(self, message: str, refusal: str) -> None:
+        super().__init__(message)
+        self.refusal = refusal
 
 
 # ── Name Resolution ──
@@ -113,9 +126,12 @@ def group_parallel_tasks(
 
 def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
     """Ensure cross-group deps are complete: if a task depends on any task
-    in a prior group, it must depend on ALL tasks in that group.
+    in a prior group, it must depend on ALL tasks in that group that come
+    before it. A member at or after the task's own index is unrelated work the
+    wave only happens to hold (the parser keeps ``0 < d < i``), so it is not
+    added; a declared dependency on a step of the plan is always kept.
 
-    Only used for LLM-generated plans. User edits via update_plan_tasks
+    Used for parsed plans (LLM and YAML). User edits via update_plan_tasks
     bypass this to respect explicit dependency choices."""
     if not tasks:
         return tasks
@@ -150,7 +166,7 @@ def normalize_cross_group_deps(tasks: list[Task]) -> list[Task]:
                 dep_groups.add(idx_to_group[d])
         full_deps: set[int] = set()
         for gi in dep_groups:
-            full_deps.update(groups[gi])
+            full_deps.update(d for d in groups[gi] if d < task.index or d in task.depends_on)
         task.depends_on = sorted(full_deps)
 
     return tasks
@@ -260,11 +276,15 @@ async def decompose(
     task_id: str = "",
     agent: str = "",
     start_priority: StartPriority = StartPriority.BACKGROUND,
+    context_groups: frozenset[str] | None = None,
+    memory_shadow: bool = False,
 ) -> list[Task]:
     """Use LLM to break a spec into ordered implementation tasks.
 
     ``start_priority`` orders the decompose session's start: FOREGROUND only when a
     person is waiting on the plan (rule: ``kiro_crew.start_priority``).
+    ``context_groups`` and ``memory_shadow`` carry the run's memory scope
+    (``inclusion.run_scope``), so the planning turn gets what its steps get.
     """
     prompt = (
         "You are a task decomposition agent. Break this specification "
@@ -320,6 +340,9 @@ async def decompose(
             start_priority=start_priority,
         )
         if ctx:
+            from kiro_crew.context_assembly import inclusion
+
+            _span: list[int] = []
             # Off-loop: build_message embeds the episodic query (blocking urllib).
             full_prompt, _ = await run_in_embed_pool(
                 ctx.build_message,
@@ -336,7 +359,11 @@ async def decompose(
                 resumed=_resumed,
                 # Triggers read the spec, not the decomposition instructions.
                 skill_trigger_text=spec,
+                context_groups=context_groups,
+                **inclusion.shadow_span_kwargs(prompt, _span, memory_shadow),
             )
+            if memory_shadow and is_new:
+                inclusion.log_memory_shadow("task plan", session_key, full_prompt, _span)
         else:
             full_prompt = prompt
 
@@ -380,7 +407,10 @@ async def decompose(
                             outcome="denied",
                             request_id=event.request_id,
                             error="hook_deny",
-                            metadata={"phase": "decomposition"},
+                            metadata={
+                                "phase": "decomposition",
+                                **({"rule_id": hook_result.tier} if hook_result.tier else {}),
+                            },
                         )
                         await _steer_host_deny(
                             client,
@@ -461,6 +491,11 @@ async def decompose(
                 break
 
         return parse_tasks(text)
+    except (SandboxCeilingUnsealable, SandboxUnavailableError):
+        # The host cannot sandbox the planning session. The refusal's own text names
+        # the host's remedy, so it reaches the caller instead of becoming an empty plan
+        # behind a stack trace.
+        raise
     except Exception:
         logger.exception("Decomposition failed")
         return []

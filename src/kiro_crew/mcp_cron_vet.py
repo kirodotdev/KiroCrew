@@ -22,8 +22,8 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
-from kiro_crew.cron import CronJob, lookup_cron_folder_id
-from kiro_crew.cron_script import resolve_script_path
+from kiro_crew.cron_service.folders import lookup_cron_folder_id
+from kiro_crew.cron_service.model import CronJob
 from kiro_crew.mcp_core_parts.gateway import _post
 from kiro_crew.mcp_core_parts.identity import _resolve_session_key
 from kiro_crew.mcp_cron_shell_scan import (
@@ -160,20 +160,29 @@ def _vet_command_governance(command: str) -> str | None:
     The cron command executes via ``sh -c`` outside the ACP hook flow, so the
     host gate's governance check (hooks.on_tool_call) never runs on it.  We
     evaluate it here against the ``cron`` surface so an enterprise command deny
-    or a per-cron profile's command scope still applies.  Best-effort: any
-    governance error returns None (the always-on guards in the caller stand).
+    or a per-cron profile's command scope still applies.  The whole command is
+    judged as passed, and under ``command_chains: each`` each command of its chain
+    too (``governance.command_chain_refusal``), split after line continuations are
+    folded, which is what ``sh`` runs, so authoring and fire time split it alike.
+    One ceiling and one profile answer both.  Best-effort: any governance error
+    returns None (the always-on guards in the caller stand).
     """
     from kiro_crew.platform.context import PlatformCompositionError
 
     try:
-        from kiro_crew.platform.governance_profiles import governance_permits
+        from kiro_crew.platform.context import current_context as _current_context
+        from kiro_crew.platform.governance import command_chain_refusal, resolve
+        from kiro_crew.platform.governance_profiles import resolve_active_scope
 
-        # log_warning=False: stdio kirocrew-cron server (see _vet_cron_capability_
-        # governance) — suppress the degrade WARNING, keep the file-backed SEL.
-        decision = governance_permits(
-            "commands", command, session_key="cron:_vet", log_warning=False
-        )
-        if not getattr(decision, "permitted", True):
+        ceiling = getattr(_current_context(), "governance", None)
+        profile = resolve_active_scope("cron:_vet")
+        if ceiling is None and profile is None:
+            return None
+        decision = resolve(ceiling, profile, "commands", command)
+        if decision.permitted:
+            folded = _fold_line_continuations(command)
+            decision = command_chain_refusal(ceiling, profile, folded) or decision
+        if not decision.permitted:
             return "Error: cron command blocked by governance policy: " + redact(
                 getattr(decision, "reason", "")
             )
@@ -705,6 +714,23 @@ def _vet_app_owner_enabled(job: CronJob) -> str | None:
     reason = f"Error: cron is owned by app {redact(app)}, which {verdict}"
     _audit_fire_time_decision(job.id, "app_owner_enabled", "denied", reason)
     return reason
+
+
+def resolve_script_path(
+    script_path: str, *, app_root: Path | None = None, allow_bundle_roots: bool = False
+) -> tuple[str, str]:
+    """``cron_script.resolve_script_path``, read through its facade on each call.
+
+    Importing ``cron_script`` loads the script runner and the hook graph, which
+    listing the cron server's tools never needs, so it is imported here on first use.
+    One binding the family shares, so a patch of ``mcp_cron.resolve_script_path``
+    reaches every reader.
+    """
+    from kiro_crew import cron_script
+
+    return cron_script.resolve_script_path(
+        script_path, app_root=app_root, allow_bundle_roots=allow_bundle_roots
+    )
 
 
 def vet_job_at_fire_time(job: CronJob) -> str | None:

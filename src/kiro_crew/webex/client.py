@@ -25,7 +25,6 @@ import base64
 import json
 import logging
 import math
-import os
 import time
 import unicodedata
 import uuid
@@ -37,6 +36,7 @@ from urllib.parse import urlparse
 
 import aiohttp
 
+from kiro_crew.http_proxy import env_or_system_proxy, proxy_for_url
 from kiro_crew.messaging.split import truncate_utf8 as _truncate_utf8
 
 logger = logging.getLogger(__name__)
@@ -334,7 +334,8 @@ class WebexClient:
         self._device_pin = pin
         self._device_base = self._device_pin or _DEVICE_BASE
         self._api_base = api_base.rstrip("/")
-        self._proxy = proxy or _resolve_proxy()
+        # ``""`` is a proxy the caller resolved off the loop as "connect directly".
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._session: aiohttp.ClientSession | None = None
         self._session_lock: asyncio.Lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -517,7 +518,7 @@ class WebexClient:
                 url,
                 data=form,
                 headers=self._headers(),
-                proxy=self._proxy,
+                proxy=self._proxy_for(url),
                 timeout=aiohttp.ClientTimeout(total=300),
             ) as resp:
                 if not 200 <= resp.status < 300:
@@ -570,7 +571,7 @@ class WebexClient:
             async with session.head(
                 url,
                 headers=self._headers(),
-                proxy=self._proxy,
+                proxy=self._proxy_for(url),
                 allow_redirects=False,
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
@@ -617,7 +618,7 @@ class WebexClient:
                 async with session.get(
                     url,
                     headers=self._headers(),
-                    proxy=self._proxy,
+                    proxy=self._proxy_for(url),
                     allow_redirects=False,
                     timeout=aiohttp.ClientTimeout(total=300),
                 ) as resp:
@@ -740,7 +741,7 @@ class WebexClient:
 
         # heartbeat= keeps protocol-level ping/pong flowing so a dead
         # connection surfaces as an error instead of hanging silently.
-        async with session.ws_connect(ws_url, proxy=self._proxy, heartbeat=20) as ws:
+        async with session.ws_connect(ws_url, proxy=self._proxy_for(ws_url), heartbeat=20) as ws:
             auth_frame = {
                 "id": str(uuid.uuid4()),
                 "type": "authorization",
@@ -823,7 +824,7 @@ class WebexClient:
             async with session.get(
                 _U2C_CATALOG,
                 headers=self._headers(),
-                proxy=self._proxy,
+                proxy=self._proxy_for(_U2C_CATALOG),
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 if resp.status != 200:
@@ -854,7 +855,7 @@ class WebexClient:
                 f"{self._device_base}/devices",
                 json=_DEVICE_PAYLOAD,
                 headers=self._headers(),
-                proxy=self._proxy,
+                proxy=self._proxy_for(self._device_base),
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
                 if resp.status in (200, 201):
@@ -864,7 +865,7 @@ class WebexClient:
             async with session.get(
                 f"{self._device_base}/devices",
                 headers=self._headers(),
-                proxy=self._proxy,
+                proxy=self._proxy_for(self._device_base),
                 timeout=aiohttp.ClientTimeout(total=30),
             ) as resp:
                 data = await resp.json(content_type=None)
@@ -1192,6 +1193,10 @@ class WebexClient:
     def _headers(self) -> dict[str, str]:
         return {"Authorization": f"Bearer {self._token}"}
 
+    def _proxy_for(self, url: str) -> str | None:
+        """The forward proxy for *url*, or ``None`` when ``NO_PROXY`` lists its host."""
+        return proxy_for_url(self._proxy, url)
+
     async def _ensure_session(self) -> aiohttp.ClientSession:
         """Return the shared ClientSession, creating it once on demand.
 
@@ -1226,7 +1231,7 @@ class WebexClient:
                     url,
                     json=payload,
                     headers=self._headers(),
-                    proxy=self._proxy,
+                    proxy=self._proxy_for(url),
                     timeout=aiohttp.ClientTimeout(total=timeout),
                 ) as resp:
                     if resp.status == 429 and attempt == 0:
@@ -1331,9 +1336,5 @@ async def _write_stream(resp: Any, dest: str) -> None:
 
 
 def _resolve_proxy() -> str | None:
-    """Resolve an outbound proxy from the environment, if set."""
-    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
-        val = os.environ.get(var)
-        if val:
-            return val
-    return None
+    """Resolve an outbound proxy from the environment, then the OS proxy settings."""
+    return env_or_system_proxy()

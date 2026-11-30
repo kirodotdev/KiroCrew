@@ -264,10 +264,11 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # ``data/state/`` and empties the PAT here; the registry and settings copies it keeps
     # for a rollback, and the marker that closes the copy, stay behind this mask.
     _MD_NOTEBOOK_STAGING_LEAF,
-    # Browser session material an earlier version's browser CLI wrote: a storage
-    # state (cookies), its extension token and three retired markers. No reader is
-    # left in the tree, and nothing creates them any more; they stay masked because
-    # a file left on disk from that version still holds the owner's sessions. The
+    # Browser session material from an earlier version's browser integration: a
+    # cookie jar, the storage state built from it, the extension token and two
+    # retired markers. No reader is left in the tree, and nothing creates them any
+    # more; they stay masked because a file left on disk from that version still
+    # holds the owner's sessions. The
     # live browser paths are the Harness leaves below; ``browser-snapshots`` (the
     # agent's own screenshots) is deliberately visible.
     "browser-cookies.txt",
@@ -397,6 +398,14 @@ _CREW_HIDDEN_LEAVES: tuple[str, ...] = (
     # could forge deletes or drop them. Created on the first release, so it is in
     # ``_CREW_PRECREATE_HIDDEN_DIR_LEAVES`` too, and in ``_CREW_NO_ALIAS_LEAVES``.
     "released-sessions",
+    # Grants kept across a gateway exit the user did not choose (``kept_grants``): the
+    # signed YOLO and chat-trust records the next boot restores, and the user-stop mark
+    # that ends them. A sandboxed writer could plant a record of its own or delete the
+    # mark a user's stop left, keeping auto-approval past that stop. Only the gateway
+    # and the operator's own ``kirocrew stop`` open it. Created before the first spawn,
+    # so it is in ``_CREW_PRECREATE_HIDDEN_DIR_LEAVES`` too, and in
+    # ``_CREW_NO_ALIAS_LEAVES``.
+    "kept-grants",
     # Crewmate teams (``crew_teams.py``): which crewmates are on which team. The
     # same shape as ``crew-panels`` and for the same reason it is not under
     # ``trust/``: a team is the OWNER's grouping, so the crewmates it groups must
@@ -527,6 +536,15 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     "computer_use.json",
     "oauth_endpoints.json",
     "aws_service_consent.json",
+    # The MCP page's server store. Every rendered agent spec merges it and a shared
+    # server's backend is launched from it outside the sandbox, so only the person
+    # writes it (the MCP page, or a ``request_server`` card); a sandboxed shell that
+    # could write it would choose what the gateway launches. Every writer is the
+    # gateway (``mcp_config_files._atomic_write``, and the onboarding import's
+    # ``onboarding_apply._write_mcp``); reads stay open for ``kirocrew
+    # doctor`` and the MCP report. Its saves are vouched like ``config.json``'s
+    # (``config.write_provenance``), so a page save never fails a spawn.
+    "mcp.json",
     # The runtime config and its overlay. They are ordinary settings files, but they
     # also carry the switches that LOOSEN confinement -- ``agent.sandbox`` (``"off"``
     # skips this very sandbox for every later spawn), ``agent.apps_allow_third_party`` /
@@ -578,6 +596,10 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # as the consent records here: this kernel write-denial is the load-bearing
     # half, since the shell gate matches no paths.
     "chat_steering_off.json",
+    # The owner's acknowledgement of the YOLO confirmation (``yolo_ack``). A writable
+    # record lets an agent pre-satisfy the confirmation the owner's next YOLO pick
+    # would show; the gateway's owner-only route is the only writer.
+    "yolo_ack.json",
     # The owner's Shared Crew preview switch. A writable record lets an
     # auto-approved agent choose whether the Crew opens to other people on its
     # next start. The read-only mount is the load-bearing half; the shell gate
@@ -673,6 +695,13 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # as ``browser-harness``: a write would choose code the gateway runs, so it is
     # sealed; the installer runs in the gateway, outside the sandbox.
     "extras",
+    # The computer-use driver runtime (``computer_use.driver_runtime.install``): the
+    # pinned desktop driver the unsandboxed gateway EXECUTES, the record that names
+    # it, its private home and the setup progress file. Same class as
+    # ``browser-harness``: a write would choose the program that drives the user's
+    # desktop, or forge a passed setup check. The installer runs in the gateway,
+    # outside the sandbox, and can still lay down a new version.
+    "computer-use",
     # The KAS engine bundles Kiro Crew installs itself (``acp.kas_bundle``): a
     # pinned ``@kiro/agent`` tree and the Node runtime that executes it. Same
     # class as ``browser-harness``: a sandboxed KAS process must read and execute
@@ -744,6 +773,12 @@ _CREW_READONLY_LEAVES: tuple[str, ...] = (
     # the gateway port and a per-bridge token, no vendor credential. Sealed for the
     # ``kas-mcp-launch`` reason: a write would choose what a later bridge connects as.
     "crew-oauth-bridge",
+    # The AWS hand-out helper (``aws_vend.helper.HELPER_LEAF``): the script a session's
+    # AWS SDK runs as its ``credential_process``. It holds no secret. A session must
+    # run it and must never replace it: a write would choose what every later ``aws``
+    # command in every chat runs with that chat's hand-out bearer in its environment.
+    # Pre-created and no-follow for the ``pi-gate`` reasons above.
+    "aws-handout",
     # The app dev-mode AUTHORIZATION record (operator grants binding each dev
     # app to its resolved ui root — see apps/dev_mode.py). Sealing it makes
     # "operator, not agent" kernel-enforced: a sandboxed process cannot mint,
@@ -1080,6 +1115,9 @@ _CREW_CHILD_WITHHELD_LEAVES: tuple[str, ...] = (
     # The optional channel SDKs, withheld for the ``browser-harness`` reason: only the
     # gateway imports them, so no child needs to read them.
     "extras",
+    # The computer-use driver runtime, for the ``browser-harness`` reason: only the
+    # gateway executes anything out of it, so no harness's child needs to read it.
+    "computer-use",
     # KAS MCP launch snapshots hold MCP servers' env values, and only a KAS child
     # (not an enforced harness's) starts the launcher that reads them.
     "kas-mcp-launch",
@@ -1116,6 +1154,11 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # pin and an approval Crew's gate minted for that session, tool and arguments.
     # Read-gate fenced, so the agent's own file tools still cannot open it.
     "crew-oauth-bridge",
+    # The AWS hand-out helper. An enforced harness's child is exactly the session
+    # whose AWS files the mask hides, so its SDK must be able to run the helper. It
+    # is one script with no secret in it; the bearer it presents is in the child's
+    # own environment.
+    "aws-handout",
     # The KAS engine bundle a sandboxed KAS process must read and execute. The only
     # entry here the read gate also fences, so the only one whose exclusion changes
     # what an enforced child can open; the rest are already outside the mask. (The
@@ -1161,9 +1204,17 @@ _CREW_CHILD_READABLE_LEAVES: tuple[str, ...] = (
     # nothing about the agent's own ceiling, and the gateway reads it outside the
     # sandbox. The risk is a write, answered by the read-only seal.
     "chat_steering_off.json",
+    # The owner's YOLO confirmation acknowledgement: one boolean, no credential, and
+    # the gateway reads it outside the sandbox. The risk is a write, answered by the
+    # read-only seal.
+    "yolo_ack.json",
     # The owner's MCP message-body fields: server, tool and field names, no
     # credential. The risk is a write, answered by the read-only seal.
     "mcp_body_fields.json",
+    # The MCP page's server store. Classified readable to keep what a foreign child
+    # could read before it was sealed: it is off the read-gate floor, so the mask
+    # never covered it. The risk this seal answers is a write.
+    "mcp.json",
     # The operator's cloud configuration and the launch record beside it. Neither holds
     # a credential (``CloudConfig`` documents the file as the operator's own, with none),
     # and in-sandbox code READS both: the provisioner selector resolves the Fargate block

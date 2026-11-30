@@ -276,4 +276,4 @@ def test_next_steps_say_the_service_needs_sudo_on_linux(
     result, _calls = _run(tmp_path / "case", signing_key, existing=False)
 
     assert result.returncode == 0, result.stderr
-    assert "  kirocrew service install    # needs sudo on Linux; run it 24/7" in result.stdout
+    assert "  kirocrew service install    # asks for sudo on Linux; run it 24/7" in result.stdout

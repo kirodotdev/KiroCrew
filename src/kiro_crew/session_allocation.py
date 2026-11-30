@@ -45,6 +45,7 @@ from kiro_crew.session_allocation_parts.errors import (
     SessionClosingError,
     SessionEndingError,
 )
+from kiro_crew.session_idle_clock import turn_was_automated
 from kiro_crew.session_lifecycle import adopt_parked_queue
 from kiro_crew.start_priority import PrioritySemaphore, StartPriority
 
@@ -102,7 +103,7 @@ class AllocationDeps:
     first_turn_fresh: object
     first_turn_resumed: object
     runtime_types: Callable[[], tuple[Callable[..., Any], type[BaseException]]]
-    session_provider_type: Callable[[], Callable[[Any, Any], LLMProvider]]
+    session_provider_type: Callable[[], Callable[..., LLMProvider]]
     unlink_session_queue: Callable[[Any], None]
     unlink_queued_temp_paths: Callable[[dict[str, Any]], None]
     # (cfg, agent, crew_agent, *, app_name, session_key, backend_override)
@@ -253,6 +254,10 @@ class SessionRegistryState:
     #: their spawn door and started itself: each stands down at that door
     #: (``SpeculativeResumeRefused``). Removed with the announcement.
     superseded_speculative_starts: set[object] = field(default_factory=set)
+    #: Per key, the sid a resume prefetch saw its KAS ``session/load`` refuse
+    #: (``AcpResumeNotRestored``): a later prefetch of that sid is refused before it
+    #: starts a process. In memory only; registering a session for the key drops it.
+    refused_resume_sids: dict[str, str] = field(default_factory=dict)
     #: Per fenced key, a receipt for every start the fence caught past its spawn
     #: door and whose reservation was then removed WHILE the fence was still up:
     #: the start returned during the ending caller's passes, its registration
@@ -860,12 +865,19 @@ class SessionAllocationService:
         approval_policy: str = "",
         _won_race_retries: int = 0,
         start_priority: StartPriority = StartPriority.BACKGROUND,
+        runtime: Any = None,
     ) -> tuple[LLMProvider, bool, bool]:
         """Open a per-step session on the task run's shared runtime.
 
         A descriptor-bound macOS runtime cannot safely serve a later exact cwd
         through ACP's string-only session request. In that case the facade's
         normal dedicated-provider path binds a runtime at the requested cwd.
+
+        *runtime*, when given, is a live process the caller already chose (a
+        workflow step on its launching chat's KAS process,
+        ``workflows/shared_nodes.py``): the session opens there instead of on a
+        bootstrapped run runtime, and its provider carries *session_key*, so its
+        per-turn tenancy claim binds that key on a pid whose owner holds a lease.
         """
         # Circular import: runtime imports the session provider path indirectly.
         from kiro_crew.acp.runtime import AcpWorkspaceBindingError
@@ -950,9 +962,40 @@ class SessionAllocationService:
                 cwd=cwd,
                 start_priority=start_priority,
             )
-        runtime = await owner._get_or_bootstrap_run_runtime(
-            parent_session_key, agent=agent, cwd=cwd, start_priority=start_priority
-        )
+        host_chosen = runtime is not None
+        if not host_chosen:
+            runtime = await owner._get_or_bootstrap_run_runtime(
+                parent_session_key, agent=agent, cwd=cwd, start_priority=start_priority
+            )
+            from kiro_crew.acp_backends import ACP_BACKEND_KAS
+            from kiro_crew.agent_sdk.chat_runtime_sharing import engine_shares_chats
+            from kiro_crew.kas_registry_loopback import host_is_registry_governed
+
+            if getattr(runtime, "acp_backend", None) == ACP_BACKEND_KAS:
+                harness = getattr(runtime, "_harness", None)
+                engine = getattr(harness, "bundle_engine_version", "") or getattr(
+                    harness, "relay_engine_version", ""
+                )
+                if host_is_registry_governed() or not engine_shares_chats(
+                    engine if isinstance(engine, str) else None
+                ):
+                    # One process per session below the floor every other KAS
+                    # multi-session path reads (``engine_shares_chats``), and where
+                    # this gateway serves the MCP registry loopback site, as in
+                    # ``kas_subagent_sharing.runtime_hosts_subagents``.
+                    self._deps.logger.info(
+                        "task-session: run engine %s does not take a second session "
+                        "here; %s keeps its own process",
+                        engine or "unknown",
+                        key,
+                    )
+                    return await owner.get_or_create(
+                        key,
+                        agent=agent,
+                        approval_policy=approval_policy,
+                        cwd=cwd,
+                        start_priority=start_priority,
+                    )
         # Reserve the key for the create-and-register window, as
         # ``get_or_create`` does, so ``has_allocation_reservation`` and
         # ``session_keys`` see a per-step session that is still being created.
@@ -961,6 +1004,13 @@ class SessionAllocationService:
             self._refuse_if_ending(key, None)
             self._allocation_reservations.setdefault(key, set()).add(token)
             self.advance_ownership_generation(key)
+        # On a runtime the caller chose (another chat's process), the step states
+        # its own crew identity, "" for none, so it never inherits the host's.
+        identity = (
+            {"crew_agent": prepared.member or "", "member_context": bool(prepared.member)}
+            if host_chosen
+            else {}
+        )
         try:
             handle = await runtime.create_session(
                 cwd=cwd or None,
@@ -972,6 +1022,7 @@ class SessionAllocationService:
                 session_key=key,
                 memory_mode=execution.memory_mode if execution is not None else "persistent",
                 start_priority=start_priority,
+                **identity,
             )
         except AcpWorkspaceBindingError:
             self._remove_reservation_now(key, token)
@@ -994,7 +1045,15 @@ class SessionAllocationService:
         if handle.delete_delay_secs > 0:
             owner._ensure_cleanup_task()
         try:
-            provider = self._deps.session_provider_type()(handle, runtime)
+            provider = (
+                # The step's own agent, so a fresh conversation (a pool worker's
+                # reuse) keeps it instead of falling back to the host's.
+                self._deps.session_provider_type()(
+                    handle, runtime, session_key=key, agent=agent or "", **identity
+                )
+                if host_chosen
+                else self._deps.session_provider_type()(handle, runtime)
+            )
             # A live reload re-sends exactly the policy this SID stated.
             setattr(provider, "kas_memory_mode", handle.kas_memory_mode)
             setattr(
@@ -1072,6 +1131,7 @@ class SessionAllocationService:
                 approval_policy=approval_policy,
                 _won_race_retries=_won_race_retries + 1,
                 start_priority=start_priority,
+                runtime=runtime if host_chosen else None,
             )
         assert won_race_session is session
         await session.semaphore.acquire()
@@ -1304,6 +1364,9 @@ class SessionAllocationService:
                 # acquired. A run that never returns still goes stale and is
                 # reaped; a run working between tasks is not mistaken for one.
                 session.last_used = time.monotonic()
+                # Read in the releasing turn's own context, where its entry point
+                # declared who started it; the idle sweep picks the timeout from it.
+                session.last_turn_automated = turn_was_automated()
                 # Every surface ends a turn here, so this is the one point that
                 # sees a channel turn finish without knowing its transport
                 # (``on_session_released``). The observer only schedules work; a
@@ -1376,6 +1439,11 @@ class SessionAllocationService:
             session.queue.append((msg_ts, text, kwargs))
             return True
         return False
+
+    def has_queued(self, key: str) -> bool:
+        """Read whether a folded session has queued entries without consuming them."""
+        session = self._sessions.get(self._owner._fold_key(key))
+        return bool(session and session.queue)
 
     def dequeue(self, key: str) -> tuple[str, str, dict[str, Any]] | None:
         key = self._owner._fold_key(key)
@@ -1639,9 +1707,12 @@ class SessionAllocationService:
 #: The allocation owner modules, lowest layer first.
 _ALLOCATION_OWNERS: tuple[str, ...] = (
     "kiro_crew.session_allocation_parts.errors",
+    "kiro_crew.session_allocation_parts.cold_start_reads",
     "kiro_crew.session_allocation_parts.companions",
     "kiro_crew.session_allocation_parts.memory_policy",
     "kiro_crew.session_allocation_parts.eviction",
+    "kiro_crew.session_allocation_parts.pool_claim",
+    "kiro_crew.session_allocation_parts.scratch_cwd",
     "kiro_crew.session_allocation_parts.get_or_create",
 )
 #: Project names this module bound before the owners existed that only the owners read.

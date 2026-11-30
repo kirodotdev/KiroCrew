@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 272 | 42 | 167 | 13 | 27 | 23 |
+| **All features** | 267 | 42 | 163 | 13 | 25 | 24 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -42,9 +42,8 @@ under `scenarios/` says how the lane checks it.
 | Artifacts (`artifacts`) | 10 | 1 | 5 | 0 | 3 | 1 |
 | File viewer & project files (`files`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
-| Apps & App Store (`apps`) | 26 | 3 | 12 | 2 | 7 | 2 |
+| Apps & App Store (`apps`) | 22 | 3 | 10 | 2 | 5 | 2 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
-| Worlds (3D scenes) (`worlds`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Dev Fleet (`dev-fleet`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Schedule (cron jobs) (`schedule`) | 6 | 2 | 4 | 0 | 0 | 0 |
 | Headless API surfaces (`api`) | 5 | 0 | 0 | 0 | 0 | 5 |
@@ -57,13 +56,13 @@ under `scenarios/` says how the lane checks it.
 | Remote crews & cloud launch (`remote-instances`) | 4 | 0 | 1 | 0 | 1 | 2 |
 | Popouts & embeds (`popout`) | 6 | 0 | 4 | 2 | 0 | 0 |
 | Authentication & sign-in (`auth`) | 3 | 2 | 0 | 0 | 0 | 1 |
-| Onboarding (`onboarding`) | 4 | 0 | 4 | 0 | 0 | 0 |
+| Onboarding (`onboarding`) | 4 | 0 | 3 | 0 | 0 | 1 |
 | Settings (`settings`) | 49 | 12 | 29 | 4 | 0 | 4 |
 | Themes (`themes`) | 3 | 0 | 2 | 0 | 1 | 0 |
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
 | Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 158 · P3 62. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -248,8 +247,6 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 | P2 | `app-design-tweak-annotate` | As a frontend developer, I want to preview my local web app, right-click elements in Edit mode, and send a batch of visual comments, so that the agent makes source-mapped edits. | `/design-tweak` | rich | nightly | 7 |
 | P2 | `app-file-explorer-browse` | As a user, I want to open a directory on the gateway host and read a file in a tab, so that I can inspect files without leaving the dashboard. | `/file-explorer` | rich | nightly | 4 |
 | P2 | `app-md-notebook-attach-edit` | As a writer, I want to attach an existing markdown folder as a vault and edit a note in place, so that my notes stay versioned and portable beside the agent. | `/md-notebook` | rich | nightly | 6 |
-| P2 | `app-personal-shopper-start-advice` | As a shopper, I want to save my preferences and start a conversation with the advisor agent, so that I get store research without it ever buying anything. | `/personal-shopper` | rich | nightly | 4 |
-| P2 | `app-project-scaffolder-create-folders` | As a developer with a monorepo, I want to scan a project directory and tick sub-projects, so that matching sidebar folders are created without duplicates. | `/project-scaffolder` | rich | nightly | 5 |
 | P2 | `app-spec-builder-requirements` | As an engineer, I want to turn a feature idea into Requirements -> Design -> Tasks with an embedded agent and approve each stage, so that an execution session builds the approved plan. | `/spec-builder` | rich | nightly | 7 |
 | P2 | `app-workflows-validate-run` | As an orchestrator, I want to validate a dynamic-workflow script and run it, so that I watch phases and agent events stream without arbitrary Python executing. | `/workflows` | apps-installed | nightly | 5 |
 | P2 | `apps-detail` | As a user, I want one app's manifest, config, permissions and uninstall in one page, so that I can audit and manage it. | `/apps/library` | apps-installed | nightly | 3 |
@@ -261,12 +258,6 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 | Priority | Id | User story | Start URL | Seed | Runnable | Steps |
 |---|---|---|---|---|---|---|
 | P1 | `taskrunner-projects` | As a user, I want autonomous multi-step runs from a spec -- compose, refine, plan, run, then follow one run's steps, gates and approvals -- so that large tasks proceed without babysitting. | `/projects` | rich | smoke | 5 |
-
-## Worlds (3D scenes) (`worlds`)
-
-| Priority | Id | User story | Start URL | Seed | Runnable | Steps |
-|---|---|---|---|---|---|---|
-| P2 | `app-agent-worlds-scene` | As a user running several agents, I want an ambient 3D scene of my crew with switchable themes, so that I can see at a glance how busy Kiro Crew is. | `/worlds` | apps-installed | nightly | 3 |
 
 ## Dev Fleet (`dev-fleet`)
 
@@ -358,7 +349,6 @@ Priorities: P0 10 · P1 37 · P2 162 · P3 63. Deduped from 387 raw records.
 | P2 | `onboarding-changelog-modal-after-update` | As a user, I want to see what's new after an update, so that I learn about new features. | `/chat` | minimal | nightly | 3 |
 | P2 | `onboarding-first-run-wizard` | As a first-time user, I want a guided setup covering import review and customization, so that the dashboard is set up and I understand the product before my first chat. | `/` | onboarding-fresh | nightly | 6 |
 | P2 | `standalone-mobile-connect` | As a user, I want to pair my phone to this gateway via governed methods and a QR code, so that I can chat on the go. | `/chat` | minimal | nightly | 3 |
-| P2 | `standalone-startup-feature-video` | As a returning user, I want one short clip introducing a new feature on the first launch after it ships, so that I discover what changed. | `/chat` | minimal | nightly | 2 |
 
 ## Settings (`settings`)
 
@@ -475,9 +465,7 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | needs-secret | `app-aws-control-drive` | apps | AWS Control: view account health and browse the S3 cloud drive | Every meaningful surface (account health, drive listing, share links) requires live AWS credentials and an S3 bucket the user owns; the target has no network and no credentials. |
 | needs-secret | `app-code-review-sage-review-pr` | apps | Code Review Sage: add a repo and review a pull request | Repository discovery, PR listing, and draft review staging all go through the authenticated gh CLI against GitHub. |
 | needs-secret | `app-issue-radar-connect-triage` | apps | Issue Radar: connect a repository and triage issues | Repository connection, issue caching, and every write go through authenticated provider CLIs; only the welcome carousel is reachable without them. |
-| needs-secret | `app-meetings-live-transcribe` | apps | Meetings: start a meeting and capture live transcript with notes | The primary flow needs a working STT backend (an optional heavy install the no-network target cannot fetch) and a calendar/audio source; only the empty meeting list and settings views render from fixtures, and that is n… |
 | needs-secret | `app-ops-mission-control-board` | apps | Ops Mission Control: configure a provider and work an incident on the board | Primary flow needs a real monitoring provider credential; a signed generic webhook could degrade this to nightly but the board is empty without a configured provider. |
-| needs-secret | `app-pptx-maker-studio` | apps | PPTX Maker: open the studio, browse the library, and start a deck chat | The primary flow (start a deck chat, watch preview) requires the engine download and MCP tools that need network, which the target does not have; the Decks/Library/Settings views render headless but are not the primary … |
 | needs-secret | `chat-channel-mirroring` | channels | Channel mirroring | Linking requires a real messaging-provider token to list channel targets; the menu shell alone renders without one. |
 | needs-secret | `settings-channel-connect-slack` | channels | Connect Slack in the Slack channel panel | Requires real bot tokens; form rendering is nightly-testable. |
 | needs-secret | `settings-channels-feishu-wecom-configure` | channels | Configure Feishu / WeCom channels | Requires real platform app credentials to verify a connection. |
@@ -509,6 +497,7 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | excluded | `chat-remote-bound-session` | remote-instances | Remote-bound session | This is not a missing credential but a missing second live Kiro Crew instance plus a network tunnel, which the Xvfb+fake-ACP, no-network target cannot provide. Only the flag-gated menu entry is renderable (cover that in… |
 | excluded | `standalone-cloud-launch` | remote-instances | Cloud launch | Kept excluded rather than needs-secret: beyond real AWS credentials it provisions billable infrastructure and exposes Stop/Delete-by-tag lifecycle, so it must not run even with secrets. Only the lane selector and IAM po… |
 | excluded | `kas-auth-chat-error-row-sign-in-link` | auth | An auth-required turn renders a 'Sign in to Kiro' error row deep-linking to the card | Excluded: the fake ACP backend cannot emit the AcpAuthRequired vocabulary (only [[ERROR]]), so the row and its deep link are unreachable on the target. Closing that harness gap (an auth-required sentinel) is the prerequ… |
+| excluded | `standalone-startup-feature-video` | onboarding | Explore feature video card | Excluded: a clip needs dashboard.feature_videos_enabled, its media on disk and a manifest signed with the offline release key, and the built-in list ships no media, so the card never renders on the target. |
 | excluded | `settings-about-check-for-updates` | settings | Check for updates and install | Network-dependent and restarts the application; not pixel-testable. |
 | excluded | `settings-browser-install-engine` | settings | Install the browser engine from Settings | Network download and host mutation; not pixel-testable deterministically. |
 | excluded | `settings-ui-prefs-backup` | settings | UI preference host backup | Cross-cutting mechanism with no UI of its own; verified through the settings rows it backs, not pixels. |

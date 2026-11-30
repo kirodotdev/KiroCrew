@@ -24,7 +24,6 @@
     "**/playwright/**",
     "**/electron/**",
     "**/tui/**",
-    "**/src/pages/scenes/**",
     "**/src/pages/knowledge/**",
     "**/src/apps/crew-companion/ColorCustomizerPanel.tsx",
     "**/src/apps/crew-companion/ContextMenu.tsx",

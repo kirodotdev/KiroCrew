@@ -10,6 +10,7 @@ from kiro_crew._facade_bindings import own_methods
 from kiro_crew.approval_mode_policy import session_mode_permitted
 from kiro_crew.dashboard import deferred_steer
 from kiro_crew.dashboard import run_clock as _run_clock
+from kiro_crew.dashboard.chat_trust_restart import note_trust_changed
 from kiro_crew.dashboard.recovery_replays import RecoveryReplays
 from kiro_crew.dashboard.side_state import SideState
 from kiro_crew.dashboard.slot_buffers import SlotBufferCoordinator
@@ -58,6 +59,8 @@ class _ChatSlot:
         "_dismissed_hydrated",
         "_dismissed_txn_depth",
         "_dismissed_txn_pending",
+        "source_links_off",
+        "_source_links_off_hydrated",
         "_closing",
         "_close_recorded",
         "credential_evidence",
@@ -67,16 +70,15 @@ class _ChatSlot:
         "segment_message_id",
         "key",
         "title",
-        "agent",
-        "agent_kind",
         "backend",
-        "crew_mode_agent",
+        "trigger_skills",
         "app_agent_owner",
         "model",
         "jev_route",
         "_model_withheld",
         "_model_withheld_for",
         "served_model",
+        "_engine_promoted_model",
         "_session_requested_model",
         "_crew_log_previous_sid",
         "_crew_log_previous_undecided",
@@ -85,9 +87,8 @@ class _ChatSlot:
         "_crew_log_pending_channel",
         "_reasoning_effort",
         "_effort_pick_gen",
+        "_effort_overlay_clear",
         "mode",
-        "workspace",
-        "memory_store",
         "_memory_assignment_from_history",
         "_binding",
         "created_at",
@@ -115,6 +116,8 @@ class _ChatSlot:
         "_pending",
         "_pending_consumers",
         "_pending_release_deferred",
+        "_stream_epoch",
+        "_stream_handoffs",
         "_queue",
         "_queue_persisted_sig",
         "_queue_persist_inflight",
@@ -153,6 +156,7 @@ class _ChatSlot:
         "_participants_dropped",
         "_created_by_sid",
         "_saved_created_by",
+        "_unconfirmed_creator",
         "_lineage_minted",
         "_reports_to_creator",
         "_work_aggregate",
@@ -181,6 +185,7 @@ class _ChatSlot:
         "_dashboard_card_exempt",
         "_on_question_retired",
         "_coordinator_approvals",
+        "_full_chat_waits",
         "_linked_session_busy",
         "_has_reader_flag",
         "_compacting",
@@ -254,6 +259,7 @@ class _ChatSlot:
         "_fallback_slot_model",
         "_model_pick_gen",
         "_model_runtime_pick_gen",
+        "_turn_pick_gen",
         "_fallback_pick_gen",
         "_fallback_client_pick_epoch",
         "_refusal_fallback_primary",
@@ -344,6 +350,8 @@ class _ChatSlot:
         "executor",
         "instance_id",
         "remote_slot",
+        # A cron run's transcript reopened from History with nothing to save to.
+        "cron_run_read_only",
         "_turn_in_flight_generation",
         "_turn_in_flight_prompt",
         "_restored_turn_marker",
@@ -372,6 +380,7 @@ class _ChatSlot:
         "_turn_owner_sent",
         "_turn_agent_started",
         "_turn_wrote_text",
+        "_turn_row",
         "_steer_admissions",
         "_steer_decision_strips",
         "_steer_possibly_delivered",
@@ -419,6 +428,8 @@ class _ChatSlot:
     _dismissed_hydrated: bool
     _dismissed_txn_depth: int
     _dismissed_txn_pending: set[str]
+    source_links_off: bool
+    _source_links_off_hydrated: bool
     # Initialised by state_parts/slot_transcript.py; see dashboard/slot_row_memo.py.
     _row_summary_memo: tuple[Any, ...] | None
     _row_redacted_memo: tuple[Any, ...] | None
@@ -450,9 +461,8 @@ class _ChatSlot:
     _todo_rebuild_expected: bool
 
     # Initialised by state_parts/slot_session.py.
-    agent_kind: str
     backend: str
-    crew_mode_agent: str
+    trigger_skills: tuple[str, ...] | None
     app_agent_owner: str
     _welcomed_agent: str
     _welcome_preview: tuple[str, str, str, str]
@@ -466,14 +476,16 @@ class _ChatSlot:
     _crew_log_opened_sid: str
     _crew_log_pending_channel: bool
     served_model: str
+    _engine_promoted_model: str
     _effort_pick_gen: int
+    _effort_overlay_clear: bool
     _reasoning_effort: str
-    memory_store: str
     _memory_assignment_from_history: bool
     _binding: TranscriptBinding
     executor: str
     instance_id: str
     remote_slot: str
+    cron_run_read_only: bool
     created_at: str
     _titled: bool
     _title_origin: str
@@ -495,6 +507,7 @@ class _ChatSlot:
     _participants_dropped: dict[str, Any]
     _created_by_sid: str
     _saved_created_by: str
+    _unconfirmed_creator: str
     _lineage_minted: bool
     _reports_to_creator: bool
     _work_aggregate: dict[str, Any] | None
@@ -506,7 +519,8 @@ class _ChatSlot:
     # this gateway run; in memory only, so a restart shows it once more.
     _hidden_scratch_notice_shown: bool
     # Whether this chat has shown its "waiting for a sign-in" notice during this
-    # gateway run; in memory only, so a restart shows it once more.
+    # gateway run; in memory only. After a restart a row still among the chat's
+    # restored rows keeps a server it names from being named again here.
     _mcp_sign_in_notice_shown: bool
     # A mark of the last KAS telemetry notice this chat showed, "" for none; saved
     # on the metadata line, so a restart does not show the same notice again.
@@ -538,6 +552,10 @@ class _ChatSlot:
     _pending_thread_parent: tuple[str, str, str] | None
     _model_pick_gen: int
     _model_runtime_pick_gen: int | None
+    #: The ``_model_pick_gen`` this slot's last turn ran under (stamped by the
+    #: turn's model settle), so a pick made since its session last ran a turn is
+    #: told from an older value. Runtime only, like the generation itself.
+    _turn_pick_gen: int
     _pending_memory_mode: str | None
     _app: str
     _human_seen: bool
@@ -591,6 +609,8 @@ class _ChatSlot:
     _pending: list[dict[str, str]]
     _pending_consumers: int
     _pending_release_deferred: bool
+    _stream_epoch: int
+    _stream_handoffs: dict[int, list[dict[str, str]]]
     _queue: list[dict[str, Any]]
     _queue_persisted_sig: str
     _queue_persist_inflight: bool
@@ -617,6 +637,7 @@ class _ChatSlot:
     _dashboard_card_exempt: bool
     _on_question_retired: object | None
     _coordinator_approvals: Callable[[str], list[dict]] | None
+    _full_chat_waits: Callable[[str], bool] | None
     _linked_session_busy: Callable[[str], bool] | None
     _has_reader_flag: bool
     _compacting: bool
@@ -758,6 +779,9 @@ class _ChatSlot:
     #: The turn running now has streamed reply text (``chat_turn.stream_chunks``);
     #: ``POST /api/session-directive`` reports it to the directive tool.
     _turn_wrote_text: bool
+    #: The row the running turn answers (its frozen ``_current_replay_message``);
+    #: ``shared_crew.decisions.running_turn_initiator`` reads it.
+    _turn_row: dict[str, Any] | None
     _steer_admissions: dict[str, dict]
     _steer_decision_strips: dict[str, dict]
     _steer_possibly_delivered: set[str]
@@ -813,7 +837,8 @@ class _ChatSlot:
     _disk_older_durable_count: int
     _disk_window_len: int
     _disk_tail_ts: str | None
-    _frozen_prefix_cache: tuple[float, int, int, str | tuple[int, int], list[str]] | None
+    # The prefix entry is its text, or ``(offset, size[, crc, msgs])`` in the file.
+    _frozen_prefix_cache: tuple[float, int, int, str | tuple[int | None, ...], list[str]] | None
     _append_basis: tuple[str, tuple[int, int, int, int], int, str, list[bytes], int] | None
     _foreign_reported: frozenset[int]
     _pending_rewrite: bool
@@ -831,12 +856,11 @@ class _ChatSlot:
     ) -> None:
         self.key = key
         self.title = title or key
-        self.agent = agent
         _slot_session.init_session_fields(self)
+        self._binding.agent, self._binding.workspace = agent, workspace
         self.model = model
         # "" = default chat; app workers may carry their own mode (apps/seams.py)
         self.mode = mode
-        self.workspace = workspace
         _slot_turns.init_turns_fields(self)
         _slot_transcript.init_transcript_fields(self)
         _source_links.init_source_links_fields(self)
@@ -939,6 +963,47 @@ class _ChatSlot:
     @_turn_timeout_hydrated.setter
     def _turn_timeout_hydrated(self, value: bool) -> None:
         self._binding.turn_timeout_hydrated = value
+
+    # The agent unit (``transcript_binding.AGENT_UNIT``), held in the binding aliases share.
+    @property
+    def agent(self) -> str:
+        return self._binding.agent
+
+    @agent.setter
+    def agent(self, value: str) -> None:
+        self._binding.agent = value
+
+    @property
+    def agent_kind(self) -> str:
+        return self._binding.agent_kind
+
+    @agent_kind.setter
+    def agent_kind(self, value: str) -> None:
+        self._binding.agent_kind = value
+
+    @property
+    def crew_mode_agent(self) -> str:
+        return self._binding.crew_mode_agent
+
+    @crew_mode_agent.setter
+    def crew_mode_agent(self, value: str) -> None:
+        self._binding.crew_mode_agent = value
+
+    @property
+    def workspace(self) -> str:
+        return self._binding.workspace
+
+    @workspace.setter
+    def workspace(self, value: str) -> None:
+        self._binding.workspace = value
+
+    @property
+    def memory_store(self) -> str:
+        return self._binding.memory_store
+
+    @memory_store.setter
+    def memory_store(self, value: str) -> None:
+        self._binding.memory_store = value
 
     @property
     def reasoning_effort(self) -> str:
@@ -1044,9 +1109,14 @@ class _ChatSlot:
     def _trust(self) -> bool:
         return self._trust_held and session_mode_permitted("trust")
 
+    # A change is reported to ``chat_trust_restart``, which records the chats holding a
+    # mode right away, so a grant ended just before a crash is not kept by the next boot.
     @_trust.setter
     def _trust(self, value: bool) -> None:
+        was = getattr(self, "_trust_held", False)
         self._trust_held = bool(value) and session_mode_permitted("trust")
+        if self._trust_held != was:
+            note_trust_changed()
 
     @property
     def _trust_reads(self) -> bool:
@@ -1054,7 +1124,10 @@ class _ChatSlot:
 
     @_trust_reads.setter
     def _trust_reads(self, value: bool) -> None:
+        was = getattr(self, "_trust_reads_held", False)
         self._trust_reads_held = bool(value) and session_mode_permitted("trust_reads")
+        if self._trust_reads_held != was:
+            note_trust_changed()
 
     @property
     def _has_reader(self) -> bool:
@@ -1509,6 +1582,8 @@ class _ChatSlot:
     update_message = _slot_transcript.update_message
     load_window = _slot_transcript.load_window
     loaded_messages = _slot_transcript.loaded_messages
+    release_saved_head = _slot_transcript.release_saved_head
+    _fold_head = _slot_transcript._fold_head
     sidebar_messages = _slot_transcript.sidebar_messages
     to_dict = _slot_transcript.to_dict
 

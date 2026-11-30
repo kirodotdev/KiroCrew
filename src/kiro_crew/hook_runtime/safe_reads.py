@@ -6,8 +6,10 @@ Composed onto ``kiro_crew.hooks``; see :mod:`kiro_crew.hook_runtime`.
 
 from __future__ import annotations
 
+import contextlib
 import enum
 import errno
+import logging
 import os
 import stat as _stat
 import tempfile
@@ -17,6 +19,7 @@ from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
     from kiro_crew.hooks import (
+        _VALIDATED_READ_REFUSALS_LOGGED,
         MAX_FILE_BYTES,
         FileTooLargeError,
         _fd_real_path,
@@ -33,6 +36,7 @@ if TYPE_CHECKING:
         is_unc_shape,
         is_unverifiable_path_refusal,
         jsonl_util,
+        logger,
         platform_compat,
         sensitive_path_refusal,
         unc_probe_allowed,
@@ -310,7 +314,9 @@ def safe_read_file_bytes(raw: str) -> bytes | None:
         os.close(fd)
 
 
-def safe_file_identity(raw: str) -> tuple[int, int, int, int] | None:
+def safe_file_identity(
+    raw: str, *, hold: contextlib.ExitStack | None = None
+) -> tuple[int, int, int, int] | None:
     """``(st_dev, st_ino, st_mtime_ns, st_size)`` of a file, through the same gate as a read.
 
     Every call screens the path afresh with :func:`validate_file_path` -- no
@@ -321,6 +327,15 @@ def safe_file_identity(raw: str) -> tuple[int, int, int, int] | None:
     name-based ``stat`` that would follow a junction to an attacker-chosen UNC
     target. The descriptor must still be the regular file the screen
     validated, exactly as :func:`safe_read_file_bytes` requires before it reads.
+
+    With *hold* on POSIX, that descriptor stays open and its close goes onto
+    *hold*. A POSIX filesystem may give a freed inode's number to the next file
+    it creates, and a save in the same timestamp tick with the same size then
+    yields an EQUAL identity for a different file; an open descriptor keeps the
+    inode allocated, so no file that replaces this one can share its number
+    while *hold* lives. Windows ignores *hold*: its file ids carry a sequence
+    number that moves when a record is reused, and an open handle there can
+    make a writer's replace of the file fail.
 
     Returns ``None`` when the file does not exist. Raises ``PermissionError``
     when the path is refused or the opened descriptor does not match it, and
@@ -339,13 +354,18 @@ def safe_file_identity(raw: str) -> tuple[int, int, int, int] | None:
         fd = platform_compat.open_file_no_reparse(path, nonblocking=True)
     except FileNotFoundError:
         return None
+    held = False
     try:
         if not _opened_file_matches_validated_path(fd, path):
             raise PermissionError("Blocked: opened file no longer matches safe path")
         st = os.fstat(fd)
+        if hold is not None and platform_compat.IS_POSIX:
+            hold.callback(os.close, fd)
+            held = True
         return (st.st_dev, st.st_ino, st.st_mtime_ns, st.st_size)
     finally:
-        os.close(fd)
+        if not held:
+            os.close(fd)
 
 
 def safe_read_file_bytes_with_identity(
@@ -414,6 +434,19 @@ def stat_identity(raw: str) -> tuple[int, int] | None:
     except OSError:
         return None
     return (st.st_dev, st.st_ino)
+
+
+def _note_validated_read_refusal(reason: str, nlink: int) -> None:
+    """Log which test of :func:`safe_read_file_bytes_nolink` refused the opened file.
+
+    Once per *reason* per process, since the read floor runs per file, and counted only
+    while DEBUG is on, so turning it on later still shows each reason. The reason word
+    and the link count only: never the path, a name or the content.
+    """
+    if reason in _VALIDATED_READ_REFUSALS_LOGGED or not logger.isEnabledFor(logging.DEBUG):
+        return
+    _VALIDATED_READ_REFUSALS_LOGGED.add(reason)
+    logger.debug("validated read refused: reason=%s nlink=%d", reason, nlink)
 
 
 def safe_read_file_bytes_nolink(
@@ -498,17 +531,30 @@ def safe_read_file_bytes_nolink(
     try:
         st = os.fstat(fd)
         hardlinked = st.st_nlink > 1
-        if (hardlinked and admit_hardlinked is None) or not _stat.S_ISREG(st.st_mode):
+        if not _stat.S_ISREG(st.st_mode):
+            _note_validated_read_refusal("not_regular", st.st_nlink)
+            return None
+        if hardlinked and admit_hardlinked is None:
+            _note_validated_read_refusal("hardlink_not_admitted", st.st_nlink)
             return None
         if canonical_gate:
             matched = _opened_file_matches_validated_path(fd, path, canonical_gate=True)
         else:
             matched = _opened_file_matches_validated_path(fd, path)
         if not matched:
+            if logger.isEnabledFor(logging.DEBUG):
+                # The check folds three tests into one answer; ask the kernel's name
+                # again, only for the log line, to say which one refused.
+                opened = _fd_real_path(fd)
+                reason = "fd_path_unknown" if opened is None else "name_mismatch"
+                if opened is not None and sensitive(opened):
+                    reason = "sensitive"
+                _note_validated_read_refusal(reason, st.st_nlink)
             return None
         if within_root is not None:
             fd_real = _fd_real_path(fd)
             if fd_real is None:
+                _note_validated_read_refusal("fd_path_unknown", st.st_nlink)
                 return None  # cannot verify containment -> fail closed
             if hardlinked and _hardlink_alias_matches(fd, path, fd_real):
                 # The kernel named a sibling link (outside the root, for an
@@ -516,13 +562,16 @@ def safe_read_file_bytes_nolink(
                 # proved *path* holds this inode, so containment is judged on it.
                 # A sibling under a sensitive path still refuses the read.
                 if sensitive(fd_real):
+                    _note_validated_read_refusal("sensitive", st.st_nlink)
                     return None
                 fd_real = path
             if not _opened_path_within_root(
                 fd_real, within_root, root_is_canonical=within_root_is_canonical
             ):
+                _note_validated_read_refusal("outside_root", st.st_nlink)
                 return None  # opened inode escapes the approved tree
             if sensitive(fd_real):
+                _note_validated_read_refusal("sensitive", st.st_nlink)
                 return None
         with os.fdopen(fd, "rb") as fh:
             data = bounded_read(fh, read_limit + 1)
@@ -543,6 +592,7 @@ def safe_read_file_bytes_nolink(
                 f"File is {size:,} bytes, over the {read_limit:,}-byte safety cap", size=size
             )
         if hardlinked and not (admit_hardlinked is not None and admit_hardlinked(path, data)):
+            _note_validated_read_refusal("hardlink_not_admitted", st.st_nlink)
             return None
         return data
     except OSError:
@@ -600,7 +650,13 @@ def safe_read_prefix(
         os.close(fd)
 
 
-def safe_copy_file_nolink(raw: str, dest_dir: str, *, links_only: bool = False) -> str | None:
+def safe_copy_file_nolink(
+    raw: str,
+    dest_dir: str,
+    *,
+    links_only: bool = False,
+    refuse: Callable[[str], bool] | None = None,
+) -> str | None:
     """Copy a file into *dest_dir* with the full descriptor-pinned validation
     chain; return the private copy's path, or None if the source is rejected.
 
@@ -630,6 +686,10 @@ def safe_copy_file_nolink(raw: str, dest_dir: str, *, links_only: bool = False) 
     *links_only* (Windows only) refuses only a reparse point that is a link, so a
     regular file carrying another tag (a cloud-files placeholder) opens: the read a
     person-chosen file such as an upload needs. A link or junction is still refused.
+
+    *refuse* is a caller's own extra fence, asked about the same OPENED real path as
+    the sensitive-path check, so a folder swapped for a link after the caller's
+    check cannot carry the copy past it.
     """
     path = validate_file_path(raw)
     if path is None:
@@ -648,7 +708,7 @@ def safe_copy_file_nolink(raw: str, dest_dir: str, *, links_only: bool = False) 
         fd_real = _fd_real_path(fd)
         if fd_real is None:
             return None  # cannot verify what was opened -> fail closed
-        if is_sensitive_path(fd_real):
+        if is_sensitive_path(fd_real) or (refuse is not None and refuse(fd_real)):
             return None
         tmp_fd, tmp_path = tempfile.mkstemp(
             prefix=".safe-copy-", suffix=os.path.splitext(fd_real)[1], dir=dest_dir

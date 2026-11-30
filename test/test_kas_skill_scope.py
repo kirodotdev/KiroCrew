@@ -23,10 +23,14 @@ import pytest
 
 import kiro_crew.agent as agent_mod
 import kiro_crew.config.paths as paths_mod
+from kiro_crew import build_reuse
 from kiro_crew.acp import kas_skill_scope
 from kiro_crew.acp.harness.kas import KasHarness
 from kiro_crew.agent_discovery import session_skill_globs
 from kiro_crew.agent_sdk.provider_identity import PROVIDER_ACP
+
+#: The replica layers whose skills KAS loads (``kiro_crew.kiro_cloud_skills``).
+_CLOUD_LAYERS = ("organization", "user")
 
 
 def _skill(root: Path, dirname: str, name: str | None = None) -> Path:
@@ -71,8 +75,12 @@ async def _entry(agent: str, checkout: Path) -> dict:
 
 
 def _kas_catalog(kiro: Path, entry: dict) -> set[str]:
-    """What KAS loads before any policy: the default tree plus the agent's resources."""
+    """What KAS loads before any policy: the default trees (``~/.kiro/skills`` and the
+    Kiro cloud replica's skills, as KAS 3.3.0 was measured to) plus the agent's
+    resources."""
+    replica = kiro / "cloud-cache" / "resolved" / "config"
     paths = [str(kiro / "skills" / "*" / "SKILL.md")]
+    paths += [str(replica / layer / "skills" / "*" / "SKILL.md") for layer in _CLOUD_LAYERS]
     paths += [r[len("skill://") :] for r in entry.get("resources", []) if r.startswith("skill://")]
     return kas_skill_scope.skill_names(paths)
 
@@ -154,7 +162,7 @@ async def test_an_inheriting_agent_keeps_the_default_trees_and_gets_no_rule(home
 
     entry = await _entry("plain", checkout)
 
-    assert "permissions" not in entry
+    assert _skill_rules(entry) == []
     assert _kas_offers(kiro, entry) == _v2_skills("plain", checkout)
     assert len(_kas_offers(kiro, entry)) == 5
 
@@ -170,6 +178,13 @@ async def test_an_agent_that_may_not_inherit_loads_no_skill(home):
     assert _kas_offers(kiro, entry) == set()
 
 
+def _skill_rules(entry: dict) -> list[dict]:
+    """*entry*'s rules other than the deny on Kiro Crew's own agents every
+    sub-agent tool carries (``kas_subagent_targets.deny_own_agents``)."""
+    rules = (entry.get("permissions") or {}).get("rules") or []
+    return [r for r in rules if r.get("capability") != "subagent"]
+
+
 @pytest.mark.asyncio
 async def test_the_whole_catalog_worker_is_not_narrowed(home):
     kiro, checkout, _package = home
@@ -178,7 +193,7 @@ async def test_the_whole_catalog_worker_is_not_narrowed(home):
     entry = await _entry("kirocrew-worker", checkout)
 
     assert _v2_skills("kirocrew-worker", checkout) is None
-    assert "permissions" not in entry
+    assert _skill_rules(entry) == []
 
 
 @pytest.mark.asyncio
@@ -198,21 +213,56 @@ async def test_a_scope_past_the_exclude_bound_denies_by_name_and_keeps_parity(ho
     assert len(_kas_offers(kiro, entry)) == count
 
 
+_SCOPE_FAILED = "could not work out which skills"
+
+
+def _boom(*_a, **_k):
+    raise RuntimeError("scope read failed")
+
+
 @pytest.mark.asyncio
-async def test_a_failed_scope_costs_the_narrowing_not_the_session(home, monkeypatch):
+async def test_a_failed_scope_denies_every_skill_but_starts_the_session(home, monkeypatch):
+    kiro, checkout, package = home
+    path = _skill(package, "alpha")
+    _agent(kiro, "mapped", {"tools": ["*"], "resources": [f"skill://{path}"]})
+    monkeypatch.setattr(kas_skill_scope, "scope_globs", _boom)
+
+    extras = await KasHarness().session_extras("mapped", work_dir=str(checkout))
+    [entry] = extras.custom_agents
+
+    assert entry["id"] == "mapped"
+    assert _kas_offers(kiro, entry) == set()
+    assert extras.withheld_credentials_notice.count(_SCOPE_FAILED) == 1
+
+
+@pytest.mark.asyncio
+async def test_failed_scope_rules_keep_only_the_copies_already_made(home, monkeypatch):
+    kiro, checkout, package = home
+    path = _raw_skill(package, "nodesc", "---\nname: nodesc\n---\nUse me well\n")
+    _agent(kiro, "mapped", {"tools": ["*"], "resources": [f"skill://{path}"]})
+    monkeypatch.setattr(kas_skill_scope, "skill_scope_rules", _boom)
+
+    extras = await KasHarness().session_extras("mapped", work_dir=str(checkout))
+    [entry] = extras.custom_agents
+
+    assert set(_copies(entry)) == {"nodesc"}
+    rules = entry["permissions"]["rules"]
+    assert not _denied(rules, "nodesc")
+    assert all(_denied(rules, f"global-{i}") for i in range(5))
+    assert extras.withheld_credentials_notice.count(_SCOPE_FAILED) == 1
+
+
+@pytest.mark.asyncio
+async def test_a_scope_that_works_adds_no_failure_notice(home):
     kiro, checkout, package = home
     path = _skill(package, "alpha")
     _agent(kiro, "mapped", {"tools": ["*"], "resources": [f"skill://{path}"]})
 
-    def _boom(*_a, **_k):
-        raise RuntimeError("scope read failed")
+    extras = await KasHarness().session_extras("mapped", work_dir=str(checkout))
+    [entry] = extras.custom_agents
 
-    monkeypatch.setattr(kas_skill_scope, "scope_globs", _boom)
-
-    entry = await _entry("mapped", checkout)
-
-    assert entry["id"] == "mapped"
-    assert "permissions" not in entry
+    assert _kas_offers(kiro, entry) == {"alpha"}
+    assert _SCOPE_FAILED not in (extras.withheld_credentials_notice or "")
 
 
 @pytest.mark.asyncio
@@ -406,7 +456,7 @@ async def test_a_default_tree_skill_kas_refuses_loads_as_a_fixed_copy(home):
     assert str(kiro / "skills" / "No_Front") in copies["no-front"]["body"]
     assert copies["my-skill"]["description"] == "d"
     assert copies["colon"]["description"] == "body"
-    assert "permissions" not in entry
+    assert _skill_rules(entry) == []
 
 
 @pytest.mark.asyncio
@@ -671,3 +721,229 @@ async def test_one_deeply_nested_skill_does_not_cost_the_other_copies(home, lang
     entry = await _entry("plain", checkout)
 
     assert "no-front" in _copies(entry)
+
+
+@pytest.fixture
+def screened(home, monkeypatch):
+    """The default-tree skill folders each screened read opened, in call order.
+
+    Facts are kept from a file this test just wrote (no age floor).
+    """
+    import kiro_crew.hooks as hooks
+
+    kiro, _checkout, _package = home
+    monkeypatch.setattr(kas_skill_scope, "_SETTLED_NS", 0)
+    seen: list[str] = []
+    real = hooks.safe_read_prefix
+    tree = str(kiro / "skills")
+
+    def _spy(raw, n, **kwargs):
+        if "refuse" in kwargs and raw.startswith(tree):
+            seen.append(Path(raw).parent.name)
+        return real(raw, n, **kwargs)
+
+    monkeypatch.setattr(hooks, "safe_read_prefix", _spy)
+    return seen
+
+
+@pytest.mark.asyncio
+async def test_an_unchanged_tree_is_screened_once_across_session_starts(home, screened):
+    kiro, checkout, _package = home
+    _raw_skill(kiro / "skills", "No_Front", "no front matter\n")
+    _agent(kiro, "plain", {"tools": ["fs_read"]})
+
+    first = await _entry("plain", checkout)
+    second = await _entry("plain", checkout)
+
+    assert "no-front" in _copies(first) and "no-front" in _copies(second)
+    # The copied skill is read for its copy at every start; the others once.
+    assert sorted(screened) == sorted([f"global-{i}" for i in range(5)] + ["No_Front"] * 2)
+
+
+@pytest.mark.asyncio
+async def test_an_edited_skill_is_screened_again_on_the_next_start(home, screened):
+    kiro, checkout, _package = home
+    _agent(kiro, "plain", {"tools": ["fs_read"]})
+    await _entry("plain", checkout)
+    screened.clear()
+    # A longer text, so the size moves whatever the clock's resolution.
+    _raw_skill(kiro / "skills", "global-1", "---\nname: Global_One\ndescription: d\n---\nlonger\n")
+
+    entry = await _entry("plain", checkout)
+
+    # One read serves both its facts and its copy within a start.
+    assert screened == ["global-1"]
+    assert set(_copies(entry)) == {"global-one"}
+
+
+@pytest.mark.asyncio
+async def test_a_copy_passes_the_read_fence_at_every_start(home, screened, monkeypatch):
+    kiro, checkout, _package = home
+    _raw_skill(kiro / "skills", "No_Front", "no front matter\n")
+    _agent(kiro, "plain", {"tools": ["fs_read"]})
+    assert "no-front" in _copies(await _entry("plain", checkout))
+    real = kas_skill_scope._unsafe_to_copy
+    # The file is unchanged; only the fence's answer for it is.
+    monkeypatch.setattr(
+        kas_skill_scope,
+        "_unsafe_to_copy",
+        lambda opened: Path(opened).parent.name == "No_Front" or real(opened),
+    )
+
+    entry = await _entry("plain", checkout)
+
+    assert _copies(entry) == {}
+
+
+def test_a_skill_edited_during_a_start_is_screened_again_on_the_next_start(home, screened):
+    kiro, _checkout, _package = home
+    path = kiro / "skills" / "global-1" / "SKILL.md"
+    with build_reuse.one_build():
+        facts = kas_skill_scope._skill_facts(path)
+        assert facts is not None and facts[2]
+        # A longer text, so the size moves whatever the clock's resolution.
+        _raw_skill(
+            kiro / "skills",
+            "global-1",
+            "---\nname: Edited_Now\ndescription: test skill global-1, edited\n---\nlonger\n",
+        )
+        # A later target of the same start reuses the first read.
+        facts = kas_skill_scope._skill_facts(path)
+        assert facts is not None and facts[2]
+
+    facts = kas_skill_scope._skill_facts(path)
+
+    assert screened == ["global-1", "global-1"]
+    assert facts is not None and not facts[2]
+
+
+# --- Kiro cloud's skills (the CloudConfig replica KAS loads) -----------------------
+
+
+def _cloud(kiro: Path, layer: str, dirname: str, text: str | None = None) -> Path:
+    """A skill in Kiro cloud's replica under *kiro*, with the ``state.json`` KAS
+    writes listing the organization layer."""
+    root = kiro / "cloud-cache" / "resolved" / "config"
+    root.mkdir(parents=True, exist_ok=True)
+    state = {"syncedAt": 1, "files": {}, "layers": [{"scope": "organization", "assertions": {}}]}
+    (root / "state.json").write_text(json.dumps(state), encoding="utf-8")
+    if text is not None:
+        return _raw_skill(root / layer / "skills", dirname, text)
+    return _skill(root / layer / "skills", dirname)
+
+
+@pytest.mark.asyncio
+async def test_a_whole_catalog_session_is_offered_the_org_skills(home):
+    kiro, checkout, _package = home
+    _cloud(kiro, "organization", "org-guide")
+    _cloud(kiro, "user", "my-cloud-skill")
+    _agent(kiro, "kirocrew-worker", {"tools": ["*"]})
+
+    entry = await _entry("kirocrew-worker", checkout)
+
+    assert _skill_rules(entry) == []
+    assert {"org-guide", "my-cloud-skill"} <= _kas_offers(kiro, entry)
+
+
+@pytest.mark.asyncio
+async def test_a_scope_that_takes_in_the_user_skills_does_not_take_the_org_skills(home):
+    # A mapped scope that adds ~/.kiro/skills (the crewmate conductor's temporary
+    # inheritance) names those trees only, per the "conductors stay simple"
+    # decision in docs/decisions/; an org skill is not added.
+    kiro, checkout, package = home
+    _cloud(kiro, "organization", "org-guide")
+    alpha = _skill(package, "alpha")
+    user_tree = kiro / "skills" / "*" / "SKILL.md"
+    _agent(
+        kiro,
+        "scoped",
+        {"tools": ["*"], "resources": [f"skill://{alpha}", f"skill://{user_tree}"]},
+    )
+
+    entry = await _entry("scoped", checkout)
+
+    offered = _kas_offers(kiro, entry)
+    assert {"alpha", "global-0"} <= offered
+    assert "org-guide" not in offered
+
+
+@pytest.mark.asyncio
+async def test_a_mapped_agent_keeps_an_org_skill_its_own_policy_allows(home):
+    kiro, checkout, package = home
+    _cloud(kiro, "organization", "org-guide")
+    _cloud(kiro, "organization", "org-other")
+    alpha = _skill(package, "alpha")
+    allows = {"capability": "skill", "effect": "allow", "match": ["org-guide"]}
+    _agent(
+        kiro,
+        "managed",
+        {"tools": ["*"], "resources": [f"skill://{alpha}"], "permissions": {"rules": [allows]}},
+    )
+
+    entry = await _entry("managed", checkout)
+
+    assert _kas_offers(kiro, entry) == {"alpha", "org-guide"}
+
+
+@pytest.mark.asyncio
+async def test_a_mapped_agent_gets_no_org_skill_it_does_not_map_like_a_user_skill(home):
+    kiro, checkout, package = home
+    _cloud(kiro, "organization", "org-guide")
+    alpha = _skill(package, "alpha")
+    _agent(kiro, "mapped", {"tools": ["*"], "resources": [f"skill://{alpha}"]})
+
+    entry = await _entry("mapped", checkout)
+
+    assert _kas_offers(kiro, entry) == {"alpha"}
+
+
+@pytest.mark.asyncio
+async def test_a_scope_past_the_exclude_bound_denies_org_skills_outside_it(home):
+    kiro, checkout, package = home
+    _cloud(kiro, "organization", "org-guide")
+    count = kas_skill_scope._MAX_PATTERNS_PER_RULE + 6
+    _agent(kiro, "wide", {"tools": ["*"], "resources": [f"skill://{package}/*/SKILL.md"]})
+    for i in range(count):
+        _skill(package, f"wide-{i:03d}")
+
+    entry = await _entry("wide", checkout)
+
+    assert "org-guide" not in _kas_offers(kiro, entry)
+    assert len(_kas_offers(kiro, entry)) == count
+
+
+@pytest.mark.asyncio
+async def test_an_org_skill_kas_refuses_is_never_copied(home):
+    # A copy would put the replica's text and path in front of the agent.
+    kiro, checkout, _package = home
+    _cloud(kiro, "organization", "No_Front", "# Org helper\n\nRun scripts/go.sh\n")
+    _raw_skill(kiro / "skills", "Mine_Too", "# Mine\n")
+    _agent(kiro, "plain", {"tools": ["fs_read"]})
+
+    entry = await _entry("plain", checkout)
+
+    assert set(_copies(entry)) == {"mine-too"}
+    assert not any("cloud-cache" in r for r in entry.get("resources", []))
+
+
+@pytest.mark.asyncio
+async def test_a_kiro_cli_session_is_not_served_org_skills_by_crew(home):
+    # Crew's kiro-cli launch turns default-resource inheritance off and serves the
+    # inherited trees itself; the replica is not one of them, so Crew never loads
+    # an org skill's body (the organization's skill policy is KAS's to enforce).
+    kiro, checkout, _package = home
+    _cloud(kiro, "organization", "org-guide")
+    _agent(kiro, "plain", {"tools": ["fs_read"]})
+
+    assert "org-guide" not in (_v2_skills("plain", checkout) or set())
+
+
+@pytest.mark.asyncio
+async def test_an_org_skill_mapped_by_path_that_kas_refuses_is_never_copied(home):
+    kiro, checkout, _package = home
+    path = _cloud(kiro, "organization", "nodesc", "---\nname: nodesc\n---\nUse me\n")
+    _agent(kiro, "mapped", {"tools": ["*"], "resources": [f"skill://{path}"]})
+
+    entry = await _entry("mapped", checkout)
+
+    assert _copies(entry) == {}

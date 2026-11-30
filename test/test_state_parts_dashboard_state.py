@@ -193,7 +193,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
     "_running_loop": ("staticmethod", False, False, "() -> 'asyncio.AbstractEventLoop | None'"),
     "_schedule_trailing_flush": ("function", False, False, "(self, delay: 'float') -> 'None'"),
     "_send_slot_patch": ("function", False, False, "(self, data: 'dict[str, Any]') -> 'None'"),
-    "_send_web_push_all": ("function", True, False, "(self, note: 'dict[str, Any]') -> 'None'"),
+    "_send_web_push_all": ("function", True, False, "(self) -> 'None'"),
     "_send_ws_all": (
         "function",
         False,
@@ -350,7 +350,12 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "card_id: 'str | None' = None, reason: 'str | None' = None) -> "
         "'bool'",
     ),
-    "clear_update_progress": ("function", False, False, "(self) -> 'None'"),
+    "clear_update_progress": (
+        "function",
+        False,
+        False,
+        "(self, *, announce: 'bool' = False) -> 'None'",
+    ),
     "close_all_ws": ("function", True, False, "(self) -> 'None'"),
     "context_snapshot_for": ("function", False, False, "(self, slot_key: 'str') -> 'dict | None'"),
     "create_cron_folder": (
@@ -637,7 +642,7 @@ _BASE_STATE_MEMBERS: dict[str, tuple[str, bool, bool, str]] = {
         "'str' = '', tool_purpose: 'str' = '', slot: 'str' = '', is_background: "
         "'bool' = False, run_task_id: 'str' = '', task_index: 'int | None' = None, "
         "on_host_decision: 'Callable[[str], object] | None' = None, person_only: "
-        "'bool' = False) -> 'bool'",
+        "'bool' = False, aws_first_use: 'str' = '') -> 'bool'",
     ),
     "request_question": (
         "function",

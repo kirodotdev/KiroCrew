@@ -2,7 +2,6 @@
 # From 3 run(s). Each line is a file's measured test seconds (setup, call
 # and teardown, summed over workers). scripts/ci_file_shards.py spreads a
 # --file-shard-targets list by them; a file not listed gets the median.
-0.266 src/kiro_crew/apps/builtins/agent_worlds/tests/test_manifest.py
 0.415 src/kiro_crew/apps/builtins/auto_improvement/tests/test_agent_discovery_focus.py
 0.573 src/kiro_crew/apps/builtins/auto_improvement/tests/test_agent_runner_deny_notice.py
 0.999 src/kiro_crew/apps/builtins/auto_improvement/tests/test_ai_agent_discovery_helpers.py
@@ -238,9 +237,6 @@
 0.672 src/kiro_crew/apps/builtins/issue_radar/tests/test_write_and_ai.py
 0.019 src/kiro_crew/apps/builtins/md_notebook/tests/test_md_notebook_single_server.py
 1.235 src/kiro_crew/apps/builtins/md_notebook/tests/test_md_notebook_windows.py
-0.139 src/kiro_crew/apps/builtins/meetings/tests/test_import_suffix_demuxers.py
-0.050 src/kiro_crew/apps/builtins/meetings/tests/test_owner_only_store.py
-0.022 src/kiro_crew/apps/builtins/meetings/tests/test_translation_start_priority.py
 0.258 src/kiro_crew/apps/builtins/mochi/tests/test_mochi_hooks_coverage.py
 0.634 src/kiro_crew/apps/builtins/mochi/tests/test_mochi_windows.py
 3.574 src/kiro_crew/apps/builtins/ops_mission_control/tests/test_agent_api_tool.py
@@ -286,17 +282,6 @@
 0.525 src/kiro_crew/apps/builtins/ops_mission_control/tests/test_store_and_gate_write_gate.py
 5.641 src/kiro_crew/apps/builtins/ops_mission_control/tests/test_webhook.py
 0.329 src/kiro_crew/apps/builtins/ops_mission_control/tests/test_webhook_governance.py
-0.154 src/kiro_crew/apps/builtins/personal_shopper/tests/test_platform_windows.py
-2.294 src/kiro_crew/apps/builtins/personal_shopper/tests/test_routes.py
-1.017 src/kiro_crew/apps/builtins/personal_shopper/tests/test_store.py
-0.213 src/kiro_crew/apps/builtins/personal_shopper/tests/test_update_preserves_tags.py
-0.020 src/kiro_crew/apps/builtins/pptx_maker/tests/test_agent_welcome_hints.py
-0.019 src/kiro_crew/apps/builtins/pptx_maker/tests/test_core_parity.py
-0.144 src/kiro_crew/apps/builtins/pptx_maker/tests/test_preview_tool_discovery.py
-0.076 src/kiro_crew/apps/builtins/pptx_maker/tests/test_spawn_scope_layers.py
-0.127 src/kiro_crew/apps/builtins/pptx_maker/tests/test_venv_paths.py
-0.051 src/kiro_crew/apps/builtins/pptx_maker/tests/test_windows_extended_prefix.py
-0.370 src/kiro_crew/apps/builtins/project_scaffolder/tests/test_manifest.py
 0.119 src/kiro_crew/apps/builtins/spec_builder/tests/test_conftest_windows_gaps_cov80.py
 0.082 src/kiro_crew/apps/builtins/spec_builder/tests/test_host_parity.py
 7.450 src/kiro_crew/apps/builtins/spec_builder/tests/test_orchestration_composition_contract.py
@@ -1458,7 +1443,7 @@
 12.501 test/test_browser_reflex_realtime.py
 13.072 test/test_browser_run_budget.py
 1.341 test/test_browser_session_contexts.py
-0.686 test/test_browser_sign_in.py
+0.686 test/test_browser_sign_in_guard.py
 0.815 test/test_browser_tabs_close_with_chat.py
 4.769 test/test_browser_turn_replay.py
 0.620 test/test_browser_upload_many.py
@@ -3352,7 +3337,6 @@
 1.941 test/test_embed_bounded_decode.py
 0.148 test/test_embed_kv_clear.py
 3.339 test/test_embed_load_keeps_stdio.py
-0.080 test/test_embed_offload_guards.py
 0.449 test/test_embed_scores_buffer.py
 0.727 test/test_embed_sdk.py
 0.181 test/test_embedder_decode_429.py
@@ -4936,27 +4920,6 @@
 0.408 test/test_mediated_request_policy.py
 0.503 test/test_mediated_request_provenance.py
 0.735 test/test_mediated_secret_request_handler.py
-0.351 test/test_meetings_agent_names.py
-7.276 test/test_meetings_audio_import.py
-1.319 test/test_meetings_calendar_poller.py
-0.906 test/test_meetings_context_fencing.py
-2.993 test/test_meetings_dictionary.py
-2.376 test/test_meetings_minutes.py
-3.441 test/test_meetings_note.py
-2.817 test/test_meetings_note_images.py
-4.597 test/test_meetings_owner_gate.py
-0.155 test/test_meetings_patch_review_fields.py
-6.066 test/test_meetings_providers.py
-8.387 test/test_meetings_routes.py
-5.286 test/test_meetings_routes_lifecycle.py
-4.307 test/test_meetings_routes_tasks.py
-4.368 test/test_meetings_session.py
-0.516 test/test_meetings_settings_widget_type.py
-0.085 test/test_meetings_slot_key.py
-2.885 test/test_meetings_store.py
-0.312 test/test_meetings_task_ledger_unreadable_write.py
-0.894 test/test_meetings_tasks_unreadable_write.py
-2.316 test/test_meetings_translation.py
 0.361 test/test_member_abilities_read_deadline.py
 7.524 test/test_member_approval_default.py
 1.545 test/test_member_briefing_file_tools.py
@@ -5466,9 +5429,6 @@
 0.801 test/test_persistent_vm_cleanup.py
 0.159 test/test_persistent_vm_guest_isolation.py
 0.777 test/test_persistent_vm_retention.py
-0.073 test/test_personal_shopper_no_purchase_capability.py
-3.061 test/test_personal_shopper_owner_gate.py
-0.116 test/test_personal_shopper_store_embedding.py
 0.143 test/test_pgroup_exists_darwin_eperm.py
 0.901 test/test_pi_advertised_models.py
 3.278 test/test_pi_claude_wait_identity.py
@@ -5629,18 +5589,6 @@
 10.776 test/test_posix_lock_ceiling.py
 3.628 test/test_post_compaction_continuation.py
 0.607 test/test_power.py
-0.073 test/test_pptx_maker_agents.py
-0.319 test/test_pptx_maker_background_tasks.py
-2.033 test/test_pptx_maker_decks.py
-1.320 test/test_pptx_maker_engine.py
-2.977 test/test_pptx_maker_engine_source.py
-2.980 test/test_pptx_maker_library.py
-1.961 test/test_pptx_maker_owner_gate.py
-1.129 test/test_pptx_maker_paths.py
-1.708 test/test_pptx_maker_preview_tools.py
-2.397 test/test_pptx_maker_provision.py
-7.425 test/test_pptx_maker_routes.py
-0.124 test/test_pptx_maker_soffice_hint.py
 0.104 test/test_pr_hygiene_guidance.py
 2.755 test/test_pr_merge_conflict_label_workflow.py
 9.238 test/test_pr_quality_gates.py
@@ -8124,7 +8072,7 @@
 4.602 test/test_work_ledger_undelivered.py
 1.459 test/test_work_ledger_wake_delivery.py
 0.659 test/test_work_ledger_watch_board_reads.py
-0.677 test/test_work_ledger_watch_outlives_closed_items.py
+0.677 test/test_work_ledger_watch_ends_when_finished.py
 0.525 test/test_work_rebuild_own_cell.py
 1.849 test/test_work_root.py
 4.755 test/test_work_unit_order_reset.py

@@ -2,8 +2,8 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Twenty-one apps ship inside the Kiro Crew package (Meetings,
-Papyrus, Mochi, Dev Fleet, Notes and the rest), and almost all of them are **off
+backend process. Sixteen apps ship inside the Kiro Crew package (Papyrus,
+Mochi, Dev Fleet, Notes and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
 
@@ -30,6 +30,12 @@ catalog alone carries is not on it until the fetch succeeds again. Library is
 unaffected: it reads your own machine, so everything installed is still listed.
 **Sources** (the gear in the Discover header) is where you add an organization's own
 registry, or install a local directory from a path.
+
+Library's header has a **Discover apps** button that opens Discover. To take the
+Discover row off the left rail, turn off **Show Discover in the sidebar** in
+**Settings → Display → View**. The switch is kept per browser, like a sidebar pin.
+While it is off, the app updates count shows on the Library row, and Discover still
+opens from Search Everywhere and at `/apps`.
 
 ### Enable, disable, update, uninstall
 
@@ -67,16 +73,13 @@ Each line below is drawn from the app's own manifest description.
 | **Spec Builder** (`spec-builder`) | Spec-driven development in-app: a feature idea becomes Requirements → Design → Tasks, then an execution session. |
 | **Design Tweak** (`design-tweak`) | Select elements in your live app preview and turn them into scoped, source-mapped edit requests for the agent. |
 | **Design Critique** (`design-critique`) | A design critique you can run before you ask a colleague, from a screenshot, a flow, a Figma file, a repo or a live URL. |
-| **Create Folders From Project** (`project-scaffolder`) | Reads a project directory, works out which sub-projects live inside, and makes a matching sidebar folder for each. |
 
 ### Write, present and record
 
 | App | What it does |
 |---|---|
 | **Papyrus** (`papyrus`) | A LaTeX paper editor with live PDF preview and an AI co-author. |
-| **PPTX Maker** (`pptx-maker`) | Describe the deck you want in chat and get a real `.pptx` back. |
 | **Notes** (`md-notebook`) | A markdown notebook that lives in a git repository, so your notes are versioned and readable by any other editor. |
-| **Meetings** (`meetings`) | An AI meeting assistant: live transcription, structured notes, and action items you review before filing. |
 
 ### Run work on its own
 
@@ -99,8 +102,6 @@ Each line below is drawn from the app's own manifest description.
 |---|---|
 | **Mochi** (`mochi`) | A desktop companion that lives on your screen, watches pages and feeds for you, and taps you on the shoulder only when something changed. |
 | **Crew Companion** (`crew-companion`) | Paces your day: break nudges, plain-language reminders, a short breathing exercise, and session-finished alerts. Reminders are understood in English, Chinese and Korean (picked from the text's script, not the UI language); an unclear time gets a "when?" prompt instead of a guess. |
-| **Agent Worlds** (`agent-worlds`) | Turns your running agents into characters in an animated pixel-art scene, so a glance tells you how busy Kiro Crew is. |
-| **Personal Shopper** (`personal-shopper`) | A personal advisor that researches real stores. It never buys anything — you do. |
 
 Mochi and Crew Companion need the Kiro Crew **desktop app** for their own windows;
 enabling them from a browser works, but the window does not appear. Workflows is
@@ -118,13 +119,12 @@ entry is created for you; you do not need to know the route.
 Enabling an app can add to your **agent picker** and your skill list, because an app
 may ship its own. Registration happens on enable and is undone on disable.
 
-- **Agents.** Meetings ships three (a note taker, a sketch artist, a task
-  extractor), PPTX Maker four, Mochi two, Auto-Improvement four, Personal Shopper
-  one. They are registered under the app's own namespace, so two apps can ship an
-  agent with the same name without colliding.
+- **Agents.** Mochi ships two and Auto-Improvement four. They are
+  registered under the app's own namespace, so two apps can ship an agent with the
+  same name without colliding.
 - **Skills.** Code Review Sage, Design Critique, Design Tweak, Spec Builder,
-  Personal Shopper, Auto-Improvement, Dev Fleet and Mochi each add one or more. They
-  behave exactly like the skills in [skills.md](skills.md).
+  Auto-Improvement, Dev Fleet and Mochi each add one or more. They behave exactly
+  like the skills in [skills.md](skills.md).
 - **MCP tools.** Mochi and Auto-Improvement each run their own MCP server, and its
   tools are merged into the agents that are allowed them.
 - **Scheduled jobs.** Ops Mission Control declares crons, which are registered on
@@ -155,6 +155,11 @@ Kiro Crew makes the boundary explicit rather than pretending it is not there:
   at the moment you change the setting, at the next gateway start, and by a periodic
   liveness check that re-reads the policy. It is never a label that changes nothing.
 - **Every app load is audited** in the Security Event Log with its trust class.
+- **What an install or update holds back waits on the app's detail page**
+  (`/apps/detail/<name>`), also for an app already installed: a permission the install
+  did not approve, or one an update added, such as a Kiro operation the app calls with
+  your Kiro sign-in. The app runs without it until you approve it there, while the app
+  is enabled, with **Approve these Kiro operations** or **Approve new permissions**.
 
 The full boundary, including what revocation cannot reach, is in
 [the app platform trust model](https://github.com/kirodotdev/KiroCrew/blob/main/docs/architecture/app-platform-trust-model.md)
@@ -183,13 +188,22 @@ and the start after that makes it.
 After the switch the app updates and uninstalls like any App Store app, and once
 uninstalled it stays uninstalled.
 
+A later release stops shipping the built-in copy; Personal Shopper, Create Folders
+From Project, Meetings, PPTX Maker and Agent Worlds no longer ship one.
+On that release a machine that already switched keeps running the app from its
+own copy, as before. A machine that has not switched yet keeps the app's data, but
+there is no built-in left to run, so the app is missing until the switch: Kiro
+Crew fetches the repository version on the first start and the app is back after
+the next restart. A machine that cannot reach GitHub keeps the data and stays
+without the app until it can fetch.
+
 ## From the command line
 
 ```bash
 kirocrew app list                      # installed apps
-kirocrew app info meetings             # one app's details
-kirocrew app enable meetings
-kirocrew app disable meetings
+kirocrew app info papyrus              # one app's details
+kirocrew app enable papyrus
+kirocrew app disable papyrus
 kirocrew app install /path/to/my-app   # install a local app directory
 kirocrew app install git@github.com:you/my-app.git   # ...or clone a GitHub or GitLab repository
 kirocrew app update my-app             # re-copy it from that directory, keeping its data
@@ -227,6 +241,13 @@ The App Kit is the developer documentation: scaffolding, every `app.json` field,
 SDK surface, publishing, and migrating across a breaking platform version. It lives
 in the repository, not in this package —
 [docs/app-kit/](https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/README.md).
+
+Kiro Crew answers some paths in an app's own namespace itself, such as `config`,
+`enable` and, from App Kit level 12, `kiro` (`POST /api/apps/<name>/kiro/<operation>`).
+An app route that one of them also matches is not reached at that path, and the
+gateway log names each such route when the app loads. An app that served its own
+`/kiro/` routes declares its operations in `permissions.kiroOperations` instead
+([Kiro calls](https://github.com/kirodotdev/KiroCrew/blob/main/docs/app-kit/api-reference.md#kiro-calls)).
 
 A new app, first-party included, ships from a dedicated GitHub repository listed in
 the App Store's official registry

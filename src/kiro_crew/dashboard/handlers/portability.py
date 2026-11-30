@@ -17,9 +17,11 @@ from aiohttp import web
 from aiohttp.multipart import BodyPartReader
 
 from kiro_crew import pinned_fs, platform_compat
+from kiro_crew.config.paths import kiro_agents_dir
 from kiro_crew.dashboard import part_stream
 from kiro_crew.dashboard.folder_portability import live_folder_merge
 from kiro_crew.dashboard.handlers._shared import open_multipart, require_owner_dashboard_request
+from kiro_crew.dashboard.side_readonly_spec import _home_relative
 from kiro_crew.portability import (
     apply_import_zip,
     is_agent_template_stem,
@@ -28,6 +30,7 @@ from kiro_crew.portability import (
     preview_agent_templates,
     stream_export_zip,
     unbundled_agent_templates,
+    unbundled_apps,
     validate_import_zip,
 )
 from kiro_crew.sel import sel as _sel_fn  # circular import — sel imports lazily
@@ -102,6 +105,15 @@ _SPOOL_FILE = "import.zip"
 
 #: Export response header naming the agent templates the bundle does not carry.
 UNBUNDLED_TEMPLATES_HEADER = "X-Kirocrew-Unbundled-Templates"
+
+#: Export response header sent beside the template header: the agents folder those
+#: templates are copied from, which ``KIRO_HOME`` and a pod gateway move away from
+#: ``~/.kiro/agents``. A JSON string with ASCII escapes, like the template header.
+AGENTS_FOLDER_HEADER = "X-Kirocrew-Agents-Folder"
+
+#: Export response header naming the installed apps a whole-install export does not
+#: carry, nor their data. Same JSON shape and bounds as the template header.
+UNBUNDLED_APPS_HEADER = "X-Kirocrew-Unbundled-Apps"
 
 #: Export response header: how many chats were left out so the archive stays within
 #: what import accepts (`portability_export._plan_sessions`). A bare non-negative integer.
@@ -243,8 +255,9 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
 
     ``?include_sessions=true`` adds the persistent dashboard chats
     (`portability._write_sessions`); without it the archive carries none.
-    ``?include_agent_templates=true`` adds the agent templates the crews name, with
-    their MCP server ``env`` and ``headers`` values replaced by a placeholder
+    ``?include_agent_templates=true`` adds the agent templates the crews name and the
+    ones their subagent allow lists name in turn, with their MCP server ``env`` and
+    ``headers`` values and ``oauth.clientSecret`` replaced by a placeholder
     (`portability.bundled_agent_templates`); without it the archive carries none.
 
     The archive is STREAMED: a stat-only pre-pass (`portability.plan_export`) fixes
@@ -330,6 +343,15 @@ async def api_portability_export(request: web.Request) -> web.StreamResponse:
         more += past_cap
     if unbundled or more:
         headers[UNBUNDLED_TEMPLATES_HEADER] = json.dumps(unbundled + ([f"+{more}"] if more else []))
+        headers[AGENTS_FOLDER_HEADER] = json.dumps(_home_relative(kiro_agents_dir()))
+    # Every installed app stays behind with its data (`unbundled_apps` says which
+    # are named). A memory export carries no install, so it gets no app notice.
+    if not memory_only:
+        apps, apps_more = await asyncio.to_thread(unbundled_apps)
+        if apps or apps_more:
+            headers[UNBUNDLED_APPS_HEADER] = json.dumps(
+                apps + ([f"+{apps_more}"] if apps_more else [])
+            )
     if include_sessions:
         headers[SESSIONS_SKIPPED_SIZE_HEADER] = str(skipped_size)
 
@@ -634,7 +656,15 @@ async def api_portability_import(request: web.Request) -> web.Response:
             ),
         )
 
-        return web.json_response({"ok": True, "summary": summary, "manifest": manifest})
+        # The folder the missing-templates warning tells the user to copy them into.
+        return web.json_response(
+            {
+                "ok": True,
+                "summary": summary,
+                "manifest": manifest,
+                "agents_folder": _home_relative(kiro_agents_dir()),
+            }
+        )
     except (SourceComponentUnsound, NamedStoresInUse) as e:
         # A refusal, not a failure: both are raised before anything moves (a torn database
         # in the archive; a named store open in some process), and the operator needs the
@@ -666,11 +696,18 @@ async def api_portability_import(request: web.Request) -> web.Response:
 
 
 async def api_portability_preview(request: web.Request) -> web.Response:
-    """POST /api/portability/preview — validate and preview a zip without applying."""
+    """POST /api/portability/preview — validate and preview a zip without applying.
+
+    Owner-gated like export and import, whose step it is: the preview reports which
+    of the archive's agent templates are already installed on this Crew.
+    """
     if "user" not in request or not request["user"]:
         return web.json_response(
             {"error": "authentication required", "code": "auth_required"}, status=401
         )
+    denied = await require_owner_dashboard_request(request, "portability.preview")
+    if denied is not None:
+        return denied
     caller = request["user"]
 
     zip_path, err_resp = await _read_upload_file(request)

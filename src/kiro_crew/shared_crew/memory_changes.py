@@ -8,7 +8,7 @@ three things around that write:
 
 * :func:`writer_principal` names the person a write is attributed to. It is
   derived by the server, never read from the request body: the verified actor
-  of a person's own dashboard request, else the author of the latest user turn
+  of a person's own dashboard request, else whoever started the turn running
   in the session that called the lessons route (the turn whose agent called
   ``learn_add``), else Unknown.
 * :func:`writer_stamp` is the reduced form stored on the lesson row
@@ -30,6 +30,7 @@ from __future__ import annotations
 
 import logging
 import re
+import sys
 from collections.abc import Iterable, Mapping
 from dataclasses import dataclass
 from typing import Any
@@ -134,10 +135,9 @@ def writer_principal(request: Any, state: Any, session_key: str) -> Principal:
 
     A person's own dashboard request names its verified actor. A write the
     agent makes (the ``learn_add`` tool posts through the internal caller)
-    names the author of the latest user turn in its session. Anything else is
-    Unknown.
+    names who started the turn running in its session. Anything else is Unknown.
     """
-    from kiro_crew.shared_crew.decisions import turn_initiator
+    from kiro_crew.shared_crew.decisions import running_turn_initiator
     from kiro_crew.shared_crew.identity import actor_of
 
     try:
@@ -151,15 +151,15 @@ def writer_principal(request: Any, state: Any, session_key: str) -> Principal:
     slot = slot_for_session(state, session_key)
     if slot is None:
         return Principal.unknown()
-    return turn_initiator(getattr(slot, "messages", None))
+    return running_turn_initiator(slot)
 
 
 def crew_is_shared(state: Any, writer: Principal) -> bool:
     """Whether more than one person uses this Crew, so a change needs a notice.
 
     True when the writer reached the Crew over a network path, a network
-    sharing path is on, or anyone other than the operator has been seen. A
-    personal Crew answers False.
+    sharing path is on, the Crew is a team Crew on the Kiro relay, or anyone
+    other than the operator has been seen. A personal Crew answers False.
     """
     from kiro_crew.shared_crew.contracts import Provenance
 
@@ -171,6 +171,15 @@ def crew_is_shared(state: Any, writer: Principal) -> bool:
         from kiro_crew.shared_crew.people import registry as people_registry
 
         if network_configured(setup_paths_dict()):
+            return True
+        # A team Crew on the Kiro relay is a sharing path too, as the People
+        # page counts it (``crew_mode.resolve_mode``). Read through sys.modules:
+        # a boot with the relay off never loads the relay client.
+        from kiro_crew.dashboard.kiro_relay.caller import CrewKind
+
+        relay = sys.modules.get("kiro_crew.relay_client.provider")
+        binding = getattr(relay.gateway_ingress(), "binding", None) if relay else None
+        if getattr(binding, "crew_kind", None) is CrewKind.TEAM:
             return True
         observed = [obs.principal for obs in people_registry().snapshot()]
         owner_id = str(getattr(state, "owner_id", "") or "")

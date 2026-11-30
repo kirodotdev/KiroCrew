@@ -2,11 +2,11 @@
 
 Three record kinds govern a crewmate and are written only by the gateway, on a person's
 action: its permanent rules (``member-rules/``), its goals (``member-goals/``) and its DM
-thread binding (``member-bindings/``), one ``<slug>.json`` each. Three more hold the
-owner's decisions about each installed app: its approved permissions and disable
-(``app-grants/`` and ``app-disabled/``, ``apps.protected_app_state``) and the crewmates
-it may reach (``app-bot-grants/``, ``apps.bot_grant_store``); they never had an old
-layout. They live in the
+thread binding (``member-bindings/``), one ``<slug>.json`` each. App records hold the
+owner's decisions about each installed app: its approved permissions, disable and
+startup approval (``app-grants/``, ``app-disabled/`` and ``app-startup/``,
+``apps.protected_app_state``) and the crewmates it may reach (``app-bot-grants/``,
+``apps.bot_grant_store``); they never had an old layout. They live in the
 top-level ``<data home>/member-records/`` directory, which the OS sandbox masks in every
 mode (``sandbox_leaves._CREW_HIDDEN_LEAVES``) and the agent file tools refuse
 (``security.paths_lists._CREW_SECRET_LEAVES``). Nothing that runs inside a sandbox reads
@@ -45,8 +45,12 @@ MEMBER_RECORDS_LEAF = "member-records"
 #: to ``member_space.RULES_DIR_NAME``, ``member_goals.GOALS_DIR_NAME``,
 #: ``member_space.DM_BINDINGS_DIR_NAME``, ``protected_app_state.APP_GRANTS_KIND``,
 #: ``protected_app_state.APP_DISABLED_KIND``, ``protected_app_state.APP_SECRETS_KIND``,
-#: ``bot_grant_store.APP_BOT_GRANTS_KIND``, ``local_authorization.LOCAL_GRANTS_KIND``
-#: and ``protected_app_ui.APP_UI_KIND``; a test pins them. Only
+#: ``protected_app_state.APP_CRONS_DELETED_KIND``, ``protected_app_state.APP_STARTUP_KIND``,
+#: ``bot_grant_store.APP_BOT_GRANTS_KIND``, ``local_authorization.LOCAL_GRANTS_KIND``,
+#: ``protected_app_ui.APP_UI_KIND``, ``crew_api_approval_records.APPROVALS_KIND``,
+#: ``crew_api_response_records.RESPONSES_KIND`` and
+#: ``crew_api_conversations.CONVERSATIONS_KIND``;
+#: a test pins them. Only
 #: :data:`MIGRATED_KINDS` had an old layout under ``trust/``.
 RECORD_KINDS: tuple[str, ...] = (
     "member-rules",
@@ -59,6 +63,12 @@ RECORD_KINDS: tuple[str, ...] = (
     "app-bot-grants",
     "local-grants",
     "app-ui",
+    "app-browser-sites",
+    "app-startup",
+    "crew-api-approvals",
+    "crew-api-responses",
+    "crew-api-conversations",
+    "crew-api-events",
 )
 
 #: The kinds the one-time move carries from ``trust/``: the ones an older build kept
@@ -154,7 +164,10 @@ def ensure_migrated() -> bool:
     One ``stat`` once sealed. Never raises: a failed pass is logged, its source files
     stay where they are, and the next call tries again. Does nothing inside a sandbox,
     where the records directory is a masked stand-in and a move would land nowhere.
+    A records directory this process may not read is reported unsealed, untouched:
+    that is the mask in a sandboxed child whose entry point dropped the marker.
     """
+    global last_failure
     if _inside_sandbox():
         return False
     try:
@@ -163,14 +176,23 @@ def ensure_migrated() -> bool:
         logger.debug("could not resolve the data home for the member records move", exc_info=True)
         return False
     root = home / MEMBER_RECORDS_LEAF
-    if (root / MIGRATION_MARKER).is_file():
-        return True
+    # ``os.stat``, not ``Path.is_file()``: from Python 3.14 that returns False on EACCES.
+    try:
+        if stat.S_ISREG(os.stat(root / MIGRATION_MARKER).st_mode):
+            return True
+    except PermissionError as exc:
+        # ``mcp_entry`` and ``cli.main`` drop the marker, so a sandboxed child reaches
+        # here. Unsealed, so a reader of a kind with old records still refuses.
+        last_failure = f"{root} is not readable ({exc.strerror})"
+        logger.debug("the member records directory %s is not readable here", root)
+        return False
+    except OSError:
+        pass  # no marker yet: the move below runs and seals
     if not home.is_dir():
         return False
     try:
         migrate_from_trust(root, home / LEGACY_PARENT)
     except Exception as exc:  # noqa: BLE001 - logged; the next call retries
-        global last_failure
         last_failure = str(exc) or type(exc).__name__
         logger.warning(
             "the one-time move of member rules, goals and DM bindings into %s did not "

@@ -38,6 +38,7 @@ from typing import Any, Callable, Optional
 
 from kiro_crew.acp.worker_pool import WorkerPool
 from kiro_crew.agent_sdk.mcp_problems import UNATTENDED_MCP_WAIT_SECS, wait_for_declared_mcp
+from kiro_crew.channel_spec_hooks import SessionSpecGate
 from kiro_crew.config.loader import KiroCrewConfig
 from kiro_crew.llm_helpers import ToolApprovalPolicy, stream_and_collect
 from kiro_crew.messaging.identity import publish_turn_identity
@@ -54,6 +55,7 @@ from kiro_crew.taskq.model import KIND_WORKFLOW_AGENT, SIDE_EFFECT_UNKNOWN
 
 # Per-step tool-call ceiling is imported from agent_exec so the pooled and cold
 # paths cannot diverge; ``test_workflows_agent_pool.py`` pins them equal.
+from kiro_crew.workflows import shared_nodes
 from kiro_crew.workflows.agent_exec import (
     _MAX_TURNS_PER_STEP,
     StepStopWatch,
@@ -63,18 +65,20 @@ from kiro_crew.workflows.agent_exec import (
     persist_step_usage_row,
     step_backend_kwargs,
     step_effort_kwargs,
+    step_on_event,
     step_session_name,
     step_text,
     vet_step_spawn,
 )
+from kiro_crew.workflows.shared_nodes import acquire_step_session
 
 logger = logging.getLogger(__name__)
 
-#: Whether the step ``agent_fn`` is running has a ``schema=``. Set by ``agent_fn``
-#: around each call and read by ``_run_step``: a pooled worker's
+#: The ``opts`` of the step ``agent_fn`` is running. Set by ``agent_fn`` around
+#: each call and read by ``_run_step``: a pooled worker's
 #: ``send_message(prompt, timeout)`` carries no step options, and
 #: ``WorkerPool.send`` awaits it in the caller's own task, so the value reaches it.
-_STEP_HAS_SCHEMA: ContextVar[bool] = ContextVar("workflow_step_has_schema", default=False)
+_STEP_OPTS: ContextVar[Optional[dict]] = ContextVar("workflow_step_opts", default=None)
 
 # A warm sub-pool's identity: (agent, model, cwd, effort).
 _PoolKey = tuple[Optional[str], Optional[str], Optional[str], Optional[str]]
@@ -113,31 +117,30 @@ async def _run_step(
     credential or exfiltration-URL leakage into workflow results stored in
     history / injected into parent chat). A person-only directive the step
     calls is refused and audited on *key*, the step's session, and the refusal
-    leads the text (``person_only_directive_refuser``) unless the step has a
-    ``schema=`` (``_STEP_HAS_SCHEMA``), whose text is validated as JSON.
+    leads the text unless the step has a ``schema=`` (``_STEP_OPTS``), whose text
+    is validated as JSON; each tool call it starts goes to the run's progress
+    (``agent_exec.step_on_event``).
 
     A caller that writes the turn's usage row passes its own ``stop`` and calls
     ``stop.raise_if_interrupted()`` after that write, so a turn cut off from outside
     is still billed; without one, a cut-off turn raises here.
     """
-    # Local import, as in agent_exec: the dashboard-side module is not loaded
-    # at this adapter's import time.
-    from kiro_crew.dashboard.session_directive_apply import person_only_directive_refuser
-
     watch = stop if stop is not None else StepStopWatch()
     refusals: list[str] = []
+    opts = _STEP_OPTS.get() or {}
     coro = stream_and_collect(
         provider,
         prompt,
         approval_policy=ToolApprovalPolicy.AUTO_APPROVE,
         max_turns=_MAX_TURNS_PER_STEP,
         on_complete=watch.on_complete,
-        on_event=person_only_directive_refuser(key, refusals),
+        on_event=step_on_event(key, refusals, opts, provider),
+        spec_hooks=SessionSpecGate(provider, key),
     )
     text = await (asyncio.wait_for(coro, timeout) if timeout is not None else coro)
     if stop is None:
         watch.raise_if_interrupted()
-    return redact(step_text(refusals, text, has_schema=_STEP_HAS_SCHEMA.get()))
+    return redact(step_text(refusals, text, opts))
 
 
 class _WorkflowSessionWorker:
@@ -159,8 +162,12 @@ class _WorkflowSessionWorker:
         memory_scope: Any = None,
         context_builder: Any = None,
         effort: Optional[str] = None,
+        parent_session_key: str = "",
     ) -> None:
         self._sessions = sessions
+        # The run's launching chat: its KAS process may host this worker's
+        # session (``shared_nodes``).
+        self._parent_session_key = parent_session_key
         self._key = key
         self._agent = agent
         self._model = model
@@ -183,13 +190,16 @@ class _WorkflowSessionWorker:
         # Read before the session is acquired: a start cancelled in an await after
         # the acquisition would leave the session held with no worker to release it.
         delete_delay = await self._configured_delete_delay()
-        provider, self._is_new, self._resumed = await self._sessions.get_or_create(
+        provider, self._is_new, self._resumed = await acquire_step_session(
+            self._sessions,
             self._key,
+            parent_session_key=self._parent_session_key,
             agent=self._agent,
             model=self._model,
             cwd=self._cwd,
             extra_env=self._extra_env,
-            **self._effort_kwargs,
+            effort_kwargs=self._effort_kwargs,
+            memory_scope=self._memory_scope,
         )
         self._provider = provider
         provider.set_delete_delay(delete_delay)
@@ -241,6 +251,9 @@ class _WorkflowSessionWorker:
                 resumed=self._resumed,
                 agent=self._agent,
                 cwd=self._cwd,
+                # A memory=True step never reaches a warm worker (``agent_fn``),
+                # so a warm turn follows agent.subagent_memory.
+                include_memory=False,
             )
         # Wall clock for THIS turn only (acp leaves TurnUsage.duration_ms at 0),
         # started right before the turn so session reuse is not charged to it.
@@ -372,6 +385,7 @@ class _WorkflowSessionWorker:
             await self._sessions.destroy(self._key)
         except Exception:
             logger.debug("workflow pool: destroy failed for %s", self._key, exc_info=True)
+        shared_nodes.forget(self._key)
         self._provider = None
 
     def is_alive(self) -> bool:
@@ -420,8 +434,9 @@ def build_pooled_agent_fn(
     distinct ``(agent, model, cwd, effort)`` identity gets its OWN warm sub-pool (so a
     multi-specialist fan-out still gets warm reuse per specialist, and a worker
     built for one identity never serves a call that asked for another). Calls
-    with no override share the default sub-pool. A ``backend=`` call skips the pool
-    and runs on a one-shot session of its own. ``pool.shutdown()`` tears down every
+    with no override share the default sub-pool. A ``backend=`` or ``memory=True``
+    call skips the pool and runs on a one-shot session of its own.
+    ``pool.shutdown()`` tears down every
     sub-pool.
     """
     worker_ids = itertools.count()
@@ -444,6 +459,7 @@ def build_pooled_agent_fn(
                 memory_scope=memory_scope,
                 context_builder=context_builder,
                 effort=effort,
+                parent_session_key=session_key,
             )
 
         return WorkerPool(
@@ -526,6 +542,7 @@ def build_pooled_agent_fn(
                     resumed=_resumed,
                     agent=opts.get("agent") or default_agent,
                     cwd=opts.get("cwd") or cwd,
+                    include_memory=opts.get("memory") is True,
                 )
             # Wall clock for this turn only (acp leaves TurnUsage.duration_ms at 0).
             _turn_t0 = time.monotonic()
@@ -583,10 +600,11 @@ def build_pooled_agent_fn(
             # Launch in the RESOLVED directory and key the warm sub-pool on it, so
             # a worker is never built for an unresolved spelling of a path.
             opts = {**opts, "cwd": step_cwd}
-        has_schema = _STEP_HAS_SCHEMA.set(opts.get("schema") is not None)
+        opts_token = _STEP_OPTS.set(opts)
         try:
-            # Warm workers run the default harness.
-            if opts.get("session") is not None or backend_kwargs:
+            # Warm workers run the default harness, and their sessions follow
+            # agent.subagent_memory, so a ``memory=True`` step gets a session of its own.
+            if opts.get("session") is not None or backend_kwargs or opts.get("memory") is True:
                 return await _run_unpooled(prompt, opts, backend_kwargs)
             target = _pool_for(
                 opts.get("agent"), opts.get("model"), opts.get("cwd"), opts.get("effort")
@@ -595,7 +613,7 @@ def build_pooled_agent_fn(
                 return await _run_unpooled(prompt, opts, backend_kwargs)
             return await target.send(prompt)
         finally:
-            _STEP_HAS_SCHEMA.reset(has_schema)
+            _STEP_OPTS.reset(opts_token)
 
     pool = _AggregatePool(default_pool, subpools)
     return agent_fn, pool

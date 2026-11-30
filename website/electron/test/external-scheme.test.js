@@ -33,9 +33,9 @@ describe("pane constants agree across backend, panel and this allowlist", () => 
     assert.deepEqual(panesIn("src/kiro_crew/computer_use/permissions.py"), [...EXTERNAL_URLS].sort());
   });
 
-  it("matches website/src/pages/settings/ComputerUsePanel.tsx", () => {
+  it("matches website/src/pages/settings/computerUseSetup.ts", () => {
     assert.deepEqual(
-      panesIn("website/src/pages/settings/ComputerUsePanel.tsx"),
+      panesIn("website/src/pages/settings/computerUseSetup.ts"),
       [...EXTERNAL_URLS].sort(),
     );
   });
@@ -234,7 +234,7 @@ describe("parity with the previous inline handler", () => {
   const SHAPES = [
     `${ORIGIN}/popout/chat/x?sid=slot1`, // chatPopout
     `${ORIGIN}/popout/artifact/slug`, // artifactPopout
-    `${ORIGIN}/worlds-popout`, // usePopoutSync
+    `${ORIGIN}/popout/app/thing`, // appPopout
     `${ORIGIN}/apps/detail/thing`, // AppsPage cmd-click
     `${ORIGIN}/api/file-raw?path=/tmp/a.pdf`, // FileRenderers
     `blob:${ORIGIN}/0388b437`, // WidgetFrame popout
@@ -614,6 +614,43 @@ describe("createNavigationGuard pins the exact-origin compare", () => {
   });
 
   it("still allows the app's own origin", () => {
+    assert.equal(navigate("http://localhost:5476/chat?x=1"), false);
+  });
+
+  it("refuses a blob: the app origin minted unless the window was opened on one", () => {
+    assert.equal(navigate("blob:http://localhost:5476/0388b437-dead-beef"), true);
+  });
+});
+
+// A pop-out the open handler allowed loads its target through this guard, so
+// the two must agree on the dashboard's own blob: document.
+describe("createNavigationGuard with allowOwnBlob", () => {
+  const APP = "http://localhost:5476";
+  const navigate = (url, appOrigin = APP) => {
+    let prevented = false;
+    createNavigationGuard({ getAppOrigin: () => appOrigin, allowOwnBlob: true, log: () => {} })(
+      { preventDefault: () => { prevented = true; } },
+      url,
+    );
+    return prevented;
+  };
+
+  it("allows a blob: the app origin minted", () => {
+    assert.equal(navigate("blob:http://localhost:5476/0388b437-dead-beef"), false);
+  });
+
+  it("refuses a blob: another origin minted", () => {
+    assert.equal(navigate("blob:http://localhost:7780/0388b437-dead-beef"), true);
+    assert.equal(navigate("blob:https://evil.example/abc"), true);
+  });
+
+  it("refuses an opaque blob: even on an opaque app origin", () => {
+    assert.equal(navigate("blob:null/attacker", "blob:null/y"), true);
+    assert.equal(navigate("blob:null/attacker", "file:///app/"), true);
+  });
+
+  it("still refuses another origin and still allows the app's own", () => {
+    assert.equal(navigate("http://localhost:5477/"), true);
     assert.equal(navigate("http://localhost:5476/chat?x=1"), false);
   });
 });

@@ -1,8 +1,11 @@
 """Tests for deploy_web render_standalone + pre-publish scan."""
 from __future__ import annotations
 
+import pytest
+
 from kiro_crew.deploy.render import render_standalone
-from kiro_crew.deploy.scan import scan_content, summarize
+from kiro_crew.deploy.scan import is_credential_finding, scan_content, summarize
+from kiro_crew.testing.synthetic_credentials import aws_secret
 
 # --- render ---------------------------------------------------------------
 
@@ -61,6 +64,60 @@ def test_html_fragment_gets_wrapped():
     assert "<p>fragment</p>" in out
 
 
+@pytest.mark.parametrize(
+    "md, block",
+    [
+        ("use `ls` then \x000\x00 ok", "<p>use <code>ls</code> then \u20600\u2060 ok</p>"),
+        ("# use `ls` then \x000\x00 ok", "<h1>use <code>ls</code> then \u20600\u2060 ok</h1>"),
+        ("- use `ls` then \x000\x00 ok", "<li>use <code>ls</code> then \u20600\u2060 ok</li>"),
+    ],
+    ids=["paragraph", "heading", "list-item"],
+)
+def test_markdown_nul_shaped_text_does_not_copy_a_code_span(md, block):
+    out = render_standalone("markdown", md)
+    assert block in out
+    assert out.count("<code>ls</code>") == 1
+    assert "\x00" not in out
+
+
+def test_markdown_nul_shaped_index_past_the_spans_leaves_no_nul():
+    out = render_standalone("markdown", "use `ls` then \x007\x00 ok")
+    assert "<p>use <code>ls</code> then \u20607\u2060 ok</p>" in out
+    assert "\x00" not in out
+
+
+@pytest.mark.parametrize(
+    "md",
+    [
+        "rm -rf build/* dist/*",
+        "compute 2 * 3 * 4 first",
+        "Edit *.py and *.ts files",
+        "square it: 2 ** 3 ** 2",
+    ],
+    ids=["glob-pair", "spaced-product", "glob-extensions", "spaced-double-star"],
+)
+def test_markdown_marks_with_a_space_inside_stay_text(md):
+    out = render_standalone("markdown", md)
+    assert f"<p>{md}</p>" in out
+    assert "<em>" not in out
+    assert "<strong>" not in out
+
+
+@pytest.mark.parametrize(
+    "md, block",
+    [
+        ("a *b c* d", "<p>a <em>b c</em> d</p>"),
+        ("**bold**", "<p><strong>bold</strong></p>"),
+        ("**bold** and *it*", "<p><strong>bold</strong> and <em>it</em></p>"),
+        ("`**x** *y*` stays", "<p><code>**x** *y*</code> stays</p>"),
+        ("a <b> & *c* d", "<p>a &lt;b&gt; &amp; <em>c</em> d</p>"),
+    ],
+    ids=["italic-words", "bold", "bold-and-italic", "code-span", "escaped-text"],
+)
+def test_markdown_real_emphasis_is_unchanged(md, block):
+    assert block in render_standalone("markdown", md)
+
+
 # --- scan -----------------------------------------------------------------
 
 def test_scan_clean_content():
@@ -72,6 +129,12 @@ def test_scan_clean_content():
 def test_scan_flags_aws_access_key():
     findings = scan_content("key AKIAABCDEFGHIJKLMNOP here")
     assert any(f.kind == "credential" for f in findings)
+
+
+def test_scan_of_rendered_markdown_flags_a_secret_a_nul_ends():
+    md = f"AWS_SECRET_ACCESS_KEY={aws_secret()}\x00HOME=/root"
+    page = render_standalone("markdown", md)
+    assert any(is_credential_finding(f) for f in scan_content(page))
 
 
 def test_scan_flags_internal_host_and_arn():

@@ -6,14 +6,17 @@ audited, and a ping or an unknown method is still answered while busy. One frame
 the loop cannot use costs that frame, never the server process. A pooled backend
 whose install an update pruned refuses the call, answers what is queued behind it
 and exits so the pool respawns it; with no respawner to replace it, it refuses but
-keeps its transport. The shared loop harness, request builders and framing reset
-live in ``mcp_shared_helpers.py``.
+keeps its transport. At stdin EOF a call that outlives the exit's join is logged as
+abandoned, and one that ends inside it is answered with no such line. The shared
+loop harness, request builders and framing reset live in ``mcp_shared_helpers.py``.
 """
 
 from __future__ import annotations
 
 import json
+import logging
 import sys
+import threading
 
 import pytest
 from mcp_shared_helpers import (  # noqa: F401 -- the autouse fixture registers by import
@@ -684,3 +687,106 @@ class TestStdioLoopExitsWhenItsInstallIsPruned:
         assert result is None
         assert error["code"] == -32000 and "restart" in error["message"]
         assert exits == []
+
+    def test_a_pooled_server_whose_interpreter_survived_a_partial_prune_keeps_its_transport(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        """Windows keeps a running ``python.exe`` through the prune, so the
+        respawn command still exists, but a relaunch from it cannot import the
+        package. The server must stay up and ask for a restart."""
+        from kiro_crew import install_liveness
+
+        package = tmp_path / "0.8.0.4" / "kiro_crew"
+        package.mkdir(parents=True)
+        (package / "__init__.py").write_text("")
+        interpreter = tmp_path / "0.8.0.4" / "python.exe"
+        interpreter.write_text("")
+        interpreter.chmod(0o755)
+        monkeypatch.setattr(install_liveness, "_PACKAGE_ROOT", package)
+        monkeypatch.setenv(
+            install_liveness.POOLED_BACKEND_ENV, install_liveness.POOLED_BACKEND_VALUE
+        )
+        monkeypatch.setenv(install_liveness.POOLED_RESPAWN_COMMAND_ENV, str(interpreter))
+        exits: list = []
+        monkeypatch.setattr(mcp_shared.sys, "exit", exits.append)
+        calls: list[str] = []
+
+        def call_tool(name, args):
+            calls.append(name)
+            return f"done:{name}"
+
+        harness = _LoopHarness(monkeypatch, call_tool)
+        try:
+            harness.send(_tools_call(1, "before"))
+            assert harness.wait_for(lambda: len(harness.responses) == 1)
+            (package / "__init__.py").unlink()  # the prune; the interpreter stays
+            harness.send(_tools_call(2, "spawn_run"))
+            assert harness.wait_for(lambda: len(harness.responses) == 2), harness.responses
+            assert harness._thread.is_alive(), "exited into a respawn that cannot start"
+        finally:
+            harness.close()
+
+        assert calls == ["before"], "a tool ran from the pruned install"
+        _req_id, result, error = harness.responses[1]
+        assert result is None
+        assert error["code"] == -32000 and "restart" in error["message"]
+        assert exits == []
+
+
+# --- stdin EOF while a call is running ----------------------------------------
+
+
+def _abandoned_lines(caplog) -> list[str]:
+    return [
+        r.getMessage()
+        for r in caplog.records
+        if r.levelno == logging.WARNING
+        and r.getMessage().startswith("stdio EOF: tool call abandoned")
+    ]
+
+
+class TestStdioLoopEofWithACallRunning:
+    """At stdin EOF the loop waits ``_EOF_JOIN_SECS`` for the running call, then
+    exits. A call still running then gets no answer, so the log names it."""
+
+    def test_a_call_still_running_after_the_join_is_logged_as_abandoned(self, monkeypatch, caplog):
+        caplog.set_level(logging.INFO, logger="kiro_crew.mcp_shared")
+        monkeypatch.setattr(mcp_shared, "_EOF_JOIN_SECS", 0)
+        call_tool, started, release = _slow_then_echo()
+        harness = _LoopHarness(monkeypatch, call_tool)
+        try:
+            harness.send(_tools_call(701, "slow"))
+            assert started.wait(timeout=5.0)
+        finally:
+            harness.close()  # EOF, then joins the loop, which outlived the join
+            release.set()
+        assert not harness._thread.is_alive(), "the loop did not exit at EOF"
+        assert harness.responses == []
+        [line] = _abandoned_lines(caplog)
+        assert line.startswith("stdio EOF: tool call abandoned; tool=slow age_s=")
+        assert line.endswith(" join_s=0.0")
+        assert "701" not in line, "the caller's request id reached the log"
+
+    def test_a_call_that_finishes_inside_the_join_is_answered_with_no_line(
+        self, monkeypatch, caplog
+    ):
+        caplog.set_level(logging.INFO, logger="kiro_crew.mcp_shared")
+        spy = _ReadSpy(monkeypatch)
+        started = threading.Event()
+
+        def call_tool(name, args):
+            # Returns once stdin's EOF is read: inside the join on POSIX; on Windows the
+            # stdin pump reads ahead, so it may be answered first (asserted the same).
+            started.set()
+            wait_until(lambda: spy.saw(lambda v: v is None))
+            return f"done:{name}"
+
+        harness = _LoopHarness(monkeypatch, call_tool)
+        try:
+            harness.send(_tools_call(702, "slow"))
+            assert started.wait(timeout=5.0)
+        finally:
+            harness.close()
+        assert not harness._thread.is_alive(), "the loop did not exit at EOF"
+        assert [r[0] for r in harness.responses] == [702]
+        assert _abandoned_lines(caplog) == []

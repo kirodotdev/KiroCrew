@@ -77,12 +77,12 @@ from kiro_crew.mcp_shared_wire import (
 )
 from kiro_crew.sel import sel
 from kiro_crew.session_directive import neutralize_markers
-from kiro_crew.validation import (
+from kiro_crew.validation_parts.field_engine import ValidationError
+from kiro_crew.validation_parts.wire_envelopes import (
     JSONRPC_INTERNAL_ERROR,
     JSONRPC_INVALID_PARAMS,
     JSONRPC_INVALID_REQUEST,
     JsonRpcEnvelopeError,
-    ValidationError,
     build_tool_response,
     validate_jsonrpc_request,
 )
@@ -127,6 +127,10 @@ _WORKER_WAIT_SECS = 1.0
 #: Poll interval when no wake pipe could be made, and while parked calls are
 #: waiting for their next ``due_at`` (their schedule is still polled).
 _POLL_SECS = 0.1
+
+
+#: How long the loop waits at stdin EOF for the running call before it exits.
+_EOF_JOIN_SECS = 5.0
 
 
 class _WakePipe:
@@ -232,6 +236,7 @@ def _run_stdio_dispatch_loop(
     _cancelled_order: collections.deque[str] = collections.deque()
 
     _current_tool_name: str = ""
+    _current_started: float = 0.0  # time.monotonic() when the worker started
     _worker_audited: list = [False]  # [bool], guarded by _result_lock
     # tools/call requests received while a worker was busy, dispatched FIFO.
     _pending_calls: collections.deque[dict[str, Any]] = collections.deque()
@@ -553,7 +558,7 @@ def _run_stdio_dispatch_loop(
 
     def _dispatch(method: str, req_id: Any, params: dict[str, Any]) -> None:
         """Serve one request while no tool is running (the idle path)."""
-        nonlocal _worker_thread, _current_req_id, _current_tool_name
+        nonlocal _worker_thread, _current_req_id, _current_tool_name, _current_started
         nonlocal _current_caller_key, _current_caller_ctx, _current_tenant_nonce
         nonlocal _current_tool_call_id, _current_progress_token
         nonlocal _cancel_event, _pruned_exit, _client_wants_inflight
@@ -868,7 +873,7 @@ def _run_stdio_dispatch_loop(
                         )[0][:_POLICY_DETAIL_MAX_CHARS]
                         _refusal += f" Gateway reason: {_safe_detail}"
                 respond(req_id, _tool_response(_refusal))
-            elif tool_name in _policy.excluded:
+            elif _policy.excludes(server_name, tool_name):
                 sel().log_tool_invocation(
                     session_key=_policy_session,
                     source="mcp",
@@ -922,6 +927,7 @@ def _run_stdio_dispatch_loop(
                 _current_tenant_nonce = _tenant_nonce
                 _current_tool_call_id = _tool_call_id
                 _current_progress_token = request_progress_token(params)
+                _current_started = time.monotonic()
                 _worker_audited[0] = False
                 _result_ready.clear()
                 _result_box.clear()
@@ -1422,8 +1428,18 @@ def _run_stdio_dispatch_loop(
                     # client that owned them; the ``finally`` below cancels
                     # their queued steps so no worker runs one for a client
                     # that is gone, then shuts the pool down.
-                    if _worker_thread:
-                        _deliver_finished_worker(5.0)
+                    worker = _worker_thread
+                    if worker is not None:
+                        _deliver_finished_worker(_EOF_JOIN_SECS)
+                        if worker.is_alive():
+                            # Its answer has nowhere to go: without this line an
+                            # unanswered call looks the same as a client that quit.
+                            logger.warning(
+                                "stdio EOF: tool call abandoned; tool=%s age_s=%.1f join_s=%.1f",
+                                _current_tool_name,
+                                time.monotonic() - _current_started,
+                                _EOF_JOIN_SECS,
+                            )
                     break
                 if isinstance(req, _Skipped):
                     # One iteration per dropped frame, so a finished worker's

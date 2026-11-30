@@ -25,6 +25,7 @@ from kiro_crew.dashboard.chat_delivery import (
     queue_for_next_turn,
     quote_meta,
 )
+from kiro_crew.dashboard.chat_paste_meta import paste_meta
 from kiro_crew.dashboard.chat_utils import effective_session_key
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.dashboard.slot_queue_repository import RESTORED_QUEUE_KEY
@@ -556,6 +557,7 @@ async def accept(
         banner=str((meta or {}).get(CHAT_BANNER_META_KEY) or ""),
         queued_work=queued_admission,
         knowledge=knowledge_meta(meta),
+        pastes=paste_meta(meta, message),
     )
     entry = next(item for item in slot._queue if item["id"] == qid)
     entry[RESPONSIVE_KEY] = True
@@ -736,6 +738,8 @@ async def _steer_first(
         steer_into_running_turn,
     )
     from kiro_crew.dashboard.session_control import containment_meta
+    from kiro_crew.shared_crew.attribution import author_meta
+    from kiro_crew.shared_crew.identity import actor_of
 
     owner, key, stop_generation = turn.owner, turn.session_key, slot._stop_generation
     delivery_id = uuid.uuid4().hex
@@ -751,6 +755,9 @@ async def _steer_first(
         delivery_id=delivery_id,
         responsive=True,
         banner=str((meta or {}).get(CHAT_BANNER_META_KEY) or ""),
+        # The sender, as on the queued arm below: the steer row, its frame and a
+        # requeued entry name them, or every open window draws it as its own.
+        author=author_meta(actor_of(request)),
     )
     if outcome not in (STEER_STEERED, STEER_REQUEUED):
         return None

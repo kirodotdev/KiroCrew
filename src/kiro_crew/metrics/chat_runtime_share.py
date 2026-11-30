@@ -121,6 +121,7 @@ REFUSAL_REASONS: tuple[str, ...] = (
     "backend_not_chat_shareable",
     "harness_switched_off",
     "kas_engine_not_shareable",
+    "mcp_registry_governed",
     "session_environment",
     "memory_mode_not_shareable",
     "origin_not_dashboard",

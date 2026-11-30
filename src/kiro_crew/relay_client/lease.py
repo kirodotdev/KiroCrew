@@ -66,6 +66,7 @@ import os
 import random
 import re
 import socket
+import threading
 import time
 import uuid
 from dataclasses import dataclass, field, replace
@@ -228,6 +229,10 @@ def lease_url_problem(url: str) -> Optional[str]:
         parts.port  # raises ValueError for a port that is not a number
     except ValueError:
         return "the lease service URL does not parse"
+    if "://" not in url:
+        # A bare host, with or without a port or path: name what is missing. The
+        # scheme is never added for the person, since it decides where the credential goes.
+        return "the lease service URL must start with https://"
     if not host or parts.username is not None or parts.query or parts.fragment:
         return "the lease service URL must be a base URL with no user info, query or fragment"
     if parts.scheme == "https":
@@ -369,29 +374,51 @@ def _data_home() -> Path:
     return data_home()
 
 
+_INSTANCE_ID_LOCK = threading.Lock()
+#: An ID that could not be saved, by its file: every caller of this run gets the same one.
+_UNSAVED_INSTANCE_IDS: dict[Path, str] = {}
+
+
 def crew_instance_id(home: Path) -> str:
     """The UUID this Crew made once for its lease, made and kept on first use.
 
     Kept across restarts, because a team Crew whose instance changes waits for the
     old lease to free (``IDENTITY_IN_USE``). Blocking: call it in a thread.
-    """
-    path = home / INSTANCE_ID_FILE
-    try:
-        return str(uuid.UUID(path.read_text(encoding="ascii").strip()))
-    except FileNotFoundError:
-        pass
-    except (OSError, ValueError):
-        logger.warning("the relay's crew instance ID file is unreadable; making a new one")
-    value = str(uuid.uuid4())
-    try:
-        from kiro_crew.atomic_write import atomic_write
-        from kiro_crew.owner_only_files import mkdirs_owner_only
 
-        mkdirs_owner_only(path.parent)
-        atomic_write(path, value + "\n", restrict_to_owner=True)
-    except Exception:  # noqa: BLE001 - an unsaved ID still serves this run
-        logger.warning("the relay's crew instance ID could not be saved; it lasts this run only")
-    return value
+    Only a missing or damaged file makes a new ID. Any other ``OSError`` (a Windows
+    sharing violation that outlasts the retry, a denied read) propagates: a new ID
+    would replace a kept one the file still holds.
+    """
+    from kiro_crew.atomic_write import read_bytes_with_retry
+
+    path = home / INSTANCE_ID_FILE
+    # One reader makes the ID: the lease and GET /v1/crew/info both call this, and two
+    # first reads side by side would each make one and answer with different values.
+    with _INSTANCE_ID_LOCK:
+        try:
+            raw = read_bytes_with_retry(path)
+        except FileNotFoundError:
+            raw = None
+        if raw is not None:
+            try:
+                return str(uuid.UUID(raw.decode("ascii").strip()))
+            except ValueError:
+                logger.warning("the relay's crew instance ID file is damaged; making a new one")
+        if path in _UNSAVED_INSTANCE_IDS:
+            return _UNSAVED_INSTANCE_IDS[path]
+        value = str(uuid.uuid4())
+        try:
+            from kiro_crew.atomic_write import atomic_write
+            from kiro_crew.owner_only_files import mkdirs_owner_only
+
+            mkdirs_owner_only(path.parent)
+            atomic_write(path, value + "\n", restrict_to_owner=True)
+        except Exception:  # noqa: BLE001 - an unsaved ID still serves this run
+            logger.warning(
+                "the relay's crew instance ID could not be saved; it lasts this run only"
+            )
+            _UNSAVED_INSTANCE_IDS[path] = value
+        return value
 
 
 def stored_lease_version(home: Path, instance_id: str) -> Optional[int]:
@@ -755,6 +782,8 @@ class LeaseHostTokenSource:
         self._callback: Optional[NewTokenCallback] = None
         self._connected: RelayConnected = _never_connected
         self._people: ConnectedPeople = _nobody
+        #: The ``relay.connectionStatus`` the latest call sent was ``CONNECTED``.
+        self._reported_connected = False
         self._instance_id: Optional[str] = None
         self._endpoint_id: Optional[str] = None
         #: The last answer's leaseVersion (or the one saved before a restart), sent
@@ -816,6 +845,17 @@ class LeaseHostTokenSource:
         self._connected = connected or _never_connected
         self._people = people or _nobody
 
+    def relay_ready(self) -> None:
+        """Renew now when the last call reported no connection, a hold still applying.
+
+        Otherwise the control plane keeps that ``NOT_CONNECTED`` until the next
+        renewal, about a minute, and teammates see the Crew as reconnecting.
+        """
+        if self._stopped or self._instance_id is None or self._reported_connected:
+            return
+        self._next_at = min(self._next_at, self._monotonic())
+        self._ensure_timer()
+
     async def aclose(self) -> None:
         """End the renewals and the lease, and forget its state, so a later start begins anew."""
         timer, self._timer = self._timer, None
@@ -831,6 +871,7 @@ class LeaseHostTokenSource:
         self._callback = None
         self._connected = _never_connected
         self._people = _nobody
+        self._reported_connected = False
         self._held = None
         # A later start reads the instance ID and its saved leaseVersion again.
         self._instance_id = self._lease_version = None
@@ -925,7 +966,15 @@ class LeaseHostTokenSource:
         self._cannot_host_said = ""
         home = self._home if self._home is not None else _data_home()
         if self._instance_id is None:
-            self._instance_id = await asyncio.to_thread(crew_instance_id, home)
+            try:
+                self._instance_id = await asyncio.to_thread(crew_instance_id, home)
+            except OSError as exc:
+                # Held by another program or not readable: read it again on the
+                # backoff steps rather than send a new identity for the whole run.
+                self._back_off(
+                    f"the relay's crew instance ID file {home / INSTANCE_ID_FILE} "
+                    f"could not be read ({type(exc).__name__})"
+                )
             self._lease_version = await asyncio.to_thread(
                 stored_lease_version, home, self._instance_id
             )
@@ -977,10 +1026,16 @@ class LeaseHostTokenSource:
                 return
             if self._workload:
                 self._hold_workload_refusal(arrived, "HTTP 401")
+            if self._sign_in is not None:
+                # A Crew on its own sign-in has no setting below to fix: only a new sign-in helps.
+                self._stop(
+                    "the lease service refused the Crew's Kiro sign-in (HTTP 401): sign in "
+                    "to Kiro again, then restart Kiro Crew"
+                )
             self._stop(
                 "the lease service refused the Crew's credential (HTTP 401): check that "
                 "tunnel.relay_lease_credential's credential is current and that "
-                "tunnel.relay_lease_token_type matches its kind (a team Crew on a crew API "
+                "tunnel.relay_lease_token_type matches its kind (a Shared Crew on a crew API "
                 "key needs API_KEY, a token from an outside identity provider needs "
                 "EXTERNAL_IDP, and a Kiro sign-in leaves it empty), then restart Remote Control"
                 + self._region_hint()
@@ -1104,8 +1159,9 @@ class LeaseHostTokenSource:
     def _request_body(
         self, host_token_requested: bool, with_version: bool = False
     ) -> dict[str, Any]:
+        self._reported_connected = self._relay_connected()
         relay: dict[str, Any] = {
-            "connectionStatus": "CONNECTED" if self._relay_connected() else "NOT_CONNECTED"
+            "connectionStatus": "CONNECTED" if self._reported_connected else "NOT_CONNECTED"
         }
         if self._endpoint_id:
             relay["endpointId"] = self._endpoint_id
@@ -1240,6 +1296,9 @@ class LeaseHostTokenSource:
         self._endpoint_id = answer.endpoint_id
         self._lease_version = answer.lease_version
         self._next_at = arrived + answer.renew_in
+        if not self._reported_connected and self._relay_connected():
+            # A connection reached ready while this call was out (``relay_ready``).
+            self._next_at = arrived
         fresh = False
         if answer.host_token is not None:
             lifetime = token_lifetime(answer.host_token)

@@ -194,6 +194,13 @@ describe('ja terminology (style/ja.md §2.1)', () => {
       expect(bad, report(bad)).toEqual([])
     })
   }
+
+  it("renders 'colour theme' as カラーテーマ, never 配色テーマ", () => {
+    // The onboarding appearance step shows its description beside its label,
+    // and Settings says カラーテーマ, so a second word reads as a second setting.
+    const bad = Object.keys(ja).filter(k => ja[k].includes('配色テーマ'))
+    expect(bad, report(bad)).toEqual([])
+  })
 })
 
 describe('ja register (style/ja.md §4)', () => {

@@ -38,6 +38,7 @@ vi.mock('../api/client', async importOriginal => {
       kasBundleStatus: vi.fn(),
       kasBundleInstall: vi.fn(),
       patchConfig: vi.fn().mockResolvedValue({}),
+      kirocrewConfig: vi.fn().mockResolvedValue({}),
     },
   }
 })
@@ -52,6 +53,7 @@ vi.mock('../components/settingRef/RestartRequiredBadge', () => ({
 const kasBundleStatus = vi.mocked(api.kasBundleStatus)
 const kasBundleInstall = vi.mocked(api.kasBundleInstall)
 const patchConfig = vi.mocked(api.patchConfig)
+const kirocrewConfig = vi.mocked(api.kirocrewConfig)
 
 const BASE: KasBundleStatus = {
   enabled: false,
@@ -133,6 +135,16 @@ describe('KasBundleCard', () => {
     expect(builtin()).not.toBeDisabled()
     fireEvent.click(builtin())
     await waitFor(() => expect(patchConfig).toHaveBeenCalledWith('agent.kas_bundle', true))
+  })
+
+  it('records the saved engine as the model list route at once, so the next load never shows the old engine\'s list', async () => {
+    localStorage.setItem('kc.acp.route.v1', 'kas|false')
+    kirocrewConfig.mockResolvedValue({ agent: { acp_backend: 'kas', kas_bundle: true } })
+    kasBundleStatus.mockResolvedValue(INSTALLED)
+    renderWithProviders(<KasBundleCard />)
+    await screen.findByText('Built-in engine 0.66.33')
+    fireEvent.click(builtin())
+    await waitFor(() => expect(localStorage.getItem('kc.acp.route.v1')).toBe('kas|true'))
   })
 
   it('names the copy the desktop app shipped, so "installed" never reads as "mine"', async () => {

@@ -42,6 +42,10 @@ from kiro_crew.providers.mirrors.claude_code import ClaudeCodeMirror
 
 #: What a claude session asks for beside its options (``acp.raw_sdk_tasks``).
 _RAW_SDK_FILTER = list(RAW_SDK_MESSAGE_FILTER)
+#: The ask rules every Crew seed carries for Claude Code's own scheduler tools.
+_SCHEDULER_ASKS = ("CronCreate", "CronDelete", "ScheduleWakeup")
+#: The options of an ordinary claude session envelope: the scheduler ask rules alone.
+_SCHEDULER_ONLY_OPTIONS = {"settings": {"permissions": {"ask": list(_SCHEDULER_ASKS)}}}
 
 
 class TestClientSeam:
@@ -420,7 +424,7 @@ class TestClientSeam:
         ask = client._claude_session_meta()["claudeCode"]["options"]["settings"]["permissions"][
             "ask"
         ]
-        assert ask == ["Bash(git push:*)", "mcp__foo__write"]
+        assert ask == [*_SCHEDULER_ASKS, "Bash(git push:*)", "mcp__foo__write"]
 
     @pytest.mark.asyncio
     async def test_an_ask_rule_gained_before_the_first_prompt_stops_the_session(
@@ -547,7 +551,10 @@ class TestClientSeam:
         assert client._claude_inline_settings is None
         assert "foo" in _by_name(client._session_mcp_servers())
         assert client._claude_session_meta() == {
-            "claudeCode": {"options": {}, "emitRawSDKMessages": _RAW_SDK_FILTER}
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
         }
 
     def test_the_envelope_follows_the_array_it_shipped_with(self, tmp_path, agents_dir):
@@ -627,7 +634,10 @@ class TestClientSeam:
 
         assert len(sent) == 2
         assert sent[0]["_meta"] == {
-            "claudeCode": {"options": {}, "emitRawSDKMessages": _RAW_SDK_FILTER}
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
         }
         retry = sent[1]
         assert "foo" in _by_name(retry["mcpServers"])
@@ -646,7 +656,10 @@ class TestClientSeam:
         params = await self._session_new_params(client, tmp_path, monkeypatch)
         assert "foo" in _by_name(params["mcpServers"])
         assert params["_meta"] == {
-            "claudeCode": {"options": {}, "emitRawSDKMessages": _RAW_SDK_FILTER}
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
         }
 
     _pin_harness = staticmethod(_pin_harness)
@@ -826,7 +839,10 @@ class TestClientSeam:
         assert client._claude_local_settings_excluded is False
         assert client._session_mcp_servers() == []
         assert client._claude_session_meta() == {
-            "claudeCode": {"options": {}, "emitRawSDKMessages": _RAW_SDK_FILTER}
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
         }
 
     @pytest.mark.parametrize("version", ["0.84.0", "0.85.2-preview.3", "1.0.0"])
@@ -1116,9 +1132,8 @@ class TestClientSeam:
         work = tmp_path / "work"
         work.mkdir()
         client = self._seeded(work, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE)
-        assert "permissions" not in json.loads(
-            (work / ".claude" / "settings.local.json").read_text()
-        )
+        seed = json.loads((work / ".claude" / "settings.local.json").read_text())
+        assert "defaultMode" not in seed["permissions"]
         if path == "load":
             client._resume_session_id = "s-old"
         sent, killed = self._adapter_transport(
@@ -1291,6 +1306,37 @@ class TestClientSeam:
         assert options.get("strictMcpConfig", False) is worker
         assert killed == []
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("path", ["new", "load"])
+    @pytest.mark.parametrize(
+        ("key", "strict"),
+        [("subagent:abc123", True), ("dashboard_chat-1", False), ("cron:nightly", False)],
+        ids=["subagent", "chat", "cron"],
+    )
+    async def test_a_spawned_subagent_mounts_only_the_wire_array(
+        self, tmp_path, agents_dir, monkeypatch, path, key, strict
+    ):
+        """A ``spawn_run`` sub-agent keeps the user's, the project's and plugins' servers out.
+
+        Its spec's ``tools`` allowlist filters the wire array, so a server the
+        spec does not grant must not arrive through the harness's own config.
+        """
+        _write_spec(agents_dir, servers={"foo": {"command": "/bin/foo"}}, tools=["@foo"])
+        client = self._seeded(
+            tmp_path, agent="kirocrew", acp_backend=ACP_BACKEND_CLAUDE, session_key=key
+        )
+        if path == "load":
+            client._resume_session_id = "s-old"
+        sent, killed = self._adapter_transport(client, monkeypatch, started_mode="default")
+
+        await client._initialize_session()
+
+        params = dict(sent)["session/load" if path == "load" else "session/new"]
+        assert "foo" in _by_name(params["mcpServers"])
+        options = params["_meta"]["claudeCode"]["options"]
+        assert options.get("strictMcpConfig", False) is strict
+        assert killed == []
+
     def test_a_side_read_only_session_keeps_the_exclusions_restrictions(self, tmp_path, agents_dir):
         """On the exclusion path the side shape is added to, never swapped for,
         the inline settings: the project's deny rules still ride along and only
@@ -1315,7 +1361,14 @@ class TestClientSeam:
         assert options["settingSources"] == ["user"]
         permissions = options["settings"]["permissions"]
         assert "Read(./secrets/**)" in permissions["deny"]
-        assert permissions["ask"] == ["WebFetch", "Read", "Grep", "Glob", "WebSearch"]
+        assert permissions["ask"] == [
+            *_SCHEDULER_ASKS,
+            "WebFetch",
+            "Read",
+            "Grep",
+            "Glob",
+            "WebSearch",
+        ]
         assert options["tools"] == ["Read", "Grep", "Glob", "WebFetch", "WebSearch"]
 
     @pytest.mark.parametrize(("side_read_only", "builtin"), [(True, "fs_read"), (False, "")])
@@ -1499,7 +1552,10 @@ class TestClientSeam:
         await main._prepare_claude_side_read_denies()
         assert main._claude_side_read_denies == ()
         assert main._claude_session_meta() == {
-            "claudeCode": {"options": {}, "emitRawSDKMessages": _RAW_SDK_FILTER}
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
         }
 
     @pytest.mark.parametrize(
@@ -1588,7 +1644,10 @@ class TestClientSeam:
         client._write_claude_local_settings()
         assert client._session_mcp_servers() == []
         assert client._claude_session_meta() == {
-            "claudeCode": {"options": {}, "emitRawSDKMessages": _RAW_SDK_FILTER}
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
         }
 
     def test_a_symlinked_project_file_still_withholds_the_array(self, tmp_path, agents_dir):
@@ -1602,7 +1661,10 @@ class TestClientSeam:
         client._write_claude_local_settings()
         assert client._session_mcp_servers() == []
         assert client._claude_session_meta() == {
-            "claudeCode": {"options": {}, "emitRawSDKMessages": _RAW_SDK_FILTER}
+            "claudeCode": {
+                "options": _SCHEDULER_ONLY_OPTIONS,
+                "emitRawSDKMessages": _RAW_SDK_FILTER,
+            }
         }
 
     def test_the_cached_array_is_not_aliased_to_callers(self, tmp_path, agents_dir):

@@ -157,6 +157,15 @@ _ENV_PI_MCP_HANDOFF = "KIROCREW_PI_MCP_HANDOFF"
 # alone, so the file is ciphertext to every other session that can read the leaf.
 _ENV_PI_MCP_KEY = "KIROCREW_PI_MCP_KEY"
 
+# How long a session's first run waits for the handed-off servers to list their
+# tools, in ms (the gate extension's ``before_agent_start``), on top of pi's own
+# ten-second first-prompt hold. pi applies a cancel sent during that hook only once
+# the run starts, so the wait stays under the client's cancel grace
+# (``client_timeouts._CANCEL_GRACE_SECS``, 10 s): a Stop pressed while the extension
+# waits is still acknowledged in time. The extension caps any value at 8 s.
+_ENV_PI_MCP_WAIT_MS = "KIROCREW_PI_MCP_WAIT_MS"
+PI_MCP_STARTUP_WAIT_MS = 8_000
+
 # The handoff file's marker, beside the session nonce it is bound to.
 _PI_MCP_HANDOFF_MARKER = "kiro-crew-mcp"
 
@@ -176,7 +185,7 @@ _PI_MCP_SERVER_NAME_RE = re.compile(r"[A-Za-z0-9_-]+")
 # digest over the raw bytes would read every Windows install as tampered and refuse
 # every pi session there. ``.gitattributes`` pins the checkout LF as well; the
 # normalization here is what keeps the property from resting on a repo-config line.
-PI_GATE_EXTENSION_SHA256 = "72cc30da2b2e3d5f5bc49a32dfacfab4882e1ade235a7fbad9833f86258d3a1c"
+PI_GATE_EXTENSION_SHA256 = "72c8e039a66789b9475c47392f9f1b59df6ed64c5bd4cd0013328e7e49a64436"
 
 _pi_acp_argv_cache: tuple[list[str] | None, str] | object = launch_mod._UNRESOLVED
 
@@ -240,8 +249,9 @@ def _pi_installed_version(pi_bin: str) -> tuple[tuple[int, ...], str] | None:
 
     Read from the npm package's own ``package.json`` (:func:`_pi_manifest`) rather
     than by running ``pi --version``: a few small file reads instead of a second
-    child process on every spawn. A manifest without a readable version answers
-    ``None``, and the caller lets that through.
+    child process on every spawn. A manifest without a readable version, or
+    with a number of more than nine digits in it, answers ``None``, and the caller
+    lets that through.
 
     Blocking (reads files); callers run it off the loop.
     """
@@ -249,7 +259,7 @@ def _pi_installed_version(pi_bin: str) -> tuple[tuple[int, ...], str] | None:
     if data is None:
         return None
     match = re.match(r"(\d+)\.(\d+)\.(\d+)", str(data.get("version") or ""))
-    if not match:
+    if not match or any(len(part) > 9 for part in match.groups()):
         return None
     return tuple(int(part) for part in match.groups()), str(data["name"])
 
@@ -327,8 +337,10 @@ def _pi_manifest(pi_bin: str) -> dict | None:
     directories above it. On Windows the bin is a ``pi.cmd`` shim: a global one
     sits in the npm prefix, with the package under that directory's
     ``node_modules``, and a project-local one sits in ``node_modules/.bin``,
-    beside the package. Only a manifest carrying one of pi's own package names
-    counts. Anything else (a wrapper script, a standalone build) answers ``None``.
+    beside the package. A Volta shim runs the package Volta keeps beside its
+    ``bin`` folder (:func:`~kiro_crew.acp.launch._volta_package_manifests`). Only
+    a manifest carrying one of pi's own package names counts. Anything else (a
+    wrapper script, a standalone build) answers ``None``.
 
     Blocking (reads files); callers run it off the loop.
     """
@@ -342,6 +354,8 @@ def _pi_manifest(pi_bin: str) -> dict | None:
     candidates = [
         root / name / "package.json" for root in shim_roots for name in _PI_NPM_PACKAGE_NAMES
     ]
+    for name in _PI_NPM_PACKAGE_NAMES:
+        candidates += launch_mod._volta_package_manifests(pi_bin, name)
     for directory in [here, *here.parents][:_PI_MANIFEST_SEARCH_DEPTH]:
         candidates.append(directory / "package.json")
     for manifest in candidates:
@@ -954,11 +968,20 @@ class PiLaunch(ProcessAdapter):
         self._session: ProcessSession | None = None
 
     async def resolve_spawn(self, ctx: SpawnContext) -> SpawnPlan:
-        """Resolve both components, check pi's version, then seal and verify the gate."""
+        """Refuse or mask, resolve both components, check pi's version, seal and verify the gate."""
         global _pi_acp_argv_cache, _pi_bin_cache  # noqa: PLW0603
         session = ctx.session
         assert session is not None, "pi is launched for one session"
         self._session = session
+        # The refuse-then-mask preflight every enforced host runs, keyed on the
+        # routing rather than on this harness's identity, and FIRST: before the
+        # binary lookups, so a host that refuses the session never names an install
+        # command, and before the read-back below, which starts a child of this
+        # harness.
+        hidden = await launch_mod._run_preflight_bounded(
+            launch_mod._sandbox_preflight, self.backend, ctx.sandbox_mode
+        )
+        expose = acp_tool_gate.adapter_expose_files(self.backend, hidden)
         # Two components, resolved separately because either can be absent on its
         # own and the not-found message must name the one that is.
         cached_pi_acp: tuple[list[str] | None, str] | object = _pi_acp_argv_cache
@@ -1005,13 +1028,6 @@ class PiLaunch(ProcessAdapter):
         spawn_label = launch_mod._adapter_spawn_label(
             argv, PI_ACP_BIN, pkg_entry=_PI_ACP_PKG_ENTRY, override_env=_ENV_PI_ACP_BIN
         )
-        # The refuse-then-mask preflight every enforced host runs, keyed on the
-        # routing rather than on this harness's identity, and FIRST because the
-        # read-back below starts a child of this harness.
-        hidden = await launch_mod._run_preflight_bounded(
-            launch_mod._sandbox_preflight, self.backend, ctx.sandbox_mode
-        )
-        expose = acp_tool_gate.adapter_expose_files(self.backend, hidden)
         # The Node pi's shebang would find, against pi's own engine floor. Refused
         # here rather than left to the read-back: a pi under too old a Node dies at
         # module load, and the read-back can name only an exit code. When a Node
@@ -1126,8 +1142,10 @@ class PiLaunch(ProcessAdapter):
             env.pop(REGISTRATION_ENV, None)
             if receipt is not None:
                 env[REGISTRATION_ENV] = str(receipt)
+            env.pop(_ENV_PI_MCP_WAIT_MS, None)
             if self._mcp_handoff:
                 env[_ENV_PI_MCP_HANDOFF] = self._mcp_handoff
                 env[_ENV_PI_MCP_KEY] = self._mcp_key.hex()
+                env[_ENV_PI_MCP_WAIT_MS] = str(PI_MCP_STARTUP_WAIT_MS)
             if self._steer is not None:
                 env.update(self._steer.env())

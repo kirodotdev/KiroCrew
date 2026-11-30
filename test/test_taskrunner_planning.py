@@ -4,7 +4,8 @@ Working memory carries files, decisions and blockers into the next step prompt;
 a failed step is re-planned (dependencies re-indexed) until the replan budget or
 the total-step limit runs out; a self-review can fail a step or leave it
 unverified; an approval gate runs the step, or pauses the run with the step
-pending; the same error five times fails a step as a loop; circular dependencies
+pending, and so does a step whose reply ends with an [OPTIONS:] ask, with no
+replan either way; the same error five times fails a step as a loop; circular dependencies
 fall back to sequential order; and the progress file and the status view carry
 tokens, skips and replans. The shared doubles live in ``taskrunner_helpers.py``.
 """
@@ -30,6 +31,38 @@ from kiro_crew.taskrunner import (
     TaskRunner,
     WorkingMemory,
 )
+
+
+def _planning_sessions(
+    plan: list[dict], step_provider: MagicMock
+) -> tuple[MagicMock, list[str], list[int]]:
+    """Sessions whose decompose turn returns *plan* and whose steps run on
+    *step_provider*; also the step session keys opened and the decompose count."""
+    from kiro_crew.providers.base import LLMEvent
+
+    sessions = _make_mock_sessions()
+    opened: list[str] = []
+    decompose_calls = [0]
+    decompose_provider = MagicMock()
+
+    async def _decompose_stream(msg: str):
+        decompose_calls[0] += 1
+        yield LLMEvent(kind="text_chunk", text=json.dumps(plan))
+        yield LLMEvent(kind="complete")
+
+    decompose_provider.stream = _decompose_stream
+    decompose_provider.approve_tool = AsyncMock()
+    decompose_provider.context_usage_pct = MagicMock(return_value=0.0)
+
+    async def _get_or_create(key: str, agent=None, cwd=None, **kwargs):
+        if "decompose" in key:
+            return decompose_provider, True, False
+        opened.append(key)
+        return step_provider, True, False
+
+    sessions.get_or_create = _get_or_create
+    return sessions, opened, decompose_calls
+
 
 # ── Phase 12.2: Working Memory ──
 
@@ -515,6 +548,74 @@ class TestApprovalGates:
         assert success is False
         assert step.status == StepStatus.PENDING
         assert run.status == "paused"
+
+    @pytest.mark.asyncio
+    async def test_a_step_ending_with_an_options_ask_pauses_the_run(self, tmp_path: Path) -> None:
+        """A reply ending with [OPTIONS: ...] is not a passed step: the run pauses
+        with the question on the step, its tests never run, and neither its queued
+        wave sibling nor its dependent starts; nothing is re-planned."""
+        spec = tmp_path / "TASK.md"
+        spec.write_text("# Feature", encoding="utf-8")
+        asking = _make_mock_provider(
+            "Production access is missing. I'm stopping here.\n"
+            "[OPTIONS: Access granted, continue | Skip this step]"
+        )
+        plan = [
+            {"title": "Blocked step", "description": "d"},
+            {"title": "Queued sibling", "description": "d"},
+            {"title": "Dependent step", "description": "d", "depends_on": [1]},
+        ]
+        sessions, opened, decompose_calls = _planning_sessions(plan, asking)
+        runner = TaskRunner(
+            sessions=sessions,
+            auto_test=True,
+            test_cmd=["pytest"],
+            work_dir=tmp_path,
+            max_parallel_steps=1,
+        )
+        run_tests = AsyncMock(return_value=(True, "ok"))
+
+        with (
+            patch.object(runner, "self_review", return_value=True),
+            patch("kiro_crew.task_executor.run_tests", run_tests),
+        ):
+            result = await runner.run(spec)
+
+        assert result.status == "paused"
+        run_tests.assert_not_awaited()
+        assert result.tasks[0].status == StepStatus.PENDING
+        assert "Access granted, continue | Skip this step" in result.tasks[0].error
+        assert "Access granted, continue | Skip this step" in result.error
+        assert [t.status for t in result.tasks[1:]] == [StepStatus.PENDING] * 2
+        assert any(key.endswith("task1") for key in opened)
+        assert not any(key.endswith(("task2", "task3")) for key in opened)
+        assert decompose_calls == [1]
+        assert result.replan_count == 0
+
+    @pytest.mark.asyncio
+    async def test_a_denied_approval_pauses_the_run_without_a_replan(self, tmp_path: Path) -> None:
+        """A denial pauses the run with its step pending for editing; nothing is
+        re-planned around it."""
+        spec = tmp_path / "TASK.md"
+        spec.write_text("# Feature", encoding="utf-8")
+        plan = [
+            {"title": "Delete DB", "description": "d", "requires_approval": True},
+            {"title": "After", "description": "d", "depends_on": [1]},
+        ]
+        sessions, _opened, decompose_calls = _planning_sessions(plan, _make_mock_provider("done"))
+
+        async def _deny(_step: Step) -> bool:
+            return False
+
+        runner = TaskRunner(
+            sessions=sessions, auto_test=False, on_approval=_deny, work_dir=tmp_path
+        )
+        result = await runner.run(spec)
+
+        assert result.status == "paused"
+        assert [t.status for t in result.tasks] == [StepStatus.PENDING] * 2
+        assert decompose_calls == [1]
+        assert result.replan_count == 0
 
     @pytest.mark.asyncio
     async def test_approval_granted_executes(self, tmp_path: Path) -> None:

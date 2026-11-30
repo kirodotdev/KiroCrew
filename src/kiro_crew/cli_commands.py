@@ -323,8 +323,9 @@ def _tailnet(args: argparse.Namespace) -> None:
         if action == "down":
             print(
                 "   To withdraw right now without touching the config, run: "
-                f"`tailscale serve --https {tailnet_serve.SERVE_HTTPS_PORT} "
-                f"--set-path={tailnet_serve.SERVE_MOUNT} off`",
+                "`tailscale serve --https <port> "
+                f"--set-path={tailnet_serve.SERVE_MOUNT} off`, where <port> is "
+                "dashboard.tailscale.https_port (443 unless set)",
                 file=sys.stderr,
             )
         sys.exit(1)
@@ -362,6 +363,7 @@ def _tailnet(args: argparse.Namespace) -> None:
         # parse that would have to repeat that guard.
         port = resolve_client_port(None)
     enabled = bool(cfg.dashboard.tailscale.enabled)
+    https_port = cfg.dashboard.tailscale.https_port
 
     if action == "up":
         # Asked first, so an LTS build whose policy does not turn tailnet on
@@ -417,7 +419,7 @@ def _tailnet(args: argparse.Namespace) -> None:
         # startup value. Conflating them is how "resolvable" gets rendered as
         # "in the allowlist".
         name = tailnet.self_dns_name()
-        state = tailnet_serve.serve_state(port)
+        state = tailnet_serve.serve_state(port, https_port=https_port)
         print("👻 Tailnet dashboard access")
         if pinned:
             print(
@@ -428,11 +430,12 @@ def _tailnet(args: argparse.Namespace) -> None:
             f"(dashboard.tailscale.enabled)"
         )
         print(f"   Name:       {name or '— (no tailnet name resolvable right now)'}")
+        print(f"   Port:       {https_port} (dashboard.tailscale.https_port)")
         published = state.published
         label = {True: "yes", False: "no", None: "unknown"}[published]
         print(f"   Published:  {label} — {state.detail}")
         if name and published is True:
-            print(f"   URL:        https://{name}")
+            print(f"   URL:        {tailnet.tailnet_https_origin(name, https_port)}")
         if name and enabled and published is not True:
             print("   Next:       kirocrew tailnet up")
         return
@@ -442,7 +445,7 @@ def _tailnet(args: argparse.Namespace) -> None:
         sys.exit(1)
 
     if action == "down":
-        result = tailnet_serve.unpublish(port)
+        result = tailnet_serve.unpublish(port, https_port=https_port)
         print(("✅ " if result.ok else "❌ ") + result.detail)
         if result.ok:
             # The trust setting is deliberately left ON. It contributes one origin
@@ -490,7 +493,7 @@ def _tailnet(args: argparse.Namespace) -> None:
         )
         sys.exit(1)
 
-    result = tailnet_serve.publish(port, audit_tool="tailnet_cli_up")
+    result = tailnet_serve.publish(port, https_port=https_port, audit_tool="tailnet_cli_up")
     if not result.ok:
         print(f"❌ {result.detail}", file=sys.stderr)
         sys.exit(1)
@@ -498,7 +501,7 @@ def _tailnet(args: argparse.Namespace) -> None:
 
     name = tailnet.self_dns_name()
     if name:
-        print(f"👻 URL:        https://{name}")
+        print(f"👻 URL:        {tailnet.tailnet_https_origin(name, https_port)}")
     else:
         print(
             "⚠️  No tailnet name is resolvable right now, so the gateway will not "
@@ -916,6 +919,7 @@ __all__ = sorted(
 if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and IDEs
     from kiro_crew.cli_commands_agent import (  # noqa: F401
         _LEFTOVER_FAILED,
+        _agent_backend_or_exit,
         _agent_list_label,
         _agent_list_model,
         _agent_model_or_exit,
@@ -935,8 +939,10 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _apply_through_gateway,
         _audit_file_only_toggle,
         _cleanup_app_crons_from_scheduler,
+        _config_get_phase,
         _deregister_or_report,
         _handle_app,
+        _handle_app_config,
         _handle_app_import,
         _install_app_through_gateway,
         _print_file_only_app_result,
@@ -949,12 +955,13 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _resolve_install_source,
         _run_app_action_through_gateway,
         _run_app_mcp_server,
+        _set_app_config_value,
         _set_folded_app_switch,
-        _shell_quoted,
         _warn_backend_not_stopped,
         _warn_hooks_need_restart,
     )
     from kiro_crew.cli_commands_cron import (  # noqa: F401
+        _CHANNEL_ID_HINT,
         _CRON_LIST_UNGROUPED,
         _cron,
         _cron_add,
@@ -992,6 +999,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _gateway_send,
         _internal_secret,
         _peer_refusal,
+        _refusal_text,
         _spawn,
         _spawn_done_status,
         _spawn_row_text,
@@ -1006,6 +1014,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
     from kiro_crew.cli_commands_memory import (  # noqa: F401
         _EXPORT_EPISODIC_LIMIT,
         _EXPORT_EVENTS_LIMIT,
+        _FORGET_PREVIEW_CHARS,
         _IMPORT_EMBED_NOTE,
         _IMPORT_FACET_KEYS,
         _IMPORTED_COLLECTIONS,
@@ -1016,6 +1025,8 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SEARCH_MODEL_LOAD_TIMEOUT_SECS,
         _admitted_store_path,
         _finding_store_suffix,
+        _forget_shown_value,
+        _import_skip_hint,
         _interactive_terminal,
         _markdown_memory_store,
         _memory_backup_cmd,
@@ -1024,12 +1035,14 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _memory_create_store,
         _memory_dream,
         _memory_forget,
+        _memory_forget_file,
         _memory_search_embedding,
         _memory_search_history,
         _memory_shadow,
         _memory_show,
         _memory_verb,
         _refuse_forget_outside_owner_terminal,
+        _refuse_v2_import_destination,
         _settle_created_database,
     )
     from kiro_crew.cli_commands_secrets import (  # noqa: F401

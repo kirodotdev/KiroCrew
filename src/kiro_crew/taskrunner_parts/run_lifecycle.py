@@ -41,12 +41,16 @@ from kiro_crew.taskrunner_parts.run_inputs import (
     _read_spec_text,
     _resolve_workspace_dir,
 )
+from kiro_crew.taskrunner_parts.run_reporting import decompose_recording_refusal
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
 from kiro_crew.taskrunner_parts.run_steps import _MonotonicAge
 from kiro_crew.workflow_memory import capture_admission_execution
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
+
+#: ``run.error`` of a run whose spec decomposed into no tasks.
+_NO_PLAN = "Failed to decompose spec into tasks"
 
 
 # The facade's logger: records keep the name ``kiro_crew.taskrunner``.
@@ -145,7 +149,9 @@ async def run(
         raise ValueError("Spec file is empty")
     if not task_id:
         task_id = f"{spec_path.stem}_{int(time.time())}"
-    self._refresh_from_config()
+    sized = await self._live_config_with_cap()
+    if sized is not None:
+        self._refresh_from_config(*sized)
     _override = _resolve_workspace_dir(workspace_dir)
     _effective_ws = _override or self._workspace_dir
     task_dir = Path(_effective_ws) if _effective_ws else self._work_dir / spec_path.stem
@@ -159,6 +165,8 @@ async def run(
         status="running",
         source=source,
         agent=existing.agent if existing else "",
+        include_memory=existing.include_memory if existing else True,
+        memory_default=existing.memory_default if existing else False,
         workflow_run_id=existing.workflow_run_id if existing else "",
         workflow_id=existing.workflow_id if existing else "",
         workflow_slug=existing.workflow_slug if existing else "",
@@ -206,14 +214,16 @@ async def run(
                     "YAML spec %s is not in workflow format; falling back to LLM decomposition",
                     spec_path.name,
                 )
-                run.tasks = await self._decompose(
-                    spec_content, run.work_dir, task_id, agent=run.agent
+                run.tasks = await decompose_recording_refusal(
+                    self, run, _NO_PLAN, spec_content, run.work_dir, task_id, agent=run.agent
                 )
         else:
-            run.tasks = await self._decompose(spec_content, run.work_dir, task_id, agent=run.agent)
+            run.tasks = await decompose_recording_refusal(
+                self, run, _NO_PLAN, spec_content, run.work_dir, task_id, agent=run.agent
+            )
         if not run.tasks:
             run.status = "failed"
-            run.error = "Failed to decompose spec into tasks"
+            run.error = _NO_PLAN
             await self._notify("Error: Task failed", run.error, run=run)
             return run
         await self._workflow_set_plan(run)
@@ -351,6 +361,8 @@ async def start_background(
     execution_context: ExecutionContext | None = None,
     input_content: str | None = None,
     task_id: str = "",
+    include_memory: bool = True,
+    memory_default: bool = False,
 ) -> str:
     """Plan and execute *spec_path* in the background; returns the task id.
 
@@ -362,6 +374,10 @@ async def start_background(
 
     *task_id*, from :func:`mint_task_id`, is the id a caller recorded before
     the start (fair admission links it first); one already in use is refused.
+
+    *include_memory* (default on) gives every step the memory group; off, steps
+    get lessons and project context only. *memory_default* marks a run the
+    model's ``task_run`` started without naming it: agent.subagent_memory decides.
     """
     requested_id = task_id  # the pruning loops below rebind ``task_id``
     execution = await capture_admission_execution(
@@ -445,6 +461,8 @@ async def start_background(
                 source=source,
                 auto_approve=bool(auto_approve),
                 agent=agent,
+                include_memory=include_memory is True,
+                memory_default=memory_default is True,
                 execution_context=execution,
             )
             await self._bind_run_execution(

@@ -544,7 +544,7 @@ def _approvals_step(state: dict[str, Any], entry: Entry) -> None:
         if identified and request is None:
             state["unmatched_decisions"] += 1
         state["last"] = {
-            "approval_id": approval_id if identified else "",
+            "approval_id": approval_id,
             "decision": decision,
             "by": _as_str(data.get("by")),
             "cause": _as_str(data.get("cause")),

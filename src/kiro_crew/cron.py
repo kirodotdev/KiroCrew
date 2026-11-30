@@ -114,6 +114,7 @@ from kiro_crew.cron_service.identity import (  # noqa: F401 -- re-exported
     agent_sequence_dispatches,
     bind_cron_memory,
     build_cron_session_context,
+    cron_sequence_step_keys,
     cron_session_key_is_stable,
     resolve_cron_memory,
 )
@@ -386,12 +387,12 @@ _RESTART_STOP_SECS = 5.0
 async def stop_cron_before_restart(crons: CronService | None) -> None:
     """Stop the gateway's cron service for a planned in-app restart. Never raises.
 
-    The dashboard Restart (and update apply), the gateway's update restart and
-    the Slack ``/kirocrew restart`` end in an exec or a hard exit, so the
+    The dashboard's ``_restart_gateway`` behind ``POST /api/restart`` and the
+    Slack ``/kirocrew restart`` end in an exec or a hard exit, so the
     gateway's ``_shutdown``, where ``stop()`` runs on a SIGTERM, never runs. A
     run in flight would end with the process image: no history row, no notice
     (``set_interrupt_alert``), and, as an exec keeps the pid, an in-flight marker
-    whose writer still reads as alive. Each of those restarts calls this past
+    whose writer still reads as alive. Each of those two restarts calls this past
     its last refusal and before its ``close_all()``, the order ``_shutdown``
     takes. Bounded by ``_RESTART_STOP_SECS``: a stop still running then is
     cancelled, not awaited, and the restart goes on. ``None`` is a no-op.
@@ -783,6 +784,7 @@ class CronService:
     attach_run_task = _run_registry.attach_run_task
     discard_finished_run = _run_registry.discard_finished_run
     running_since = _run_registry.running_since
+    run_waiting_until = _run_registry.run_waiting_until
     run_trigger = _run_registry.run_trigger
     set_refresh_callback = _run_registry.set_refresh_callback
     set_timeout_alert = _run_registry.set_timeout_alert
@@ -818,6 +820,7 @@ class CronService:
     _apply_loop_stall_breaker = _stall_breaker._apply_loop_stall_breaker
     _loop_stall_breaker_verdict = _stall_breaker._loop_stall_breaker_verdict
     _pause_for_loop_stall = _stall_breaker._pause_for_loop_stall
+    _file_cut_run = _stall_breaker._file_cut_run
     # The service's copy of the cron store: ``kiro_crew.cron_service.service.store_sync``.
     list_jobs = _store_sync.list_jobs
     count_enabled_from_disk = _store_sync.count_enabled_from_disk

@@ -651,6 +651,27 @@ class TestRecursiveForceRmFloor:
     def test_descendants_and_partial_flags_stay_allowed(self, command):
         assert is_denied(command.replace("RM", "rm")) is None
 
+    @pytest.mark.parametrize(
+        ("command", "on_windows"),
+        [
+            ("rm -fr /c/", True),
+            ("rm -r -f /c", True),
+            ("rm -fr /c/*", True),
+            ("rm --recursive --force /D/", True),
+            ("bash -c 'rm -fr /c/'", True),
+            ("rm -fr /c/Users/u/work/build", False),
+            ("rm -fr /cc/", False),
+        ],
+    )
+    def test_a_git_bash_drive_root_is_a_root_only_on_windows(
+        self, command, on_windows, monkeypatch
+    ):
+        """Git Bash spells the C: drive root ``/c/``; on Linux and macOS ``/c`` is a folder."""
+        monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", True)
+        assert (is_denied(command) is not None) is on_windows
+        monkeypatch.setattr("kiro_crew.platform_compat.IS_WINDOWS", False)
+        assert is_denied(command) is None
+
     def test_nested_open_expansions_are_read_a_bounded_number_of_times(self, monkeypatch):
         """Twenty ``"$( ${`` levels cost a linear number of walks, not 2**20."""
         from kiro_crew.security import rm_floor
@@ -865,6 +886,12 @@ class TestRmFloorReadsNestedShellPayloads:
             "bash -c $'echo\\n'\"RM -fr '$HOME'\"",  # with the ``$'...'`` newline view
             "cat <<EOF\ntext\nEOF\nbash -c \"RM -fr '$HOME'\"",  # after a heredoc
             "bash -c \"RM -fr '$HO\\\nME'\"",  # a line continuation bash folds first
+            # A ``#`` or ``<<`` inside ``${…}`` / ``$[…]`` is data: the line runs on.
+            "echo ${x:- #}; bash -c 'RM -fr ~'",
+            "echo ${x:- <<EOF}; bash -c 'RM -fr ~'",
+            "echo $[ 1 << 2 ]\nbash -c 'RM -fr ~'",
+            "echo ${a[1]:- #}; bash -c 'RM -fr ~'",
+            "echo ${x:- #} && bash -c 'RM -fr /'",
         ],
     )
     def test_a_nested_wipe_is_refused_by_the_floor(self, command):
@@ -906,12 +933,40 @@ class TestRmFloorReadsNestedShellPayloads:
             "bash -c \"RM -fr '~'\"",
             # A quoted ``;`` in printed text is data.
             "bash -c \"printf '%s\\n' 'Example:; RM -fr /'\"",
+            # The same ``${…}`` / ``$[…]`` lines with no wipe after them.
+            "echo ${x:- #}; bash -c 'RM -fr /tmp/x'",
+            "echo $[ 1 << 2 ]\nbash -c 'ls'",
+            "echo ${x:- #}; git log --oneline | head -3",
+            "echo ok # ${x; bash -c 'RM -fr ~'",  # a real comment: bash runs none of it
         ],
     )
     def test_a_nested_harmless_command_keeps_its_verdict(self, command):
         command = command.replace("RM", "rm")
         reason = is_denied(command)
         assert reason is None or "component=argv-floor" not in reason
+
+    @pytest.mark.parametrize(
+        ("command", "wipes"),
+        [
+            # F1: in double quotes bash keeps a ``\`` before ``/``: the dir named ``\/``.
+            ('RM -fr "\\/"', False),
+            ('RM -fr "/"', True),
+            ('RM -fr "\\\\/"', False),  # ``\\`` is one literal ``\``, then ``/``
+            ('RM -fr "/\\\n"', True),  # bash drops a quoted backslash-newline
+            ('RM -fr "\\$HOME"', False),
+            ('RM -fr "$HOME"', True),
+            ('RM -fr "\\~"', False),
+            # F2: only the single-quoted ``\$`` reaches the payload as a literal ``$HOME``.
+            ("bash -c 'RM -fr \\$HOME'", False),
+            ('bash -c "RM -fr \\$HOME"', True),
+            ("bash -c 'RM -fr $HOME'", True),
+            ('bash -c "RM -fr $HOME"', True),
+        ],
+    )
+    def test_the_floor_reads_quotes_as_bash_does(self, command, wipes):
+        """A quoted backslash bash keeps names a dir; one bash drops leaves the wipe."""
+        reason = is_denied(command.replace("RM", "r" + "m"))
+        assert (reason is not None and "component=argv-floor" in reason) is wipes
 
     def test_a_quoted_separator_in_a_nested_commit_message_is_data(self):
         """A single quote inside the payload keeps its ``;`` as data, as on main."""
@@ -1117,10 +1172,10 @@ class TestRmFloorReadsNestedShellPayloads:
         assert reason is None or "component=argv-floor" not in reason
 
     def test_many_heredoc_markers_on_one_line_read_in_linear_time(self):
-        """The line reader ends at the first heredoc; the rest of its line is one read."""
+        """The shared reader takes each ``<<`` as one redirection of the one command."""
         from kiro_crew.security import rm_floor
 
-        assert len(rm_floor._command_lines("r" + "m x " + "<<a " * 5000)) == 1
+        assert rm_floor._command_tokens("r" + "m x " + "<<a " * 5000) == [["r" + "m", "x"]]
 
     def test_a_view_reads_only_its_own_frame(self):
         from kiro_crew.security import shell_commands

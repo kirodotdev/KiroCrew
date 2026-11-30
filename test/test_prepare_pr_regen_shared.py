@@ -17,7 +17,7 @@ from pathlib import Path
 import git_repo_templates
 import pytest
 from git_maintenance_helpers import git_maintenance_off_entries
-from skill_script_helpers import load_skill_script
+from skill_script_helpers import load_skill_script, skill_text
 
 from kiro_crew.platform.update_governance import _GIT_LOCATION_VARS
 
@@ -157,6 +157,36 @@ def test_a_generator_that_changes_nothing_is_exit_zero(repo: Path) -> None:
 def test_a_file_the_base_moved_also_counts(repo: Path) -> None:
     """The branch has not touched the file, but the base did since the merge base."""
     _git(repo, "checkout", "-q", "-b", "upstream", "origin/main")
+    _write(repo / "gen" / "out.txt", "base moved\n")
+    _git(repo, "commit", "-q", "-am", "base edits generated file")
+    _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
+    _git(repo, "checkout", "-q", "main")
+    code, _ = rs.regen(str(repo), "main", [_entry(["gen/out.txt"], REWRITE)])
+    assert code == 20
+
+
+def test_the_default_base_is_the_remote_default_branch_beside_a_local_namesake(
+    repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With no base argument, the base comes from ``refs/remotes/origin/HEAD``.
+    Beside a local branch named ``origin/trunk``, git's ``--short`` record of it turns
+    into ``remotes/origin/trunk``; read in full, it still names ``trunk``."""
+    _git(repo, "update-ref", "refs/remotes/origin/trunk", "refs/remotes/origin/main")
+    _git(repo, "update-ref", "-d", "refs/remotes/origin/main")
+    _git(repo, "symbolic-ref", "refs/remotes/origin/HEAD", "refs/remotes/origin/trunk")
+    _git(repo, "branch", "origin/trunk", "HEAD")
+    monkeypatch.setattr(rs, "REGEN", [])
+    monkeypatch.chdir(repo)
+
+    assert rs.main(["regen_shared.py"]) == 0
+
+
+def test_a_local_branch_named_like_the_remote_base_does_not_hide_its_move(repo: Path) -> None:
+    """The base is read as ``refs/remotes/origin/main``. A short ``origin/main``
+    resolves a local branch of that name first, and one left at the old base would
+    hide the base's edit to the generated file."""
+    _git(repo, "branch", "origin/main", "refs/remotes/origin/main")
+    _git(repo, "checkout", "-q", "-b", "upstream", "refs/remotes/origin/main")
     _write(repo / "gen" / "out.txt", "base moved\n")
     _git(repo, "commit", "-q", "-am", "base edits generated file")
     _git(repo, "update-ref", "refs/remotes/origin/main", "HEAD")
@@ -500,7 +530,7 @@ def test_every_uncovered_file_exists_so_the_reminder_names_a_real_path() -> None
 
 
 def test_the_skill_names_the_script_and_the_reference_it_points_to_exists() -> None:
-    skill = SKILL.read_text(encoding="utf-8")
+    skill = skill_text(SKILL)
     assert "`regen_shared.py [base]`" in skill
     assert "references/split-and-regen.md" in skill
     reference = REFERENCE.read_text(encoding="utf-8")

@@ -78,6 +78,16 @@ class TestRender:
         assert "do not wait" in settled
         assert "do not wait" not in render({"connecting": ("github",)})
 
+    def test_only_a_failed_server_points_the_user_to_its_error(self):
+        failed = render({"failed": ("broken",)})
+        assert "if the dashboard's MCP Servers page lists it, Test on its row" in failed
+        assert "the chat menu's MCP servers list shows this session's error" in failed
+        others = render(
+            {"needs_sign_in": ("locked",), "disabled": ("off",), "registry_dropped": ("banned",)}
+        )
+        assert "MCP Servers page" not in others
+        assert "chat menu" not in others
+
     def test_every_state_has_its_own_row_and_the_actionable_one_is_first(self):
         block = render(
             {
@@ -96,6 +106,14 @@ class TestRender:
             "switched off: off",
             "left out by the organization's MCP registry: banned",
         ]
+
+    def test_a_server_held_back_for_a_secret_reference_names_that_cause_and_its_fix(self):
+        block = render({"secret_withheld": ("secsrv",), "disabled": ("off",)})
+
+        assert "on, but held back for a secret:// reference in its env: secsrv" in block
+        assert "never say it is switched off or tell the user to switch it on" in block
+        assert "turn on Share for it in MCP Servers, Sharing tab" in block
+        assert "secret://" not in render({"disabled": ("off",)})
 
     def test_a_long_settled_row_names_twelve_and_counts_the_rest(self):
         row = render({"failed": tuple(f"s{i:02d}" for i in range(30))}).splitlines()[2]

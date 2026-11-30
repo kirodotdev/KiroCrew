@@ -130,17 +130,21 @@ async function main() {
     if (page) await page.close()
     page = await context.newPage()
     logPageProblems(page)
-    await stubDashboardApi(page, { slots, theme })
-    await page.addInitScript(([slot, lang]) => {
-      localStorage.setItem('mc-active-slot', slot)
-      localStorage.setItem('mc-privacy-notice-v1', '1')
-      localStorage.setItem('mc-sidebar-pinned', 'true')
-      // GRID_LANG renders the row in another UI language. The meta line is now
-      // 10px and everything in it inherits that, so the question "is a
-      // translated label still legible at 10px" needs a shot in a locale with
-      // long catalogued strings, not an English one.
-      if (lang) localStorage.setItem('mc-lang', lang)
-    }, [ACTIVE, process.env.GRID_LANG || ''])
+    // GRID_LANG renders the row in another UI language. The meta line is now
+    // 10px and everything in it inherits that, so the question "is a
+    // translated label still legible at 10px" needs a shot in a locale with
+    // long catalogued strings, not an English one.
+    const lang = process.env.GRID_LANG
+    await stubDashboardApi(page, {
+      slots,
+      theme,
+      localStorageEntries: {
+        'mc-active-slot': ACTIVE,
+        'mc-privacy-notice-v1': '1',
+        'mc-sidebar-pinned': 'true',
+        ...(lang ? { 'mc-lang': lang } : {}),
+      },
+    })
     await page.goto(base + '/chat', { waitUntil: 'domcontentloaded' })
     await page.waitForTimeout(2600)
   }

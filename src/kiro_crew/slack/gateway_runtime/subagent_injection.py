@@ -50,9 +50,9 @@ if TYPE_CHECKING:
         load_window_off_loop,
         logger,
         mint_options_token,
+        post_reply_text,
         redact_credentials,
         redact_exfiltration_urls,
-        render_for_slack,
         run_in_embed_pool,
         save_conversation_turn_off_loop,
         session_store_for_turn,
@@ -1133,8 +1133,7 @@ async def _inject_subagent_into_channel_parent(
                         # conversion made the controls hostage to
                         # to_slack_mrkdwn's 39,000-char truncation.
                         reply_text, options = extract_options(response)
-                        for part in render_for_slack(reply_text):
-                            await self.slack.post_message(channel, part, _slack_thread)
+                        await post_reply_text(self.slack, channel, reply_text, _slack_thread)
                         try:
                             elapsed = (
                                 info.elapsed
@@ -1154,20 +1153,23 @@ async def _inject_subagent_into_channel_parent(
                                 footer_blocks.extend(
                                     build_options_blocks(options, staleness_token=_sub_token)
                                 )
-                            _footer_ts = await self.slack.post_blocks(
-                                channel,
-                                footer_blocks,
-                                footer_text,
-                                _slack_thread,
-                            )
-                            self._remember_options(
-                                parent_key,
-                                channel,
-                                _footer_ts,
-                                options,
-                                footer_blocks,
-                                footer_text,
-                            )
+                            # Nothing to post when the timing line is hidden
+                            # (slack.show_timing_footer off) and no choices ride it.
+                            if footer_blocks:
+                                _footer_ts = await self.slack.post_blocks(
+                                    channel,
+                                    footer_blocks,
+                                    footer_text,
+                                    _slack_thread,
+                                )
+                                self._remember_options(
+                                    parent_key,
+                                    channel,
+                                    _footer_ts,
+                                    options,
+                                    footer_blocks,
+                                    footer_text,
+                                )
                         except Exception:
                             logger.debug(
                                 "Failed to post timing footer for %s",

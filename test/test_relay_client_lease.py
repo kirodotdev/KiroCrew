@@ -1501,10 +1501,8 @@ async def test_a_renewal_token_goes_down_the_live_host_connection(
         try:
             leg = await relay.next_leg()
             assert leg.token == first
+            # The ready itself brings the renewal that reports it, with its new token.
             await leg.handshake()
-            await async_wait_until(client.relay_connected)
-            await clock.next_sleep()
-            clock.elapse()
             frame = await leg.recv_type("token")
             assert frame["token"] == second
         finally:
@@ -1686,10 +1684,12 @@ def _count_lease_calls(source: LeaseHostTokenSource) -> List[int]:
 
 
 async def _connected_then_unreachable(lease: FakeLeaseService, relay: FakeRelay, client, clock):
-    """Connect on the lease's first token, then spend it and take the lease service away."""
+    """Connect on the lease's first token, renew on ready, then spend it and take the service away."""
     leg = await relay.next_leg()
+    lease.queue(200, answer(1, hostUrl=relay.url))
     await leg.handshake()
-    await async_wait_until(client.relay_connected)
+    await calls(lease, 2)
+    await clock.next_sleep()
     # The token's own lifetime passes, the relay stops taking it, and the lease
     # service drops every call while it keeps its port, so nothing else can answer.
     clock.now += 600
@@ -1715,7 +1715,7 @@ async def test_a_spent_host_token_is_not_dialed_while_renewals_fail(
         await client.start()
         try:
             leg = await _connected_then_unreachable(lease, relay, client, clock)
-            assert len(calls) == 1
+            assert len(calls) == 2
             if end == "4403":
                 await leg.close(4403)
             else:
@@ -1724,17 +1724,17 @@ async def test_a_spent_host_token_is_not_dialed_while_renewals_fail(
             # service's hold runs on the source's: no dial, and one lease call.
             await async_wait_until(lambda: len(sleep.delays) >= 8)
             assert relay.dials == 1 and relay.refused == []
-            assert len(calls) == 2
+            assert len(calls) == 3
             snapshot = client.snapshot()
             assert snapshot["state"] == "reconnecting"
             assert "lease service could not be reached" in snapshot["error"]
 
             # Once the hold runs out, the next cycle asks once more, and only once.
             clock.now += 3600
-            await async_wait_until(lambda: len(calls) == 3)
+            await async_wait_until(lambda: len(calls) == 4)
             seen = len(sleep.delays)
             await async_wait_until(lambda: len(sleep.delays) >= seen + 8)
-            assert len(calls) == 3
+            assert len(calls) == 4
             assert relay.dials == 1 and relay.refused == []
         finally:
             await stop(client, ingress)
@@ -1758,14 +1758,14 @@ async def test_a_move_with_no_usable_host_token_keeps_the_old_connection(
             (conn,) = list(client._live)
             await leg.send(valid_message("frames/reconnect", 0))
             # No dial with the old connection's spent token: the old one serves on.
-            await async_wait_until(lambda: len(calls) == 2)
+            await async_wait_until(lambda: len(calls) == 3)
             await async_wait_until(lambda: not conn.move_requested.is_set())
             assert relay.dials == 1 and not leg.closed.is_set()
             # The relay's 1012 ends it; the loop then waits on the source, not a dial.
             await leg.close(1012)
             await async_wait_until(lambda: len(client.delays) >= 8)
             assert relay.dials == 1 and relay.refused == []
-            assert len(calls) == 2
+            assert len(calls) == 3
             assert "lease service could not be reached" in client.snapshot()["error"]
         finally:
             await stop(client, ingress)
@@ -1975,7 +1975,7 @@ async def test_a_refused_credential_stop_names_the_token_type_for_each_kind_of_c
     assert len(lease.requests) == 2
     for message in (str(stopped.value), reason):
         assert "credential is current" in message
-        assert "a team Crew on a crew API key needs API_KEY" in message
+        assert "a Shared Crew on a crew API key needs API_KEY" in message
         assert "a token from an outside identity provider needs EXTERNAL_IDP" in message
         assert "a Kiro sign-in leaves it empty" in message
         assert CREDENTIAL not in message

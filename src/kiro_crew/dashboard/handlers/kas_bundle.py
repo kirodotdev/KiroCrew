@@ -29,6 +29,7 @@ from typing import Any
 
 from aiohttp import web
 
+from kiro_crew.dashboard.handlers._shared import _owner_denial_response
 from kiro_crew.dashboard.handlers.source_providers import is_owner_dashboard_request
 from kiro_crew.sel import sel
 
@@ -53,7 +54,7 @@ def _installing(state: dict[str, Any]) -> bool:
 def _status_payload(app: web.Application) -> dict[str, Any]:
     """Blocking (reads config and the engines directory); call off the loop."""
     from kiro_crew.agent_sdk import kas_bundle
-    from kiro_crew.agent_sdk.kas_bundle import KAS_PIN_VERSION, pinned_version
+    from kiro_crew.agent_sdk.kas_bundle import host_pin_version, pinned_version
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.config.loader_document import kas_bundle_declared
 
@@ -85,7 +86,7 @@ def _status_payload(app: web.Application) -> dict[str, Any]:
         # next KAS spawn takes. ``choice_saved`` says which.
         "engine_choice": "engine" if on_engine else "kiro_cli",
         "choice_saved": saved,
-        "pinned_version": KAS_PIN_VERSION,
+        "pinned_version": host_pin_version(),
         "runs_version": pinned_version(),
         "installed": (
             {
@@ -118,8 +119,9 @@ def _chat_needs_sign_in() -> bool:
     """Whether a new chat would fail for lack of Kiro Crew's own sign-in.
 
     True only with KAS as the main harness and the next spawn on the bundle
-    route with no usable Crew sign-in. The gateway decides, so the dashboard
-    never guesses the route. Blocking; False when it cannot be worked out.
+    route with no usable Crew sign-in and no ``KIRO_API_KEY`` the engine signs in
+    with. The gateway decides, so the dashboard never guesses the route. Blocking;
+    False when it cannot be worked out.
     """
     from kiro_crew.agent_sdk import kas_bundle
     from kiro_crew.agent_sdk.backends import ACP_BACKEND_KAS
@@ -156,11 +158,18 @@ async def _reply_payload(request: web.Request) -> dict[str, Any]:
     The dashboard stores either reply in one cache entry: an install reply that
     left ``chat_needs_sign_in`` out would hide the chat's sign-in mid-flow.
     """
+    from kiro_crew.agent_sdk import kas_bundle
+
     payload = await asyncio.to_thread(_status_payload, request.app)
     # Owner only: signing in is an owner action (``kas_login._require_owner``),
     # so a prompt to sign in is no use to anyone else.
     owner = is_owner_dashboard_request(request)
     payload["chat_needs_sign_in"] = owner and (await asyncio.to_thread(_chat_needs_sign_in))
+    # Owner only as well: which sign-in this host's chats run on is the owner's to see.
+    # warn=False: the dashboard polls this.
+    payload["api_key_in_use"], payload["api_key_ignored"] = (
+        await asyncio.to_thread(kas_bundle.api_key_state, warn=False) if owner else (False, False)
+    )
     payload["sign_in_moves_to_engine"] = (
         owner
         and not payload["chat_needs_sign_in"]
@@ -234,9 +243,11 @@ async def _install_task(state: dict[str, Any]) -> None:
 async def api_kas_bundle_install(request: web.Request) -> web.Response:
     if not is_owner_dashboard_request(request):
         await _audit(request, "denied", error="non-owner caller")
-        return web.json_response(
-            {"error": "Only the dashboard owner can install the KAS engine.", "code": "owner_only"},
-            status=403,
+        # The caller is refused above. The shared tail only picks the label: 401
+        # ``stale_session_reauth`` for a session signed before the owner was
+        # configured, 403 ``owner_only`` for everyone else.
+        return _owner_denial_response(
+            request, "Only the dashboard owner can install the KAS engine."
         )
     state = _install_state(request.app)
     if not _installing(state):

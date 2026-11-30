@@ -70,6 +70,7 @@ __all__ = [
     "KasRoute",
     "build_default_selects_bundle",
     "bundle_route_lacks_sign_in",
+    "crew_sign_in_lapsed",
     "crew_sign_in_moves_to_bundle",
     "crew_sign_in_starts_spawn",
     "kiro_cli_signed_out",
@@ -119,7 +120,10 @@ class KasRoute:
     bundle: bool
     reason: str = ""
     #: On the launcher relay: whether Crew's vault answers the engine's credential
-    #: callback too, so either sign-in can be the one that failed.
+    #: callback too, so either sign-in can be the one that failed. On a relay
+    #: :func:`resolve_kas_route` predicts with the automatic switch open: whether
+    #: the spawn enters through ``kiro-cli-chat`` on Crew's vault, so Crew's
+    #: sign-in alone starts it. A spawn records it only on the launcher relay.
     crew_auth: bool = False
 
     @property
@@ -169,6 +173,19 @@ class KasRoute:
 RELAY = KasRoute(bundle=False)
 
 
+def kiro_cli_api_key_set(environ: Mapping[str, str]) -> bool:
+    """Whether a ``KIRO_API_KEY`` reaches kiro-cli: inherited, or in the data home's ``.env``.
+
+    The key is a whole kiro-cli login on its own, with nothing in kiro-cli's
+    identity store. Blocking file IO; raises when the ``.env`` cannot be read.
+    """
+    from kiro_crew.config.loader import CRED_KIRO_API_KEY, read_env_file_credential
+
+    if (environ.get(CRED_KIRO_API_KEY) or "").strip():
+        return True
+    return bool(read_env_file_credential(CRED_KIRO_API_KEY))
+
+
 def kiro_cli_signed_out(*, environ: Mapping[str, str], home: Path) -> bool:
     """Whether kiro-cli's own sign-in is PROVEN absent on this host.
 
@@ -178,12 +195,8 @@ def kiro_cli_signed_out(*, environ: Mapping[str, str], home: Path) -> bool:
     a store that will not open, or a login this reader cannot identify, keeps
     the relay. Blocking file IO, SEL-audited by the store reader.
     """
-    from kiro_crew.config.loader import CRED_KIRO_API_KEY, read_env_file_credential
-
-    if (environ.get(CRED_KIRO_API_KEY) or "").strip():
-        return False
     try:
-        if read_env_file_credential(CRED_KIRO_API_KEY):
+        if kiro_cli_api_key_set(environ):
             return False
         from kiro_crew.kiro_prerequisite import (
             identity_fingerprint,
@@ -444,7 +457,10 @@ def resolve_kas_route(
     *pin* is the session's own Bot pin as stored (``crewmate_harness.route_pin``),
     judged by rule 2 as the spawn judges it; ``""`` asks about the installation.
     With the ``chat_runtime_sharing`` preview on, the bundle route is chosen
-    before the relay rules (:func:`sharing_preview_selects_bundle`).
+    before the relay rules (:func:`sharing_preview_selects_bundle`). With the
+    automatic switch open, the relay carries ``crew_auth`` when the vault holds
+    an identity and the spawn skips the launcher (:func:`crew_entry_skips_launcher`);
+    a stored Kiro CLI pick answers the plain relay.
 
     """
     from kiro_crew.config.loader import KiroCrewConfig
@@ -485,7 +501,10 @@ def resolve_kas_route(
         vault_identity=vault_identity,
         crew_entry_skips_launcher=skips_launcher,
     )
-    return KasRoute(bundle=True, reason=reason) if reason else RELAY
+    if reason:
+        return KasRoute(bundle=True, reason=reason)
+    # The harness swaps in the chat binary only for a vault spawn that skips the launcher.
+    return KasRoute(bundle=False, crew_auth=True) if vault_identity and skips_launcher else RELAY
 
 
 def relay_can_run(*, environ: Mapping[str, str] | None = None, home: Path | None = None) -> bool:
@@ -650,21 +669,59 @@ def bundle_route_lacks_sign_in(
     *,
     environ: Mapping[str, str] | None = None,
     home: Path | None = None,
+    pin: str = "",
 ) -> bool:
     """Whether the next KAS spawn takes the bundle route with no usable Crew sign-in.
 
     That chat cannot start: the bundle runs no kiro-cli, so Kiro Crew's own
-    sign-in is the only one it takes. False whenever that cannot be worked out
-    (an unreadable store, a failed route check), so a guess never asks anyone to
-    sign in. Blocking (vault, kiro-cli store and config reads); never raises.
+    sign-in is the only one it takes. False in KAS machine mode, where the host's
+    token file is the engine's sign-in, where ``agent.kas_api_key_sign_in`` has the
+    engine sign in with ``KIRO_API_KEY``, and whenever the answer cannot be worked
+    out (an unreadable store, a failed route check), so a guess never asks anyone
+    to sign in. *pin* is a Bot's own pin, as :func:`resolve_kas_route` takes it.
+    Blocking (vault, kiro-cli store and config reads); never raises.
     """
     try:
+        from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+
+        if configured_machine_auth() is not None:
+            return False
         try:
             if _crew_holds_usable_sign_in():
                 return False
         except sign_in.SignInError:
             pass  # no usable sign-in: the route decides
-        return resolve_kas_route(environ=environ, home=home).bundle
+        if not resolve_kas_route(environ=environ, home=home, pin=pin).bundle:
+            return False
+        # agent.kas_api_key_sign_in: the engine signs in with KIRO_API_KEY, so the
+        # chat starts. warn=False: the dashboard asks this on a timer.
+        from kiro_crew.auth.bridge import api_key_sign_in_applies
+
+        return not api_key_sign_in_applies(os.environ if environ is None else environ, warn=False)
+    except Exception:  # noqa: BLE001 - unknown answers False, never a prompt
+        return False
+
+
+def crew_sign_in_lapsed() -> bool:
+    """Whether the stored Kiro Crew sign-in a KAS spawn takes does not resolve.
+
+    A stored entry makes every KAS spawn Crew-owned, on the relay too
+    (``auth.bridge.vault_holds_identity``), so one that lapsed (expired with nothing
+    to renew it, or a renewal Kiro refused once it expired) stops it, and so does one
+    that cannot be read: the spawn takes it and fails on it. False in KAS machine
+    mode and on a workload-identity host, whose spawns never take it, and on any
+    other failure. Blocking (config and vault reads); never raises.
+    """
+    try:
+        from kiro_crew.agent_sdk.kas_machine import configured_machine_auth
+        from kiro_crew.auth.bridge import vault_holds_identity
+
+        if configured_machine_auth() is not None or not vault_holds_identity(warn=False):
+            return False
+        try:
+            return not _crew_holds_usable_sign_in()
+        except sign_in.SignInError:
+            return True
     except Exception:  # noqa: BLE001 - unknown answers False, never a prompt
         return False
 

@@ -572,6 +572,9 @@ class RelayClient:
         self._state = STATE_CONNECTED
         self._error = ""
         self._connected_at = time.time()
+        # The lease call before the dial reported no connection; teammates' lists
+        # read the control plane's copy, so it learns of this one now.
+        self._tokens.relay_ready()
         if url != self._url:
             await self._lose_url()
             self._url = url

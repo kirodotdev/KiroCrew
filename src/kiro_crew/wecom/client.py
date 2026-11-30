@@ -24,7 +24,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import os
 import time
 import uuid
 from collections import OrderedDict
@@ -33,6 +32,7 @@ from typing import Any, Awaitable, Callable
 
 import aiohttp
 
+from kiro_crew.http_proxy import env_or_system_proxy, proxy_for_url
 from kiro_crew.messaging.split import truncate_utf8
 from kiro_crew.wecom.attachments import to_attachments
 from kiro_crew.wecom.media import WECOM_MAX_PLAINTEXT_BYTES, mixed_text
@@ -189,7 +189,8 @@ class WeComClient:
         self._secret = secret
         self._ws_url = ws_url
         self._on_message: Callable[[WeComInbound], Awaitable[None]] | None = on_message
-        self._proxy = proxy or _resolve_proxy()
+        # ``""`` is a proxy the caller resolved off the loop as "connect directly".
+        self._proxy = _resolve_proxy() if proxy is None else proxy or None
         self._ws: aiohttp.ClientWebSocketResponse[Any] | None = None
         # Serializes all WS sends: aiohttp's WebSocketResponse is not safe for
         # concurrent send_json from multiple tasks (per-turn dispatch tasks + the
@@ -756,7 +757,7 @@ class WeComClient:
             async with session.post(
                 response_url,
                 json=payload,
-                proxy=self._proxy,
+                proxy=proxy_for_url(self._proxy, response_url),
                 timeout=aiohttp.ClientTimeout(total=15),
             ) as resp:
                 data = await resp.json(content_type=None)
@@ -842,7 +843,9 @@ class WeComClient:
         if self._session is None or self._session.closed:
             self._session = aiohttp.ClientSession()
 
-        async with self._session.ws_connect(self._ws_url, proxy=self._proxy) as ws:
+        async with self._session.ws_connect(
+            self._ws_url, proxy=proxy_for_url(self._proxy, self._ws_url)
+        ) as ws:
             self._ws = ws
             self._pending_pongs = 0
             self._ping_reqs.clear()
@@ -1202,9 +1205,5 @@ def new_stream_id() -> str:
 
 
 def _resolve_proxy() -> str | None:
-    """Resolve an outbound proxy from the environment, if set."""
-    for var in ("HTTPS_PROXY", "HTTP_PROXY", "ALL_PROXY", "https_proxy", "http_proxy", "all_proxy"):
-        val = os.environ.get(var)
-        if val:
-            return val
-    return None
+    """Resolve an outbound proxy from the environment, then the OS proxy settings."""
+    return env_or_system_proxy()

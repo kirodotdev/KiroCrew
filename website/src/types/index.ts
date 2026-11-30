@@ -23,6 +23,8 @@ export type {
   RemoteCrewCapabilities,
   InstanceVersionRow,
   InstanceVersions,
+  InstanceBotsRow,
+  InstanceBots,
   RemoteUpdateJob,
 } from './index.gateway'
 export type {
@@ -124,6 +126,7 @@ export type {
   IssueComment,
   SourceProviderId,
   IssueLinkedChange,
+  IssueCustomField,
   IssueReactions,
   IssueSource,
   IssueSearchProvider,

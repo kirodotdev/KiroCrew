@@ -1,9 +1,9 @@
 """``POST /api/chat/slots/resume-all`` -- the bulk form of the Continue button.
 
 Pins the candidate set (idle + interrupted; relay archives, running slots and
-slots with live sub-agents out), at most ``RESUME_ALL_MAX_RUNNING`` resumed
-turns at once in registration order, each entry's BACKGROUND start stamp, the
-per-slot refusal and failure
+slots with live sub-agents out; a Bot thread only when the press names it), at
+most ``RESUME_ALL_MAX_RUNNING`` resumed turns at once in registration order,
+each entry's BACKGROUND start stamp, the per-slot refusal and failure
 isolation, a candidate that finished before its dispatch, the background run
 (202 at once, one run at a time, one outcome frame however the run ends), the
 owner gate (app tokens and non-owner dashboard sessions refused before any
@@ -573,6 +573,8 @@ _COUNT_ROW_FIELDS = frozenset(
         "executor",
     }
 )
+#: Fields a fixture row names only where they are set.
+_OPTIONAL_ROW_FIELDS = frozenset({"crew_root", "cron_run_read_only"})
 _TRANSCRIPTS = {
     "interrupted": _interrupted,
     "interrupted_long_ago": _interrupted_long_ago,
@@ -606,6 +608,8 @@ def _build_from_facts(state, entries: list[dict], monkeypatch) -> None:
             building.add(slot.key)
         if "executor" in facts:
             slot.executor = facts["executor"]
+        if facts.get("cron_run_read_only"):
+            slot.cron_run_read_only = True
         if "mode" in facts:
             slot.mode = facts["mode"]
         if "agent" in facts:
@@ -646,13 +650,15 @@ def test_the_server_total_is_the_count_the_sidebar_reads_from_the_shared_fixture
             assert entry["key"] not in payload, f"{entry['key']} is in the slots payload"
             continue
         assert (
-            _COUNT_ROW_FIELDS <= set(want) <= _COUNT_ROW_FIELDS | {"crew_root"}
+            _COUNT_ROW_FIELDS <= set(want) <= _COUNT_ROW_FIELDS | _OPTIONAL_ROW_FIELDS
         ), f"{entry['key']}: name every field the count reads"
         # ``crew_root`` is on a worker's row only; a row the fixture gives none
         # must carry none, or the sidebar would drop a row this case counts.
+        # ``cron_run_read_only`` is named only on the row that is marked.
         got = {field: payload[entry["key"]].get(field) for field in _COUNT_ROW_FIELDS}
         got["crew_root"] = payload[entry["key"]].get("crew_root") or None
-        assert got == {"crew_root": None, **want}, entry["key"]
+        got["cron_run_read_only"] = payload[entry["key"]].get("cron_run_read_only")
+        assert got == {"crew_root": None, "cron_run_read_only": False, **want}, entry["key"]
 
     crew = case.get("crew_mode", False)
     picked = mod.collect_interrupted_idle(state, crew_mode=crew)
@@ -1055,6 +1061,49 @@ async def test_the_press_resumes_only_the_sessions_it_names(slots, want, tmp_pat
     else:
         assert resp.status == 200
         assert dispatched.started.await_count == 0
+
+
+@pytest.mark.parametrize(
+    ("slots", "want"),
+    [
+        (["chat", "dm"], ["chat", "dm"]),
+        (["chat"], ["chat"]),
+        (None, ["chat"]),
+    ],
+    ids=["kirocrew-resume", "sidebar", "no-slots"],
+)
+@pytest.mark.asyncio
+async def test_a_press_that_names_a_bot_thread_resumes_it(
+    slots, want, tmp_path, dispatched, monkeypatch
+):
+    """``kirocrew resume`` names every chat the last stop cut, a Bot thread
+    (slot mode ``member``) included, so the run resumes that Bot thread too. A
+    press that does not name it, or names nothing, still leaves it out."""
+    from kiro_crew import crew_mode
+
+    monkeypatch.setattr(crew_mode, "_known_roots", set())
+    monkeypatch.setattr(crew_mode, "_known_mate_roots", set())
+    monkeypatch.setattr(crew_mode, "persisted_parents", dict)
+    monkeypatch.setattr(crew_mode, "_live_cfg", lambda: None)
+    state = _make_state(tmp_path)
+    frames = _frames(state)
+    _interrupted(state.get_or_create_slot("chat"))
+    dm = state.get_or_create_slot("dm")
+    _interrupted(dm)
+    dm.mode = "member"
+    body: dict = {"crew_mode": True}
+    if slots is not None:
+        body["slots"] = slots
+
+    async with TestClient(TestServer(_app(state))) as client:
+        resp = await client.post("/api/chat/slots/resume-all", json=body)
+        data = await resp.json()
+        await _drain(state)
+
+    assert resp.status == 202
+    assert data["total"] == len(want)
+    assert sorted(frames.call_args.args[1]["resumed"]) == want
+    assert [e["content"] for e in dm._queue] == ([_MANUAL_RESUME_MSG] if "dm" in want else [])
 
 
 @pytest.mark.parametrize("raw", ["not json", "[1, 2]", "null"])

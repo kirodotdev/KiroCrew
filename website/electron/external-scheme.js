@@ -22,7 +22,7 @@
 //
 // This module owns the scheme decision so it is unit-testable without a live
 // Electron process, mirroring display-media.js. The renderer half of the fix
-// (window.open instead of location.href) lives in ComputerUsePanel.tsx.
+// (window.open instead of location.href) lives in pages/settings/computerUseSetup.ts.
 "use strict";
 
 const { HOSTNAME_RE } = require("./validation");
@@ -57,7 +57,7 @@ const { HOSTNAME_RE } = require("./validation");
 //
 // MUST stay byte-identical to the backend's SETTINGS_URL_* constants
 // (`computer_use/permissions.py`) and their frontend mirrors
-// (`PANE_*` in ComputerUsePanel.tsx). A drift here is a dead button, not a
+// (`PANE_URL` in pages/settings/computerUseSetup.ts). A drift here is a dead button, not a
 // security hole — the panel's own test pins the frontend pair.
 const EXTERNAL_URLS = Object.freeze([
   "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility",
@@ -306,11 +306,15 @@ function createWindowOpenHandler(deps) {
  * dashboard holds. Main-process `loadURL`/`loadFile` calls do not emit this
  * event, so boot, reconnect and token-retry loads are unaffected.
  *
+ * `allowOwnBlob` also admits a `blob:` the app origin minted; only a window
+ * opened on a blob gets it (computer-use.md).
+ *
  * Deny-only by design: it never opens the target elsewhere, so it adds no new
  * way for a page to reach the OS. Fails closed on any error.
  *
  * @param {object} deps
  * @param {() => string} deps.getAppOrigin resolves the dashboard origin (REQUIRED)
+ * @param {boolean} [deps.allowOwnBlob] also allow a `blob:` URL of the app origin
  * @param {(msg: string) => void} [deps.log] diagnostic sink
  * @returns {(event: {preventDefault: () => void}, url: string) => void}
  */
@@ -323,7 +327,8 @@ function createNavigationGuard(deps) {
     let allowed = false;
     try {
       const target = new URL(url);
-      allowed = WEB_SCHEMES.includes(target.protocol)
+      allowed = (WEB_SCHEMES.includes(target.protocol)
+          || (deps.allowOwnBlob === true && ORIGIN_INHERITING_SCHEMES.includes(target.protocol)))
         && classifyNavigation(url, deps.getAppOrigin()) === "allow";
     } catch {
       allowed = false;

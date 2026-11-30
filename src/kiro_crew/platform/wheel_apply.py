@@ -338,9 +338,9 @@ def userns_reattach_needed(version: str) -> bool:
     install`` attaches the ``kirocrew-userns`` AppArmor profile to the RESOLVED
     launcher, and promotion makes that path resolve into the new tree. An
     attachment naming every versioned tree's launcher
-    (``crew-venv-*/bin/kirocrew``, what ``service install`` renders for a
-    managed install, :func:`apparmor.service_attachment`) covers the new tree
-    too. One naming a single tree's exact path does not: the running gateway
+    (``crew-venv-*/bin/kirocrew``, or ``crew-venv{,-*}/bin/kirocrew`` with the
+    installer's venv, what ``service install`` renders for a managed install,
+    :func:`apparmor.service_attachment`) covers the new tree too. One naming a single tree's exact path does not: the running gateway
     keeps its label, but the next fresh service start would run unconfined and
     the agent sandbox could not be built. True only when the profile applies to
     the launcher today (the same predicate ``kirocrew doctor`` reports) and its
@@ -350,11 +350,12 @@ def userns_reattach_needed(version: str) -> bool:
         return False
     from kiro_crew.service import apparmor
     from kiro_crew.service import linux as service_linux
+    from kiro_crew.service.common import service_attach_path
 
     if not (apparmor.apparmor_is_active() and apparmor.userns_restricted()):
         return False
     attached = apparmor.service_profile_attachment(
-        service_linux.kirocrew_bin(), service_linux.UNIT_PATH
+        service_attach_path(service_linux.kirocrew_bin()), service_linux.UNIT_PATH
     )
     if attached is None:
         return False

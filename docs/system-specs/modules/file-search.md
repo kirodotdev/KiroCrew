@@ -301,6 +301,15 @@ drift in what they bound. `test_a_flate_bomb_pdf_is_skipped_and_the_search_still
 pins the bound with a crafted single-page Flate stream that inflates past the
 ceiling, a `.docx` beside it so the assertion cannot pass by finding nothing.
 
+**A preview is the matching line, redacted whole and then cut around the match.**
+`_GREP_PREVIEW_CHARS` characters of it are kept. When the first occurrence of the
+query in the redacted line ends past that cap (a minified script, a log line, a long
+paragraph), the kept window starts a fifth of the cap before it, behind a leading
+`…`, so the rail can still mark the match; otherwise the head of the line is kept.
+The occurrence is found with `str.lower` and `str.find`, not a pattern, and a line
+whose fold changes its length (`İ`) or whose match the redactor removed keeps the
+head cut.
+
 **Every string a row carries is redacted**, asserted as a rule over the row rather
 than field by field: preview, label and path. The path uses the same
 `redact_path_segments` the tree and git listings use, so a clean path stays

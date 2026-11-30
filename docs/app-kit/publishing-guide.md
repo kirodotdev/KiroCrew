@@ -48,7 +48,7 @@ own repo.
 
 | Field | Rules |
 |-------|-------|
-| `name` | Required. Kebab-case, matched against `^[a-z0-9]+(?:-[a-z0-9]+)*$`, unique across all apps. This is the install id and the on-disk directory name. `system` is reserved (it would shadow the `system.*` notification-channel namespace), as are `library` (the dashboard serves `/apps/library` as a static page), `registry`, `registries`, `blob`, `install`, `register` and `market` (shared `/api/apps/<name>` routes registered ahead of the per-app catch-all), and the Windows device stems `con`, `prn`, `aux`, `nul`, `com1`–`com9` and `lpt1`–`lpt9` (the name becomes a directory, and Windows resolves those inside every directory). Names that merely resemble one — `console`, `com10`, `null-app` — are fine. All are refused on every platform, so an app that installs on Linux also installs on Windows. |
+| `name` | Required. Kebab-case, matched against `^[a-z0-9]+(?:-[a-z0-9]+)*$`, unique across all apps. This is the install id and the on-disk directory name. `system` is reserved (it would shadow the `system.*` notification-channel namespace), as are `library` (the dashboard serves `/apps/library` as a static page), `registry`, `registries`, `blob`, `install`, `register` and `market` (shared `/api/apps/<name>` routes registered ahead of the per-app catch-all), and the Windows device stems `con`, `prn`, `aux`, `nul`, `com1`–`com9` and `lpt1`–`lpt9` (the name becomes a directory, and Windows resolves those inside every directory). Names that merely resemble one — `console`, `com10`, `null-app` — are fine. All are refused on every platform, so an app that installs on Linux also installs on Windows. A folder or git install that takes a built-in app's name is not refused, but while that built-in still runs it keeps serving the name, so its routes and hooks run instead of the install's; the install message and the app's row (`shadowedBuiltin`) say so. |
 | `version` | Required. Semver (`major.minor.patch`, optionally with a pre-release or build suffix). Bump on every release. |
 | `displayName` | Required. Rendered in a fixed-width row that truncates, so keep it short. |
 | `description` | Required. Plain text, no markdown. Discover's list row shows one truncated line; the feature cards clamp to two; the detail page shows it in full. Two or three sentences is the useful range. |
@@ -148,7 +148,11 @@ falls back to the name-seeded gradient). Keep art as plain committed files under
 the size caps: an art file over 8 MiB is never served, so its card falls back to
 the gradient, and an owner-tier row prewarms only the first 12 paths of each
 screenshots field. This limitation applies only to pre-install store art: the install
-and update paths are not masked and check out LFS content as usual.
+and update paths are not masked and check out LFS content as usual, from the host
+the app is cloned from only: every registry git command pins `lfs.url` to the
+endpoint Git LFS derives from the clone URL, so a committed `.lfsconfig` that sets
+`lfs.url` or `remote.<name>.lfsurl` is overridden. Keep LFS objects on the same
+forge as the repository.
 
 ## 5. Setup and lifecycle scripts
 
@@ -200,7 +204,7 @@ Execution model:
   install <dir>`) copies and registers the app but does not run `onInstall`. Do
   any build step yourself while iterating locally.
 - An update of an enabled app re-runs `onEnable` once the new version is in
-  place. The update replaces the installed folder with a fresh copy that never
+  place. The update replaces the installed folder's files with a fresh copy that never
   carries `node_modules` or `.venv`, so an `onEnable` that installs them (for
   example `cd runtime && npm ci --omit=dev`) puts them back. Keep it idempotent.
   If it fails, the app stays enabled on the new version and the user is told
@@ -247,8 +251,10 @@ stock install.
 
 `dependencies.capabilities.mcp` is not `mcpServers`. `mcpServers` are servers
 your app itself provides and runs, and the gateway registers them into
-Kiro Crew's own agent config. `capabilities.mcp` are external servers your app
-merely consumes.
+Kiro Crew's own agent config. A user's own agent whose `tools` grants
+`tool_search` gets them too, with none of their tools auto-approved
+([agent spec fields](../../src/kiro_crew/docs/agent-spec-fields.md)).
+`capabilities.mcp` are external servers your app merely consumes.
 
 Resolved dependencies are recorded in a reference-counting ledger at
 `~/.kiro/crew/dependency-ledger.json`. On uninstall each declared dependency is
@@ -389,6 +395,31 @@ registered. That holds for an app that declares only a skill and a remote MCP
 server, too. Only the static files of an installed UI bundle are still served
 from `/apps/<name>/ui/`. Tell users in your README to trust the app when they enable it; a
 user who has not will see `app_execution_denied` rather than a working install.
+
+### A backend that starts commands
+
+An in-process backend (`backend.hooks`) runs inside the gateway process, and that process is not sandboxed. If the
+command it starts runs something that a role session, an agent or a user can write, such as a test file, a server
+entry file, or a repository's `.git/config` (which git reads), that content runs with the user's full rights. A note
+in the README does not change this.
+
+So a backend starts such a command through the app-backend SDK in
+[`kiro_crew.apps.backend_sdk`](api-reference.md#backend-sdk-kiro_crewappsbackend_sdk), at the `standard` tier or
+stricter: `run_sandboxed_async` (or `run_sandboxed`) for a command it runs to completion, and `sandboxed_argv_async`
+when it reads the output as it comes. Where Kiro Crew cannot sandbox the command and the host does not permit
+unsandboxed exec, `SandboxUnavailableError` is raised (and the import fails on a Kiro Crew without the SDK); stop that step and say why, and do not run the command
+another way. Three details:
+
+- The SDK first shipped in Kiro Crew 0.13.0, so an app that uses it sets `minKiroCrewVersion` to `0.13.0` or later.
+- On a host with no sandbox backend where unsandboxed exec is permitted (the Windows platform default, or an
+  operator who set `agent.sandbox_allow_unsandboxed_exec: true`), the SDK does not raise: it runs the command
+  unconfined and records an `unconfined` audit event. The SDK is still the route to use; that host's operator has
+  chosen to run commands without a sandbox.
+- When the command runs sandboxed, the sandbox's launcher does not raise for a program that is not there: it exits
+  non-zero. On the unconfined path above, a missing program raises `FileNotFoundError` instead. If your code must
+  tell a missing `node` or `git` from a command that failed, check that the program exists before you start it.
+
+Commands that run nothing a session or a user can write (for example `lsof` on the app's own process) do not need it.
 
 Repository layout:
 
@@ -684,6 +715,9 @@ installed one.
 - [ ] `onUninstall` cleans up everything created outside
       `~/.kiro/crew/apps/{name}/`, and nothing the gateway already manages
 - [ ] `README.md` explains what the app does and how to use it
+- [ ] A backend that starts a command running content a role session, an agent or a user can write (tests, a server, git in a
+      repository they can change) starts it through `kiro_crew.apps.backend_sdk`, stops that step on
+      `SandboxUnavailableError`, and sets `minKiroCrewVersion` to `0.13.0` or later
 - [ ] The app installs and enables cleanly from a local clone
 
 Reviewers check that the manifest is complete, the permissions are proportionate,

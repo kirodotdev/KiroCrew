@@ -19,6 +19,7 @@ if TYPE_CHECKING:
         api_artifact_delete,
         api_artifact_delete_comment,
         api_artifact_detail,
+        api_artifact_docx,
         api_artifact_edit_comment,
         api_artifact_events,
         api_artifact_folder_create,
@@ -226,6 +227,9 @@ def _register_mcp_routes(app: web.Application) -> None:
     _connection_proxy = _deferred("connection_proxy", "api_connection_proxy")
     app.router.add_post("/api/connection-proxy", _connection_proxy)
     app.router.add_delete("/api/connection-proxy", _connection_proxy)
+    # The ``aws_access`` tool's gateway leg: strict internal, the caller's attested
+    # session only. It answers only against an approval the permission gate recorded.
+    app.router.add_post("/api/aws-access", _deferred("aws_access", "api_aws_access"))
     # The Crew page's masked read of a conductor's work ledger (RFC Phase 4).
     # Deliberately NOT in ``_STRICT_INTERNAL_API_PATHS``: a browser is its only
     # caller, so it stays on cookie auth — the same split the agent-panel surface
@@ -359,6 +363,12 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("POST", "/api/members/{slug}/self-changes/{change_id}/undo", "api_member_self_undo"),
     ):
         app.router.add_route(_method, _path, _deferred("member_self", _name))
+    # A bot's own facts, experiences and lessons (``memory_list``), MCP-only under the
+    # same strict prefix; its deletes and edits are a card through ``propose``.
+    app.router.add_post(
+        "/api/member/self/memory/list",
+        _deferred("member_memory_self", "api_member_self_memory_list"),
+    )
     # The crewmate's capability catalog (``find_capabilities``), MCP-only under
     # the same strict prefix.
     app.router.add_post(
@@ -456,6 +466,9 @@ def _register_mcp_routes(app: web.Application) -> None:
         ("GET", "/api/members/import/{sha256}/files", "api_members_import_files"),
     ):
         app.router.add_route(_method, _path, _deferred("change_cards", _name))
+    from kiro_crew.dashboard import full_chat_waits
+
+    app.on_startup.append(full_chat_waits.startup_warm)
     # ``request_server`` (kirocrew-core): any template session asks for an MCP
     # server; MCP-only under the same strict "/api/cards/agent" prefix.
     for _method, _path, _name in (
@@ -656,6 +669,12 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_get(
         "/api/session-control/crews",
         _deferred("remote_crew_list", "api_session_control_crews"),
+    )
+    # worker_capabilities: the before-dispatch worker lookup
+    # (handlers/worker_capabilities.py).
+    app.router.add_get(
+        "/api/session-control/worker-capabilities",
+        _deferred("worker_capabilities", "api_session_control_worker_capabilities"),
     )
     app.router.add_post(
         "/api/session-control/run-queued",
@@ -861,6 +880,7 @@ def _register_mcp_routes(app: web.Application) -> None:
     app.router.add_get("/api/artifacts/publish-providers", api_artifact_publish_providers)
     app.router.add_get("/api/artifacts/{slug}", api_artifact_detail)
     app.router.add_get("/api/artifacts/{slug}/asset", api_artifact_asset)
+    app.router.add_get("/api/artifacts/{slug}/docx", api_artifact_docx)
     app.router.add_patch("/api/artifacts/{slug}", api_artifact_update)
     app.router.add_delete("/api/artifacts/{slug}", api_artifact_delete)
     app.router.add_post("/api/artifacts/{slug}/settle", api_artifact_settle_blank)

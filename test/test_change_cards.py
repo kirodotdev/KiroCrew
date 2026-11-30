@@ -736,6 +736,24 @@ def test_outcomes_are_reported_once_and_rendered_as_reference_data():
     assert "change_card_results" in split_blocks(block, user_chars=0)
 
 
+def test_an_open_card_at_turn_start_tells_the_turn_to_read_its_status():
+    """A turn started before the user pressed a card must not state its status unread."""
+    store = CardStore(None, clock=Clock())
+    assert render_change_card_results([], open_cards=store.holds_open_card(SLOT)) == ""
+    rec = _propose(store)
+    assert store.take_unreported(SLOT) == [] and store.holds_open_card(SLOT)
+    block = render_change_card_results([], open_cards=store.holds_open_card(SLOT))
+    assert "still unanswered" in block and "get_change_status" in block
+    assert "none of the change cards you proposed ended" in block
+    assert block.count("[END CHANGE CARD RESULTS]") == 1
+    assert "change_card_results" in split_blocks(block, user_chars=0)
+    store.cancel(rec, revision=1)
+    out = store.take_unreported(SLOT)
+    assert not store.holds_open_card(SLOT)
+    block = render_change_card_results(out, open_cards=store.holds_open_card(SLOT))
+    assert "still unanswered" not in block and "cancelled" in block
+
+
 def test_store_survives_a_restart(tmp_path):
     path = tmp_path / "change_cards.json"
     store = CardStore(path, clock=Clock())
@@ -1069,3 +1087,37 @@ def test_the_same_proposal_after_the_waiting_card_expired_is_a_new_card():
     clock.now = first["expires_at"] + 1
     again = _propose(store)
     assert again["id"] != first["id"]
+
+
+def test_a_waiting_card_whose_same_change_is_made_expires_without_a_report():
+    """A failed card's retry applied its change: the failed twin, and any pending
+    twin, stop waiting on the person, and the agent hears only the apply."""
+    store = CardStore(None, clock=Clock())
+    failed = _propose(store)
+    store.begin_step(failed, revision=1, op="apply", index=0)
+    store.record_failure(failed, op="apply", index=0, status=400, body={"code": "x"})
+    assert store.take_unreported(SLOT)[0]["status"] == "failed"
+    applied = _propose(store)
+    pending = _propose(store, params={"path": "chat.verbosity", "value": "detailed"})
+    params = {"path": "chat.verbosity", "value": "ultra-brief"}
+    other_slot = store.propose(
+        slot_key=SLOT + "-other",
+        session_key="other",
+        kind="setting.change",
+        params=params,
+        reason="r",
+        preview=catalog.build_preview("setting.change", params, {"value": "standard"}, {}),
+        before={"value": "standard"},
+        context={},
+    )
+    store.begin_step(applied, revision=1, op="apply", index=0)
+    store.record_success(applied, op="apply", index=0, evidence={})
+    store.complete_apply(applied, after={"value": "ultra-brief"}, undo=[], undo_reason=None)
+    expired = store.expire_made(SLOT, "setting.change", applied["params"])
+    assert [rec["id"] for rec, _snap in expired] == [failed["id"]]
+    assert failed["status"] == "expired" and applied["status"] == "applied"
+    assert pending["status"] == "pending" and other_slot["status"] == "pending"
+    assert [o["id"] for o in store.take_unreported(SLOT)] == [applied["id"]]
+    twin = _propose(store)
+    assert store.expire_made(SLOT, "setting.change", twin["params"])[0][0] is twin
+    assert twin["status"] == "expired" and store.take_unreported(SLOT) == []

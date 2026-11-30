@@ -74,14 +74,21 @@ vi.mock('../hooks/useVoiceInput', () => ({
   voiceInputSupported: false,
 }))
 vi.mock('../hooks/useBranding', () => ({ useBranding: () => ({ botName: 'Test', avatar: '' }) }))
-const agentsState = vi.hoisted(() => ({ defaultAgent: 'default' }))
-vi.mock('../hooks/useAgents', () => ({ useAgents: () => ({ agents: [], defaultAgent: agentsState.defaultAgent }) }))
+// `choices`: the catalog rows, through the same conductor filter the real hook applies.
+const agentsState = vi.hoisted(() => ({ defaultAgent: 'default', choices: undefined as Array<{ name: string; selection_kind: string }> | undefined }))
+vi.mock('../hooks/useAgents', async () => {
+  const { withoutConductors } = await import('../lib/crewMode')
+  return { useAgents: () => ({ agents: [], defaultAgent: agentsState.defaultAgent, ...(agentsState.choices ? { choices: withoutConductors(agentsState.choices) } : {}) }) }
+})
 vi.mock('../components/MarkdownRenderer', () => ({ default: ({ content }: { content: string }) => <span>{content}</span> }))
 vi.mock('../components/WelcomeView', () => ({ default: () => null }))
 vi.mock('../components/MarkdownPanel', () => ({ default: () => null }))
 vi.mock('../pages/chat/ActivityViewer', () => ({ default: () => null }))
 vi.mock('../components/DetailPanel', () => ({ default: () => null }))
 vi.mock('../hooks/useWebSocket', () => ({ useWebSocket: () => ({ subscribeLogs: () => {} }), emitSlotFocused: () => {}, endSplitPaneFocus: () => {} }))
+// The test DOM has no layout, so the side panel's on-screen check reads every open
+// panel as zero-size and closes it mid-test; its own spec covers it.
+vi.mock('../hooks/useSidePanelHealth', () => ({ useSidePanelHealth: vi.fn() }))
 
 Object.defineProperty(window, 'matchMedia', {
   writable: true,
@@ -91,6 +98,7 @@ Object.defineProperty(window, 'matchMedia', {
 import ChatPage from '../pages/ChatPage'
 import { setCrewModeCatalog } from '../lib/crewMode'
 import { openCrewSession } from '../pages/chat/command-center/CrewWorkerList'
+import { __resetPanelTabs, panelStripOf } from '../hooks/usePanelTabs'
 // The surface registry is populated by module side effect, and only `App.tsx`
 // imports it in production -- so a harness that mounts ChatPage directly starts
 // with an EMPTY registry and every surface lookup misses. Import it here for the
@@ -170,7 +178,7 @@ describe('Conductor mode on ChatPage', () => {
   // app: a gateway that runs Crew Mode on the shipped conductor. A test that
   // names another conductor set re-seeds it.
   beforeEach(() => setCrewModeCatalog('kirocrew-conductor', ['kirocrew-conductor']))
-  afterEach(() => { crewWorkers.mockReset(); crewWorkers.mockImplementation(() => Promise.reject(new Error('no worker list'))); agentsState.defaultAgent = 'default'; detail.running = false; detail.hold = false; localStorage.clear(); setCrewModeCatalog(undefined, undefined) })
+  afterEach(() => { crewWorkers.mockReset(); crewWorkers.mockImplementation(() => Promise.reject(new Error('no worker list'))); agentsState.defaultAgent = 'default'; agentsState.choices = undefined; detail.running = false; detail.hold = false; localStorage.clear(); __resetPanelTabs(); setCrewModeCatalog(undefined, undefined) })
 
   it('sits right of the memory chip on the welcome state', async () => {
     await renderWith({ messages: [] })
@@ -323,6 +331,24 @@ describe('Conductor mode on ChatPage', () => {
     expect(screen.getByTestId('crew-steer-composer')).toBeInTheDocument()
     expect(screen.queryByRole('button', { name: 'Split right' })).toBeNull()
     dashboardConfig.mockResolvedValue({})
+  })
+
+  it('in Split View, the pane holding this new chat turns it on from its own chip, and its Board waits for the split to close', async () => {
+    dashboardConfig.mockResolvedValue({ session_grid: true })
+    try {
+      const store = await renderWith({ messages: [] })
+      await act(async () => { fireEvent.keyDown(document, { key: 'd', ctrlKey: true }) })
+      const row = await screen.findByTestId('chat-pane-chip-row')
+      fireEvent.click(within(row).getByTestId('crew-mode-chip'))
+      await waitFor(() => expect(store.getState().dashboard.slots[0].agent).toBe('kirocrew-conductor'))
+      await waitFor(() => expect(within(screen.getByTestId('chat-pane-chip-row')).getByTestId('crew-mode-chip')).toHaveAttribute('aria-pressed', 'true'))
+      expect(store.getState().chat.activityOpen).toBe(false)
+      // Closing the empty pane leaves the split on this chat: its first entry outside it.
+      fireEvent.click(screen.getByRole('button', { name: 'Close cell' }))
+      await waitFor(() => expect(store.getState().chat.activityOpen).toBe(true))
+    } finally {
+      dashboardConfig.mockResolvedValue({})
+    }
   })
 
   it("a running worker's composer keeps the normal placeholder and shows no hint", async () => {
@@ -612,12 +638,14 @@ describe('Conductor mode on ChatPage', () => {
     expect(screen.queryByTestId('crew-mode-chip')).toBeNull()
   })
 
-  it('opens the side panel task board when turned on in a root chat', async () => {
+  it('opens the side panel on the Board, and no Dashboard tab, when turned on in a root chat', async () => {
     const store = await renderWith({ messages: [] })
     expect(store.getState().chat.activityOpen).toBe(false)
     fireEvent.click(screen.getByTestId('crew-mode-chip'))
     await waitFor(() => expect(store.getState().chat.activityOpen).toBe(true))
-    expect(await screen.findByTestId('command-center-panel', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(await screen.findByTestId('conductor-mode-crew-panel', {}, { timeout: 5000 })).toBeInTheDocument()
+    expect(panelStripOf('slot-a').ids).not.toContain('command-center')
+    expect(screen.queryByTestId('command-center-panel')).toBeNull()
   })
 
   it('turns on in a dispatched chat without opening a board it does not have', async () => {
@@ -800,12 +828,70 @@ describe('Conductor mode on ChatPage', () => {
     await renderWith({ messages: [], agent: 'kirocrew-conductor', agentKind: 'template' })
     expect(screen.queryByTestId('crew-mode-chip')).toBeNull()
     // The chat is still in Crew Mode: its welcome with the task board, and no
-    // memory-mode switch. Only the way off is gone.
+    // memory-mode switch. The agent picker, after the mark, is the way off.
     expect(screen.getByTestId('crew-mode-welcome')).toBeInTheDocument()
     expect(screen.getByTestId('crew-mode-open-board')).toBeInTheDocument()
     expect(screen.queryByTestId('memory-mode-chip')).toBeNull()
     expect(screen.queryByRole('button', { name: 'Conductor mode', pressed: true })).toBeNull()
-    expect(screen.getByTestId('crew-mode-composer-chip').textContent).toBe('')
+    const mark = screen.getByTestId('crew-mode-composer-chip')
+    const picker = screen.getByRole('button', { name: /^Agent: kirocrew-conductor/ })
+    expect(mark.textContent).toBe('')
+    expect(mark.compareDocumentPosition(picker) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+  })
+
+  describe('with the conductor itself as the default agent', () => {
+    const rows = [
+      { name: 'kirocrew-conductor', selection_kind: 'template' },
+      { name: 'other-template', selection_kind: 'template' },
+      { name: 'helper-bot', selection_kind: 'member' },
+    ]
+    beforeEach(() => { agentsState.defaultAgent = 'kirocrew-conductor'; agentsState.choices = rows; chatSlotAgent.mockClear() })
+    const pickerRows = async () => {
+      fireEvent.click(screen.getByRole('button', { name: /^Agent: kirocrew-conductor/ }))
+      const list = await screen.findByRole('listbox', { name: 'Agent list' })
+      return within(list).getAllByRole('option').map(o => o.textContent ?? '')
+    }
+
+    it('keeps the agent picker on a new root, onto the other templates only, and picks in the template namespace', async () => {
+      const store = await renderWith({ messages: [], agent: 'kirocrew-conductor', agentKind: 'template', crewModeRootStamp: true })
+      const mark = screen.getByTestId('crew-mode-composer-chip')
+      expect(mark.compareDocumentPosition(screen.getByRole('button', { name: /^Agent: kirocrew-conductor/ })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
+      const options = await pickerRows()
+      expect(options.some(t => t.includes('other-template'))).toBe(true)
+      expect(options.some(t => t.includes('helper-bot') || t.includes('kirocrew-conductor'))).toBe(false)
+      fireEvent.click(screen.getByRole('option', { name: /other-template/ }))
+      await waitFor(() => expect(chatSlotAgent).toHaveBeenCalledWith('slot-a', 'other-template', 'template'))
+      await waitFor(() => expect(store.getState().dashboard.slots[0].agent).toBe('other-template'))
+    })
+
+    it('picks the one template drawn when Enter is pressed in a filter a Bot also matches', async () => {
+      await renderWith({ messages: [], agent: 'kirocrew-conductor', agentKind: 'template', crewModeRootStamp: true })
+      fireEvent.click(screen.getByRole('button', { name: /^Agent: kirocrew-conductor/ }))
+      const input = await screen.findByRole('textbox', { name: 'Filter agents' })
+      fireEvent.change(input, { target: { value: 'er' } })
+      const list = await screen.findByRole('listbox', { name: 'Agent list' })
+      expect(within(list).getAllByRole('option').map(o => o.textContent ?? '')).toEqual([expect.stringContaining('other-template')])
+      fireEvent.keyDown(input, { key: 'Enter' })
+      await waitFor(() => expect(chatSlotAgent).toHaveBeenCalledWith('slot-a', 'other-template', 'template'))
+    })
+
+    it('offers no agent picker once the chat has a message, as the gateway locks it', async () => {
+      await renderWith({ messages: [{ role: 'user', content: 'hello' }], agent: 'kirocrew-conductor', agentKind: 'template', crewModeRootStamp: true })
+      expect(screen.queryByRole('button', { name: /^Agent: / })).toBeNull()
+      expect(screen.getByTestId('crew-mode-composer-chip')).toBeInTheDocument()
+    })
+
+    it('offers no agent picker while the transcript is still loading, since a sent message may be in it', async () => {
+      detail.hold = true
+      await renderWith({ messages: [], agent: 'kirocrew-conductor', agentKind: 'template', crewModeRootStamp: true, slotLoading: true })
+      expect(screen.queryByRole('button', { name: /^Agent: / })).toBeNull()
+    })
+  })
+
+  it('hides the agent picker and offers the chip on a new conductor mode chat when the default agent is no conductor', async () => {
+    await renderWith({ messages: [], agent: 'kirocrew-conductor', agentKind: 'template', crewModeRootStamp: true })
+    expect(screen.queryByRole('button', { name: /^Agent: / })).toBeNull()
+    expect(screen.getByRole('button', { name: 'Conductor mode', pressed: true })).toHaveAttribute('data-testid', 'crew-mode-chip')
   })
 
   it('is not offered on a legacy orchestrator-mode session', async () => {

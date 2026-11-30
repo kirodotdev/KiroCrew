@@ -1135,6 +1135,7 @@ async def _close_slot(
                         transcript=slot_history_key(slot),
                         closed_at=closed_at,
                         created_at=str(getattr(slot, "_disk_meta_created_at", "") or ""),
+                        slot=slot,
                     )
                     if (
                         owed_now is not None
@@ -1338,9 +1339,25 @@ async def api_chat_slot_delete(request: web.Request) -> web.Response:
             {"error": "the target session was replaced", "code": "target_replaced"},
             status=409,
         )
+    from kiro_crew.dashboard.sandboxed_internal_caller import OWN_SESSION_KEY, rebound_refusal
+
+    def _still_own_session() -> None:
+        # A sandboxed caller admitted on its own session: re-checked at the pop.
+        if rebound_refusal(request, effective_session_key(slot)) is not None:
+            raise SlotCloseError(
+                "the slot was rebound to another session", code="owner_only", status=403
+            )
+
     try:
-        await close_slot(state, slot, name)
+        await close_slot(
+            state,
+            slot,
+            name,
+            pre_pop_check=_still_own_session if request.get(OWN_SESSION_KEY) else None,
+        )
     except SlotCloseError as exc:
+        if exc.status == 403:
+            return web.json_response({"error": exc.message, "code": exc.code}, status=403)
         # A slot replaced while the close waited is a 409 (`slot_replaced`); every
         # other failure `close_slot` raises is a server-side 500 (history write
         # running / nudge retire / app hook / history save). Literal statuses keep
@@ -1776,6 +1793,7 @@ async def api_chat_slots_cleanup(request: web.Request) -> web.Response:
                             transcript=slot_history_key(removed),
                             closed_at=closed_at,
                             created_at=str(getattr(removed, "_disk_meta_created_at", "") or ""),
+                            slot=removed,
                         )
                         if (
                             owed_now is not None

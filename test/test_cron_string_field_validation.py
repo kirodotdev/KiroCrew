@@ -353,6 +353,10 @@ class TestAntiDrift:
             "last_error",
             "last_result",
             "last_result_stamp",
+            # Set only by the script run, from what the child printed.
+            "run_output",
+            # Set only by the gateway's cron approver, from the waiting call's title.
+            "awaiting_approval",
             "last_posted_hash",
             "last_failure_hash",
             "approval_mode",
@@ -362,6 +366,12 @@ class TestAntiDrift:
             "acked_item_ids_digest",
             # add_job copies the already-validated session_key; no caller sets it.
             "person_owner_key",
+            # add_job copies the creator Bot's grant (owner_grant.creator_grant),
+            # read from the verified caller session; no caller sets either.
+            "owner_member_id",
+            "owner_approval_mode",
+            # Set only by the run, from the raised error's transport tags.
+            "last_error_kind",
         }
     )
 

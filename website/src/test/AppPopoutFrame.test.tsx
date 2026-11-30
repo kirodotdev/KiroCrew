@@ -66,6 +66,17 @@ const INSTALLED = [
   { name: 'my-tool', displayName: 'My Tool', enabled: true, origin: 'external', manifest: { ui: { entry: 'dist/index.mjs', pages: [{ route: '/apps/my-tool', label: 'My Tool' }] } } },
   { name: 'sleepy-tool', displayName: 'Sleepy Tool', enabled: false, origin: 'external', manifest: { ui: { entry: 'dist/index.mjs', pages: [{ route: '/apps/sleepy-tool', label: 'Sleepy Tool' }] } } },
 ]
+/** The legacy route an adopted former built-in keeps; the registry mock above compiles no page for it. */
+const ADOPTED_ROUTE = '/former-app'
+/** That app's record as `/api/apps` lists it once the gateway adopted its registry copy. */
+const ADOPTED = {
+  name: 'former-app',
+  displayName: 'Former App',
+  enabled: true,
+  origin: 'registry',
+  adoption: { state: 'adopted', legacyNav: { route: ADOPTED_ROUTE, icon: '' } },
+  manifest: { ui: { entry: 'dist/index.mjs', pages: [{ route: '/apps/former-app', label: 'Former App' }] } },
+}
 /** What the App Store's list answers; a case sets `isPending` / `isError` to stand in for a slow or failed list. */
 const appsList = vi.hoisted(() => ({
   refetch: vi.fn(),
@@ -118,13 +129,29 @@ function FakeBuiltin() {
     </div>
   )
 }
-// The real route (and its boundary card) for the crashing page; the fake for the rest.
+/** Stand-in for the adopted copy's bundle, which `BuiltinAppRoute` mounts
+ *  through `InstalledAppSurface`: records the record it was handed and where it
+ *  is, and offers a sub-path and an exit, as the copy's own UI would. */
+function AdoptedSurface({ app }: { app: { name: string; origin?: string } | null }) {
+  const navigate = useNavigate()
+  const { pathname } = useLocation()
+  return (
+    <div data-testid="adopted-surface" data-name={app?.name ?? ''} data-origin={app?.origin ?? ''} data-path={pathname}>
+      <button onClick={() => navigate(`${ADOPTED_ROUTE}/detail`)}>adopted deeper</button>
+      <button onClick={() => navigate('/chat')}>adopted to chat</button>
+    </div>
+  )
+}
+vi.mock('../components/InstalledAppSurface', () => ({ default: AdoptedSurface }))
+// The real route for the crashing page (its boundary card) and for the adopted
+// legacy route (its adopted path); the fake for the rest.
 vi.mock('../apps/BuiltinAppRoute', async importOriginal => {
   const actual = await importOriginal<typeof import('../apps/BuiltinAppRoute')>()
   const Real = actual.default
   return {
     default: function BuiltinAppRouteStandIn() {
-      return useParams().builtinApp === 'crashy' ? <Real /> : <FakeBuiltin />
+      const segment = useParams().builtinApp
+      return segment === 'crashy' || `/${segment}` === ADOPTED_ROUTE ? <Real /> : <FakeBuiltin />
     },
   }
 })
@@ -258,7 +285,7 @@ describe('AppPopoutFrame', () => {
 
   it('registers as the live pop-out for its route and unregisters on unmount', () => {
     const { unmount } = renderFrame('/dev-fleet', '/dev-fleet')
-    expect(popout.registerPopout).toHaveBeenCalledWith('/dev-fleet')
+    expect(popout.registerPopout).toHaveBeenCalledWith('/dev-fleet', expect.any(Function))
     unmount()
     expect(popout.unregister).toHaveBeenCalled()
   })
@@ -622,7 +649,7 @@ describe('AppPopoutFrame', () => {
       expect(screen.getByTestId('location')).toHaveAttribute('data-key', 'default')
       expect(popout.forwardToMain).not.toHaveBeenCalled()
       expect(popout.registerPopout).toHaveBeenCalledTimes(1)
-      expect(popout.registerPopout).toHaveBeenCalledWith(route)
+      expect(popout.registerPopout).toHaveBeenCalledWith(route, expect.any(Function))
       // The frame's own shell, not the hand-off (which renders nothing).
       expect(screen.getByRole('button', { name: RETURN })).toBeInTheDocument()
     })
@@ -686,6 +713,67 @@ describe('AppPopoutFrame', () => {
     } finally {
       assign.mockRestore()
     }
+  })
+
+  it('pops out an adopted former built-in at its legacy route, through BuiltinAppRoute’s adopted path, with no compiled page for it', () => {
+    appsList.state = { ...appsList.state, apps: [...INSTALLED, ADOPTED] }
+    renderFrame(ADOPTED_ROUTE, ADOPTED_ROUTE)
+    const surface = screen.getByTestId('adopted-surface')
+    expect(surface).toHaveAttribute('data-name', 'former-app')
+    // Mounted under the record's own origin, never the compiled page's `builtin`.
+    expect(surface).toHaveAttribute('data-origin', 'registry')
+    expect(screen.queryByTestId('builtin-page')).toBeNull()
+    expect(screen.queryByText(/No app at/)).toBeNull()
+    expect(popout.registerPopout).toHaveBeenCalledWith(ADOPTED_ROUTE, expect.any(Function))
+    expect(document.title).toBe('Former App — Kiro Crew')
+    expect(screen.getByTestId('app-popout-title-bar')).toHaveTextContent('Former App')
+  })
+
+  it('keeps an adopted app’s own sub-paths in its window and hands an exit to main', () => {
+    appsList.state = { ...appsList.state, apps: [...INSTALLED, ADOPTED] }
+    renderFrame(ADOPTED_ROUTE, ADOPTED_ROUTE)
+    fireEvent.click(screen.getByRole('button', { name: 'adopted deeper' }))
+    expect(screen.getByTestId('adopted-surface')).toHaveAttribute('data-path', `${ADOPTED_ROUTE}/detail`)
+    expect(popout.forwardToMain).not.toHaveBeenCalled()
+    fireEvent.click(screen.getByRole('button', { name: 'adopted to chat' }))
+    expect(handedOff()).toMatchObject({ path: '/chat' })
+    expect(screen.getByTestId('adopted-surface')).toHaveAttribute('data-path', `${ADOPTED_ROUTE}/detail`)
+  })
+
+  it('waits for the list before judging a route no compiled page answers, then mounts the adopted copy', () => {
+    appsList.state = { apps: [], error: null, isError: false, isLoadingError: false, isPending: true }
+    const view = renderFrame(ADOPTED_ROUTE, ADOPTED_ROUTE)
+    expect(screen.getByTestId('app-popout-list-loading')).toHaveTextContent('Loading app')
+    expect(screen.queryByText(/No app at/)).toBeNull()
+    expect(screen.getByRole('button', { name: RETURN })).toBeInTheDocument()
+    appsList.state = { apps: [...INSTALLED, ADOPTED], error: null, isError: false, isLoadingError: false, isPending: false }
+    view.rerender(frameRoutes(ADOPTED_ROUTE))
+    expect(screen.getByTestId('adopted-surface')).toHaveAttribute('data-name', 'former-app')
+    expect(screen.queryByTestId('app-popout-list-loading')).toBeNull()
+  })
+
+  it('a list that failed to load gets a Retry notice on a route no compiled page answers, not a not-found', () => {
+    appsList.state = { apps: [], error: new Error('503 from /api/apps'), isError: true, isLoadingError: true, isPending: false }
+    renderFrame(ADOPTED_ROUTE, ADOPTED_ROUTE)
+    expect(screen.getByText('Could not load the app list')).toBeInTheDocument()
+    expect(screen.queryByText(/No app at/)).toBeNull()
+    expect(screen.queryByTestId('adopted-surface')).toBeNull()
+    fireEvent.click(screen.getByRole('button', { name: 'Retry' }))
+    expect(appsList.refetch).toHaveBeenCalledTimes(1)
+  })
+
+  it.each([
+    ['a builtin-owned record', { ...ADOPTED, origin: 'builtin' }],
+    ['a record still staged', { ...ADOPTED, adoption: { state: 'staged' } }],
+    ['an adopted record with no legacy route', { ...ADOPTED, adoption: { state: 'adopted' } }],
+    ['an adopted record with no bundle', { ...ADOPTED, manifest: { ui: { pages: [{ route: '/apps/former-app', label: 'Former App' }] } } }],
+    ['an adopted record for another route', { ...ADOPTED, adoption: { state: 'adopted', legacyNav: { route: '/elsewhere', icon: '' } } }],
+  ])('refuses the legacy route for %s, like any route that names no app', (_label, record) => {
+    appsList.state = { ...appsList.state, apps: [...INSTALLED, record] }
+    renderFrame(ADOPTED_ROUTE, ADOPTED_ROUTE)
+    expect(screen.queryByTestId('adopted-surface')).toBeNull()
+    expect(screen.getByText(`No app at ${ADOPTED_ROUTE}`)).toBeInTheDocument()
+    expect(popout.forwardToMain).not.toHaveBeenCalled()
   })
 
   it('refuses a deep link that names no app, with Return still offered', () => {

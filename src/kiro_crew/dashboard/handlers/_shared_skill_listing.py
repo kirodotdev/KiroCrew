@@ -42,13 +42,18 @@ _KIRO_SKILL_FRONTMATTER_BYTES = 4096
 def _kiro_skill_roots(project_dir: Path | None = None) -> list[tuple[str, Path]]:
     """Return ``(label, path)`` pairs for the open-standard skill locations.
 
-    label is one of: ``kiro-user``, ``kiro-workspace``.  Used as the
-    ``source`` field on listed skills so the UI can show provenance.
+    label is one of: ``kiro-user``, ``kiro-org``, ``kiro-cloud``, ``kiro-workspace``.
+    Used as the ``source`` field on listed skills so the UI can show provenance.
+    ``kiro-org`` and ``kiro-cloud`` are the skills Kiro cloud syncs for the
+    organization and the user (:mod:`kiro_crew.kiro_cloud_skills`).
     """
+    from kiro_crew.kiro_cloud_skills import replica_skill_roots
+
     out: list[tuple[str, Path]] = []
     user_dir = Path.home() / ".kiro" / "skills"
     if user_dir.is_dir() and not is_sensitive_path(str(user_dir)):
         out.append(("kiro-user", user_dir))
+    out.extend(replica_skill_roots())
     if project_dir:
         ws_dir = project_dir / ".kiro" / "skills"
         if ws_dir.is_dir() and not is_sensitive_path(str(ws_dir)):
@@ -585,7 +590,29 @@ def collect_skills_blocking(
     result.extend(workspace_rows)
     annotate_skills_with_agents(result, project_dir=project_dir)
     _qualify_colliding_package_rows(result, project_dir)
-    return _one_row_per_skill_file(result)
+    rows = _one_row_per_skill_file(result)
+    # ``list_kiro_skills`` reads top-level folders only, so a skill in a category folder
+    # (``utils/tiny-url``) reached through ``skills.extra_paths`` is listed under its bare
+    # key alone, while an agent's mapping of it reads back as ``kiro-user/utils/tiny-url``
+    # (``kiro-user/`` leads the catalog walk). A row in the user skills folder answers to
+    # that key too, or the skill editor flags the mapping as not installed. The
+    # loader spells each skill file resolved, so a linked folder is matched both ways.
+    user_root = Path.home() / ".kiro" / "skills"
+    user_roots = (user_root, Path(os.path.realpath(user_root)))
+    for row in rows:
+        if row.get("source") == "kiro-workspace":
+            continue
+        parent = Path(row.get("path") or "").parent
+        for root in user_roots:
+            try:
+                key = f"kiro-user/{parent.relative_to(root).as_posix()}"
+            except ValueError:
+                continue
+            aliases = list(row.get("aliases") or [])
+            if key != row.get("key") and key not in aliases:
+                row["aliases"] = [*aliases, key]
+            break
+    return rows
 
 
 def _qualify_colliding_package_rows(rows: list[dict[str, Any]], project_dir: Path | None) -> None:
@@ -670,11 +697,17 @@ def _row_rank(row: dict[str, Any]) -> int:
     folder (``package``, ``kiro-user``): its key is the one the agent-skill
     catalog keys that folder by, so a mapping saved from it resolves. A
     ``kirocrew`` row reached through ``skills.extra_paths`` or an edition root
-    (``owned: False``) is last: nothing can edit it and that catalog does not
-    key it.
+    (``owned: False``) comes after those: nothing can edit it and that catalog
+    does not key it. A Kiro cloud row is last, as it is list-only.
     """
     if _row_is_editable(row):
         return 0
+    from kiro_crew.kiro_cloud_skills import REPLICA_LAYERS
+
+    if row.get("source") in {source for _layer, source in REPLICA_LAYERS}:
+        # A Kiro cloud row is list-only (every picker drops it), so a usable row
+        # for the same file -- ``skills.extra_paths`` naming the replica -- wins.
+        return 3
     if row.get("source") == "kirocrew":
         return 2
     return 1

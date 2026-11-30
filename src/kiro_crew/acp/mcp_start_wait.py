@@ -9,12 +9,59 @@ from __future__ import annotations
 import logging
 from typing import Any
 
+from kiro_crew.acp.kas_agents_session_hoist import is_moved_user_element
 from kiro_crew.acp.mcp_mount_check import stub_server
 from kiro_crew.acp.mcp_report_bound import keep
 from kiro_crew.acp.mcp_session_report import STATUS_CAP, active_custom_agent, roster_names
 from kiro_crew.start_priority import StartPriority
 
 logger = logging.getLogger(__name__)
+
+#: How long a start waits for an app agent's OWN app servers (:func:`own_app_servers`).
+#: Longer than the brief wait: the server is the agent's reason to exist (its
+#: prompt is written around those tools) and it starts in a few seconds, so its
+#: first turn waits for it, at most this long, then goes out naming it as still
+#: starting like any other late server.
+APP_SERVER_WAIT_SECS = 10.0
+
+#: The separator between an app's name and its server's in an app MCP server key
+#: (``<app>:<server>``).
+_APP_SERVER_SEP = ":"
+
+
+def own_app_servers(params: dict[str, Any], agent: str, app: str) -> tuple[str, ...]:
+    """The servers of *app*, the app that declares *agent*, among those this start sent.
+
+    An app's servers are registered as ``<app>:<server>``. *app* comes from the
+    app manifests (:func:`owning_app_for_start`), never from the agent's name,
+    which keeps the name the manifest declared. Read from the session array and
+    the agent's own block. No app, no servers.
+    """
+    if not app:
+        return ()
+    servers = params.get("mcpServers")
+    sent = [*(servers if isinstance(servers, list) else []), *_own_servers(params, agent)]
+    prefix = f"{app}{_APP_SERVER_SEP}"
+    return tuple(name for name in roster_names(sent, STATUS_CAP) if name.startswith(prefix))
+
+
+def owning_app_for_start(agent: str) -> str:
+    """The installed app that declares *agent*, or ``""``. Blocking file I/O.
+
+    The ownership lookup the rest of Kiro Crew uses
+    (``apps.manager.owning_app_for_agent``). Never raises: a start whose owner
+    cannot be read waits as any other agent's.
+    """
+    if not agent:
+        return ""
+    try:
+        from kiro_crew.apps.manager import owning_app_for_agent  # circular import
+
+        owner = owning_app_for_agent(agent)
+    except Exception:  # noqa: BLE001 - an unreadable owner only loses the longer wait
+        logger.debug("owning app lookup failed for %s", agent, exc_info=True)
+        return ""
+    return owner.app if owner is not None else ""
 
 
 def person_waits(start_priority: StartPriority, *, focus_resume: bool = False) -> bool:
@@ -55,10 +102,11 @@ def first_prompt_brief_wait(
       never required.
 
       - The servers Kiro Crew sent ON THE SESSION (a Connection's bridge), always
-        -- except a gateway-shared stub (``-m`` the stub module)
-        when a person is waiting: that is one of the agent's own servers moved
-        onto the session to be shared, so it goes to the first turn like them.
-      - The agent's OWN servers (the user's, which stay in the agent's block),
+        -- except one of the agent's own servers moved onto the session
+        (:func:`_moved_onto_session`) when a person is waiting: it goes to the
+        first turn like them.
+      - The agent's OWN servers (the user's, in the agent's block or moved onto
+        the session),
         only when nobody is waiting on this start (a sub-agent child, an
         unattended run, a warm start, a re-sent server set). Such a run may have
         one turn only, so a server that is late for it is a server it never
@@ -101,9 +149,9 @@ def first_prompt_brief_wait(
         if agent != BACKGROUND_AGENT:
             sent += _own_servers(params, agent)
     else:
-        # A person is waiting: a server the gateway shares is one of the agent's own
-        # moved onto the session, so it is left to the first turn as they are.
-        sent = [element for element in sent if not _is_shared_stub(element)]
+        # A person is waiting: the agent's own servers moved onto the session are
+        # left to the first turn as the rest of its own are.
+        sent = [element for element in sent if not _moved_onto_session(element)]
     return tuple(name for name in roster_names(sent, STATUS_CAP) if name not in required)
 
 
@@ -137,7 +185,7 @@ def left_to_first_turn(
     shared = [
         {"name": element.get("name")}
         for element in (servers if isinstance(servers, list) else [])
-        if _is_shared_stub(element)
+        if _moved_onto_session(element)
     ]
     deferred = [*own, *shared]
     every = roster_names(deferred, len(deferred))
@@ -194,9 +242,15 @@ def policy_hidden_servers(agent: str, required: tuple[str, ...]) -> frozenset[st
         return frozenset()
 
 
-def _is_shared_stub(element: Any) -> bool:
-    """Whether a session-level *element* starts the gateway's shared-server stub."""
-    return isinstance(element, dict) and bool(stub_server(element))
+def _moved_onto_session(element: Any) -> bool:
+    """Whether session-level *element* is one of the agent's own servers moved there.
+
+    A gateway-shared stub (``-m`` the stub module), or one of the agent's own
+    stdio servers the KAS hoist moved there (``is_moved_user_element``).
+    """
+    return isinstance(element, dict) and (
+        bool(stub_server(element)) or is_moved_user_element(element)
+    )
 
 
 def _own_servers(params: dict[str, Any], agent: str) -> list[dict[str, str]]:

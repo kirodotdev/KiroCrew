@@ -71,6 +71,10 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         self._claude_held_asks: tuple[str, ...] = ()
         # Whether those held limits cover MCP, so the session runs strictMcpConfig.
         self._claude_held_mcp = False
+        # Project-file holds are read off-loop before each session envelope.
+        self._claude_held_project_servers: tuple[str, ...] = ()
+        # Whether that file exists but cannot be read, so the session runs strictMcpConfig.
+        self._claude_project_mcp_unreadable = False
         # True once this session has CREATED <work_dir>/.claude/settings.local.json
         # itself. Only then does reset remove it, and only then does a re-seed
         # overwrite it. The writer refuses a path that already holds a file it did
@@ -82,9 +86,15 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # ``_claude_inline_settings`` instead -- see _exclude_foreign_local_settings.
         self._claude_local_settings_excluded = False
         self._claude_inline_settings: dict[str, Any] | None = None
+        # Whether the last session envelope sent left the project tier in, so
+        # Claude Code loads the project's own memory files (_claude_session_meta).
+        self._claude_project_memory_loaded = False
         # The chat notice when the exclusion runs a requested ``auto`` in
         # ``default`` (_exclude_foreign_local_settings); "" otherwise.
         self.claude_mode_pinned_notice = ""
+        # Why this session's MCP array is withheld and what the person can do,
+        # set where the seed declines (``settings_withheld_reason``); None otherwise.
+        self._claude_tools_withheld_reason: tuple[str, str] | None = None
         # The exact bytes this session last wrote to that path, held as the str
         # whose utf-8 encoding IS those bytes -- the writer emits binary so no
         # newline translation can come between the two on any platform. Creating
@@ -119,7 +129,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # this process does not have one. Per instance and never reset -- a client
         # that re-spawns is the same owner across spawns.
         self._seed_owner = uuid.uuid4().hex
-        # The built-ins a crewmate worker keeps (``SessionProjection.builtin_tools``),
+        # The built-ins a crewmate worker or a named agent keeps (``SessionProjection.builtin_tools``),
         # carried as claude's ``tools`` option; None keeps the harness's preset.
         self._claude_worker_builtin_tools: tuple[str, ...] | None = None
         # Set when the claude backend's "Compacting..." notice is seen inside a
@@ -148,6 +158,7 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
     _foreign_settings_owner = _client_seed_ownership._foreign_settings_owner
     _foreign_settings_is_crew_seed = _client_seed_ownership._foreign_settings_is_crew_seed
     settings_withheld_cause = _client_seed_ownership.settings_withheld_cause
+    settings_withheld_reason = _client_seed_ownership.settings_withheld_reason
     _settle_claude_settings_seed_locked = _client_seed_ownership._settle_claude_settings_seed_locked
 
     @staticmethod
@@ -230,6 +241,13 @@ class ClaudeAcpClient(AcpClient, serves=ACP_BACKEND_CLAUDE):
         # silently destroy the newer one.
         ClaudeAcpClient._restore_aside_without_clobber(aside, path, moved_ident)
         return None
+
+    @property
+    def loads_project_memory(self) -> bool:
+        """Whether the last ``session/new`` or ``session/load`` envelope sent carried no
+        ``settingSources``, so the adapter's default user, project and local sources
+        apply and Claude Code loads the project's ``CLAUDE.md`` files itself."""
+        return getattr(self, "_claude_project_memory_loaded", False)
 
     @property
     def _permission_surface_governed(self) -> bool:

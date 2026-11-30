@@ -39,10 +39,12 @@ HELPERS: Mapping[str, tuple[str, ...]] = {
     "current_tab": (),
     "js": ("expression", "target_id"),
     "cdp": ("method", "params"),
-    "http_get": ("url", "headers", "timeout"),
+    "http_get": ("url", "headers", "timeout", "addresses"),
     "js_isolated": ("expression",),
     "frame_owner_count": (),
     "closed_secret_count": (),
     "page_clock": ("state",),
     "set_files": ("expression", "files"),
+    "chooser_files": ("x", "y", "files"),
+    "drop_files": ("x", "y", "files"),
 }

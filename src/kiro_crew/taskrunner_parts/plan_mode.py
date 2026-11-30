@@ -19,9 +19,11 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 from kiro_crew.execution_context import ExecutionContext, read_session_execution
+from kiro_crew.sandbox import SandboxCeilingUnsealable, SandboxUnavailableError
 from kiro_crew.start_priority import StartPriority
 from kiro_crew.task_models import Project, Task, TaskStatus
 from kiro_crew.task_planner import (
+    PlanSandboxRefused,
     auto_name,
     decompose,
     group_parallel_tasks,
@@ -39,10 +41,14 @@ from kiro_crew.taskrunner_parts.run_inputs import (
     _resolve_workspace_dir,
 )
 from kiro_crew.taskrunner_parts.run_scope import _SESSION_PREFIX
+from kiro_crew.terminal_safe import safe_terminal_line
 from kiro_crew.workflow_memory import capture_admission_execution, inherited_step_agent
 
 if TYPE_CHECKING:
     from kiro_crew.taskrunner import TaskRunner
+
+#: What a plan the spec could not be decomposed into fails with.
+_NO_PLAN = "Could not generate a plan. Try rephrasing."
 
 
 # The facade's logger: records keep the name ``kiro_crew.taskrunner``.
@@ -118,7 +124,9 @@ async def plan(
         decompose_input = original_input = input_text
         spec_content = ""
 
-    self._refresh_from_config()
+    sized = await self._live_config_with_cap()
+    if sized is not None:
+        self._refresh_from_config(*sized)
     _override = _resolve_workspace_dir(workspace_dir)
     async with self._start_lock:
         self._require_workflow_ready()
@@ -188,8 +196,12 @@ async def plan(
                 raise ValueError("Planning timed out. Try simplifying.")
             except asyncio.CancelledError:
                 raise ValueError("Planning was cancelled.")
+            except (SandboxCeilingUnsealable, SandboxUnavailableError) as exc:
+                # The host cannot sandbox the planning session: the same failed plan as
+                # any other, carrying the refusal's own text for the machine owner.
+                raise PlanSandboxRefused(_NO_PLAN, safe_terminal_line(str(exc))) from exc
         if not run.tasks:
-            raise ValueError("Could not generate a plan. Try rephrasing.")
+            raise ValueError(_NO_PLAN)
     except BaseException:
         # Only the default plan directory belongs to this attempt. A caller's
         # workspace is an input and must survive a rejected plan unchanged.
@@ -385,11 +397,14 @@ async def _decompose(
     *,
     start_priority: StartPriority = StartPriority.BACKGROUND,
     agent: str = "",
+    context_groups: frozenset[str] | None = None,
+    memory_shadow: bool = False,
 ) -> list[Task]:
     """Decompose *spec* on a session of *agent*, the run's own (``""`` = the default).
 
     A run with no agent of its own decomposes as the agent its caller's carrier
-    names (``inherited_step_agent``), like its steps and reviews.
+    names (``inherited_step_agent``), like its steps and reviews. *context_groups*
+    and *memory_shadow* are the run's memory scope (``inclusion.run_scope``).
     """
     if not agent and task_id:
         # The decompose session opens on the run's runtime key, and every caller
@@ -407,4 +422,6 @@ async def _decompose(
         task_id=task_id,
         agent=agent,
         start_priority=start_priority,
+        context_groups=context_groups,
+        memory_shadow=memory_shadow,
     )

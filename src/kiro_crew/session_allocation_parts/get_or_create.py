@@ -44,10 +44,12 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
 from kiro_crew import agent_scratch, agent_scratch_trees, model_scope
+from kiro_crew.agent_sdk import kas_approve_for_me
 from kiro_crew.agent_sdk.backends import (
     ACP_BACKENDS_CWD_BOUND_SESSIONS,
     ACP_BACKENDS_MODEL_AT_LAUNCH,
 )
+from kiro_crew.agent_sdk.capabilities import MODEL_NAMESPACE_CLAUDE_CODE
 from kiro_crew.agent_sdk.kas_floor_wait import await_kas_floor_verdict
 from kiro_crew.aws_project_profiles import (
     AWS_PROFILE_ENV,
@@ -69,6 +71,13 @@ from kiro_crew.runtime_ownership import (
     release_session_lease,
 )
 from kiro_crew.session_allocation_parts import memory_policy as _memory_policy
+from kiro_crew.session_allocation_parts.cold_start_reads import (
+    _crew_oauth_bridges_chat,
+    _held_to_parent_denies,
+    _is_crewmate_worker_key,
+    _session_masks_need_cold_start,
+    _worker_tool_limited_servers,
+)
 from kiro_crew.session_allocation_parts.errors import (
     SessionBusyError,
     SessionClosingError,
@@ -76,6 +85,12 @@ from kiro_crew.session_allocation_parts.errors import (
     SpeculativeResumeRefused,
 )
 from kiro_crew.session_allocation_parts.eviction import _drain_despite_cancellation
+from kiro_crew.session_allocation_parts.pool_claim import _revalidated_pin
+from kiro_crew.session_allocation_parts.scratch_cwd import (  # noqa: F401 (re-exported)
+    HIDDEN_SCRATCH_CWD_NOTICE,
+    _note_skipped_hidden_cwd,
+    _stored_cwd_is_hidden_scratch,
+)
 from kiro_crew.session_lifecycle import adopt_parked_queue, allocation_identity
 from kiro_crew.start_priority import (
     START_QUEUE_COLD_START,
@@ -95,14 +110,18 @@ _scratch_record_tickets = itertools.count()
 async def _end_started_provider(owner: Any, provider: Any) -> None:
     """End a provider whose start returned but which will not be registered.
 
-    An unshared provider is hard-killed, as before. A provider on a SHARED chat
+    An unshared provider is hard-killed. A provider on a SHARED chat
     runtime (``chat_runtime_sharing`` preview) is ended through its own shutdown:
     co-tenants may be mid-turn on that process, so it evicts this session and
-    kills only when it held the last lease. The shutdown runs as one task this
-    frame waits on through any cancellation, so the lease is always returned; a
-    shutdown that fails falls back to the hard kill.
+    kills only when it held the last lease. A Bot chat whose start already
+    recorded app servers is ended through its shutdown too, so the teardown's
+    verdict reaches the Bot's stop (``bot_chat_app_tools``): a hard kill reports
+    nothing back. The shutdown runs as one task this frame waits on through any
+    cancellation, so the lease is always returned; a shutdown that fails falls
+    back to the hard kill, which a Bot chat records as an unconfirmed close.
     """
-    if not is_shared_chat_runtime(provider):
+    bot_key = _bot_chat_mount_key(provider)
+    if not is_shared_chat_runtime(provider) and bot_key is None:
         owner._dispatch_hard_kill(provider)
         return
     ending = asyncio.ensure_future(provider.shutdown())
@@ -116,6 +135,25 @@ async def _end_started_provider(owner: Any, provider: Any) -> None:
         ending.result()
     except Exception:
         owner._dispatch_hard_kill(provider)
+        if bot_key is not None:
+            from kiro_crew.bot_chat_ending_fence import note_unobserved_kill
+
+            # The process owner the hard kill ends: its tree's death confirms the close.
+            inner = getattr(provider, "_client", None)
+            owner = getattr(inner, "_runtime", None) or inner
+            note_unobserved_kill(bot_key, f"refused-start:{id(provider)}", owner=owner)
+
+
+def _bot_chat_mount_key(provider: Any) -> str | None:
+    """The session key of *provider* when it is a Bot chat with app servers recorded."""
+    key = getattr(getattr(provider, "_client", None), "_session_key", None)
+    if not isinstance(key, str) or not key:
+        key = getattr(provider, "_session_key", None)
+    if not isinstance(key, str) or not key:
+        return None
+    from kiro_crew.bot_chat_app_tools import session_has_app_mount
+
+    return key if session_has_app_mount(key) else None
 
 
 def _pool_template_pick(cfg: Any, pool_agent: str, provider: Any, deps: Any) -> str:
@@ -155,56 +193,6 @@ def _resume_would_move_the_session(provider: Any, stored_cwd: str) -> bool:
     if not stored_cwd or not isinstance(cwd, str) or not cwd:
         return True
     return os.path.normpath(stored_cwd) != os.path.normpath(cwd)
-
-
-def _stored_cwd_is_hidden_scratch(stored_cwd: str, shared_scratch: object) -> bool:
-    """Whether a resumed session's recorded cwd is a scratch tree its new process cannot read.
-
-    Each process gets its own directory under the scratch root, and the sandbox hides
-    every other one. A conversation that worked in its ``$KIROCREW_SCRATCH`` records
-    that directory as its cwd, but its next process gets a fresh tree, so the old one
-    is hidden from it and the child cannot read its own working directory (kiro-cli
-    exits at start-up with ``EPERM ... uv_cwd`` on macOS). The tree the spawn shares
-    (``shared_scratch``) is re-exposed to it, so a cwd inside that one is kept. With the
-    sandbox off (after the governance floor) nothing is hidden, so the cwd is kept too.
-    Native Windows applies no scratch-root mask at all: a Kiro spawn is delegated to
-    Kiro's own sandbox and Crew has no Windows sandbox backend, so the cwd is kept there.
-    """
-    from kiro_crew import platform_compat
-    from kiro_crew.agent_scratch import scratch_root
-    from kiro_crew.sandbox_tiers import _clamp_sandbox_mode, configured_sandbox_mode
-
-    path = Path(os.path.realpath(stored_cwd))
-    if not path.is_relative_to(os.path.realpath(scratch_root())):
-        return False
-    if platform_compat.IS_WINDOWS:
-        return False
-    try:
-        if _clamp_sandbox_mode(configured_sandbox_mode()) == "off":
-            return False
-    except Exception:
-        # An unreadable floor counts as masked: the session then starts in its
-        # default directory, which it can always read.
-        pass
-    if shared_scratch is not None and path.is_relative_to(os.path.realpath(str(shared_scratch))):
-        return False
-    return True
-
-
-#: ``startup_notice`` token for a start that left a hidden scratch cwd behind.
-HIDDEN_SCRATCH_CWD_NOTICE = "hidden_scratch_cwd_skipped"
-
-
-def _note_skipped_hidden_cwd(provider: Any, skipped_cwd: str) -> None:
-    """Tell the chat its folder could not be reopened, once, on the provider's start."""
-    if not skipped_cwd or getattr(provider, "startup_notice", None) is not None:
-        # A notice the start itself left (a cloud reopen) is not overwritten.
-        return
-    provider.startup_notice = (
-        HIDDEN_SCRATCH_CWD_NOTICE,
-        f"This chat's folder {skipped_cwd} was a temporary folder from an earlier "
-        "run and can't be opened anymore. The chat now works in the default folder.",
-    )
 
 
 async def _session_runs_remotely(session_key: str) -> bool:
@@ -316,9 +304,10 @@ async def _crew_pins_effort(
     rather than once per turn, and never on a session that was already
     skipping the pool for a cheaper reason.
 
-    Failure answers False -- the pre-field behaviour. An unreadable config
-    must not stop a session from starting, and pooling it is only wrong for a
-    crew that pins an effort, which is exactly what could not be read.
+    Failure answers False: the session may still take a pooled process. An
+    unreadable config must not stop a session from starting, and pooling it is
+    only wrong for a crew that pins an effort, which is exactly what could not
+    be read.
     """
     try:
         config = await asyncio.to_thread(self._deps.load_config)
@@ -865,6 +854,9 @@ async def _get_or_create_impl(
     # joined it does not wait out a start it cannot use.
     if speculative and speculative_resume and not (resume_sid or native_fork):
         raise SpeculativeResumeRefused(key)
+    # So would a prefetch of a sid whose load already replayed no turn (recorded below).
+    if speculative and resume_sid and self.state.refused_resume_sids.get(key) == resume_sid:
+        raise SpeculativeResumeRefused(key)
 
     from kiro_crew.session_capabilities import prepare_runtime
 
@@ -887,8 +879,8 @@ async def _get_or_create_impl(
         nonlocal effective_cwd, skipped_hidden_cwd
         self._deps.logger.warning(
             "session %s: not starting in %s, an earlier process's scratch "
-            "directory the sandbox hides from this one; starting in the "
-            "default directory",
+            "directory this one cannot use (hidden by the sandbox, or since "
+            "removed); starting in the default directory",
             key,
             effective_cwd,
         )
@@ -906,6 +898,8 @@ async def _get_or_create_impl(
             _stored_cwd_is_hidden_scratch,
             str(effective_cwd),
             readable_scratch,
+            key,
+            extra_factory_kwargs.get("backend_override"),
         )
     if cwd_is_hidden:
         cwd_kept_by_recorded_tree = False
@@ -922,7 +916,13 @@ async def _get_or_create_impl(
             return False
         if extra_factory_kwargs.get("shared_scratch") is not None:
             return False
-        if not await asyncio.to_thread(_stored_cwd_is_hidden_scratch, str(effective_cwd), None):
+        if not await asyncio.to_thread(
+            _stored_cwd_is_hidden_scratch,
+            str(effective_cwd),
+            None,
+            key,
+            extra_factory_kwargs.get("backend_override"),
+        ):
             return False
         _skip_hidden_cwd()
         # The project profile came from the dropped cwd; the default directory
@@ -966,6 +966,9 @@ async def _get_or_create_impl(
                 bound_profile,
             )
         extra_env = bound_env
+    # KAS approve-for-me: only a session a person opted in starts its engine with
+    # the switch on, and it keys onto a process of its own (``acp.kas_approve_for_me``).
+    extra_env = kas_approve_for_me.session_env(key, extra_env)
 
     # Reconciliation can publish a new template model. Resolve only after
     # that boundary, while retaining an explicit caller model unchanged.
@@ -1048,6 +1051,9 @@ async def _get_or_create_impl(
         # ``""`` is a Kiro request, and under a non-Kiro default the pooled
         # child is on the wrong backend for it too.
         pool_decision = "bypass_backend_override"
+    elif extra_factory_kwargs.get("clear_effort_overlay"):
+        # A pooled kiro-cli child already read the level a recorded Default must drop.
+        pool_decision = "bypass_effort"
     elif _memory_policy.warm_pool_requires_cold_start(owner):
         pool_decision = "bypass_restricted_context"
     elif await _session_runs_remotely(key):
@@ -1069,6 +1075,15 @@ async def _get_or_create_impl(
         # Crew-owned Connection on it kept the vendor's own element instead of
         # the gateway bridge. Cold-starting projects the bridge for this key.
         pool_decision = "bypass_crew_oauth_bridge"
+    elif key.startswith("subagent:") and await asyncio.to_thread(
+        _held_to_parent_denies, owner, key, agent
+    ):
+        # A pooled child's batch was built with no session key, so it holds none of
+        # the denies of the agents above this run. Cold-starting projects them.
+        pool_decision = "bypass_parent_denies"
+    elif await asyncio.to_thread(_session_masks_need_cold_start, key):
+        # A pooled process cannot acquire this session's masks after its spawn.
+        pool_decision = "bypass_session_masks"
     else:
         pool_decision = ""
 
@@ -1136,8 +1151,12 @@ async def _get_or_create_impl(
                     # until the pool agent matches: filesystem work, off the
                     # loop like the config load above.
                     if not pool_model:
+                        # A spec spelling its model "" pins nothing, exactly as one
+                        # with no model key: the warm process runs the backend
+                        # default, and the requested model is switched onto it.
                         pool_model = (
                             await asyncio.to_thread(owner._resolve_agent_model, claim_pool_agent)
+                            or model_scope.DEFAULT_MODEL
                             if claim_pool_agent
                             else None
                         )
@@ -1154,10 +1173,16 @@ async def _get_or_create_impl(
                             _namespace,
                             advertised,
                         )
-                    if self._deps.is_claude_backend(provider):
-                        switch_model = self._deps.to_provider_id(model, "claude_code")
+                    # The id the switch sends is spelled in the harness's model-id
+                    # namespace (``SessionCapabilities.model_id_namespace``). Only
+                    # ``claude_code`` has ids of its own in the registry; every
+                    # other namespace, an unknown backend's ``acp`` included, takes
+                    # kiro's ids.
+                    wire_namespace = self._deps.provider_model_namespace(provider)
+                    if wire_namespace == MODEL_NAMESPACE_CLAUDE_CODE:
+                        switch_model = self._deps.to_provider_id(model, wire_namespace)
                         comparable_pool = (
-                            self._deps.to_provider_id(pool_model, "claude_code")
+                            self._deps.to_provider_id(pool_model, wire_namespace)
                             if pool_model
                             else pool_model
                         )
@@ -1169,7 +1194,9 @@ async def _get_or_create_impl(
                     if pool_model and _foreign_scope:
                         # Harness ownership and account entitlement are
                         # separate decisions. A foreign pin inherits this
-                        # harness's current pooled model.
+                        # harness's current pooled model, and the warm process's
+                        # own startup refusal is not about this pin.
+                        cast(Any, provider).client.model_pin_refused = ""
                         self._deps.logger.info(
                             "Pool post-claim: model %s belongs to another harness, "
                             "not %s; leaving the claimed process on %s",
@@ -1178,6 +1205,9 @@ async def _get_or_create_impl(
                             pool_model,
                         )
                     elif pool_model and switch_model != comparable_pool:
+                        # This claim decides the model afresh, so the warm
+                        # process's refusal of its own pin does not describe it.
+                        cast(Any, provider).client.model_pin_refused = ""
                         _send_model = switch_model
                         if advertised and self._deps.model_is_unusable(switch_model, advertised):
                             # A literal miss can be a stale `<namespace>::`
@@ -1192,12 +1222,20 @@ async def _get_or_create_impl(
                                 switch_model, advertised, provider
                             )
                         if not _send_model:
+                            # The pooled snapshot is one answer from the startup
+                            # race; refuse only if a fresh answer also lacks the
+                            # pin, as the cold-start withhold does.
+                            _send_model = await _revalidated_pin(provider, switch_model, self._deps)
+                        if not _send_model:
                             self._deps.logger.warning(
                                 "Pool post-claim: model %s is not available to this "
                                 "account; leaving the claimed process on %s",
                                 switch_model,
                                 pool_model,
                             )
+                            # The same record a cold start's withhold leaves, so
+                            # a caller that named this model learns it never ran.
+                            cast(Any, provider).client.model_pin_refused = switch_model
                         elif _model_is_a_launch_argument(provider):
                             # The harness takes its model only at launch, so a
                             # switch would relaunch the claimed process: the
@@ -1333,7 +1371,6 @@ async def _get_or_create_impl(
 
         if memory_mode != "persistent":
             resume_sid = None
-        provider_switched = False
         if resume_sid:
             is_claude_now = self._deps.is_claude_provider(provider) or self._deps.is_claude_backend(
                 provider
@@ -1461,6 +1498,16 @@ async def _get_or_create_impl(
                             )
                             if limited:
                                 raise CapabilityStartupError("capability_tool_limits_unsupported")
+                    # A Bot's own chat on a harness that cannot carry its per-session
+                    # spec runs without the app tools its owner turned on: say so.
+                    from kiro_crew.members import is_member_session_key
+
+                    if is_member_session_key(key):
+                        from kiro_crew.bot_chat_app_tools import note_harness_without_app_tools
+
+                        await note_harness_without_app_tools(
+                            key, provider.mate_worker_kit_supported is True
+                        )
                     # The key may have been fenced while this call waited for the
                     # semaphore or the reads above: refuse before a process is
                     # spawned that the registration door would only refuse later.
@@ -1596,6 +1643,8 @@ async def _get_or_create_impl(
         if self._deps.is_acp_provider(provider):
             resumed = cast(Any, provider).client.resumed
         if speculative and speculative_resume and not resumed:
+            if refused_sid := getattr(provider, "_resume_refused_sid", ""):
+                self.state.refused_resume_sids[key] = refused_sid
             raise SpeculativeResumeRefused(key)
 
         async with self._lock:
@@ -1676,6 +1725,7 @@ async def _get_or_create_impl(
                 session.aws_project_profile = bound_profile
                 session.loaded_capabilities = stamp
                 self.state.capability_failures.pop(key, None)
+                self.state.refused_resume_sids.pop(key, None)
                 replay_needed = getattr(provider, "_history_replay_needed", False) is True
                 provider_label = self._deps.provider_label(provider)
                 defer_sid_promotion = (
@@ -1791,7 +1841,7 @@ async def _get_or_create_impl(
                         )
 
                 # Cleanup owns its task slot; allocation only asks the
-                # facade to ensure it at the original registration point.
+                # facade to ensure it once the new session is registered.
                 owner._ensure_cleanup_task()
                 # Fresh semaphore acquisition is synchronous and cannot
                 # wait, so doing it under _lock does not invert lock order.
@@ -1816,7 +1866,10 @@ async def _get_or_create_impl(
             await _end_started_provider(owner, provider)
         else:
             await release_session_lease(provider)
-            owner._dispatch_hard_kill(provider)
+            if _bot_chat_mount_key(provider) is not None:
+                await _end_started_provider(owner, provider)
+            else:
+                owner._dispatch_hard_kill(provider)
         raise
     finally:
         if starting_pid is not None:
@@ -1878,35 +1931,3 @@ async def _get_or_create_impl(
         )
 
     return result
-
-
-def _worker_tool_limited_servers(
-    key: str, mcp_carried: bool = False, native_carried: bool = False
-) -> tuple[str, ...]:
-    """The servers whose single tools worker *key*'s crewmate file turns off.
-
-    With *mcp_carried*, only the limits no MCP deny carries, less the native tools
-    the session's built-in list withholds with *native_carried*. Blocking.
-    """
-    from kiro_crew.execution_context import read_session_execution
-    from kiro_crew.mate_worker import crewmate_tool_limited_servers
-
-    execution = read_session_execution(key)
-    member_id = str(getattr(execution, "member_id", "") or "") if execution is not None else ""
-    return crewmate_tool_limited_servers(
-        member_id, mcp_tool_limits_carried=mcp_carried, native_tool_limits_carried=native_carried
-    )
-
-
-def _crew_oauth_bridges_chat() -> bool:
-    """Whether a chat session must project a Crew-owned Connection bridge. Blocking."""
-    from kiro_crew.connections import crew_oauth
-
-    return crew_oauth.bridges_chat_sessions()
-
-
-def _is_crewmate_worker_key(key: str) -> bool:
-    """Whether *key* is a crewmate's own worker session (``members.is_crewmate_worker_session``)."""
-    from kiro_crew.members import is_crewmate_worker_session
-
-    return is_crewmate_worker_session(key)

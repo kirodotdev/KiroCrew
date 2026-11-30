@@ -22,6 +22,7 @@ from kiro_crew.platform_compat import (  # noqa: F401
     rename_noreplace,
     strip_extended_length_prefix,
 )
+from kiro_crew.user_json import loads_user_json, wide_bom_reason
 
 from .parsers import (
     _SLOT_KEY_RE,
@@ -29,6 +30,7 @@ from .parsers import (
     _entry_is_usable,
     _owns_slot_key,
     _redact,
+    _refuses,
     _usable_name,
     is_sensitive_path,
 )
@@ -199,9 +201,21 @@ def _load_settings() -> dict:
     worker on the backend default and surfaces a notice when a pick stops being
     served.
     """
+    path = _settings_path()
     try:
-        data = json.loads(_settings_path().read_text(encoding="utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        raw = path.read_bytes()
+    except OSError:
+        return {"base_path": "", "model": ""}
+    # A Windows editor may save UTF-16 (PowerShell 5.1's ``Out-File`` default):
+    # it cannot be decoded, so it is named, and the ignored setting is not silent.
+    reason = wide_bom_reason(raw)
+    if reason is not None:
+        logger.warning("Ignoring %s: %s", path, reason)
+        return {"base_path": "", "model": ""}
+    try:
+        # One leading UTF-8 mark (``Set-Content -Encoding UTF8``) is dropped.
+        data = loads_user_json(raw.decode("utf-8"))
+    except (UnicodeDecodeError, json.JSONDecodeError):
         return {"base_path": "", "model": ""}
     if not isinstance(data, dict):
         return {"base_path": "", "model": ""}
@@ -218,7 +232,7 @@ def _load_settings() -> dict:
         # planted here would ride the stamp to the browser. Degrade to inherit;
         # this also fails closed when the security module is unavailable, same
         # as _redact itself. The write path rejects the same shape with a 400.
-        if model and _redact(model) != model:
+        if model and _refuses(model):
             model = ""
         data = {**data, "model": model}
     return data

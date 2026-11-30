@@ -103,13 +103,14 @@ async def _recover_posttoken_transient(
     _prompt_depth: int,
     _queue_recovery: Callable[..., str],
     _stop_pressed: Callable[[], bool],
+    retry_delay: float,
     throttled: bool = False,
 ) -> None:
     """Resume a turn whose stream died on a transient backend error after output.
 
     The partial is already persisted. One CONTINUE re-prompt of the same live
-    session is queued after a short backoff, unless the user intervened during the
-    wait; the one-shot allowance is spent only by a real enqueue.
+    session is queued after *retry_delay* seconds, unless the user intervened during
+    the wait; the one-shot allowance is spent only by a real enqueue.
     """
     # The live session already holds this turn's assembled prompt and history
     # (tokens streamed — ``_turn_emitted`` — and the ACP process stays alive across
@@ -139,7 +140,7 @@ async def _recover_posttoken_transient(
     # reading "resuming…" forever.
     _will_recover = not _should_suppress_requeue(slot) and _prompt_depth == 0
     if _will_recover:
-        # A throttle is the provider's answer, not a dropped connection.
+        # A throttle is an answer, not a dropped connection.
         if throttled:
             _notice, _text = TRANSIENT_NOTICE_THROTTLE_RESUMING, TRANSIENT_THROTTLE_RESUMING_TEXT
         else:
@@ -153,7 +154,7 @@ async def _recover_posttoken_transient(
     else:
         _append_transient_give_up(slot, throttled)
     if _will_recover:
-        _delay = transient_retry_delay(1)  # single short backoff (one-shot)
+        _delay = retry_delay
         logger.info(
             "Transient backend 5xx AFTER emit in slot %s — one-shot "
             "CONTINUE re-prompt of live session in %.1fs: %s",
@@ -902,7 +903,7 @@ async def _on_acp_transient_retry(turn: _ChatTurn, exc) -> None:
                 continue
             _tail = _row
             break
-        # A throttle is the provider's answer, not a dropped connection, so
+        # A throttle is an answer, not a dropped connection, so
         # its row says so.
         if _throttled:
             _notice, _notice_text = (
@@ -1255,6 +1256,14 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
         # by the enqueue.
         _announce_fallback_swap(turn, exc, _fb_candidate)
         slot._posttoken_retry_used = False
+    _throttled = acp_error_is_throttle(exc)
+    # A throttle waits out the provider's window before the same model hears the
+    # continue; a move to a fallback candidate keeps the short wait, as the
+    # pre-token swap does.
+    if _throttled and not _fb_candidate:
+        _retry_delay = throttle_retry_delay(1)
+    else:
+        _retry_delay = transient_retry_delay(1)
     await _recover_posttoken_transient(
         slot,
         _msg,
@@ -1264,7 +1273,8 @@ async def _on_acp_posttoken_transient(turn: _ChatTurn, exc, _fb_candidate: str =
         _prompt_depth=_prompt_depth,
         _queue_recovery=functools.partial(_queue_recovery, turn),
         _stop_pressed=functools.partial(_stop_pressed, turn),
-        throttled=acp_error_is_throttle(exc),
+        retry_delay=_retry_delay,
+        throttled=_throttled,
     )
     if _fb_candidate and not slot._posttoken_retry_used:
         # The candidate's continue was dropped (Stop, a follow-up or a steer during the

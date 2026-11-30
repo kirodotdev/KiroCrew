@@ -28,6 +28,11 @@ to custom agents, needs an explicit owner decision.
   a server is an approved per-template addition, kept outside the spec file in
   `src/kiro_crew/template_mcp_additions.py` and merged ADD-only by
   `_merge_template_additions` in the same installer.
+- **Told its worker's servers.** Each turn's context can carry a `[WORKER MCP]`
+  block naming the worker's MCP servers with one short description each
+  (`src/kiro_crew/context_assembly/worker_mcp.py`). That is text only: no
+  mount, grant or tool schema reaches the conductor. A Bot's own chat gets the
+  same block for its worker.
 - **Skills.** `_conductor_spec` maps the skills its prompt names
   (`goal-conductor`, `dashboard`, `widgets`, `living-ui`, `artifacts`) with
   `skill_resources.map_prompt_skills`. A mapped agent loads only its mapped
@@ -45,7 +50,9 @@ to custom agents, needs an explicit owner decision.
   (`_mirror_worker_skill_resources` in the same file). With none it is a
   whole-catalog template (`WHOLE_CATALOG_TEMPLATES` in
   `src/kiro_crew/agent_discovery_parts/skill_scope.py`) and sees every skill in
-  the catalog, a newly installed one included.
+  the catalog, a newly installed one included. Its triggers fire only over a
+  list its conductor passes (`session_create(skills=...)`), which narrows
+  matching and nothing else ([context-management](context-management.md)).
 
 ## Mate conductor
 
@@ -115,6 +122,19 @@ to custom agents, needs an explicit owner decision.
   line copied when it was added; every other server keeps the line its file
   recorded
   (`docs/system-specs/modules/crew-mode.md`, "Conductor and worker").
+- **When the mate's owner lets its workers conduct** (`agents.<name>.worker_conducts`,
+  off by default). A worker the mate's own thread opened then also gets, at
+  session start: the dashboard session-control server as a session-level entry,
+  the way the thread gets it (`members.mounts_session_control`, never from the
+  spec); the conductor-mode dashboard grants, the conductor's work-ledger
+  grants and the `worker.conducts` prompt piece on its projected spec
+  (`mate_worker_conducts.conducting_worker_kit`, through the governance ceiling
+  and the mate's own revocations and held limits); and the `goal-conductor` skill mapped
+  only when the spec already maps a `skill://` entry, since an unmapped worker
+  reaches the whole catalog, that skill included. A worker a worker opened, and
+  every worker of a mate whose switch is off, gets none of it
+  (`docs/system-specs/modules/crew-mode.md`, "A Bot's worker conducts only when
+  its owner says so").
 - **How a new server or skill gets there.** Only by adding it to that mate:
   in chat, when the mate asks with `request_capabilities` and the user applies
   the card (`src/kiro_crew/mcp_mate.py`), or in the mate's **Abilities**

@@ -27,11 +27,11 @@ const waiting = (key: string, extra: Record<string, unknown> = {}) => ({
 
 /** Mount the stack and let its worker-list read settle inside act, so no state
  *  update lands after a test has ended (edge review R2 F8: no act() warnings). */
-async function renderCards(slots: unknown[]) {
+async function renderCards(slots: unknown[], compact = false) {
   const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } })
   const store = createTestStore({ dashboard: { slots } } as never)
   await act(async () => {
-    render(<QueryClientProvider client={qc}><Provider store={store}><CrewApprovalCards root="root" /></Provider></QueryClientProvider>)
+    render(<QueryClientProvider client={qc}><Provider store={store}><CrewApprovalCards root="root" compact={compact} /></Provider></QueryClientProvider>)
   })
   return store
 }
@@ -195,6 +195,52 @@ describe('CrewApprovalCards (owner decision B)', () => {
     await renderCards([{ ...row, pending_approval_info: { ...row.pending_approval_info, tool_input: long } }])
     const pre = screen.getByRole('region', { name: 'The exact tool input' })
     expect(pre.textContent).toBe(long)
+  })
+
+  it('keeps a first-use AWS card on the full form in the compact stack, its text beside Approve', async () => {
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const aws = waiting('aws')
+    const text = 'Account: 000000000000\nRole: MadeUpVerifyRole'
+    await renderCards([
+      waiting('plain'),
+      { ...aws, pending_approval_info: { ...aws.pending_approval_info, tool: '@kirocrew-core/aws_access', tool_input: text, trust_grantable: undefined, aws_first_use: '1' } },
+    ], true)
+    const [plain, card] = screen.getAllByTestId('crew-approval-card')
+    // The compact row folds its input behind Details.
+    expect(within(plain).getByTestId('crew-approval-details')).not.toHaveAttribute('open')
+    expect(within(card).queryByTestId('crew-approval-details')).not.toBeInTheDocument()
+    expect(within(card).getByRole('region', { name: 'The exact tool input' }).textContent).toBe(text)
+    expect(within(card).getByRole('button', { name: 'Approve' })).toBeInTheDocument()
+  })
+
+  it('styles an edit diff line by line and still shows every character of it', async () => {
+    const diff = [
+      '--- /home/u/project/src/app.ts',
+      '+++ /home/u/project/src/app.ts',
+      '@@ -1,3 +1,3 @@',
+      ' keep',
+      '-old line',
+      '+new line',
+      '',
+    ].join('\n')
+    api.crewWorkers.mockResolvedValue({ root: 'root', workers: [] })
+    const row = waiting('d')
+    await renderCards([{ ...row, pending_approval_info: { ...row.pending_approval_info, tool: 'Replace in File', tool_kind: 'edit', tool_input: diff } }])
+    const pre = screen.getByRole('region', { name: 'The exact tool input' })
+    expect(pre.textContent).toBe(diff)
+    const kinds = Array.from(pre.querySelectorAll('[data-diff-line]')).map(el => [el.getAttribute('data-diff-line'), el.textContent])
+    expect(kinds).toEqual([
+      ['old-header', '--- /home/u/project/src/app.ts'],
+      ['new-header', '+++ /home/u/project/src/app.ts'],
+      ['hunk', '@@ -1,3 +1,3 @@'],
+      ['ctx', ' keep'],
+      ['del', '-old line'],
+      ['add', '+new line'],
+      ['ctx', ''],
+    ])
+    // Nothing in the approved text becomes a control.
+    expect(within(pre).queryAllByRole('link')).toHaveLength(0)
+    expect(within(pre).queryAllByRole('button')).toHaveLength(0)
   })
 
   it('says so when the worker list cannot be read, and keeps the cards decidable', async () => {

@@ -1,5 +1,6 @@
 import { useSyncExternalStore } from 'react'
 import { isEmbeddedPane } from '../lib/embedded'
+import { useIsTouchDevice } from './useIsTouchDevice'
 
 /**
  * Focus mode — the dashboard's chrome (top bar + left nav rail) leaves the shell
@@ -63,6 +64,19 @@ export function useFocusMode() {
     enabled: value,
     toggle: () => setFocusModeEnabled(!enabled),
   }
+}
+
+/**
+ * Whether this window offers focus mode at all: never on the phone form
+ * (`isMobile`) or on a touch screen at any width (`useIsTouchDevice`). The
+ * hidden chrome comes back only on hover, and a tap's replayed mouseenter opens
+ * nothing, so turning the mode on there would strand the user. Every surface
+ * that offers the mode reads this one answer: the shell's gate and its top-bar
+ * toggle, and the Focus mode tip beside "Thinking…".
+ */
+export function useFocusModeOffered(isMobile: boolean): boolean {
+  const touchDevice = useIsTouchDevice()
+  return !isMobile && !touchDevice
 }
 
 /**

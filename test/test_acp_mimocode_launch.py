@@ -20,6 +20,7 @@ from kiro_crew.acp.client import AcpClient, AcpToolGateUnroutable
 from kiro_crew.acp.harness import mimocode as mimocode_mod
 from kiro_crew.acp.harness.base import SpawnContext
 from kiro_crew.agent_sdk.backends import ACP_BACKEND_MIMOCODE
+from kiro_crew.testing.ids import UNALLOCATABLE_PID
 
 # Copied from test_acp_mimocode_backend.py: a test module never imports a sibling.
 _HOST_MIMO_ENV = (
@@ -256,8 +257,9 @@ def test_the_floor_and_the_version_gate_precede_the_read_back(monkeypatch, tmp_p
     rig.run()
     names = rig.names()
     assert (
-        names.index("session_mcp")
-        < names.index("preflight")
+        names.index("preflight")
+        < names.index("resolve")
+        < names.index("session_mcp")
         < names.index("wrap_version")
         < names.index("version_probe")
         < names.index("reclaim_version")
@@ -509,7 +511,7 @@ def _live_client(tmp_path, monkeypatch, mounted: list[str], backend: str = ACP_B
     client._session_key = "dashboard:mimo-live"
     client._session_mcp_cache = [{"name": name} for name in mounted]
     client._kill_process = AsyncMock(return_value=None)
-    client._process = SimpleNamespace(stdin=object(), returncode=None)
+    client._process = SimpleNamespace(stdin=object(), returncode=None, pid=UNALLOCATABLE_PID)
     written: list[dict] = []
 
     async def _write(data, request_id, *, before_write=None):
