@@ -548,6 +548,49 @@ def test_alias_answers_keep_the_launch_binding(spelling, answer, bound, current,
     assert folder_use.effective_answer(spelling, {other: answer}, bindings, current) == expected
 
 
+@pytest.mark.parametrize("stale", ["ns-srv", "ns/srv"])
+@pytest.mark.parametrize("site", ["agent spec", "settings mcp.json"])
+def test_an_alias_twins_stale_answer_leaves_the_exact_name_routed(tmp_path, site, stale):
+    """One twin keeps its launch-bound ``not_used``; the other's went stale with its launch.
+
+    A settings server is injected under its alias key, so ``ns/srv`` stays out
+    there while ``ns-srv`` is kept per chat, rather than take that twin's name.
+    """
+    from kiro_crew.mcp_gateway.rewriter import (
+        _WRAPPER_MARKER,
+        _injectable_settings_servers,
+        _rewrite_single_spec,
+    )
+
+    names = frozenset({"ns/srv", "ns-srv"})
+    (fresh,) = names - {stale}
+    facts = folder_use.FolderDeclarations(launches={"ns/srv": {"a"}, "ns-srv": {"b"}})
+    bindings = {fresh: facts.launch(fresh), stale: "old"}
+    excluded = facts.per_chat(
+        names, {"ns-srv"}, frozenset(), dict.fromkeys(names, "not_used"), bindings
+    )
+    assert excluded == {stale}
+    servers = {name: {"command": _APPROVED_CMD, "args": [name]} for name in names}
+
+    if site == "settings mcp.json":
+        routed = set(
+            _injectable_settings_servers({"mcpServers": servers}, names, roots_excluded=excluded)
+        )
+    else:
+        spec, _wrapped = _rewrite_single_spec(
+            {"name": "a", "tools": ["*"], "mcpServers": servers},
+            stubs_dir=tmp_path / "stubs",
+            socket_path=tmp_path / "gw.sock",
+            work_dir=tmp_path / "wd",
+            sandbox_mode="auto",
+            approval_mode="interactive",
+            stub_servers=names,
+            roots_excluded=excluded,
+        )
+        routed = {name for name, entry in spec["mcpServers"].items() if entry.get(_WRAPPER_MARKER)}
+    assert routed == ({fresh} if site == "agent spec" or fresh == "ns-srv" else set())
+
+
 @pytest.mark.parametrize("source", ["service", "member"])
 def test_crewmate_declarations_join_the_same_name_wide_facts(
     tmp_path, toggle_home, monkeypatch, source

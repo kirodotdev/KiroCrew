@@ -122,7 +122,8 @@ _FINGERPRINT_NAME = ".rewrite-fingerprint"
 # 15: an agent's own server is wrapped only when its ``tools`` names it.
 # 16: unchanged launches inherit their pre-fold approval instead of a cached refusal.
 # 17: roots-requesting servers with vault references keep their gateway stubs.
-_FINGERPRINT_SCHEMA = 17
+# 18: a routed name's own folder decision wins over its alias twin's.
+_FINGERPRINT_SCHEMA = 18
 
 # The fingerprint inputs of the latest pass into each overlay directory, kept so
 # a caller can read the settings a pass was built from without a second scan.
@@ -1523,6 +1524,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _admit_launch,
         _build_stub_entry,
         _hashable_args,
+        _kept_per_chat,
         _named_in_tools,
         _refusing_stub_entry,
         is_unpoolable,

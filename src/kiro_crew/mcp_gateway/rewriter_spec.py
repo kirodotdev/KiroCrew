@@ -517,6 +517,11 @@ def _note_declared(approvals: LaunchApprovals | None, servers: Any) -> None:
         approvals.note_declared(name)
 
 
+def _kept_per_chat(name: str, roots_excluded: frozenset[str], decided: frozenset[str]) -> bool:
+    """A name the folder rule decided keeps its own answer; any other spelling reads its alias's."""
+    return name in roots_excluded if name in decided else roots_observed(name, roots_excluded)
+
+
 def _rewrite_single_spec(
     spec: dict[str, Any],
     *,
@@ -714,7 +719,7 @@ def _rewrite_single_spec(
         # stub nothing pointed at, and a dashboard row that read "stub" for a
         # server that had none. One source of truth instead.
         # The name-wide decision already includes every declaration's vault facts.
-        if roots_observed(name, roots_excluded):
+        if _kept_per_chat(name, roots_excluded, stub_servers):
             new_servers[name] = {k: v for k, v in entry.items() if k != "poolable"}
             continue
         if name not in stub_servers and not (
@@ -1082,7 +1087,11 @@ def _injectable_settings_servers(
             # HTTP/SSE — no stub needed; kiro-cli merges it from the real
             # settings file. A placeholder ``command`` does not make it stdio.
             continue
-        if roots_observed(name, roots_excluded):
+        # Injected under its alias key, it would take the name of a twin kept per chat.
+        if (
+            _kept_per_chat(name, roots_excluded, stub_servers)
+            or mcp_server_alias(name) in roots_excluded
+        ):
             continue
         if not (name in stub_servers or mcp_server_alias(name) in stub_servers):
             # Not stubbed: leave it to kiro-cli's own merge of the real

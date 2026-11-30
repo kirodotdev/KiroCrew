@@ -128,7 +128,11 @@ Management, and the answer is stored in `mcp_gateway.cwd_use` (`uses_cwd`,
   The fingerprint keeps `stub_servers` and the managed-launch signature based on
   the configured roster. `roots_excluded` holds only the names the common check
   made per-chat; it invalidates cached overlays without changing the live refresh
-  policy.
+  policy. The rewriter reads it by exact name for a name the check decided, so a
+  name the check routes is wrapped even when an alias twin is kept per chat. A
+  spelling the check did not decide (a raw settings key whose alias is routed)
+  stays per chat when any name sharing its alias does, and a settings server,
+  injected under its alias key, also stays out while that key is kept per chat.
   Config hints such as a `.` argument are not read; an unknown server is asked.
 
 The answer only gates routing today. Whether `work_dir` joins the pool signature
