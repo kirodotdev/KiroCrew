@@ -1911,6 +1911,20 @@ owner-authorized store. An old `/settings/overview?view=memory…` link (or bare
 a member view. Settings draws the page's one back row and the Memory title, so a
 phone shows "‹ Account & Settings" and "Memory" above the store picker.
 
+The page re-reads its whole view (lessons, rows, every count, backups) on the
+dashboard's refresh signal, after a turn that changed the store list, and each
+time the user comes back to it: the tab shown again after it was hidden, or the
+window focused again after it lost focus (`memoryPage/useReturnCount.ts`). A
+memory change made from a terminal (`kirocrew learn remove`, `kirocrew memory
+backup`) sends the page no event, so that return brings it up to date. A page
+left shown (focused or not; a hidden tab does not tick) also re-reads its whole
+view every 30 s (`MEMORY_PAGE_POLL_MS`), whether or not the store list's counts
+moved: a removed row and an added one leave the counts as they were. The timer
+and the re-read on a tab shown again are `lib/pollWhileVisible.ts`'s. Neither
+the return nor the timer re-reads while a draft is open or a document editor
+has focus (a pending read disables the editor and drops its focus); closing the
+draft, or the next tick after the editor loses focus, catches up.
+
 The Memories list filters on the lesson fields, the write origin (Source), an
 experience's tags and, on a bot's store, the **Channel** (`surface`) and
 **Member** (`crew`) that wrote each row (`memory_record_facets.FACET_GROUPS`; a
