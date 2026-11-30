@@ -11,7 +11,6 @@ BUILTIN_NAMES: list[str] = [
     "dev_fleet",
     "issue_radar",
     "ops_mission_control",
-    "papyrus",
     "mochi",
     "spec_builder",
 ]

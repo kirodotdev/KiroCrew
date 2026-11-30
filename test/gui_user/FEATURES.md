@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 264 | 42 | 160 | 13 | 25 | 24 |
+| **All features** | 263 | 42 | 160 | 13 | 25 | 23 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -42,7 +42,7 @@ under `scenarios/` says how the lane checks it.
 | Artifacts (`artifacts`) | 10 | 1 | 5 | 0 | 3 | 1 |
 | File viewer & project files (`files`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
-| Apps & App Store (`apps`) | 19 | 3 | 7 | 2 | 5 | 2 |
+| Apps & App Store (`apps`) | 18 | 3 | 7 | 2 | 5 | 1 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Dev Fleet (`dev-fleet`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Schedule (cron jobs) (`schedule`) | 6 | 2 | 4 | 0 | 0 | 0 |
@@ -62,7 +62,7 @@ under `scenarios/` says how the lane checks it.
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
 | Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 155 · P3 62. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 155 · P3 61. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -481,7 +481,6 @@ Features the lane cannot drive on its target. Listed so the gap is a decision, n
 | excluded | `knowledge-fetch-url-source` | knowledge | Add a URL source that is fetched and ingested | No external account is involved, the blocker is outbound network, which the target does not have, so the fetch fails by construction and the flow is unobservable here. |
 | excluded | `artifacts-widget-auto-registration-from-chat` | artifacts | A chat-rendered mcwidget is auto-registered as an artifact | Not reachable on the fake backend; requires a model that emits widget markup. |
 | excluded | `browser-panel-load-dev-server-preview` | browser-panel | Load a locally served dev-server URL into the Browser tab iframe | The target's managed browser policy (URLBlocklist * with only the gateway origin allowed) makes any dev-server iframe fail by construction, so the behaviour cannot be observed on this harness; it is web-capable elsewher… |
-| excluded | `app-papyrus-create-compile` | apps | Papyrus: create a paper, edit LaTeX, and compile to PDF | Excluded: compiling to PDF needs a TeX toolchain the lane's runner image does not install, so the asserted end state is unreachable; a create-and-edit-only scenario without compile could be nightly. Paper creation and e… |
 | excluded | `apps-migration` | apps | App migration | Excluded until a fixture ships an orphaned app: no tests_fixtures seed carries one, so the migration page (/apps/migrate/<name>) is unreachable on the target. Page renders from fixture state and mutates only fixture sta… |
 | excluded | `schedule-agent-chat-egress` | api | Agent chat egress | No UI and requires a live provider; not pixel-testable. |
 | excluded | `schedule-session-control` | api | Session control | No UI; side effects show up as ordinary sessions covered elsewhere. |

@@ -246,9 +246,7 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         #
         # `download_to` also RETURNS its failure string with the url cut to
         # scheme+host and the exception reduced to its type, never `{exc}`. The
-        # callers own where that string goes: Papyrus's Tectonic install puts it in
-        # its install state, and the app's own routes hand that to the dashboard.
-        # That app module calls no redactor itself, so it is not listed.
+        # callers own where that string goes.
         "asset_downloader.py",
         "feature_videos_manifest.py",
         # Same transfer-side hygiene for the KAS engine installer: a fetch failure
@@ -1432,7 +1430,6 @@ NON_EGRESS_REDACTION_MODULES: frozenset[str] = frozenset(
         "apps/builtins/issue_radar/backend/http_routes/ai.py",
         "apps/builtins/issue_radar/backend/http_routes/recommendations.py",
         "apps/builtins/issue_radar/backend/http_routes/tagging.py",
-        "apps/builtins/papyrus/backend/routes.py",
         # A behavior-preserving decomposition of the Spec Builder app backend.
         # These modules still feed the same app-owned HTTP/dashboard surface; the
         # split adds no transport or audience and therefore no posture sink.

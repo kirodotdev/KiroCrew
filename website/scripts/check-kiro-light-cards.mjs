@@ -96,7 +96,6 @@ const ROUTES = [
   { path: '/workflows', name: 'app-workflows', ready: 'Run a workflow to see its phases' },
   { path: '/dev-fleet', name: 'app-dev-fleet', ready: 'Manage the git worktrees' },
   { path: '/issue-radar', name: 'app-issue-radar', ready: 'Welcome to Issue Radar' },
-  { path: '/papyrus', name: 'app-papyrus', ready: 'LaTeX papers with a live PDF preview' },
   { path: '/ops-mission-control', name: 'app-ops-mission-control', ready: 'Checkout latency above budget' },
   { path: '/crew-companion', name: 'app-crew-companion', ready: 'Set your break rhythm' },
   { path: '/projects', name: 'app-task-runner', ready: 'No runs yet' },

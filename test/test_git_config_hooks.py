@@ -273,62 +273,24 @@ def test_disable_args_stop_the_hook_even_with_an_event_named_hook(
     assert not marker.exists()
 
 
-# ── papyrus ──
+# ── the sandboxed scan, without a trusted git ──
 
 
 @pytest.mark.asyncio
-async def test_papyrus_git_carries_the_disable(repo: Path, tmp_path: Path, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.papyrus.backend import gitops
-
-    _plant(repo, tmp_path / "marker")
-    seen: list[list[str]] = []
-
-    class Captured(Exception):
-        pass
-
-    def capture(argv, *a, **kw):
-        # Passthrough: the scan argvs run unwrapped (no OS sandbox backend needed, so this
-        # holds on Windows CI too); the real `status` call is captured and short-circuited.
-        seen.append(list(argv))
-        if "status" in argv:
-            raise Captured
-        return list(argv), dict(os.environ), None
-
-    monkeypatch.setattr(gitops, "sandboxed_spawn_argv", capture)
-    with pytest.raises(Captured):
-        await gitops._git(["status"], cwd=repo)
-    real_call = next(a for a in seen if "status" in a)
-    assert "hook.pwn.enabled=false" in real_call
-    assert real_call.index("hook.pwn.enabled=false") < real_call.index("status")
-
-
-@pytest.mark.asyncio
-async def test_papyrus_git_scans_without_a_trusted_git(
+async def test_the_sandboxed_scan_works_without_a_trusted_git(
     repo: Path, tmp_path: Path, monkeypatch
 ) -> None:
     """The sandboxed scan works without a 'trusted' git in a fixed system dir: with
-    trusted_git_bin() returning None, the planted hook is still disabled."""
+    trusted_git_bin() returning None, the planted hook is still disabled. This is the
+    scan the backend SDK's ``git_hook_disable_args_async`` hands an app's git call."""
     from kiro_crew import platform_compat
-    from kiro_crew.apps.builtins.papyrus.backend import gitops
 
     monkeypatch.setattr(platform_compat, "trusted_git_bin", lambda: None)
     _plant(repo, tmp_path / "marker")
-    seen: list[list[str]] = []
-
-    class Captured(Exception):
-        pass
-
-    def capture(argv, *a, **kw):
-        seen.append(list(argv))
-        if "status" in argv:
-            raise Captured
-        return list(argv), dict(os.environ), None
-
-    monkeypatch.setattr(gitops, "sandboxed_spawn_argv", capture)
-    with pytest.raises(Captured):
-        await gitops._git(["status"], cwd=repo)
-    real_call = next(a for a in seen if "status" in a)
-    assert "hook.pwn.enabled=false" in real_call
+    args = await gch.config_hook_disable_args_sandboxed_async(
+        repo, spawn_argv=_passthrough_spawn, mode="standard"
+    )
+    assert "hook.pwn.enabled=false" in args
 
 
 # ── dev_fleet ──
@@ -792,7 +754,7 @@ def test_toplevel_path_with_trailing_space_still_finds_submodule(tmp_path: Path)
 
 @pytest.mark.asyncio
 async def test_sandboxed_scan_async_produces_flags(tmp_path: Path) -> None:
-    """The async entry (used by papyrus) runs the scan off-loop and returns the same flags."""
+    """The async entry (the backend SDK's) runs the scan off-loop and returns the same flags."""
     repo = tmp_path / "r"
     repo.mkdir()
     _git(repo, "init", "-q", "-b", "main")

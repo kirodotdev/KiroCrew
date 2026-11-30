@@ -5951,13 +5951,6 @@
 0.207 test/test_packaged_docs_runtime_facts_b81.py
 1.124 test/test_packaging_build_refactor_facade.py
 0.610 test/test_page_cache_prefetch.py
-0.220 test/test_papyrus_doc_title.py
-10.134 test/test_papyrus_gitops.py
-2.720 test/test_papyrus_latex.py
-8.696 test/test_papyrus_routes.py
-1.354 test/test_papyrus_routes_clone_title.py
-7.613 test/test_papyrus_store.py
-3.840 test/test_papyrus_tectonic.py
 0.145 test/test_parse_options.py
 0.429 test/test_parse_time_string_tz.py
 0.708 test/test_parsed_agents_cache.py

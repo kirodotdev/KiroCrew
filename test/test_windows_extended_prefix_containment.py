@@ -15,7 +15,6 @@ spelling of an inside path is accepted, and an outside path is still refused.
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
 
 import pytest
@@ -94,16 +93,6 @@ def test_steering_contained(tree, monkeypatch) -> None:
     _prefix_resolve_of(monkeypatch, inside)
     assert _contained(inside, root)
     assert not _contained(outside, root)
-
-
-def test_papyrus_safe_child(tree, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.papyrus.backend.store import PathRejected, safe_child
-
-    root, inside, _outside = tree
-    _prefix_resolve_of(monkeypatch, inside)
-    assert safe_child(root, "inside.txt")
-    with pytest.raises(PathRejected):
-        safe_child(root, "../outside/f.txt")
 
 
 def test_subagent_validate_cwd(tree, monkeypatch) -> None:
@@ -209,30 +198,6 @@ def test_the_channel_upload_gate_refuses_a_verbatim_only_name(monkeypatch) -> No
     assert response is not None and response.status == 403
     assert resolved is None and raw is None
     assert denials and denials[-1].startswith("verbatim_only_name:")
-
-
-def test_papyrus_keeps_the_main_document_when_one_realpath_is_prefixed(tree, monkeypatch) -> None:
-    from kiro_crew.apps.builtins.papyrus.backend import store
-
-    root, _inside, _outside = tree
-    main = root / "main.tex"
-    main.write_text("x", encoding="utf-8")
-    real_realpath = os.path.realpath
-    calls: list[str] = []
-
-    def fake(path, *a, **k):  # type: ignore[no-untyped-def]
-        out = real_realpath(path, *a, **k)
-        if sys._getframe(1).f_code.co_name != "delete_file":
-            return out  # ``Path.resolve`` reads ``realpath`` too; leave those plain
-        calls.append(out)
-        # Only the first operand (the delete target) keeps the prefix, as in the race.
-        return _prefixed(out) if len(calls) == 1 else out
-
-    monkeypatch.setattr(os.path, "realpath", fake)
-    with pytest.raises(ValueError, match="main document"):
-        store.delete_file(root, "main.tex")
-    assert len(calls) == 2
-    assert main.exists()
 
 
 def test_subagent_run_dir_containment(tree, monkeypatch) -> None:

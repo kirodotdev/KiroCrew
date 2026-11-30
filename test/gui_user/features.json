@@ -6,14 +6,14 @@
     "nightly": 160,
     "native-only": 13,
     "needs-secret": 25,
-    "excluded": 24,
-    "total": 264
+    "excluded": 23,
+    "total": 263
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
     "P2": 155,
-    "P3": 62
+    "P3": 61
   },
   "per_feature": {
     "chat": {
@@ -126,7 +126,7 @@
       "nightly": 7,
       "native-only": 2,
       "needs-secret": 5,
-      "excluded": 2
+      "excluded": 1
     },
     "task-runner": {
       "smoke": 1,
@@ -3762,33 +3762,6 @@
         "app-ops-mission-control-board"
       ],
       "component": "website/src/apps/ops-mission-control/OpsMissionControlPage.tsx"
-    },
-    {
-      "id": "app-papyrus-create-compile",
-      "feature": "apps",
-      "title": "Papyrus: create a paper, edit LaTeX, and compile to PDF",
-      "user_story": "As an author, I want to write LaTeX beside a live PDF preview and compile on save, so that errors jump to the offending line.",
-      "start_url": "/papyrus",
-      "entry_path": "Enable Papyrus > Rail > Papyrus > New paper > edit source > Cmd/Ctrl+S to compile > view PDF",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Compile needs tectonic or pdflatex preinstalled on PATH in the nightly image (the one-click managed Tectonic install needs network and is unavailable). Clone/push needs non-interactive git credentials and is out of scope."
-      },
-      "runnable": "excluded",
-      "estimated_steps": 5,
-      "rationale": "Excluded: compiling to PDF needs a TeX toolchain the lane's runner image does not install, so the asserted end state is unreachable; a create-and-edit-only scenario without compile could be nightly. Paper creation and editing are local; compile needs a TeX toolchain preinstalled in the nightly image, and git remote flows would be needs-secret.",
-      "source": [
-        "src/kiro_crew/apps/builtins/papyrus/app.json",
-        "website/src/apps/papyrus/PapyrusPage.tsx",
-        "website/src/apps/papyrus/ProjectList.tsx"
-      ],
-      "priority": "P3",
-      "merged_from": [
-        "app-papyrus-create-compile"
-      ],
-      "component": "website/src/apps/papyrus/PapyrusPage.tsx"
     },
     {
       "id": "apps-migration",
