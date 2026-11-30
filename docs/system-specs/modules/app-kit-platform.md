@@ -8413,7 +8413,8 @@ backend SDK names, each by reference: the Windows sharing-violation retries,
 `RENAME_NOREPLACE_AVAILABLE`, and `iter_fence_spans`, with `hide_data_home_secrets` on
 the spawn names (§40), `ctx.appearance_packs` (§48), and on `ctx.chat_slots` the
 `project` and `model` of `open`, an `archive` that keeps a slot whose cancelled turn
-still runs, and a `send` that checks its `sendId` (§41). Several seams
+still runs, and a `send` that checks its `sendId` (§41); level 21 also resolves a spawned
+backend's platform context inside the backend SDK, under no new name (§40). Several seams
 share level 7, three share level 8, the open batch that level 10 starts shares level 10, and the backend SDK
 batches share levels 14, 17, 18 and 21, so an app that needs one
 feature-detects it (the manifest key or attribute, or the SDK export), never the level alone. An app reads `ctx.sdk_level` or the SDK export to detect an
@@ -11214,9 +11215,34 @@ is no predicate, constant or argv builder but the edition's composition root, wh
 reads the operator's config, runs companion discovery and the companion's code,
 registers ACP backends and speech providers and installs the whole platform context,
 its identity and credential providers included, as the calling process's global. What
-the spawned backends that call it need is for the SDK's own spawn and scrub names to
-resolve a context on a non-standalone edition, which is a gap to close inside the SDK,
-not a name to offer.
+the spawned backends that call it need is for the SDK's own names to resolve a context
+on a non-standalone edition, and from level 21 they do, inside the SDK and under no
+name (`backend_sdk/_platform.py`): the four spawn names, the two git hook names,
+`scrub_outbound` and `audit_log` first call
+`platform.bootstrap.resolve_context_unbooted` (the async names on a worker thread),
+after their own argument checks and before the control runs. An installed context
+(the gateway's, an in-process app's, a backend that booted itself) and the standalone
+default are kept as they are. Otherwise the context is composed and checked by boot's
+own steps (`_composed_and_checked`: companion discovery behind the admission gate, the
+contract version, the security floor and every ceiling gate), because the edition's
+sandbox dirs, credential patterns and ceiling are the companion's and come from nowhere
+else, and only its policy slots are installed (`bootstrap.UNBOOTED_POLICY_SLOTS`:
+`sandbox`, `credentials`, `security`, `denied_rules`, `agent_executable` and
+`governance`, the slots the SDK's own controls read), over the public default for every
+other slot. `credentials` there is the redaction's pattern policy and holds no secret.
+So the app's process holds none of the edition's credential-bearing providers: its
+`identity`, `agent_identity` (workload token vending), `browser_credentials`
+(session cookies), model `providers`, `speech`, `tunnel`, `remote_provisioners` and the
+rest answer as the open-source defaults, which vend, hand out and watch nothing. A slot
+added to the context later is a default there too unless it is named a policy slot.
+The companion's code still runs to compose; what it composes beyond the policy is not
+installed. None of boot's registrations run (no edition ACP backend, no `agent_backend` narrowing, no
+publish provider, no STT re-read), and a composition boot refuses raises
+`PlatformCompositionError` from the name and runs nothing. The other names resolve
+none: they read no context, or, as the exfiltration-URL check reads the edition's
+exempt hosts, read only an installed one and answer more strictly without it. So the
+package stays cheap to import and a path check loads no edition. A backend on a
+level-21 host can drop its own `boot_platform` call.
 Vetted for level 18 and left out: `platform_compat.find_port_listeners`, `get_ppid` and
 `kill_process_tree` (and its async form). Each takes any port or pid, so it lists or
 signals processes the app did not start, the gateway's own and, on Windows, other
@@ -11247,8 +11273,8 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/pinned.py`, `apps/backend_sdk/content.py`,
 `apps/backend_sdk/git_hooks.py`, `apps/backend_sdk/tools.py`,
 `apps/backend_sdk/download.py`, `apps/backend_sdk/git_scope.py`,
-`apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/download_sdk.py`,
-`apps/audit_sdk.py`
+`apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
+`platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
 (`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
 `ctx.audit`, `ctx.verified_download`), `apps/agent_template_values.py` (`host_values`),
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
@@ -11260,7 +11286,8 @@ Pinned by `test/test_app_backend_sdk.py`, `test/test_app_backend_sdk_file_gate.p
 `test/test_app_backend_sdk_git_hooks.py`, `test/test_app_backend_sdk_output_cap.py`,
 `test/test_app_backend_sdk_tools.py`, `test/test_app_backend_sdk_hidden_dirs.py`,
 `test/test_app_backend_sdk_download.py`, `test/test_app_backend_sdk_by_reference.py`,
-`test/test_audit_sdk.py` and `test/test_builtin_adoption_pins.py`.
+`test/test_app_backend_sdk_platform_context.py`, `test/test_audit_sdk.py` and
+`test/test_builtin_adoption_pins.py`.
 App authors: `docs/app-kit/api-reference.md` § Backend SDK.
 
 ## 41. App-owned chat slots (seam level 7)

@@ -53,6 +53,7 @@
  * library over the app's own data; the dashboard gains nothing from either. Level 21
  * also changes the chat slot SDK: `open` takes a project and model, `archive` keeps a
  * slot whose cancelled turn is still running, and `send` checks `sendId` as the
- * dashboard does.
+ * dashboard does. A spawned backend's backend SDK names also resolve the platform
+ * context themselves.
  */
 export const APP_SDK_LEVEL = 21

@@ -2931,8 +2931,13 @@ between releases, and these do not.
 
 It works the same in a hooks backend (in the Gateway process) and in an `entryPoint`
 backend the Gateway spawns on its own interpreter. A backend on its own venv
-interpreter cannot import it. Feature-detect it, and keep your own refusal when it is
-absent or older than level 7:
+interpreter cannot import it. From level 21 a spawned backend does not boot the
+platform itself: the spawn, git hook, `scrub_outbound` and `audit_log` names resolve
+the edition's policy on their first call, and raise `PlatformCompositionError` when
+the host's edition cannot be composed, so refuse the action when one does. On an older
+Gateway, an edition host other than the open-source one raises that error from those
+names unless your backend booted the platform first. Feature-detect the package, and
+keep your own refusal when it is absent or older than level 7:
 
 ```python
 import importlib

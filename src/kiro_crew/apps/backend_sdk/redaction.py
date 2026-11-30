@@ -6,6 +6,7 @@ The gateway's local-path pass for an error body is here too (seam level 21).
 from __future__ import annotations
 
 from kiro_crew import security
+from kiro_crew.apps.backend_sdk import _platform
 from kiro_crew.apps.scrub_sdk import ScrubResult, ScrubSDK
 
 __all__ = ["ScrubResult", "redact_local_paths", "scrub_outbound"]
@@ -16,11 +17,13 @@ def scrub_outbound(text: str) -> ScrubResult:
 
     The same pass as ``ctx.scrub.outbound`` (``apps.scrub_sdk``): credentials and
     exfiltration URLs through the ACTIVE policy, so an edition companion's extra
-    patterns apply. Only ``ScrubResult.text`` may leave. It raises
-    ``PlatformCompositionError`` on a host whose companion could not compose;
-    abandon the send when it does. Neither single pass is offered alone, as on
-    ``ctx.scrub``.
+    patterns apply. Only ``ScrubResult.text`` may leave. In a backend that booted no
+    platform the policy is the one boot would compose, resolved on the first call
+    (seam level 21). It raises ``PlatformCompositionError`` on a host whose companion
+    could not compose; abandon the send when it does. Neither single pass is offered
+    alone, as on ``ctx.scrub``.
     """
+    _platform.ensure_context()
     return ScrubSDK().outbound(text)
 
 

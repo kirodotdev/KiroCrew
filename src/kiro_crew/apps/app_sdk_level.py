@@ -77,7 +77,11 @@ own data directory. On ``ctx.chat_slots``, ``open`` takes ``project`` and ``mode
 stamped on a new slot as ``POST /api/chat/slots`` stamps a create's, with the project
 judged by that route's own check; ``archive`` keeps a slot registered and open while
 its cancelled turn outlives the wait; and ``send`` drops a ``sendId`` the dashboard's
-own check refuses.
+own check refuses. A spawned backend's platform context is resolved inside the backend
+SDK, so its spawn, git hook, scrub and audit names run under the edition's policy
+(composed as boot composes it, with only its policy slots installed and none of boot's
+registrations, so no edition credential provider) instead of failing on a
+non-standalone edition; no name is added for it.
 """
 
 APP_SDK_LEVEL = 21
