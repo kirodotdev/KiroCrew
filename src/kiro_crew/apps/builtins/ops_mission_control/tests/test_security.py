@@ -323,6 +323,37 @@ class TestTheRootStoreMovesToTheDataDirectory(unittest.TestCase):
                 for path in (secrets.secrets_path(), self.legacy):
                     path.unlink(missing_ok=True)
 
+    def test_a_marker_that_cannot_be_read_refuses_the_save_and_keeps_every_token(self):
+        """A transient EACCES on the marker must not send a save to the root.
+
+        There it would start a one-token store that the next move copies over the moved one.
+        """
+        self.backend.put("pagerduty", "api_token", "u+currenttokenvalue")
+        self.backend.put("datadog", "api_key", "a" * 32)
+        secrets.migrate_legacy_store()
+        self._assert_handed_over()
+        real_lstat = os.lstat
+        flaky = {"on": True}
+
+        def _eacces_on_the_root(path, *args, **kwargs):
+            if flaky["on"] and os.fspath(path) == os.fspath(self.legacy):
+                raise PermissionError(13, "transient")
+            return real_lstat(path, *args, **kwargs)
+
+        with mock.patch.object(secrets.os, "lstat", _eacces_on_the_root):
+            with self.assertRaises(OSError):
+                self.backend.put("webhook", "signing_key", "w" * 32)
+            with self.assertRaises(OSError):
+                self.backend.delete("pagerduty")
+            self.assertTrue(self.backend.unreadable())
+            flaky["on"] = False
+            secrets.migrate_legacy_store()
+
+        self._assert_handed_over()
+        self.assertEqual(self.backend.get("pagerduty", "api_token"), "u+currenttokenvalue")
+        self.assertEqual(self.backend.get("datadog", "api_key"), "a" * 32)
+        self.assertEqual(self.backend.get("webhook", "signing_key"), "")
+
     def test_a_save_after_the_move_does_not_scan_for_earlier_sandboxes(self):
         """Once handed over, the scan can only fail a save for no reason (a busy host)."""
         self.backend.put("pagerduty", "api_token", "u+currenttokenvalue")

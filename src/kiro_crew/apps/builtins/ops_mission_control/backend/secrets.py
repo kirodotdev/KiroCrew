@@ -476,18 +476,16 @@ class KeystoneFileBackend:
         """
         try:
             text = path.read_text(encoding="utf-8")
-            # The marker at the root is no store. A sound one is written over only by a first
-            # save held back from an empty moved directory. One with a second name or reached
-            # through a link hands over nothing (:func:`_root_is_marker`); a save on top of it
+            # The marker is never a store to merge into. Reaching it here means the marker
+            # check that picked this path did not see a sound marker (a second name, a link,
+            # or the marker written between that check and this read). A save on top of it
             # would start a one-token root store that the next move copies over the moved
             # store, losing every other token, so the update is refused instead.
             if text == MOVED_MARKER and path == legacy_secrets_path():
-                if _root_is_marker():
-                    return {}
                 raise OSError(
                     errno.EBUSY,
-                    "the retired secret store name has a second name or is a link; remove "
-                    "the extra name and retry",
+                    "the retired secret store name holds the handover marker but cannot be "
+                    "trusted (a second name or a link); remove the extra name and retry",
                 )
             raw = json.loads(text)
         except FileNotFoundError:
@@ -607,15 +605,24 @@ def _root_is_marker() -> bool:
     Only a regular file with one name counts: :func:`atomic_write` publishes the marker as a
     fresh inode, so a link or a second name was made by someone else. Cheap enough for a
     lookup on the event loop: one ``lstat`` and a read of a few dozen bytes.
+
+    An absent root name is no marker. Any other failure to look raises: a transient
+    ``EACCES`` that read as "no marker" would send a save to the root, where it would start
+    a one-token store the next move copies over the moved one.
     """
     legacy = legacy_secrets_path()
     try:
         info = os.lstat(legacy)
-        if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
-            return False
-        return legacy.read_text(encoding="utf-8") == MOVED_MARKER
-    except (OSError, UnicodeDecodeError):
+    except FileNotFoundError:
         return False
+    if not stat.S_ISREG(info.st_mode) or info.st_nlink != 1:
+        return False
+    try:
+        return legacy.read_text(encoding="utf-8") == MOVED_MARKER
+    except FileNotFoundError:
+        return False
+    except UnicodeDecodeError:
+        return False  # bytes that are not UTF-8 are a (corrupt) store, not the marker
 
 
 def _refuse_replacing_a_second_name(path: Path) -> None:
