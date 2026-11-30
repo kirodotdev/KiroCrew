@@ -1673,6 +1673,14 @@ place on the host, whether it names a session or not, and is skipped on Windows:
   under their lock, the fork handler through `fork_slot`'s synchronous `recheck`,
   and the close through `close_slot`'s `pre_pop_check`, so a slot rebound to
   another session while the handler awaits is refused 403 `owner_only`.
+- The routes in `PERSON_ONLY_ROUTES` (`…/regenerate`, `…/edit-resend`,
+  `…/rewind`, `…/continue`, `…/repair-images`, `…/side/turn`,
+  `POST /api/chat/threads/{mid}/reply`, and `PATCH`/`DELETE` on
+  `…/queue/{queue_id}` and `…/side/queue/{queue_id}`) put words into a chat as the
+  person, or change the person's queued words, and have no agent-origin form, so the
+  checkpoint refuses such a caller on any slot: 403 `session_required` with no
+  attested session, else 403 `owner_only`. The one exception is an attested `cron:`
+  script on a slot whose `_created_by` is its own key, which reaches them as on main.
 
 Windows has no OS sandbox to tell such a caller apart, so this rule does not apply
 there.
