@@ -59,9 +59,11 @@
 > in memory, so it is never the key and a changed key reads as another account. The model picker's
 > gate and the catalog's key read it, so `GET /api/models` lists the models the key is served once
 > a session has recorded them, and a retained engine is stamped with the key its own launch handed
-> it (`KasHarness.spawn_api_key_identity`). The chat's prompt itself gains no line. Credit usage reports
-> `reason: api_key` for it (no balance: nothing here reads a key's), and the chat's `/usage` says the
-> same. The key is not a stored sign-in, so no Sign out turns it off: the Settings card says to set
+> it (`KasHarness.spawn_api_key_identity`). The chat's prompt itself gains no line. Credit usage reads
+> the key seat's balance with the key (`handlers/kiro_usage_api_key.py`, sent only to the
+> control-plane hosts a sign-in token goes to) and keeps it under the same account key; when Kiro
+> gives no reading for the key it reports `reason: api_key` (no balance), and the chat's `/usage`
+> says the same. The key is not a stored sign-in, so no Sign out turns it off: the Settings card says to set
 > `agent.kas_api_key_sign_in` to false and restart, and `kirocrew kas logout` prints that line when
 > the same check holds after its sign-out, as the CLI's own environment and the data home's `.env` show it. `kirocrew kas whoami` still reports no
 > Kiro Crew sign-in and names the key. The agent's own commands can read the key on that route, as on the kiro backend.

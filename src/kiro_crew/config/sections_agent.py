@@ -361,9 +361,10 @@ class AgentConfig:
             "read the key on this route, as on the 'kiro' backend. kirocrew doctor "
             "and the dashboard's sign-in card name the key as the sign-in in use, the "
             "model picker lists the models the key is served once a chat has started, "
-            "and credit usage shows no balance for it; 'kirocrew kas whoami' still "
-            "reports no Kiro Crew sign-in and names the key. Sign out does not turn the "
-            "key off: set "
+            "and credit usage shows the balance of the key's account when Kiro "
+            "answers for the key (otherwise it says Kiro Crew is running on a key and "
+            "shows none); 'kirocrew kas whoami' still reports no Kiro Crew sign-in and "
+            "names the key. Sign out does not turn the key off: set "
             "this to false and restart to stop using it.",
             # A running KAS process keeps the environment it started with.
             restart=True,
