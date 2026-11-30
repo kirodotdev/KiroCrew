@@ -36,7 +36,7 @@ Usage:  python3 resolve_profile.py [repo_root] [base_ref]
         input, and a branch name there means its origin copy. When omitted, the
         remote default branch is used if one exists; only a repo with no remote
         is read from the working tree.)
-Exit:   0 resolved (JSON on stdout) - 2 env / parse error
+Exit:   0 resolved (JSON on stdout) - 2 env / parse / usage error
 """
 
 import fnmatch
@@ -444,6 +444,14 @@ def default_base_ref(root):
 
 
 def main(argv):
+    if any(a in ("-h", "--help") for a in argv[1:]):
+        print(__doc__)
+        return 0
+    unknown = [a for a in argv[1:] if a.startswith("-")]
+    if unknown:
+        # Read as the repo root, a flag resolves a profile for a path that does not exist.
+        err("ERROR: unrecognized argument '{}'. Run with --help for usage.".format(unknown[0]))
+        return 2
     start = argv[1] if len(argv) > 1 else os.getcwd()
     base_ref = argv[2] if len(argv) > 2 else None
     root = find_repo_root(start)
