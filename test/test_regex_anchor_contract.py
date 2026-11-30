@@ -47,9 +47,6 @@ from kiro_crew.apps.builtins.aws_control.backend import storage as aws_control_s
 from kiro_crew.apps.builtins.aws_control.backend.backup_parts import (
     identity as aws_control_identity,
 )
-from kiro_crew.apps.builtins.design_tweak import backend as design_tweak_backend
-from kiro_crew.apps.builtins.design_tweak.backend import request_state as design_tweak_request_state
-from kiro_crew.apps.builtins.design_tweak.backend import server as design_tweak_server
 from kiro_crew.apps.builtins.mochi import appearance_store, petdex_import
 from kiro_crew.apps.builtins.mochi import settings as mochi_settings
 from kiro_crew.apps.builtins.papyrus import backend as papyrus_backend
@@ -73,7 +70,6 @@ _REQUEST_PATH_PACKAGES = (
     skill_providers,
     crew_log,
     mochi,
-    design_tweak_backend,
     spec_builder_backend,
     aws_control_backend,
 )
@@ -124,14 +120,6 @@ _VALIDATORS = (
     pytest.param(appearance_store._SAFE_ID, "idle", id="mochi-pack-id-or-slot"),
     pytest.param(petdex_import._SLUG_RE, "space-cat.v2", id="mochi-petdex-slug"),
     pytest.param(mochi_settings._LANGUAGE_TAG_RE, "zh-Hant-TW", id="mochi-language-tag"),
-    pytest.param(
-        design_tweak_request_state.REQUEST_ID_RE,
-        "1700000000000-abc123",
-        id="design-tweak-request-id",
-    ),
-    pytest.param(
-        design_tweak_server._HEADER_NAME_RE, "X-Powered-By", id="design-tweak-header-name"
-    ),
     pytest.param(spec_builder_parsers._NAME_RE, "my-spec_1", id="spec-builder-spec-name"),
     pytest.param(
         spec_builder_parsers._SLOT_KEY_RE, "spec-builder-my-spec_1", id="spec-builder-slot-key"

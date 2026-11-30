@@ -199,8 +199,6 @@
 1 src/kiro_crew/apps/builtins/design_critique/tests/test_unreadable_routes_skipped.py
 6 src/kiro_crew/apps/builtins/design_critique/tests/test_windows_portability.py
 8 src/kiro_crew/apps/builtins/design_critique/tests/test_worker_slot_mode.py
-7 src/kiro_crew/apps/builtins/design_tweak/tests/test_agent_api_tool.py
-1 src/kiro_crew/apps/builtins/design_tweak/tests/test_windows_support.py
 6 src/kiro_crew/apps/builtins/file_explorer/tests/test_allowed_roots_platform.py
 1 src/kiro_crew/apps/builtins/file_explorer/tests/test_core_parity.py
 2 src/kiro_crew/apps/builtins/file_explorer/tests/test_server.py
@@ -3373,16 +3371,7 @@
 4 test/test_deploy_web_profiles.py
 8 test/test_deploy_web_render_scan.py
 5 test/test_derived_agent_permissions_consumers.py
-5 test/test_design_tweak_backend.py
-1 test/test_design_tweak_backend_dev_proxy.py
-7 test/test_design_tweak_backend_queue.py
-1 test/test_design_tweak_config_coercion.py
-2 test/test_design_tweak_devproc.py
-4 test/test_design_tweak_discovery.py
 4 test/test_design_tweak_permission_parity.py
-1 test/test_design_tweak_project_routes.py
-4 test/test_design_tweak_queue_routes.py
-4 test/test_design_tweak_relay_paths.py
 4 test/test_desktop_icns_assets.py
 1 test/test_desktop_installer_update.py
 8 test/test_desktop_installer_update_plumbing.py

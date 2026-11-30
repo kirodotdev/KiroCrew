@@ -345,9 +345,9 @@ def _matches_gate_rows(
 # (`config`, `config.json`): membership here denies these directory names at any
 # depth and covers those two dirs whole. `path_contains_sensitive()` supplies the
 # complementary ancestor/root protection. Owned here so every consumer
-# (design_critique's local-target guard, design_tweak's project-folder guard)
-# screens against the same set — a credential directory added for one app is
-# automatically denied by the others.
+# (design_critique's local-target guard, and an app backend through
+# `backend_sdk.DENIED_ROOT_PARTS`) screens against the same set — a credential
+# directory added for one app is automatically denied by the others.
 DENIED_ROOT_PARTS = frozenset({".ssh", ".aws", ".gnupg", ".kube", ".docker"})
 
 

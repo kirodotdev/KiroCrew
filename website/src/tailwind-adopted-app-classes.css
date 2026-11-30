@@ -10,6 +10,7 @@
    apps' utilities".
 
    Generated against these adoption-pins.json commits:
+   pin 03a79a52ab2e670b2e72d658408b15611acae2c2
    pin 092451a698caad5708379bca5437c58d5cf6f1d9
    pin 0e1a22d2e10b49cef904d5839e9bb6d3ad2a4ab2
    pin 2de66b467755be0104ec6b23884815c5213db409
@@ -28,7 +29,6 @@
    pin 9eb46b5fa9ce4409a9de87027b02620588cecef3
    pin a4688e7331d3a280d56e90eedfbd437601f9de52
    pin ad86662fc977fa3c459a4477021d9076d000d650
-   pin deff125f4abf4657575f7c03f289bb25d3e37a8d
    pin efd6cdae32c0dfdc5d68f1adbdf7f438db186f58
 */
 @source inline("!px-1.5");

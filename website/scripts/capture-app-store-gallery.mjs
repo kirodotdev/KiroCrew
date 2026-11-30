@@ -42,7 +42,6 @@ const APPS = [
   ['command-bar', 'command_bar', 'command-bar', '/chat'],
   ['crew-companion', 'crew_companion', 'crew-companion', '/crew-companion'],
   ['design-critique', 'design_critique', 'design-critique', '/design-critique'],
-  ['design-tweak', 'design_tweak', 'design-tweak', '/design-tweak'],
   ['dev-fleet', 'dev_fleet', 'dev-fleet', '/dev-fleet'],
   ['file-explorer', 'file_explorer', 'file-explorer', '/file-explorer'],
   ['issue-radar', 'issue_radar', 'issue-radar', '/issue-radar'],

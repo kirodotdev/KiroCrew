@@ -478,9 +478,6 @@ BENIGN_APP_SPAWNS: frozenset[str] = frozenset(
         #     visible in the process table nor left behind.
         # No binary or cwd is agent-selected.
         "apps/builtins/issue_radar/backend/azure_client_cli.py::_az_run",
-        "apps/builtins/design_tweak/backend/server.py::_h_pick_folder",
-        "apps/builtins/design_tweak/backend/server.py::_lsof_fields",
-        "apps/builtins/design_tweak/backend/server.py::_start_dev_proc",
         "apps/builtins/workflows/server.py::handle_run",
         # _start_run's worker spawns argv that is ALWAYS pre-wrapped by its
         # callers through sandboxed_spawn_argv (sync wraps each step with

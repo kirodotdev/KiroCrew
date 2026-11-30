@@ -3,16 +3,16 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 163,
+    "nightly": 162,
     "native-only": 13,
     "needs-secret": 25,
     "excluded": 24,
-    "total": 267
+    "total": 266
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
-    "P2": 158,
+    "P2": 157,
     "P3": 62
   },
   "per_feature": {
@@ -123,7 +123,7 @@
     },
     "apps": {
       "smoke": 3,
-      "nightly": 10,
+      "nightly": 9,
       "native-only": 2,
       "needs-secret": 5,
       "excluded": 2
@@ -3430,34 +3430,6 @@
         "app-design-critique-screenshot"
       ],
       "component": "website/src/apps/design-critique/DesignCritiquePage.tsx"
-    },
-    {
-      "id": "app-design-tweak-annotate",
-      "feature": "apps",
-      "title": "Design Tweak: load a web project, preview it, and send an edit request",
-      "user_story": "As a frontend developer, I want to preview my local web app, right-click elements in Edit mode, and send a batch of visual comments, so that the agent makes source-mapped edits.",
-      "start_url": "/design-tweak",
-      "entry_path": "Enable Design Tweak > Rail > Design Tweak > add project path > enter preview URL or start dev server > Edit mode > right-click element > Send",
-      "preconditions": {
-        "seed": "rich",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Native folder picker is macOS-only (osascript); on Linux the manual path field registers a project. Needs a loopback URL to preview (a lane-started static server suffices). Sending creates a chat slot."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 7,
-      "rationale": "Works headless on Linux via the manual path field and a loopback preview server; too many steps and needs a served project, so nightly rather than smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/design_tweak/app.json",
-        "src/kiro_crew/apps/builtins/design_tweak/backend/server.py",
-        "website/src/apps/design-tweak/DesignTweakPage.tsx",
-        "website/src/apps/design-tweak/api.ts"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-design-tweak-annotate"
-      ],
-      "component": "website/src/apps/design-tweak/DesignTweakPage.tsx"
     },
     {
       "id": "app-file-explorer-browse",

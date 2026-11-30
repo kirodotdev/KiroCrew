@@ -157,17 +157,6 @@ export const APP_MANIFEST_KEY: Record<string, ManifestKeys> = {
     useCases: ['apps.designCritique.manifest.use_case_1'],
     configuration: ['apps.designCritique.manifest.configuration_1'],
   },
-  // `design-tweak` ships no `highlights` (matching `spec-builder`'s precedent
-  // below): app.json declares no `highlights` field, so the App Store card
-  // shows displayName/description/pageLabel only.
-  'design-tweak': {
-    displayName: 'apps.designTweak.manifest.display_name',
-    description: 'apps.designTweak.manifest.description',
-    pageLabel: 'apps.designTweak.manifest.page_label',
-    highlights: [],
-    useCases: ['apps.designTweak.manifest.use_case_1'],
-    configuration: ['apps.designTweak.manifest.configuration_1'],
-  },
   'dev-fleet': {
     displayName: 'apps.devFleet.manifest.display_name',
     description: 'apps.devFleet.manifest.description',

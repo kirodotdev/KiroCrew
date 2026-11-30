@@ -1,7 +1,7 @@
 {
-  "name": "design-tweak",
-  "version": "0.10.0",
-  "displayName": "Design Tweak",
+  "name": "auto-research",
+  "version": "0.1.2",
+  "displayName": "Research Lab",
   "enabled": true,
   "installedAt": "2026-01-15T09:00:00Z",
   "source": "builtin",

@@ -12,7 +12,6 @@ aws-control
 code-review-sage
 crew-companion
 design-critique
-design-tweak
 dev-fleet
 file-explorer
 issue-radar
