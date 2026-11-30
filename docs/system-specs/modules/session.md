@@ -244,7 +244,15 @@ chats, then the goal, redacted and cut to 60 characters ("Checking 2 PRs on
 GitHub, 3 tasks for “…”."), or the goal alone when every count is zero. The
 slots frame sends it as `preparing_text` with the language it is written in,
 `preparing_lang`; a client shows it only when that is its UI language, and its
-own translated "Preparing your catch-up…" otherwise. The claim and every
+own translated "Preparing your catch-up…" otherwise. The quiet line, the
+welcome and the caption share one language (`warm_task_brief_inputs.language_of`):
+a set `dashboard.preferred_language` first (English when the brief has no row for
+it), else the script of the owner's last three genuine messages. Cyrillic reads as
+Russian only with one of `ё ы э` (Ukrainian and Bulgarian lack them), one of
+`и ъ щ` (Belarusian lacks them) and no letter outside the Russian alphabet, as
+Ukrainian with `ґ є і ї` and none of `ё ъ ы э`, and as English otherwise, so
+Belarusian, Bulgarian, Serbian or shared letters alone are never answered in
+Russian. The claim and every
 staleness check use the first read's fingerprint; what the welcome says comes
 from the re-read made once the claim is on disk. After the GitHub reads the
 gateway reads again and renders that read with the same clock; when the text

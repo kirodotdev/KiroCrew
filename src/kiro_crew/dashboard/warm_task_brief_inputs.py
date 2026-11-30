@@ -503,9 +503,42 @@ async def _observe(unit: str, entries: Sequence[Mapping[str, Any]]) -> None:
                 _observing.discard((unit, url, epoch))
 
 
-def language_of(text: str) -> str:
-    """The fixed-line language for *text*, judged only by its script."""
+# The fixed-line languages: every table of the brief's own words has these rows.
+BRIEF_LANGUAGES = frozenset({"en", "zh", "ja", "ko", "ru", "uk", "hi", "bn"})
+# A ``dashboard.preferred_language`` code whose brief row has another name.
+_PREFERRED_ROW = {"zh-CN": "zh"}
+# The Russian alphabet; Cyrillic text with any other letter is not Russian.
+_RUSSIAN = frozenset("абвгдеёжзийклмнопрстуфхцчшщъыьэюя")
+_RUSSIAN_ONLY = frozenset("ёъыэ")
+# Russian needs one letter of each set: Ukrainian and Bulgarian lack the first
+# (Bulgarian writes ``ъ`` as a vowel), Belarusian lacks the second.
+_RUSSIAN_MARKS = frozenset("ёыэ")
+_NOT_BELARUSIAN = frozenset("иъщ")
+_UKRAINIAN_ONLY = frozenset("ґєії")
+
+
+def _cyrillic_language(letters: str) -> str:
+    """``ru`` for Russian letters with one of ``ё ы э`` and one of ``и ъ щ``, ``uk`` for Ukrainian
+    ones with no letter Ukrainian lacks, and English for any other Cyrillic
+    (Belarusian ``ў``, Serbian ``ј``, Kazakh ``қ``, or shared letters alone such
+    as "Що нового?"), never another language's Russian."""
+    found = set(letters.lower())
+    if found <= _RUSSIAN and found & _RUSSIAN_MARKS and found & _NOT_BELARUSIAN:
+        return "ru"
+    if found <= (_RUSSIAN - _RUSSIAN_ONLY) | _UKRAINIAN_ONLY and found & _UKRAINIAN_ONLY:
+        return "uk"
+    return "en"
+
+
+def language_of(text: str, preferred: object = "") -> str:
+    """The fixed-line language: the owner's configured *preferred* language
+    (``dashboard.preferred_language``) when it has a row, else *text*'s script.
+    A preference without a row reads as English."""
+    if isinstance(preferred, str) and preferred:
+        row = _PREFERRED_ROW.get(preferred, preferred)
+        return row if row in BRIEF_LANGUAGES else "en"
     counts = {"zh": 0, "ja": 0, "ko": 0, "ru": 0, "hi": 0, "bn": 0}
+    cyrillic: list[str] = []
     for char in text:
         point = ord(char)
         if 0x3040 <= point <= 0x30FF:
@@ -516,6 +549,7 @@ def language_of(text: str) -> str:
             counts["ko"] += 1
         elif 0x0400 <= point <= 0x04FF:
             counts["ru"] += 1
+            cyrillic.append(char)
         elif 0x0900 <= point <= 0x097F:
             counts["hi"] += 1
         elif 0x0980 <= point <= 0x09FF:
@@ -524,7 +558,10 @@ def language_of(text: str) -> str:
     if counts["ja"]:
         return "ja"
     best = max(counts, key=lambda lang: counts[lang])
-    return best if counts[best] else "en"
+    if not counts[best]:
+        return "en"
+    # The Cyrillic count stands for every Cyrillic-script language.
+    return _cyrillic_language("".join(cyrillic)) if best == "ru" else best
 
 
 def redact(text: str) -> str:
