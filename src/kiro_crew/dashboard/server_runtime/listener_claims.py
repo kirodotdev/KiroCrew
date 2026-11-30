@@ -65,9 +65,16 @@ def _write_instance_credentials(
 ) -> None:
     """Publish this gateway's internal-API credential.
 
-    Writes up to three files with different lifetimes:
+    Before any credential it writes the identity record, ``run/gateway-<port>.pid``
+    and its ``.start`` token (:func:`run_marker.write_identity_record`): every CLI
+    command that sends the owner secret checks the peer it reached against that
+    record, so a credential on disk without it is refused. A failed write of it
+    raises ``OSError`` like a failed credential write; an unavailable marker lock
+    or a record naming another live gateway skips it, as ``write_marker`` does.
 
-    * ``run/gateway-<port>.secret`` -- ALWAYS, and FIRST. Paired with the port
+    Then writes up to three files with different lifetimes:
+
+    * ``run/gateway-<port>.secret`` -- ALWAYS, and first of these. Paired with the port
       rather than the listener, for readers that resolve a port and nothing
       finer. First because it is load-bearing for boot: a pod waits on it.
     * ``run/gateway-<port>-<address>.secret`` -- whenever the bound address is
@@ -100,6 +107,9 @@ def _write_instance_credentials(
 
     Blocking fs I/O; the caller offloads this whole function.
     """
+    # A False return is not a startup failure: the lock already waits out a
+    # transient holder, and a data home with no working locks must still boot.
+    run_marker.write_identity_record(int(port))
     _write_secret_file(run_marker.secret_path(int(port)), secret)
     # One sidecar per address this generation actually bound. The SET of them is
     # what a client reads to answer "does this gateway hold every family the host

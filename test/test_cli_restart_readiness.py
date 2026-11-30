@@ -16,6 +16,7 @@ from cli_helpers import (  # noqa: F401 -- the autouse fixture registers by impo
     _doctor_reads_the_warm_probe_cache,
 )
 
+import kiro_crew.cli_server  # noqa: F401 -- imported before any test patches config_dir
 from kiro_crew.service.common import RestartReport
 
 
