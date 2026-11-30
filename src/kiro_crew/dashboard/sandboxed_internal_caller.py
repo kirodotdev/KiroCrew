@@ -11,8 +11,7 @@ taken for the person, so on the routes below it is held to what an agent may do:
   "enforce"`` gives.
 * The per-slot routes in :data:`OWN_SLOT_ROUTES` (project, workspace, agent, fork,
   close) admit it only on its OWN slot: the attested key must equal
-  ``effective_session_key(slot)``, or, for an attested ``cron:`` key, the slot's
-  ``_created_by``.
+  ``effective_session_key(slot)``.
 
 A caller on the host (the gateway's own calls, the CLI in the person's terminal), an
 attested ``cron:`` script (its own ``cron_creator`` fences apply), an app caller and
