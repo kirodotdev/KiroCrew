@@ -689,6 +689,9 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
     (``proc.returncode is not None``) is skipped: its pid may have been
     recycled onto a different process, and the pid-scoped ``kill()`` below is
     harmless because the handle refers to a child that has already exited.
+    The pid-scoped ``kill()`` is only the fallback for a tree kill that was
+    skipped or failed; after a successful one it would race asyncio's child
+    watcher for the reap (see the comment at the call).
 
     The reap goes through ``communicate()`` rather than ``wait()`` so the
     pipes are drained: ``wait_for`` already cancelled the original
@@ -714,6 +717,7 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
         # reach a stranger's tree. A child that has not been reaped yet still
         # owns its pid. This is the same ``reaped=proc.returncode is not None``
         # test ``_isolated_group_of_live_child`` / ``terminate_and_reap`` use.
+        tree_killed = False
         if proc.returncode is None and not _shares_own_process_group(proc.pid):
             # Bare-name lookup resolves through this module's namespace at
             # call time, where a patch of ``kiro_crew.platform_compat.
@@ -721,8 +725,16 @@ async def kill_and_reap(proc: asyncio.subprocess.Process, *, timeout: float | No
             # so tests still intercept the tree kill.
             with contextlib.suppress(Exception):
                 await kill_process_tree_async(proc.pid, SIGKILL)
-        with contextlib.suppress(Exception):
-            proc.kill()
+                tree_killed = True
+        # The pid-scoped kill runs only when the tree kill did not: a group
+        # SIGKILL that succeeded already reached the leader. ``proc.kill()``
+        # goes through ``Popen.send_signal``, which polls first, and that
+        # ``waitpid`` can reap the just-killed child before asyncio's own
+        # child watcher does; the watcher then logs "Unknown child process"
+        # and reports returncode 255 instead of -SIGKILL.
+        if not tree_killed:
+            with contextlib.suppress(Exception):
+                proc.kill()
         with contextlib.suppress(Exception, asyncio.TimeoutError):
             await asyncio.wait_for(
                 proc.communicate(),
