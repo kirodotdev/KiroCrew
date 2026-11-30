@@ -2131,6 +2131,19 @@ reports `sessions_reset`. This applies even when an `mcp.server` card leaves
 refreshes defaults; the card's checked option resets open chats so they pick up
 the new toolset.
 
+A gesture that shares several servers at once (turning sharing on from the page,
+**Enable all shareable**) batches that apply (`mcpManagementModel.shareMany`).
+Each server is still its own write, pinned to the launch read for it, but sent
+with `defer_apply: true`: the approval and the config write land, the broker is
+left alone, and the answer carries `apply_deferred: true`. After the last write,
+and only if one landed, the page sends `{"apply": true}` alone to the same route.
+That request writes nothing and runs `_apply_mcp_stub()` under
+`_MCP_GATEWAY_APPLY_LOCK`, with no `launch_approved`: it brings the broker to the
+saved set, so N servers cost one broker restart and one round of chat resets, and
+a set the declaration watch already served costs none. If that apply fails, the
+page names every server it covered as failed, as it does for a failed write. The
+Review dialog's **Share across chats** still applies once per press.
+
 `response_spill_threshold_bytes` is read in the BROKER process
 (`gatewayd`), which runs no config watcher — `config.live.snapshot()` is always
 `None` there — so a per-use read of the live snapshot would be inert and the
