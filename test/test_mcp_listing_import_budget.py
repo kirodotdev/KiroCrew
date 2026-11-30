@@ -151,11 +151,15 @@ FORBIDDEN_BEFORE_THE_LIST = (
 #: ``agentTools``, so the core listing's ``app_agent_tools.shipped_tools`` reads that block
 #: through ``kiro_crew.apps.builtin_adoption_pins`` (a stdlib-only loader); that one file
 #: is the whole rise, and a table that freezes no ``agentTools`` still never loads it.
+#: Raised by 1 for each server: the ``contributes.widgets`` block lives in its own
+#: stdlib-only ``kiro_crew.apps.manifest_widgets``, which ``manifest_contributes`` imports
+#: because the ``Contributes`` dataclass needs ``WidgetsConfig`` at import, as with
+#: ``manifest_memory_providers`` above; that one file is the whole rise.
 PACKAGE_MODULE_CEILING = {
-    "mcp-core": 509,
-    "mcp-cron": 373,
-    "mcp-guide": 367,
-    "mcp-mate": 370,
+    "mcp-core": 510,
+    "mcp-cron": 374,
+    "mcp-guide": 368,
+    "mcp-mate": 371,
 }
 
 #: The modules that read the two live values in the spawn tools' descriptions. They are
