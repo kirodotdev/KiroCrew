@@ -92,7 +92,9 @@ def _excerpt(text: str, pos: int, needle: str) -> str:
     frag = " ".join(text[start:end].split())
     prefix = "…" if start > 0 else ""
     suffix = "…" if end < len(text) else ""
-    return (prefix + frag + suffix)[:SNIPPET_MAX]
+    shown = prefix + frag + suffix
+    # The cap cuts text, so one character stays free for the "…" that says the text goes on.
+    return shown if len(shown) <= SNIPPET_MAX else (prefix + frag)[: SNIPPET_MAX - 1] + "…"
 
 
 class MessageQuery(NamedTuple):
