@@ -19006,6 +19006,7 @@
         "armed_run_this_to_install": "要安装 v{{version}}，请在网关主机上运行这条命令。",
         "armed_run_this_to_switch": "要切换到 v{{version}}，请在网关主机上运行这条命令。",
         "restart_stops_replies": "进行中的回复会停止。",
+        "restart_loads_waiting_update": "重启会加载已设定或已安装的更新。活动会话会短暂断开。",
         "applying_restart_note": "新版本会安装在运行中的版本旁边，并在你下次重启网关时开始运行；本页面继续可用。",
         "restart_to_use_version": "重启以使用 v{{version}}",
         "armed_why_host": "只有网关主机上的人才能批准此更新。批准后，进度会显示在这里。"

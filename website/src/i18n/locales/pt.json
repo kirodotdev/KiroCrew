@@ -20076,6 +20076,7 @@
         "armed_run_this_to_install": "Para instalar a v{{version}}, execute este comando no host do gateway.",
         "armed_run_this_to_switch": "Para mudar para a v{{version}}, execute este comando no host do gateway.",
         "restart_stops_replies": "As respostas em andamento param.",
+        "restart_loads_waiting_update": "Reiniciar carrega a atualização que já está definida ou instalada. As sessões ativas desconectam brevemente.",
         "applying_restart_note": "A nova versão é instalada ao lado da que está em execução e começa na próxima vez que você reiniciar o gateway; esta página continua funcionando.",
         "restart_to_use_version": "Reiniciar para usar a v{{version}}",
         "armed_why_host": "Só alguém no host do gateway pode aprovar esta atualização. Depois de aprovada, o progresso aparece aqui."

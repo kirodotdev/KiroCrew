@@ -9611,6 +9611,7 @@
         "armed_run_this_to_install": "To install v{{version}}, run this on the gateway host.",
         "armed_run_this_to_switch": "To switch to v{{version}}, run this on the gateway host.",
         "restart_stops_replies": "Replies in progress stop.",
+        "restart_loads_waiting_update": "Restarting loads the update that is already set or installed. Active sessions briefly disconnect.",
         "applying_restart_note": "The new version is installed beside the running one and starts the next time you restart the gateway; this page keeps working.",
         "restart_to_use_version": "Restart to use v{{version}}",
         "armed_why_host": "Only someone on the gateway host can approve this update. Once it is approved, progress appears here."
