@@ -59,6 +59,7 @@ from kiro_crew.env import (
     describe_search_path,
     mise_data_dir,
 )
+from kiro_crew.mcp_gateway.runtime_confinement import stricter_tier
 from kiro_crew.platform.interfaces import SpawnIdentity
 
 # Re-exported: the launcher was these helpers' first home, and their callers and
@@ -900,6 +901,7 @@ class LaunchHost(Protocol):
     _sandbox_cleanup: str | None
     _sandbox_wrapped_by_crew: bool
     _sandbox_hidden_dirs: tuple[str, ...]
+    _spawn_sandbox_tier: str
     _ssh_auth_sock_forwarded: bool
     _child_env_names: frozenset[str]
     _spawn_work_dir: str
@@ -951,6 +953,9 @@ class LaunchTools:
     remember_namespace_launcher: Callable[[int, Sequence[str], str | None], None] = field(
         default_factory=lambda: _remember_namespace_launcher
     )
+    #: The tier ``wrap_argv`` applies for a mode (``_effective_tier``); blocking
+    #: (the governance floor), run off-loop.
+    effective_sandbox_tier: Callable[[str], str] = field(default_factory=lambda: _effective_tier)
 
 
 def _remember_namespace_launcher(
@@ -1178,6 +1183,16 @@ def process_directory(host: LaunchHost) -> tuple[str, int | None]:
     return host._spawn_work_dir, host._bound_workspace_fd
 
 
+def _effective_tier(mode: str) -> str:
+    """The tier ``wrap_argv`` applies for *mode*, or ``"strict"`` when it cannot be read."""
+    from kiro_crew.sandbox_tiers import effective_sandbox_mode
+
+    try:
+        return effective_sandbox_mode(mode)
+    except Exception:  # fail closed: an unreadable floor records the strictest tier
+        return "strict"
+
+
 def exec_cwd_options(host: LaunchHost) -> dict[str, str]:
     """The sandbox wrap's ``exec_cwd`` for a launch copy, as keyword arguments."""
     process_cwd = getattr(host, "_launch_process_cwd", "")
@@ -1317,6 +1332,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             tools.forward_ssh_auth_sock, request.sandbox_mode, tuple(request.extra_hidden_dirs)
         )
     forward_applied = [forward_ssh_auth_sock]
+    # The tier this process is wrapped at, for the MCP gateway's confinement
+    # check (``runtime_confinement.confinement_mode``). Read on both sides of the
+    # wrap, which reads the governance floor itself, keeping the stricter, so a
+    # floor change racing the wrap cannot record a tier looser than the one it
+    # applied.
+    tier_before = await asyncio.to_thread(tools.effective_sandbox_tier, request.sandbox_mode)
     argv, host._sandbox_cleanup = await tools.wrap_argv_async(
         argv,
         mode=request.sandbox_mode,
@@ -1352,6 +1373,12 @@ async def launch(host: LaunchHost, request: LaunchRequest, tools: LaunchTools) -
             "this session must run with some folders hidden, but its sandbox wrap did "
             "not apply Kiro Crew's sandbox, so it was not started"
         )
+    # Guarded: the wrap above allocated the sandbox temp file, so a cancellation
+    # here must not orphan it.
+    tier_after = await host._to_thread_guarding_sandbox(
+        tools.effective_sandbox_tier, request.sandbox_mode
+    )
+    host._spawn_sandbox_tier = stricter_tier(tier_before, tier_after)
     sandbox_wrapped_argv = tuple(argv)
     host._sandbox_hidden_dirs = tuple(request.extra_hidden_dirs)
     # The verdict this child's environment is built with -- the wrap's own, so a

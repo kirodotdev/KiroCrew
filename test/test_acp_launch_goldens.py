@@ -716,6 +716,8 @@ def _launch_tools(
         bind_voice_safe_agent_workspace_async=_bind,
         create_subprocess_limited=_create,
         retrying_spawn_factory=retrying,
+        # The configured mode, as an ungoverned host applies it: no floor read.
+        effective_sandbox_tier=lambda mode: mode,
     )
 
 

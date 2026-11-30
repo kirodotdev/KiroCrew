@@ -145,7 +145,7 @@ _MEMBERS: dict[str, tuple[str, bool, str, str]] = {
     "detach_stub": ("function", True, "b2d36fe0080b", "backend_stubs"),
     "evict_stub_subscriptions": ("function", True, "b2d36fe0080b", "backend_leases"),
     "exclusive_token": ("data", False, "", ""),
-    "forward_from_stub": ("function", True, "99b43ef920a3", "backend_stubs"),
+    "forward_from_stub": ("function", True, "e2972ae48d4d", "backend_stubs"),
     "initialize_timeout_secs": ("data", False, "", ""),
     "is_alive": ("property", False, "a6632a57e602", "backend"),
     "last_used_at": ("annotation", False, "", ""),
@@ -183,6 +183,7 @@ _FACADE = backend_mod.__name__
 #: public name of the unsplit module's namespace.
 _BASE_STAR_NAMES = frozenset("""
     Any Awaitable Backend BackendGone BackendSandboxRefused CALLER_CAPABILITY_KEY CALLER_META_KEY
+    ForwardWithdrawn
     CANONICAL_TEMP_KEYS CallerContext HARD_WEDGE_CEILING_SECS HEARTBEAT_PING_ID
     HEARTBEAT_TIMEOUT_SECS ID_PROBE_BYTES INFLIGHT_CAPABILITY_KEY INFLIGHT_NOTIFICATION
     INITIALIZE_DEADLINE_REASON INTERNAL_STUB_PREFIXES KIROCREW_SPAWNED_ENV

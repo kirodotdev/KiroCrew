@@ -163,17 +163,27 @@ def test_a_marked_session_runs_the_server_locally_and_never_attaches(per_chat_st
     assert execs == [["true"]]
 
 
-def test_a_marked_session_never_launches_with_a_literal_secret_reference(per_chat_stub, tmp_path):
+def test_a_marked_session_never_launches_with_a_literal_secret_reference(
+    per_chat_stub, tmp_path, monkeypatch
+):
+    """It answers with why the server is not available instead of launching it
+    (``test_mcp_gateway_stub_secret_refusal``)."""
     import asyncio
+
+    from kiro_crew.mcp_gateway.stub_bridge import StubSession
 
     stub_mod, execs = per_chat_stub
 
-    with pytest.raises(SystemExit) as exc:
-        asyncio.run(
-            stub_mod._amain(_stub_argv(tmp_path, {"API_TOKEN": "secret://ATLASSIAN_TOKEN"}))
-        )
+    async def _eof(_self):
+        return b""
 
-    assert exc.value.code == stub_mod._EXIT_UNRESOLVED_SECRET
+    monkeypatch.setattr(StubSession, "next_line", _eof)
+
+    rc = asyncio.run(
+        stub_mod._amain(_stub_argv(tmp_path, {"API_TOKEN": "secret://ATLASSIAN_TOKEN"}))
+    )
+
+    assert rc == 0
     assert execs == []
 
 
@@ -236,6 +246,8 @@ def test_under_codex_a_strict_session_never_attaches_nor_launches_a_secret_refer
 ):
     import asyncio
 
+    from kiro_crew.mcp_gateway.stub_bridge import StubSession
+
     stub_mod, execs = per_chat_stub
     _env_from_element(monkeypatch, _stub_element("tok", per_chat=True))
 
@@ -243,11 +255,14 @@ def test_under_codex_a_strict_session_never_attaches_nor_launches_a_secret_refer
         asyncio.run(stub_mod._amain(_stub_argv(tmp_path, {"CITY": "Paris"})))
     assert execs == [["true"]]
 
-    with pytest.raises(SystemExit) as exc:
-        asyncio.run(
-            stub_mod._amain(_stub_argv(tmp_path, {"API_TOKEN": "secret://ATLASSIAN_TOKEN"}))
-        )
-    assert exc.value.code == stub_mod._EXIT_UNRESOLVED_SECRET
+    async def _eof(_self):
+        return b""
+
+    monkeypatch.setattr(StubSession, "next_line", _eof)
+    rc = asyncio.run(
+        stub_mod._amain(_stub_argv(tmp_path, {"API_TOKEN": "secret://ATLASSIAN_TOKEN"}))
+    )
+    assert rc == 0
     assert execs == [["true"]]
 
 

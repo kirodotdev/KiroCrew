@@ -47,6 +47,7 @@ from kiro_crew.mcp_gateway.stub_bridge import (
 )
 from kiro_crew.mcp_gateway.stub_fallback import (
     _keep_socket_across_exec,
+    _secret_refusal_reason,
     alog_fallback,
     fallback_exec,
 )
@@ -57,6 +58,7 @@ from kiro_crew.mcp_gateway.stub_link import (
     _FALLBACK_CLASSES,
     _HANDSHAKE_TIMEOUT_SECS,
     _REJECT_CLASS_CAPACITY,
+    _REJECT_CLASS_ISOLATION,
     _SPAWN_QUEUE_WAIT_BUDGET_SECS,
     FallbackRequestedError,
     _adopt_read_ceiling,
@@ -306,7 +308,6 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _REFUSAL_EMPTY_LISTS,
         _REFUSAL_PROTOCOL_VERSION,
         _REJECT_CLASS_COMPAT,
-        _REJECT_CLASS_ISOLATION,
         _REPLAY_INIT_TIMEOUT_SECS,
         _REPLAY_OK,
         _REPLAY_REFUSE,
@@ -317,6 +318,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SUPERVISOR_LIVENESS_PING_INTERVAL_SECS,
         _SUPERVISOR_RESPAWN_BACKOFF_MAX_SECS,
         _SUPERVISOR_RESPAWN_CYCLE_SECS,
+        _UNAVAILABLE_TOOL,
         READ_BUFFER_LIMIT_BYTES,
         TARGET_UNKNOWN_REASON,
         StaleGenerationError,
@@ -507,8 +509,11 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
 
     if os.environ.get(PER_CHAT_ENV) == "1" and not _attested_control_plane(args):
         # A session fenced tighter than a shared backend: run the server here, per
-        # chat, inside its sandbox (``session_confinement``). The fallback refuses an
-        # unresolved ``secret://`` value rather than launching with it.
+        # chat, inside its sandbox (``session_confinement``). A server whose env
+        # holds a ``secret://`` value cannot run here, so it answers with why.
+        reason = _secret_refusal_reason(args)
+        if reason:
+            return await _serve_refusal(StubSession(), server=args.server, reason=reason)
         logger.info("per-chat session: running %r here, not on the gateway", args.server)
         fallback_exec(args)
         return 1  # unreachable
@@ -543,6 +548,13 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         return 1  # unreachable
     except FallbackRequestedError as exc:
         await alog_fallback(exc.reason, payload["stub_uuid"], pool_label, args)
+        reason = _secret_refusal_reason(args) if exc.reject_class == _REJECT_CLASS_ISOLATION else ""
+        if reason:
+            # Refused from inside a confined runtime, and the server cannot run
+            # per chat: say so instead of exiting with a crash.
+            return await _serve_refusal(
+                StubSession(), server=args.server, reason=reason, stop_event=stop_event
+            )
         logger.warning("handshake failed (%s); falling back pool=%s", exc.reason, pool_label)
         fallback_exec(args)
         return 1  # unreachable

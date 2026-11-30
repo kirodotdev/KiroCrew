@@ -76,6 +76,7 @@ from kiro_crew.mcp_gateway.claim import (
     stub_entry_agents,
 )
 from kiro_crew.mcp_gateway.mate_overlays import MATE_WORKER_AGENT
+from kiro_crew.mcp_gateway.runtime_confinement import confinement_mode
 from kiro_crew.mcp_gateway.session_servers import (
     attach_stub_session_token,
     injection_server_names,
@@ -1142,12 +1143,19 @@ async def _own_stub_session(
     )
     if session_key:
         await asyncio.to_thread(publish_session_token, token, session_key)
-    if entries and self._mcp_gateway_socket and self.pid:
+    if self._mcp_gateway_socket and self.pid:
         # Before the claim and before ``session/new``, and for a session whose
         # key is not known yet too: the stubs ``session/new`` starts are served
         # their agent's declared env only when gatewayd already holds this.
+        # With no entries it sends nothing unless the runtime is confined, which
+        # gatewayd must know before any stub of it registers.
         await send_agent_binding(
-            self._mcp_gateway_socket, self.pid, token, stub_entry_agents(entries)
+            self._mcp_gateway_socket,
+            self.pid,
+            token,
+            stub_entry_agents(entries),
+            acp_backend=getattr(self, "_acp_backend", ""),
+            sandbox_mode=confinement_mode(self),
         )
     if entries and self._mcp_gateway_socket and session_key and self.pid:
         await send_claim(
@@ -1157,6 +1165,8 @@ async def _own_stub_session(
             None,
             token,
             str(work_dir or ""),
+            acp_backend=getattr(self, "_acp_backend", ""),
+            sandbox_mode=confinement_mode(self),
         )
     return entries, token
 
