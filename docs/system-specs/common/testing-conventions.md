@@ -161,8 +161,9 @@ promise-sleep, `waitForTimeout`); a deliberate one says why with
   A `sys.modules` eviction restores the entry AND its parent package's attribute in the
   same scope (the rootdir package-attribute floor puts back a `kiro_crew` one a test
   left changed, and names the test), and a new process-global ships its floor entry
-  (`test/test_process_cache_floor_ratchet.py` fails a new module-level cache in
-  `src/kiro_crew` that no floor resets).
+  (`test/test_process_cache_floor_ratchet.py` fails a new module-level cache, or a
+  module-level `None` a function fills through `global`, in `src/kiro_crew` that no
+  floor resets).
   Never fake a spawn or kill by patching an attribute of a module other code shares
   (a module's `subprocess` alias's `Popen` is `subprocess.Popen` for the whole worker, the
   subprocess pool's helper child included): rebind the name in the module under test
@@ -4454,10 +4455,15 @@ test that patches a step behind such a cache rebinds the cache to a fresh dict w
 `test_sandbox_interpreter_enoent_retry.py` does. To prove the fix, pre-fill the cache
 in a plugin: the test must fail on the old code and pass on the new.
 
-**A scalar memo leaks the same way, and the ratchet does not see it.**
-`test_process_cache_floor_ratchet.py` counts only empty containers with a cache-like
-name, so a `_NAME: str | None = None` that a function fills with `global` needs its floor
-entry by hand. `agent._KIROCREW_BIN` keeps the first resolved `kirocrew` launcher: a test
+**A scalar memo leaks the same way, and the ratchet counts it too.**
+`test_process_cache_floor_ratchet.py` also counts a module-level `_NAME = None`
+(annotated or not, any name) that a function in the same module rebinds with `global` to
+something other than `None`, and fails it unless a floor entry names both it and its
+module, its line carries `# process-cache-ok: <reason>` (a worker pool or lock that holds
+no per-test data), or it is in `test/process_cache_floor_baseline.txt`, which listed every
+such memo with no reset when the scalar shape was first counted and only shrinks. A flag
+that starts as `True`, `False` or a number is not counted: grep for it with the second
+command below. `agent._KIROCREW_BIN` keeps the first resolved `kirocrew` launcher: a test
 that patched a resolution step (`IS_WINDOWS`, `sys.exec_prefix`) left a launcher chosen
 under that patch, and a later `test_mcp_gateway_control_plane_repair.py` test on the same
 worker compared the managed launch in that spelling (`kirocrew.EXE`) with the stub's
