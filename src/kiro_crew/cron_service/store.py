@@ -640,8 +640,8 @@ def job_record(j: CronJob) -> dict[str, Any]:
     if j.channel_type or j.target_id:
         record["channel_type"] = j.channel_type
         record["target_id"] = j.target_id
-    # The last run's error kind, by the same rule: a job that never failed on a
-    # model throttle or capacity rejection saves to the bytes an older build wrote.
+    # The last run's error kind, by the same rule: a job whose last run stored no
+    # kind saves to the bytes an older build wrote.
     if j.last_error_kind:
         record["last_error_kind"] = j.last_error_kind
     return record
