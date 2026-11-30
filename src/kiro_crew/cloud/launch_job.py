@@ -185,6 +185,9 @@ class LaunchJob:
     signin: Optional[SigninPrompt] = None
     signin_detected: bool = False
     error: str = ""
+    # The failure's raw provider text (AWS's own words, ARNs included), whole,
+    # when ``error`` is its plain sentence; the dashboard folds it under that.
+    error_detail: str = ""
     created_at: float = field(default_factory=time.time)
     updated_at: float = field(default_factory=time.time)
     # Which remote-instance provisioner drives this job (the CPP
@@ -241,6 +244,7 @@ class LaunchJob:
             "signin": self.signin.to_dict() if self.signin else None,
             "signin_detected": self.signin_detected,
             "error": self.error,
+            "error_detail": self.error_detail,
             "created_at": self.created_at,
             "updated_at": self.updated_at,
             "login_target": self.login_target.to_dict(),
@@ -286,6 +290,7 @@ class LaunchJob:
             signin=signin,
             signin_detected=bool(d.get("signin_detected", False)),
             error=error,
+            error_detail=str(d.get("error_detail") or ""),
             created_at=float(d.get("created_at", time.time())),
             updated_at=float(d.get("updated_at", time.time())),
             provider_id=str(d.get("provider_id") or BUILTIN_PROVISIONER_ID),
@@ -1483,10 +1488,16 @@ def run_launch(
     except Exception as exc:  # noqa: BLE001 - recorded on the job, never propagated
         _close_skip()
         active = next((s for s in job.steps if s.state == STEP_ACTIVE), None)
+        # A provider error with a plain cause (``aws.AWSError.summary``) shows that
+        # sentence and keeps its raw text whole beside it (the CLI's stderr and the
+        # stack events, both already bounded by AWS); any other error keeps its
+        # head as before.
+        summary = str(getattr(exc, "summary", "") or "")
+        job.error = summary or str(exc)[:400]
+        job.error_detail = str(getattr(exc, "detail", "") or "") if summary else ""
         if active is not None:
             active.state = STEP_FAILED
-            active.detail = str(exc)[:400]
-        job.error = str(exc)[:400]
+            active.detail = job.error
         job.status = FAILED
         # A failure DURING provisioning can still have created the CloudFormation
         # stack (deploy creates it, then blocks — a transient post-create error

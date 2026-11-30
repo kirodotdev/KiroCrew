@@ -1331,14 +1331,18 @@ def _ensure_boundary(
     missing = aws.map_missing_action(err)
     hint = f" — grant `{missing}` and retry" if missing else ""
     _audit_iam_policy_change("iam.create-policy", arn, "denied", error=(err or "").strip()[:300])
-    raise aws.AWSError(
+    lead = (
         f"could not create the permissions boundary '{name}' (an AWS admin can "
-        "create it once for this account with `kirocrew cloud iam-boundary`): "
-        f"{(err or '').strip()[:300]}{hint}",
+        "create it once for this account with `kirocrew cloud iam-boundary`)"
+    )
+    raise aws.AWSError(
+        f"{lead}: {(err or '').strip()[:300]}{hint}",
         action="iam:CreatePolicy",
         missing_action=missing,
         returncode=rc,
         stderr=err or "",
+        summary=f"{lead}{hint}",
+        detail=(err or "").strip(),
     )
 
 
