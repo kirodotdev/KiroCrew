@@ -845,8 +845,8 @@ class TestTheActionSlotsAreTheMEASUREDOnes:
     def test_do_default_action_is_slot_4_not_select_at_slot_3(self) -> None:
         """Slot 3 on this interface is ``Select``, which needs a ``SELFLAG`` argument.
 
-        Calling it with none returned ``E_INVALIDARG`` on a real push button and
-        pressed nothing (#44240); slot 4 returned ``S_OK`` and raised ``BN_CLICKED``.
+        Calling it with none returns ``E_INVALIDARG`` on a real push button and
+        presses nothing; slot 4 returns ``S_OK`` and raises ``BN_CLICKED``.
         The two getters (role at 10, default action at 15) sit AFTER the action slots,
         so they cannot place ``DoDefaultAction``. Every bound slot is checked against
         the interface's declared member order instead: ``Select``, ``DoDefaultAction``,

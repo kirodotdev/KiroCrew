@@ -468,9 +468,9 @@ _VTABLE: dict[tuple[str, str], tuple[int, Any, list[Any]]] = {
     #   for every call while the panel never moved, so the driver reported "scrolled
     #   2 page(s)" over an unchanged window. Caught only by reading the panel's own
     #   scroll percentage back and seeing it pinned.
-    # * ``LegacyIAccessiblePattern.DoDefaultAction`` at slot 3 is ``Select``, which
-    #   needs a ``SELFLAG`` argument this call never passes, so it returned
-    #   ``E_INVALIDARG`` and pressed nothing (#44240). The correct slot is 4.
+    # * ``LegacyIAccessiblePattern.DoDefaultAction`` is slot 4. Slot 3 is ``Select``,
+    #   which needs a ``SELFLAG`` argument a no-argument call never passes, so it
+    #   returns ``E_INVALIDARG`` and presses nothing.
     #
     # So each ACTION slot below is fixed by anchoring the GETTERS around it, never by
     # counting members from the header. The anchor is named on each interface that
@@ -541,9 +541,9 @@ _VTABLE: dict[tuple[str, str], tuple[int, Any, list[Any]]] = {
     # and ``get_CurrentDefaultAction`` is 15. Those two getters returned
     # ``ROLE_SYSTEM_PUSHBUTTON`` (43) and ``'Press'`` on a real Button. They sit AFTER
     # the action slots, so they fix the getters and say nothing about whether
-    # ``DoDefaultAction`` is 3 or 4. It was bound at 3 on that false inference and
-    # called ``Select`` with no argument, which answered ``E_INVALIDARG`` on a real
-    # push button. Slot 4 pressed it (``BN_CLICKED``, ``S_OK``), measured in #44240.
+    # ``DoDefaultAction`` is 3 or 4. Slot 3 is ``Select``, which answers
+    # ``E_INVALIDARG`` when called with no argument on a real push button. Slot 4
+    # presses it (``BN_CLICKED``, ``S_OK``), as measured on Windows 11.
     ("IUIAutomationLegacyIAccessiblePattern", "DoDefaultAction"): (4, ctypes.c_long, []),
     ("IUIAutomationLegacyIAccessiblePattern", "get_CurrentRole"): (
         10,
