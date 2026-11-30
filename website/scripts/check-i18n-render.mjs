@@ -68,7 +68,7 @@
  * Exit codes: 0 clean · 1 regression · 2 cannot run (build missing, no browser,
  * pseudolocale not active).
  */
-import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync } from 'node:fs'
+import { readFileSync, writeFileSync, existsSync, rmSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { spawnSync, execFileSync } from 'node:child_process'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
@@ -77,7 +77,7 @@ import { serveDist } from './lib/serve-dist.mjs'
 import { stubDashboardApi, logPageProblems, json } from './lib/stub-dashboard-api.mjs'
 import { SURFACES, LOCALES, VIEWPORTS, FIXTURE_DETAIL_APP, FIXTURE_DETAIL_DESCRIPTION, partitionBaseSurfaces } from './lib/i18n-surfaces.mjs'
 import { browserBundle } from './lib/render-scan.mjs'
-import { baseUiAutoArgs, linkNodeModulesView } from './lib/base-node-modules.mjs'
+import { treeUiAutoArgs, linkNodeModulesView } from './lib/base-node-modules.mjs'
 import {
   SETTLE_POLL_MS,
   SETTLE_TIMEOUT_MS,
@@ -510,16 +510,21 @@ const FIXTURE_OVERRIDES = async (language, path, route) => {
 }
 
 /**
- * Run a DEV-mode vite build and return only whether it worked.
+ * Run a DEV-mode vite build of one tree and return only whether it worked.
  *
  * Output is CAPTURED, not inherited: vite prints a line per emitted asset, and this
  * gate runs two builds, so inheriting would bury the actual findings under ~200 lines
  * of asset table in the CI log. On failure the tail is printed, which is the only time
  * any of it is useful.
+ *
+ * The tree's own auto stamp manifest is written first, here rather than by each
+ * caller, so no build this gate runs can compile against a manifest cut from other
+ * text (see `writeTreeUiAuto`). `scratchDir` receives the generator's index.
  */
-function runViteDevBuild(cwd, outDir, label) {
+function runViteDevBuild(cwd, outDir, label, scratchDir) {
   const vite = fileURLToPath(new URL('../node_modules/vite/bin/vite.js', import.meta.url))
   if (!existsSync(vite)) die(`cannot find vite at ${vite}; run \`npm ci\` in website/ first.`)
+  writeTreeUiAuto(cwd, scratchDir, label)
   const started = Date.now()
   const res = spawnSync(
     process.execPath,
@@ -552,7 +557,9 @@ function runViteDevBuild(cwd, outDir, label) {
  * the same Windows ENOENT trap `check-source-strings.mjs` hit with `npx`.
  */
 function buildDevBundle(outDir) {
-  runViteDevBuild(fileURLToPath(new URL('..', import.meta.url)), outDir, 'HEAD')
+  const scratch = mkdtempSync(join(tmpdir(), 'i18n-render-head-'))
+  TEMP_DIRS.push(scratch)
+  runViteDevBuild(fileURLToPath(new URL('..', import.meta.url)), outDir, 'HEAD', scratch)
 }
 
 /**
@@ -736,32 +743,36 @@ function buildBaseBundle(sha) {
   // links directories as junctions on Windows, where a directory symlink needs
   // elevated privileges and would take the whole gate down with EPERM.
   linkNodeModulesView(NODE_MODULES, join(baseWeb, 'node_modules'))
-  writeBaseUiAuto(baseWeb, dir, sha)
 
-  runViteDevBuild(baseWeb, 'dist-dev', `base ${sha.slice(0, 8)}`)
+  runViteDevBuild(baseWeb, 'dist-dev', `base ${sha.slice(0, 8)}`, dir)
   TEMP_DIRS.push(dir)
   return { dist: join(baseWeb, 'dist-dev'), baseWeb }
 }
 
 /**
- * Write the base tree's OWN auto stamp manifest and auto tier, with the base
- * tree's own generator, into the empty `.cache` its `node_modules` view has.
+ * Write a tree's OWN auto stamp manifest and auto tier, with that tree's own
+ * generator, into the `.cache` its build reads.
  *
- * Without them the base build would stamp nothing and still pass, but it would
- * no longer be the bundle the base commit ships: the comparison must measure the
- * same kind of build on both sides. A base from before the auto tier existed has
- * no stamp plugin to feed, so there is nothing to write.
+ * Both trees need it. The base's `node_modules` view has an empty `.cache`: without
+ * a manifest the base build would stamp nothing and still pass, but it would no
+ * longer be the bundle the base commit ships, and the comparison must measure the
+ * same kind of build on both sides. HEAD's `.cache` holds whatever the last
+ * `npm run build` wrote, cut from the text as it was then. The stamp plugin fails a
+ * build on any listed file whose text differs, so a stamped file edited, pulled or
+ * rebased since that build would fail HEAD's build here, and a checkout with no
+ * earlier build (CI) would compile HEAD unstamped. A tree from before the auto tier
+ * existed has no stamp plugin to feed, so there is nothing to write.
  */
-function writeBaseUiAuto(baseWeb, dir, sha) {
-  if (!existsSync(join(baseWeb, 'scripts', 'lib', 'ui-auto-stamp.mjs'))) return
+function writeTreeUiAuto(web, scratchDir, label) {
+  if (!existsSync(join(web, 'scripts', 'lib', 'ui-auto-stamp.mjs'))) return
   const res = spawnSync(
     process.execPath,
-    [join('scripts', 'gen-ui-index.mjs'), ...baseUiAutoArgs(join(dir, 'ui-index.scratch.json'))],
-    { cwd: baseWeb, encoding: 'utf-8' },
+    [join('scripts', 'gen-ui-index.mjs'), ...treeUiAutoArgs(join(scratchDir, 'ui-index.scratch.json'))],
+    { cwd: web, encoding: 'utf-8' },
   )
   if (res.status !== 0) {
     out(`${res.stdout || ''}\n${res.stderr || ''}`.trim().split('\n').slice(-25).join('\n'))
-    die(`[base ${sha.slice(0, 8)}] could not write the base tree's auto stamp manifest (exit ${res.status})`)
+    die(`[${label}] could not write the tree's own auto stamp manifest (exit ${res.status})`)
   }
 }
 
