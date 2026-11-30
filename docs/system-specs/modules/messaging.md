@@ -6059,7 +6059,11 @@ on purpose — it budgets bytes READ into gateway memory, of which only
 over as its redacted `.txt` copy, not read again), so it is not a transport
 ceiling and must not be raised to one. A `mixed` message's caption lives in its item
 list rather than in `text`, and is read from there — and a media-only message is a
-message, so the empty-text early return also requires no attachments.
+message, so the empty-text early return also requires no attachments. The turn
+deletes the decrypted temp files when it ends, so its persist passes the pictures
+(`IngestResult.image_paths`) to `ConversationLog.append(ingested_images=...)` and the
+user row names a copy kept with the session
+([history](history.md#inline-image-attachments-chat_attachmentspy)).
 
 **Deliberately not implemented here**, and each a platform capability we do not
 use yet rather than a limit: interactive `template_card` buttons and their

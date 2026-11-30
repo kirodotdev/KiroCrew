@@ -102,6 +102,8 @@ _STOP_FAILED_TEXT = (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Sequence
+
     from kiro_crew.config.loader import KiroCrewConfig
     from kiro_crew.context import ContextBuilder
     from kiro_crew.history import ConversationLog
@@ -284,7 +286,7 @@ class WeComDispatcher:
             text = payload
             inbound.text = payload
 
-        prompt_text, media_temp_paths = await self._ingest_media(inbound, text, userid)
+        prompt_text, media_temp_paths, images = await self._ingest_media(inbound, text, userid)
         if prompt_text is None:
             return
         text = prompt_text
@@ -379,7 +381,7 @@ class WeComDispatcher:
                         scratch_root=str(getattr(p, "work_scratch_dir", None) or ""),
                     ),
                     persist=lambda user_text, reply, is_new: self._persist_turn(
-                        session_key, user_text, reply, is_new, agent
+                        session_key, user_text, reply, is_new, agent, images
                     ),
                     notice=lambda sk, provider: self._maybe_notice(inbound, sk, provider),
                     audit_caller=f"wecom:{userid}",
@@ -525,11 +527,18 @@ class WeComDispatcher:
         reply_text: str,
         is_new: bool,
         agent: str | None = None,
+        images: Sequence[str] = (),
     ) -> None:
-        """Record the turn to conversation_log (dashboard visibility + restart)."""
+        """Record the turn to conversation_log (dashboard visibility + restart).
+
+        *images* are the pictures downloaded for the message: the log keeps a copy
+        with the session, because the turn deletes their temp files when it ends.
+        """
         if self.conv_log is None:
             return
-        self.conv_log.append(session_key, "user", user_text, agent=agent, mid=mint_row_mid())
+        self.conv_log.append(
+            session_key, "user", user_text, agent=agent, mid=mint_row_mid(), ingested_images=images
+        )
         if reply_text:
             self.conv_log.append(
                 session_key, "assistant", reply_text, agent=agent, mid=mint_row_mid()
@@ -608,12 +617,13 @@ class WeComDispatcher:
 
     async def _ingest_media(
         self, inbound: "WeComInbound", text: str, userid: str
-    ) -> tuple[str | None, list[str]]:
+    ) -> tuple[str | None, list[str], list[str]]:
         """Download, decrypt and inline any inbound media.
 
-        Returns ``(prompt_text, temp_paths)``; ``None`` text means the message was
-        handled without running a turn. ``inbound.attachments`` is cleared either
-        way, so a refused item can never be ingested twice on re-entry.
+        Returns ``(prompt_text, temp_paths, image_paths)``; ``None`` text means the
+        message was handled without running a turn. ``inbound.attachments`` is
+        cleared either way, so a refused item can never be ingested twice on
+        re-entry. *image_paths* are the pictures among *temp_paths*.
 
         The busy check is made AFTER the download as well as before, because a
         decrypt+download takes real time and a turn can start while it is in
@@ -622,12 +632,12 @@ class WeComDispatcher:
         """
         pairs = list(inbound.attachments or [])
         if not pairs:
-            return text, []
+            return text, [], []
         assert self.client is not None
         if self.sessions.is_busy(self._session_key(userid)):
             inbound.attachments = []
             await self.client.say(inbound, "⏳ 正在处理上一条消息，请稍后重新发送附件。")
-            return (text if (text or "").strip() else None), []
+            return (text if (text or "").strip() else None), [], []
         try:
             result = await process_wecom_attachments(pairs, proxy=self.client.proxy)
         except Exception:
@@ -637,17 +647,17 @@ class WeComDispatcher:
             logger.exception("WeCom: attachment ingestion failed for %s", userid)
             inbound.attachments = []
             note = "[附件无法读取]"
-            return (f"{text}\n\n{note}" if text else note), []
+            return (f"{text}\n\n{note}" if text else note), [], []
         inbound.attachments = []
         temp_paths = list(result.temp_paths)
         if self.sessions.is_busy(self._session_key(userid)):
             if temp_paths:
                 await asyncio.to_thread(cleanup_attachments, temp_paths)
             await self.client.say(inbound, "⏳ 正在处理上一条消息，请稍后重新发送附件。")
-            return (text if (text or "").strip() else None), []
+            return (text if (text or "").strip() else None), [], []
         for rejection in result.rejections:
             logger.info("WeCom: attachment refused for %s: %s", userid, rejection)
-        return append_attachment_context(text, result), temp_paths
+        return append_attachment_context(text, result), temp_paths, list(result.image_paths)
 
     # ── Dashboard mirror ───────────────────────────────────────────────────
 
