@@ -188,6 +188,21 @@ class SubprocessPoolUnavailable(RuntimeError):
     empty answer.  For a sensitive-path gate that means refusing the path.
     """
 
+    #: True only on :class:`SubprocessPoolLastChildHeld`: no child was touched.
+    held = False
+
+
+class SubprocessPoolLastChildHeld(SubprocessPoolUnavailable):
+    """The request was refused to keep the pool's last idle live child unspent.
+
+    Raised at once by :meth:`SubprocessPoolExecutor.call_op` when the pool could not
+    replace a child this request might lose (see ``_holds_last_child``).  No child
+    was touched, so it is a refusal, not a fault: a caller that counts faults must
+    not count this one.
+    """
+
+    held = True
+
 
 class SubprocessPoolTimeout(TimeoutError):
     """A child took the request and had not answered by the caller's deadline.
@@ -290,16 +305,20 @@ class _Unreaped:
     calling thread, the reaper collects.
     """
 
-    __slots__ = ("_lock", "_procs", "capacity")
+    __slots__ = ("_lock", "_procs", "capacity", "kills")
 
     def __init__(self, capacity: int) -> None:
         self.capacity = capacity
         self._procs: list[subprocess.Popen[bytes]] = []
         self._lock = threading.Lock()
+        # Every child ever added: only a deadline kill adds one, so a rise is a
+        # missed deadline even after that child has exited.
+        self.kills = 0
 
     def add(self, proc: subprocess.Popen[bytes]) -> None:
         with self._lock:
             self._procs.append(proc)
+            self.kills += 1
 
     def collect(self) -> None:
         """Forget every child that has exited by now."""
@@ -803,6 +822,17 @@ class SubprocessPoolExecutor(Executor):
         # queue.
         self._free: queue.Queue[_Child | object] = queue.Queue()
         self._qlock = threading.Lock()
+        # Slots taken by ``_lease`` and not yet handed back by ``call_op`` (guarded by
+        # ``_qlock``): each one is a child a wedged request could still lose.
+        self._leased = 0
+        # Set by ``note_filesystem_stall`` (a caller charged a stall) and cleared once
+        # the pool can replace its children with no killed child left unexited; the
+        # hold warning is logged once per episode (both guarded by ``_qlock``).
+        self._stall_noted = False
+        # ``_unreaped.kills`` when the pool last could refill: a deadline kill since
+        # then is stall evidence even once that child has exited (``_qlock``).
+        self._kills_seen = 0
+        self._hold_warned = False
         self._spawn_error: OSError | None = None
         self._failed_queued = False
         # Child work runs on the calling thread, except a request with a deadline where
@@ -1012,14 +1042,91 @@ class SubprocessPoolExecutor(Executor):
                 "child did not answer within the budget", child_syscall=lost.sampled
             ) from None
         finally:
+            with self._qlock:
+                self._leased -= 1
             self._release(release)
+
+    def note_filesystem_stall(self) -> None:
+        """Record that a caller charged a filesystem stall: evidence for ``_holds_last_child``."""
+        with self._qlock:
+            self._stall_noted = True
+
+    def _holds_last_child(self, child: _Child) -> bool:
+        """True when leasing *child* would spend the last idle live child the pool may lose.
+
+        Called under ``_qlock`` by ``_lease``, which is where every lease is decided, so
+        two overlapping requests cannot both see a spare child and take the last two.
+        A lease is held back only when a child it loses might not be replaced (a slot's
+        last spawn failed, or the killed-but-unexited children plus every leased child,
+        each of which a wedged request turns into one more, reach the respawn bound)
+        AND the pool has evidence of a filesystem stall: a deadline-killed child not
+        yet exited, a child killed at its deadline since the pool last could refill
+        (exited or not), or a stall a caller charged (``note_filesystem_stall``).  Then
+        *child* is leased only while another live child is still idle on the ready
+        queue.  Without stall evidence a failing spawn alone holds nothing, so a
+        fork-starved pool on healthy disks serves from its live child as before.  A
+        one-slot pool has no child to keep in reserve and is never held back, and a
+        slot whose child died while idle is leased as before (its request refuses).
+        Each ``proc`` is read once: the reaper clears it without this lock.
+        """
+        proc = child.proc
+        if len(self._children) < 2 or proc is None or proc.poll() is not None:
+            return False
+        # ``kills`` first: a kill landing between the two reads then shows as unexited,
+        # so it is never absorbed into ``_kills_seen`` unseen.
+        kills = self._unreaped.kills
+        unexited = len(self._unreaped)
+        refill_sure = all(c.spawn_error is None for c in self._children) and (
+            unexited + self._leased + 1 < self._unreaped.capacity
+        )
+        if refill_sure:
+            if not unexited:
+                # A real release: the pool can refill and no evidence is left.
+                self._stall_noted = False
+                self._kills_seen = kills
+                self._hold_warned = False
+            return False
+        evidence = [
+            reason
+            for reason, present in (
+                (f"{unexited} killed children have not exited", unexited),
+                (
+                    "a child was killed at its deadline since the pool last could refill",
+                    kills != self._kills_seen,
+                ),
+                ("a filesystem stall was charged", self._stall_noted),
+            )
+            if present
+        ]
+        if not evidence:
+            return False
+        for other in self._children:
+            other_proc = other.proc
+            if (
+                other is not child
+                and other.queued
+                and other_proc is not None
+                and other_proc.poll() is None
+            ):
+                return False
+        if not self._hold_warned:
+            self._hold_warned = True
+            logger.warning(
+                "subprocess-pool keeping its last live child in reserve (%s) while a "
+                "lost child might not be replaced; requests that would take it are "
+                "refused until the pool can refill",
+                "; ".join(evidence),
+            )
+        return True
 
     def _lease(self, deadline: float | None) -> _Child:
         """Take a READY slot off the queue within *deadline*; never spawns.
 
         Raises :class:`SubprocessPoolUnavailable` at once when the pool is exhausted
         (:meth:`_exhausted`), so a caller is refused fail-closed in microseconds rather
-        than after its whole budget.
+        than after its whole budget.  It raises :class:`SubprocessPoolLastChildHeld` at
+        once, and puts the slot back, when the slot is the last idle live child of a
+        pool that might not replace it (``_holds_last_child``).
 
         A ``_SPAWN_FAILED`` marker on the queue means the reaper could start no child:
         it is left there for the next waiter and the recorded ``OSError`` is raised,
@@ -1048,8 +1155,28 @@ class SubprocessPoolExecutor(Executor):
                 raise type(error)(f"subprocess-pool child could not be started: {error}")
             child = item
             assert isinstance(child, _Child)
-            with self._qlock:
-                child.queued = False
+            try:
+                with self._qlock:
+                    held = self._holds_last_child(child)
+                    if not held:
+                        self._leased += 1
+                        child.queued = False
+            except BaseException:
+                # A slot the decision did not lease is off the queue but still marked
+                # queued: put it back, or ``_enqueue`` would refuse it for good.  A
+                # leased one (``queued`` cleared) is the caller's and is not re-queued.
+                with self._qlock:
+                    requeue = child.queued
+                if requeue:
+                    self._free.put(child)
+                raise
+            if held:
+                # Still marked queued, so it goes straight back for the next caller.
+                self._free.put(child)
+                raise SubprocessPoolLastChildHeld(
+                    "the pool's last idle child is kept in reserve: a child lost now "
+                    "might not be replaced"
+                )
             return child
 
     def _replace_slot(self, lost: _Child, proc: subprocess.Popen[bytes] | None) -> _Child:
