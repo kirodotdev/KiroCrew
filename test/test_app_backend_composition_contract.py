@@ -184,6 +184,7 @@ FROZEN_NAMES: tuple[str, ...] = (
     "_listening_pids",
     "_lock",
     "_open_contained_nofollow",
+    "_own_spawned_tree",
     "_pid_alive",
     "_pid_is_self_or_descendant_of",
     "_pidfile_lock",

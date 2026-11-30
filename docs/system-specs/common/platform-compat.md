@@ -893,7 +893,11 @@ retires, and a spawn whose fail-soft ceiling failed has no Job and tears down by
 the drain alone, so reclamation never depends on the ceiling. `KILL_ON_JOB_CLOSE`
 stays unset, so a gateway that exits only closes the handle and running agents
 live on. A Job that no admitted tree pins (the PDF extractor's) is closed before
-`apply_job_limits` returns. Regressions:
+`apply_job_limits` returns. A tree with no ceiling to apply gets the same Job from
+`assign_windows_tree_job`, which sets only `BREAKAWAY_OK`; its root is admitted
+first with `pin_windows_process_tree`, which pins without signalling and without
+queuing the live tree for maintenance retry. A Windows app backend is spawned that
+way ([app-kit-platform](../modules/app-kit-platform.md)). Regressions:
 `test/test_runtime_cleanup_windows.py::test_runtime_kill_ends_a_member_whose_parent_already_exited`.
 
 An exit `AcpRuntime` observes rather than causes (the reader's EOF branch or

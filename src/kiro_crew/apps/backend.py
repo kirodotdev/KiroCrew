@@ -113,6 +113,7 @@ from kiro_crew.apps.backend_runtime.supervision import (  # noqa: E402
 )
 from kiro_crew.apps.backend_runtime.termination import (  # noqa: E402
     _drain_exited_root_tree,
+    _own_spawned_tree,
     _terminate_retired_spawn,
 )
 from kiro_crew.apps.backend_runtime.tracking import (  # noqa: E402
@@ -404,6 +405,7 @@ def _start_app_backend(
 
     await_inflight = False
     spawn_placeholder: AppProcess | None = None
+    exited: AppProcess | None = None
     with _lock:
         if _untracked_at is not None and (
             app_name in _processes
@@ -430,6 +432,8 @@ def _start_app_backend(
             # self-deadlock the non-reentrant lock), then return the in-flight result.
             if getattr(existing, "starting", False):
                 await_inflight = True
+            elif platform_compat.IS_WINDOWS and existing.proc is not None:
+                exited = existing
         if not await_inflight:
             # Reserve a STARTING placeholder so a concurrent call sees this spawn in flight.
             spawn_placeholder = _starting_reservation(app_name)
@@ -458,6 +462,11 @@ def _start_app_backend(
     try:
         with app_backend_lifecycle_flock(app_name):
             flock_entered = True
+            if exited is not None and exited.proc is not None:
+                # Owed even if a stop retires this call: that stop never sees the replaced record.
+                _drain_exited_root_tree(
+                    app_name, exited.proc, exited.pid_start_time, exited.spawn_instance
+                )
             with _lock:
                 still_owner = _processes.get(app_name) is spawn_placeholder
             if not still_owner:
@@ -1399,7 +1408,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
                 cwd=cwd,
                 env=env,
                 start_new_session=platform_compat.IS_POSIX,
-                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP,
+                # Suspended on Windows until _own_spawned_tree has given it a tree Job.
+                creationflags=platform_compat.CREATE_NEW_PROCESS_GROUP
+                | platform_compat.CREATE_SUSPENDED,
                 # An app whose host grants ask for it (``build_rlimit``) gets the
                 # elevated-but-finite NOFILE ceiling: the backend is the ANCESTOR
                 # of its build workloads (vite/pip) and a 1024 hard cap starves
@@ -1424,6 +1435,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     # the process open. POSIX does not need it: the group id IS the leader's pid,
     # and its single identity probe stays in _record_app_pid on the success path.
     root_start_time = _proc_start_time(proc.pid) if platform_compat.IS_WINDOWS else None
+    if not _own_spawned_tree(app_name, proc, root_start_time):
+        log_fh.close()
+        return None
 
     # Verify the child SURVIVED its initial bind. A port collision (e.g. another
     # process grabbed the assigned port between our free-port probe and the child's
@@ -1471,6 +1485,8 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
         port=port,
         pid=proc.pid,
         proc=proc,
+        # Set before publication: a stop that pops this record drains the tree pinned above.
+        pid_start_time=root_start_time,
         log_fh=log_fh,
         healthy=False,
         started_at=time.time(),
@@ -1501,7 +1517,9 @@ def _start_app_backend_body(app_name: str, manifest: Any) -> AppProcess | None:
     logger.info("Started app %s backend on port %d (pid %d)", app_name, port, proc.pid)
 
     # Persist identity for the startup stale-reap (see _reap_stale_app_backends).
-    ap.pid_start_time = _record_app_pid(app_name, proc.pid, port, spawn_instance)
+    recorded_start_time = _record_app_pid(app_name, proc.pid, port, spawn_instance)
+    if recorded_start_time is not None:
+        ap.pid_start_time = recorded_start_time
 
     # Health check in background, then a standing liveness watch for as long as the
     # backend is tracked — see _supervise_backend_health.
