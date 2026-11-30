@@ -83,6 +83,7 @@ def test_skills_dir_is_read_at_each_access(monkeypatch, tmp_path: Path) -> None:
 
 _RECOGNIZE = "kiro_crew.dashboard.handlers.cron._recognize_session"
 _RESTRICTED = "kiro_crew.dashboard.handlers._shared._is_restricted_session"
+_OPERATION = f"{APP}.session_check"
 
 
 def _request(state: Any, session_key: str | None = "dashboard:ui") -> SimpleNamespace:
@@ -100,7 +101,26 @@ def _never(*args: Any, **kwargs: Any) -> bool:
     raise AssertionError("the restricted-mode half ran for a session it did not recognise")
 
 
-def test_both_halves_of_the_host_gate_run_in_its_order(monkeypatch, tmp_path: Path) -> None:
+@pytest.fixture
+def audit_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
+    """Every Security Event Log row the check writes, the recognizer's and its own."""
+    rows: list[dict[str, Any]] = []
+    recorder = SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
+    monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: recorder)
+    return rows
+
+
+def _decisions(rows: list[dict[str, Any]]) -> list[tuple[str, str, str, str]]:
+    return [(r["caller"], r["operation"], r["outcome"], r["resources"]) for r in rows]
+
+
+def _denials(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [r for r in rows if r["outcome"] == "denied"]
+
+
+def test_both_halves_of_the_host_gate_run_in_its_order(
+    monkeypatch, tmp_path: Path, audit_rows
+) -> None:
     from kiro_crew.history import is_incognito_transcript
 
     calls: list[tuple] = []
@@ -121,30 +141,52 @@ def test_both_halves_of_the_host_gate_run_in_its_order(monkeypatch, tmp_path: Pa
     owner = _request(state)
     assert _check(ctx, guest) is True
     assert _check(ctx, owner) is False
-    operation = f"{APP}.session_check"
     assert calls == [
-        ("recognize", state, "web:guest-1", operation, is_incognito_transcript),
+        ("recognize", state, "web:guest-1", _OPERATION, is_incognito_transcript),
         ("restricted", state, guest),
-        ("recognize", state, "dashboard:ui", operation, is_incognito_transcript),
+        ("recognize", state, "dashboard:ui", _OPERATION, is_incognito_transcript),
         ("restricted", state, owner),
+    ]
+    # The restricted guest gets the gate's own denial; the owner gets none.
+    assert _decisions(audit_rows) == [
+        ("web:guest-1", _OPERATION, "denied", "restricted_session_block")
     ]
 
 
-def test_a_session_the_host_does_not_recognise_is_restricted(monkeypatch, tmp_path: Path) -> None:
+def test_a_recognized_but_restricted_session_ends_on_a_denial(
+    monkeypatch, tmp_path: Path, audit_rows
+) -> None:
+    # The real recognizer admits a restricted key with an "allowed" row; the gate's
+    # denial must follow it, so the check's last row is the decision.
+    monkeypatch.setattr(_RESTRICTED, lambda state, request: True)
+    state = SimpleNamespace(
+        _slots={}, _restricted_keys={"web:guest-1"}, sessions=None, subagents=None
+    )
+    assert _check(_ctx(tmp_path), _request(state, "web:guest-1")) is True
+    assert _decisions(audit_rows) == [
+        ("web:guest-1", _OPERATION, "allowed", "restricted_key"),
+        ("web:guest-1", _OPERATION, "denied", "restricted_session_block"),
+    ]
+
+
+def test_an_allowed_session_writes_no_denial(monkeypatch, tmp_path: Path, audit_rows) -> None:
+    monkeypatch.setattr(_RESTRICTED, lambda state, request: False)
+    assert _check(_ctx(tmp_path), _request(SimpleNamespace())) is False
+    assert _decisions(audit_rows) == [("dashboard:ui", _OPERATION, "allowed", "dashboard_ui")]
+    assert _denials(audit_rows) == []
+
+
+def test_a_session_the_host_does_not_recognise_is_restricted(
+    monkeypatch, tmp_path: Path, audit_rows
+) -> None:
     async def refuse(state, sk, operation, *, blocks_persisted_mode):
         return object()
 
     monkeypatch.setattr(_RECOGNIZE, refuse)
     monkeypatch.setattr(_RESTRICTED, _never)
     assert _check(_ctx(tmp_path), _request(object(), "dashboard:made-up-slot")) is True
-
-
-@pytest.fixture
-def audit_rows(monkeypatch: pytest.MonkeyPatch) -> list[dict[str, Any]]:
-    rows: list[dict[str, Any]] = []
-    recorder = SimpleNamespace(log_api_access=lambda **kw: rows.append(kw))
-    monkeypatch.setattr("kiro_crew.dashboard.handlers.sel", lambda: recorder)
-    return rows
+    # The recognizer writes its own refusal's denial; the check adds none of its own.
+    assert audit_rows == []
 
 
 def test_a_missing_session_key_is_restricted_and_audited_as_the_app(
@@ -152,9 +194,7 @@ def test_a_missing_session_key_is_restricted_and_audited_as_the_app(
 ) -> None:
     monkeypatch.setattr(_RESTRICTED, _never)
     assert _check(_ctx(tmp_path), _request(SimpleNamespace(), None)) is True
-    assert [(r["operation"], r["outcome"], r["resources"]) for r in audit_rows] == [
-        (f"{APP}.session_check", "denied", "missing_session_key")
-    ]
+    assert _decisions(audit_rows) == [("anonymous", _OPERATION, "denied", "missing_session_key")]
 
 
 def test_a_made_up_session_key_is_restricted(monkeypatch, tmp_path: Path, audit_rows) -> None:
@@ -165,22 +205,45 @@ def test_a_made_up_session_key_is_restricted(monkeypatch, tmp_path: Path, audit_
     monkeypatch.setattr(_RESTRICTED, _never)
     state = SimpleNamespace(_slots={}, _restricted_keys=set(), sessions=None, subagents=None)
     assert _check(_ctx(tmp_path), _request(state, "dashboard:made-up-slot")) is True
-    assert [r["outcome"] for r in audit_rows] == ["denied"]
+    assert _decisions(audit_rows) == [
+        ("dashboard:made-up-slot", _OPERATION, "denied", "unknown_session")
+    ]
 
 
-def test_a_check_that_raises_is_restricted(monkeypatch, tmp_path: Path) -> None:
+def test_a_check_that_raises_is_restricted_with_one_denial(
+    monkeypatch, tmp_path: Path, audit_rows
+) -> None:
     async def broken(state, sk, operation, *, blocks_persisted_mode):
         raise RuntimeError("state unreadable")
 
     monkeypatch.setattr(_RECOGNIZE, broken)
     monkeypatch.setattr(_RESTRICTED, _never)
-    assert _check(_ctx(tmp_path), _request(object())) is True
+    assert _check(_ctx(tmp_path), _request(object(), "web:chat-1")) is True
+    assert _decisions(audit_rows) == [("web:chat-1", _OPERATION, "denied", "session_check_failed")]
+    assert audit_rows[0]["error"] == "RuntimeError"
 
 
 @pytest.mark.parametrize(
-    "request_",
-    [SimpleNamespace(app={}, headers={}), SimpleNamespace(headers={}), object()],
+    ("request_", "caller"),
+    [
+        (SimpleNamespace(app={}, headers={"X-Session-Key": "web:chat-1"}), "web:chat-1"),
+        (SimpleNamespace(headers={}), "anonymous"),
+        (object(), "anonymous"),
+    ],
 )
-def test_a_request_with_no_state_is_restricted(monkeypatch, tmp_path: Path, request_) -> None:
+def test_a_request_with_no_state_is_restricted_with_one_denial(
+    monkeypatch, tmp_path: Path, audit_rows, request_, caller
+) -> None:
     monkeypatch.setattr(_RESTRICTED, _never)
     assert _check(_ctx(tmp_path), request_) is True
+    assert _decisions(audit_rows) == [(caller, _OPERATION, "denied", "no_dashboard_state")]
+
+
+def test_the_refusal_stands_when_the_audit_cannot_be_written(monkeypatch, tmp_path: Path) -> None:
+    def unavailable(**kwargs: Any) -> None:
+        raise OSError("the audit log cannot be written")
+
+    monkeypatch.setattr(
+        "kiro_crew.dashboard.handlers.sel", lambda: SimpleNamespace(log_api_access=unavailable)
+    )
+    assert _check(_ctx(tmp_path), object()) is True

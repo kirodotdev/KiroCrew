@@ -10875,7 +10875,7 @@ that wants one helper does not pay for the security stack.
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
 | Git checkout (level 22) | `checkout_filter_reason(repo)` | `dashboard.handlers.worktree._checkout_filter`, whose git runs through `worktree._run_git` (the `sandboxed_spawn_argv` chokepoint at `strict`, with `config_hook_disable_args_sandboxed` and `_git_no_repo_code`); its `SandboxUnavailable` re-raised as `sandbox.SandboxUnavailableError` |
 | Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
-| In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; the two halves of `dashboard.handlers.memory._memory_write_gate` in its order: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
+| In-process context (level 22) | `ctx.skills_dir`, `await ctx.is_restricted_session(request)`, `await ctx.refresh_agents()` | `apps.bridges.app_skills_dir(ctx.name)`; `apps.session_check_sdk.session_is_restricted`, the two halves of `dashboard.handlers.memory._memory_write_gate` in its order, each refusal and fail-closed answer leaving a denial row: `dashboard.handlers.cron._recognize_session(state, key, "<app>.session_check", blocks_persisted_mode=history.is_incognito_transcript)`, then `dashboard.handlers._shared._is_restricted_session(state, request)`; `apps.agent_refresh_sdk.refresh_own_agents`: `bridges.refresh_app_agents(ctx.name)` under `manager.app_lifecycle_lock`, held until the rewrite's worker returns, only while `host_exec_grants.host_exec_granted` holds before and after |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
 | Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()`, `gitlab_ambient_token_allowed(host)` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking`; `github_runner.gitlab_ambient_token_allowed`, answered as a bool and `False` for a non-`str` |
 | Outbound URLs (level 14) | `vet_public_url(url)`, `UrlRejectedError`, `address_is_not_public(address)` | `link_unfurl.vet_unfurl_url`, `link_unfurl.UnfurlRejected`, `link_unfurl.address_is_not_public` |
@@ -11021,10 +11021,16 @@ so it names no other app's folder and asking creates nothing. `ctx.is_restricted
 is a coroutine that runs both halves of the memory write gate in its order, because the
 restricted-mode half alone answers `False` for a key it does not know: recognition first,
 so a missing key, a key no live slot, session, channel or saved transcript owns, and a
-saved private mode answer `True`, and then the restricted-mode predicate. The recognition
-is audited under `<app>.session_check`, with the app half from the context. A request
-without dashboard state and a check that raises answer `True`, so it can only remove
-access. `ctx.refresh_agents` rewrites the app's own declared agents now, for an app whose
+saved private mode answer `True`, and then the restricted-mode predicate
+(`apps/session_check_sdk.py`). Every decision is in the Security Event Log under
+`<app>.session_check`, with the app half from the context, and every `True` ends on a
+denial: the recognizer writes its own row for each of its refusals, a recognized session
+the second half restricts gets the gate's own `restricted_session_block` denial after the
+recognizer's allowed row (the pair the memory write gate writes for the same case), and
+the two outcomes the gate never reaches, a request without dashboard state
+(`no_dashboard_state`) and a check that raises (`session_check_failed`), are denied with
+a row too. An allowed session leaves no denial. Each of those answers `True`, so it can
+only remove access. `ctx.refresh_agents` rewrites the app's own declared agents now, for an app whose
 agents derive from something it changes at runtime (its MCP reach policy). It is
 `bridges.refresh_app_agents` for the context's name, so no other app's agents are named,
 and it writes dispatchable agent configs, so it runs only while the owner's enable stands,
@@ -11040,7 +11046,12 @@ while the worker is still writing, leaving a disabled app's agents registered. T
 deadline bounds only the caller's wait. Waiting for the lock is abandoned at it, so a call
 from the app's own lifecycle hook answers `timed_out` instead of deadlocking, and a
 rewrite still running at it also answers `timed_out` and finishes on its own, with a
-disable that arrives meanwhile waiting for it. The answer is an `AgentRefresh`: the rewritten names, the declared count
+disable that arrives meanwhile waiting for it. Every refusal writes one
+`app_execution_admission` denial with the app as the caller and source `app_context`, as
+the host's admission and in-process token exchange decisions do: the marker refusal before
+the rewrite, the one after it, and a lock not free in time; a rewrite still running at the
+deadline is not a refusal, and its own marker checks write one if it ends refused. Each
+row is best effort, as the host's admission audit is. The answer is an `AgentRefresh`: the rewritten names, the declared count
 and a `refused` code. The pin tool counts all three members at level 22 through
 `_CONTEXT_SEAMS`.
 
@@ -11420,7 +11431,7 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/host_policy.py`, `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
 (`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
 `ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`,
-`ctx.refresh_agents`), `apps/agent_refresh_sdk.py`,
+`ctx.refresh_agents`), `apps/agent_refresh_sdk.py`, `apps/session_check_sdk.py`,
 `apps/agent_template_values.py` (`host_values`), `apps/backend_sdk/errors.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
 `scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`,

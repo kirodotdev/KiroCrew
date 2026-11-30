@@ -24,7 +24,13 @@ abandoned at the deadline, so a call from the app's own enable or disable hook (
 lock is not re-entrant) answers ``timed_out`` instead of deadlocking; a rewrite that is
 still running at the deadline also answers ``timed_out`` and finishes on its own, and a
 disable that arrives meanwhile waits for it, which is bounded by one rewrite of the
-app's own agent files. Seam level 22.
+app's own agent files.
+
+Every refusal is recorded in the Security Event Log as the host records an admission
+decision: one ``app_execution_admission`` denial with the app as the caller, for the
+marker refusal before the rewrite, the marker refusal after it, and a lock that was not
+free in time. A rewrite still running at the deadline is not a refusal: its own marker
+checks record one if it ends refused. Seam level 22.
 """
 
 from __future__ import annotations
@@ -69,11 +75,39 @@ class AgentRefresh:
     refused: str = ""
 
 
+#: The admission record's ``resources`` for this action, in the form
+#: ``apps.execution.app_execution_denied`` writes (``action=<name>``).
+_AUDIT_RESOURCES = f"action={'agent_refresh'!r}"
+
+
+def _audit_refusal(app_name: str, error: str) -> None:
+    """One app-scoped denial row, written as the host's admission decisions write them.
+
+    ``app_execution_admission`` with the app as the caller, the source an in-process
+    app context's own calls carry, and the reason. Best effort, as the host's
+    admission audit is: the refusal stands whether or not the row could be written.
+    """
+    try:
+        from kiro_crew.sel import sel
+
+        sel().log_api_access(
+            caller=app_name,
+            operation="app_execution_admission",
+            outcome="denied",
+            source="app_context",
+            resources=_AUDIT_RESOURCES,
+            error=error,
+        )
+    except Exception:  # noqa: BLE001 - the refusal must survive audit unavailability
+        logger.debug("agent refresh denial audit failed", exc_info=True)
+
+
 def _refresh_while_enabled(app_name: str) -> AgentRefresh:
     """The marker check, the rewrite and the second check. Blocking; under the lock."""
     from kiro_crew.apps import bridges, host_exec_grants
 
     if not host_exec_grants.host_exec_granted(app_name):
+        _audit_refusal(app_name, "app not enabled by the owner")
         return AgentRefresh(refused=NOT_ENABLED)
     manifest = bridges.get_app_manifest(app_name)
     declared = len(manifest.agents or ()) if manifest is not None else 0
@@ -82,6 +116,7 @@ def _refresh_while_enabled(app_name: str) -> AgentRefresh:
         # A disable landed during the rewrite (the CLI disables from another
         # process, outside this lock): take back what this call just wrote.
         bridges._deregister_agents(app_name)
+        _audit_refusal(app_name, "app disabled during the agent refresh; its agents were removed")
         return AgentRefresh(declared=declared, refused=NOT_ENABLED)
     return AgentRefresh(refreshed=refreshed, declared=declared)
 
@@ -121,6 +156,7 @@ async def refresh_own_agents(app_name: str) -> AgentRefresh:
         await asyncio.wait_for(lock.acquire(), REFRESH_TIMEOUT_SEC)
     except asyncio.TimeoutError:
         logger.warning("app %s: agent refresh timed out waiting for the app's lock", app_name)
+        _audit_refusal(app_name, "the app's lifecycle lock was not free within the deadline")
         return AgentRefresh(refused=TIMED_OUT)
     # From here the lock is released only by the task below, after its worker returns.
     rewrite = asyncio.ensure_future(_rewrite_then_release(lock, app_name))

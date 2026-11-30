@@ -2371,8 +2371,9 @@ async def save_note(request, ctx):
 ```
 
 A request with no dashboard state, and a check that fails, answer `True`. Each answer is
-audited as operation `<app>.session_check`. No permission gates it, because it only
-removes access. On a host without it, refuse the write, as above.
+recorded in the Security Event Log as operation `<app>.session_check`, and every `True`
+leaves a denial row, as the host's own memory routes record theirs. No permission gates
+it, because it only removes access. On a host without it, refuse the write, as above.
 
 ### Agent refresh (`ctx.refresh_agents`)
 
@@ -2393,7 +2394,9 @@ The answer has `refreshed` (the agents rewritten, as `<app>/<agent>`), `declared
 many your manifest declares) and `refused`: `""` when the rewrite ran, `"not_enabled"`
 when the owner has not enabled your app (or disabled it while the rewrite ran, in which
 case the rewritten agents are removed again), or `"timed_out"` when it did not finish
-within 30 seconds, which is also the answer from your own enable or disable hook. A
+within 30 seconds, which is also the answer from your own enable or disable hook. Each
+refusal is recorded in the Security Event Log as an `app_execution_admission` denial
+naming your app. A
 rewrite that is still running at 30 seconds is not cut short: it finishes on its own, and a
 disable of your app waits for it, so nothing it writes outlives the disable. Only your own
 declared agents are rewritten. No permission gates it.
