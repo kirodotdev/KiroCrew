@@ -336,6 +336,11 @@ class LazyRelayTunnelProvider:
     def public_url(self) -> str:
         return self._loaded.public_url() if self._loaded is not None else ""
 
+    def own_endpoint_id(self) -> str:
+        """The relay provider's ``own_endpoint_id``, or "" while no tunnel has started."""
+        own = getattr(self._loaded, "own_endpoint_id", None)
+        return own() if own is not None else ""
+
     def enabled(self) -> bool:
         # Built only once relay_selected said yes, which is what the provider's
         # own settings answer (RelaySettings.from_config).

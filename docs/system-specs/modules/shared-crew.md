@@ -2201,7 +2201,13 @@ window that relays none shows the host alone. Each relay row's second line reads
 "<type> · <status>": a `TEAM` Crew is "Shared" with a group icon (lucide `Users`),
 a `PERSONAL` Crew is "Private" with a lock icon (lucide `Lock`), and any other type
 shows its raw value with no icon. The "Shared with me" section on Remote Crew reads the
-same two type strings. The signed-in account line ("Signed in with ...") sits
+same two type strings. The relay rows leave out the personal Crew this gateway
+itself hosts: `GET /api/relay-viewer/crews` drops the `PERSONAL` entry whose
+endpoint ID is the one this Crew's lease named
+(`RelayTunnelProvider.own_endpoint_id`, kept while the host connection is down,
+empty until the first lease answer of a run). It is matched by endpoint ID alone,
+so a second machine of the same name stays, and the list read on another machine
+still names it. A `TEAM` Crew's own row stays. The signed-in account line ("Signed in with ...") sits
 under the heading. When the dev relay domain setting
 (`tunnel.relay_viewer_relay_domain`) alone left listed Crews out
 (`relay_viewer.cps.CrewList.off_domain`), `GET /api/relay-viewer/crews` sends
