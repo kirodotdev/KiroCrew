@@ -992,7 +992,7 @@ function classifyError(err) {
   if (code === "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND" || /Cannot find channel/i.test(raw)) {
     return { code: "no-release", detail };
   }
-  if (code === "ERR_UPDATER_NO_CHECKSUM" || /sha512|checksum/i.test(raw)) {
+  if (code === "ERR_UPDATER_NO_CHECKSUM" || code === "ERR_KIROCREW_UPDATE_UNVERIFIED" || /sha512|checksum/i.test(raw)) {
     return { code: "integrity", detail };
   }
   if (/ENOTFOUND|ECONNREFUSED|ECONNRESET|ETIMEDOUT|EAI_AGAIN|ENETUNREACH|socket hang up|timed? ?out/i.test(`${code} ${raw}`)) {
@@ -1137,6 +1137,8 @@ function initAutoUpdate(deps) {
     gatewayArm = null,
     startupApplyError = null,
     isOwnGateway = null,
+    // Linux signed-manifest check (runtime/update/linux-manifest.js); tests stub it.
+    verifyLinuxUpdate = undefined,
   } = deps;
 
   // Linux install shape. Resolved once, and BEFORE getInfo() is defined: the
@@ -1329,8 +1331,10 @@ function initAutoUpdate(deps) {
     onInstallDispatched,
     onInstallFailed,
     osPlatform,
+    osArch,
     linux,
     macDistArch,
+    verifyLinuxUpdate,
     nativeAutoUpdater,
     getAllWindows,
     getMainWindow,

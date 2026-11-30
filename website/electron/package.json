@@ -227,6 +227,7 @@
       "runtime/update/policy-source.js",
       "runtime/update/freshness-gate.js",
       "runtime/update/feed-lane.js",
+      "runtime/update/linux-manifest.js",
       "runtime/update/policy-channel.js",
       "update-logger.js",
       "bundle-location.js",
