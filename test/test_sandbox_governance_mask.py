@@ -214,6 +214,10 @@ class TestKeystonesAreSealedInEveryMode:
         # OUTSIDE the sandbox, so a writable (or renamable-around) grant would let an
         # agent authorize its own break-out. Only the gateway writes it.
         "host-exec-grants",
+        # The worktree leftover receipts: a receipt authorizes deleting the folder at
+        # a derived worktree path, so a writable one would let an agent have the
+        # gateway delete the user's own folder. Only the gateway writes it.
+        "worktree-leftovers",
         # The cloud launcher's config. Its `fargate.image` names the container a launch
         # runs and the task's execution role delivers the model credential into that
         # container, so a write here selects WHO RECEIVES the credential -- which is as
