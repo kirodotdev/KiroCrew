@@ -97,3 +97,33 @@ def test_status_answers_nothing_for_a_key_with_no_live_slot():
 def test_status_refuses_a_key_outside_the_apps_prefix():
     with pytest.raises(ValueError):
         ChatSlotSDK(APP).status(_State(), "chat-1-1")
+
+
+class _RestoredSlot(_Slot):
+    """A restored sidebar row: reading ``messages`` would load its transcript from disk."""
+
+    window_pending = True
+
+    @property
+    def messages(self) -> list[dict[str, Any]]:  # type: ignore[override]
+        raise AssertionError("a status read loaded the transcript window")
+
+    @messages.setter
+    def messages(self, value: list[dict[str, Any]]) -> None:
+        self._held = value
+
+    def loaded_messages(self) -> list[dict[str, Any]]:
+        return []
+
+
+def test_status_never_loads_a_restored_rows_window():
+    slot = _RestoredSlot(f"{APP}-a", APP, row={"running": False})
+    status = ChatSlotSDK(APP).status(_State(slot), slot.key)
+    assert status is not None
+    assert (status["roles"], status["window_pending"]) == ([], True)
+
+
+def test_status_reads_roles_from_the_rows_held_in_memory():
+    slot = _Slot(f"{APP}-a", APP, row={})
+    slot.loaded_messages = lambda: [{"role": "user"}, {"role": "tool"}]  # type: ignore[attr-defined]
+    assert ChatSlotSDK(APP).status(_State(slot), slot.key)["roles"] == ["user", "tool"]

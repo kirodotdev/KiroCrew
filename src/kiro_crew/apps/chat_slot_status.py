@@ -54,6 +54,22 @@ def _row(slot: Any) -> dict[str, Any]:
     return row if isinstance(row, dict) else {}
 
 
+def _loaded_rows(slot: Any) -> list[Any]:
+    """The rows *slot* holds in memory, never loading a pending window.
+
+    ``_ChatSlot.messages`` reads a restored row's transcript from disk on first use, so a
+    status read on the event loop takes ``loaded_messages()``, the copy the save path
+    reads; a slot without it answers its rows unless its window is pending.
+    """
+    loaded = getattr(slot, "loaded_messages", None)
+    if callable(loaded):
+        rows = loaded()
+        return list(rows) if isinstance(rows, list) else []
+    if getattr(slot, "window_pending", False) is True:
+        return []
+    return list(getattr(slot, "messages", None) or [])
+
+
 def _role(message: Any) -> str:
     role = message.get("role") if isinstance(message, dict) else getattr(message, "role", "")
     return role if isinstance(role, str) else ""
@@ -66,9 +82,10 @@ def slot_status(slot: Any) -> dict[str, Any]:
     so ``pending_approval`` and ``needs_input`` are the dashboard's answers, not a read
     of the slot's private futures. When the row cannot be built, ``running`` falls back
     to the slot's own property and every other state field is ``None``. ``roles`` is
-    the role of each row the slot holds in memory, oldest first; ``window_pending`` says
-    a slot restored as a sidebar row has not had its rows read in yet, so ``roles`` is
-    short until ``ChatSlotSDK.open`` or ``restore`` reads them.
+    the role of each row the slot holds in memory, oldest first, read without loading
+    anything; ``window_pending`` says a slot restored as a sidebar row has not had its
+    rows read in yet, so ``roles`` is empty until ``ChatSlotSDK.open`` or ``restore``
+    reads them, off the event loop.
     """
     row = _row(slot)
     status: dict[str, Any] = {"key": str(getattr(slot, "key", "") or "")}
@@ -79,7 +96,7 @@ def slot_status(slot: Any) -> dict[str, Any]:
     for field in STATUS_SLOT_FIELDS:
         value = getattr(slot, field, "")
         status[field] = value if isinstance(value, str) else ""
-    status["roles"] = [_role(message) for message in list(getattr(slot, "messages", None) or [])]
+    status["roles"] = [_role(message) for message in _loaded_rows(slot)]
     status["window_pending"] = getattr(slot, "window_pending", False) is True
     return status
 

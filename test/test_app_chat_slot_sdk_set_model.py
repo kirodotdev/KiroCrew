@@ -199,3 +199,28 @@ def test_a_slot_linked_to_a_session_it_does_not_own_is_refused_and_audited(gatew
         ChatSlotSDK(APP).set_model(_State(slot), slot, "triage-model")
     assert slot.model == "work-model"
     assert gateway["denials"] == [(APP, "chat.slot_model", KEY)]
+
+
+def test_a_concrete_switch_ends_decision_model_routing(gateway):
+    slot = _Slot()
+    slot.jev_route = True
+    assert ChatSlotSDK(APP).set_model(_State(slot), slot, "triage-model") == ""
+    assert (slot.model, slot.jev_route) == ("triage-model", False)
+    assert gateway["armed"] == [slot]
+
+
+def test_the_same_model_still_ends_routing_without_a_reset(gateway):
+    slot = _Slot()
+    slot.jev_route = True
+    state = _State(slot)
+    assert ChatSlotSDK(APP).set_model(state, slot, "work-model") == ""
+    assert (slot.jev_route, slot._dirty, state.pushes) == (False, True, 1)
+    assert (slot._model_pick_gen, gateway["armed"]) == (3, [])
+
+
+def test_the_same_model_under_a_serving_fallback_still_arms_the_reset(gateway):
+    slot = _Slot()
+    slot._active_fallback_model = "fallback-model"
+    assert ChatSlotSDK(APP).set_model(_State(slot), slot, "work-model") == ""
+    assert (slot.model, slot._model_pick_gen) == ("work-model", 4)
+    assert gateway["armed"] == [slot]

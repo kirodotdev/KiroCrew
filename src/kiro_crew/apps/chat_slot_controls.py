@@ -101,12 +101,17 @@ def switch_model(state: Any, slot: Any, model: str, *, app: str) -> str:
     :data:`MODEL_SWITCH_TURN_RUNNING`, a deferral ``model_switch_deferred`` names
     (a picker transaction in flight, another alias mid-turn) answers its reason, and a
     queued pick answers :data:`MODEL_SWITCH_PICK_PENDING`; nothing is written and the
-    caller asks again later. Otherwise ``slot.model`` is written, the pick generation
-    bumped (so the model-fallback restore does not undo it and a person's later pick
-    still reads as theirs), the deferred reset armed (``arm_model_switch_reset``, so
-    the next turn resumes the conversation on the new model and the running session
-    is not cut) and the slot marked for the next save. The same model is ``""`` with
-    nothing written.
+    caller asks again later. Otherwise the pick commits as a queued
+    ``session_set_model`` pick does (``apply_pending_model_pick``): it answers the
+    routing question, so "Auto (decision model)" routing (``slot.jev_route``) ends
+    whether or not the model moves; and when the model moves, or a fallback model is
+    serving the session so the wire model differs from an equal pin, ``slot.model`` is
+    written, the pick generation bumped (so the model-fallback restore does not undo it
+    and a person's later pick still reads as theirs) and the deferred reset armed
+    (``arm_model_switch_reset``, so the next turn resumes the conversation on the new
+    model and the running session is not cut). Any change marks the slot for the next
+    save and pushes the slot list. The same model with no routing and no fallback is
+    ``""`` with nothing written.
     """
     session_key = _own_session_key(slot, app)
     if _host(_HANDLERS, "_is_jev_route_pick")(model):
@@ -123,13 +128,23 @@ def switch_model(state: Any, slot: Any, model: str, *, app: str) -> str:
         return str(deferred)
     if getattr(slot, "_pending_model_pick", None) is not None:
         return MODEL_SWITCH_PICK_PENDING
-    if (getattr(slot, "model", "") or "") == model:
+    changed = (
+        (getattr(slot, "model", "") or "") != model
+        or bool(getattr(slot, "_active_fallback_model", None))
+        or bool(getattr(slot, "_refusal_fallback_primary", None))
+    )
+    routed = bool(getattr(slot, "jev_route", False))
+    if not changed and not routed:
         return ""
-    slot.model = model
-    generation = getattr(slot, "_model_pick_gen", None)
-    if isinstance(generation, int) and not isinstance(generation, bool):
-        slot._model_pick_gen = generation + 1
-    _host(_SESSION_CONTROL, "arm_model_switch_reset")(state, slot)
+    if routed:
+        # A concrete pick answers the routing question, as it does from the picker.
+        slot.jev_route = False
+    if changed:
+        slot.model = model
+        generation = getattr(slot, "_model_pick_gen", None)
+        if isinstance(generation, int) and not isinstance(generation, bool):
+            slot._model_pick_gen = generation + 1
+        _host(_SESSION_CONTROL, "arm_model_switch_reset")(state, slot)
     slot._dirty = True
     push = getattr(state, "push_slots_update", None)
     if callable(push):

@@ -11595,7 +11595,9 @@ only the app's own live slot, through `get`, and carries no transcript
 (`apps/chat_slot_status.py`): the state fields of the slot's own sidebar row
 (`STATUS_ROW_FIELDS`, so `pending_approval` and `needs_input` are the dashboard's
 answers, not a read of the slot's private futures), its `agent`, `workspace` and `model`,
-the role of each row it holds and `window_pending`; never the rows, the last message, the
+the role of each row it holds in memory (`loaded_messages()`, so a status read on the event
+loop never loads a restored row's window; `slot.messages` would) and `window_pending`;
+never the rows, the last message, the
 title or a link preview the row also carries. A row that cannot be built leaves `running`
 from the slot's own property and every other state field `None`. `set_title` stores the
 title after `ScrubSDK.outbound`, because `push_slot_title` broadcasts it unredacted, and
@@ -11618,7 +11620,11 @@ each with nothing written. Otherwise `slot.model` is written, `_model_pick_gen` 
 generation still tells a person's later pick from its own),
 `session_control.arm_model_switch_reset` armed, so the next turn consumes the deferred
 reset and resumes the conversation on the new model while a running session is never
-cut, and the slot marked `_dirty`. The same model writes nothing. Before any of it, a
+cut, and the slot marked `_dirty`. The commit is `apply_pending_model_pick`'s: a concrete
+pick ends "Auto (decision model)" routing (`slot.jev_route = False`) whether or not the
+model moves, and a pick equal to the pin still writes and arms the reset while a fallback
+model serves the session (`_active_fallback_model`, `_refusal_fallback_primary`). The same
+model with neither writes nothing. Before any of it, a
 slot whose `effective_session_key` is not its `own_session_key` (one bound to a channel
 thread) raises `ChatSlotRefused`, audited by `audit_app_slot_denial` under
 `chat.slot_model` in the picker's wording, the condition the picker's `_app_cancel_denied`

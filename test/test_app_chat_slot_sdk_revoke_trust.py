@@ -123,7 +123,7 @@ def test_a_slot_linked_to_a_session_it_does_not_own_is_refused_untouched(audit, 
     slot.linked_session_key = "slack:1700000000.000100"
     state = _State(slot)
     state.sessions.policies["slack:1700000000.000100"] = "auto"
-    with pytest.raises(ChatSlotRefused, match="does not own the session"):
+    with pytest.raises(ChatSlotRefused, match="may not control this session"):
         ChatSlotSDK(APP).revoke_trust(state, slot)
     assert slot._trust is True
     assert state.sessions.policies == {"slack:1700000000.000100": "auto"}
