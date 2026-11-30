@@ -554,3 +554,27 @@ def test_a_scoped_link_local_answer_keeps_its_interface(monkeypatch: pytest.Monk
 
     monkeypatch.setattr(socket, "if_indextoname", gone)
     assert host_vet._address(("fe80::1", 0, 0, 7)) == "fe80::1%7"
+
+
+def test_the_lookup_pool_is_built_off_the_event_loop(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Building a pool starts threads and waits for them; the loop must not wait."""
+    built_on: list[int] = []
+    real = host_vet._resolver_executor
+
+    def recording() -> Any:
+        if vars(host_vet)["_pool"] is None:
+            built_on.append(threading.get_ident())
+        return real()
+
+    monkeypatch.setattr(host_vet, "_pool", None)
+    monkeypatch.setattr(host_vet, "_resolver_executor", recording)
+    monkeypatch.setattr(socket, "getaddrinfo", lambda *_a, **_k: [])
+    monkeypatch.setattr(host_vet, "resolve", host_vet._getaddrinfo)
+    monkeypatch.setattr(host_vet, "_cache", {})
+
+    async def scenario() -> int:
+        await host_vet.check_url("https://cold.example/")
+        return threading.get_ident()
+
+    loop_thread = run(scenario())
+    assert built_on and loop_thread not in built_on

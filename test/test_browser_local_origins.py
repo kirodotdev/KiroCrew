@@ -351,7 +351,23 @@ async def test_an_unlisted_dev_name_or_the_gateway_port_stays_refused(route: Any
 def test_a_listed_name_on_an_origin_the_gateway_trusts_as_itself_is_refused() -> None:
     from kiro_crew.browser_harness import url_gate
 
-    listed = frozenset({"crew.example.com:443"})
-    own = ("https://crew.example.com",)
-    assert url_gate.url_allowed("https://crew.example.com/", listed, GATEWAY_PORT, own) is False
-    assert url_gate.url_allowed("https://crew.example.com/", listed, GATEWAY_PORT) is True
+    listed = frozenset({"crew.example.com:443", "ip6-localhost:8080", "ip6-loopback:8080"})
+    own = ("https://crew.example.com", "http://ip6-localhost:8080", "http://ip6-loopback:8080")
+    for url in (
+        "https://crew.example.com/",
+        "http://ip6-localhost:8080/",
+        "http://ip6-loopback:8080/",
+    ):
+        assert url_gate.url_allowed(url, listed, GATEWAY_PORT, own) is False, url
+        assert url_gate.url_allowed(url, listed, GATEWAY_PORT) is True, url
+
+
+def test_a_name_entry_is_capped_at_the_length_the_settings_editor_accepts() -> None:
+    """A longer entry kept by the loader would make every later Settings edit fail."""
+    from kiro_crew.config.sections import BROWSER_LOCAL_ORIGIN_MAX_LEN
+    from kiro_crew.dashboard.handlers.core import _EDITABLE_CONFIG
+
+    spec = _EDITABLE_CONFIG["dashboard.browser_local_origins"]
+    assert spec["max_item_len"] == BROWSER_LOCAL_ORIGIN_MAX_LEN
+    fits = "a" * (BROWSER_LOCAL_ORIGIN_MAX_LEN - len(".test:80")) + ".test:80"
+    assert coerce_browser_local_origins([fits, "b" + fits]) == [fits]

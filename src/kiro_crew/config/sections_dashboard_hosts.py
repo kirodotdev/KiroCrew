@@ -50,6 +50,9 @@ BROWSER_LOCAL_ORIGIN_PATTERN = (
     r"([1-9][0-9]{0,3}|[1-5][0-9]{4}|6[0-4][0-9]{3}|65[0-4][0-9]{2}|655[0-2][0-9]|6553[0-5])$"
 )
 _BROWSER_LOCAL_NAME_RE = _re.compile(_BROWSER_LOCAL_NAME + ":")
+#: Longest entry, ``host:port``: the PATCH route's ``max_item_len`` and the Settings
+#: editor use the same bound, so the loader never keeps an entry the editor refuses.
+BROWSER_LOCAL_ORIGIN_MAX_LEN = 64
 
 
 def coerce_browser_local_origins(raw: object) -> list[str]:
@@ -75,7 +78,10 @@ def coerce_browser_local_origins(raw: object) -> list[str]:
         host, sep, port_text = text.rpartition(":")
         if not sep or not (
             host in _BROWSER_LOCAL_HOSTS
-            or (len(host) <= 253 and _BROWSER_LOCAL_NAME_RE.fullmatch(f"{host}:"))
+            or (
+                len(text) <= BROWSER_LOCAL_ORIGIN_MAX_LEN
+                and _BROWSER_LOCAL_NAME_RE.fullmatch(f"{host}:")
+            )
         ):
             continue
         # The length cap runs before int(): a port of thousands of digits would

@@ -182,6 +182,9 @@ def _forget(host: str, done: concurrent.futures.Future[list[str]]) -> None:
 
 async def _getaddrinfo(host: str) -> Sequence[str]:
     """``getaddrinfo`` on :func:`_resolver_executor`, joined to a lookup already running for *host*."""
+    if _pool is None:
+        # Building a pool starts threads and waits for them: never on the loop.
+        await asyncio.to_thread(_resolver_executor)
     with _inflight_lock:
         running = _inflight.get(host)
         if running is None:

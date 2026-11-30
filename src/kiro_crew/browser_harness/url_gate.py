@@ -27,6 +27,9 @@ from urllib.parse import unquote_to_bytes, urlsplit
 from kiro_crew.security import canonicalize_ip
 
 _LOOPBACK_HOST_NAMES = {"localhost", "ip6-localhost", "ip6-loopback"}
+#: The loopback spellings a listed origin may use (``urlsplit`` drops the brackets).
+#: Any other listed host is a name, also checked against the gateway's own origins.
+_LISTED_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
 
 # Code points a browser refuses in a host once it is percent-decoded.
 _FORBIDDEN_DECODED_HOST_CHARS = frozenset("%/@?#[]:\\<>^| ")
@@ -215,7 +218,7 @@ def url_allowed(
     if not isinstance(url, str):
         return False
     if target_is_allowed_local(url, allowed_local, gateway_port):
-        if public_dns_name(url) is None:
+        if (urlsplit(url.strip()).hostname or "").lower() in _LISTED_LOOPBACK_HOSTS:
             return True  # a loopback spelling: judged by the gateway port above
     elif not target_is_public(url):
         return False

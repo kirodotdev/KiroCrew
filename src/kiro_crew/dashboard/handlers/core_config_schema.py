@@ -47,6 +47,7 @@ from kiro_crew.config.loader import (
 from kiro_crew.config.sections import (
     BROWSER_CHOICES,
     BROWSER_ISOLATIONS,
+    BROWSER_LOCAL_ORIGIN_MAX_LEN,
     BROWSER_LOCAL_ORIGIN_PATTERN,
     BROWSER_LOCAL_ORIGINS_MAX,
     COMPACT_WAIT_SECS_MAX,
@@ -693,7 +694,7 @@ _EDITABLE_CONFIG: dict[str, dict] = {
     "dashboard.browser_local_origins": {
         "type": "str_list",
         "max_items": BROWSER_LOCAL_ORIGINS_MAX,
-        "max_item_len": 64,
+        "max_item_len": BROWSER_LOCAL_ORIGIN_MAX_LEN,
         "item_pattern": BROWSER_LOCAL_ORIGIN_PATTERN,
     },
     # Session Environments holds credential-free profiles only, so the masked GET

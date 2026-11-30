@@ -290,6 +290,7 @@ from kiro_crew.config.sections_dashboard_hosts import (  # noqa: F401
     _BROWSER_LOCAL_HOSTS,
     _GITHUB_PUBLIC_HOSTS,
     _GITLAB_HOST_NAME_RE,
+    BROWSER_LOCAL_ORIGIN_MAX_LEN,
     BROWSER_LOCAL_ORIGIN_PATTERN,
     BROWSER_LOCAL_ORIGINS_MAX,
     _coerce_bitbucket_server_hosts,
