@@ -134,3 +134,24 @@ def test_a_key_rotation_retires_only_a_key_signed_in_bundle_process(host_auth, s
         acp_backend=ACP_BACKEND_KAS, _kas_host_auth=host_auth, spawn_identity=stamp
     )
     assert spawned_under(SimpleNamespace(_runtime=runtime), live) is spared
+
+
+def test_a_keyed_engine_launch_remembers_which_key_it_was_handed(monkeypatch):
+    """The model list a session records is the key's seat's, so the launch keeps the
+    account key of the key it handed over; a relay or a Crew-owned launch keeps none."""
+    from kiro_crew.agent_sdk.engine_sign_in import api_key_identity
+
+    monkeypatch.setattr(kas_harness, "_runs_crew_engine_bundle", lambda binary: binary == "node")
+    harness = kas_harness.KasHarness()
+    assert harness.spawn_api_key_identity == ""
+
+    harness.apply_spawn_env({"KIRO_API_KEY": _KEY}, spawned_binary="node", cli_owned_auth=True)
+    assert harness.spawn_api_key_identity == api_key_identity(_KEY)
+    assert _KEY not in harness.spawn_api_key_identity
+
+    harness.apply_spawn_env({"KIRO_API_KEY": _KEY}, spawned_binary="kiro-cli", cli_owned_auth=True)
+    assert harness.spawn_api_key_identity == ""
+
+    harness.apply_spawn_env({"KIRO_API_KEY": _KEY}, spawned_binary="node", cli_owned_auth=True)
+    harness.apply_spawn_env({"KIRO_API_KEY": _KEY}, spawned_binary="node", cli_owned_auth=False)
+    assert harness.spawn_api_key_identity == ""

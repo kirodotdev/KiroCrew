@@ -426,7 +426,7 @@ class TestBundlePickerRows:
     @pytest.fixture(autouse=True)
     def _ready(self, _floor_monkeypatch):
         _floor_monkeypatch.setattr(bundle, "_bundle_installed", lambda: True)
-        _floor_monkeypatch.setattr(bundle, "_vault_signed_in", lambda: True)
+        _floor_monkeypatch.setattr(bundle, "_engine_signed_in", lambda: True)
         _floor_monkeypatch.setattr(catalog, "vault_identity", lambda machine=None: _ID)
 
     async def test_hidden_models_stay_listed_with_the_flag(self):

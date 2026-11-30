@@ -6577,8 +6577,10 @@ the vault identity fingerprint the session's request went out under
 (`agent_sdk/kas_model_catalog.py`, [model-selection.md](../common/model-selection.md)),
 and the endpoint serves the recording: readiness is the bundle's (an installed
 engine, or one this host can install, since the first spawn installs the pinned
-engine, else 503 `kas_bundle_not_installed`; Crew's vault holding a usable
-identity, else 503 `kas_bundle_sign_in_required` -- never kiro-cli's code, which
+engine, else 503 `kas_bundle_not_installed`; something that signs the engine in
+(`agent_sdk.engine_sign_in`: machine mode, a stored Kiro Crew sign-in, or
+`KIRO_API_KEY` under `agent.kas_api_key_sign_in`, whose list is kept under the
+key's own account key), else 503 `kas_bundle_sign_in_required` -- never kiro-cli's code, which
 renders a `kiro-cli login` remedy); a cold process answers `auto` alone with 200,
 not a degraded 503, because nothing failed and the dashboard refetches the list
 when a session spawns -- and "cold" includes a process whose Crew sign-in changed

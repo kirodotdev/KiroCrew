@@ -298,6 +298,7 @@ from aiohttp import web
 from kiro_crew import _facade_mirror
 from kiro_crew import workload_identity as _workload_identity
 from kiro_crew.acp.client import _resolve_kiro_bin_for_spawn
+from kiro_crew.agent_sdk import engine_sign_in
 from kiro_crew.agent_sdk import kas_bundle as _kas_bundle
 from kiro_crew.agent_sdk.kas_machine import person_vault_fenced
 from kiro_crew.dashboard.handlers import kiro_usage_api, plan_credit_alerts
@@ -867,10 +868,11 @@ async def _refresh_from_vault() -> None:
     # Taken before anything is read: a sign-in landing at any point after this
     # makes a "sign in again" marker from this attempt stale on the next poll.
     stamp = await _vault_write_stamp()
-    before = await _vault_fingerprint()
+    signin = await asyncio.to_thread(engine_sign_in.engine_sign_in, warn=False)
+    before = signin.identity if signin.kind == engine_sign_in.LOGIN else ""
     if not before:
         # The engine signs in with KIRO_API_KEY, whose balance nothing here reads.
-        keyed, _ignored = await asyncio.to_thread(_kas_bundle.api_key_state, warn=False)
+        keyed = signin.kind == engine_sign_in.API_KEY
         _cache_vault_failure("", _REASON_API_KEY if keyed else _REASON_SIGNIN_REQUIRED, stamp=stamp)
         return
 

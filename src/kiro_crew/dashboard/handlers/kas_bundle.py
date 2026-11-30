@@ -158,7 +158,7 @@ async def _reply_payload(request: web.Request) -> dict[str, Any]:
     The dashboard stores either reply in one cache entry: an install reply that
     left ``chat_needs_sign_in`` out would hide the chat's sign-in mid-flow.
     """
-    from kiro_crew.agent_sdk import kas_bundle
+    from kiro_crew.agent_sdk.engine_sign_in import API_KEY, engine_sign_in
 
     payload = await asyncio.to_thread(_status_payload, request.app)
     # Owner only: signing in is an owner action (``kas_login._require_owner``),
@@ -167,9 +167,9 @@ async def _reply_payload(request: web.Request) -> dict[str, Any]:
     payload["chat_needs_sign_in"] = owner and (await asyncio.to_thread(_chat_needs_sign_in))
     # Owner only as well: which sign-in this host's chats run on is the owner's to see.
     # warn=False: the dashboard polls this.
-    payload["api_key_in_use"], payload["api_key_ignored"] = (
-        await asyncio.to_thread(kas_bundle.api_key_state, warn=False) if owner else (False, False)
-    )
+    signin = await asyncio.to_thread(engine_sign_in, warn=False) if owner else None
+    payload["api_key_in_use"] = signin is not None and signin.kind == API_KEY
+    payload["api_key_ignored"] = signin is not None and signin.key_ignored
     payload["sign_in_moves_to_engine"] = (
         owner
         and not payload["chat_needs_sign_in"]

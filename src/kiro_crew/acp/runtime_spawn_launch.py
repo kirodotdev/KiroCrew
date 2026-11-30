@@ -1663,9 +1663,7 @@ async def _read_shared_model_picker(runtime: AcpRuntime) -> None:
     # Stamped first: a view the engine pushes while this read (vault, then
     # request) is in flight is newer, and keeps precedence over the answer.
     seq = kas_model_catalog.next_hidden_models_seq()
-    identity = await asyncio.to_thread(
-        kas_model_catalog.vault_identity, getattr(runtime._harness, "spawn_machine_auth", None)
-    )
+    identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, runtime._harness)
     try:
         response = await runtime._send_and_await(
             kas_shared_model_picker.GET_STATE_METHOD,

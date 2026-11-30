@@ -344,6 +344,11 @@ class KasHarness(MembershipHarness):
     #: (``agent_sdk/kas_machine.py``), or None for Crew's own sign-in. Set at each
     #: spawn, so the same launch's environment and catalog stamp follow its argv.
     spawn_machine_auth: kas_machine.MachineAuth | None = None
+    #: The account key of the ``KIRO_API_KEY`` the process this harness last spawned
+    #: was handed on Crew's own engine (``engine_sign_in.api_key_identity``), ``""``
+    #: for any other sign-in. Set at each launch, so a retained engine keeps
+    #: recording under the key it still holds after the key or the vault changes.
+    spawn_api_key_identity = ""
     #: The engine version of the process this harness last spawned, when Crew
     #: knows it: its own bundle's. ``""`` on the relay, whose ``initialize``
     #: names no engine version.
@@ -752,11 +757,21 @@ class KasHarness(MembershipHarness):
         own title request at a session's first prompt, a title Crew never reads
         (acp-client.md, "No engine session titles on KAS").
         """
-        from kiro_crew.config.loader import inject_kiro_cli_api_key, strip_kiro_cli_api_key
+        from kiro_crew.agent_sdk.engine_sign_in import api_key_identity
+        from kiro_crew.config.loader import (
+            CRED_KIRO_API_KEY,
+            inject_kiro_cli_api_key,
+            strip_kiro_cli_api_key,
+        )
 
         machine = getattr(self, "spawn_machine_auth", None)
+        engine_bundle = _runs_crew_engine_bundle(spawned_binary)
+        self.spawn_api_key_identity = ""
         if cli_owned_auth and machine is None:
             inject_kiro_cli_api_key(env)
+            if engine_bundle:
+                # The key this engine signs in with is the account its model list is.
+                self.spawn_api_key_identity = api_key_identity(env.get(CRED_KIRO_API_KEY) or "")
         else:
             # Machine mode answers no callback either (``host_auth`` False), yet the
             # engine reads the token file alone: no API key, whatever the plan says.
@@ -772,7 +787,6 @@ class KasHarness(MembershipHarness):
             from kiro_crew.browser_harness.env import add_loopback_bypass  # noqa: PLC0415
 
             add_loopback_bypass(env)
-        engine_bundle = _runs_crew_engine_bundle(spawned_binary)
         if engine_bundle:
             # The validated argv owns this endpoint, including after agent.env is merged.
             env.pop(CLOUD_CONFIG_ENDPOINT_ENV, None)
@@ -935,9 +949,7 @@ class KasHarness(MembershipHarness):
         # the loop, and carried on the payload for the catalog recorder.
         # Under the settings this process was started with, not the configured ones,
         # which may have changed since without a restart.
-        vault_identity = await asyncio.to_thread(
-            kas_model_catalog.vault_identity, getattr(self, "spawn_machine_auth", None)
-        )
+        vault_identity = await asyncio.to_thread(kas_model_catalog.spawn_identity, self)
         if not agent:
             # No entry is built for this session, so a parent's denies have no carrier.
             if session_key.startswith("subagent:") and await asyncio.to_thread(
