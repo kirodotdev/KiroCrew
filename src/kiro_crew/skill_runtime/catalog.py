@@ -687,7 +687,8 @@ def _snapshot_trusted_locked(loader: SkillsLoader) -> bool:
     watermark is per loader, so another loader's failed drop does not turn this
     one's tier off):
     ``_snapshot_clean_generation`` is the newest generation a committed drop
-    covers. An invalidation moves ``_catalog_generation`` before it drops, so the
+    covers, carried along by a root-set change (``_retire_root_set``), which
+    stales no stored row. An invalidation moves ``_catalog_generation`` before it drops, so the
     tier is off while that drop runs and stays off if it fails, until a later drop
     lands: another invalidation's, or the next build's, which folds it into its
     own store (``store_catalog(drop_first=True)``).
@@ -1506,6 +1507,33 @@ def _invalidate_iter_cache(loader: SkillsLoader) -> None:
             ]
             for scope in scopes:
                 del loader._iter_cache[scope]
+    for scope in scopes:
+        loader._request_catalog_refresh(scope)
+
+
+def _retire_root_set(loader: SkillsLoader) -> None:
+    """Retire this loader's lists after its root set changed; keep what is stored.
+
+    No file changed, and the stored rows are filed by root set
+    (``_catalog_scope_id``): the old set's stay under its own key and are never
+    read for the new one. So unlike ``_invalidate_iter_cache`` nothing is dropped
+    and the snapshot tier stays on if it was on, which lets the new set's stored
+    rows serve at once. The generation still moves, fencing a walk or a stored read
+    in flight over the old roots. As after a mutation, the paths a check admitted
+    are checked again, and the walk set stays until the re-walk queued for each
+    emptied scope replaces it.
+    """
+    loader._visible_memo.clear()
+    with loader._catalog_lock:
+        trusted = _snapshot_trusted_locked(loader)
+        loader._catalog_generation += 1
+        if trusted:
+            loader._snapshot_clean_generation = loader._catalog_generation
+        loader._read_vetted.clear()
+        loader._catalog_fingerprints = {}
+        loader._catalog_incomplete.clear()
+        scopes = list(loader._iter_cache)
+        loader._iter_cache.clear()
     for scope in scopes:
         loader._request_catalog_refresh(scope)
 

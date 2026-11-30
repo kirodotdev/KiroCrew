@@ -6542,6 +6542,8 @@ each pinned by an interleaving test in `test_skill_catalog_snapshot.py`:
   lock, so every reader of that handle waits as long. Only a drop that commits
   advances the watermark (`_advance_clean_locked`), and only to the generation it read
   before dropping, so it never vouches for a later invalidation whose own drop failed.
+  A root-set change, which stales no stored row, moves a level watermark along with
+  the generation and leaves one that is behind where it is.
 - **A failed drop lands with the next store.** `_run_catalog_build` passes
   `drop_first` when the watermark is behind its generation, and `store_catalog` lands
   the drop in the same `IMMEDIATE` transaction, after its epoch check, storing the rows
@@ -6567,11 +6569,17 @@ loader) or in another process that already HOLDS a list keeps serving it until i
 `_ITER_CACHE_TTL_SECS` expires; a drop that commits after a reader's epoch re-read is
 the same case. And a drop that fails is known only to the loader that attempted it:
 another loader or process adopts the stored rows (including any a store it overtook
-put there) until a drop lands or its own revalidation re-walks. A ROOT-SET change is a mutation for the same reason
-and takes the same path: `_adopt_extra_paths` invalidates rather than only clearing
-the in-memory list, since the stored snapshot belongs to the old root set. And
-`_run_catalog_build` captures its scope id BEFORE the walk and refuses to publish when
-the root set moved while it ran, so rows enumerated over one configuration never
+put there) until a drop lands or its own revalidation re-walks. A ROOT-SET change is
+not a mutation: no file changed, and the stored rows are filed by root set, so the old
+set's stay under its own key and are never read for the new one. `_adopt_extra_paths`
+therefore retires only this loader's state (`_retire_root_set`): it moves the
+generation, carries the watermark along when
+it was level (a drop still pending stays pending), empties the lists, the stat
+fingerprints, the "still building" marks and the paths a check admitted, and queues a
+re-walk of each scope it emptied, whose walk set replaces the old one, as after a mutation.
+It drops nothing, so the new set's stored rows serve at once, a restart's included.
+And `_run_catalog_build` captures its scope id BEFORE the walk and refuses to publish
+when the root set moved while it ran, so rows enumerated over one configuration never
 become another's answer.
 
 **The post-mutation cold window is intended.** An invalidation empties the list rather
@@ -6709,14 +6717,21 @@ exclude). To keep it off the per-message filesystem/config hot path:
   entry cannot stop the loader; one that is not a directory (a missing folder, or a
   Windows network share that cannot be reached) is skipped the same way, and so is
   one whose stat fails (`EACCES`, `ESTALE`, `EIO`). A root on
-  a slow or network mount blocks the resolve until the mount answers, so gateway
-  start, `kirocrew run` and the eval runner build the loader in a worker thread (it
-  holds no asyncio primitives): the event loop keeps running, and start, the
-  dashboard bind included, still waits for the screening.
+  a slow or network mount blocks the resolve until the mount answers, so `kirocrew
+  run` and the eval runner build the loader in a worker thread (it holds no asyncio
+  primitives), and gateway start builds it there WITHOUT the configured roots (its
+  config with `skills.extra_paths` emptied), then screens and adopts them in a
+  tracked background task: neither the event loop nor the dashboard bind waits for
+  the mount. A config reload that adopted while that screening ran is kept, not
+  overwritten by it; one adopting as the boot adopts waits on the loader's
+  `_roots_lock` and lands after it. A session started before the adoption lands
+  keeps a startup skill index without those roots, as one started before the
+  builtin sync keeps the skills on disk then.
   Edition-contributed roots are preserved and stay LAST (lowest
   precedence): they come from the platform context, not config, so a config write
-  must not drop them. The discovery cache is cleared, so the next listing walks
-  the new roots instead of serving the old set for the rest of the TTL;
+  must not drop them. The discovery lists are retired, so the next listing reads the
+  new roots' stored rows or walks them instead of serving the old set for the rest
+  of the TTL;
 - exactly **one** SEL audit event is emitted for the matched set (skipped
   entirely when nothing matched, the common case), not one per skill scanned.
 
