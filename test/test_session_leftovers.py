@@ -20,7 +20,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from kiro_crew import platform_compat
+from kiro_crew import _process_group_supervisor, platform_compat
 from kiro_crew import platform_compat_proctable as proctable
 from kiro_crew import session_cleanup_leftovers as leftovers_mod
 from kiro_crew import session_pid
@@ -309,7 +309,10 @@ def _killed_whole_session(sid: int) -> bool:
     return not members
 
 
-@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="pinned terminator is Linux-only")
+@pytest.mark.skipif(
+    not sys.platform.startswith("linux") or not _process_group_supervisor.can_reap(),
+    reason="the pinned terminator needs Linux and a kernel that pins processes with pidfd_open",
+)
 @pytest.mark.parametrize("ignore_term", [False, True])
 def test_the_sync_provider_kill_ends_a_job_left_in_the_runtimes_session(
     monkeypatch, tmp_path, ignore_term
