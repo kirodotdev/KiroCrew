@@ -26,7 +26,7 @@ under `scenarios/` says how the lane checks it.
 
 | | Total | smoke | nightly | native-only | needs-secret | excluded |
 |---|---|---|---|---|---|---|
-| **All features** | 266 | 42 | 162 | 13 | 25 | 24 |
+| **All features** | 265 | 42 | 161 | 13 | 25 | 24 |
 | Chat sessions (`chat`) | 26 | 3 | 19 | 0 | 2 | 2 |
 | Side panel tabs (`side-panel`) | 4 | 1 | 3 | 0 | 0 | 0 |
 | Terminal panel (`terminal`) | 3 | 0 | 3 | 0 | 0 | 0 |
@@ -42,7 +42,7 @@ under `scenarios/` says how the lane checks it.
 | Artifacts (`artifacts`) | 10 | 1 | 5 | 0 | 3 | 1 |
 | File viewer & project files (`files`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Browser panel (`browser-panel`) | 3 | 0 | 1 | 1 | 0 | 1 |
-| Apps & App Store (`apps`) | 21 | 3 | 9 | 2 | 5 | 2 |
+| Apps & App Store (`apps`) | 20 | 3 | 8 | 2 | 5 | 2 |
 | Task Runner (`task-runner`) | 1 | 1 | 0 | 0 | 0 | 0 |
 | Dev Fleet (`dev-fleet`) | 1 | 0 | 1 | 0 | 0 | 0 |
 | Schedule (cron jobs) (`schedule`) | 6 | 2 | 4 | 0 | 0 | 0 |
@@ -62,7 +62,7 @@ under `scenarios/` says how the lane checks it.
 | Security & governance (`security`) | 10 | 1 | 9 | 0 | 0 | 0 |
 | Developer tools (`developer`) | 11 | 0 | 11 | 0 | 0 | 0 |
 
-Priorities: P0 10 · P1 37 · P2 157 · P3 62. Deduped from 387 raw records.
+Priorities: P0 10 · P1 37 · P2 156 · P3 62. Deduped from 387 raw records.
 
 ## Chat sessions (`chat`)
 
@@ -243,7 +243,6 @@ Priorities: P0 10 · P1 37 · P2 157 · P3 62. Deduped from 387 raw records.
 | P1 | `app-command-bar-launch` | As a keyboard user, I want to press Cmd/Ctrl+K, type a command, and jump to an app or setting, so that I navigate without leaving the keyboard. | `/chat` | rich | smoke | 3 |
 | P1 | `apps-library` | As a user, I want installed apps as launchpad tiles with rail pinning and disabled apps in their own section below, so that I can launch and organise apps. | `/apps/library` | apps-installed | smoke | 3 |
 | P2 | `app-auto-research-campaign` | As a researcher, I want to enter a broad question, expand it into sub-questions, and start a campaign, so that agents investigate while I am away and stream findings back. | `/auto-research` | apps-installed | nightly | 6 |
-| P2 | `app-design-critique-screenshot` | As a designer, I want to drop in a screenshot and receive heuristic-backed findings, so that I get a critique before asking a colleague. | `/design-critique` | apps-installed | nightly | 5 |
 | P2 | `app-file-explorer-browse` | As a user, I want to open a directory on the gateway host and read a file in a tab, so that I can inspect files without leaving the dashboard. | `/file-explorer` | rich | nightly | 4 |
 | P2 | `app-md-notebook-attach-edit` | As a writer, I want to attach an existing markdown folder as a vault and edit a note in place, so that my notes stay versioned and portable beside the agent. | `/md-notebook` | rich | nightly | 6 |
 | P2 | `app-spec-builder-requirements` | As an engineer, I want to turn a feature idea into Requirements -> Design -> Tasks with an embedded agent and approve each stage, so that an execution session builds the approved plan. | `/spec-builder` | rich | nightly | 7 |

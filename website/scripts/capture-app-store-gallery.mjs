@@ -41,7 +41,6 @@ const APPS = [
   ['code-review-sage', 'code_review_sage', 'code-review-sage', '/code-review-sage'],
   ['command-bar', 'command_bar', 'command-bar', '/chat'],
   ['crew-companion', 'crew_companion', 'crew-companion', '/crew-companion'],
-  ['design-critique', 'design_critique', 'design-critique', '/design-critique'],
   ['dev-fleet', 'dev_fleet', 'dev-fleet', '/dev-fleet'],
   ['file-explorer', 'file_explorer', 'file-explorer', '/file-explorer'],
   ['issue-radar', 'issue_radar', 'issue-radar', '/issue-radar'],
@@ -91,7 +90,6 @@ const FIXTURES = {
   '/api/apps/code-review-sage/runs': { runs: [], pool: null, reviewer: null },
   '/api/apps/code-review-sage/repos': { repos: [] },
   '/api/apps/code-review-sage/settings': { settings: {}, models: [], efforts: [], namespaces: [] },
-  '/api/apps/design-critique/sessions': { sessions: [] },
   '/api/apps/dev-fleet/worktrees': { worktrees: [], needs_setup: true },
   '/apps/file-explorer/api/health': { allowedRoots: ['/workspace'], home: '/workspace' },
   '/apps/file-explorer/api/tree': { entries: [] },
@@ -177,13 +175,6 @@ async function main() {
 
     await page.goto(`${base}${route}`, { waitUntil: 'domcontentloaded' })
     await page.waitForTimeout(2200)
-    if (name === 'design-critique') {
-      const example = page.getByRole('button', { name: /example/i }).first()
-      if (await example.isVisible().catch(() => false)) {
-        await example.click()
-        await page.waitForTimeout(500)
-      }
-    }
     const visibleText = (await page.locator('body').innerText()).replace(/\s+/g, ' ').trim()
     if (visibleText.length < 40) {
       throw new Error(`${name}: capture is effectively blank (${visibleText.length} characters)`)

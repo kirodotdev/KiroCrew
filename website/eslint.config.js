@@ -87,7 +87,6 @@ const BARE_FETCH_WRITE_SELECTORS = [
 // a new raw fetch.
 export const RAW_API_FETCH_INVENTORY = {
   'src/apps/crew-companion/petBridge.ts': 1,
-  'src/apps/design-critique/api.ts': 1,
   'src/apps/md-notebook/api.ts': 3,
   'src/apps/mochi/api.ts': 2,
   'src/apps/mochi/panel/panelBridge.ts': 30,

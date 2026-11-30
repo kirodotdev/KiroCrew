@@ -2,7 +2,7 @@
 
 An **app** is a feature that ships as its own unit: it brings its own pages in the
 dashboard, and it may also bring agents, skills, MCP tools, scheduled jobs and a
-backend process. Fifteen apps ship inside the Kiro Crew package (Papyrus,
+backend process. Fourteen apps ship inside the Kiro Crew package (Papyrus,
 Mochi, Dev Fleet, Notes and the rest), and almost all of them are **off
 until you turn them on**. The App Store is where you turn them on, and where you
 install apps that did not ship with your build.
@@ -71,7 +71,6 @@ Each line below is drawn from the app's own manifest description.
 | **Auto-Improvement** (`auto-improvement`) | Measures a GitHub repository before it changes it, then runs keep-or-revert improvement cycles against that metric. |
 | **Issue Radar** (`issue-radar`) | An issue triage assistant that remembers — GitHub, GitLab and Azure DevOps items with suggested labels and a local findings ledger. |
 | **Spec Builder** (`spec-builder`) | Spec-driven development in-app: a feature idea becomes Requirements → Design → Tasks, then an execution session. |
-| **Design Critique** (`design-critique`) | A design critique you can run before you ask a colleague, from a screenshot, a flow, a Figma file, a repo or a live URL. |
 
 ### Write, present and record
 
@@ -121,7 +120,7 @@ may ship its own. Registration happens on enable and is undone on disable.
 - **Agents.** Mochi ships two and Auto-Improvement four. They are
   registered under the app's own namespace, so two apps can ship an agent with the
   same name without colliding.
-- **Skills.** Code Review Sage, Design Critique, Spec Builder, Auto-Improvement,
+- **Skills.** Code Review Sage, Spec Builder, Auto-Improvement,
   Dev Fleet and Mochi each add one or more. They behave exactly
   like the skills in [skills.md](skills.md).
 - **MCP tools.** Mochi and Auto-Improvement each run their own MCP server, and its
@@ -188,7 +187,8 @@ After the switch the app updates and uninstalls like any App Store app, and once
 uninstalled it stays uninstalled.
 
 A later release stops shipping the built-in copy; Personal Shopper, Create Folders
-From Project, Meetings, PPTX Maker, Agent Worlds and Design Tweak no longer ship one.
+From Project, Meetings, PPTX Maker, Agent Worlds, Design Tweak and Design Critique no
+longer ship one.
 On that release a machine that already switched keeps running the app from its
 own copy, as before. A machine that has not switched yet keeps the app's data, but
 there is no built-in left to run, so the app is missing until the switch: Kiro

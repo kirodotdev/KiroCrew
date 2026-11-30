@@ -633,7 +633,7 @@ class TestApprovalResolvedCarriesSlot:
 # ---------------------------------------------------------------------------
 # ``/api/status`` after removal from the implicit-allow list: an app that
 # DECLARES it still reaches it, so the tightening does not lock out the
-# shipped consumers (``design_critique`` declares it in app.json).
+# apps that use it (Design Critique declares it in app.json).
 # ---------------------------------------------------------------------------
 
 

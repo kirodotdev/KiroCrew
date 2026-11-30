@@ -98,7 +98,6 @@ const ROUTES = [
   { path: '/issue-radar', name: 'app-issue-radar', ready: 'Welcome to Issue Radar' },
   { path: '/papyrus', name: 'app-papyrus', ready: 'LaTeX papers with a live PDF preview' },
   { path: '/ops-mission-control', name: 'app-ops-mission-control', ready: 'Checkout latency above budget' },
-  { path: '/design-critique', name: 'app-design-critique', ready: 'Point me at a screen' },
   { path: '/crew-companion', name: 'app-crew-companion', ready: 'Set your break rhythm' },
   { path: '/projects', name: 'app-task-runner', ready: 'No runs yet' },
   { path: '/md-notebook', name: 'app-md-notebook', ready: 'Release checklist' },

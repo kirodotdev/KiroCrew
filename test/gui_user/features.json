@@ -3,16 +3,16 @@
   "raw_record_count": 387,
   "counts": {
     "smoke": 42,
-    "nightly": 162,
+    "nightly": 161,
     "native-only": 13,
     "needs-secret": 25,
     "excluded": 24,
-    "total": 266
+    "total": 265
   },
   "priorities": {
     "P0": 10,
     "P1": 37,
-    "P2": 157,
+    "P2": 156,
     "P3": 62
   },
   "per_feature": {
@@ -123,7 +123,7 @@
     },
     "apps": {
       "smoke": 3,
-      "nightly": 9,
+      "nightly": 8,
       "native-only": 2,
       "needs-secret": 5,
       "excluded": 2
@@ -3403,33 +3403,6 @@
         "app-auto-research-campaign"
       ],
       "component": "website/src/apps/auto-research/ResearchLabPage.tsx"
-    },
-    {
-      "id": "app-design-critique-screenshot",
-      "feature": "apps",
-      "title": "Design Critique: upload a screenshot and read the critique report",
-      "user_story": "As a designer, I want to drop in a screenshot and receive heuristic-backed findings, so that I get a critique before asking a colleague.",
-      "start_url": "/design-critique",
-      "entry_path": "Enable Design Critique > Rail > Design Critique > Upload screenshot > Critique > read report",
-      "preconditions": {
-        "seed": "apps-installed",
-        "members": [],
-        "feature_flags": [],
-        "notes": "Screenshot path uses /api/upload/file and a chat slot; the fake ACP backend must return report-shaped JSON for the report view. Repo/URL sources download a headless browser on first use (network) and are out of scope."
-      },
-      "runnable": "nightly",
-      "estimated_steps": 5,
-      "rationale": "Screenshot flow is fully local (upload + chat slot); runs headless with a fake backend that emits a report, but depends on agent output so not smoke.",
-      "source": [
-        "src/kiro_crew/apps/builtins/design_critique/app.json",
-        "website/src/apps/design-critique/DesignCritiquePage.tsx",
-        "website/src/apps/design-critique/Composer.tsx"
-      ],
-      "priority": "P2",
-      "merged_from": [
-        "app-design-critique-screenshot"
-      ],
-      "component": "website/src/apps/design-critique/DesignCritiquePage.tsx"
     },
     {
       "id": "app-file-explorer-browse",

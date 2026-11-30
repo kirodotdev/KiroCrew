@@ -107,7 +107,6 @@ DECLARED_SITES = frozenset(
             "_prepare_dir_nofollow",
         ),
         ("apps/builtins/code_review_sage/sage_lib/followup.py", "followup_dir"),
-        ("apps/builtins/design_critique/backend/routes.py", "_served_signature"),
         ("apps/builtins/dev_fleet/fleet_state.py", "_dir_size_bytes"),
         ("apps/builtins/dev_fleet/sync_runner.py", "gone"),
         ("apps/builtins/issue_radar/backend/crew_store_unit_order.py", "_write_unit_order"),
