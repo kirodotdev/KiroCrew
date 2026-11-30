@@ -3,7 +3,7 @@
  *  a crew that works, keeps one mark after its title, with the glyph and label
  *  the full card's line already uses. `SessionRow` places them. */
 import type { ReactNode } from 'react'
-import { Bot, Goal, Hand, MessageCircleQuestionMark, Pause, ShieldCheck, TriangleAlert, Zap } from 'lucide-react'
+import { Bot, ExternalLink, EyeOff, Goal, Hand, MessageCircleQuestionMark, Moon, Pause, Pin, ShieldCheck, TriangleAlert, VenetianMask, Zap } from 'lucide-react'
 import MonitorRadar from '../../components/MonitorRadar'
 import { i18nT } from '../../i18n/t'
 import type { CrewWorkFacts } from '../../types'
@@ -58,6 +58,32 @@ export function CompactMarkView({ mark }: { mark: CompactMark }) {
     <span className="inline-flex shrink-0 items-center" role="img" aria-label={mark.label} title={mark.label} data-testid="session-compact-attention" data-state={mark.key}>
       {mark.glyph}
     </span>
+  )
+}
+
+/** The session-state markers a title-only card would lose with its agent and
+ *  metadata lines: popped out, incognito or temporary, process released and
+ *  pinned, each with the full card's glyph and label, in the full card's
+ *  order. `SessionRow` puts them last on the title line, so on a short line
+ *  they are clipped first and every earlier mark keeps its place. */
+export function CompactSessionStateMarks({ out, memoryMode, released, pinned, iconPx }: {
+  out: boolean; memoryMode: string | undefined; released: boolean; pinned: boolean; iconPx: number
+}) {
+  const marks = [
+    out && { id: 'popped-out', label: i18nT('pages.chatSidebar.popped_out_to_a_separate_window'), glyph: <ExternalLink size={iconPx} className="shrink-0 text-accent" aria-hidden /> },
+    memoryMode === 'incognito' && { id: 'incognito', label: i18nT('pages.chatSidebar.incognito_no_memory_writes'), glyph: <EyeOff size={iconPx} className="shrink-0 text-muted" aria-hidden /> },
+    memoryMode === 'temporary' && { id: 'temporary', label: i18nT('pages.chatSidebar.temporary_no_memory_reads_or_writes'), glyph: <VenetianMask size={iconPx} className="shrink-0 text-aim" aria-hidden /> },
+    released && { id: 'released', label: i18nT('pages.chatSidebar.process_released'), glyph: <Moon size={iconPx} className="shrink-0 text-muted" aria-hidden /> },
+    pinned && { id: 'pinned', label: i18nT('pages.chatSidebar.pinned'), glyph: <Pin size={iconPx} className="shrink-0 text-accent" aria-hidden /> },
+  ]
+  return (
+    <>
+      {marks.map(m => m && (
+        <span key={m.id} className="inline-flex shrink-0 items-center" data-testid={`session-row-${m.id}`} role="img" aria-label={m.label} title={m.label}>
+          {m.glyph}
+        </span>
+      ))}
+    </>
   )
 }
 

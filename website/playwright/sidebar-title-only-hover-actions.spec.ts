@@ -53,6 +53,10 @@ import { test, expect, type APIRequestContext, type BrowserContext, type Page } 
  * as a Paused crew whose one worker waits on an approval; the failed roots'
  * reads are answered with HTTP 500.
  *
+ * A session that is popped out, incognito, released, muted and pinned keeps
+ * those markers on its title line, last, so on a short line they are cut
+ * first; the conductor is pinned too, so its pin follows the fold and want.
+ *
  * A row that draws no absolute action strip (a phone-width window, whose ⋮
  * is in flow; a peer or opens-elsewhere row, which has no actions) keeps its
  * title line on hover: the title's width and every mark's x stay put.
@@ -69,6 +73,15 @@ const COND_TITLE = 'Code channel conductor for the billing pipeline migration an
 const ROOT_TITLE = 'Crew: audit the payment retries and alerts'
 const FAILED_TITLE = 'Crew: migrate the search index to the new cluster'
 const WAITING_TITLE = 'Crew: rotate the API keys across all services'
+const STATE_TITLE = 'Incognito review of the quarterly billing exports'
+/** The session-state markers' English labels, in title-line order (muted, then compactTitleMarks.tsx's). */
+const STATE_LABELS = ['Muted: no chime, toast or badge', 'Popped out to a separate window', 'Incognito — no memory writes', 'Asleep: wakes on the next message', 'Pinned']
+/** A popped-out session's ExternalLink: a second tab on the popout route announces it, as the real window does. */
+async function popOut(context: BrowserContext, key: string) {
+  const popout = await context.newPage()
+  await popout.goto(`/popout/chat?sid=${encodeURIComponent(key)}`)
+  return popout
+}
 /** The failed-read root's pressable notice action, by its English label. */
 const FAILED_PRESSABLE = ['Ask the agent']
 const CHANNEL = { channel_name: 'fix-billing-pipeline', status: 'active', web_url: 'https://slack.com/app_redirect?channel=C0CODE1&team=T0TEAM1' }
@@ -327,20 +340,24 @@ test.describe('Title-only session cards with their actions showing', () => {
     const failed = await seedSlot(request, FAILED_TITLE)
     const waiting = await seedSlot(request, WAITING_TITLE)
     const waitingMember = await seedSlot(request, 'Member: update the vault policies')
+    const state = await seedSlot(request, STATE_TITLE)
     await seedStorage(context, WIDTHS[0])
     await pausedCrew(page, root, member)
     await failedCrew(page, failed)
     await failedCrew(page, waiting)
     await rewriteSlots(page, {
-      [cond]: { code_channel: CHANNEL, agent: 'kirocrew-conductor' },
+      [cond]: { code_channel: CHANNEL, agent: 'kirocrew-conductor', pinned: true },
       [worker]: { agent: 'kirocrew-worker', parent: { slot: cond, key: cond }, pending_approval: true },
       [root]: { crew_mode_root: true, agent: 'kirocrew-conductor' },
       [member]: { agent: 'kirocrew-worker', crew_root: root, created_by: root, pending_approval: true },
       [failed]: { crew_mode_root: true, agent: 'kirocrew-conductor' },
       [waiting]: { crew_mode_root: true, agent: 'kirocrew-conductor', running: true },
       [waitingMember]: { agent: 'kirocrew-worker', crew_root: waiting, created_by: waiting, pending_approval: true },
+      [state]: { muted: true, memory_mode: 'incognito', process: 'released', pinned: true },
     })
     await page.goto('/chat')
+    await popOut(context, state)
+    await page.bringToFront()
 
     const seen: string[] = []
     for (const width of WIDTHS) {
@@ -356,8 +373,12 @@ test.describe('Title-only session cards with their actions showing', () => {
       await expect.soft(failedRow.getByTestId('crew-root-summary').getByRole('button', { name: 'Ask the agent' }), `${width}px: the failed crew read's notice shows its hand-off at rest`).toBeVisible({ timeout: 15000 })
       const waitingRow = page.locator(`[data-slot-key="${waiting}"] [data-session-row]`).first()
       await expect.soft(waitingRow.getByTestId('crew-root-summary').getByRole('button', { name: 'Ask the agent' }), `${width}px: the approval-waiting root's notice shows its hand-off at rest`).toBeVisible({ timeout: 15000 })
+      const stateMarks = page.locator(`[data-slot-key="${state}"] [data-session-row] [data-testid="session-compact-marks"] [role="img"]`)
+      await expect(stateMarks, `${width}px: every session-state marker is on the title line`).toHaveCount(STATE_LABELS.length, { timeout: 15000 })
+      expect(await stateMarks.evaluateAll(els => els.map(el => el.getAttribute('aria-label'))), `${width}px: the session-state markers show, last, with the full card's labels`).toEqual(STATE_LABELS)
+      await expect(page.locator(`[data-slot-key="${cond}"] [data-session-row] [data-testid="session-compact-marks"] > :last-child`)).toHaveAttribute('aria-label', 'Pinned')
       await settle(page)
-      const rows = [['code channel conductor', cond, COND_PRESSABLE], ['Paused crew root', root, []], ['failed-read crew root', failed, FAILED_PRESSABLE], ['approval-waiting failed-read crew root', waiting, FAILED_PRESSABLE]] as const
+      const rows = [['code channel conductor', cond, COND_PRESSABLE], ['Paused crew root', root, []], ['failed-read crew root', failed, FAILED_PRESSABLE], ['approval-waiting failed-read crew root', waiting, FAILED_PRESSABLE], ['popped-out incognito released muted pinned session', state, []]] as const
       for (const [name, key, pressable] of rows) {
         await hoverTitle(page, key)
         const hover = await measure(page, key, ACTION_LOCATIONS)
@@ -486,10 +507,12 @@ test.describe('Title-only session cards with their actions showing', () => {
     const approval = await seedSlot(request, 'Deploy the staging stack with the new database settings')
     const remote = await seedSlot(request, 'Build the release artifacts on the build box')
     const long = await seedSlot(request, 'A very long session title about migrating the billing service to the new event pipeline without downtime')
+    const state = await seedSlot(request, STATE_TITLE)
     await seedStorage(context, 260)
     await rewriteSlots(page, {
       [approval]: { pending_approval: true },
       [remote]: { executor: 'remote', instance_id: 'build-box' },
+      [state]: { muted: true, memory_mode: 'incognito', process: 'released', pinned: true },
     })
     await page.goto('/chat')
     // The phone session list is a drawer: open it from the top bar, as a person would.
@@ -500,13 +523,14 @@ test.describe('Title-only session cards with their actions showing', () => {
     await expect(rowOf(approval).getByTestId('session-compact-attention')).toHaveAttribute('data-state', 'pending_approval', { timeout: 15000 })
     await expect(rowOf(remote).getByTestId('session-compact-marks')).not.toBeEmpty()
     await expect(rowOf(long)).toBeVisible()
+    await expect(rowOf(state).getByTestId('session-row-pinned')).toBeVisible()
     const read = (key: string) => rowOf(key).evaluate(row => ({
       hovered: row.matches(':hover'),
       strip: !!row.querySelector('[data-ui-location="sessions.row-menu"]'),
       title: row.querySelector('[data-session-title]')!.getBoundingClientRect().width,
       marks: [...row.querySelector('[data-testid="session-compact-marks"]')!.children].map(el => el.getBoundingClientRect().left),
     }))
-    for (const [name, key] of [['approval', approval], ['runs elsewhere', remote], ['long title', long]] as const) {
+    for (const [name, key] of [['approval', approval], ['runs elsewhere', remote], ['long title', long], ['session-state markers', state]] as const) {
       await page.mouse.move(2, 842)
       await settle(page)
       const rest = await read(key)
