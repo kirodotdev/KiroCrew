@@ -2522,6 +2522,8 @@
       "default_agent_hint": "Pre-selected for new chats created here.",
       "default_prompt": "Default first prompt",
       "default_prompt_hint": "Put in the message box of a new chat started from this folder, unsent. Subfolders don't inherit it.",
+      "chat_expiry": "Chat expiry time (hours)",
+      "chat_expiry_hint": "Whole hours (1 or more), checked hourly: a chat here idle this long moves to Older Sessions unless pinned or busy. Subfolders inherit it. Empty uses the parent folder's value, else the global setting.",
       "enter_to_submit": "Enter to submit",
       "folder_settings": "Folder settings",
       "icon": "Icon",

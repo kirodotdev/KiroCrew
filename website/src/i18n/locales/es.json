@@ -6481,6 +6481,8 @@
       "default_agent_hint": "Preseleccionado para los chats nuevos creados aquí.",
       "default_prompt": "Primer prompt predeterminado",
       "default_prompt_hint": "Se coloca, sin enviar, en el cuadro de mensaje de un chat nuevo iniciado desde esta carpeta. Las subcarpetas no lo heredan.",
+      "chat_expiry": "Tiempo de caducidad del chat (horas)",
+      "chat_expiry_hint": "Horas enteras (1 o más), se comprueba cada hora: un chat de esta carpeta inactivo ese tiempo pasa a Sesiones anteriores, salvo que esté fijado u ocupado. Las subcarpetas lo heredan. Vacío usa el valor de la carpeta superior o, si no lo hay, el ajuste global.",
       "enter_to_submit": "Intro para enviar",
       "folder_settings": "Configuración de la carpeta",
       "icon": "Icono",

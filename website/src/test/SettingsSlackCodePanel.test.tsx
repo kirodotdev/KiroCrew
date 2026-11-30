@@ -900,6 +900,21 @@ describe('Code channels card', () => {
     expect(screen.getByRole('dialog')).toBeInTheDocument()
   })
 
+  it('sends the Chat expiry time typed in the New folder… dialog', async () => {
+    seed({ code_channels: true }, status(), [])
+    const create = vi.spyOn(api, 'createChatFolder').mockResolvedValue({ id: 'dddddddddddd', name: 'Cron runs', order: 0 } as never)
+    await hydrated()
+    const card = await screen.findByTestId('slack-code-defaults', {}, CHAINED)
+    await userEvent.click(within(card).getByLabelText('Default folder'))
+    await userEvent.click(await screen.findByRole('option', { name: 'New folder…' }))
+    const dialog = await screen.findByRole('dialog')
+    await userEvent.type(within(dialog).getByLabelText('Name'), 'Cron runs')
+    fireEvent.change(within(dialog).getByRole('spinbutton', { name: 'Chat expiry time (hours)' }), { target: { value: '12' } })
+    await userEvent.click(within(dialog).getByRole('button', { name: 'Create folder' }))
+    await waitFor(() => expect(create).toHaveBeenCalledTimes(1))
+    expect(create.mock.calls[0][2]).toMatchObject({ chat_expiry_hours: 12 })
+  })
+
   it('reveals the defaults, previews the folder resolution and saves the picks', async () => {
     const { save } = seed()
     await hydrated()

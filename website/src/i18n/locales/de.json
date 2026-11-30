@@ -6299,6 +6299,8 @@
       "default_agent_hint": "Für neue Chats, die hier erstellt werden, vorausgewählt.",
       "default_prompt": "Standard-Startprompt",
       "default_prompt_hint": "Steht ungesendet im Nachrichtenfeld eines neuen Chats, der aus diesem Ordner gestartet wird. Unterordner erben ihn nicht.",
+      "chat_expiry": "Ablaufzeit für Chats (Stunden)",
+      "chat_expiry_hint": "Ganze Stunden (ab 1), stündlich geprüft: Ein Chat hier, der so lange inaktiv ist, wandert zu „Ältere Sitzungen“, außer er ist angeheftet oder aktiv. Unterordner erben ihn. Leer: der Wert des übergeordneten Ordners, sonst die globale Einstellung.",
       "enter_to_submit": "Eingabetaste zum Bestätigen",
       "folder_settings": "Ordnereinstellungen",
       "icon": "Symbol",

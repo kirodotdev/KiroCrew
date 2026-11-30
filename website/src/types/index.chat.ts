@@ -585,6 +585,10 @@ export interface ChatFolder {
   /** Text put in the composer of every NEW chat created in this folder, unsent.
    *  This folder only, like `tags`. Absent = an empty composer. */
   default_prompt?: string
+  /** Chat expiry time, in whole hours: a chat filed here idle this long moves to
+   *  Older Sessions at the next hourly sweep. A folder without one uses its
+   *  nearest ancestor's; none on the chain = the global idle setting. */
+  chat_expiry_hours?: number
   /** Extra steering directories loaded, in addition to the global and project
    *  steering, for every chat whose folder is in this folder's subtree.
    *  ACCUMULATIVE up the parent_id chain (unlike `project_dir`, which is

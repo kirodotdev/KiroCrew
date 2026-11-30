@@ -6481,6 +6481,8 @@
       "default_agent_hint": "Présélectionné pour les nouvelles conversations créées ici.",
       "default_prompt": "Premier prompt par défaut",
       "default_prompt_hint": "Placé, sans être envoyé, dans la zone de message d’un nouveau chat lancé depuis ce dossier. Les sous-dossiers n’en héritent pas.",
+      "chat_expiry": "Délai d’expiration des chats (heures)",
+      "chat_expiry_hint": "Heures entières (1 ou plus), vérifié toutes les heures : un chat de ce dossier inactif pendant cette durée passe dans Sessions plus anciennes, sauf s’il est épinglé ou occupé. Les sous-dossiers en héritent. Vide : la valeur du dossier parent, sinon le réglage global.",
       "enter_to_submit": "Entrée pour valider",
       "folder_settings": "Paramètres du dossier",
       "icon": "Icône",

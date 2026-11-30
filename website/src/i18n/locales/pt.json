@@ -6481,6 +6481,8 @@
       "default_agent_hint": "Pré-selecionado para novas conversas criadas aqui.",
       "default_prompt": "Primeiro prompt padrão",
       "default_prompt_hint": "Colocado, sem ser enviado, na caixa de mensagem de um novo chat iniciado a partir desta pasta. As subpastas não o herdam.",
+      "chat_expiry": "Tempo de expiração do chat (horas)",
+      "chat_expiry_hint": "Horas inteiras (1 ou mais), verificado a cada hora: um chat desta pasta inativo por esse tempo vai para Sessões antigas, a menos que esteja fixado ou ocupado. As subpastas o herdam. Vazio usa o valor da pasta pai ou, se não houver, a configuração global.",
       "enter_to_submit": "Enter para enviar",
       "folder_settings": "Configurações da pasta",
       "icon": "Ícone",
