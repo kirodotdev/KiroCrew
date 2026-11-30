@@ -44,9 +44,11 @@ from kiro_crew.llm_helpers_parts.backend_errors import (
     _TRANSIENT_RETRIES,
     TOOL_ACTIVITY_ATTR,
     PromptBusyExhaustedError,
+    acp_error_is_throttle,
     acp_error_is_transient,
     is_context_overflow_error,
     is_prompt_busy,
+    throttle_retry_delay,
     transient_retry_delay,
 )
 from kiro_crew.llm_helpers_parts.model_fallback import (
@@ -639,8 +641,12 @@ async def stream_and_collect(
                 transient_attempts += 1
                 # Exponential backoff with per-process jitter (see _JITTER_RNG):
                 # deterministic within a process for tests, uniform across the
-                # fleet so co-located peers don't retry in lockstep.
-                delay = transient_retry_delay(transient_attempts)
+                # fleet so co-located peers don't retry in lockstep. A throttle
+                # waits on the throttle curve, as the interactive ladder does.
+                if acp_error_is_throttle(exc):
+                    delay = throttle_retry_delay(transient_attempts)
+                else:
+                    delay = transient_retry_delay(transient_attempts)
                 logger.warning(
                     "Transient backend error (attempt %d/%d), retrying in %.1fs: %s",
                     transient_attempts,
