@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import shlex
+from pathlib import Path
 
 from kiro_crew.cloud import login, ssm
 
@@ -493,6 +494,68 @@ class TestWaitUntilLoggedIn:
         monkeypatch.setattr(ssm, "_sleep", lambda *_a: None)
         monkeypatch.setattr(login, "is_logged_in", lambda *a, **k: False)
         assert login.wait_until_logged_in("i-0abc", "dev", attempts=3) is False
+
+    def test_stops_at_the_wall_clock_budget_however_slow_each_check(self, monkeypatch):
+        clock = [0.0]
+        checks: list[float] = []
+        pauses: list[float] = []
+
+        def slow_check(*_a, **_k):
+            checks.append(clock[0])
+            clock[0] += 8.0  # one remote check takes seconds of its own
+            return False
+
+        def sleep(secs):
+            pauses.append(secs)
+            clock[0] += secs
+
+        monkeypatch.setattr(login, "_now", lambda: clock[0])
+        monkeypatch.setattr(ssm, "_sleep", sleep)
+        monkeypatch.setattr(login, "is_logged_in", slow_check)
+        lefts: list[float] = []
+        assert login.wait_until_logged_in("i-0abc", "dev", on_wait=lefts.append) is False
+        assert clock[0] <= login.SIGNIN_WAIT_SECONDS + 8.0
+        assert len(checks) < login.SIGNIN_WAIT_ATTEMPTS
+        assert lefts == sorted(lefts, reverse=True) and lefts[0] == 142.0
+        assert all(p <= login.SIGNIN_POLL_SECONDS for p in pauses)
+
+    def test_no_check_starts_once_a_clipped_pause_reaches_the_deadline(self, monkeypatch):
+        clock = [0.0]
+        checks: list[float] = []
+
+        def check(*_a, **_k):
+            checks.append(clock[0])
+            clock[0] += 3.0
+            return False
+
+        def sleep(secs):
+            clock[0] += secs
+
+        monkeypatch.setattr(login, "_now", lambda: clock[0])
+        monkeypatch.setattr(ssm, "_sleep", sleep)
+        monkeypatch.setattr(login, "is_logged_in", check)
+        # 0 s: check, 3 s: pause clipped to 1 s, 4 s: the deadline -- nothing starts there.
+        assert login.wait_until_logged_in("i-0abc", "dev", seconds=4.0) is False
+        assert checks == [0.0]
+        checks.clear()
+        clock[0] = 0.0
+        assert login.wait_until_logged_in("i-0abc", "dev", seconds=0) is False
+        assert checks == [0.0]  # the first check always runs
+
+    def test_the_spec_and_the_wait_lines_state_the_wall_clock_budget(self):
+        root = Path(__file__).resolve().parents[1]
+        spec = (root / "docs/system-specs/modules/cloud.md").read_text(encoding="utf-8")
+        assert login.signin_wait_limit() == f"about {login.SIGNIN_WAIT_SECONDS / 60:g} min"
+        assert "`login.SIGNIN_WAIT_SECONDS`" in spec
+        assert f'"{login.signin_wait_limit()}"' in spec
+        for path in ("src/kiro_crew/cloud/wizard.py", "src/kiro_crew/cli_cloud.py"):
+            assert "plus check time" not in (root / path).read_text(encoding="utf-8")
+        assert "plus check time" not in spec + login.signin_wait_limit()
+
+    def test_limit_and_status_wording(self):
+        assert login.signin_wait_limit() == "about 2.5 min"
+        assert login.signin_wait_status(125.7) == "Waiting for sign-in approval… about 2:05 left"
+        assert login.signin_wait_status(-3) == "Waiting for sign-in approval… about 0:00 left"
 
 
 class TestIdentityProviderFlags:
