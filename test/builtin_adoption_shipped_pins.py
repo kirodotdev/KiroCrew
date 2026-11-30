@@ -522,11 +522,11 @@ SHIPPED_PINS = [
     {
         "name": "auto-improvement",
         "repository": "https://github.com/KiroCrewCaptain/kirocrew-app-auto-improvement",
-        "commit": "0e1a22d2e10b49cef904d5839e9bb6d3ad2a4ab2",
-        "version": "1.0.3",
-        "treeSha256": "5b8647bce56b26c5fe7e440c85c42d30013168d45f04d28bbc3908bd417ef457",
-        "archiveSha256": "624d2681fc0ba9ac8edbe9791e03da3b4247f04cdcd2b0ee9f0958e760d02355",
-        "minAppSdkLevel": 2,
+        "commit": "97ba91f601ca9ef0118cbf675cea2fc33e15b4d2",
+        "version": "1.0.10",
+        "treeSha256": "b572419c1aa777d5ac90db984f9efbecfa507a3dee4a7041b2c9d6eba831b8b1",
+        "archiveSha256": "d376eefa6f501f8471842d42dced10cbe625164d6be5a833ea0bc44e30e8cd62",
+        "minAppSdkLevel": 36,
         "legacyNav": {"route": "/auto-improvement", "icon": "Brain"},
     },
     {
