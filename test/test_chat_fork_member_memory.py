@@ -170,9 +170,15 @@ async def test_member_fork_refuses_inconsistent_parent_before_creating_child(for
     await chat_persistence.save_slot_off_loop(state, parent)
     parent_key = effective_session_key(parent)
     if damage == "missing-identity":
-        state.conversation_log.update_metadata(parent_key, {"execution_context": None})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata, parent_key, {"execution_context": None}
+        )
     elif damage == "malformed-identity":
-        state.conversation_log.update_metadata(parent_key, {"execution_context": {"member_id": 7}})
+        await asyncio.to_thread(
+            state.conversation_log.update_metadata,
+            parent_key,
+            {"execution_context": {"member_id": 7}},
+        )
     else:
         parent.memory_store = peer_store
     before = set(state._slots)

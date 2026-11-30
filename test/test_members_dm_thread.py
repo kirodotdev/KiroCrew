@@ -879,7 +879,7 @@ class TestMemberRoutes:
         log = state.conversation_log
         log.append(key, "user", "remember the roadmap discussion")
         log.append(key, "assistant", "noted: roadmap discussion")
-        log.update_metadata(key, {"agent": CREW, "mode": DM_SLOT_MODE})
+        await asyncio.to_thread(log.update_metadata, key, {"agent": CREW, "mode": DM_SLOT_MODE})
         assert member_slot_key(CREW) not in state._slots
         resolved = str(tmp_path / "team-workspace")
         with (
@@ -911,7 +911,7 @@ class TestMemberRoutes:
         log = state.conversation_log
         log.append(key, "user", "remember the roadmap discussion")
         log.append(key, "assistant", "noted: roadmap discussion")
-        log.update_metadata(key, {"agent": CREW, "mode": DM_SLOT_MODE})
+        await asyncio.to_thread(log.update_metadata, key, {"agent": CREW, "mode": DM_SLOT_MODE})
         assert member_slot_key(CREW) not in state._slots
         with _patched_config([CREW]):
             async with TestClient(TestServer(_make_members_app(state))) as client:

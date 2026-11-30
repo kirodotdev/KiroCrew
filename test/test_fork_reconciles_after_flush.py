@@ -714,7 +714,7 @@ async def test_a_tid_session_whose_index_resolves_is_unaffected(tmp_path, monkey
     from kiro_crew.dashboard.chat import _save_slot_to_history
 
     _save_slot_to_history(state, slot)
-    log.update_metadata(key, {"tab_id": "abc123def456"})
+    await asyncio.to_thread(log.update_metadata, key, {"tab_id": "abc123def456"})
     assert log.get_metadata(key).get("tab_id"), "fixture expected a tab_id"
     # Resolve the tid to keys directly. A tab_id alone is NOT enough: when the
     # index resolves to nothing, ``read_messages_chained`` falls back to the
