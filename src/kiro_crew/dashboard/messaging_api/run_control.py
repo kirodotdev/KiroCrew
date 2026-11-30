@@ -1081,6 +1081,17 @@ async def _log_panel_dismissal(state: DashboardState, agent_id: str) -> str:
         return DISMISSAL_LOG_FAILED
 
 
+def _stop_only_not_running(agent_id: str) -> web.Response:
+    """``spawn_stop``'s answer for a run with nothing left to stop."""
+    return web.json_response(
+        {
+            "error": f"not_running: run {agent_id} is not running or queued; nothing was stopped",
+            "code": "not_running",
+        },
+        status=409,
+    )
+
+
 async def api_spawn_delete(request: web.Request) -> web.Response:
     """DELETE /api/spawn/{agent_id} — cancel a running subagent or remove a finished one.
 
@@ -1091,9 +1102,29 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
     persisted-dismissal path below, a route for cards of FINISHED runs that an
     internal caller cannot use. Ownership is unchanged: the route sits behind
     ``_spawn_scope_refusal``, which owns a queued row by its session key.
+
+    ``?stop_only=1`` (the ``spawn_stop`` tool) stops a running or queued run the
+    same way, cancels a run waiting to retry or resume as a queued one, and
+    answers 409 ``not_running`` where the route would otherwise
+    dismiss a finished run, so a parent's stop never clears a card. A
+    ``native:*`` id is answered 409 ``not_stoppable`` before any card change.
     """
     state: DashboardState = request.app["state"]
     agent_id = request.match_info["agent_id"]
+    # ``spawn_stop``: the same stop, never the dismissal of a finished run.
+    stop_only = request.query.get("stop_only") == "1"
+    if stop_only and agent_id.startswith("native:"):
+        # A harness-native child runs inside its parent's own turn, not as a run
+        # ``spawn_run`` started; the card arm below can close the card while the
+        # child goes on, so the parent's stop refuses it before touching the card.
+        return web.json_response(
+            {
+                "error": f"not_stoppable: {agent_id} is a harness-native sub-agent, "
+                "not a run spawn_run started; nothing was stopped",
+                "code": "not_stoppable",
+            },
+            status=409,
+        )
     # Harness-native subagents (native:* IDs not in SubagentManager)
     if agent_id.startswith("native:") and hasattr(state, "_native_cards"):
         card_info = getattr(state, "_native_cards", {}).get(agent_id)
@@ -1161,6 +1192,8 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
                 },
             )
             return web.json_response({"ok": True, "cancelled": True})
+        if stop_only:
+            return _stop_only_not_running(agent_id)
         # Every completion path unregisters a card from ``_native_cards``, but
         # its slot still holds the record reconnect replay draws it from.
         # Dismissing marks that record, so a finished card stays cleared instead
@@ -1202,13 +1235,15 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
     if manager is not None and info is None:
         # Not a registered run: a spawn the gate is still holding, or a
         # persisted record. Only the former is cancelled here. A row that is
-        # resuming already STARTED, so it is not stopped as a queued one and
-        # keeps the answer the arms below give an unregistered id.
+        # resuming already STARTED, so the card's stop keeps the answer the arms
+        # below give an unregistered id. ``spawn_stop`` cancels it here too: its
+        # ``retry_wait`` or ``recovering`` row is unstarted to the store
+        # (``CLAIMABLE``), and left alone it runs the work the parent stopped.
         try:
             queued = await _queued_lookup(request, state, agent_id)
         except QueuedReadUnavailable:
             return _queue_unreadable()
-        if queued is not None and not queued.resuming:
+        if queued is not None and (stop_only or not queued.resuming):
             cancelled = await manager.cancel_queued(
                 agent_id,
                 queued.parent_session_key,
@@ -1219,6 +1254,8 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
             # It started (or another stop ended it) between the read and the
             # cancel: whatever it is now, the paths below answer for it.
             info = manager.get(agent_id)
+    if stop_only and (manager is None or info is None):
+        return _stop_only_not_running(agent_id)
     if manager is None or info is None:
         # A card the durable replay rebuilt has no manager entry -- after a
         # gateway restart that is every finished run -- so a flat 404 made those
@@ -1284,7 +1321,16 @@ async def api_spawn_delete(request: web.Request) -> web.Response:
             resources=f"persisted run {agent_id}",
         )
         return web.json_response({"ok": True, "cancelled": False, "dismissed": True})
+    if stop_only and (info.done or info._ending_claimed):
+        # A finished run has nothing to stop, whatever its queue row still says.
+        return _stop_only_not_running(agent_id)
+    if stop_only and not (info.queued or info._reap_started or info._stop_origin):
+        # The parent's stop names the parent, as the queued stop above does; the
+        # first stopper keeps the record, as in the parent-end teardown.
+        info._stop_origin = "cancelled by its parent session"
     cancelled = await manager.cancel(agent_id)
+    if not cancelled and stop_only:
+        return _stop_only_not_running(agent_id)
     if not cancelled:
         settlement = await manager.settle_before_delete(agent_id)
         if settlement == "pending":
