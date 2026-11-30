@@ -67,6 +67,10 @@ _HISTORY_IDLE_HOURS_MIN = 0.5
 _HISTORY_IDLE_HOURS_MAX = 24.0
 _HISTORY_MAX_DAYS_MIN = 7
 _HISTORY_MAX_DAYS_MAX = 365
+#: How long Test recall's session-start preview may take before it answers 504:
+#: past the embedding model's cold-load wait, so the first preview after an idle
+#: unload still loads the model and answers.
+_SESSION_START_PREVIEW_TIMEOUT_SECS = 60.0
 
 
 def memory_recall_deadline(
@@ -1282,7 +1286,19 @@ async def api_memory_context_preview(request: web.Request) -> web.Response:
     if refusal is not None:
         return refusal
     query = request.query.get("q", "")[:500]
-    session_start = await _session_start_preview(state, _store_name, request.query.get("q", ""))
+    # Bounded so a busy embed pool cannot hold the request open. Not a recall
+    # deadline: that one also cuts the cold model load short, and the build a
+    # real session start runs waits for it.
+    try:
+        session_start = await asyncio.wait_for(
+            _session_start_preview(state, _store_name, request.query.get("q", "")),
+            timeout=_SESSION_START_PREVIEW_TIMEOUT_SECS,
+        )
+    except asyncio.TimeoutError:
+        return web.json_response(
+            {"error": "Memory recall timed out.", "code": "memory_recall_timeout"},
+            status=504,
+        )
     if store.algorithm_version == "v2":
         preview = await run_in_embed_pool(store.get_context_preview, query_text=query)
         return web.json_response(

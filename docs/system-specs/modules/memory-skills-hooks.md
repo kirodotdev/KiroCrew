@@ -1996,7 +1996,11 @@ against it). The preview uses the default
 window's caps and no project, so a project-scoped lesson is left out, and it
 skips the later background admission that can drop `[Memory activity]` from a
 large session. A bot's identity, rules and profile documents are not this
-store's text and are not shown. The page mounts the dialog, so it opens on the
+store's text and are not shown. The session-start build is bounded at
+`_SESSION_START_PREVIEW_TIMEOUT_SECS` (60 s, past the model's 30 s cold-load wait,
+so the first preview after an idle unload still answers), and a build that
+outlives it answers `504 memory_recall_timeout`, which the dialog shows as its
+error. The page mounts the dialog, so it opens on the
 global page with vector memory off too. The embedding download's progress, its setup
 errors with Retry and the model disclosure live in the Embedding Model card
 (`EmbeddingSetupStatus`); whether the global store runs as vector memory is read

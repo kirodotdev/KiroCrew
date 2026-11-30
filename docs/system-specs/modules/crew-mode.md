@@ -5910,7 +5910,7 @@ that no longer runs, and it alone owes no bell note (`mate_held_rules.held_sente
 `auto` cron's approval does not depend on that mode. The owner, or a Shared Crew
 teammate, ends all of a Bot's held limits from the "Asks you first" section of its
 Profile tab (`mate_held_rules.release_held`, under the ledger lock and only while they still
-equal the list the page showed; one SEL row). The page shows each text with its
+equal the list the page showed; one SEL row). The page shows each text and each `paths` glob with its
 credentials redacted (`mate_held_rules._as_shown`, a registered `redaction_paths` sink),
 and the release compares the same redacted view. The release
 then removes the bare asks the hold wrote into a KAS Bot's own file, keeping any the
