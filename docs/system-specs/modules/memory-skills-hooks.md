@@ -5021,7 +5021,7 @@ spawned before a switch keeps what it was sent until it restarts.
 | Dashboard editors, records, bulk, promote, retired restore, seed | 409 `memory_provider_active` (Crew's memory stays readable) |
 | Change-card history line, built-in app episode import | skipped with a log line (`resolver.note_skip`) |
 | Task-runner lessons, onboarding import | provider `put` |
-| CLI `learn` | through the gateway's `/api/lessons`, after the same lesson origin gate the builtin path runs for a call from an agent's shell; gateway down is exit 2. `memory migrate`/`carve`/`dream`/`import`/`forget`/`restore` and `memory retired --restore` refuse when a provider replaces the store the verb names (`--store`, else the global store) |
+| CLI `learn` | through the gateway's `/api/lessons`, after the same lesson origin gate the builtin path runs for a call from an agent's shell; gateway down is exit 2. A call the gateway does not answer within 30 s is exit 2 too, reported busy rather than down (`loopback_http.deadline_expired`), and an add or remove names `learn list` before a retry. `memory migrate`/`carve`/`dream`/`import`/`forget`/`restore` and `memory retired --restore` refuse when a provider replaces the store the verb names (`--store`, else the global store) |
 | Embedding repair, Dreaming, migration and backfill, V1 history prune | paused (`builtin_background_allowed`); embedding repair and Dreaming ask per store, so a store pinned to `provider_mode: builtin` keeps both |
 | Backups, snapshot, portability | Crew's own data only; the UI says the provider backs up its own |
 
