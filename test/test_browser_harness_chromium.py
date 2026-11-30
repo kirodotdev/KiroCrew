@@ -32,9 +32,9 @@ def _current_libcups(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture(autouse=True)
-def _own_pins(monkeypatch: pytest.MonkeyPatch) -> None:
+def _own_pins(_floor_monkeypatch: pytest.MonkeyPatch) -> None:
     """Each test gets its own copy of the pin table, so a pinned in-test archive does not leak."""
-    monkeypatch.setattr(chromium, "ARCHIVE_PINS", dict(chromium.ARCHIVE_PINS))
+    _floor_monkeypatch.setattr(chromium, "ARCHIVE_PINS", dict(chromium.ARCHIVE_PINS))
 
 
 def _pin(payload: bytes) -> None:
