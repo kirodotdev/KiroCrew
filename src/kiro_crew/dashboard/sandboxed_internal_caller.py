@@ -11,7 +11,8 @@ taken for the person, so on the routes below it is held to what an agent may do:
   "enforce"`` gives.
 * The per-slot routes in :data:`OWN_SLOT_ROUTES` (project, workspace, agent, fork,
   close) admit it only on its OWN slot: the attested key must equal
-  ``effective_session_key(slot)``.
+  ``effective_session_key(slot)``, or, for an attested ``cron:`` key, the slot's
+  ``_created_by``.
 
 A caller on the host (the gateway's own calls, the CLI in the person's terminal), an
 attested ``cron:`` script (its own ``cron_creator`` fences apply), an app caller and
@@ -28,6 +29,7 @@ from aiohttp import web
 
 from kiro_crew.dashboard import token_auth_sessionless as _sessionless
 from kiro_crew.dashboard.chat_utils import effective_session_key
+from kiro_crew.dashboard.session_control_parts.caller_access import _created_by_other
 from kiro_crew.executors import local_auth_executor
 from kiro_crew.sel import sel
 
@@ -122,6 +124,10 @@ async def own_slot_route_refusal(
     slot = getattr(request.app.get("state"), "_slots", {}).get(name) if name else None
     if slot is not None and effective_session_key(slot) == session:
         request[OWN_SESSION_KEY] = session
+        return None
+    if slot is not None and session.startswith("cron:") and not _created_by_other(slot, session):
+        # A script cron's own slots are the ones it opened (``cron_creator_admission``).
+        request[OWN_SESSION_KEY] = effective_session_key(slot)
         return None
     _audit(request, session, "not the caller's own session")
     return not_own_session()

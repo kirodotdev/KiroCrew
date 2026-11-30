@@ -331,6 +331,84 @@ async def test_a_missing_slot_answers_like_a_foreign_one(tmp_path):
     assert (status, data.get("code")) == (403, "owner_only")
 
 
+def _state_with_cron_slots(tmp_path):
+    state = _make_state(tmp_path)
+    state.get_or_create_slot("cron-own")._created_by = "cron:job1"
+    state.get_or_create_slot("cron-other")._created_by = "cron:job2"
+    state.get_or_create_slot("cron-prefix")._created_by = "cron:job1x"
+    state.get_or_create_slot("agent-made")._created_by = "dashboard:mine"
+    state.get_or_create_slot("unowned")
+    return state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_sandboxed_cron_reaches_a_slot_it_created(tmp_path, method, path, body):
+    state = _state_with_cron_slots(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k="cron-own"),
+            body,
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["cron-other", "cron-prefix", "agent-made", "unowned", "nope"])
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_sandboxed_cron_is_refused_on_a_slot_it_did_not_create(
+    tmp_path, method, path, body, target
+):
+    state = _state_with_cron_slots(tmp_path)
+    before = set(state._slots)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k=target),
+            body,
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+    assert set(state._slots) == before
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_a_sandboxed_non_cron_creator_is_not_admitted_by_created_by(
+    tmp_path, method, path, body
+):
+    state = _state_with_cron_slots(tmp_path)
+    with _placed(False):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k="agent-made"),
+            body,
+            {"X-Session-Key": "dashboard:mine"},
+        )
+    assert (status, data.get("code")) == (403, "owner_only")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("target", ["cron-own", "cron-other"])
+@pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
+async def test_a_cron_on_the_host_is_untouched(tmp_path, method, path, body, target):
+    state = _state_with_cron_slots(tmp_path)
+    with _placed(True):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            method,
+            path.format(k=target),
+            body,
+            {"X-Session-Key": "cron:job1"},
+        )
+    assert data.get("code") not in ("owner_only", "session_required"), (status, data)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("mode", ["owner", "host"])
 @pytest.mark.parametrize(("method", "path", "body"), _ROUTES)
@@ -479,3 +557,32 @@ async def test_an_owner_close_takes_no_recheck(tmp_path):
             _app(state, mode="owner"), "DELETE", "/api/chat/slots/mine", None, {}
         )
     assert (status, seen) == (200, [None])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("rebind", [True, False])
+async def test_a_cron_close_rechecks_its_slot_at_the_pop(tmp_path, rebind):
+    state = _state_with_cron_slots(tmp_path)
+    own = state._slots["cron-own"]
+    popped: list[str] = []
+
+    async def fake_close(st, slot, name, pre_pop_check=None):
+        if rebind:
+            slot.linked_session_key = "slack:999"
+        assert pre_pop_check is not None
+        pre_pop_check()
+        popped.append(name)
+
+    with _placed(False), patch("kiro_crew.dashboard.chat_handlers.close_slot", fake_close):
+        status, data = await _call(
+            _app(state, mode="internal"),
+            "DELETE",
+            "/api/chat/slots/cron-own",
+            None,
+            {"X-Session-Key": "cron:job1"},
+        )
+    if rebind:
+        assert (status, data.get("code"), popped) == (403, "owner_only", [])
+    else:
+        assert (status, popped) == (200, ["cron-own"])
+    assert state._slots.get("cron-own") is own
