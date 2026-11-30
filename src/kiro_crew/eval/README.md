@@ -117,7 +117,7 @@ and writes no report or `--junit` file.
 
 ## Task cases across harnesses
 
-`kirocrew eval run --suite tasks` runs real coding cases from `evals/tasks/`
+`kirocrew eval run --suite tasks` runs coding and report cases from `evals/tasks/`
 unattended on Crew chat, Crew conductor mode and Claude Code, each run in its
 own eval home, and scores them PASSED / FAILED / VOID (`tasks.py`, `arms.py`).
 `--check` proves each case without a model. See
