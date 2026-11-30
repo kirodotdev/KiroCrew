@@ -19402,6 +19402,7 @@
         "armed_run_this_to_install": "Pour installer la v{{version}}, exécute cette commande sur l'hôte de la passerelle.",
         "armed_run_this_to_switch": "Pour passer à la v{{version}}, exécute cette commande sur l'hôte de la passerelle.",
         "restart_stops_replies": "Les réponses en cours s'arrêtent.",
+        "restart_loads_waiting_update": "Le redémarrage charge la mise à jour déjà programmée ou installée. Les sessions actives seront brièvement déconnectées.",
         "applying_restart_note": "La nouvelle version s'installe à côté de celle qui tourne et démarre au prochain redémarrage de la gateway ; cette page continue de fonctionner.",
         "restart_to_use_version": "Redémarrer pour utiliser la v{{version}}",
         "armed_why_host": "Seule une personne sur l'hôte de la passerelle peut approuver cette mise à jour. Une fois approuvée, la progression s'affiche ici."

@@ -18356,6 +18356,7 @@
         "armed_run_this_to_install": "v{{version}} をインストールするには、ゲートウェイホストでこのコマンドを実行します。",
         "armed_run_this_to_switch": "v{{version}} に切り替えるには、ゲートウェイホストでこのコマンドを実行します。",
         "restart_stops_replies": "応答中の処理は停止します。",
+        "restart_loads_waiting_update": "再起動すると、設定済みまたはインストール済みの更新が読み込まれます。アクティブなセッションは一時的に切断されます。",
         "applying_restart_note": "新しいバージョンは実行中のバージョンの隣にインストールされ、次回ゲートウェイを再起動したときに始まります。このページはそのまま使えます。",
         "restart_to_use_version": "再起動して v{{version}} を使う",
         "armed_why_host": "この更新を承認できるのは、ゲートウェイのホストにいる人だけです。承認されると、ここに進行状況が表示されます。"

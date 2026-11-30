@@ -19402,6 +19402,7 @@
         "armed_run_this_to_install": "Per installare la v{{version}}, esegui questo comando sull'host del gateway.",
         "armed_run_this_to_switch": "Per passare alla v{{version}}, esegui questo comando sull'host del gateway.",
         "restart_stops_replies": "Le risposte in corso si interrompono.",
+        "restart_loads_waiting_update": "Il riavvio carica l'aggiornamento già impostato o installato. Le sessioni attive si disconnettono per un istante.",
         "applying_restart_note": "La nuova versione viene installata accanto a quella in esecuzione e parte al prossimo riavvio del gateway; questa pagina continua a funzionare.",
         "restart_to_use_version": "Riavvia per usare la v{{version}}",
         "armed_why_host": "Solo chi si trova sull'host del gateway può approvare questo aggiornamento. Dopo l'approvazione, l'avanzamento compare qui."

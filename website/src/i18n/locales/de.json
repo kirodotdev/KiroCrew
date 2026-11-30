@@ -18879,6 +18879,7 @@
         "armed_run_this_to_install": "Um v{{version}} zu installieren, führe diesen Befehl auf dem Gateway-Host aus.",
         "armed_run_this_to_switch": "Um zu v{{version}} zu wechseln, führe diesen Befehl auf dem Gateway-Host aus.",
         "restart_stops_replies": "Laufende Antworten brechen ab.",
+        "restart_loads_waiting_update": "Ein Neustart lädt das bereits vorgemerkte oder installierte Update. Aktive Sitzungen trennen sich kurz.",
         "applying_restart_note": "Die neue Version wird neben der laufenden installiert und startet beim nächsten Neustart des Gateways; diese Seite funktioniert weiter.",
         "restart_to_use_version": "Neu starten, um v{{version}} zu verwenden",
         "armed_why_host": "Nur jemand auf dem Gateway-Host kann dieses Update freigeben. Nach der Freigabe erscheint der Fortschritt hier."
