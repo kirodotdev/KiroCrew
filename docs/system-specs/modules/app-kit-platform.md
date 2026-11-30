@@ -11577,7 +11577,9 @@ config load raises, the resolution raises, or the load could not read the rows t
 the Bots (`bot_rows_unreadable`: `config.json` or `config.local.json` present but
 unparseable and loaded as defaults, or the `agents` section discarded on this read).
 Where the loader serves the endorsed copy of an unparseable file, the read succeeds and
-the agent is judged on that copy. An agent that resolves to none is stamped as named, as the
+the agent is judged on that copy. Only a NAMED agent on a NEW slot is judged: an `open`
+with no `agent`, or one that reopens a slot the app already holds, asks neither half and
+opens on any config. An agent that resolves to none is stamped as named, as the
 route stores it. With no `workspace` the agent's bound workspace
 (`_workspace_name_for_dir`) is stamped, the one the route derives; a named `workspace` is
 stamped as named, as `POST /api/chat/slots/{slot}/workspace` lets an app set on its own

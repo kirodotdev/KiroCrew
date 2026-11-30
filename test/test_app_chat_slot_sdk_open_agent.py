@@ -261,6 +261,20 @@ def test_an_agent_on_a_config_that_could_not_be_read_is_refused_with_one_row(
     assert resolution["denials"] == [(APP, "chat_slot_create", KEY, AGENT_CHECK_UNAVAILABLE)]
 
 
+def test_an_open_naming_no_agent_on_a_config_that_could_not_be_read_still_opens(
+    monkeypatch, resolution, config_home
+):
+    """Only an agent the app names asks whether the config names the Bots."""
+    cfg = _loaded(monkeypatch, config_home, base="{not json")
+    assert cfg._base_unreadable is True
+    state = _State()
+    slot, created = _run(ChatSlotSDK(APP).open(state, KEY))
+    assert created and not slot.agent
+    again, created_again = _run(ChatSlotSDK(APP).open(state, KEY, agent="bots-own"))
+    assert again is slot and not created_again
+    assert resolution["denials"] == []
+
+
 def test_an_agent_on_a_config_read_whole_is_judged_as_before(monkeypatch, resolution, config_home):
     cfg = _loaded(monkeypatch, config_home, base="{}")
     assert slot_ownership.bot_rows_unreadable(cfg) is False
@@ -305,3 +319,8 @@ def test_the_one_rule_refuses_a_bot_before_an_unreadable_config_and_no_config_at
     assert rule(broken, plain) == AGENT_CHECK_UNAVAILABLE
     assert rule(None, plain) == AGENT_CHECK_UNAVAILABLE
     assert rule(SimpleNamespace(), plain) == ""
+    # An agent the app did not name (a stamped default, its own slot's agent) is
+    # judged on the Bot half alone.
+    assert rule(broken, bot, named=False) == slot_ownership.BOT_IDENTITY_DENIED
+    assert rule(broken, plain, named=False) == ""
+    assert rule(None, plain, named=False) == ""

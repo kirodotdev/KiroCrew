@@ -598,7 +598,8 @@ async def switch_slot_agent(
                 from kiro_crew.dashboard.handlers.memory import _store_unavailable_response
 
                 return _store_unavailable_response(slot.memory_store, exc)
-            if caller.app and (bot_reason := app_agent_refusal(choice_cfg, choice)):
+            named = not stamped_default  # the stamped default comes from defaults
+            if caller.app and (bot_reason := app_agent_refusal(choice_cfg, choice, named=named)):
                 # Owning a session is not being given a Bot (``app_names_bot``): an
                 # app's session switches among the app's own agents.
                 audit_app_slot_denial(caller.app, "chat.slot_agent", slot.key, bot_reason)

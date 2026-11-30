@@ -603,6 +603,14 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     if cfg is not None and not agent:
         agent = await asyncio.to_thread(_default_template_stamp, cfg)
         agent_kind = "template"
+    # Only an agent the app named for a slot it does not hold yet asks whether the config
+    # names the Bots: the default stamp comes from defaults, and a re-POST changes nothing.
+    named = bool(requested_agent) and getattr(existing_slot, "_app", None) != request_app
+    if cfg is None and named and request_app:
+        audit_app_slot_denial(
+            request_app, "chat_slot_create", str(name or ""), AGENT_CHECK_UNAVAILABLE
+        )
+        return slot_not_found()
     # Normalize an agent nothing will dispatch to the one that WILL answer.
     # Otherwise the name is stored verbatim and resolve_agent_bindings silently
     # falls back to the default agent: the sidebar advertises the requested agent
@@ -610,12 +618,6 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
     # agent keeps the slot honest, and a caller that requires a specific binding
     # (an app panel verifying the returned agent) can see the mismatch instead of
     # discovering it turns later.
-    if cfg is None and agent and request_app:
-        # No config loaded: whether an app's agent is a Bot's own cannot be asked.
-        audit_app_slot_denial(
-            request_app, "chat_slot_create", str(name or ""), AGENT_CHECK_UNAVAILABLE
-        )
-        return slot_not_found()
     if cfg is not None and agent:
         resolving_key = _normalize_slot_key(str(name)) if name else ""
         resolving_slot = state._slots.get(resolving_key) if resolving_key else None
@@ -639,9 +641,8 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 cfg, agent, project_dir=carried_project or birth_project, agent_kind=agent_kind
             )
             workspace = _workspace_name_for_dir(cfg, bindings.workspace_dir)
-            if request_app and (bot_reason := app_agent_refusal(cfg, bindings)):
-                # Owning a session is not being given a Bot (``app_names_bot``), judged
-                # on a config that names the Bots. Refused before the slot is made.
+            if request_app and (bot_reason := app_agent_refusal(cfg, bindings, named=named)):
+                # Owning a session is not being given a Bot (``app_names_bot``).
                 audit_app_slot_denial(request_app, "chat_slot_create", str(name or ""), bot_reason)
                 return slot_not_found()
             if agent_kind and not bindings.requested_resolved:
@@ -672,7 +673,7 @@ async def api_chat_slot_create(request: web.Request) -> web.Response:
                 )
         except Exception:
             logger.warning("Failed to resolve bindings for slot create", exc_info=True)
-            if request_app:  # an app's agent that could not be judged is not "no Bot"
+            if request_app and named:  # an agent that could not be judged is not "no Bot"
                 audit_app_slot_denial(
                     request_app, "chat_slot_create", str(name or ""), AGENT_CHECK_UNAVAILABLE
                 )

@@ -261,25 +261,34 @@ def bot_rows_unreadable(cfg: Any) -> bool:
     return isinstance(degraded, (set, frozenset)) and bool(degraded & _BOT_ROW_SECTIONS)
 
 
-def app_agent_refusal(cfg: Any, bindings: Any) -> str:
+def app_agent_refusal(cfg: Any, bindings: Any, *, named: bool = True) -> str:
     """Why an app may not run its session on *bindings* resolved from *cfg*, or ``""``.
 
     The one rule every path that lets an app name its session's agent asks: bindings
     that run as a Bot's own (:func:`selects_bot_identity`) are
-    :data:`BOT_IDENTITY_DENIED`, and a config that could not say whether they do (none
-    loaded, or :func:`bot_rows_unreadable`) is :data:`AGENT_CHECK_UNAVAILABLE`, because a
-    defaults-only answer is no evidence the agent is not a Bot. A caller with no app
+    :data:`BOT_IDENTITY_DENIED`, and, for an agent the app *named*, a config that could
+    not say whether they do (none loaded, or :func:`bot_rows_unreadable`) is
+    :data:`AGENT_CHECK_UNAVAILABLE`, because a defaults-only answer is no evidence the
+    agent is not a Bot. *named* is False for an agent the app did not choose: the
+    default template a create or a switch stamps comes from the defaults themselves,
+    and the agent already on the app's own slot changes nothing. A caller with no app
     does not ask it, so the owner's own choice is unchanged.
     """
     if bindings is not None and selects_bot_identity(bindings):
         return BOT_IDENTITY_DENIED
-    if cfg is None or bot_rows_unreadable(cfg):
+    if named and (cfg is None or bot_rows_unreadable(cfg)):
         return AGENT_CHECK_UNAVAILABLE
     return ""
 
 
 async def app_names_bot(
-    request_app: str, agent: object, agent_kind: object, operation: str, slot_key: str
+    request_app: str,
+    agent: object,
+    agent_kind: object,
+    operation: str,
+    slot_key: str,
+    *,
+    stamped_agent: object = "",
 ) -> bool:
     """True, audited, when *request_app* names a Bot as the agent of its session.
 
@@ -294,10 +303,12 @@ async def app_names_bot(
     refused as :data:`AGENT_CHECK_UNAVAILABLE` when the config load or the resolution
     raises, or the config loaded without the rows that name the Bots
     (:func:`app_agent_refusal`), since resolving on its defaults would answer "no
-    Bot" for any name.
+    Bot" for any name; unless it is *stamped_agent*, the agent already on the app's
+    own slot, which that half leaves alone because naming it changes nothing.
     """
     if not request_app or not isinstance(agent, str) or not agent:
         return False
+    named = agent != stamped_agent
 
     def _refusal() -> str:
         kind = str(agent_kind) if agent_kind in ("member", "template") else ""
@@ -305,13 +316,13 @@ async def app_names_bot(
         bindings = resolve_agent_bindings(
             cfg, agent, validate_memory_files=False, selection_kind=kind
         )
-        return app_agent_refusal(cfg, bindings)
+        return app_agent_refusal(cfg, bindings, named=named)
 
     try:
         refusal = await asyncio.to_thread(_refusal)
     except Exception:  # noqa: BLE001 - an agent nobody could check is not admitted
         logger.warning("could not resolve the agent an app named for its session", exc_info=True)
-        refusal = AGENT_CHECK_UNAVAILABLE
+        refusal = AGENT_CHECK_UNAVAILABLE if named else ""
     if refusal:
         _record_isolation_denial(request_app, operation, f"slot={slot_key}", refusal)
     return bool(refusal)

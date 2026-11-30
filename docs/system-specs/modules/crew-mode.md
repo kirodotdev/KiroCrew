@@ -303,7 +303,13 @@ discarding the `agents` section). Defaults hold no Bot rows, so judging on them 
 read any Bot's name as an agent nothing knows; where the loader serves the endorsed
 copy of an unparseable file (the sealed hosts), the read succeeds and the agent is
 judged on that copy. A load or resolution that raises refuses an app's agent the same
-way on each of them. Each refusal writes one app-isolation denial row. A caller
+way on each of them. That second answer is asked only of an agent the app NAMED (the
+rule's `named` flag): the default template a create or an agent switch stamps when the
+request names none comes from the defaults themselves, a re-POST of a slot the app
+already holds changes no agent, and a send naming the agent already on the app's own
+slot names nothing new (`app_names_bot`'s `stamped_agent`), so each of those is judged
+on the Bot half alone and an app's agentless chats keep opening while the file is
+broken. Each refusal writes one app-isolation denial row. A caller
 with no app is not judged by this rule, so the owner's choice is unchanged. Turn
 admission keeps judging the turn's own bindings: on such a config they carry no Bot
 row and no Bot store, so the turn does not run as the Bot, and a Bot's own file is
