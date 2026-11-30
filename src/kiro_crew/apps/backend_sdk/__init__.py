@@ -60,6 +60,11 @@ if TYPE_CHECKING:
         VerifiedDownloadError,
         verified_download,
     )
+    from kiro_crew.apps.backend_sdk.errors import (  # noqa: F401
+        JobError,
+        SpawnError,
+        UnknownJobKind,
+    )
     from kiro_crew.apps.backend_sdk.files import (  # noqa: F401
         FileTooLargeError,
         atomic_write,
@@ -173,6 +178,9 @@ _LAZY_EXPORTS: dict[str, str] = {
     "sanitize_json_values": "content",
     "VerifiedDownloadError": "download",
     "verified_download": "download",
+    "JobError": "errors",
+    "SpawnError": "errors",
+    "UnknownJobKind": "errors",
     "FileTooLargeError": "files",
     "atomic_write": "files",
     "canonical_file_path": "files",
@@ -311,6 +319,9 @@ _EXPORT_LEVELS: dict[str, int] = {
     "publish_denied_reason": 22,
     "configured_sandbox_mode": 22,
     "effective_sandbox_mode": 22,
+    "JobError": 22,
+    "SpawnError": 22,
+    "UnknownJobKind": 22,
 }
 
 #: Keyword -> the App Kit seam level that publishes it, for a keyword added to a name

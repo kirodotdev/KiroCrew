@@ -1003,6 +1003,16 @@ def test_the_pin_tool_checks_out_without_the_operators_git_config(tmp_path, monk
             {"backend/_host.py": '_TRANSFER = "kiro_crew.appearance_packs.transfer"\n'},
             {},
         ),
+        (
+            {},
+            {"backend/agent.py": "def f(ctx):\n    return ctx.skills_dir / 'notes'\n"},
+            {"ctx.skills_dir": 22},
+        ),
+        (
+            {},
+            {"backend/routes.py": "def f(ctx, r):\n    return ctx.is_restricted_session(r)\n"},
+            {"ctx.is_restricted_session": 22},
+        ),
         ({}, {"backend/routes.py": "def f(ctx):\n    return ctx.turns.run\n"}, {"ctx.turns": 2}),
         ({}, {"backend/_host.py": "x = _bound_ctx().lifecycle\n"}, {"ctx.lifecycle": 2}),
         (

@@ -281,6 +281,43 @@ class AppContext:
         )
         return await require_owner_dashboard_request(request, f"{self.name}.{label}")
 
+    @property
+    def skills_dir(self) -> Path:
+        """Where this app's skills are registered, as an absolute path (seam level 22).
+
+        ``kiro_crew.apps.bridges.app_skills_dir`` for this context's own ``name``, read
+        at each access: the app's namespaced folder in the data home's skills
+        directory, which no other app's skills reach. For an app that renders its own
+        agent's prompt at runtime and tells the agent where its skills landed, since an
+        agent file shipped inside the app cannot name a data-home path. Asking creates
+        nothing and grants nothing: the folder is the one registration writes. The
+        import is lazy so this module keeps its light import.
+        """
+        from kiro_crew.apps import bridges
+
+        return Path(bridges.app_skills_dir(self.name))
+
+    def is_restricted_session(self, request: Any) -> bool:
+        """Whether *request* comes from a restricted session (seam level 22).
+
+        ``kiro_crew.dashboard.handlers._shared._is_restricted_session``, the predicate
+        the host's own memory routes ask, keyed on the request's ``X-Session-Key``: an
+        incognito or guest session, one that inherited a memory mode other than
+        persistent, a restricted slot, or a channel conversation marked private. A
+        route handler refuses a write such a session must not make. A request with no
+        dashboard state cannot be judged, so it answers ``True``.
+
+        Not gated by a permission: it only ever removes access. The import is lazy so
+        this module keeps its aiohttp-free import.
+        """
+        http_app = getattr(request, "app", None)
+        state = http_app.get("state") if http_app is not None else None
+        if state is None:
+            return True
+        from kiro_crew.dashboard.handlers._shared import _is_restricted_session
+
+        return bool(_is_restricted_session(state, request))
+
 
 def manifest_declares_routes(manifest: dict[str, Any]) -> bool:
     """Whether *manifest* declares a ``routes`` hook, read defensively.

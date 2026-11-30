@@ -10869,6 +10869,8 @@ that wants one helper does not pay for the security stack.
 | Host tools (level 18) | `trusted_git_bin()`, `trusted_system_bin(name)`, `uv_executable()`, `nvm_version_bin_dirs()`, `agent_template_host_values()` | `platform_compat.trusted_git_bin` and `trusted_system_bin`; `env.resolve_uv`; `env.nvm_version_bin_dirs`; `apps.agent_template_values.host_values` |
 | Host tools (level 22) | `node_bin_dirs()`, `find_node_tool(name, base_path)`, `isolated_python_argv(*args, executable, force_isolation)` | `env.node_bin_dirs`, `env.find_node_tool`, `platform_compat.isolated_python_argv` |
 | Git upkeep (level 22) | `reap_stale_tmp_packs(clone)` | `git_tmp_packs.reap_stale_tmp_packs` with its own `TMP_PACK_MAX_AGE_S` |
+| Context errors (level 22) | `JobError`, `UnknownJobKind`, `SpawnError` | `apps.job_sdk.JobError` and `UnknownJobKind`, `apps.spawn_sdk.SpawnError`, bound when `backend_sdk.errors` is imported |
+| In-process context (level 22) | `ctx.skills_dir`, `ctx.is_restricted_session(request)` | `apps.bridges.app_skills_dir(ctx.name)`; `dashboard.handlers._shared._is_restricted_session(request.app["state"], request)` |
 | Verified download (level 20) | `verified_download(url, dest, *, sha256, size)`, `VerifiedDownloadError`; `ctx.verified_download(...)` in-process | `apps.download_sdk.download_into`: `asset_downloader.download_to` with its default redirect policy and an `_OwnFiles` target folder, reached through a `platform_compat.pinned_directory` chain from the filesystem root and held under one `platform_compat.file_lock` per folder |
 | Host policy (level 22) | `publish_denied_reason(request, provider_name)`, `gitlab_hosts()` | `publish_governance.publish_denied_reason`, without `lists_checked_by_caller`; `dashboard.source_providers.hosts.gitlab_hosts_blocking` |
 | Outbound URLs (level 14) | `vet_public_url(url)`, `UrlRejectedError`, `address_is_not_public(address)` | `link_unfurl.vet_unfurl_url`, `link_unfurl.UnfurlRejected`, `link_unfurl.address_is_not_public` |
@@ -10987,6 +10989,14 @@ verdict as a bool, wider than `iter_credential_matches` (a private-key header, v
 shapes, a base64 AWS key id), and never hands back the findings, whose snippets carry part
 of the match. `sanitize_json_values` returns a copy of a decoded body with every string
 through the hidden-character sanitizer.
+The context errors (level 22) are the classes `ctx.job` and `ctx.spawn` raise, bound
+from their owners, so an `except` against either spelling catches both. Two context
+members join them for an in-process app, neither gated by a permission. `ctx.skills_dir` is
+`app_skills_dir` for the context's own name, the namespaced folder registration writes,
+so it names no other app's folder and asking creates nothing. `ctx.is_restricted_session`
+is the memory routes' own predicate over the request's session key, and a request without
+dashboard state answers `True`, so it can only remove access. The pin tool counts both at
+level 22 through `_CONTEXT_SEAMS`.
 
 **Verified download** (level 20). `verified_download(url, dest, *, sha256, size)` in a
 spawned backend and `ctx.verified_download(...)` in-process are one call,
@@ -11339,7 +11349,8 @@ Writers: `apps/backend_sdk/__init__.py`, `apps/backend_sdk/paths.py`,
 `apps/backend_sdk/markdown.py`, `apps/backend_sdk/pinned_leaf.py`, `apps/backend_sdk/_platform.py`,
 `platform/bootstrap.py` (`resolve_context_unbooted`), `apps/download_sdk.py`, `apps/audit_sdk.py`
 (`record_or_raise`, `METHOD_LEVELS`), `apps/context.py` (the gateway-named
-`ctx.audit`, `ctx.verified_download`), `apps/agent_template_values.py` (`host_values`),
+`ctx.audit`, `ctx.verified_download`, `ctx.skills_dir`, `ctx.is_restricted_session`),
+`apps/agent_template_values.py` (`host_values`), `apps/backend_sdk/errors.py`,
 `apps/app_sdk_level.py`, `website/src/app-sdk/sdkLevel.ts`,
 `scripts/adoption_pin.py` (`_seam_level_uses`, `_CONTEXT_SEAMS`,
 `_BACKEND_SDK_LATER_NAMES`, `_AUDIT_METHOD_LEVELS`).

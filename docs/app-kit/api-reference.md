@@ -2186,6 +2186,8 @@ Both calls raise `SpawnError` instead of returning an empty id. `declined` is
 again. `code` is `CONVERSATION_GONE` when the conversation can no longer be
 resumed, and `CONVERSATION_BUSY` when a run is still in flight on it. Answer
 either one with a fresh `run` that carries a summary of the earlier result.
+From level 22 the class is also the [backend SDK](#backend-sdk-kiro_crewappsbackend_sdk)'s
+`SpawnError`, the same class under a spelling that does not move between releases.
 
 ### Durable Jobs (`ctx.job`)
 
@@ -2239,6 +2241,11 @@ keeps working on a run after its runner returns, such as posting its results
 later. A capped kind refuses a `dedupe_key` longer than 512 characters: `start`
 raises `ValueError` and the start route answers 400 `invalid_dedupe_key`. A host
 older than this option raises `TypeError` on the unknown keyword.
+
+A refused start raises `JobError`, and a kind with no registered runner raises
+`UnknownJobKind`, a `JobError`. From level 22 both are
+[backend SDK](#backend-sdk-kiro_crewappsbackend_sdk) names, the same classes under a
+spelling that does not move between releases.
 
 ### Bot proposals (`ctx.crewmate`)
 
@@ -2345,6 +2352,33 @@ gate = getattr(ctx, "require_owner", None)
 if gate is None:
     return web.json_response({"error": "owner authorization required", "code": "owner_only"}, status=403)
 ```
+
+### Restricted session (`ctx.is_restricted_session`)
+
+Level 22. Whether a request comes from a session that must not leave a durable trace:
+an incognito or guest chat, one that inherited a non-persistent memory mode, a
+restricted slot, or a channel conversation marked private. It is the check the host's
+own memory routes make, read from the request's `X-Session-Key`.
+
+```python
+async def save_note(request, ctx):
+    restricted = getattr(ctx, "is_restricted_session", None)
+    if restricted is None or restricted(request):
+        return web.json_response({"error": "not saved from this session"}, status=403)
+    ...
+```
+
+A request with no dashboard state answers `True`. No permission gates it, because it only
+removes access. On a host without it, refuse the write, as above.
+
+### Skills folder (`ctx.skills_dir`)
+
+Level 22. The absolute path of the folder your app's skills are registered in, under the
+data home. Read it when your backend writes its agent's prompt at runtime and must tell
+the agent where its skills are: an agent file shipped inside your app cannot name a
+data-home path. Reading it creates nothing. On a host without it
+(`getattr(ctx, "skills_dir", None)` is `None`), point the agent at the `skills/` folder in
+your own tree instead.
 
 ### Shared embedder (`ctx.embed`)
 
@@ -3069,6 +3103,8 @@ def snapshot(sdk, path: str, into_dir: str, max_bytes: int) -> str | None:
 | `agent_template_host_values()` | Level 18. `{"{UV_BIN}": ..., "{HOST_PATH}": ..., "{PATH_SEP}": ...}`: what the Gateway renders for the agent-template placeholders that name no app, from the same function its renderer calls, with a value it cannot compute left out. `{APP_ROOT}` and `{APP_DATA}` are your own checkout and `ctx.data_dir`. |
 | `verified_download(url, dest, *, sha256, size)` | Level 20. In a spawned backend, the same call as [`ctx.verified_download`](#verified-download-ctxverified_download), into the data directory of the app the Gateway spawned (`KIROCREW_APP_NAME`). It takes no app name, and raises `LookupError` outside a spawned backend. |
 | `VerifiedDownloadError` | Level 20. Raised by the verified download when nothing was installed. An `OSError`. |
+| `JobError`, `UnknownJobKind` | Level 22. The classes [`ctx.job`](#durable-jobs-ctxjob) raises: `JobError` for a refused start, `UnknownJobKind` (a `JobError`) for a kind with no runner. |
+| `SpawnError` | Level 22. The class [`ctx.spawn`](#background-agents-ctxspawn) raises. Back off when `.declined` is `True`; any other refusal is a fault that waiting does not fix. |
 | `publish_denied_reason(request, provider_name)` | Level 22. Why publishing to your own destination `provider_name` is denied for this request, or `None`: the same decision the Gateway's own publish routes take (the policy ceiling for the request's session, then the operator's allowed destinations). It fails closed, and a refusal is always a non-empty string, so stop on any answer that is not `None`. It reads the policy from disk, so call it off the event loop. |
 | `gitlab_hosts()` | Level 22. The self-managed GitLab hosts the operator listed (`dashboard.gitlab_hosts`), as written (`host` or `host:port`), as a `frozenset`; empty when there are none. `gitlab.com` is never in it. Use it to recognise a link or word a refusal, never to admit a host. Call it off the event loop. |
 | `vet_public_url(url)` | Level 14. The Gateway's check for a URL your backend is about to fetch: `http` or `https`, no user name or password, port 80 or 443, a host that is not a `.onion` or `.local` name, and every address the name resolves to public (an alternate or tunnel spelling of an address is unwrapped first). Returns the vetted URL, whose attributes are `url` (normalized, fragment stripped), `scheme`, `host` (for TLS and the `Host` header), `wire_host` (the name your HTTP client hands its resolver), `port`, `ip` (the first address), `addresses` (every approved address, in resolver order, without repeats) and `domain` (`host` without a leading `www.`); its class is not an SDK name, so read the attributes and never import it. Raises `UrlRejectedError` otherwise, and when the name does not resolve. It performs one DNS lookup and opens no connection, so call it from a worker thread, never on the event loop. It pins nothing: connect only to `.addresses`, through a resolver keyed on `.wire_host` that answers with them, because resolving the name again at connect time would dial an address the check never saw. A host below level 14 has the package without this name, so look it up with `getattr(sdk, "vet_public_url", None)` and refuse the URL when it is `None`. |
