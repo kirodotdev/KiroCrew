@@ -16,7 +16,7 @@ from kiro_crew.owner_only_files import prepare_owner_only_sqlite
 from kiro_crew.sqlite_wal import enable_wal
 
 from .._sqlite_compat import fts5_cjk_match_groups, fts5_segment_for_index, sqlite3  # noqa: F401
-from ..sqlite_quarantine import (
+from ..sqlite_quarantine import (  # noqa: F401 - SidecarNotMovable is re-exported
     SidecarNotMovable,
     is_damaged_database_error,
     quarantine_sqlite_file,
@@ -342,8 +342,11 @@ class KnowledgeStore:
         created. The old file is kept, never deleted, and one warning names it,
         in the log and on :attr:`warnings` for the dashboard. When its
         ``-wal`` or ``-journal`` will not move, nothing moves and the error is
-        raised: a new library would overwrite those pages. Any other error --
-        a locked, busy, read-only or full database -- is raised unchanged.
+        raised: a new library would overwrite those pages. When the file itself
+        will not move (another program keeps it open on Windows), it stays in
+        place with its ``-wal`` and ``-journal``, one warning names it, and the
+        error is raised. Any other error -- a locked, busy, read-only or full
+        database -- is raised unchanged.
         """
         try:
             return cls(db_path)
@@ -353,7 +356,7 @@ class KnowledgeStore:
             reason = str(exc)
         try:
             moved = quarantine_sqlite_file(Path(db_path), data_sidecars_must_move=True)
-        except SidecarNotMovable as exc:
+        except OSError as exc:
             logger.warning(
                 "knowledge: %s is damaged (%s) and was kept in place, not replaced: %s",
                 db_path,
