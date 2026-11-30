@@ -581,6 +581,27 @@ Contract:
 
 - **Gated on the app's host-exec grant** (`_require_enabled` reads `host_exec_granted`, which the gateway writes on an owner enable, not the agent-writable `installed.json`), since routes are
   registered at startup and Dev Fleet ships `defaultEnabled: false`.
+- **A start boots only a checkout the owner registered** (`pod_trust.start_refusal`,
+  called from `worktree_ops_pods._pod_up_locked`, which every Dev Fleet start
+  reaches: these routes, the dashboard's Up and Restart, and Windows' down-then-up
+  restart). The main checkout is registered when the owner set it
+  (`KIROCREW_DEVFLEET_REPO`, `dev_fleet.repo_path`), when it is the checkout the
+  gateway runs from, or when the gateway recorded it in `dev-fleet.pod-trust.json`
+  in the crew home's `host-exec-grants` directory, which only the gateway writes. The
+  start then pins the checked checkout before `pod up`, so the CLI cannot resolve
+  the name to another worktree. Every gateway start with Dev Fleet off writes an
+  empty record (`mark_fresh_baseline`, from `register_routes`), so a later first
+  enable trusts no discovered checkout. A host that had Dev Fleet on before the
+  upgrade has the grant and no record; its first gateway call (`adopt_existing`,
+  from the gateway's startup hook and `_run_op`) records the current checkout once, so
+  its pods keep starting with no new step. The worktree's own files, source and
+  `.venv` alike, are agent-writable by design, so nothing here vouches for them: a
+  check of the venv's launcher would stop nobody while the editable install imports
+  agent-written source. Residual: the check is at start, while a pod's later
+  `Restart=` re-exec reads its pin again from the agent-writable pods directory.
+  `kirocrew pod up` typed in a terminal is the owner's own command and is not gated;
+  a sandboxed shell reaching it over the user bus is the residual under "Scoped
+  user-bus locator forward".
 - **No operator opt-in and no per-call approval, deliberately.** A pod runs the code
   in a git worktree an agent can write, started by the per-user service manager
   (systemd `--user` on Linux, launchd on macOS or Task Scheduler on Windows), so it
