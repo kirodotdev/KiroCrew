@@ -3,6 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { useQuery, useQueryClient, type QueryClient } from '@tanstack/react-query'
 import { modelHealthKey, useModelsAuthRequired, useModelsUnconfirmed } from '../providers/modelListHealth'
 import { defaultWriteFailureOf, type DefaultWriteFailure } from './AgentDropdownList'
+import { agentRowLabel } from './AgentSelector'
 import { agentSwitchErrorNotice, agentSwitchFailureNotice, modelSwitchDeferredMessage } from '../utils/agentSwitchFeedback'
 import { selectProjectChipLocked, setAgentSwitchNotice } from '../store/chatSlice'
 import { clearSlotWriteFailure, reportSlotWriteFailure } from './slotWriteFailure'
@@ -92,7 +93,7 @@ export function useChatPanePickerModels({ slotKey, paneSlot, provider, dispatch,
     () => (templatesOnly ? agentChoices.filter(a => a.selection_kind !== 'member') : agentChoices),
     [templatesOnly, agentChoices],
   )
-  const agentDD = useFilteredDropdown(pickerChoices)
+  const agentDD = useFilteredDropdown(pickerChoices, agentRowLabel)
   const selectionCapabilitiesQ = useQuery({
     queryKey: ['slot-selection-capabilities', slotKey],
     queryFn: () => api.chatSlotSelectionCapabilities(slotKey),
