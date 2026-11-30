@@ -1046,6 +1046,7 @@ def test_pipeline_enforces_the_gate_even_if_a_channel_forgets(tmp_path, monkeypa
                 user_text="should never run",
                 renderer=SpyRenderer(),
                 approval_mode=APPROVAL_AUTO,
+                owner="",
             ),
             sessions=sessions,
             ctx_builder=d.ctx_builder,

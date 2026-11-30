@@ -1027,6 +1027,14 @@ class DiscordDispatcher:
                     # generated work whose own loop re-fires after a restart.
                     route=inbound_route,
                     start_priority=person_priority(msg.person_origin),
+                    # The token ``!stop`` names this sender by, built as it builds it.
+                    owner=_entry_owner(
+                        _QueuedOrigin(
+                            user_id=str(user_id),
+                            channel_id=str(channel_id),
+                            thread_id=str(thread_id or ""),
+                        )
+                    ),
                     audit_caller=f"discord:{user_id}",
                     reply_to=(channel_id, scope_id),
                     resumed=resumed_key is not None,
