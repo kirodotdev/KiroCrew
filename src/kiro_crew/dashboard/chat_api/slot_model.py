@@ -591,10 +591,11 @@ async def switch_slot_model(
         # Checked INSIDE the locks only: a serialized predecessor targeting the
         # same model may have committed while this request waited, and acting
         # again would tear down the session that predecessor just set up.
+        from kiro_crew.dashboard.transcript_binding import fallback_serves_binding
+
         if (
             slot.model == model_name
-            and not slot._active_fallback_model
-            and not slot._refusal_fallback_primary
+            and not fallback_serves_binding(state, slot)
             and not _auto_repick_moves_session(state.sessions.get_provider(session_key), model_name)
         ):
             # Same-value pick: nothing to switch, but the user's EXPLICIT
@@ -723,6 +724,7 @@ async def switch_slot_model(
         prior_model = slot.model
         prior_pick_gen = slot._model_pick_gen
         prior_jev_route = slot.jev_route
+        binding = slot._binding
         slot.model = model_name
         # Set on every pick, not only the Jev one: picking a concrete model is the
         # owner answering the very question the point asks, so it clears the flag
@@ -746,11 +748,15 @@ async def switch_slot_model(
             COMPARE-AND-SWAP, not unconditional: both locks make an
             interleaved pick impossible, so this is a backstop against any
             writer outside them. Only restore when
-            the state is still exactly ours (our bump, our model); the check
+            the state is still exactly ours (our binding, our bump, our model); the check
             and both writes are synchronous, so they are atomic on the event
             loop.
             """
-            if slot._model_pick_gen == prior_pick_gen + 1 and slot.model == model_name:  # type: ignore[union-attr]
+            if (
+                slot._binding is binding
+                and slot._model_pick_gen == prior_pick_gen + 1
+                and slot.model == model_name
+            ):
                 slot.model = prior_model  # type: ignore[union-attr]
                 slot._model_pick_gen = prior_pick_gen  # type: ignore[union-attr]
                 # The routing choice is part of the same commit: a refused pick
@@ -1097,6 +1103,8 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
     effort while their live session keeps its current level until it next
     starts.
     """
+    from kiro_crew.dashboard.transcript_binding import fallback_serves_binding
+
     state: DashboardState = request.app["state"]
     body, body_err = await read_bounded_json(request)
     if body_err is not None:
@@ -1257,11 +1265,7 @@ async def api_chat_slots_model(request: web.Request) -> web.Response:
             # the pin can equal the pick while the wire model is the fallback, so
             # a live push would land the level on the fallback; the reset below
             # commits the model and its level together.
-            if (
-                slot.model == model_name
-                and not slot._active_fallback_model
-                and not slot._refusal_fallback_primary
-            ):
+            if slot.model == model_name and not fallback_serves_binding(state, slot):
                 # Effort-only: the model already serves this transcript, so the
                 # children guard and the reset below protect a teardown that does
                 # not happen here.

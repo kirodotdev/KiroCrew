@@ -83,6 +83,7 @@ from kiro_crew.dashboard.state import (
 from kiro_crew.dashboard.transcript_binding import (
     agent_holders,
     bind_transcript,
+    live_model_outranks_disk,
     seed_autocompact_from_disk,
     seed_project_from_disk,
     seed_turn_timeout_from_disk,
@@ -583,16 +584,16 @@ def surface_channel_session(
     # Model and reasoning_effort go through the shared restore helper so this
     # path validates them exactly like the persistence loaders and History
     # resume (non-string model dropped, deprecated name mapped, effort checked
-    # against the known values). No restore config is loaded here -- that would
-    # be I/O on the event loop -- so cfg=None skips provider canonicalization.
-    # *effort_marker* is the caller's off-loop ``_has_validated_effort_marker``
-    # read, so a backend-advertised level (e.g. ``minimal``) survives a restart
-    # that runs this pass before any session has re-advertised it. Local import:
-    # chat_persistence imports from this module, so a module-level import
-    # would be circular.
+    # against the known values), unless a live tab beside it holds a chosen one.
+    # No restore config is loaded here (I/O on the loop), so cfg=None skips
+    # provider canonicalization. *effort_marker* is the caller's off-loop
+    # ``_has_validated_effort_marker`` read, so a backend-advertised level (e.g.
+    # ``minimal``) survives a restart that runs this pass before any session has
+    # re-advertised it. Local import: chat_persistence imports from this module.
     from kiro_crew.dashboard.chat_persistence import _restore_model_fields
 
-    _restore_model_fields(slot, meta, cfg=None, effort_marker=effort_marker)
+    if not live_model_outranks_disk(state, slot):
+        _restore_model_fields(slot, meta, cfg=None, effort_marker=effort_marker)
     # `jev_route` is deliberately NOT read back here, for the reason the two
     # persistence loaders state: it records an owner pick that spends money, and
     # this file is editable by the agent's own tools.
