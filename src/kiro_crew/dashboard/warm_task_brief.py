@@ -88,11 +88,12 @@ def _digest_clock(epoch: float | None) -> str:
     return "" if epoch is None else f"{epoch:.0f}"
 
 
-# The quiet line is fixed text, never model output, picked by the script of
-# the owner's last three genuine messages; Latin-script and unknown text get
-# English. It is the whole welcome when nothing changed. It says only "nothing
-# new": a question asked in prose before the owner left is still the message
-# right above it.
+# The quiet line is fixed text, never model output, in the owner's set reply
+# language (``_preferred_language``), else picked by the script of the owner's
+# last three genuine messages; Latin-script and unknown text get English. It is
+# the whole welcome when nothing changed. It says only "nothing new": a
+# question asked in prose before the owner left is still the message right
+# above it.
 _QUIET_TEXT = {
     "en": "Nothing new since {at}.",
     "zh": "从 {at} 到现在没有新情况。",
@@ -201,6 +202,24 @@ def _away_secs() -> int:
     if cfg is None:
         return WARM_TASK_BRIEF_AWAY_SECS
     return cfg.dashboard.warm_task_brief_away_minutes * 60
+
+
+def _preferred_language() -> str:
+    """The fixed-line language a set ``dashboard.preferred_language`` names, "" for auto.
+
+    The conductor's replies take their language from that setting, so the brief
+    does too, whatever script the owner writes in: ``zh-CN`` is the ``zh`` row,
+    and a language the brief has no row for (``es``, ``fr``, ...) gets English.
+    Read from the live snapshot like the away time; with none it is auto.
+    """
+    from kiro_crew.config import live
+
+    cfg = live.snapshot()
+    code = "" if cfg is None else cfg.dashboard.preferred_language
+    if not code:
+        return ""
+    row = {"zh-CN": "zh"}.get(code, code)
+    return row if row in _QUIET_TEXT else "en"
 
 
 def _remember_not_before(state: "DashboardState", slot_key: str, anchor: float) -> None:
@@ -1075,7 +1094,9 @@ async def _run_warm_task_brief(
         return
     # The claim and every staleness check keep the first snapshot's
     # fingerprint; what the welcome SAYS comes from the settled re-read.
-    language = _language_of(" ".join(inputs.owner_samples(fresh.turns)) or fresh.original_request)
+    language = _preferred_language() or _language_of(
+        " ".join(inputs.owner_samples(fresh.turns)) or fresh.original_request
+    )
     quiet = _QUIET_TEXT[language].format(at=inputs.clock(anchor))
     if _is_quiet(fresh, snapshot.previous_digest, anchor):
         # Nothing to catch up on: one fixed line and no GitHub read. It claims

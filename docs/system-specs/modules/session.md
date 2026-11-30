@@ -263,8 +263,13 @@ as `object/observed` (producer `warm_brief`) in the thread's own crew log unit,
 which the `objects` slot fold keeps for the conductor mode Board (`pr_facts`).
 
 **The four parts.** The welcome is short, plain markdown in the owner's
-language (the script of their last three genuine messages). Cyrillic is read by
-its letters (`warm_task_brief_inputs.language_of`): a letter only Ukrainian has
+language: a set `dashboard.preferred_language`, which the conductor's replies
+follow too (`warm_task_brief._preferred_language`; `zh-CN` is the Chinese row,
+and a language with no row here gets English), else the script of their last
+three genuine messages. The quiet line, the reply hint and the preparing caption
+take the same language; a client shows that caption only when the language is
+its own UI language. Cyrillic is read by its letters
+(`warm_task_brief_inputs.language_of`): a letter only Ukrainian has
 (`ґ є і ї`) picks Ukrainian; a letter neither Russian nor Ukrainian has
 (Belarusian `ў`, Serbian `ј`), or a letter only Russian has (`ё ъ ы э`) beside
 one only Ukrainian has, picks English; shared letters alone stay Russian. The
