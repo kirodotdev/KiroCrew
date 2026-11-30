@@ -1,0 +1,371 @@
+"""The Windows shard retry's records, read for the nightly test-selection ledger.
+
+    Called by `scripts/ci_test_selection_ledger_night.py` once a pass, after the ledger read.
+
+A test that fails on a Windows backend shard and passes its one retry leaves
+the shard green (`scripts/ci_shard_retry.py`). The only trace is the record the
+shard uploads as `windows-shard-retry-<group>` (`ci.yml`, kept 7 days):
+`ci-shard-retry.jsonl`, one row per retried test
+(`scripts/ci_shard_retry_record.py`). A test that is retried green on one pull
+request after another has started to flake, and only a count across pull
+requests shows it. A pass:
+
+1. lists each group's artifacts back `WINDOW_DAYS` days, and keeps the live ones
+   it has not read before (`retries.jsonl`, beside the ledger, says which);
+2. reads each one's run: a record not uploaded by a `pull_request` run of
+   `ci.yml` in this repository is not counted;
+3. downloads the record and keeps its rows, with the run's pull request and
+   head commit, in `retries.jsonl` for `WINDOW_DAYS` days;
+4. reports each test retried green on two or more pull requests that share no
+   head commit, laid out as a flaky-test case a person can post, and lists every
+   record it could not read as unread, never as no retry.
+
+It reads the oldest unread record first, so a busy day is read before it
+expires. It spends at most `MAX_CALLS` requests and starts only when the hour's
+pool holds the night's reserve beyond them; a record past either is unread
+tonight and read by a later pass. A rate limit ends its reads the same way. It
+never fails the night: what it could not read is said in its section, and the
+rows kept so far stay.
+
+Trust: a record is uploaded by the pull request's own run, so its rows are
+evidence for a person, as the ledger's are. The run, its pull request and its
+head commit come from the API, not from the record; every value from the
+record reaches the summary through `ci_test_selection_ledger.cell`.
+"""
+
+from __future__ import annotations
+
+import json
+import sys
+from collections.abc import Callable, Mapping
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
+
+REPO_ROOT = Path(__file__).resolve().parent.parent
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+import ci_shard_retry_record as record  # noqa: E402  (path set immediately above)
+import ci_test_selection_ledger as ledger  # noqa: E402
+import ci_test_selection_step as step  # noqa: E402
+
+ARTIFACT = "windows-shard-retry-"
+# `ci.yml`'s Windows backend shards; `test/test_ci_shard_retry_ledger.py` pins the two equal.
+GROUPS = tuple(range(1, 9))
+WORKFLOW_PATH = ".github/workflows/ci.yml"
+EVENT = "pull_request"
+RETRIES_NAME = "retries.jsonl"
+# A pass's own requests, on top of the ledger read's: 8 listings and about 16
+# records, which keeps the night's pass under a twentieth of the hour's pool.
+MAX_CALLS = 40
+# The records' own retention: a run in a case can still be opened.
+WINDOW_DAYS = 7
+PER_PAGE = 100
+# A record holds at most five rows (`ci_shard_retry.MAX_RETRY`); this is far above that.
+MAX_RECORD_BYTES = 256 * 1024
+MAX_CASES = 20
+MAX_UNREAD_SHOWN = 30
+
+# Why the pool is too low for the reads to start, None when it is not.
+Pool = Callable[[], "str | None"]
+_ROW_FIELDS = {
+    "artifact": int,
+    "run": int,
+    "pull": str,
+    "head_sha": str,
+    "created": str,
+    "url": str,
+    "nodeid": str,
+    "outcome": str,
+}
+
+
+class _Spent(Exception):
+    """The pass made its `MAX_CALLS` requests."""
+
+
+class _Reader:
+    """The API as one pass reads it, `MAX_CALLS` requests at most."""
+
+    def __init__(self, get: step.Get, repo: str, token: str) -> None:
+        self.get, self.repo, self.token, self.calls = get, repo, token, 0
+
+    def counted(self, url: str, token: str) -> tuple[int, dict[str, str], bytes]:
+        if url.startswith(step.API_URL + "/"):
+            if self.calls >= MAX_CALLS:
+                raise _Spent()
+            self.calls += 1
+        return self.get(url, token)
+
+    def json(self, path: str) -> Any:
+        return step._json(self.counted, f"{step.API_URL}/repos/{self.repo}/{path}", self.token)
+
+    def listed(self, name: str, oldest: str) -> list[dict[str, Any]]:
+        """`name`'s live artifacts created on `oldest` or later; raises `step.NoBundle`."""
+        found: list[dict[str, Any]] = []
+        page = 1
+        while True:
+            body = self.json(f"actions/artifacts?name={name}&per_page={PER_PAGE}&page={page}")
+            items = body.get("artifacts") if isinstance(body, dict) else None
+            if not isinstance(items, list):
+                raise step.NoBundle("the artifacts API did not return a list")
+            older = False
+            for item in items:
+                if not _artifact(item, name):
+                    continue
+                if item["created_at"][:10] < oldest:
+                    older = True
+                elif item.get("expired") is False:
+                    found.append(item)
+            if older or len(items) < PER_PAGE:
+                return found
+            page += 1
+
+    def rows(self, artifact: dict[str, Any], run: dict[str, Any]) -> list[dict[str, Any]]:
+        """The record's rows with the run's pull request; raises `step.NoBundle`."""
+        archive = step.download(
+            self.counted, self.repo, artifact["id"], self.token, MAX_RECORD_BYTES
+        )
+        text = step.member(archive, record.NAME, alone=True, most=MAX_RECORD_BYTES)
+        rows = record.parse(text.decode("utf-8", errors="replace"))
+        if not rows:
+            raise step.NoBundle("the record holds no row the shard retry writes")
+        common = {
+            "artifact": artifact["id"],
+            "run": run["id"],
+            "pull": _pull(run),
+            "head_sha": run["head_sha"],
+            "created": artifact["created_at"],
+            "url": run.get("html_url") or "",
+        }
+        return [
+            {
+                **common,
+                "nodeid": one["nodeid"],
+                "outcome": one["outcome"],
+                "shard": str(one.get("shard") or ""),
+                "first_failure": str(one.get("first_failure") or ""),
+            }
+            for one in rows
+        ]
+
+
+def _artifact(item: object, name: str) -> bool:
+    if not isinstance(item, dict) or item.get("name") != name:
+        return False
+    run = item.get("workflow_run")
+    return (
+        isinstance(item.get("id"), int)
+        and isinstance(item.get("created_at"), str)
+        and isinstance(run, dict)
+        and isinstance(run.get("id"), int)
+    )
+
+
+def _pull_request_run(run: object, repo: str) -> bool:
+    """Whether GitHub reports `run` as a `pull_request` run of `ci.yml` in `repo`."""
+    return (
+        isinstance(run, dict)
+        and isinstance(run.get("id"), int)
+        and run.get("path") == WORKFLOW_PATH
+        and run.get("event") == EVENT
+        and isinstance(run.get("head_sha"), str)
+        and (run.get("repository") or {}).get("full_name") == repo
+    )
+
+
+def _pull(run: dict[str, Any]) -> str:
+    """The run's pull request: its number, or for a fork's (the API lists none) its branch."""
+    numbers = sorted(
+        pull["number"]
+        for pull in run.get("pull_requests") or []
+        if isinstance(pull, dict) and isinstance(pull.get("number"), int)
+    )
+    if numbers:
+        return f"#{numbers[0]}"
+    fork = (run.get("head_repository") or {}).get("full_name") or "?"
+    return f"{fork}:{run.get('head_branch') or '?'}"
+
+
+def kept_rows(path: Path, oldest: str) -> tuple[list[dict[str, Any]], int]:
+    """The rows kept in `path` from `oldest` on, and how many lines were not rows."""
+    try:
+        text = path.read_text(encoding="utf-8")
+    except OSError:
+        return [], 0
+    rows, bad = [], 0
+    for line in text.splitlines():
+        try:
+            one = json.loads(line)
+        except ValueError:
+            bad += 1
+            continue
+        if not isinstance(one, dict) or not all(
+            isinstance(one.get(key), kind) for key, kind in _ROW_FIELDS.items()
+        ):
+            bad += 1
+            continue
+        if one["created"][:10] >= oldest:
+            rows.append(one)
+    return rows, bad
+
+
+def read(
+    get: step.Get, repo: str, token: str, known: set[int], oldest: str
+) -> tuple[list[dict[str, Any]], list[str], int, int]:
+    """New rows, the unread lines, the records read and the calls made."""
+    reader = _Reader(get, repo, token)
+    unread: list[str] = []
+    artifacts: list[dict[str, Any]] = []
+    ended = ""
+    for group in GROUPS:
+        name = f"{ARTIFACT}{group}"
+        try:
+            artifacts += [a for a in reader.listed(name, oldest) if a["id"] not in known]
+        except _Spent:
+            ended = f"this pass made its {MAX_CALLS} calls"
+        except step.RateLimited as limited:
+            ended = f"GitHub refused a request for a {limited}"
+        except step.NoBundle as error:
+            unread.append(f"the `{name}` listing: {error}")
+            continue
+        if ended:
+            unread.append(f"the `{name}` listing and every group after it: {ended}")
+            break
+    runs: dict[int, Any] = {}
+    fresh: list[dict[str, Any]] = []
+    read_count = 0
+    for artifact in sorted(artifacts, key=lambda a: (a["created_at"], a["id"])):
+        what = f"artifact {artifact['id']} (run {artifact['workflow_run']['id']})"
+        if ended:
+            unread.append(f"{what}: {ended}")
+            continue
+        try:
+            run_id = artifact["workflow_run"]["id"]
+            if run_id not in runs:
+                runs[run_id] = reader.json(f"actions/runs/{run_id}")
+            if not _pull_request_run(runs[run_id], repo):
+                continue
+            fresh += reader.rows(artifact, runs[run_id])
+            read_count += 1
+        except _Spent:
+            ended = f"this pass made its {MAX_CALLS} calls"
+            unread.append(f"{what}: {ended}")
+        except step.RateLimited as limited:
+            ended = f"GitHub refused a request for a {limited}"
+            unread.append(f"{what}: {ended}")
+        except (step.NoBundle, ValueError) as error:
+            unread.append(f"{what}: {type(error).__name__}: {error}")
+    return fresh, unread, read_count, reader.calls
+
+
+def cases(rows: list[dict[str, Any]]) -> list[tuple[str, list[dict[str, Any]]]]:
+    """Each test retried green on two or more pull requests that share no head commit,
+    with its rows, most pull requests first."""
+    green: dict[str, list[dict[str, Any]]] = {}
+    for one in rows:
+        if one["outcome"] == record.PASSED_ON_RETRY:
+            green.setdefault(one["nodeid"], []).append(one)
+    found = []
+    for nodeid, its in green.items():
+        heads: dict[str, set[str]] = {}
+        for one in its:
+            heads.setdefault(one["pull"], set()).add(one["head_sha"])
+        if _unrelated(list(heads.values())):
+            found.append((nodeid, sorted(its, key=lambda one: (one["created"], one["run"]))))
+    found.sort(key=lambda case: (-len({one["pull"] for one in case[1]}), case[0]))
+    return found
+
+
+def _unrelated(heads: list[set[str]]) -> bool:
+    """Whether two of these pull requests (each a set of head commits) share no head commit."""
+    return any(not (one & other) for at, one in enumerate(heads) for other in heads[at + 1 :])
+
+
+def section(rows: list[dict[str, Any]], unread: list[str], status: str) -> str:
+    """The summary's section: the status line, each case, and the unread records."""
+    found = cases(rows)
+    lines = [
+        "### Shard retries: tests retried green on two or more pull requests",
+        "",
+        status,
+        "",
+    ]
+    if not found:
+        lines += [
+            "No test was retried green on two or more pull requests that share no head commit.",
+            "",
+        ]
+    for nodeid, its in found[:MAX_CASES]:
+        pulls = len({one["pull"] for one in its})
+        lines += [
+            f"**Test:** `{ledger.cell(nodeid)}`",
+            "",
+            f"**What happens:** it failed on a Windows backend shard and passed its one retry "
+            f"on {pulls} pull requests that share no head commit, so each shard went green.",
+            "",
+            "| Pull request | Run | Head | Shard | First failure |",
+            "|---|---|---|---|---|",
+        ]
+        lines += [
+            f"| {ledger.cell(one['pull'])} | {_run_link(one)} | {ledger.cell(one['head_sha'][:10])} "
+            f"| {ledger.cell(one.get('shard', ''))} | {ledger.cell(one.get('first_failure', ''))} |"
+            for one in its
+        ]
+        lines.append("")
+    if len(found) > MAX_CASES:
+        lines += [
+            f"{len(found) - MAX_CASES} more tests are cases; `{RETRIES_NAME}` holds them.",
+            "",
+        ]
+    once = len({one["nodeid"] for one in rows if one["outcome"] == record.PASSED_ON_RETRY})
+    once -= len(found)
+    lines += [
+        f"Retried green on one pull request only (or only on ones sharing a head): {once} tests.",
+        "",
+    ]
+    if unread:
+        lines += ["#### Unread records", ""]
+        # Each line is this module's own text: no value from a record is in one.
+        lines += [f"- {line}" for line in unread[:MAX_UNREAD_SHOWN]]
+        if len(unread) > MAX_UNREAD_SHOWN:
+            lines.append(f"- and {len(unread) - MAX_UNREAD_SHOWN} more")
+        lines.append("")
+    return "\n".join(lines)
+
+
+def _run_link(one: dict[str, Any]) -> str:
+    url = str(one.get("url") or "")
+    text = f"run {one['run']}"
+    if url.startswith("https://github.com/") and ledger.cell(url) == url:
+        return f"[{text}]({url})"
+    return text
+
+
+def night_pass(
+    get: step.Get, env: Mapping[str, str], out: Path, today: datetime, pool: Pool
+) -> str:
+    """Read tonight's records into `out/retries.jsonl` and return the summary's section."""
+    repo, token = env.get("GITHUB_REPOSITORY", ""), env.get("GH_TOKEN", "")
+    oldest = (today - timedelta(days=WINDOW_DAYS)).strftime("%Y-%m-%d")
+    path = out / RETRIES_NAME
+    rows, bad = kept_rows(path, oldest)
+    unread: list[str] = []
+    low = pool()
+    if low:
+        status = f"No retry record was read tonight: {low}."
+        fresh: list[dict[str, Any]] = []
+    else:
+        fresh, unread, records, calls = read(
+            get, repo, token, {one["artifact"] for one in rows}, oldest
+        )
+        status = (
+            f"Read {records} new retry records ({len(fresh)} rows) in {calls} calls; "
+            f"{len(rows) + len(fresh)} rows kept from {oldest} on."
+        )
+    if bad:
+        status += f" {bad} restored lines were not retry rows and were dropped."
+    rows += fresh
+    path.write_text(
+        "".join(json.dumps(one, sort_keys=True) + "\n" for one in rows), encoding="utf-8"
+    )
+    return section(rows, unread, status)

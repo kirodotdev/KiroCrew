@@ -1,0 +1,519 @@
+"""Contract tests for scripts/ci_shard_retry_ledger.py and its place in the nightly ledger pass.
+
+Pinned:
+
+* WRITER -- every record here is written by the shard retry's own writer
+  (`ci_shard_retry.record_path`, `ci_shard_retry_record.row` and `.append`, the
+  calls the plugin makes), so a field the plugin changes reaches these tests.
+* CASE -- a test retried green on two pull requests that share no head commit
+  is a case; one pull request, two that share a head, or a test that failed
+  again is not.
+* TRUST -- only a `pull_request` run of `ci.yml` in this repository counts; its
+  pull request and head come from the API, and record text reaches the
+  summary only through `ledger.cell`.
+* UNREAD -- a record that cannot be read is listed as unread and read by a
+  later pass, never counted as no retry; the calls are capped, and the oldest
+  record is read first.
+* CHAIN -- `retries.jsonl` rides the ledger's artifact: restored, extended, no
+  record read twice, rows older than the window dropped; a failure in it never
+  costs the ledger its pass.
+* WIRING -- the groups and the window are `ci.yml`'s.
+"""
+
+from __future__ import annotations
+
+import io
+import json
+import re
+import zipfile
+from datetime import datetime, timedelta, timezone
+from pathlib import Path
+from typing import Any
+
+import pytest
+import yaml
+
+from scripts import ci_shard_retry as RETRY
+from scripts import ci_shard_retry_ledger as retries
+from scripts import ci_shard_retry_record as record
+from scripts import ci_test_selection_ledger_night as night
+from scripts import ci_test_selection_step as step
+
+ROOT = Path(__file__).resolve().parents[1]
+REPO = "octo/crew"
+BRANCH = "trunk"
+TOKEN = "token-for-the-api"
+BLOBS = "https://blobs.example.invalid/retry/"
+TODAY = datetime(2026, 11, 30, 5, 11, tzinfo=timezone.utc)
+ENV = {"GITHUB_REPOSITORY": REPO, "DEFAULT_BRANCH": BRANCH, "GH_TOKEN": TOKEN}
+FLAKY = "test/test_kept.py::test_flaky"
+OTHER = "test/test_other.py::test_once"
+# The ledger's own artifact on the previous night's run, for a restore.
+KEPT_RUN, KEPT_ARTIFACT = 900, 1
+
+
+def _zip(members: dict[str, bytes]) -> bytes:
+    data = io.BytesIO()
+    with zipfile.ZipFile(data, "w") as zipped:
+        for name, body in members.items():
+            zipped.writestr(name, body)
+    return data.getvalue()
+
+
+def _record(tmp_path: Path, *tests: tuple[str, bool]) -> bytes:
+    """An uploaded record: the shard's writer on a runner, zipped as the upload stores it."""
+    runner = tmp_path / f"runner-{len(list(tmp_path.glob('runner-*')))}"
+    path = RETRY.record_path({"RUNNER_TEMP": str(runner)})
+    rows = [
+        record.row(nodeid, "AssertionError: 1 != 2", passed, "windows-3", "sha-the-record-names")
+        for nodeid, passed in tests
+    ]
+    record.append(path, rows)
+    return _zip({path.name: path.read_bytes()})
+
+
+def _run(run_id: int, pull: int | None = None, sha: str | None = None, **changed: Any) -> dict:
+    """A `pull_request` run of `ci.yml` in this repository, as the API answers it."""
+    return {
+        "id": run_id,
+        "path": retries.WORKFLOW_PATH,
+        "event": retries.EVENT,
+        "head_sha": sha or f"{run_id:040x}",
+        "head_branch": f"branch-{run_id}",
+        "html_url": f"https://github.com/{REPO}/actions/runs/{run_id}",
+        "repository": {"full_name": REPO},
+        "head_repository": {"full_name": REPO},
+        "pull_requests": [{"number": pull}] if pull else [],
+        **changed,
+    }
+
+
+class Api:
+    """GitHub as a night reads it: the ledger's own artifact, and the shards' retry records."""
+
+    def __init__(self) -> None:
+        self.listed: dict[int, list[dict[str, Any]]] = {}
+        self.runs: dict[int, dict[str, Any]] = {}
+        self.archives: dict[int, bytes | tuple[int, dict[str, str], bytes]] = {}
+        self.answers: dict[str, tuple[int, dict[str, str], bytes]] = {}
+        self.sent: list[str] = []
+
+    def upload(
+        self, run: dict, group: int, archive: Any, day: datetime = TODAY, expired: bool = False
+    ) -> int:
+        artifact = 1000 + len(self.archives)
+        self.runs[run["id"]] = run
+        self.listed.setdefault(group, []).insert(
+            0,
+            {
+                "id": artifact,
+                "name": f"{retries.ARTIFACT}{group}",
+                "expired": expired,
+                "created_at": day.strftime("%Y-%m-%dT%H:%M:%SZ"),
+                "workflow_run": {"id": run["id"]},
+            },
+        )
+        self.archives[artifact] = archive
+        return artifact
+
+    def keep(self, archive: bytes) -> None:
+        """The previous night's ledger artifact, for the restore to find."""
+        self.archives[KEPT_ARTIFACT] = archive
+
+    def __call__(self, url: str, token: str) -> tuple[int, dict[str, str], bytes]:
+        self.sent.append(url)
+        assert token == ("" if url.startswith(BLOBS) else TOKEN)
+        for part, answer in self.answers.items():
+            if part in url:
+                return answer
+        if url.startswith(BLOBS):
+            held = self.archives[int(url[len(BLOBS) :])]
+            return held if isinstance(held, tuple) else (200, {}, held)
+        listing = re.fullmatch(
+            rf".*/actions/artifacts\?name={retries.ARTIFACT}(\d+)&per_page=(\d+)&page=(\d+)", url
+        )
+        if listing:
+            group, per, page = (int(part) for part in listing.groups())
+            items = self.listed.get(group, [])[(page - 1) * per : page * per]
+            return 200, {}, json.dumps({"artifacts": items}).encode()
+        zipped = re.fullmatch(r".*/actions/artifacts/(\d+)/zip", url)
+        if zipped:
+            return 302, {"location": f"{BLOBS}{zipped.group(1)}"}, b""
+        if "/actions/workflows/" in url:
+            runs = [_kept_run()] if KEPT_ARTIFACT in self.archives else []
+            return 200, {}, json.dumps({"total_count": len(runs), "workflow_runs": runs}).encode()
+        if re.fullmatch(rf".*/actions/runs/{KEPT_RUN}/artifacts\?name={night.ARTIFACT}", url):
+            kept = {"id": KEPT_ARTIFACT, "name": night.ARTIFACT, "expired": False}
+            return (
+                200,
+                {},
+                json.dumps({"artifacts": [{**kept, "workflow_run": {"id": KEPT_RUN}}]}).encode(),
+            )
+        one = re.fullmatch(r".*/actions/runs/(\d+)", url)
+        if one and int(one.group(1)) in self.runs:
+            return 200, {}, json.dumps(self.runs[int(one.group(1))]).encode()
+        if one:
+            return 404, {}, b""
+        raise AssertionError(f"not a request a night makes: {url}")
+
+    def reads(self) -> int:
+        return len([url for url in self.sent if url.startswith(step.API_URL)])
+
+    def downloads(self) -> list[int]:
+        return [int(url[len(BLOBS) :]) for url in self.sent if url.startswith(BLOBS)]
+
+
+def _kept_run() -> dict[str, Any]:
+    return {
+        "id": KEPT_RUN,
+        "path": f".github/workflows/{night.WORKFLOW}",
+        "head_branch": BRANCH,
+        "status": "completed",
+        "conclusion": "success",
+        "event": "schedule",
+        "created_at": "2026-11-29T05:11:00Z",
+        "repository": {"full_name": REPO},
+        "head_repository": {"full_name": REPO},
+    }
+
+
+def _pass(api: Api, out: Path, low: str | None = None, today: datetime = TODAY) -> str:
+    out.mkdir(exist_ok=True)
+    return retries.night_pass(api, ENV, out, today, lambda: low)
+
+
+def _kept(out: Path) -> list[dict[str, Any]]:
+    rows, bad = retries.kept_rows(out / retries.RETRIES_NAME, "0000-00-00")
+    assert bad == 0
+    return rows
+
+
+def _case_tests(section: str) -> list[str]:
+    return re.findall(r"^\*\*Test:\*\* `([^`]*)`$", section, re.M)
+
+
+def test_a_test_retried_green_on_two_unrelated_pull_requests_is_a_case(tmp_path: Path) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True), (OTHER, True)))
+    api.upload(_run(12, pull=2), 5, _record(tmp_path, (FLAKY, True)))
+    section = _pass(api, tmp_path / "out")
+    assert _case_tests(section) == [FLAKY]
+    table = section.split(f"`{FLAKY}`", 1)[1]
+    for run_id, pull in ((11, 1), (12, 2)):
+        # The pull request and head are the run's, from the API, not what the record names.
+        assert (
+            f"| #{pull} | [run {run_id}](https://github.com/{REPO}/actions/runs/{run_id}) "
+            f"| {f'{run_id:040x}'[:10]} | windows-3 | AssertionError: 1 ?? 2 |"
+        ) in table
+    assert "sha-the-record-names" not in section
+    assert "on 2 pull requests that share no head commit" in section
+    assert (
+        "Retried green on one pull request only (or only on ones sharing a head): 1 tests."
+        in section
+    )
+    assert "Read 2 new retry records (3 rows)" in section
+    assert "Unread records" not in section
+
+
+@pytest.mark.parametrize(
+    "second",
+    [
+        pytest.param(_run(12, pull=1), id="the same pull request, a new head"),
+        pytest.param(
+            _run(12, pull=2, sha=f"{11:040x}"), id="another pull request on the same head"
+        ),
+    ],
+)
+def test_retries_that_share_a_pull_request_or_a_head_are_no_case(
+    tmp_path: Path, second: dict
+) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    api.upload(second, 3, _record(tmp_path, (FLAKY, True)))
+    section = _pass(api, tmp_path / "out")
+    assert _case_tests(section) == []
+    assert "No test was retried green on two or more pull requests" in section
+    assert len(_kept(tmp_path / "out")) == 2
+
+
+def test_two_pull_requests_with_no_shared_head_make_a_case_whatever_a_third_shares() -> None:
+    # The first pull request shares a head with each of the others; those two share none.
+    rows = [
+        {"nodeid": FLAKY, "outcome": record.PASSED_ON_RETRY, "pull": pull, "head_sha": sha}
+        | {"created": "2026-11-29T01:00:00Z", "run": number}
+        for number, (pull, sha) in enumerate(
+            [("#1", "a"), ("#1", "b"), ("#2", "a"), ("#2", "c"), ("#3", "b"), ("#3", "d")]
+        )
+    ]
+    assert [nodeid for nodeid, _rows in retries.cases(rows)] == [FLAKY]
+    assert retries.cases(rows[:4]) == []
+
+
+def test_a_test_that_failed_again_is_no_flaky_pass(tmp_path: Path) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, False)))
+    api.upload(_run(12, pull=2), 3, _record(tmp_path, (FLAKY, False)))
+    section = _pass(api, tmp_path / "out")
+    assert _case_tests(section) == []
+    assert "one pull request only (or only on ones sharing a head): 0 tests." in section
+    assert {row["outcome"] for row in _kept(tmp_path / "out")} == {record.FAILED_AGAIN}
+
+
+@pytest.mark.parametrize(
+    "changed",
+    [
+        pytest.param({"event": "push"}, id="a push"),
+        pytest.param({"path": ".github/workflows/other.yml"}, id="another workflow"),
+        pytest.param({"repository": {"full_name": "fork/crew"}}, id="another repository"),
+    ],
+)
+def test_a_record_not_from_a_pull_request_run_of_ci_yml_is_not_counted(
+    tmp_path: Path, changed: dict
+) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    elsewhere = api.upload(_run(12, pull=2, **changed), 3, _record(tmp_path, (FLAKY, True)))
+    section = _pass(api, tmp_path / "out")
+    assert [row["run"] for row in _kept(tmp_path / "out")] == [11]
+    assert elsewhere not in api.downloads()
+    assert _case_tests(section) == [] and "Unread records" not in section
+
+
+def test_a_fork_pull_request_is_named_by_its_branch(tmp_path: Path) -> None:
+    api = Api()
+    fork = _run(12, head_repository={"full_name": "someone/crew"})
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    api.upload(fork, 3, _record(tmp_path, (FLAKY, True)))
+    section = _pass(api, tmp_path / "out")
+    assert _case_tests(section) == [FLAKY]
+    assert "| someone/crew:branch-12 |" in section
+
+
+def test_a_record_that_cannot_be_read_is_unread_and_read_by_a_later_pass(tmp_path: Path) -> None:
+    api = Api()
+    good = api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    failed = api.upload(_run(12, pull=2), 3, (500, {}, b""))
+    other_member = api.upload(_run(13, pull=3), 4, _zip({"elsewhere.txt": b"{}"}))
+    no_rows = api.upload(_run(14, pull=4), 4, _zip({record.NAME: b'not json\n{"x": 1}\n'}))
+    lost_run = api.upload(_run(15, pull=5), 4, _record(tmp_path, (FLAKY, True)))
+    del api.runs[15]
+    section = _pass(api, tmp_path / "out")
+    unread = section.split("#### Unread records", 1)[1]
+    for artifact, run_id in ((failed, 12), (other_member, 13), (no_rows, 14), (lost_run, 15)):
+        assert f"- artifact {artifact} (run {run_id}): NoBundle: " in unread
+    assert "HTTP 500 for the archive" in unread and "HTTP 404 from the API" in unread
+    assert [row["artifact"] for row in _kept(tmp_path / "out")] == [good]
+    # Nothing it could not read is remembered as read: the next pass tries each again.
+    api.archives[failed] = _record(tmp_path, (FLAKY, True))
+    api.sent.clear()
+    section = _pass(api, tmp_path / "out")
+    assert good not in api.downloads() and failed in api.downloads()
+    assert _case_tests(section) == [FLAKY]
+
+
+def test_a_listing_that_cannot_be_read_is_unread(tmp_path: Path) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    api.answers[f"name={retries.ARTIFACT}2&"] = (502, {}, b"")
+    section = _pass(api, tmp_path / "out")
+    assert f"- the `{retries.ARTIFACT}2` listing: HTTP 502 from the API" in section
+    assert len(_kept(tmp_path / "out")) == 1
+
+
+def test_the_calls_are_capped_the_oldest_record_first_and_the_rest_unread(tmp_path: Path) -> None:
+    api = Api()
+    count = retries.MAX_CALLS
+    for number in range(count):
+        day = TODAY - timedelta(hours=count - number)
+        api.upload(
+            _run(100 + number, pull=number + 1),
+            1 + number % 8,
+            _record(tmp_path, (FLAKY, True)),
+            day,
+        )
+    section = _pass(api, tmp_path / "out")
+    assert api.reads() == retries.MAX_CALLS
+    read = [row["run"] for row in _kept(tmp_path / "out")]
+    # Two calls a record after the eight listings, oldest first.
+    first = (retries.MAX_CALLS - len(retries.GROUPS)) // 2
+    assert read == list(range(100, 100 + first))
+    unread = section.split("#### Unread records", 1)[1]
+    assert f"this pass made its {retries.MAX_CALLS} calls" in unread
+    assert unread.count("- ") == min(count - first, retries.MAX_UNREAD_SHOWN) + (
+        count - first > retries.MAX_UNREAD_SHOWN
+    )
+    api.sent.clear()
+    _pass(api, tmp_path / "out")
+    assert not set(api.downloads()) & {row["artifact"] for row in _kept(tmp_path / "out")[:first]}
+    assert [row["run"] for row in _kept(tmp_path / "out")][: 2 * first] == list(
+        range(100, 100 + 2 * first)
+    )
+
+
+def test_a_rate_limit_ends_the_reads_and_keeps_the_rest_unread(tmp_path: Path) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    api.answers["/actions/runs/"] = (
+        403,
+        {"x-ratelimit-remaining": "0", "x-ratelimit-reset": "1"},
+        b"",
+    )
+    section = _pass(api, tmp_path / "out")
+    assert "GitHub refused a request for a primary rate limit" in section
+    assert _kept(tmp_path / "out") == []
+
+
+def test_a_low_pool_reads_nothing_and_keeps_the_rows(tmp_path: Path) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    _pass(api, tmp_path / "out")
+    api.upload(_run(12, pull=2), 3, _record(tmp_path, (FLAKY, True)))
+    api.sent.clear()
+    section = _pass(api, tmp_path / "out", low="the pool holds 3 requests")
+    assert api.sent == []
+    assert "No retry record was read tonight: the pool holds 3 requests." in section
+    assert [row["run"] for row in _kept(tmp_path / "out")] == [11]
+
+
+def test_rows_and_records_older_than_the_window_leave(tmp_path: Path) -> None:
+    api = Api()
+    old = TODAY - timedelta(days=retries.WINDOW_DAYS - 1)
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)), old)
+    _pass(api, tmp_path / "out")
+    assert len(_kept(tmp_path / "out")) == 1
+    later = TODAY + timedelta(days=2)
+    api.upload(_run(12, pull=2), 3, _record(tmp_path, (FLAKY, True)), later)
+    gone = api.upload(_run(13, pull=3), 4, _record(tmp_path, (FLAKY, True)), old)
+    api.sent.clear()
+    section = _pass(api, tmp_path / "out", today=later)
+    assert [row["run"] for row in _kept(tmp_path / "out")] == [12]
+    assert gone not in api.downloads() and _case_tests(section) == []
+
+
+def test_an_expired_record_is_not_read(tmp_path: Path) -> None:
+    api = Api()
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)), expired=True)
+    section = _pass(api, tmp_path / "out")
+    assert api.downloads() == [] and "Unread records" not in section
+
+
+def test_a_restored_line_that_is_not_a_retry_row_is_dropped_and_said(tmp_path: Path) -> None:
+    out = tmp_path / "out"
+    out.mkdir()
+    (out / retries.RETRIES_NAME).write_text('{"nodeid": "x"}\nnot json\n', encoding="utf-8")
+    section = _pass(Api(), out)
+    assert "2 restored lines were not retry rows and were dropped." in section
+    assert _kept(out) == []
+
+
+def test_record_text_cannot_add_markup(tmp_path: Path) -> None:
+    api = Api()
+    loud = "test/t.py::test_x[`a`|@team\n# heading]"
+    api.upload(_run(11, pull=1), 3, _record(tmp_path, (loud, True)))
+    api.upload(_run(12, pull=2), 3, _record(tmp_path, (loud, True)))
+    section = _pass(api, tmp_path / "out")
+    (shown,) = _case_tests(section)
+    assert re.fullmatch(r"[A-Za-z0-9 _./:#?-]+", shown)
+    assert "@" not in section and "\n# heading" not in section
+
+
+def test_the_record_rows_are_the_plugins_fields() -> None:
+    row = record.row("test/a.py::t", "Boom", True, None, "")
+    assert row == {
+        "nodeid": "test/a.py::t",
+        "first_failure": "Boom",
+        "outcome": record.PASSED_ON_RETRY,
+        "shard": None,
+        "head_sha": None,
+    }
+    assert RETRY.read_record is not None and RETRY.PASSED_ON_RETRY == record.PASSED_ON_RETRY
+    assert RETRY.record_path({}).name == record.NAME
+
+
+# -- CHAIN: in the night's pass ------------------------------------------------
+
+
+def _ledger_pass(argv: list[str]) -> int:
+    """`ledger.main` for these tests: reads nothing, reports one line."""
+    if "--summary-out" in argv:
+        Path(argv[argv.index("--summary-out") + 1]).write_text("Ledger report.\n", encoding="utf-8")
+    return 0
+
+
+def _uploaded(out: Path) -> bytes:
+    return _zip({path.name: path.read_bytes() for path in sorted(out.iterdir())})
+
+
+def test_the_rows_ride_the_ledger_artifact_from_night_to_night(tmp_path: Path) -> None:
+    api = Api()
+    first = api.upload(_run(11, pull=1), 3, _record(tmp_path, (FLAKY, True)))
+    out = tmp_path / "night-0"
+    out.mkdir()
+    calls: list[list[str]] = []
+
+    def ledger_pass(argv: list[str]) -> int:
+        calls.append(argv)
+        return _ledger_pass(argv)
+
+    night.night(
+        out, {**ENV, "START_EMPTY": "true"}, api, ledger_pass, TODAY, tmp_path, lambda: None
+    )
+    assert [row["artifact"] for row in _kept(out)] == [first]
+    # The ledger read keeps its whole budget: the retry reads come after it.
+    collect = calls[0]
+    assert collect[collect.index("--max-calls") + 1] == str(night.MAX_CALLS)
+    summary = (out / night.SUMMARY_NAME).read_text(encoding="utf-8")
+    assert summary.index("Ledger report.") < summary.index("### Shard retries")
+
+    api.keep(_uploaded(out))
+    api.upload(_run(12, pull=2), 5, _record(tmp_path, (FLAKY, True)))
+    api.sent.clear()
+    out = tmp_path / "night-1"
+    out.mkdir()
+    night.night(out, ENV, api, _ledger_pass, TODAY + timedelta(days=1), tmp_path, lambda: None)
+    assert [row["run"] for row in _kept(out)] == [11, 12]
+    assert api.downloads().count(first) == 0
+    summary = (out / night.SUMMARY_NAME).read_text(encoding="utf-8")
+    assert _case_tests(summary) == [FLAKY]
+
+
+def test_a_failure_in_the_retry_reads_never_costs_the_ledger_its_pass(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    def broken(*_args: Any) -> str:
+        raise RuntimeError("a bug")
+
+    output = tmp_path / "output"
+    env = {**ENV, "START_EMPTY": "true", "GITHUB_OUTPUT": str(output)}
+    status = night.main(
+        ["--out", str(tmp_path / "out")],
+        env,
+        Api(),
+        _ledger_pass,
+        TODAY,
+        pool=lambda: None,
+        retries=broken,
+    )
+    assert status == 0 and output.read_text(encoding="utf-8") == "upload=true\n"
+    summary = (tmp_path / "out" / night.SUMMARY_NAME).read_text(encoding="utf-8")
+    assert "The shard retry records were not read: RuntimeError." in summary
+    assert "::warning::shard retries: RuntimeError: a bug" in capsys.readouterr().out
+
+
+# -- WIRING --------------------------------------------------------------------
+
+
+def test_the_groups_and_the_window_are_the_windows_shards_upload() -> None:
+    jobs = yaml.safe_load((ROOT / ".github/workflows/ci.yml").read_text(encoding="utf-8"))["jobs"]
+    uploads = [
+        (job, step_["with"])
+        for job in jobs.values()
+        for step_ in job.get("steps", [])
+        if str((step_.get("with") or {}).get("name", "")).startswith(retries.ARTIFACT)
+    ]
+    assert len(uploads) == 1
+    job, upload = uploads[0]
+    assert upload["name"] == retries.ARTIFACT + "${{ matrix.group }}"
+    assert tuple(job["strategy"]["matrix"]["group"]) == retries.GROUPS
+    assert upload["path"].endswith("/" + record.NAME)
+    assert upload["retention-days"] == retries.WINDOW_DAYS

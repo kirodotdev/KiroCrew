@@ -406,14 +406,16 @@ Three structural facts explain most of the rest:
   job summary are its trace. Report-writing options
   (`--junitxml`, `--report-log`, `--cov*`, `--json-report*`) are dropped from the
   retry so the first session's reports stay whole. Each retried test is one JSON
-  line (`nodeid`, `first_failure`, `outcome`, `shard`, `head_sha`) in
+  line (`nodeid`, `first_failure`, `outcome`, `shard`, `head_sha`;
+  `scripts/ci_shard_retry_record.py` writes and reads it) in
   `CI_SHARD_RETRY_RECORD`, default `ci-shard-retry.jsonl` under `$RUNNER_TEMP`;
   `outcome` is `passed` for a test that passed only on retry and `failed` for one
   that did not pass it, and `CI_SHARD_RETRY_SHARD` and `CI_SHARD_RETRY_HEAD_SHA`
   fill the last two. `python scripts/ci_shard_retry.py summary` writes both
   counts and one job summary line per retried test. Each Windows shard runs that
   command and uploads its record as the artifact `windows-shard-retry-<group>`,
-  both from a red shard too; removing the `CI_SHARD_RETRY: "1"` line from the
+  both from a red shard too; the nightly miss ledger counts those records
+  across pull requests (below). Removing the `CI_SHARD_RETRY: "1"` line from the
   step turns the retry off. `test/test_ci_shard_retry.py` pins each case of the
   plugin and `test/test_ci_windows_shard_retry.py` the wiring.
 - **Do not merge a feature PR past a non-green `PR Readiness`.** The ruleset's
@@ -834,9 +836,10 @@ Turning selection off on them is safe.
 - **Five passes a night, 05:11 to 08:11 UTC.** Each runs
   `scripts/ci_test_selection_ledger_night.py`: restore the ledger, read at most
   700 REST requests' worth of the last two days' pull-request runs with
-  `scripts/ci_test_selection_ledger.py`, report on the whole ledger, and upload
-  `ledger.jsonl`, `notes.jsonl`, `unread.jsonl`, `rates.json` and `summary.md`
-  as the artifact `test-selection-ledger`, kept 90 days. The summary goes to
+  `scripts/ci_test_selection_ledger.py`, report on the whole ledger, read the
+  new Windows shard retry records, and upload `ledger.jsonl`, `notes.jsonl`,
+  `unread.jsonl`, `retries.jsonl`, `rates.json` and `summary.md` as the
+  artifact `test-selection-ledger`, kept 90 days. The summary goes to
   the job summary. Beside the tier rates it gives the total, the nearest-rank
   p50 and p90, and the maximum of each `unknown` count and `timings` entry the
   verdicts of the fitted runs (same-repository `select` runs) carried: each
@@ -876,6 +879,21 @@ Turning selection off on them is safe.
   settled, it is tried once a night, and the summary lists it by id and status
   until it reads or a pass no longer lists it. Both are kept in `unread.jsonl`
   (`scripts/ci_test_selection_ledger_causes.py`, "Unread runs").
+- **It counts the tests a Windows shard retry turned green.** A test that
+  fails and passes its one retry leaves its shard green, so after the ledger
+  read `scripts/ci_shard_retry_ledger.py` reads the `windows-shard-retry-<group>`
+  records of the last seven days that no pass has read, oldest first. It makes
+  at most 40 requests of its own, beside the ledger read's 700, and only when
+  the pool holds the same reserve beyond them. Each row is kept in
+  `retries.jsonl` for seven days with the run's pull request and head commit,
+  both from the API; a record not uploaded by a `pull_request` run of `ci.yml`
+  in this repository is not counted. The summary's last section lays out each
+  test retried green on two or more pull requests that share no head commit as
+  a flaky-test case, ready to post on #43056, and lists by artifact every record
+  it could not read, or had no requests left for, as unread: a later pass reads
+  it, and it never counts as no retry. A failure in this part never fails the
+  pass or keeps the ledger from being uploaded.
+  `test/test_ci_shard_retry_ledger.py` pins each rule.
 - **A pass keeps out of a low pool.** It reads nothing unless the hour's pool
   holds 7,500 requests beyond what it may spend. Under that it uploads nothing
   and ends green with a notice; it never waits for a reset, and a later pass
