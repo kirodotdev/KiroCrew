@@ -17308,6 +17308,7 @@
       "why_shared": "Alle neuen Chats nutzen eine Kopie.",
       "why_credentials": "Gibt Zugangsdaten aus, daher startet jeder Chat seinen eigenen MCP-Server.",
       "why_no_stdio": "Es hat keine stdio-Pipe, daher verbindet sich jeder Chat selbst.",
+      "why_session_label": "Er fragt nach dem Sitzungslabel des Chats, das ein gemeinsames Backend nicht weitergeben kann, also läuft in jedem Chat eine eigene Kopie.",
       "why_roots": "Er startet im Ordner jedes Chats, also läuft in jedem Chat eine eigene Kopie.",
       "stub_error_cwd_roots": "{{name}} startet im Ordner jedes Chats, also läuft in jedem Chat eine eigene Kopie. Wenn er den Ordner nicht nutzt, wähle „Teilen erlauben (nutzt den Ordner nicht)“.",
       "cwd_roots_not_used": "Teilen erlauben (nutzt den Ordner nicht)",

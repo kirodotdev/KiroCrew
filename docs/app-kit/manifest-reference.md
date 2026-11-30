@@ -221,12 +221,19 @@ it cannot be presented to the gateway as the session.
 
 The label is set when the server starts and is per session: on the shared
 kiro-cli runtime it rides the session's own `mcpServers` element, and on KAS the
-session's injected agent. It is ABSENT, never stale, in these cases, and the
-server should treat a missing label as "unknown session":
+session's injected agent. An opted-in server is not pooled through the MCP
+gateway, since a backend shared across sessions could carry no session's label:
+the gateway start's sharing pass leaves it per chat, the MCP Servers page shows
+it as not shareable, and a share recorded for the name before the opt-in was
+declared stops wrapping it at the next gateway start. The label is ABSENT, never
+stale, in these cases, and the server should treat a missing label as "unknown
+session":
 
 - a warm-pool session, which starts its servers before a chat claims it;
-- a server pooled through the MCP gateway (`mcp_gateway.stub_servers`), which is
-  shared across sessions;
+- a server name that any declaration (this one, another agent's, the global
+  `mcp.json`) gives a `secret://` env reference: that name keeps its gateway
+  routing, since only the gateway resolves the reference, and such an entry is
+  never labelled;
 - an entry the per-session element cannot reproduce exactly, which then starts
   natively as declared: one with `disabledTools`, `disabled`, `timeout`, `cwd`,
   `autoApprove`, a non-stdio transport, or an `env` value holding `${NAME}` or a

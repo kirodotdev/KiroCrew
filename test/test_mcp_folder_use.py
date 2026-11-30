@@ -619,6 +619,192 @@ def test_crewmate_declarations_join_the_same_name_wide_facts(
     assert facts.per_chat({"srv"}, {"srv"}, frozenset(), {}, {}) == frozenset()
 
 
+def test_a_crewmate_declaration_opts_the_name_into_the_label(tmp_path, toggle_home, monkeypatch):
+    from kiro_crew.mcp_gateway import mate_overlays
+
+    _declare(toggle_home, "agent spec", _APPROVED_CMD, [])
+    mates = tmp_path / "mates"
+    mates.mkdir()
+    path = mates / "member.json"
+    path.write_text(
+        json.dumps(
+            {"mcpServers": {"srv": {"command": _APPROVED_CMD, "x-kirocrew-session-label": True}}}
+        ),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(
+        mate_overlays, "list_mate_sources", lambda _path: mate_overlays.MateSources((path,))
+    )
+
+    assert folder_use.read_declarations(toggle_home).labelled == set()
+    assert folder_use.read_declarations(toggle_home, mates).labelled == {"srv"}
+
+
+@pytest.mark.asyncio
+async def test_a_labelled_server_row_cannot_share_and_asks_no_folder_question(
+    toggle_home, monkeypatch
+):
+    from handlers_mcp_coverage_helpers import _payload, _request
+
+    from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+    monkeypatch.setattr(mcp_mod, "kiro_agents_dir_path", lambda: toggle_home)
+    _declare(toggle_home, "agent spec", _APPROVED_CMD, [])
+    path = toggle_home / "a.json"
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    spec["mcpServers"]["plain"] = dict(spec["mcpServers"]["srv"])
+    spec["mcpServers"]["srv"]["x-kirocrew-session-label"] = True
+    # Opts in AND carries a vault reference: the label is withheld from such an
+    # entry, so the row reports it as not labelled.
+    spec["mcpServers"]["vaulted"] = {
+        **dict(spec["mcpServers"]["srv"]),
+        "env": {"KEY": "secret://test-key"},
+    }
+    path.write_text(json.dumps(spec), encoding="utf-8")
+
+    response = await mcp_mod.api_mcp_gateway_servers(_request(method="GET"))
+
+    rows = {r["name"]: r for r in _payload(response)["servers"]}
+    row = rows["srv"]
+    assert (row["can_stub"], row["cwd_roots"], row["denylisted"]) == (False, False, False)
+    assert row["session_label"] is True
+    assert rows["plain"]["session_label"] is False
+    assert rows["vaulted"]["session_label"] is False
+
+
+def _label(agents) -> None:
+    """Opt the declared ``srv`` into the per-session label."""
+    path = agents / "a.json"
+    spec = json.loads(path.read_text(encoding="utf-8"))
+    spec["mcpServers"]["srv"]["x-kirocrew-session-label"] = True
+    path.write_text(json.dumps(spec), encoding="utf-8")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labelled", [True, False])
+async def test_the_toggle_refuses_to_share_a_labelled_server(
+    tmp_path, toggle_home, monkeypatch, labelled
+):
+    # ``False`` is the control: the same press on an unlabelled server shares it.
+    from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+    monkeypatch.setattr(mcp_mod, "kiro_agents_dir_path", lambda: toggle_home)
+    _declare(toggle_home, "agent spec", _APPROVED_CMD, [])
+    if labelled:
+        _label(toggle_home)
+    expected = await _expected_launch()
+
+    status, body = await _post(
+        {"name": "srv", "stub": True, "expected_launch": expected, "cwd_use": "not_used"}
+    )
+
+    config = tmp_path / "config.json"
+    section = json.loads(config.read_text()).get("mcp_gateway", {}) if config.exists() else {}
+    if not labelled:
+        assert status == 200, body
+        assert section["stub_overrides"] == {"srv": True}
+        return
+    assert (status, body["code"]) == (409, "session_label")
+    assert "stub_overrides" not in section
+    assert _approval_module().load_approvals().approved == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labelled", [True, False])
+async def test_the_batch_share_skips_a_labelled_server(
+    tmp_path, toggle_home, monkeypatch, labelled
+):
+    # ``False`` is the control: the same server without the opt-in is stubbed.
+    import kiro_crew.agent as agent_mod
+    from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+    monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", toggle_home)
+    monkeypatch.setattr(mcp_mod, "kiro_agents_dir_path", lambda: toggle_home)
+    meta = SimpleNamespace(
+        status="ok",
+        capabilities={"experimental": {"kirocrew.caller-identity": {}}},
+        protocol_version="2024-11-05",
+        tool_annotations=[],
+        tools=[SimpleNamespace(name="t")],
+    )
+    monkeypatch.setattr(mcp_mod, "probe_metadata", lambda n: meta if n == "srv" else None)
+    _declare(toggle_home, "agent spec", _APPROVED_CMD, [])
+    if labelled:
+        _label(toggle_home)
+    expected = await _expected_launch()
+    (tmp_path / "config.json").write_text(
+        json.dumps({"mcp_gateway": {"enabled": False, "cwd_use": {"srv": "not_used"}}})
+    )
+
+    status, body = await _post(
+        {"name": "srv", "stub": True, "expected_launch": expected, "resolve_eligibility": True}
+    )
+
+    assert status == 200, body
+    if not labelled:
+        assert (body["stubbed"], body["skipped"]) == (["srv"], [])
+        return
+    assert body["stubbed"] == []
+    assert body["skipped"] == [{"name": "srv", "reason": "session_label"}]
+    assert _approval_module().load_approvals().approved == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labelled", [True, False])
+async def test_the_toggle_names_the_label_before_the_roots_request(
+    tmp_path, toggle_home, monkeypatch, labelled
+):
+    # A folder answer cannot share a labelled server, so the press must not ask
+    # for one. ``False`` is the control: the roots request alone is reported.
+    from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+    monkeypatch.setattr(mcp_mod, "kiro_agents_dir_path", lambda: toggle_home)
+    _declare(toggle_home, "agent spec", _APPROVED_CMD, [])
+    if labelled:
+        _label(toggle_home)
+    expected = await _expected_launch()
+    _saw_roots(_live_socket())
+
+    status, body = await _post({"name": "srv", "stub": True, "expected_launch": expected})
+
+    code = "session_label" if labelled else "cwd_roots"
+    assert (status, body.get("code")) == (409, code)
+    config = tmp_path / "config.json"
+    section = json.loads(config.read_text()).get("mcp_gateway", {}) if config.exists() else {}
+    assert "stub_overrides" not in section
+    assert _approval_module().load_approvals().approved == {}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("labelled", [True, False])
+async def test_the_batch_share_names_the_label_before_the_folder_answer(
+    tmp_path, toggle_home, monkeypatch, labelled
+):
+    # The launch names the chat's folder and no answer is stored. ``False`` is
+    # the control: the unanswered folder is the reason.
+    import kiro_crew.agent as agent_mod
+    from kiro_crew.dashboard.handlers import mcp as mcp_mod
+
+    monkeypatch.setattr(agent_mod, "KIRO_AGENTS_DIR", toggle_home)
+    monkeypatch.setattr(mcp_mod, "kiro_agents_dir_path", lambda: toggle_home)
+    _declare(toggle_home, "agent spec", _APPROVED_CMD, ["."])
+    if labelled:
+        _label(toggle_home)
+    expected = await _expected_launch()
+    (tmp_path / "config.json").write_text(json.dumps({"mcp_gateway": {"enabled": False}}))
+
+    status, body = await _post(
+        {"name": "srv", "stub": True, "expected_launch": expected, "resolve_eligibility": True}
+    )
+
+    assert status == 200, body
+    reason = "session_label" if labelled else "cwd_unconfirmed"
+    assert body["stubbed"] == []
+    assert body["skipped"] == [{"name": "srv", "reason": reason}]
+    assert "stub_overrides" not in json.loads((tmp_path / "config.json").read_text())["mcp_gateway"]
+    assert _approval_module().load_approvals().approved == {}
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize("surface", ["per_chat", "row", "toggle", "rewrite"])
 async def test_raw_settings_preserve_the_saved_agent_folder_answer(

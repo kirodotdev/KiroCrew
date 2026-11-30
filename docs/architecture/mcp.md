@@ -6699,11 +6699,15 @@ and a declaration it cannot reproduce (anything `native_mount_withholding` names
 an `autoApprove`, an env value holding `${NAME}` or `secret://`) stays native and
 unlabelled. On KAS `_project_mcp_servers` adds the one value to the projected entry
 after the credential strip and drops the marker from the wire. A session with no
-key yet (a warm-pool session) and a broker-pooled server get no label: a value
-baked into a process at start cannot follow a rekey, so absent is the only answer
-that is never wrong. Publishing the pid mapping earlier would not do it either: on
-the shared runtime one pid hosts several sessions, and the resolver refuses a
-mapping with more than one tenant.
+key yet (a warm-pool session) gets no label: a value baked into a process at
+start cannot follow a rekey, so absent is the only answer that is never wrong.
+Publishing the pid mapping earlier would not do it either: on the shared runtime
+one pid hosts several sessions, and the resolver refuses a mapping with more than
+one tenant. For the same reason an opted-in server is never broker-pooled: the
+declarations read for sharing record the opt-in (`FolderDeclarations.labelled`),
+the gateway start's sharing pass skips the name, and the rewrite pass keeps it
+per chat on every start whatever `stub_overrides` recorded before the opt-in was
+declared (the per-row `can_stub` on the MCP Servers page says so too).
 
 `register_hook` resolves through `require_strict_session_key`. Member hooks
 capture their originating execution record before provider allocation; Global

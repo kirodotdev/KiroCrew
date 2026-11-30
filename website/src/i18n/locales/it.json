@@ -17771,6 +17771,7 @@
       "why_shared": "Tutte le nuove chat usano una sola copia.",
       "why_credentials": "Distribuisce credenziali, quindi ogni chat avvia il proprio server MCP.",
       "why_no_stdio": "Non ha un canale stdio, quindi ogni chat si collega per conto suo.",
+      "why_session_label": "Chiede l’etichetta di sessione della chat, che un backend condiviso non può trasmettere, quindi ogni chat esegue la propria copia.",
       "why_roots": "Si avvia nella cartella di ogni chat, quindi ogni chat esegue la propria copia.",
       "stub_error_cwd_roots": "{{name}} si avvia nella cartella di ogni chat, quindi ogni chat esegue la propria copia. Se non usa la cartella, scegli «Consenti condivisione (non usa la cartella)».",
       "cwd_roots_not_used": "Consenti condivisione (non usa la cartella)",

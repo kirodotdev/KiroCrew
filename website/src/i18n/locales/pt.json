@@ -17771,6 +17771,7 @@
       "why_shared": "Todos os chats novos usam uma só cópia.",
       "why_credentials": "Entrega credenciais, então cada chat inicia o próprio servidor MCP.",
       "why_no_stdio": "Não tem canal stdio, então cada chat se conecta por conta própria.",
+      "why_session_label": "Ele pede o rótulo de sessão do chat, que um backend compartilhado não consegue transmitir, então cada chat executa sua própria cópia.",
       "why_roots": "Ele inicia na pasta de cada chat, então cada chat executa sua própria cópia.",
       "stub_error_cwd_roots": "{{name}} inicia na pasta de cada chat, então cada chat executa sua própria cópia. Se ele não usa a pasta, escolha \"Permitir compartilhar (não usa a pasta)\".",
       "cwd_roots_not_used": "Permitir compartilhar (não usa a pasta)",
