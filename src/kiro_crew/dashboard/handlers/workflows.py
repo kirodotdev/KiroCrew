@@ -270,6 +270,15 @@ def _error(message: str, code: str, status: int) -> web.Response:
     raise ValueError(f"unsupported workflow error status: {status}")
 
 
+#: Why an app-owned caller is refused on the workflow routes. ``derive_caller_app``
+#: gives an app's own cron jobs and subagents their app's identity, so a cron an app
+#: registered is refused here like the app's token.
+_APP_CALLER_REFUSED = (
+    "dashboard user required: an app, and any cron job or subagent an app owns, "
+    "cannot use the workflow routes"
+)
+
+
 async def _private_memory_refusal(request: web.Request, operation: str) -> web.Response | None:
     """Authenticate the caller before a workflow can lose its private binding."""
     _store, refusal = await internal_memory_scope(
@@ -278,7 +287,7 @@ async def _private_memory_refusal(request: web.Request, operation: str) -> web.R
     if refusal is not None:
         return refusal
     if request.get("app"):
-        return _error("dashboard user required", "dashboard_user_required", 403)
+        return _error(_APP_CALLER_REFUSED, "dashboard_user_required", 403)
     request["workflow_expected_store"] = (
         (_store or "") if request.get("internal_auth") is True else None
     )
