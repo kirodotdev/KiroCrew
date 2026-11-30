@@ -562,6 +562,33 @@ def test_no_list_of_changed_files_retries_nothing(runs: Runs, name: str) -> None
     assert record == []
 
 
+@pytest.mark.skipif(sys.platform == "win32", reason="a Windows name cannot hold a quote")
+def test_the_list_of_changed_files_reads_a_name_git_quotes(tmp_path: Path) -> None:
+    """The workflow's list, made by git, quotes a name with a quote or a control
+    character even with core.quotepath off; the list names the real file."""
+    repo = tmp_path / "repo"
+    names = ['test/test_say"hi".py', "test/test_tab\there.py", "test/test_caf\u00e9.py"]
+    run = {"cwd": repo, "check": True, "capture_output": True, "text": True, "encoding": "utf-8"}
+    repo.mkdir()
+    subprocess.run(["git", "init", "-q", "-b", "main"], **run)
+    subprocess.run(["git", "commit", "-q", "--allow-empty", "-m", "base"], **run)
+    (repo / "test").mkdir()
+    for name in names:
+        (repo / name).write_text("x = 1\n", encoding="utf-8")
+    subprocess.run(["git", "add", "-A"], **run)
+    subprocess.run(["git", "commit", "-q", "-m", "tests"], **run)
+    # The workflow step's own command.
+    listing = subprocess.run(
+        ["git", "-c", "core.quotepath=off", "diff", "--no-renames", "--name-only"]
+        + ["HEAD^1", "HEAD"],
+        **run,
+    ).stdout
+    listed = tmp_path / "changed.txt"
+    listed.write_text(RETRY.CHANGED_MARKER + "\n" + listing, encoding="utf-8")
+
+    assert RETRY.changed_files({RETRY.ENV_CHANGED: str(listed)}) == set(names)
+
+
 def test_the_list_of_changed_files_is_read_one_path_per_line(tmp_path: Path) -> None:
     listed = tmp_path / "changed.txt"
     known = {RETRY.ENV_CHANGED: str(listed)}
