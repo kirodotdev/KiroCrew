@@ -1017,7 +1017,8 @@ instance can limit the key to the Table API and `GET`.
   `=`, `!=`, `<`, `<=`, `>`, `>=`, `LIKE`, `NOT LIKE` (or `NOTLIKE`), `STARTSWITH`, `ENDSWITH`, `IN`,
   `NOT IN`, `ISEMPTY`, `ISNOTEMPTY`, `BETWEEN`. It cannot use `^OR` (use `IN`),
   `^NQ`, `^EQ`, `ORDERBY`, `GROUPBY`, related-list or sub-queries, `DYNAMIC`, a
-  `javascript:` value, `%`, or an empty term; a field starting with `or`, `nq`,
+  `javascript:` value (also spelled with HTML entities, such as `javascript&colon;`),
+  `%`, or an empty term; a field starting with `or`, `nq`,
   `eq`, `ir_` or `goto` (such as `order`) is refused for the same reason.
 - **Rows.** `key` is the record number (`INC0010001`) and `number` its digits;
   `title` is `short_description`; open or closed is `active`, which means the same
