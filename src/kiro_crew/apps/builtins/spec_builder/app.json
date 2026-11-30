@@ -24,7 +24,9 @@
       "/api/apps/spec-builder",
       "/api/apps/spec-builder/*",
       "/api/chat",
-      "/api/chat/*"
+      "/api/chat/*",
+      "=/api/models",
+      "=/api/recent-projects"
     ],
     "storage": true,
     "chatSlots": true
