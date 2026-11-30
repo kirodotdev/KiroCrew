@@ -22,6 +22,7 @@ from relay_client_helpers import (
     StaticHostTokenSource,
     ready_frame,
 )
+from test_relay_client_lease import FakeLeaseService, StepClock, answer, make_source
 
 from kiro_crew import edition
 from kiro_crew.config.loader import KiroCrewConfig
@@ -94,6 +95,31 @@ class TestSelection:
             # The tunnel status reads this marker without importing the relay client.
             assert provider.kiro_relay is True and provider.loaded().kiro_relay is True
         assert getattr(DefaultTunnelProvider(), "kiro_relay", False) is False
+
+    @pytest.mark.asyncio
+    async def test_the_slot_names_the_endpoint_this_crew_hosts_under(
+        self, monkeypatch, tmp_path
+    ) -> None:
+        async with FakeLeaseService() as lease:
+            lease.queue(200, answer(0))
+            source = make_source(lease, tmp_path, StepClock())
+            monkeypatch.setattr(
+                "kiro_crew.relay_client.provider.lease_token_source", lambda settings: source
+            )
+            lazy = build_default_context(_cfg(relay_enabled=True)).tunnel
+            # No tunnel started: there is no endpoint, and asking loads no relay client.
+            assert lazy.own_endpoint_id() == ""
+            assert lazy.status_snapshot() is None  # loads the provider, as a start does
+            # Before the first lease answer, then the endpoint that answer named.
+            assert lazy.own_endpoint_id() == ""
+            try:
+                await source.current()
+                assert lazy.own_endpoint_id() == answer(0)["endpointId"]
+            finally:
+                await source.aclose()
+        # A host token source with no lease names none.
+        unleased = StaticHostTokenSource(HostCredential(token=TOKEN))
+        assert RelayTunnelProvider(_named(), token_source=unleased).own_endpoint_id() == ""
 
     def test_a_stand_in_config_never_selects_it(self) -> None:
         assert type(bootstrap._public_tunnel_provider(MagicMock())) is DefaultTunnelProvider

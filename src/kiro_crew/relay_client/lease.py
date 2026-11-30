@@ -821,6 +821,11 @@ class LeaseHostTokenSource:
     def stopped_reason(self) -> str:
         return self._stopped
 
+    @property
+    def endpoint_id(self) -> str:
+        """The endpoint ID the lease service last gave this Crew, or "" before an answer."""
+        return self._endpoint_id or ""
+
     # ── HostTokenSource ──
 
     async def current(self) -> HostCredential:

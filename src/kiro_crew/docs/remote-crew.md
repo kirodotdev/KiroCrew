@@ -339,7 +339,8 @@ viewer answers that it is not set up.
 
 Once a list is loaded, the Crew switcher in the top header gains a **Remote Crews**
 group. It lists the Crews the control plane lists for you, each with its name,
-**Shared** or **Private**, and its status. It is one list with the SSH, SSM and
+**Shared** or **Private**, and its status. Your own Crew on this machine is not a
+remote one, so it is left out here; it shows in the list on your other machines. It is one list with the SSH, SSM and
 Fargate Crews this dashboard reaches itself: those sit above the relay rows under
 the same heading, each reading **Private** with its source and its host. A Crew is **online**, and choosing its
 row opens it, only while the relay reports its tunnel connected. A Crew whose host

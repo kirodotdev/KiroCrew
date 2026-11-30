@@ -496,6 +496,14 @@ class RelayTunnelProvider:
     def public_url(self) -> str:
         return self._client.public_url if self._client is not None else ""
 
+    def own_endpoint_id(self) -> str:
+        """The endpoint ID this Crew hosts under, or "" before its first lease answer.
+
+        Kept while the host connection is down, unlike :meth:`public_url`. A token
+        source with no lease names none.
+        """
+        return getattr(self._tokens, "endpoint_id", "") or ""
+
     def status_snapshot(self) -> Optional[Dict[str, Any]]:
         if self._client is not None:
             return self._client.snapshot()
