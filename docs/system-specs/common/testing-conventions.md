@@ -4451,10 +4451,28 @@ copy instead, loaded with `importlib.util.spec_from_file_location` under a uniqu
 registered under that unique name with `monkeypatch.setitem(sys.modules, name, mod)`
 before `spec.loader.exec_module(mod)`. Without the registration a module like
 `kiro_crew.learn` (`from __future__ import annotations` plus `@dataclass`) raises
-`AttributeError` inside `dataclasses`; never register the copy under the real name. A
-test that must evict a `sys.modules` entry restores both the entry and the parent
+`AttributeError` inside `dataclasses`; never register the copy under the real name.
+`load_private_copy(module_name, copy_name, monkeypatch)` from
+`kiro_crew.testing.module_table` does all three steps and names the copy inside the
+module's own package (`kiro_crew.<copy_name>`). That placement is load-bearing:
+`--cov=kiro_crew` is a package source, so coverage.py judges a module by its `__name__`,
+and a copy named outside the package goes unmeasured on any xdist worker that had not
+traced the file already. The branch only the copy runs (a missing `fcntl`, a missing
+`opentelemetry`) then reads as uncovered, and the Coverage Gate's per-file floor fails
+the module. A run at `-n0` hides this, because the file's trace decision is cached from
+the shared import. A test that must evict a `sys.modules` entry restores both the entry and the parent
 attribute in the same scope (`monkeypatch.setitem(sys.modules, ...)` and
-`monkeypatch.setattr(parent, ...)`).
+`monkeypatch.setattr(parent, ...)`). `patched_sys_modules` undoes both: on exit it also
+takes back the binding an import inside the block made on the parent package. The
+flake-pattern ratchet's K5 counts an eviction that the same function imports again under
+that name without putting the package attribute back.
+
+The rootdir package-attribute floor cannot see a reload: the module object, its
+`sys.modules` entry and its parent attribute all stay the same. An autouse fixture that
+reloaded `kiro_crew.mcp_cleanup` after every test of its file left
+`kiro_crew.acp.session_mcp` holding a `CONTROL_PLANE_SERVERS` tuple that was no longer
+the leaf's, so `test_both_ceilings_read_one_control_plane_tuple` failed on whichever
+worker ran that file first.
 
 **A class-level patch reaches every live instance in the worker, not just the test's.**
 `monkeypatch.setattr(SomeClass, "method", fake)` rebinds the method for the whole
