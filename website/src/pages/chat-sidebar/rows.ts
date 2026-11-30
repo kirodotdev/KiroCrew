@@ -355,6 +355,10 @@ export interface SidebarRows {
    *  the list right now? Then a visible pinned row may be there only because it is
    *  pinned, which the pinned-band caption says. */
   pinnedExemptNarrowing: boolean
+  /** Do pinned rows follow the other status chips (Pinned paused while another chip
+   *  narrows)? The filter pass and the chip counts read this same value, so a label
+   *  that names the mode cannot disagree with what the list shows. */
+  pinsFollowStatus: boolean
   /** Is a dimension OTHER than the search box narrowing the list right now? Then a
    *  search may be missing hits these filters hide. */
   filtersNarrowing: boolean
@@ -804,7 +808,7 @@ function makePassesChip(matches: StatusMatches, isOpen: (slot: Slot) => boolean)
 }
 
 /** Paused Pinned while another status chip narrows: pinned rows then follow the chips. */
-export function pinnedFollowsStatus(status: Pick<SidebarRowFilters['status'], 'active' | 'paused'>): boolean {
+function pinnedFollowsStatus(status: Pick<SidebarRowFilters['status'], 'active' | 'paused'>): boolean {
   return status.active.has('pinned') && status.paused.has('pinned') && [...status.active].some(key => !status.paused.has(key))
 }
 
@@ -996,6 +1000,7 @@ export function buildSidebarRows(inputs: SidebarRowInputs, previous?: SidebarRow
     filteredSlots: filteredSlots.value,
     listNarrowed,
     pinnedExemptNarrowing,
+    pinsFollowStatus,
     filtersNarrowing,
     revealBlockingFilters: revealBlockingFilters.value,
     statusCounts: statusCounts.value,

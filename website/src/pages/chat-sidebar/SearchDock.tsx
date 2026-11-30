@@ -33,7 +33,6 @@ import { openGlobalChatSearch } from '../../components/globalChatSearch/globalCh
 import { sessionDisplayTitle } from '../../utils/sessionDisplayTitle'
 import { fmtList } from '../../i18n/format'
 import type { SessionFilterKey } from './types'
-import { pinnedFollowsStatus } from './rows'
 import { SESSION_FILTERS } from './filters'
 import { modelFilterLabel } from './models'
 import { CreatorFilterChip, CreatorFilterSection } from './creatorFilterMenu'
@@ -211,7 +210,7 @@ export function renderSearchDock(shell: SidebarScope): { field: React.ReactNode;
     toggleFolderFilter, toggleFoldersShelved, toggleFoldersUnreadFirst, foldersUnreadFirst, toggleHideFilter, toggleModelFilter, toggleSaveFailed,
     toggleTagFilter, toggleUnfiledAboveFolders, unfiledAboveFolders, unfiledAboveFoldersError } = shell
   // The Pinned wording only when pins really follow the other chips; otherwise a plain pause.
-  const pinsFollow = pinnedFollowsStatus({ active: activeFilters, paused: pausedFilters })
+  const pinsFollow = shell.sidebarRows.pinsFollowStatus
   const pausedSuffix = (key: SessionFilterKey): string => key === 'pinned' && pinsFollow
     ? i18nT('pages.chatSidebar.pinned_paused_suffix')
     : i18nT('pages.chatSidebar.filter_paused_suffix')
