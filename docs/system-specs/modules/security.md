@@ -6183,10 +6183,11 @@ backends) after its own member appends. A member entry replaces a same-name proj
 element, so issuing before the appends would leave the element the harness starts
 without one. It puts a fresh pickup on the element of every Kiro Crew server an
 enforced array starts directly (`ipc_pickup.PICKUP_SERVERS`): the control plane
-`kirocrew-core` and `kirocrew-cron`, and the `kirocrew-dashboard` and `kirocrew-panel`
-entries a member session appends. A server left off that set is refused
+`kirocrew-core` and `kirocrew-cron`, the `kirocrew-dashboard` and `kirocrew-panel`
+entries a member session appends, and the `kirocrew-work` entry the codex mirror
+rebuilds from its managed launch. A server left off that set is refused
 `internal_secret_missing` on every call while the servers beside it work, so
-`test_agent_ipc_client.py` pins the set to exactly those four and each one's startup to a
+`test_agent_ipc_client.py` pins the set to exactly those five and each one's startup to a
 redemption. It does so only when the session's backend is enforced
 (`tool_gate.is_enforced`, the same predicate that applies the credential mask), the
 session holds a stub token, and this process serves an agent socket; every other
