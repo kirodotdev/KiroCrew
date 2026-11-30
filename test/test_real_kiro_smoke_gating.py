@@ -633,3 +633,47 @@ class TestPrivateWriterIsolation:
             with rk._booted_with_real_kiro("native-cli"):
                 pass
         assert home.exists(), "smoke must not perform a second independent cleanup"
+
+    def test_smoke_project_is_configured_before_the_gateway_boots(self, rk, tmp_path):
+        # Where the host seals config.json, this process's write after boot is never endorsed.
+        import shutil
+        from types import SimpleNamespace
+
+        home = tmp_path / "rig"
+        home.mkdir()
+        env = {
+            "KIROCREW_HOME": str(home),
+            "KIRO_HOME": str(home / "kiro"),
+            "KIROCREW_KIRO_BIN": "native-cli",
+        }
+        payload = {
+            "actual_home": str(home / "kiro"),
+            "target": str(home / "kiro" / "agents"),
+            "blockers": [],
+        }
+        project = tmp_path / "project"
+        at_boot: dict = {}
+
+        @contextlib.contextmanager
+        def spawn(**kwargs):
+            kwargs["before_spawn"](env, tmp_path)
+            at_boot.update(json.loads((home / "config.json").read_text(encoding="utf-8")))
+            yield SimpleNamespace(
+                home=home,
+                port=1,
+                token="synthetic",
+                diagnostics=lambda: "",
+                teardown_confirmed=True,
+            )
+            shutil.rmtree(home)
+
+        with (
+            patch("kiro_crew.testing.harness.spawn_feature_gateway", side_effect=spawn),
+            patch.object(rk, "_run_private_probe", return_value=payload),
+            patch.object(rk, "_probe_signed_in"),
+            patch.object(rk, "_Client", lambda *_args: _ClientStub([{}])),
+        ):
+            with rk._booted_with_real_kiro("native-cli", project):
+                pass
+        assert at_boot["dashboard"]["default_project"] == str(project)
+        assert at_boot["session"]["eager_spawn"] is False

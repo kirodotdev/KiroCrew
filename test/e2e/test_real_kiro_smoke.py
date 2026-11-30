@@ -74,7 +74,8 @@ def _resolve_real_kiro_cli(real_kiro_home: Path) -> str:
     if not resolved:
         _unresolved(
             "no real host kiro-cli found after excluding KIROCREW_KIRO_BIN; "
-            "install it and run `kiro-cli login`"
+            "install it and run `kiro-cli login` (tests do not see a kiro-cli "
+            "installed under your home: docs/ci/e2e-gate.md says how to run this)"
         )
     return resolved
 
@@ -174,7 +175,9 @@ def _native_transcript_count(home: Path) -> int:
 
 
 @contextlib.contextmanager
-def _booted_with_real_kiro(kiro_bin: str) -> Iterator[tuple[object, "_Client"]]:
+def _booted_with_real_kiro(
+    kiro_bin: str, project: Path | None = None
+) -> Iterator[tuple[object, "_Client"]]:
     from kiro_crew.testing.harness import spawn_feature_gateway
 
     private_home = None
@@ -196,6 +199,8 @@ def _booted_with_real_kiro(kiro_bin: str) -> Iterator[tuple[object, "_Client"]]:
         if payload.get("blockers"):
             _unresolved(f"private-home preflight blocked before boot: {payload['blockers']!r}")
         _probe_signed_in(kiro_bin, env, cwd)
+        if project is not None:
+            _set_smoke_project(data_home, project)
 
     try:
         with spawn_feature_gateway(
@@ -577,8 +582,13 @@ def _confined_project(project: Path, nonce_path: Path) -> tuple[str, Path]:
     return spec["name"], policy_path
 
 
-def _set_smoke_project(handle, project: Path) -> None:
-    """Configure only the harness-owned home, before creating any test slot."""
+def _set_smoke_project(home: Path, project: Path) -> None:
+    """Configure only the harness-owned home, before its gateway boots.
+
+    The gateway's start takes this file as its approved config. Where the host seals
+    ``config.json``, this process's write after boot is never endorsed (its data home
+    is another one), so it stays pending review and a new slot would never see it.
+    """
     from kiro_crew.config.loader import update_config_locked
 
     def configure(data: dict) -> dict:
@@ -586,7 +596,7 @@ def _set_smoke_project(handle, project: Path) -> None:
         data.setdefault("dashboard", {})["default_project"] = str(project)
         return data
 
-    update_config_locked(handle.home / "config.json", mutate=configure)
+    update_config_locked(home / "config.json", mutate=configure)
 
 
 def _await_denied_read(client, slot: str, path: Path, marker: str, start: int) -> None:
@@ -639,8 +649,7 @@ def test_real_kiro_completes_one_approved_nonce_read(
     agent_name, policy_path = _confined_project(tmp_path, nonce_path)
     monkeypatch.setenv("KIROCREW_SECURITY_POLICY", str(policy_path))
 
-    with _booted_with_real_kiro(kiro_bin) as (handle, client):
-        _set_smoke_project(handle, tmp_path)
+    with _booted_with_real_kiro(kiro_bin, tmp_path) as (handle, client):
         policy_status = client.get("/api/governance/policy")
         assert (
             policy_status.get("has_policy") is True

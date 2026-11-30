@@ -852,6 +852,20 @@ latency, and account usage, so it is never part of the default offline gate.
   `<KIROCREW_HOME>/kiro`; authentication uses the existing independent OS/account
   store without changing HOME, USERPROFILE, or account-store locations. Failed
   authentication never falls back to real-home session storage.
+- The smoke does not find a `kiro-cli` installed under your home, `~/.local/bin`
+  (where the vendor installer puts it) included: for any search of the real home,
+  `_hide_the_operators_kiro_cli` in `test/conftest_floor_home.py` drops the
+  directories inside it, `PATH` entries too, unless they sit under the temp
+  directory the run starts with (`$TMPDIR`, else `/tmp`). To run the smoke against
+  that install, link it from a fresh temp directory, put that directory first on
+  `PATH`, and keep the run in one process (`-n0`, as below):
+
+  ```bash
+  link_dir="$(mktemp -d)"
+  ln -s ~/.local/bin/kiro-cli "$link_dir/kiro-cli"
+  PATH="$link_dir:$PATH" KIROCREW_E2E_REAL_KIRO_REQUIRE=1 python -m pytest -v \
+    -p no:cacheprovider -o addopts= -n0 --timeout=600 test/e2e/test_real_kiro_smoke.py
+  ```
 - Every token-bearing dashboard request uses `build_loopback_opener`, which
   disables environment proxies and rejects redirects.
 - The gateway uses `--approval interactive`. The live test accepts hook
@@ -885,6 +899,13 @@ then populate private CLI settings or audit state without violating seed's
 nonempty guard. This prepared case omits gateway `--seed`; ordinary callers
 without a preflight retain startup seeding. No replacement or preflight-data
 wipe is used.
+
+The smoke's preflight also writes its own project into that `config.json`
+(`dashboard.default_project`, with `session.eager_spawn` off), so the gateway's
+start takes it as the approved config. On a host that seals `config.json`, the
+test process's own write after boot would stay pending review (its data home is
+another one, so nothing endorses it), and the smoke's chat would start in the
+harness workspace instead.
 
 The native CLI documents `KIRO_HOME` as relocating agents, settings, and sessions
 ([native configuration scopes](https://kiro.dev/docs/configuration/#scopes)). This
