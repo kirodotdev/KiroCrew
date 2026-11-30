@@ -889,25 +889,29 @@ _FUNCTION_BIND_CAP = 8
 _CALL_ASSIGNMENT_RE = re.compile(r"[A-Za-z_][A-Za-z0-9_]*=\S*\Z")
 
 
-def _bind_positional_parameters(body: str, args: "list[str]") -> str:
+def _bind_positional_parameters(
+    body: str, args: "list[str]", fields: "list[str] | None" = None
+) -> str:
     """*body* with ``$1``..``$9``, ``${N}``, ``$@`` and ``$*`` replaced by *args*.
 
     Shared by the function-call binder and the git/tar floor's ``!`` alias
-    rebuild, which bind one level of call arguments the same way.
+    rebuild, which bind one level of call arguments the same way.  Given
+    *fields* (each argument split as an unquoted expansion), an unquoted
+    reference takes those instead.
     """
     bound = body
-    joined = " ".join(args)
-    for star in ('"$@"', "$@", '"$*"', "$*"):
-        bound = bound.replace(star, joined)
+    unquoted = args if fields is None else fields
+    for star, values in (('"$@"', args), ("$@", unquoted), ('"$*"', args), ("$*", unquoted)):
+        bound = bound.replace(star, " ".join(values))
     # Braced ``${N}`` has no single-digit ceiling in bash, so it binds for
     # EVERY supplied argument; unbraced ``$N`` reads one digit (``$10`` is
     # ``${1}0``), so it stays capped at nine.
-    for i, arg in enumerate(args, start=1):
+    for i, (arg, field) in enumerate(zip(args, unquoted), start=1):
         bound = bound.replace('"${%d}"' % i, arg)
-        bound = bound.replace("${%d}" % i, arg)
+        bound = bound.replace("${%d}" % i, field)
         if i <= 9:
             bound = bound.replace('"$%d"' % i, arg)
-            bound = bound.replace("$%d" % i, arg)
+            bound = bound.replace("$%d" % i, field)
     return bound
 
 
