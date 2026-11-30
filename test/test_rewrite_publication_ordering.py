@@ -996,7 +996,8 @@ async def test_commit_gate_fallback_lands_private_rows_under_a_restricted_line(
     _stage_pending_rewrite_with_tail(slot)
     history_key = slot_transcript_key(NAME)
     record = ExecutionContext(None, MemoryStoreRef("default"), "template", "").to_record()
-    assert state.conversation_log.update_metadata_if(
+    assert await asyncio.to_thread(
+        state.conversation_log.update_metadata_if,
         history_key,
         {
             "memory_mode": "persistent",
