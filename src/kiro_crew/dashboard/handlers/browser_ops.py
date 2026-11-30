@@ -455,18 +455,7 @@ def build_context(
             kwargs.setdefault("relay", guard_relay[0])
         return await helper(name, **kwargs)
 
-    def _nav_guard() -> Any:
-        # Read at the op, after the tab bind: the session's pinned relay when its
-        # op is isolated, else the daemon's. A missing relay or tab makes the guard
-        # refuse the navigation (fail closed), never skip the gate.
-        from kiro_crew.browser_harness.nav_guard import NavigationGuard
-
-        relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
-        if relay is not None:
-            guard_relay[:] = [relay]
-        return NavigationGuard(relay, hub.target_of(session_key), url_allowed)
-
-    return harness_ops.OpContext(
+    op_ctx = harness_ops.OpContext(
         helper=_helper,
         step=_step,
         in_control=_in_control,
@@ -477,7 +466,6 @@ def build_context(
         sleep=asyncio.sleep,
         sites=tuple(sites),
         url_allowed=url_allowed,
-        nav_guard=_nav_guard,
         check_host=host_vet.check_url,
         landing_inward=lambda url: host_vet.landing_inward(url, _document_remote),
         loop=_loop,
@@ -487,6 +475,23 @@ def build_context(
         report_changes=_report_changes(),
         emulate=_emulate,
     )
+
+    def _nav_guard() -> Any:
+        # Read at the op, after the tab bind: the session's pinned relay when its
+        # op is isolated, else the daemon's. A missing relay or tab makes the guard
+        # refuse the navigation (fail closed), never skip the gate.
+        from kiro_crew.browser_harness.nav_guard import NavigationGuard
+
+        relay = hub.bound_relay(session_key) or getattr(supervisor, "relay", None)
+        if relay is not None:
+            guard_relay[:] = [relay]
+        # Each hop meets the op's whole navigate gate, the host-name lookup included.
+        return NavigationGuard(
+            relay, hub.target_of(session_key), lambda url: harness_ops.url_passes(op_ctx, url)
+        )
+
+    op_ctx.nav_guard = _nav_guard
+    return op_ctx
 
 
 def _op_budget(op: str, ctx: harness_ops.OpContext) -> float:

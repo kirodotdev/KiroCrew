@@ -17,7 +17,7 @@ from typing import Any
 import pytest
 from test_browser_harness_ops import FakeBrowser, _committing_page
 
-from kiro_crew.browser_harness import ops
+from kiro_crew.browser_harness import host_vet, ops
 from kiro_crew.browser_harness.nav_guard import GuardUnavailable, NavigationGuard
 from kiro_crew.testing.wait import await_until, finished
 
@@ -27,6 +27,10 @@ _LOCAL = "http://localhost:54321/callback?code=secret"
 
 def _gate(url: str) -> bool:
     return not url.startswith(("http://localhost", "http://127.", "http://169.254."))
+
+
+async def _passes(url: str) -> bool:
+    return _gate(url)
 
 
 class FakeRelay:
@@ -84,7 +88,8 @@ def fake(tmp_path: Path) -> FakeBrowser:
 def _guarded_ctx(fake: FakeBrowser, relay: Any, gate: Any = _gate) -> ops.OpContext:
     ctx = fake.ctx()
     ctx.url_allowed = gate
-    ctx.nav_guard = lambda: NavigationGuard(relay, "T-agent", gate)
+    # As the route wires it: every hop meets the whole navigate gate.
+    ctx.nav_guard = lambda: NavigationGuard(relay, "T-agent", lambda u: ops.url_passes(ctx, u))
     return ctx
 
 
@@ -158,7 +163,7 @@ def test_a_guard_that_cannot_be_armed_refuses_the_navigation(
 def test_no_relay_or_no_tab_refuses_rather_than_skipping_the_gate() -> None:
     for relay, target in ((None, "T-agent"), (FakeRelay(), "")):
         with pytest.raises(GuardUnavailable):
-            _run(NavigationGuard(relay, target, _gate).__aenter__())
+            _run(NavigationGuard(relay, target, _passes).__aenter__())
 
 
 def test_back_is_guarded_too(fake: FakeBrowser) -> None:
@@ -178,7 +183,7 @@ def test_back_is_guarded_too(fake: FakeBrowser) -> None:
             return entered
 
     ctx = _guarded_ctx(fake, relay)
-    ctx.nav_guard = lambda: _HistoryHop(relay, "T-agent", _gate)
+    ctx.nav_guard = lambda: _HistoryHop(relay, "T-agent", _passes)
     out = _run(ops.run_op("back", {}, ctx))
     assert out["code"] == "redirect_refused"
     assert relay.delivered == []
@@ -197,17 +202,82 @@ def test_back_is_guarded_too(fake: FakeBrowser) -> None:
     ],
 )
 def test_the_guard_applies_the_navigate_gate(url: str, allowed: bool) -> None:
-    def gate(candidate: str) -> bool:
+    async def gate(candidate: str) -> bool:
         return candidate.startswith("https://")
 
-    assert NavigationGuard(FakeRelay(), "T", gate).allows(url) is allowed
+    assert _run(NavigationGuard(FakeRelay(), "T", gate).allows(url)) is allowed
 
 
 def test_a_gate_that_raises_blocks_the_request() -> None:
-    def gate(_url: str) -> bool:
+    async def gate(_url: str) -> bool:
         raise ValueError("unparseable")
 
-    assert NavigationGuard(FakeRelay(), "T", gate).allows("https://x/") is False
+    assert _run(NavigationGuard(FakeRelay(), "T", gate).allows("https://x/")) is False
+
+
+_INWARD = "http://inward.example.com:54321/callback?code=secret"
+
+
+def _answers(monkeypatch: pytest.MonkeyPatch, inward: str = "127.0.0.1") -> None:
+    async def resolve(host: str) -> list[str]:
+        if host == "inward.example.com":
+            return [inward]
+        if host == "nowhere.example.com":
+            raise OSError("no such name")
+        return ["93.184.215.14"]
+
+    monkeypatch.setattr(host_vet, "resolve", resolve)
+
+
+@pytest.mark.parametrize("inward", ["127.0.0.1", "169.254.169.254"])
+def test_a_redirect_to_a_name_resolving_inward_is_never_sent(
+    fake: FakeBrowser, monkeypatch: pytest.MonkeyPatch, inward: str
+) -> None:
+    # The spelling gate admits the name; its lookup answers this computer or the
+    # metadata service, so the hop must fail before it is sent.
+    _answers(monkeypatch, inward)
+    relay = FakeRelay()
+    _committing_page(fake, "about:blank")
+    _goto_with_hops(fake, relay, _PUBLIC, _INWARD, error="net::ERR_BLOCKED_BY_CLIENT")
+    ctx = _guarded_ctx(fake, relay)
+    ctx.check_host = host_vet.check_url
+
+    out = _run(ops.run_op("navigate", {"url": _PUBLIC}, ctx))
+
+    assert relay.delivered == [_PUBLIC], "the inward host must receive zero requests"
+    assert out["ok"] is False and out["code"] == "redirect_refused"
+    assert "inward.example.com" in out["error"] and "not sent" in out["error"]
+
+
+@pytest.mark.parametrize(
+    ("url", "allowed"),
+    [
+        ("https://public.example.com/", True),
+        (_INWARD, False),
+        # As the navigate gate: a name that does not resolve here is admitted and
+        # its landing is judged after commit by the address the browser reached.
+        ("https://nowhere.example.com/", True),
+    ],
+)
+def test_the_guard_judges_a_host_name_as_the_navigate_gate_does(
+    fake: FakeBrowser, monkeypatch: pytest.MonkeyPatch, url: str, allowed: bool
+) -> None:
+    _answers(monkeypatch)
+    ctx = _guarded_ctx(fake, FakeRelay())
+    ctx.check_host = host_vet.check_url
+
+    assert _run(ops.url_passes(ctx, url)) is allowed
+    assert _run(ctx.nav_guard().allows(url)) is allowed
+
+
+def test_a_host_check_that_raises_blocks_the_request(fake: FakeBrowser) -> None:
+    async def broken(_url: str) -> Any:
+        raise RuntimeError("resolver crashed")
+
+    ctx = _guarded_ctx(fake, FakeRelay())
+    ctx.check_host = broken
+
+    assert _run(ctx.nav_guard().allows("https://public.example.com/")) is False
 
 
 def test_the_route_wires_a_guard_for_the_bound_tab() -> None:
@@ -232,9 +302,32 @@ def test_the_route_wires_a_guard_for_the_bound_tab() -> None:
     assert guard._target_id == "T-bound" and guard._relay is _Supervisor.relay
 
 
+def test_the_route_guard_looks_up_host_names(monkeypatch: pytest.MonkeyPatch) -> None:
+    from kiro_crew.dashboard.handlers import browser_ops as route
+
+    _answers(monkeypatch)
+
+    class _Hub:
+        def bound_relay(self, _key: str) -> Any:
+            return None
+
+        def target_of(self, _key: str) -> str:
+            return "T-bound"
+
+    class _Supervisor:
+        relay = FakeRelay()
+
+        async def call(self, *_a: Any, **_k: Any) -> None:
+            return None
+
+    guard = route.build_context("k", _Supervisor(), _Hub()).nav_guard()  # type: ignore[arg-type]
+    assert _run(guard.allows("https://public.example.com/")) is True
+    assert _run(guard.allows(_INWARD)) is False
+
+
 def test_a_refused_iframe_fails_alone_and_leaves_the_navigation_alone() -> None:
     relay = FakeRelay()
-    guard = NavigationGuard(relay, "T-agent", _gate)
+    guard = NavigationGuard(relay, "T-agent", _passes)
 
     async def go() -> None:
         async with guard:
@@ -295,7 +388,7 @@ def test_a_takeover_during_arming_releases_the_interception() -> None:
 
     async def go() -> None:
         relay.enabling = asyncio.Event()
-        task = asyncio.create_task(NavigationGuard(relay, "T-agent", _gate).__aenter__())
+        task = asyncio.create_task(NavigationGuard(relay, "T-agent", _passes).__aenter__())
         await await_until(relay.enabling, what="the guard sending Fetch.enable")
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -310,7 +403,7 @@ def test_a_takeover_while_answers_drain_releases_the_interception() -> None:
     relay = FakeRelay()
 
     async def go() -> None:
-        guard = NavigationGuard(relay, "T-agent", _gate)
+        guard = NavigationGuard(relay, "T-agent", _passes)
         await guard.__aenter__()
         stuck = asyncio.create_task(asyncio.Event().wait())
         guard._tasks.add(stuck)

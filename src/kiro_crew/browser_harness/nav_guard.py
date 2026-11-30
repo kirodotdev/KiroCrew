@@ -10,8 +10,11 @@ agent from reading the answer.
 :class:`NavigationGuard` closes that gap for the span of one navigation: it attaches
 a relay-owned session to the agent's tab, enables CDP ``Fetch`` at the Request stage
 for ``Document`` requests (the main frame and same-process iframes, every redirect
-hop), continues each request whose URL the navigate gate allows, and fails the rest
-with ``BlockedByClient``. The post-commit check stays as the second layer.
+hop), continues each request whose URL the whole navigate gate (``ops.url_passes``:
+the spelling, then the lookup of a host name) allows, and fails the rest with
+``BlockedByClient``. A name that does not resolve passes here as it passes that
+gate, and its landing is judged after commit. The post-commit check stays as the
+second layer.
 
 Fail closed: when the guard cannot be armed the navigation is not started, and a
 paused request the guard cannot answer is failed, never continued.
@@ -40,15 +43,17 @@ class NavigationGuard:
     """One navigation's request-stage gate on *target_id*, as an async context manager.
 
     *relay* is the tab's :class:`~kiro_crew.browser_harness.relay.CdpRelay` (anything
-    with ``attach``, ``detach`` and ``send``); *url_allowed* is the navigate gate the
-    op already applies after commit. ``blocked`` lists each main-frame URL refused,
+    with ``attach``, ``detach`` and ``send``); *url_passes* is the navigate gate the
+    op already applies after commit (``ops.url_passes``). ``blocked`` lists each main-frame URL refused,
     in order.
     """
 
-    def __init__(self, relay: Any, target_id: str, url_allowed: Callable[[str], bool]) -> None:
+    def __init__(
+        self, relay: Any, target_id: str, url_passes: Callable[[str], Awaitable[bool]]
+    ) -> None:
         self._relay = relay
         self._target_id = target_id
-        self._url_allowed = url_allowed
+        self._url_passes = url_passes
         self._session_id = ""
         self._tasks: set[asyncio.Task[None]] = set()
         self.blocked: list[str] = []
@@ -114,12 +119,12 @@ class NavigationGuard:
         self._tasks.add(task)
         task.add_done_callback(self._tasks.discard)
 
-    def allows(self, url: str) -> bool:
+    async def allows(self, url: str) -> bool:
         """Whether a document request to *url* may be sent. Never raises."""
         if url.lower().startswith(_LOCAL_SCHEMES):
             return True
         try:
-            return bool(self._url_allowed(url))
+            return bool(await self._url_passes(url))
         except Exception:  # noqa: BLE001 - an unjudgeable URL is not sent
             return False
 
@@ -130,7 +135,7 @@ class NavigationGuard:
             return
         sid = msg.get("sessionId") or self._session_id
         url = str((params.get("request") or {}).get("url") or "")
-        if self.allows(url):
+        if await self.allows(url):
             method, body = "Fetch.continueRequest", {"requestId": request_id}
         else:
             # Only the main frame's hop refuses the navigation (a page target's main
