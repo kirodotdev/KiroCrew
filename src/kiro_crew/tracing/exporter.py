@@ -16,6 +16,7 @@ from typing import Sequence
 from opentelemetry.sdk.trace import ReadableSpan
 from opentelemetry.sdk.trace.export import SpanExporter, SpanExportResult
 
+from kiro_crew.atomic_write import replace_with_retry
 from kiro_crew.metrics.local_exporter import JsonlShardStore, shard_name_re
 from kiro_crew.tracing.shard_cap import MAX_SPAN_SHARD_BYTES
 
@@ -45,7 +46,7 @@ class _SpanShards(JsonlShardStore):
                 if size + incoming_bytes > self.MAX_SHARD_BYTES:
                     rotated = target.with_name(f"{target.stem}-{time.time_ns()}{target.suffix}")
                     try:
-                        target.replace(rotated)
+                        replace_with_retry(target, rotated)
                         self._restrict_file(rotated)
                     except OSError as exc:
                         logger.warning(
