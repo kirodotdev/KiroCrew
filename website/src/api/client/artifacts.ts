@@ -27,7 +27,9 @@ export interface AppPublishProvider {
 /** What `GET /api/deploy/list` answers: every public-web site, read live from the
  *  AWS accounts' resource tags. `configured: false` means no AWS profile is
  *  registered, so there is nothing to list; `profile_errors` names the profiles
- *  whose account could not be read. `error` is set when the listing could not
+ *  whose account could not be read, at most ten `<profile>: <reason>` entries,
+ *  and when more failed a last entry saying how many more failing profiles are
+ *  not listed. `error` is set when the listing could not
  *  run on this host at all (deploy is unsupported on native Windows): the
  *  answer is still HTTP 200, with no sites and `configured: false`. */
 export interface DeploySitesResponse {
