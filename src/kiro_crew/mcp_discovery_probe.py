@@ -914,6 +914,7 @@ async def probe_server(
         protocol_version = MCP_CLIENT_PROTOCOL_VERSION
         # Sessions reach a gateway-served server through a stub whose backend declares
         # the MCP Apps UI extension and withholds app-only tools; probe it the same way.
+        # A server a session launches directly gets neither. Off the loop: it reads disk.
         gateway_served = await asyncio.to_thread(_served_by_gateway, server.name)
         while True:
             init_frame: dict[str, Any] = {
