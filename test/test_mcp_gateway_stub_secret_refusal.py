@@ -4,7 +4,7 @@ Such a server cannot run per chat (only the gateway reads the vault), and a
 server that exits at start is dropped from the session's catalogue with no
 reason. The stub instead answers the handshake, lists one tool whose
 description is the reason, and fails every tool call with it
-(``stub_secret_refusal.serve_secret_refusal``). It does so both when the
+(``stub_link._serve_refusal`` with a reason). It does so both when the
 session is marked per chat (``session_confinement.PER_CHAT_ENV``) and when
 gatewayd refuses the Register from inside a confined runtime (class
 ``isolation``).
@@ -20,11 +20,9 @@ from typing import Any
 import pytest
 
 from kiro_crew.mcp_gateway import stub as stub_mod
-from kiro_crew.mcp_gateway import stub_link, stub_secret_refusal
+from kiro_crew.mcp_gateway import stub_link
 from kiro_crew.mcp_gateway.session_confinement import PER_CHAT_ENV
 from kiro_crew.mcp_gateway.stub_bridge import StubSession
-
-pytestmark = pytest.mark.asyncio
 
 
 class _Execed(Exception):
@@ -63,9 +61,7 @@ async def _amain_with_init(monkeypatch, argv: list[str]) -> tuple[int, list[dict
 
     replies: list[dict[str, Any]] = []
     monkeypatch.setattr(StubSession, "next_line", _next_line)
-    monkeypatch.setattr(
-        stub_secret_refusal, "_write_stdout_line", lambda b: replies.append(json.loads(b))
-    )
+    monkeypatch.setattr(stub_link, "_write_stdout_line", lambda b: replies.append(json.loads(b)))
 
     def _no_exec(_args: Any) -> None:
         raise AssertionError("a server that holds secret:// values was started per chat")
@@ -79,9 +75,9 @@ def _says_secret(replies: list[dict[str, Any]]) -> None:
     """The handshake succeeds, so the server stays in the catalogue with the reason
     as its instructions, its one tool's description, and every call's result."""
     init, listed, called = replies
-    assert init["id"] == 1 and init["result"]["protocolVersion"] == "v9"
+    assert init["id"] == 1 and init["result"]["capabilities"] == {"tools": {}}
     (tool,) = listed["result"]["tools"]
-    assert tool["name"] == stub_secret_refusal.REFUSAL_TOOL_NAME
+    assert tool["name"] == stub_link._UNAVAILABLE_TOOL
     assert called["result"]["isError"] is True
     for message in (
         init["result"]["instructions"],
@@ -91,6 +87,7 @@ def _says_secret(replies: list[dict[str, Any]]) -> None:
         assert "'vaulted'" in message and "secret://" in message, message
 
 
+@pytest.mark.asyncio
 async def test_a_per_chat_session_names_why_its_secret_server_is_missing(
     monkeypatch, tmp_path
 ) -> None:
@@ -110,6 +107,7 @@ async def test_a_per_chat_session_names_why_its_secret_server_is_missing(
     _says_secret(replies)
 
 
+@pytest.mark.asyncio
 async def test_a_confined_register_names_why_its_secret_server_is_missing(
     monkeypatch, tmp_path
 ) -> None:
@@ -131,6 +129,7 @@ async def test_a_confined_register_names_why_its_secret_server_is_missing(
     _says_secret(replies)
 
 
+@pytest.mark.asyncio
 async def test_any_other_rejection_still_falls_back(monkeypatch, tmp_path) -> None:
     """Only the isolation class answers with the reason; a compat refusal execs as before."""
     monkeypatch.delenv(PER_CHAT_ENV, raising=False)
@@ -157,6 +156,7 @@ async def test_any_other_rejection_still_falls_back(monkeypatch, tmp_path) -> No
     assert execs == ["vaulted"]
 
 
+@pytest.mark.asyncio
 async def test_a_secret_refusal_stub_stops_on_its_stop_signal(monkeypatch) -> None:
     """SIGTERM sets the stop event; the refusal loop exits while stdin stays open."""
     never = asyncio.Event()
@@ -168,7 +168,18 @@ async def test_a_secret_refusal_stub_stops_on_its_stop_signal(monkeypatch) -> No
     monkeypatch.setattr(StubSession, "next_line", _blocked)
     stop = asyncio.Event()
     task = asyncio.ensure_future(
-        stub_secret_refusal.serve_secret_refusal(StubSession(), server="vaulted", stop_event=stop)
+        stub_link._serve_refusal(StubSession(), server="vaulted", reason="why", stop_event=stop)
     )
     stop.set()
     assert await asyncio.wait_for(task, timeout=30) == 0
+
+
+def test_without_a_reason_the_refusing_stub_still_serves_nothing() -> None:
+    """The ``--refuse`` stub's answers are unchanged: no tools, and no reason."""
+    listed = stub_link._refusal_reply({"id": 1, "method": "tools/list"}, "srv")
+    init = stub_link._refusal_reply({"id": 2, "method": "initialize"}, "srv")
+    call = stub_link._refusal_reply({"id": 3, "method": "tools/call"}, "srv")
+
+    assert listed["result"] == {"tools": []}
+    assert init["result"]["capabilities"] == {} and "instructions" not in init["result"]
+    assert call["error"]["message"] == "MCP server 'srv' serves nothing to this agent"

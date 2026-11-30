@@ -36,7 +36,6 @@ from typing import TYPE_CHECKING, NoReturn, Optional
 
 from kiro_crew import _facade_mirror
 from kiro_crew.executors import configure_default_executor, subprocess_executor
-from kiro_crew.mcp_gateway import stub_secret_refusal as _secret_refusal
 from kiro_crew.mcp_gateway.hashing import expand_stub_flags, format_pool_label
 from kiro_crew.mcp_gateway.stub_bridge import (
     StubSession,
@@ -48,6 +47,7 @@ from kiro_crew.mcp_gateway.stub_bridge import (
 )
 from kiro_crew.mcp_gateway.stub_fallback import (
     _keep_socket_across_exec,
+    _secret_refusal_reason,
     alog_fallback,
     fallback_exec,
 )
@@ -318,6 +318,7 @@ if TYPE_CHECKING:  # every owner-defined name in _EXPORTS, for type checkers and
         _SUPERVISOR_LIVENESS_PING_INTERVAL_SECS,
         _SUPERVISOR_RESPAWN_BACKOFF_MAX_SECS,
         _SUPERVISOR_RESPAWN_CYCLE_SECS,
+        _UNAVAILABLE_TOOL,
         READ_BUFFER_LIMIT_BYTES,
         TARGET_UNKNOWN_REASON,
         StaleGenerationError,
@@ -510,8 +511,9 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         # A session fenced tighter than a shared backend: run the server here, per
         # chat, inside its sandbox (``session_confinement``). A server whose env
         # holds a ``secret://`` value cannot run here, so it answers with why.
-        if _secret_refusal.secret_blocks_per_chat(args):
-            return await _secret_refusal.serve_secret_refusal(StubSession(), server=args.server)
+        reason = _secret_refusal_reason(args)
+        if reason:
+            return await _serve_refusal(StubSession(), server=args.server, reason=reason)
         logger.info("per-chat session: running %r here, not on the gateway", args.server)
         fallback_exec(args)
         return 1  # unreachable
@@ -546,13 +548,12 @@ async def _amain(argv: Optional[list[str]] = None) -> int:
         return 1  # unreachable
     except FallbackRequestedError as exc:
         await alog_fallback(exc.reason, payload["stub_uuid"], pool_label, args)
-        if exc.reject_class == _REJECT_CLASS_ISOLATION and _secret_refusal.secret_blocks_per_chat(
-            args
-        ):
+        reason = _secret_refusal_reason(args) if exc.reject_class == _REJECT_CLASS_ISOLATION else ""
+        if reason:
             # Refused from inside a confined runtime, and the server cannot run
             # per chat: say so instead of exiting with a crash.
-            return await _secret_refusal.serve_secret_refusal(
-                StubSession(), server=args.server, stop_event=stop_event
+            return await _serve_refusal(
+                StubSession(), server=args.server, reason=reason, stop_event=stop_event
             )
         logger.warning("handshake failed (%s); falling back pool=%s", exc.reason, pool_label)
         fallback_exec(args)

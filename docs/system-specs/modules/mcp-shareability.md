@@ -499,7 +499,8 @@ review dialog or folder question for such a server.
   (`session_confinement.PER_CHAT_ENV`), and each of its stubs runs the server per
   chat through the local fallback. A server whose env holds a `secret://` value,
   which only the gateway resolves, is not started: its stub answers with why it
-  is not available (`stub_secret_refusal.serve_secret_refusal`). The mount check
+  is not available (`stub_link._serve_refusal` with the reason
+  `stub_fallback._secret_refusal_reason` gives). The mount check
   leaves such stubs out, since they never register with the broker.
 - **Live, not only at start.** The same task then watches the declaration files
   (`_watch_mcp_declarations`: a stat pass every 15 s, a full read only when one
